@@ -176,9 +176,17 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
   assert.deepEqual(updated.callers, impact.callers);
   assert.deepEqual(updated.tests, impact.tests);
 
+  // Both generation slots must stay live until the interrupted replacement retires.
+  engine.beginSample();
+  await engine.index(read(), head);
   const closing = engine.index([...read(), ...extraRows], head);
   engine.close();
+  engine.close();
+  assert.equal(engine.cancel(), false);
+  assert.throws(() => engine.endSample(), /in-flight/);
+  assert.throws(() => engine.facts(), { code: 'Closing' });
   await assert.rejects(closing, { code: 'Cancelled' });
+  assert.throws(() => engine.endSample(), { code: 'Closing' });
   assert.throws(() => engine.impact('src/lib.rs'), { code: 'Closing' });
   assert.throws(() => engine.index(read()), { code: 'Closing' });
   assert.equal(engine.cancel(), false);

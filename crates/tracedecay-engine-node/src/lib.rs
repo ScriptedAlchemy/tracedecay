@@ -33,6 +33,7 @@ mod traversal;
 mod words;
 
 use accounts::Account;
+use blood::Job;
 use capture::{
     DiscoveryFile, MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path,
 };
@@ -154,12 +155,6 @@ struct Scope {
     worktree: WorktreeId,
 }
 
-struct EngineState {
-    // Drop Blood's generations before the provider releases allocator pages.
-    state: blood::Engine,
-    providers: Providers,
-}
-
 struct Providers {
     scope: Scope,
     runtime: Option<CodeIndexWorkerRuntimeV1>,
@@ -211,50 +206,23 @@ impl Drop for Providers {
     }
 }
 
-struct Job {
-    engine: Arc<Mutex<EngineState>>,
-    control: Control,
-}
-
 impl Job {
-    fn execute<T>(
-        &self,
-        operation: blood::Operation,
-        work: impl FnOnce(&mut Providers, Option<&Generation>, u32) -> Result<(T, Option<Generation>)>,
-    ) -> Result<T> {
-        let mut engine = self.engine.lock().map_err(native_error)?;
-        let EngineState { state, providers } = &mut *engine;
-        blood::dispatch(state, &self.control, operation, |previous, workers| {
-            work(providers, previous, workers)
-        })
-    }
-
-    fn read<T>(&self, query: impl FnOnce(&Generation, &Control) -> Result<T>) -> Result<T> {
-        self.execute(blood::Operation::Read, |_, source, _| {
+    fn read<T>(&mut self, query: impl FnOnce(&Generation, &Control) -> Result<T>) -> Result<T> {
+        self.execute(blood::Operation::Read, |_, source, _, control| {
             let generation = source.ok_or_else(|| native_error("missing Blood read generation"))?;
-            Ok((query(generation, &self.control)?, None))
+            Ok((query(generation, control)?, None))
         })
     }
 
-    fn discover<T>(&self, work: impl FnOnce(&Scope) -> Result<T>) -> Result<T> {
-        self.execute(blood::Operation::Discover, |providers, _, workers| {
-            let _entered =
-                providers.enter_workers(CodeIndexWorkerSelectionV1::Automatic {}, workers)?;
-            Ok((work(&providers.scope)?, None))
-        })
-    }
-}
-
-struct Lifecycle {
-    engine: Option<Arc<Mutex<EngineState>>>,
-    gate: blood::Gate,
-}
-
-impl Lifecycle {
-    fn close(&mut self) -> Result<()> {
-        self.gate.signal(true)?;
-        self.engine.take();
-        Ok(())
+    fn discover<T>(&mut self, work: impl FnOnce(&Scope, &Control) -> Result<T>) -> Result<T> {
+        self.execute(
+            blood::Operation::Discover,
+            |providers, _, workers, control| {
+                let _entered =
+                    providers.enter_workers(CodeIndexWorkerSelectionV1::Automatic {}, workers)?;
+                Ok((work(&providers.scope, control)?, None))
+            },
+        )
     }
 }
 
@@ -264,7 +232,7 @@ pub const CHECKOUT_SOURCE_INPUTS: u32 = 2;
 
 #[napi]
 pub struct CodeEngine {
-    lifecycle: Arc<Mutex<Lifecycle>>,
+    lifecycle: Arc<Mutex<blood::Gate>>,
 }
 
 #[napi]
@@ -276,22 +244,16 @@ impl CodeEngine {
         let worktree =
             WorktreeId::new(owned_string(worktree_id, MAX_PATH_BYTES)?).map_err(invalid_input)?;
         let repository = canonical_sha256(&("node.project.v1", &project)).map_err(native_error)?;
-        let engine = EngineState {
-            providers: Providers {
-                scope: Scope {
-                    repository: RepositoryId::new(repository.as_str()).map_err(native_error)?,
-                    project,
-                    worktree,
-                },
-                runtime: None,
+        let providers = Providers {
+            scope: Scope {
+                repository: RepositoryId::new(repository.as_str()).map_err(native_error)?,
+                project,
+                worktree,
             },
-            state: blood::Engine::default(),
+            runtime: None,
         };
         Ok(Self {
-            lifecycle: Arc::new(Mutex::new(Lifecycle {
-                engine: Some(Arc::new(Mutex::new(engine))),
-                gate: blood::Gate::default(),
-            })),
+            lifecycle: Arc::new(Mutex::new(blood::Gate::open(providers)?)),
         })
     }
 
@@ -449,41 +411,30 @@ impl CodeEngine {
 
     #[napi]
     pub fn begin_sample(&self) -> Result<()> {
-        self.with_idle_engine(|engine| engine.state.sample(true))
+        self.lifecycle.lock().map_err(native_error)?.sample(true)
     }
 
     #[napi]
     pub fn end_sample(&self) -> Result<()> {
-        self.with_idle_engine(|engine| engine.state.sample(false))
+        self.lifecycle.lock().map_err(native_error)?.sample(false)
     }
 
     #[napi]
     pub fn cancel(&self) -> Result<bool> {
-        self.lifecycle
-            .lock()
-            .map_err(native_error)?
-            .gate
-            .signal(false)
+        self.lifecycle.lock().map_err(native_error)?.signal(false)
     }
 
     #[napi]
     pub fn close(&self) -> Result<()> {
-        self.lifecycle.lock().map_err(native_error)?.close()
+        self.lifecycle
+            .lock()
+            .map_err(native_error)?
+            .signal(true)
+            .map(|_| ())
     }
 }
 
 impl CodeEngine {
-    fn with_idle_engine(&self, update: impl FnOnce(&mut EngineState) -> Result<()>) -> Result<()> {
-        let mut lifecycle = self.lifecycle.lock().map_err(native_error)?;
-        lifecycle.gate.check_idle()?;
-        let engine = lifecycle
-            .engine
-            .as_ref()
-            .ok_or_else(|| native_error("missing admitted engine"))?;
-        let mut state = engine.try_lock().map_err(native_error)?;
-        update(&mut state)
-    }
-
     fn start_index(
         &self,
         files: Array<'_>,
@@ -502,17 +453,7 @@ impl CodeEngine {
     }
 
     fn start(&self) -> Result<Job> {
-        let mut lifecycle = self.lifecycle.lock().map_err(native_error)?;
-        let cell = lifecycle.gate.begin(Arc::clone(&self.lifecycle))?;
-        let engine = lifecycle.engine.clone();
-        drop(lifecycle);
-        let engine = engine.ok_or_else(|| native_error("missing admitted engine"))?;
-        let control = Control {
-            cell,
-            started: Instant::now(),
-            fault: OnceLock::new(),
-        };
-        Ok(Job { engine, control })
+        blood::Gate::begin(&self.lifecycle)
     }
 }
 
@@ -522,7 +463,7 @@ impl Drop for CodeEngine {
             .lifecycle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .close();
+            .signal(true);
     }
 }
 
@@ -536,9 +477,8 @@ impl Task for DiscoveryJob {
     type JsValue = Vec<DiscoveryFile>;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let control = &self.job.control;
         self.job
-            .discover(|_| capture::discover(std::mem::take(&mut self.files), control))
+            .discover(|_, control| capture::discover(std::mem::take(&mut self.files), control))
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -557,8 +497,7 @@ impl Task for OutlineJob {
     type JsValue = Outline;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        let control = &self.job.control;
-        self.job.discover(|scope| {
+        self.job.discover(|scope, control| {
             outline(
                 scope,
                 std::mem::take(&mut self.files),
@@ -582,29 +521,24 @@ pub struct IndexJob {
 
 impl IndexJob {
     fn build(&mut self) -> Result<Indexed> {
-        let job = &self.job;
-        job.execute(blood::Operation::Index, |engine, previous, workers| {
-            let width = u16::try_from(workers).map_err(native_error)?;
-            let _entered = engine.enter_workers(
-                CodeIndexWorkerSelectionV1::Exact { workers: width },
-                workers,
-            )?;
-            let files = std::mem::take(&mut self.files);
-            let commit = self.commit.take();
-            let scope = &engine.scope;
-            let (next, indexed) = install(|| {
-                build_generation(
-                    scope,
-                    files,
-                    commit,
-                    previous,
-                    resident_memory(),
-                    &job.control,
-                )
-            })
-            .map_err(native_error)??;
-            Ok((indexed, Some(next)))
-        })
+        self.job.execute(
+            blood::Operation::Index,
+            |engine, previous, workers, control| {
+                let width = u16::try_from(workers).map_err(native_error)?;
+                let _entered = engine.enter_workers(
+                    CodeIndexWorkerSelectionV1::Exact { workers: width },
+                    workers,
+                )?;
+                let files = std::mem::take(&mut self.files);
+                let commit = self.commit.take();
+                let scope = &engine.scope;
+                let (next, indexed) = install(|| {
+                    build_generation(scope, files, commit, previous, resident_memory(), control)
+                })
+                .map_err(native_error)??;
+                Ok((indexed, Some(next)))
+            },
+        )
     }
 }
 

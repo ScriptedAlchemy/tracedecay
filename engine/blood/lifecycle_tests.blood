@@ -29,7 +29,7 @@ priv fn valid_admission(s: u64) -> bool {
     let active = s & 1 != 0
     let closed = s & 2 != 0
     let address = if active { 42u64 } else { 0u64 }
-    let slot = Lifecycle { current: address, closed: s / 2 }
+    let slot = Lifecycle { current: address, closed: s / 2, engine: if closed && !active { 0 } else { 93 } }
     let attempts = 0u64
     let sample = admit_job(mut slot, true, { =>
         attempts += 1
@@ -52,9 +52,14 @@ priv fn valid_admission(s: u64) -> bool {
         1
     })
     if reply != (if live { 1 } else { 2 }) || signalled != slot.current { return false }
+    let immediate = detach_closed(mut slot)
+    if immediate != (if live || closed { 0u64 } else { 93 }) { return false }
     let released = 0u64
     retire_job(mut slot, { cell => released += cell })
     retire_job(mut slot, { cell => released += cell })
+    let deferred = detach_closed(mut slot)
+    if deferred != (if live { 93u64 } else { 0 }) { return false }
+    if detach_closed(mut slot) != 0 || slot.engine != 0 { return false }
     released == signalled && slot.current == 0 && admission_state(slot, false) == .Closed
 }
 
@@ -62,4 +67,15 @@ test "closing prevents readmission and leaves cell retirement to the worker" {
     let spec = verify.spec<AdmissionModel, u64, u64>(AdmissionModel {})
     let space = spec.explore(.{})
     assert space.is_exhausted() && space.states_len() == 4
+}
+
+test "an idle close detaches once and a finished job leaves an open engine reusable" {
+    let slot = Lifecycle { current: 17, closed: 0, engine: 93 }
+    let retired = 0u64
+    retire_job(mut slot, { cell => retired = cell })
+    assert retired == 17 && detach_closed(mut slot) == 0 && slot.engine == 93
+    assert admit_job(mut slot, true, { => 0 }) == 1
+    assert signal_job(mut slot, true, { _ => 0 }) == 2
+    assert detach_closed(mut slot) == 93 && detach_closed(mut slot) == 0
+    assert admit_job(mut slot, false, { => 18 }) == 3
 }

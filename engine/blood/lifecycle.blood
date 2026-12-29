@@ -1,11 +1,41 @@
 namespace engine
 
-// A Node worker may hold the generation lock for the entire query. This
-// separate record remains accessible to cancel and close under a short lock.
+// Only admission, signalling and retirement need the short host lock.
+// The worker keeps its engine grant until retirement, even after close.
 @repr(C)
 pub struct Lifecycle {
     priv current: u64
     priv closed: u64
+    priv engine: u64
+}
+
+// The provider suffix is initialized by the bridge before exposing the handle.
+@export("td_open_engine")
+pub fn open_engine(mut slot: Lifecycle, bytes: u64) -> u64 {
+    if slot.engine != 0 || slot.closed != 0 || slot.current != 0 || bytes == 0 { return 0 }
+    let header = std.mem.size_of<Engine>()
+    if bytes > std.i64.MAX.to_u64() - header { return 0 }
+    provide { IndexMemory } {
+        slot.engine = IndexMemory.zeroed(1, header + bytes)
+    }
+    if slot.engine == 0 { return 0 }
+    provider_address(slot.engine)
+}
+
+// Detach before invoking destructors. Repeated close and retirement cannot
+// release the same generation or provider runtime twice.
+priv fn detach_closed(mut slot: Lifecycle) -> u64
+ensures { address => address == 0 || (slot.engine == 0 && slot.current == 0 && slot.closed != 0) }
+{
+    if slot.closed == 0 || slot.current != 0 { return 0 }
+    let address = slot.engine
+    slot.engine = 0
+    address
+}
+
+priv fn reap(mut slot: Lifecycle, destroy: u64, drop_providers: u64) needs { std.Unsafe, Bridge } {
+    let address = detach_closed(mut slot)
+    if address != 0 { release_engine(address, destroy, drop_providers) }
 }
 
 @derive(Copy, Eq)
@@ -32,14 +62,17 @@ priv fn admit_job(mut slot: Lifecycle, sample: bool, allocate: () -> u64) -> u32
 }
 
 @export("td_admit_job")
-pub fn start_job(mut slot: Lifecycle, sample: bool) -> u32 {
+pub fn start_job(mut slot: Lifecycle, sample: bool, mut grant: [u64]) -> u32 {
+    if grant.len() != 2 || (slot.engine == 0 && slot.closed == 0) { return 0 }
     provide { CancellationMemory } {
-        admit_job(mut slot, sample, { => CancellationMemory.zeroed(1, 1) })
+        let status = admit_job(mut slot, sample, { => CancellationMemory.zeroed(1, 1) })
+        if status == 1 {
+            grant[0] = slot.engine
+            grant[1] = slot.current
+        }
+        status
     }
 }
-
-@export("td_job_address")
-pub fn job_address(mut slot: Lifecycle) -> u64 { slot.current }
 
 priv fn signal_job(mut slot: Lifecycle, closing: bool, stop: (u64) -> u32) -> u32 {
     if closing { slot.closed = 1 }
@@ -48,13 +81,15 @@ priv fn signal_job(mut slot: Lifecycle, closing: bool, stop: (u64) -> u32) -> u3
 }
 
 @export("td_signal_job")
-pub fn interrupt_job(mut slot: Lifecycle, closing: bool, load: u64, cas: u64) -> u32 {
+pub fn interrupt_job(mut slot: Lifecycle, closing: bool, load: u64, cas: u64, destroy: u64, drop_providers: u64) -> u32 {
     provide { std.Unsafe } {
-        provide { ControlAtomics } {
-            signal_job(mut slot, closing, { address =>
+        provide { ControlAtomics, Bridge } {
+            let result = signal_job(mut slot, closing, { address =>
                 cancel_with({ => ControlAtomics.load(load, address) },
                             { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
             })
+            reap(mut slot, destroy, drop_providers)
+            result
         }
     }
 }
@@ -66,8 +101,11 @@ priv fn retire_job(mut slot: Lifecycle, release: (u64) -> ()) {
 }
 
 @export("td_retire_job")
-pub fn finish_job(mut slot: Lifecycle) {
-    provide { CancellationMemory } {
-        retire_job(mut slot, { address => CancellationMemory.release(address) })
+pub fn finish_job(mut slot: Lifecycle, destroy: u64, drop_providers: u64) {
+    provide { std.Unsafe } {
+        provide { CancellationMemory, Bridge } {
+            retire_job(mut slot, { address => CancellationMemory.release(address) })
+            reap(mut slot, destroy, drop_providers)
+        }
     }
 }

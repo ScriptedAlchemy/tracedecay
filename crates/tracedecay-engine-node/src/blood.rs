@@ -8,20 +8,22 @@ use std::sync::{Arc, Mutex, OnceLock};
 use napi::Result;
 
 use crate::generation::Generation;
-use crate::{Control, cancelled, native_error, timed_out};
+use crate::{Control, Providers, cancelled, native_error, timed_out};
 
 // malloc on the supported 64-bit targets provides 16-byte alignment.
-// Engine can move between worker threads under the host mutex.
+// The Blood header precedes the provider suffix by 16 bytes. A grant
+// transfers exclusive access between the Node thread and a worker.
+const _: () = assert!(align_of::<Providers>() <= 16 && size_of::<Providers>() > 0);
 const _: () = assert!(align_of::<Generation>() <= 16 && size_of::<Generation>() > 0);
 const _: fn() = || {
     fn require_send<T: Send>() {}
     require_send::<Generation>();
+    require_send::<Providers>();
 };
 
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct Engine {
-    storage: [u64; 2],
+unsafe extern "C" fn drop_providers(address: u64) {
+    // SAFETY: Blood has detached the closed engine after the last grant.
+    unsafe { std::ptr::drop_in_place(address as *mut Providers) };
 }
 
 unsafe extern "C" fn destroy(address: u64) {
@@ -30,23 +32,9 @@ unsafe extern "C" fn destroy(address: u64) {
     unsafe { std::ptr::drop_in_place(address as *mut Generation) };
 }
 
-impl Drop for Engine {
-    fn drop(&mut self) {
-        // SAFETY: the last engine owner has exclusive access to both generations.
-        unsafe { td_close(self, destroy as *const () as u64) };
-    }
-}
-
-impl Engine {
-    pub(crate) fn sample(&mut self, begin: bool) -> Result<()> {
-        // SAFETY: no provider borrows survive the preceding transaction.
-        match checked(unsafe { td_sample(self, begin, destroy as *const () as u64) })? {
-            1 => Ok(()),
-            0 if begin => Err(native_error("expected a retained generation")),
-            0 => Err(native_error("no active sample")),
-            _ => Err(native_error("invalid Blood sample transition")),
-        }
-    }
+pub(super) struct Job {
+    engine: usize,
+    control: Control,
 }
 
 #[repr(u32)]
@@ -57,10 +45,9 @@ pub(crate) enum Operation {
 }
 
 unsafe extern "C" {
-    fn td_sample(engine: *mut Engine, begin: bool, destroy: u64) -> u32;
-    fn td_close(engine: *mut Engine, destroy: u64);
+    fn td_sample(engine: usize, begin: bool, destroy: u64) -> u32;
     fn td_execute(
-        engine: *mut Engine,
+        engine: usize,
         operation: u32,
         available: u32,
         context: u64,
@@ -104,21 +91,40 @@ unsafe extern "C" fn exchange_byte(address: usize, expected: u32, desired: u32) 
 #[repr(C)]
 #[derive(Default)]
 pub(super) struct Gate {
-    storage: [u64; 2],
+    storage: [u64; 3],
 }
 
 unsafe extern "C" {
-    fn td_admit_job(gate: *mut Gate, sample: bool) -> u32;
-    fn td_job_address(gate: *mut Gate) -> usize;
-    fn td_signal_job(gate: *mut Gate, closing: bool, load: usize, cas: usize) -> u32;
-    fn td_retire_job(gate: *mut Gate);
+    fn td_open_engine(gate: *mut Gate, bytes: usize) -> usize;
+    fn td_admit_job(gate: *mut Gate, sample: bool, grant: *mut usize, len: usize) -> u32;
+    fn td_signal_job(
+        gate: *mut Gate,
+        closing: bool,
+        load: usize,
+        cas: usize,
+        destroy: u64,
+        drop_providers: u64,
+    ) -> u32;
+    fn td_retire_job(gate: *mut Gate, destroy: u64, drop_providers: u64);
 }
 
 impl Gate {
-    fn admit(&mut self, sample: bool) -> Result<()> {
-        // SAFETY: all accesses to this record hold the lifecycle mutex.
-        match checked(unsafe { td_admit_job(self, sample) })? {
-            1 => Ok(()),
+    pub(super) fn open(providers: Providers) -> Result<Self> {
+        let mut gate = Self::default();
+        // SAFETY: Blood grants an uninitialized suffix before any admission.
+        let address = checked(unsafe { td_open_engine(&mut gate, size_of::<Providers>()) })?;
+        if address == 0 {
+            return Err(native_error("cannot allocate Blood engine"));
+        }
+        unsafe { (address as *mut Providers).write(providers) };
+        Ok(gate)
+    }
+
+    fn admit(&mut self, sample: bool) -> Result<[usize; 2]> {
+        let mut grant = [0; 2];
+        // SAFETY: the host lock protects both admission and the grant handoff.
+        match checked(unsafe { td_admit_job(self, sample, grant.as_mut_ptr(), grant.len()) })? {
+            1 => Ok(grant),
             2 => Err(native_error("code engine already has an in-flight job")),
             3 => Err(napi::Error::new(
                 napi::Status::Closing,
@@ -129,15 +135,27 @@ impl Gate {
         }
     }
 
-    pub(super) fn check_idle(&mut self) -> Result<()> {
-        self.admit(true)
+    pub(super) fn sample(&mut self, begin: bool) -> Result<()> {
+        let [engine, _] = self.admit(true)?;
+        // SAFETY: the host lock stays held until this idle sample finishes.
+        match checked(unsafe { td_sample(engine, begin, destroy as *const () as u64) })? {
+            1 => Ok(()),
+            0 if begin => Err(native_error("expected a retained generation")),
+            0 => Err(native_error("no active sample")),
+            _ => Err(native_error("invalid Blood sample transition")),
+        }
     }
 
-    pub(super) fn begin(&mut self, owner: Arc<Mutex<crate::Lifecycle>>) -> Result<JobCell> {
-        self.admit(false)?;
-        // SAFETY: admission installed a live cell. Only JobCell::drop retires it.
-        let address = checked(unsafe { td_job_address(self) })?;
-        Ok(JobCell(address, Some(owner)))
+    pub(super) fn begin(owner: &Arc<Mutex<Self>>) -> Result<Job> {
+        let [engine, address] = owner.lock().map_err(native_error)?.admit(false)?;
+        Ok(Job {
+            engine,
+            control: Control {
+                cell: JobCell(address, Some(Arc::clone(owner))),
+                started: std::time::Instant::now(),
+                fault: OnceLock::new(),
+            },
+        })
     }
 
     pub(super) fn signal(&mut self, closing: bool) -> Result<bool> {
@@ -148,6 +166,8 @@ impl Gate {
                 closing,
                 load_byte as *const () as usize,
                 exchange_byte as *const () as usize,
+                destroy as *const () as u64,
+                drop_providers as *const () as u64,
             )
         })? {
             1 => Ok(true),
@@ -244,7 +264,7 @@ impl Drop for RefreshControl {
     }
 }
 
-pub(crate) struct JobCell(usize, Option<Arc<Mutex<crate::Lifecycle>>>);
+pub(crate) struct JobCell(usize, Option<Arc<Mutex<Gate>>>);
 
 impl JobCell {
     pub(crate) fn new() -> Result<Self> {
@@ -301,7 +321,13 @@ impl Drop for JobCell {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // SAFETY: the worker has joined and the lock excludes host signals.
-            unsafe { td_retire_job(&mut lifecycle.gate) }
+            unsafe {
+                td_retire_job(
+                    &mut *lifecycle,
+                    destroy as *const () as u64,
+                    drop_providers as *const () as u64,
+                )
+            }
         } else {
             // SAFETY: the last ranking or word refresh handle is gone.
             unsafe { td_control_close(self.0) }
@@ -325,9 +351,20 @@ struct Invocation<'a, F, T> {
     claim_error: Option<napi::Error>,
 }
 
-unsafe extern "C" fn invoke<F, T>(context: u64, source: u64, destination: u64, workers: u32) -> u32
+unsafe extern "C" fn invoke<F, T>(
+    context: u64,
+    providers: u64,
+    source: u64,
+    destination: u64,
+    workers: u32,
+) -> u32
 where
-    F: FnOnce(Option<&Generation>, u32) -> Result<(T, Option<Generation>)>,
+    F: FnOnce(
+        &mut Providers,
+        Option<&Generation>,
+        u32,
+        &Control,
+    ) -> Result<(T, Option<Generation>)>,
 {
     // SAFETY: dispatch pins this invocation on the calling stack for both callbacks.
     let invocation = unsafe { &mut *(context as *mut Invocation<'_, F, T>) };
@@ -339,7 +376,9 @@ where
         // SAFETY: Blood loans only the immutable active generation, or null.
         // A fresh destination is disjoint and is never read before success.
         let previous = unsafe { (source as *const Generation).as_ref() };
-        let (value, candidate) = work(previous, workers)?;
+        // SAFETY: only this admitted job can access the initialized suffix.
+        let providers = unsafe { &mut *(providers as *mut Providers) };
+        let (value, candidate) = work(providers, previous, workers, invocation.control)?;
         match (destination, candidate) {
             (0, None) => {}
             (0, Some(_)) | (_, None) => {
@@ -370,52 +409,54 @@ unsafe extern "C" fn claim<F, T>(context: u64) -> u32 {
     }
 }
 
-pub(crate) fn dispatch<F, T>(
-    engine: &mut Engine,
-    control: &Control,
-    operation: Operation,
-    work: F,
-) -> Result<T>
-where
-    F: FnOnce(Option<&Generation>, u32) -> Result<(T, Option<Generation>)>,
-{
-    let mut invocation = Invocation {
-        control,
-        work: Some(work),
-        result: None::<Result<T>>,
-        claim_error: None,
-    };
-    let available = match operation {
-        Operation::Discover => std::thread::available_parallelism()
-            .map_err(native_error)?
-            .get(),
-        Operation::Read | Operation::Index => 1,
-    };
-    // SAFETY: engine is disjoint from the callback data. Both callbacks are
-    // synchronous and never retain their arguments or unwind through Blood.
-    let status = checked(unsafe {
-        td_execute(
-            engine,
-            operation as u32,
-            available as u32,
-            std::ptr::from_mut(&mut invocation) as u64,
-            invoke::<F, T> as *const () as u64,
-            claim::<F, T> as *const () as u64,
-            size_of::<Generation>(),
-            destroy as *const () as u64,
-        )
-    })?;
-    if let Some(error) = invocation.claim_error {
-        return Err(error);
-    }
-    match (status, invocation.result) {
-        (1, Some(Ok(value))) => Ok(value),
-        (2, _) => Err(cancelled()),
-        (3, _) => Err(timed_out()),
-        (4, Some(Err(error))) => Err(error),
-        (5, None) => Err(native_error("code engine has no indexed generation")),
-        (6, None) => Err(native_error("Blood could not allocate generation storage")),
-        _ => Err(native_error("inconsistent Blood transaction result")),
+impl Job {
+    pub(super) fn execute<F, T>(&mut self, operation: Operation, work: F) -> Result<T>
+    where
+        F: FnOnce(
+            &mut Providers,
+            Option<&Generation>,
+            u32,
+            &Control,
+        ) -> Result<(T, Option<Generation>)>,
+    {
+        let mut invocation = Invocation {
+            control: &self.control,
+            work: Some(work),
+            result: None::<Result<T>>,
+            claim_error: None,
+        };
+        let available = match operation {
+            Operation::Discover => std::thread::available_parallelism()
+                .map_err(native_error)?
+                .get(),
+            Operation::Read | Operation::Index => 1,
+        };
+        // SAFETY: engine is disjoint from the callback data. Both callbacks are
+        // synchronous and never retain their arguments or unwind through Blood.
+        let status = checked(unsafe {
+            td_execute(
+                self.engine,
+                operation as u32,
+                available as u32,
+                std::ptr::from_mut(&mut invocation) as u64,
+                invoke::<F, T> as *const () as u64,
+                claim::<F, T> as *const () as u64,
+                size_of::<Generation>(),
+                destroy as *const () as u64,
+            )
+        })?;
+        if let Some(error) = invocation.claim_error {
+            return Err(error);
+        }
+        match (status, invocation.result) {
+            (1, Some(Ok(value))) => Ok(value),
+            (2, _) => Err(cancelled()),
+            (3, _) => Err(timed_out()),
+            (4, Some(Err(error))) => Err(error),
+            (5, None) => Err(native_error("code engine has no indexed generation")),
+            (6, None) => Err(native_error("Blood could not allocate generation storage")),
+            _ => Err(native_error("inconsistent Blood transaction result")),
+        }
     }
 }
 

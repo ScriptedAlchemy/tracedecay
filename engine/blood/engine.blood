@@ -1,9 +1,9 @@
 namespace engine
 
-// These are private allocation addresses, never snapshot identities. The host
-// pins this record under its mutex and cannot copy it or choose a generation.
-@repr(C)
-pub struct Engine {
+// The lifecycle grants a single worker exclusive access to the header.
+// Cancellation touches only the independent control cell.
+@repr(C) @derive(Copy)
+priv struct Engine {
     priv active: u64
     priv retained: u64
 }
@@ -28,7 +28,7 @@ extern service Bridge {
     priv fn allocate(size: u64) -> u64 = "malloc";
     priv fn free(address: u64) = "free";
     @indirect priv fn destroy(callback: u64, address: u64);
-    @indirect priv fn work(callback: u64, context: u64, source: u64, destination: u64,
+    @indirect priv fn work(callback: u64, context: u64, providers: u64, source: u64, destination: u64,
                            workers: u32) -> u32;
     @indirect priv fn claim(callback: u64, context: u64) -> u32;
 }
@@ -64,21 +64,28 @@ priv fn close_engine(mut state: Engine, release: (u64) -> ()) {
     if retained != 0 && retained != active { release(retained) }
 }
 
-@export("td_sample")
-pub fn sample(mut state: Engine, begin: bool, destroy: u64) -> u32 {
-    if !valid(state) { return 0 }
-    provide { std.Unsafe } {
-        provide { Bridge } {
-            transition(mut state, begin, { address => dispose(address, true, destroy) })
-        }
-    }
+priv fn provider_address(address: u64) -> u64 {
+    address + std.mem.size_of<Engine>()
 }
 
-@export("td_close")
-pub fn close(mut state: Engine, destroy: u64) {
+priv fn release_engine(address: u64, destroy: u64, drop_providers: u64)
+needs { std.Unsafe, Bridge } {
+    let state = std.ffi.Ptr.from_raw<Engine>(address).read()
+    close_engine(mut state, { generation => dispose(generation, true, destroy) })
+    Bridge.destroy(drop_providers, provider_address(address))
+    Bridge.free(address)
+}
+
+@export("td_sample")
+pub fn sample(address: u64, begin: bool, destroy: u64) -> u32 {
+    if address == 0 { return 0 }
     provide { std.Unsafe } {
         provide { Bridge } {
-            close_engine(mut state, { address => dispose(address, true, destroy) })
+            let state = std.ffi.Ptr.from_raw<Engine>(address).read()
+            if !valid(state) { return 0 }
+            let result = transition(mut state, begin, { generation => dispose(generation, true, destroy) })
+            std.ffi.MutPtr.from_raw<Engine>(address).write(state)
+            result
         }
     }
 }
@@ -126,19 +133,23 @@ requires valid(state) && available > 0
 }
 
 @export("td_execute")
-pub fn dispatch(mut state: Engine, operation: u32, available: u32, context: u64,
+pub fn dispatch(address: u64, operation: u32, available: u32, context: u64,
                 run: u64, finish: u64, size: u64, destroy: u64) -> u32 {
-    if !valid(state) || operation < READ || operation > DISCOVER || available == 0 || size == 0 { return 0 }
+    if address == 0 || operation < READ || operation > DISCOVER || available == 0 || size == 0 { return 0 }
     provide { std.Unsafe } {
         provide { Bridge } {
+            let state = std.ffi.Ptr.from_raw<Engine>(address).read()
+            if !valid(state) { return 0 }
+            let providers = provider_address(address)
             let Settlement { status, retired } = execute(mut state, operation, available,
                 { => Bridge.allocate(size) },
-                { source, destination, workers => Bridge.work(run, context, source, destination, workers) },
+                { source, destination, workers => Bridge.work(run, context, providers, source, destination, workers) },
                 { => Bridge.claim(finish, context) })
+            std.ffi.MutPtr.from_raw<Engine>(address).write(state)
             match move retired {
                 .Absent => (),
-                .Storage(address) => dispose(address, false, destroy),
-                .Ready(address) => dispose(address, true, destroy),
+                .Storage(storage) => dispose(storage, false, destroy),
+                .Ready(payload) => dispose(payload, true, destroy),
             }
             status
         }
