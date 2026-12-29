@@ -1,6 +1,8 @@
 namespace engine
 
 priv const LINEAGE_SHARED: u64 = 11
+priv const LINEAGE_STRUCTURAL_MOVE: u64 = 12
+priv const LINEAGE_STRUCTURAL_RENAME: u64 = 13
 
 extern service LineageSink {
     @indirect priv fn send(callback: u64, context: u64, current: u64, status: u64,
@@ -8,7 +10,7 @@ extern service LineageSink {
 }
 
 @export("td_resolve_lineage")
-pub fn td_resolve_lineage(prior: [LineageKey], current: [LineageKey], shared: [u8],
+pub fn td_resolve_lineage(prior: [LineageInput], current: [LineageInput], shared: [u8],
                           context: u64, emit: u64) -> u32 {
     if context == 0 || emit == 0 { return LINEAGE_INVALID }
     provide { std.Unsafe } {
@@ -20,12 +22,12 @@ pub fn td_resolve_lineage(prior: [LineageKey], current: [LineageKey], shared: [u
     }
 }
 
-priv fn resolve_lineage(prior: [LineageKey], current: [LineageKey], shared: [u8],
+priv fn resolve_lineage(prior: [LineageInput], current: [LineageInput], shared: [u8],
                         send: (u64, u64, u64, u64, [u64]) -> u32) -> u32 {
     if prior.len() > std.u64.MAX - current.len() { return LINEAGE_INVALID }
     if current.len() == 0 { return if shared.len() == 0 { 1 } else { LINEAGE_INVALID } }
     let rank_bound = prior.len() + current.len()
-    if rank_bound > std.u64.MAX / std.mem.size_of<LineageKey>() { return LINEAGE_INVALID }
+    if rank_bound > std.u64.MAX / std.mem.size_of<LineageInput>() { return LINEAGE_INVALID }
     if shared.len() == 0 {
         return deliver_lineage(prior, current, shared, [], rank_bound, send)
     }
@@ -34,7 +36,7 @@ priv fn resolve_lineage(prior: [LineageKey], current: [LineageKey], shared: [u8]
     // A single shared symbol excludes its entire prior file. Deleted and
     // renamed files are still candidates for fresh symbols.
     let shared_files = Vec.filled(rank_bound, false)
-    let fresh = Vec.new<LineageKey>()
+    let fresh = Vec.new<LineageInput>()
     for i in 0..current.len() {
         let key = current[i]
         if shared[i] > 1 || !lineage_ranks_in_bounds(key, rank_bound) { return LINEAGE_INVALID }
@@ -45,7 +47,7 @@ priv fn resolve_lineage(prior: [LineageKey], current: [LineageKey], shared: [u8]
         }
     }
     if fresh.is_empty() { return emit_lineage([], [], shared, [], send) }
-    let available = Vec.new<LineageKey>()
+    let available = Vec.new<LineageInput>()
     let ordinals = Vec.new<u64>()
     for i in 0..prior.len() {
         let key = prior[i]
@@ -62,7 +64,7 @@ priv fn prior_ordinal(index: u64, ordinals: [u64]) -> u64 {
     if index == std.u64.MAX || ordinals.len() == 0 { index } else { ordinals[index] }
 }
 
-priv fn deliver_lineage(prior: [LineageKey], fresh: [LineageKey], shared: [u8],
+priv fn deliver_lineage(prior: [LineageInput], fresh: [LineageInput], shared: [u8],
                         ordinals: [u64], rank_bound: u64,
                         send: (u64, u64, u64, u64, [u64]) -> u32) -> u32 {
     let decisions = Vec.filled(fresh.len(), LineageDecision {
@@ -77,6 +79,14 @@ priv fn deliver_lineage(prior: [LineageKey], fresh: [LineageKey], shared: [u8],
         return LINEAGE_INVALID
     }
     emit_lineage(decisions, links, shared, ordinals, send)
+}
+
+priv fn lineage_delivery_status(decision: LineageDecision) -> u64 {
+    if decision.count > 1 {
+        if decision.status == LINEAGE_MOVED.to_u64() { return LINEAGE_STRUCTURAL_MOVE }
+        if decision.status == LINEAGE_RENAMED.to_u64() { return LINEAGE_STRUCTURAL_RENAME }
+    }
+    decision.status
 }
 
 priv fn emit_lineage(decisions: [LineageDecision], links: [LineageLinks], shared: [u8],
@@ -107,7 +117,8 @@ priv fn emit_lineage(decisions: [LineageDecision], links: [LineageLinks], shared
             }
             at = if decision.status <= LINEAGE_CONTENT_ONLY.to_u64() { link.next_content } else { link.next_group }
         }
-        if send(i, decision.status, prior_ordinal(selected, ordinals), decision.count, alternatives) != 1 {
+        let status = lineage_delivery_status(decision)
+        if send(i, status, prior_ordinal(selected, ordinals), decision.count, alternatives) != 1 {
             return LINEAGE_INVALID
         }
         row += 1
@@ -117,15 +128,15 @@ priv fn emit_lineage(decisions: [LineageDecision], links: [LineageLinks], shared
 
 test "lineage delivery excludes shared files and remaps fresh chains in original order" {
     let prior = [
-        LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 },
-        LineageKey { identity: 1, content: 0, group: 1, name: 1, kind: 0, file: 1 },
-        LineageKey { identity: 2, content: 0, group: 2, name: 2, kind: 0, file: 0 },
-        LineageKey { identity: 3, content: 0, group: 3, name: 2, kind: 0, file: 2 },
+        LineageInput { identity: 0, content: 0, name: 0, kind: 0, file: 0 },
+        LineageInput { identity: 1, content: 0, name: 1, kind: 0, file: 1 },
+        LineageInput { identity: 2, content: 0, name: 2, kind: 0, file: 0 },
+        LineageInput { identity: 3, content: 0, name: 2, kind: 0, file: 2 },
     ]
     let current = [
         prior[0],
-        LineageKey { identity: 4, content: 0, group: 4, name: 2, kind: 0, file: 3 },
-        LineageKey { identity: 5, content: 0, group: 5, name: 3, kind: 0, file: 4 },
+        LineageInput { identity: 4, content: 0, name: 2, kind: 0, file: 3 },
+        LineageInput { identity: 5, content: 0, name: 3, kind: 0, file: 4 },
     ]
     let seen = 0u64
     let result = resolve_lineage(prior, current, [1u8, 0, 0], { i, status, selected, count, alternatives =>
@@ -134,7 +145,7 @@ test "lineage delivery excludes shared files and remaps fresh chains in original
         if i == 0 {
             assert status == 11 && selected == std.u64.MAX && count == 1 && alternatives.len() == 0
         } else if i == 1 {
-            assert status == 4 && selected == 3 && count == 2
+            assert status == 12 && selected == 3 && count == 2
             assert alternatives.len() == 1 && alternatives[0] == 1
         } else {
             assert status == 7 && selected == 1 && count == 1 && alternatives.len() == 0
@@ -144,8 +155,65 @@ test "lineage delivery excludes shared files and remaps fresh chains in original
     assert result == 1 && seen == current.len()
 }
 
+test "lineage delivery distinguishes groups by file, name and kind across generations" {
+    let prior = [
+        LineageInput { identity: 0, content: 0, name: 0, kind: 0, file: 0 },
+        LineageInput { identity: 1, content: 1, name: 0, kind: 0, file: 1 },
+        LineageInput { identity: 2, content: 2, name: 1, kind: 0, file: 0 },
+        LineageInput { identity: 3, content: 3, name: 0, kind: 1, file: 0 },
+    ]
+    let current = [
+        LineageInput { identity: 4, content: 4, name: 1, kind: 0, file: 0 },
+        LineageInput { identity: 5, content: 5, name: 0, kind: 1, file: 0 },
+        LineageInput { identity: 6, content: 6, name: 0, kind: 0, file: 1 },
+        LineageInput { identity: 7, content: 7, name: 0, kind: 0, file: 0 },
+    ]
+    let expected = [2u64, 3, 1, 0]
+    let seen = 0u64
+    assert resolve_lineage(prior, current, [], { i, status, selected, count, alternatives =>
+        assert i == seen && status == 9 && selected == expected[i]
+        assert count == 1 && alternatives.len() == 0
+        seen += 1
+        1
+    }) == 1
+    assert seen == current.len()
+}
+
+test "lineage delivery marks moves and renames exact only for a single remaining content candidate" {
+    let prior = [
+        LineageInput { identity: 0, content: 0, name: 0, kind: 0, file: 0 },
+        LineageInput { identity: 1, content: 0, name: 1, kind: 0, file: 1 },
+        LineageInput { identity: 2, content: 1, name: 2, kind: 0, file: 2 },
+        LineageInput { identity: 3, content: 1, name: 3, kind: 0, file: 3 },
+    ]
+    let current = [
+        LineageInput { identity: 4, content: 0, name: 1, kind: 0, file: 4 },
+        LineageInput { identity: 5, content: 0, name: 4, kind: 0, file: 0 },
+        LineageInput { identity: 6, content: 1, name: 4, kind: 0, file: 2 },
+        LineageInput { identity: 7, content: 1, name: 3, kind: 0, file: 4 },
+    ]
+    let seen = 0u64
+    assert resolve_lineage(prior, current, [], { i, status, selected, count, alternatives =>
+        assert i == seen
+        seen += 1
+        if i == 0 {
+            assert status == 12 && selected == 1 && count == 2
+            assert alternatives.len() == 1 && alternatives[0] == 0
+        } else if i == 1 {
+            assert status == 5 && selected == 0 && count == 1 && alternatives.len() == 0
+        } else if i == 2 {
+            assert status == 13 && selected == 2 && count == 2
+            assert alternatives.len() == 1 && alternatives[0] == 3
+        } else {
+            assert status == 4 && selected == 3 && count == 1 && alternatives.len() == 0
+        }
+        1
+    }) == 1
+    assert seen == current.len()
+}
+
 test "lineage delivery rejects invalid masks before sending and stops on refusal" {
-    let key = LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 }
+    let key = LineageInput { identity: 0, content: 0, name: 0, kind: 0, file: 0 }
     let seen = 0u64
     assert resolve_lineage([], [key], [1u8, 0], { _, _, _, _, _ => seen += 1; 1 }) == 0
     assert resolve_lineage([], [key], [2u8], { _, _, _, _, _ => seen += 1; 1 }) == 0
@@ -156,11 +224,11 @@ test "lineage delivery rejects invalid masks before sending and stops on refusal
 
 test "incremental preclaims preserve the entire prior group for count mismatches" {
     let prior = [
-        LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 },
-        LineageKey { identity: 1, content: 1, group: 0, name: 0, kind: 0, file: 0 },
+        LineageInput { identity: 0, content: 0, name: 0, kind: 0, file: 0 },
+        LineageInput { identity: 1, content: 1, name: 0, kind: 0, file: 0 },
     ]
     let current = [
-        LineageKey { identity: 2, content: 2, group: 0, name: 0, kind: 0, file: 0 },
+        LineageInput { identity: 2, content: 2, name: 0, kind: 0, file: 0 },
         prior[0],
     ]
     assert resolve_lineage(prior, current, [0u8, 0], { i, status, selected, count, alternatives =>

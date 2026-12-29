@@ -27,7 +27,7 @@ priv struct LineageLinks {
     consumed_at: u64
 }
 
-priv fn plan_lineage(prior: [LineageKey], current: [LineageKey], exact_first: u32, rank_bound: u64,
+priv fn plan_lineage(prior: [LineageInput], current: [LineageInput], exact_first: u32, rank_bound: u64,
                           mut decisions: [LineageDecision], mut links: [LineageLinks]) -> u32 {
     if exact_first > 1 || decisions.len() != current.len() || links.len() != prior.len() {
         return LINEAGE_INVALID
@@ -52,7 +52,7 @@ priv fn plan_lineage(prior: [LineageKey], current: [LineageKey], exact_first: u3
             decisions[i] = exact_lineage(exact, prior[exact].content == symbol.content)
             links[exact].consumed_at = 0
         } else {
-            sizes[symbol.group] += 1
+            sizes[index.current_group[i]] += 1
         }
     }
 
@@ -65,7 +65,8 @@ priv fn plan_lineage(prior: [LineageKey], current: [LineageKey], exact_first: u3
         let decision = if exact != std.u64.MAX && links[exact].consumed_at == std.u64.MAX {
             exact_lineage(exact, prior[exact].content == symbol.content)
         } else {
-            resolve_lineage_evidence(prior, symbol, index, links, sizes[symbol.group],
+            let group = index.current_group[i]
+            resolve_lineage_evidence(prior, symbol, index, links, group, sizes[group],
                                      mut eligibility, mut candidates)
         }
         decisions[i] = decision
@@ -81,8 +82,8 @@ priv fn exact_lineage(selected: u64, unchanged: bool) -> LineageDecision {
     LineageDecision { status: choice.status.to_u64(), selected, head: std.u64.MAX, count: 1 }
 }
 
-priv fn resolve_lineage_evidence(prior: [LineageKey], symbol: LineageKey, index: LineageIndex,
-                                 links: [LineageLinks], current_size: u64,
+priv fn resolve_lineage_evidence(prior: [LineageInput], symbol: LineageInput, index: LineageIndex,
+                                 links: [LineageLinks], group_id: u64, current_size: u64,
                                  mut eligibility: Vec<u8>, mut candidates: Vec<u64>) -> LineageDecision {
     eligibility.clear()
     candidates.clear()
@@ -109,8 +110,8 @@ priv fn resolve_lineage_evidence(prior: [LineageKey], symbol: LineageKey, index:
         }
     }
 
-    let group = index.group[symbol.group]
-    let total = index.sizes[symbol.group]
+    let group = index.group[group_id]
+    let total = index.sizes[group_id]
     let eligible = 0u64
     let candidate = std.u64.MAX
     at = group
@@ -238,7 +239,7 @@ test "lineage choice applies content, count, and qualified-structure precedence"
 test "lineage choice refuses malformed evidence" {
     let decisions = [LineageDecision { status: 0, selected: 0, head: 0, count: 0 }]
     let links = [LineageLinks { next_content: 0, next_group: 0, consumed_at: 0 }]
-    let key = LineageKey { identity: 0, content: 0, group: 0, name: 0, kind: 0, file: 0 }
+    let key = LineageInput { identity: 0, content: 0, name: 0, kind: 0, file: 0 }
     assert plan_lineage([key], [], 0, 1, mut decisions, mut links) == LINEAGE_INVALID
     assert plan_lineage([], [key], 0, 1, mut decisions, mut links) == LINEAGE_INVALID
     assert plan_lineage([key], [key], 2, 2, mut decisions, mut links) == LINEAGE_INVALID

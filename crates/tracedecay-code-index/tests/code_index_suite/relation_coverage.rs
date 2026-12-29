@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
-use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
+use tracedecay_domain::{RelationEdgeKindV1, SourceSpan, SymbolOccurrenceId};
 
 use crate::cross_file_import_calls::publish_fixture_tree;
 use crate::support::unbound_calls_naming;
@@ -313,6 +313,52 @@ export function unsupported(worker: Worker) { worker.staticOnly(); }
     assert!(!graph.callees_partial("receiver.ts::run"));
     assert!(graph.callers("receiver.ts::Worker::staticOnly").is_empty());
     assert!(graph.callees_partial("receiver.ts::unsupported"));
+}
+
+#[test]
+fn typescript_receiver_proof_requires_the_exact_retained_call_span() {
+    // The multiline call retains only the member token as evidence. Its
+    // full receiver span must not borrow proof from the adjacent call.
+    let source = r#"class Worker { execute() {} }
+async function make(): Promise<Worker> { return new Worker(); }
+export async function run() {
+  const worker = await make();
+  worker.execute();
+  worker
+    .execute();
+}
+"#;
+    let graph = sealed_graph_of(&[("receiver.ts", source)]);
+    let caller = graph.symbol("receiver.ts::run");
+    let target = graph.symbol("receiver.ts::Worker::execute");
+    let calls = graph
+        .generation
+        .edges()
+        .iter()
+        .filter(|edge| {
+            edge.kind == RelationEdgeKindV1::Calls
+                && edge.from_occurrence == caller
+                && edge.to_occurrence == target
+        })
+        .map(|edge| edge.evidence_span)
+        .collect::<Vec<_>>();
+    let gaps = graph
+        .generation
+        .unresolved_calls()
+        .iter()
+        .filter(|gap| gap.kind == RelationEdgeKindV1::Calls && gap.from_occurrence == caller)
+        .map(|gap| gap.evidence_span)
+        .collect::<Vec<_>>();
+    let last_span = |text: &str| {
+        let start_byte = source.rfind(text).unwrap() as u64;
+        SourceSpan {
+            start_byte,
+            end_byte: start_byte + text.len() as u64,
+        }
+    };
+    assert_eq!(calls, [last_span("worker.execute")]);
+    assert_eq!(gaps, [last_span("execute")]);
+    assert_eq!(graph.callers("receiver.ts::make"), ["receiver.ts::run"]);
 }
 
 const NAMESPACES_TS: &str = r#"export function formatEvent(e: string): string {

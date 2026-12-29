@@ -42,6 +42,7 @@ mod error_terms;
 mod fold;
 mod plan;
 mod prefix;
+mod reference_sites;
 mod symbols;
 
 use fold::attribute_whitespace_only_windows;
@@ -1037,19 +1038,8 @@ impl DeterministicCodeChunker {
             &result.unresolved_refs,
             &symbol_rows,
             &artifact.imports,
-            &typescript_types,
-        );
-        let unresolved_calls = unresolved_references
-            .iter()
-            .filter(|reference| reference.kind == RelationEdgeKindV1::Calls)
-            .map(|reference| (&reference.from_occurrence, reference.evidence_span))
-            .collect::<BTreeSet<_>>();
-        typescript_types.retain(|row| match &row.row {
-            TypeScriptTypeRowV1::ReceiverCall { span, .. } => {
-                unresolved_calls.contains(&(&row.occurrence, *span))
-            }
-            _ => true,
-        });
+            &mut typescript_types,
+        )?;
         if cancellation.is_cancelled() {
             return Err(ChunkingFailureV1::Cancelled);
         }
@@ -1834,11 +1824,14 @@ fn resolve_file_references(
     unresolved: &[UnresolvedRef],
     symbols: &[SymbolRow],
     imports: &[ExtractedImportEvidenceV1],
-    typescript_types: &[CodeIndexTypeScriptTypeRowV1],
-) -> (
-    Vec<CanonicalRelationEdgeV1>,
-    Vec<CodeIndexUnresolvedReferenceV1>,
-) {
+    typescript_types: &mut Vec<CodeIndexTypeScriptTypeRowV1>,
+) -> Result<
+    (
+        Vec<CanonicalRelationEdgeV1>,
+        Vec<CodeIndexUnresolvedReferenceV1>,
+    ),
+    ChunkingFailureV1,
+> {
     // A TypeScript import binds one exact module and name, so a ubiquitous
     // name (`format`, `parse`, `get`) imported explicitly is still a real
     // cross-file candidate; only name-only binding needs the blocklist.
@@ -1995,7 +1988,7 @@ fn resolve_file_references(
         HashSet::new()
     };
     let mut resolved = Vec::new();
-    let mut resolved_sites = BTreeSet::new();
+    let mut resolved_sites = reference_sites::ResolvedSites::default();
     let mut retained = Vec::new();
     // A receiver call is gap evidence only; one site per caller and callee
     // spelling is all of it, so a minified loop does not retain thousands.
@@ -2133,7 +2126,7 @@ fn resolve_file_references(
                 };
                 let site = reference_evidence_span(source, offsets, &references_by_site, reference);
                 if let Some(span) = site {
-                    resolved_sites.insert((from.occurrence.clone(), kind, span));
+                    resolved_sites.record(&from.occurrence, kind, span);
                 }
                 let evidence_span = site.unwrap_or(from.span);
                 for target in &compatible {
@@ -2179,14 +2172,8 @@ fn resolve_file_references(
     // and as a type-qualified call. A proved edge covers that exact call site;
     // keeping the receiver form would falsely report a missing caller there.
     // Sites whose name was not found in the text have no span to compare.
-    retained.retain(|reference| {
-        !resolved_sites.contains(&(
-            reference.from_occurrence.clone(),
-            reference.kind,
-            reference.evidence_span,
-        ))
-    });
-    (resolved, retained)
+    reference_sites::filter(resolved_sites, &mut retained, typescript_types)?;
+    Ok((resolved, retained))
 }
 
 /// The retained cross-file form of one reference the file could not bind, or
@@ -5046,6 +5033,49 @@ pub fn real_symbol() {}
     }
 
     #[test]
+    fn dotted_duplicate_covers_only_an_exact_site_even_without_a_recursive_edge() {
+        let source = "fn work() { item.work(); }";
+        let enclosing = SourceSpan {
+            start_byte: 0,
+            end_byte: source.len() as u64,
+        };
+        let caller = fixture_function_row(source, "node.work", "sym.work", "work", 'a', enclosing);
+        let reference = |name: &str, column| UnresolvedRef {
+            from_node_id: caller.node_id.clone(),
+            reference_name: name.to_owned(),
+            reference_kind: EdgeKind::Calls,
+            line: 0,
+            column,
+            file_path: "src/lib.rs".to_owned(),
+            unmodeled_import: None,
+            argument_count: None,
+        };
+        let exact = source.rfind("work").unwrap() as u32;
+        let references = [
+            reference("item.work", exact),
+            reference("work", exact),
+            reference("item.work", 0),
+            reference("work", 0),
+        ];
+
+        let (edges, retained) = resolve_file_references(
+            "rust",
+            source,
+            &[0],
+            &references,
+            &[caller],
+            &[],
+            &mut Vec::new(),
+        )
+        .unwrap();
+
+        assert!(edges.is_empty());
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].reference_name, "item.work");
+        assert_eq!(retained[0].evidence_span, enclosing);
+    }
+
+    #[test]
     fn qualified_reference_siblings_keep_their_exact_token_spans() {
         let source = "pub fn caller() { crate::target(); }\n";
         let caller = fixture_function_row(
@@ -5090,8 +5120,9 @@ pub fn real_symbol() {}
             &references,
             &[caller],
             &[],
-            &[],
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
 
         assert!(resolved.is_empty());
         assert_eq!(retained.len(), 2);
@@ -5164,8 +5195,9 @@ pub fn real_symbol() {}
             &[reference],
             &[implementor, enum_variant, trait_target],
             &[],
-            &[],
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].kind, RelationEdgeKindV1::Implements);
         assert_eq!(resolved[0].to_occurrence, trait_occurrence);
@@ -5227,8 +5259,9 @@ pub fn real_symbol() {}
             &artifact.result.unresolved_refs,
             &symbol_rows,
             &[],
-            &[],
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
 
         assert!(
             !resolved
@@ -5303,8 +5336,9 @@ pub fn real_symbol() {}
             std::slice::from_ref(&reference),
             &symbols,
             &[],
-            &[],
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].to_occurrence, right_occurrence);
         assert!(retained.is_empty());
@@ -5320,8 +5354,9 @@ pub fn real_symbol() {}
             &[missing_namespace],
             &symbols[..2],
             &[],
-            &[],
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert!(
             resolved.is_empty(),
             "an explicit missing namespace must not bind a unique local short name"
@@ -5338,8 +5373,9 @@ pub fn real_symbol() {}
             &[ambiguous],
             &symbols,
             &[],
-            &[],
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert!(resolved.is_empty());
         assert_eq!(
             retained

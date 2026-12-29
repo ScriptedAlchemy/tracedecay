@@ -203,6 +203,38 @@ fn same_name_precedes_same_file_and_consumes_each_content_prior_once() {
 }
 
 #[test]
+fn same_file_rename_with_other_content_matches_is_structural() {
+    let prior = index(
+        1,
+        vec![
+            symbol("symbol.prior.c", 'c', "crate::third", '3', '0'),
+            symbol("symbol.prior.b", 'b', "crate::old", '2', '0'),
+            symbol("symbol.prior.a", 'a', "crate::first", '1', '0'),
+        ],
+    );
+    let current = index(
+        2,
+        vec![symbol("symbol.current", 'd', "crate::new", '2', '0')],
+    );
+
+    let candidates = SymbolLineageResolver::new()
+        .resolve(&prior, &current)
+        .unwrap();
+
+    assert_eq!(candidates.len(), 1);
+    let renamed = &candidates[0];
+    assert_eq!(renamed.prior_occurrence.as_str(), "symbol.prior.b");
+    assert_eq!(renamed.kind, LineageKindV1::Renamed);
+    assert_eq!(renamed.method, LineageMethodV1::ContentDigestMatch);
+    assert_eq!(renamed.confidence, LineageConfidenceKindV1::Structural);
+    assert_eq!(
+        renamed.alternatives,
+        ["symbol.prior.a", "symbol.prior.c"].map(id::<SymbolOccurrenceId>)
+    );
+    assert!(renamed.abstention.is_none());
+}
+
+#[test]
 fn earlier_content_match_consumes_the_prior_of_a_later_exact_match() {
     let prior = index(1, vec![symbol("symbol.prior", 'a', "crate::old", 'f', '0')]);
     let current = index(

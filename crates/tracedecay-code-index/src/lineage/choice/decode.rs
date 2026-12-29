@@ -85,18 +85,21 @@ impl<'a> Sink<'a> {
                 Method::ExactIdentityTuple,
                 Confidence::Exact,
             ),
-            4 | 5 if count == n => (
-                if status == 4 {
-                    Kind::Moved
-                } else {
-                    Kind::Renamed
-                },
+            4 if n == 1 && count == 1 => {
+                (Kind::Moved, Method::ContentDigestMatch, Confidence::Exact)
+            }
+            5 if n == 1 && count == 1 => {
+                (Kind::Renamed, Method::ContentDigestMatch, Confidence::Exact)
+            }
+            12 if n > 1 && count == n => (
+                Kind::Moved,
                 Method::ContentDigestMatch,
-                if n == 1 {
-                    Confidence::Exact
-                } else {
-                    Confidence::Structural
-                },
+                Confidence::Structural,
+            ),
+            13 if n > 1 && count == n => (
+                Kind::Renamed,
+                Method::ContentDigestMatch,
+                Confidence::Structural,
             ),
             9 if n == 1 && count == 1 => (
                 Kind::StructuralContinuity,
@@ -213,4 +216,69 @@ pub(super) unsafe extern "C" fn receive(
         Err(_) => sink.error = Some(contract("lineage evidence construction panicked")),
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LineageResolutionErrorV1, Sink, receive};
+    use crate::lineage::tests::move_and_rename_indexes;
+
+    fn deliver(
+        sink: &mut Sink<'_>,
+        row: u64,
+        status: u64,
+        selected: u64,
+        count: u64,
+        others: &[u64],
+    ) -> u32 {
+        // SAFETY: The sink is exclusively borrowed and the slice lives through the callback.
+        unsafe {
+            receive(
+                std::ptr::from_mut(sink) as usize,
+                row,
+                status,
+                selected,
+                count,
+                others.as_ptr(),
+                others.len(),
+            )
+        }
+    }
+
+    #[test]
+    fn malformed_decision_refuses_retries_and_discards_the_prefix() {
+        let (prior, current) = move_and_rename_indexes();
+        let none: &[u64] = &[];
+        let alternative: &[u64] = &[0];
+        for (status, selected, count, others) in [
+            (11, u64::MAX, 1, none),
+            (4, 1, 2, alternative),
+            (5, 1, 2, alternative),
+            (5, 1, 1, alternative),
+            (12, 1, 1, none),
+            (13, 1, 1, none),
+            (13, 1, 2, none),
+        ] {
+            let mut sink = Sink::new(&prior, &current, &[]);
+            assert_eq!(deliver(&mut sink, 0, 4, 0, 1, &[]), 1);
+            assert_eq!(deliver(&mut sink, 1, status, selected, count, others), 0);
+            assert_eq!(deliver(&mut sink, 1, 5, 1, 1, &[]), 0);
+            assert!(matches!(
+                sink.finish(1, 0),
+                Err(LineageResolutionErrorV1::Contract(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn trap_discards_even_a_complete_delivery() {
+        let (prior, current) = move_and_rename_indexes();
+        let mut sink = Sink::new(&prior, &current, &[]);
+        assert_eq!(deliver(&mut sink, 0, 4, 0, 1, &[]), 1);
+        assert_eq!(deliver(&mut sink, 1, 5, 1, 1, &[]), 1);
+        assert!(matches!(
+            sink.finish(1, 1),
+            Err(LineageResolutionErrorV1::Contract(_))
+        ));
+    }
 }

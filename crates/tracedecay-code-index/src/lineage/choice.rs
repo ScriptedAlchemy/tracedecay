@@ -1,7 +1,6 @@
 //! Typed boundary to Blood's batch symbol-lineage resolver.
 
 use std::collections::HashMap;
-use std::hash::Hash;
 
 use super::{
     GenerationSymbolIndexV1, LineageResolutionErrorV1, LineageSymbolRecordV1,
@@ -15,7 +14,6 @@ use decode::{Sink, receive};
 struct Key {
     identity: u64,
     content: u64,
-    group: u64,
     name: u64,
     kind: u64,
     file: u64,
@@ -45,27 +43,24 @@ fn contract(message: impl Into<String>) -> LineageResolutionErrorV1 {
 struct Ranks<'a> {
     identity: HashMap<&'a str, u64>,
     content: HashMap<&'a str, u64>,
-    group: HashMap<(&'a str, &'a str, &'a str), u64>,
     name: HashMap<&'a str, u64>,
     kind: HashMap<&'a str, u64>,
     file: HashMap<&'a str, u64>,
 }
 
-fn intern<K: Eq + Hash>(ranks: &mut HashMap<K, u64>, key: K) -> u64 {
+fn intern<'a>(ranks: &mut HashMap<&'a str, u64>, key: &'a str) -> u64 {
     let next = ranks.len() as u64;
     *ranks.entry(key).or_insert(next)
 }
 
 impl<'a> Ranks<'a> {
     fn key(&mut self, symbol: &'a LineageSymbolRecordV1) -> Key {
-        let group @ (file, name, kind) = symbol.group_key();
         Key {
             identity: intern(&mut self.identity, symbol.identity.as_str()),
             content: intern(&mut self.content, symbol.content_digest.as_str()),
-            group: intern(&mut self.group, group),
-            name: intern(&mut self.name, name),
-            kind: intern(&mut self.kind, kind),
-            file: intern(&mut self.file, file),
+            name: intern(&mut self.name, symbol.qualified_name.as_str()),
+            kind: intern(&mut self.kind, symbol.kind.as_str()),
+            file: intern(&mut self.file, symbol.file_identity.as_str()),
         }
     }
 }

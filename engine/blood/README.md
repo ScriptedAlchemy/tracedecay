@@ -154,6 +154,14 @@ Applying the occurrence permutation resets each ordinal to its own
 position. Blood reuses the same buffer for the identity check. Rust
 compares the typed keys and swaps the existing record handles.
 
+Rust resolves names within each file and computes source spans.
+[Reference filtering](reference_sites.blood) suppresses a cross-file
+candidate only when a resolved reference has the same caller occurrence,
+relation kind, and exact byte span. Blood keeps a TypeScript `ReceiverCall`
+row only if an unresolved call remains at that caller and span. Rust
+validates and applies both row masks before cross-file resolution.
+Other TypeScript rows stay unchanged.
+
 [Call-site evidence](call_sites.blood) combines references and bound calls
 at the same caller and byte span. A receiver requires one qualified
 candidate with the same member and a name-resolved edge at the exact
@@ -162,14 +170,21 @@ spellings match. Rust validates the references, assigns per-file ordinals
 and combines the reported gaps with those from the module resolvers.
 
 [Lineage](lineage.blood) resolves a generation in canonical occurrence order.
-Rust lends exact ranks for the typed keys. Blood [indexes the ancestors](lineage_index.blood),
-excludes shared files, counts qualified groups and consumes each selected
-ancestor once. A unique qualified name takes precedence over a same-file
-rename. Abstentions consume nothing. Blood [delivers alternatives](lineage_delivery.blood)
-in prior occurrence order, reusing one buffer across decisions. Rust binds
-ordinals to occurrence IDs and computes the canonical evidence digest.
-An abstention uses the first alternative as its representative and omits
-the ancestor from the digest.
+Rust ranks each key field across both generations. Blood
+[groups symbols](lineage_index.blood) by file identity, qualified name,
+and symbol kind. It excludes shared files when it selects ancestors for
+fresh symbols and consumes each selected ancestor once. Among content
+matches of the same kind, a unique qualified name match takes precedence
+over a same-file rename.
+
+Blood [assigns confidence](lineage_delivery.blood) to moves and renames.
+A single remaining content match gives `Exact` confidence. A selection
+with alternatives gives `Structural` confidence. Blood reuses one buffer
+to return alternatives in prior occurrence order. An abstention consumes
+no ancestor and uses the first candidate as its representative.
+Rust validates each decision, maps ordinals to occurrence IDs, and computes
+the canonical evidence digest. For abstentions, Rust omits the ancestor
+from the digest.
 
 [Parse eviction](parse_eviction.blood) keeps the newest suffix of older
 documents that fits beside the incoming document under both limits.

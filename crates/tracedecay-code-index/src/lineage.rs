@@ -174,18 +174,6 @@ where
     Option::deserialize(deserializer)
 }
 
-impl LineageSymbolRecordV1 {
-    /// The qualified-structure group key: identity minus the same-name
-    /// occurrence index.
-    fn group_key(&self) -> (&str, &str, &str) {
-        (
-            self.file_identity.as_str(),
-            self.qualified_name.as_str(),
-            self.kind.as_str(),
-        )
-    }
-}
-
 /// Immutable symbol handles. A clone shares the allocation with its generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SymbolRows(Arc<Records<Arc<LineageSymbolRecordV1>>>);
@@ -498,8 +486,7 @@ mod tests {
         assert!(error.to_string().contains("missing field `docstring`"));
     }
 
-    #[test]
-    fn content_match_classifies_moved_and_renamed() {
+    pub(super) fn move_and_rename_indexes() -> (GenerationSymbolIndexV1, GenerationSymbolIndexV1) {
         let prior = index(
             generation(1),
             vec![
@@ -516,6 +503,12 @@ mod tests {
                 record("sym.c2", 'd', "crate::new_name", "function", 'f', '1'),
             ],
         );
+        (prior, current)
+    }
+
+    #[test]
+    fn content_match_classifies_moved_and_renamed() {
+        let (prior, current) = move_and_rename_indexes();
         let candidates = resolver().resolve(&prior, &current).expect("resolution");
         assert_eq!(candidates.len(), 2);
 
@@ -602,12 +595,12 @@ mod tests {
     }
 
     #[test]
-    fn shared_name_disambiguates_content_matches_with_alternatives_recorded() {
+    fn unique_name_or_file_disambiguates_content_matches_with_alternatives_recorded() {
         let prior = index(
             generation(1),
             vec![
                 record("sym.p1", 'a', "crate::same", "function", 'f', '0'),
-                record("sym.p2", 'b', "crate::other", "function", 'f', '0'),
+                record("sym.p2", 'b', "crate::other", "function", 'e', '0'),
             ],
         );
         // Same body, same name as one prior, different file: a moved
@@ -626,6 +619,21 @@ mod tests {
         assert_eq!(moved.alternatives.len(), 1);
         assert_eq!(moved.alternatives[0].as_str(), "sym.p2");
         assert!(moved.abstention.is_none());
+
+        let renamed = index(
+            generation(3),
+            vec![record("sym.c2", 'd', "crate::new", "function", 'e', '0')],
+        );
+        let candidates = resolver().resolve(&prior, &renamed).expect("resolution");
+        assert_eq!(candidates.len(), 1);
+        let renamed = &candidates[0];
+        assert_eq!(renamed.kind, LineageKindV1::Renamed);
+        assert_eq!(renamed.method, LineageMethodV1::ContentDigestMatch);
+        assert_eq!(renamed.confidence, LineageConfidenceKindV1::Structural);
+        assert_eq!(renamed.prior_occurrence.as_str(), "sym.p2");
+        assert_eq!(renamed.alternatives.len(), 1);
+        assert_eq!(renamed.alternatives[0].as_str(), "sym.p1");
+        assert!(renamed.abstention.is_none());
     }
 
     #[test]

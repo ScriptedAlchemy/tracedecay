@@ -1,0 +1,104 @@
+namespace engine
+
+// Caller and kind are file-local ranks. Only the call kind has a fixed rank.
+@repr(C) @derive(Copy, Eq, Hash)
+pub struct ReferenceSite {
+    caller: u64
+    kind: u64
+    start: u64
+    end: u64
+}
+
+priv const REFERENCE_CALL: u64 = 0
+
+@export("td_reference_sites")
+pub fn td_reference_sites(resolved: [ReferenceSite], retained: [ReferenceSite],
+                          receivers: [ReferenceSite], mut keep: [u8], mut keep_receivers: [u8]) -> u32 {
+    if keep.len() != retained.len() || keep_receivers.len() != receivers.len() { return 0 }
+    for site in receivers {
+        if site.kind != REFERENCE_CALL || site.start > site.end { return 0 }
+    }
+    for site in retained {
+        if site.start > site.end { return 0 }
+    }
+    let covered = Set.new<ReferenceSite>()
+    for site in resolved {
+        if site.start > site.end { return 0 }
+        covered.insert(site)
+    }
+
+    // A receiver needs an unresolved call after suppression. Duplicate evidence
+    // shares membership, but each input row still gets its own decision.
+    let calls = Set.new<ReferenceSite>()
+    for i in 0..retained.len() {
+        let site = retained[i]
+        let unresolved = !covered.contains(site)
+        keep[i] = if unresolved { 1 } else { 0 }
+        if unresolved && site.kind == REFERENCE_CALL && receivers.len() != 0 {
+            calls.insert(site)
+        }
+    }
+    for i in 0..receivers.len() {
+        keep_receivers[i] = if calls.contains(receivers[i]) { 1 } else { 0 }
+    }
+    1
+}
+
+test "only exact resolved sites suppress references and their receivers" {
+    let bound = ReferenceSite { caller: 0, kind: 0, start: 4, end: 8 }
+    let caller = ReferenceSite { caller: 1, kind: 0, start: 4, end: 8 }
+    let kind = ReferenceSite { caller: 0, kind: 1, start: 4, end: 8 }
+    let start = ReferenceSite { caller: 0, kind: 0, start: 5, end: 8 }
+    let end = ReferenceSite { caller: 0, kind: 0, start: 4, end: 9 }
+    let retained = [bound, caller, kind, start, bound, end, caller]
+    let receivers = [caller, bound, end, caller, start, bound]
+    let keep = [2u8; 7]
+    let keep_receivers = [2u8; 6]
+    assert td_reference_sites([bound, bound], retained, receivers, mut keep, mut keep_receivers) == 1
+    assert keep == [0u8, 1, 1, 1, 0, 1, 1]
+    assert keep_receivers == [1u8, 0, 1, 1, 1, 0]
+}
+
+test "a resolved non-call suppresses only its own kind without receiver rows" {
+    let call = ReferenceSite { caller: 0, kind: 0, start: 4, end: 8 }
+    let other = ReferenceSite { caller: 0, kind: 1, start: 4, end: 8 }
+    let keep = [2u8; 2]
+    let empty = Vec.new<u8>()
+    assert td_reference_sites([other], [call, other], [], mut keep, mut empty) == 1
+    assert keep == [1u8, 0]
+}
+
+test "an empty call span matches exactly and a non-call cannot retain a receiver" {
+    let call = ReferenceSite { caller: 0, kind: 0, start: 5, end: 5 }
+    let other = ReferenceSite { caller: 1, kind: 1, start: 5, end: 5 }
+    let receiver = ReferenceSite { caller: 1, kind: 0, start: 5, end: 5 }
+    let keep = [0u8; 2]
+    let keep_receivers = [1u8; 2]
+    assert td_reference_sites([], [call, other], [receiver, call], mut keep, mut keep_receivers) == 1
+    assert keep == [1u8, 1] && keep_receivers == [0u8, 1]
+}
+
+test "empty reference batches succeed and unmatched receivers are removed" {
+    let keep = Vec.new<u8>()
+    let empty = Vec.new<u8>()
+    assert td_reference_sites([], [], [], mut keep, mut empty) == 1
+    let receiver = ReferenceSite { caller: 0, kind: 0, start: 0, end: 1 }
+    let mask = [1u8]
+    assert td_reference_sites([], [], [receiver], mut keep, mut mask) == 1
+    assert mask[0] == 0
+}
+
+test "invalid reference batches leave both masks untouched" {
+    let call = ReferenceSite { caller: 0, kind: 0, start: 2, end: 3 }
+    let reversed = ReferenceSite { caller: 0, kind: 0, start: 3, end: 2 }
+    let other = ReferenceSite { caller: 0, kind: 1, start: 2, end: 3 }
+    let keep = [2u8]
+    let mask = [2u8]
+    assert td_reference_sites([], [], [call], mut keep, mut mask) == 0
+    assert td_reference_sites([], [call], [call, call], mut keep, mut mask) == 0
+    assert td_reference_sites([reversed], [call], [call], mut keep, mut mask) == 0
+    assert td_reference_sites([], [reversed], [call], mut keep, mut mask) == 0
+    assert td_reference_sites([], [call], [reversed], mut keep, mut mask) == 0
+    assert td_reference_sites([], [call], [other], mut keep, mut mask) == 0
+    assert keep[0] == 2 && mask[0] == 2
+}
