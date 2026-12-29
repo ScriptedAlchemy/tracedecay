@@ -69,9 +69,10 @@ impl verify.Model<u64, u64> for Publication {
 
 priv fn publication_step(s: u64) -> Option<u64> {
     let state = Engine { active: 1, retained: 2 }
-    let flags = (if s & CLAIMED != 0 { 1u32 } else { 0 }) | (if s & EXPIRED != 0 { 2u32 } else { 0 })
+    let claim = if s & CLAIMED != 0 { 1u32 } else { 2 }
+    let elapsed = if s & EXPIRED != 0 { 30000u64 } else { 29999 }
     let Settlement { status, retired } = execute(mut state, INDEX, 1, { => 3 },
-        { _, _, _ => if s & BUILT != 0 { 1 } else { 0 } }, { => flags })
+        { _, _, _ => if s & BUILT != 0 { 1 } else { 0 } }, { ok => complete(claim, elapsed, ok) })
     let disposal = match move retired {
         .Absent => 0u64,
         .Storage(address) => address,
@@ -110,11 +111,11 @@ test "sample replacement and close release every initialized allocation exactly 
     let freed = Vec.new<u64>()
     assert transition(mut state, true, { address => freed.push(address) }) == 1
     assert transition(mut state, true, { address => freed.push(address) }) == 0
-    let Settlement { status, retired } = execute(mut state, READ, 1, { => 0 }, { _, _, _ => 1 }, { => 1 })
+    let Settlement { status, retired } = execute(mut state, READ, 1, { => 0 }, { _, _, _ => 1 }, { ok => complete(1, 0, ok) })
     assert status == 5 && retired is .Absent
     for next in 12..15 {
         let Settlement { status, retired } = execute(mut state, INDEX, 1,
-            { => next }, { _, _, _ => 1 }, { => 1 })
+            { => next }, { _, _, _ => 1 }, { ok => complete(1, 0, ok) })
         assert status == 1
         match move retired {
             .Absent => assert next == 12,
@@ -138,7 +139,7 @@ test "allocation refusal cannot invoke a provider or disturb either generation" 
         { _, _, _ =>
             called = true
             1
-        }, { => 1 })
+        }, { ok => complete(1, 0, ok) })
     assert retired is .Absent
     assert status == 6 && !called && state.active == 7 && state.retained == 5
     let freed = Vec.new<u64>()
@@ -157,7 +158,7 @@ test "publication never releases protected generations on refusal" {
                         { => 9 }, { source, destination, width =>
                             assert source == live && destination == 9 && width == 1
                             result.to_u32()
-                        }, { => flags.to_u32() })
+                        }, { ok => complete(if flags & 1 != 0 { 1 } else { 2 }, if flags & 2 != 0 { 30000 } else { 0 }, ok) })
                     if flags == 1 && result == 1 {
                         assert status == 1 && state.active == 9
                         if live == 0 { assert retired is .Absent }

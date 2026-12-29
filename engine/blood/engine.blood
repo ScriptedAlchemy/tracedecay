@@ -30,7 +30,6 @@ extern service Bridge {
     @indirect priv fn destroy(callback: u64, address: u64);
     @indirect priv fn work(callback: u64, context: u64, providers: u64, source: u64, destination: u64,
                            workers: u32) -> u32;
-    @indirect priv fn claim(callback: u64, context: u64) -> u32;
 }
 
 priv fn dispose(address: u64, initialized: bool, destroy: u64) needs { Bridge } {
@@ -113,7 +112,7 @@ requires valid(state)
 }
 
 priv fn execute(mut state: Engine, operation: u32, available: u32,
-                allocate: () -> u64, work: (u64, u64, u32) -> u32, claim: () -> u32) -> Settlement
+                allocate: () -> u64, work: (u64, u64, u32) -> u32, finish: bool -> u32) -> Settlement
 requires valid(state) && available > 0
 {
     let destination = if operation == INDEX { allocate() } else { 0 }
@@ -124,8 +123,7 @@ requires valid(state) && available > 0
     let outcome: Preparation = if destination == 0 { .Absent }
                                else if success { .Ready(destination) }
                                else { .Storage(destination) }
-    let flags = claim()
-    let status = settle(flags & 1 != 0, flags & 2 != 0, success)
+    let status = finish(success)
     let code = if status == 4 && missing { 5u32 }
                else if status == 4 && refused { 6 }
                else { status }
@@ -134,17 +132,18 @@ requires valid(state) && available > 0
 
 @export("td_execute")
 pub fn dispatch(address: u64, operation: u32, available: u32, context: u64,
-                run: u64, finish: u64, size: u64, destroy: u64) -> u32 {
+                run: u64, cell: u64, load: u64, cas: u64, clock: u64, control: u64,
+                size: u64, destroy: u64) -> u32 {
     if address == 0 || operation < READ || operation > DISCOVER || available == 0 || size == 0 { return 0 }
     provide { std.Unsafe } {
-        provide { Bridge } {
+        provide { Bridge, ControlAtomics } {
             let state = std.ffi.Ptr.from_raw<Engine>(address).read()
             if !valid(state) { return 0 }
             let providers = provider_address(address)
             let Settlement { status, retired } = execute(mut state, operation, available,
                 { => Bridge.allocate(size) },
                 { source, destination, workers => Bridge.work(run, context, providers, source, destination, workers) },
-                { => Bridge.claim(finish, context) })
+                { succeeded => finish_control(cell, load, cas, clock, control, succeeded) })
             std.ffi.MutPtr.from_raw<Engine>(address).write(state)
             match move retired {
                 .Absent => (),

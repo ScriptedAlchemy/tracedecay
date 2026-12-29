@@ -1,9 +1,43 @@
 namespace engine
 
-// The host linearizes completion against cancellation with a single CAS,
-// then samples the deadline. Cancellation, claim and settlement decisions
-// live in cancellation.blood; this module exposes them to the Node bridge.
-@export("td_settle")
-pub fn resolve(flags: u32) -> u32 {
-    settle(flags & 1 != 0, flags & 2 != 0, flags & 4 != 0)
+// The host supplies elapsed whole milliseconds from its monotonic clock.
+// MAX reports a failed extraction or abort probe and must forbid publication.
+priv fn expired(elapsed: u64) -> bool { elapsed >= 30000 }
+
+@export("td_job_expired")
+pub fn deadline_reached(elapsed: u64) -> bool { expired(elapsed) }
+
+priv fn complete(claim: u32, elapsed: u64, succeeded: bool) -> u32
+ensures { status => (status == 1) == (claim == 1 && elapsed < 30000 && succeeded) }
+{
+    if elapsed == std.u64.MAX || (claim != 1 && claim != 2) { return 0 }
+    settle(claim == 1, expired(elapsed), succeeded)
+}
+
+// The compare-exchange linearizes completion before the last clock read.
+// Both engine publication and ranking use this same ordering.
+priv fn finish_control(address: u64, load: u64, cas: u64, clock: u64, control: u64,
+                       succeeded: bool) -> u32 needs { ControlAtomics, std.Unsafe } {
+    if address == 0 { return 0 }
+    let claim = claim_with({ => ControlAtomics.load(load, address) },
+        { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
+    complete(claim, ControlAtomics.elapsed(clock, control), succeeded)
+}
+
+@export("td_finish_ranking")
+pub fn finish_ranking(address: u64, load: u64, cas: u64, clock: u64, control: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { ControlAtomics } {
+            finish_control(address, load, cas, clock, control, true)
+        }
+    }
+}
+
+test "publication samples the deadline after claim and refuses faulty probes" {
+    assert complete(1, 29999, true) == 1
+    assert complete(1, 30000, true) == 3
+    assert complete(1, 30000, false) == 3
+    assert complete(2, 30000, false) == 2
+    assert complete(1, std.u64.MAX, true) == 0
+    assert complete(0, 0, true) == 0
 }

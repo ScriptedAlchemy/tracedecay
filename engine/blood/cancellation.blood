@@ -16,6 +16,7 @@ extern service CancellationMemory {
 // Host-provided atomic primitives keep Blood's one-byte state cell lock-free
 // across worker threads without exposing an Atomic handle across the C ABI.
 extern service ControlAtomics {
+    @indirect priv fn elapsed(callback: u64, control: u64) -> u64;
     @indirect priv fn load(callback: u64, address: u64) -> u32;
     @indirect priv fn cas(callback: u64, address: u64, expected: u32, desired: u32) -> u32;
 }
@@ -123,23 +124,12 @@ pub fn cancel_at(address: u64, load: u64, cas: u64) -> u32 {
     }
 }
 
-@export("td_control_claim")
-pub fn claim_at(address: u64, load: u64, cas: u64) -> u32 {
-    if address == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { ControlAtomics } {
-            claim_with({ => ControlAtomics.load(load, address) },
-                       { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
-        }
-    }
-}
-
 @export("td_control_checkpoint")
-pub fn checkpoint_at(address: u64, expired: bool, load: u64) -> u32 {
+pub fn checkpoint_at(address: u64, elapsed: u64, load: u64) -> u32 {
     if address == 0 { return 0 }
     provide { std.Unsafe } {
         provide { ControlAtomics } {
-            checkpoint_with({ => ControlAtomics.load(load, address) }, expired)
+            checkpoint_with({ => ControlAtomics.load(load, address) }, expired(elapsed))
         }
     }
 }

@@ -52,16 +52,21 @@ unsafe extern "C" {
         available: u32,
         context: u64,
         run: u64,
-        finish: u64,
+        cell: usize,
+        load: usize,
+        cas: usize,
+        clock: usize,
+        control: usize,
         size: usize,
         destroy: u64,
     ) -> u32;
-    pub(crate) fn td_settle(flags: u32) -> u32;
+    fn td_finish_ranking(cell: usize, load: usize, cas: usize, clock: usize, control: usize)
+    -> u32;
+    fn td_job_expired(elapsed: u64) -> bool;
     fn td_control_open() -> usize;
     fn td_control_close(address: usize);
     fn td_control_cancel(address: usize, load: usize, cas: usize) -> u32;
-    fn td_control_claim(address: usize, load: usize, cas: usize) -> u32;
-    fn td_control_checkpoint(address: usize, expired: bool, load: usize) -> u32;
+    fn td_control_checkpoint(address: usize, elapsed: u64, load: usize) -> u32;
     fn td_control_is_cancelled(address: usize, load: usize) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -276,10 +281,10 @@ impl JobCell {
         Ok(Self(address, None))
     }
 
-    fn transition(&self, apply: unsafe extern "C" fn(usize, usize, usize) -> u32) -> Result<bool> {
+    pub(crate) fn cancel(&self) -> Result<bool> {
         // SAFETY: both callbacks are synchronous and operate on this live cell only.
         match checked(unsafe {
-            apply(
+            td_control_cancel(
                 self.0,
                 load_byte as *const () as usize,
                 exchange_byte as *const () as usize,
@@ -291,16 +296,9 @@ impl JobCell {
         }
     }
 
-    pub(crate) fn cancel(&self) -> Result<bool> {
-        self.transition(td_control_cancel)
-    }
-    pub(crate) fn claim(&self) -> Result<bool> {
-        self.transition(td_control_claim)
-    }
-
-    pub(crate) fn checkpoint(&self, expired: bool) -> Result<u32> {
+    pub(crate) fn checkpoint(&self, elapsed: u64) -> Result<u32> {
         // SAFETY: the loader borrows this cell only during this call.
-        checked(unsafe { td_control_checkpoint(self.0, expired, load_byte as *const () as usize) })
+        checked(unsafe { td_control_checkpoint(self.0, elapsed, load_byte as *const () as usize) })
     }
 
     pub(crate) fn is_cancelled(&self) -> Result<bool> {
@@ -348,7 +346,6 @@ struct Invocation<'a, F, T> {
     control: &'a Control,
     work: Option<F>,
     result: Option<Result<T>>,
-    claim_error: Option<napi::Error>,
 }
 
 unsafe extern "C" fn invoke<F, T>(
@@ -397,14 +394,39 @@ where
     u32::from(success)
 }
 
-unsafe extern "C" fn claim<F, T>(context: u64) -> u32 {
-    // SAFETY: dispatch supplies the same live invocation, after invoke returns.
-    let invocation = unsafe { &mut *(context as *mut Invocation<'_, F, T>) };
-    match invocation.control.claim() {
-        Ok(flags) => flags,
-        Err(error) => {
-            invocation.claim_error = Some(error);
-            0
+unsafe extern "C" fn clock(context: usize) -> u64 {
+    // SAFETY: the control is live through synchronous settlement.
+    let control = unsafe { &*(context as *const Control) };
+    if control.fault.get().is_some() {
+        u64::MAX
+    } else {
+        control.elapsed_ms()
+    }
+}
+
+impl Control {
+    pub(super) fn deadline_reached(&self) -> Result<bool> {
+        // SAFETY: the clock observation is passed by value.
+        checked(unsafe { td_job_expired(self.elapsed_ms()) })
+    }
+
+    pub(super) fn finish_ranking(&self) -> Result<()> {
+        // SAFETY: the abort listener and this call share only the atomic cell.
+        let status = checked(unsafe {
+            td_finish_ranking(
+                self.cell.0,
+                load_byte as *const () as usize,
+                exchange_byte as *const () as usize,
+                clock as *const () as usize,
+                std::ptr::from_ref(self) as usize,
+            )
+        })?;
+        self.check_fault()?;
+        match status {
+            1 => Ok(()),
+            2 => Err(cancelled()),
+            3 => Err(timed_out()),
+            _ => Err(native_error("invalid Blood ranking settlement")),
         }
     }
 }
@@ -423,7 +445,6 @@ impl Job {
             control: &self.control,
             work: Some(work),
             result: None::<Result<T>>,
-            claim_error: None,
         };
         let available = match operation {
             Operation::Discover => std::thread::available_parallelism()
@@ -440,14 +461,16 @@ impl Job {
                 available as u32,
                 std::ptr::from_mut(&mut invocation) as u64,
                 invoke::<F, T> as *const () as u64,
-                claim::<F, T> as *const () as u64,
+                self.control.cell.0,
+                load_byte as *const () as usize,
+                exchange_byte as *const () as usize,
+                clock as *const () as usize,
+                std::ptr::from_ref(&self.control) as usize,
                 size_of::<Generation>(),
                 destroy as *const () as u64,
             )
         })?;
-        if let Some(error) = invocation.claim_error {
-            return Err(error);
-        }
+        self.control.check_fault()?;
         match (status, invocation.result) {
             (1, Some(Ok(value))) => Ok(value),
             (2, _) => Err(cancelled()),

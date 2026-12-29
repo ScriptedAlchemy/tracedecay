@@ -1,6 +1,6 @@
 use std::fmt::Display;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use napi::bindgen_prelude::{Array, AsyncTask, JsObjectValue, Object};
 use napi::{Env, Error, JsString, Result, Status, Task};
@@ -41,7 +41,6 @@ use facts::{Facts, Syntax};
 use generation::{Generation, Impact, Indexed, Outline, build_generation, outline};
 use selector::{Operation, Query, Reached, Selection, Selector};
 
-const JOB_TIMEOUT: Duration = Duration::from_secs(30);
 static RESIDENT_MEMORY: OnceLock<Arc<ProcessResidentMemoryV1>> = OnceLock::new();
 
 pub(crate) struct Control {
@@ -79,7 +78,7 @@ impl Control {
 
     pub(crate) fn checkpoint(&self) -> Result<()> {
         self.check_fault()?;
-        match self.cell.checkpoint(self.is_deadline_exceeded())? {
+        match self.cell.checkpoint(self.elapsed_ms())? {
             1 => Ok(()),
             2 => Err(cancelled()),
             3 => Err(timed_out()),
@@ -87,23 +86,8 @@ impl Control {
         }
     }
 
-    fn claim(&self) -> Result<u32> {
-        self.check_fault()?;
-        let claimed = self.cell.claim()?;
-        Ok(u32::from(claimed) | (u32::from(self.is_deadline_exceeded()) << 1))
-    }
-
-    fn finish<T>(&self, result: Result<T>) -> Result<T> {
-        let flags = self.claim()? | (u32::from(result.is_ok()) << 2);
-        // SAFETY: only the observed outcome crosses the boundary. The candidate
-        // is dropped here unless settlement explicitly permits publication.
-        match (blood::checked(unsafe { blood::td_settle(flags) })?, result) {
-            (1, Ok(value)) => Ok(value),
-            (2, _) => Err(cancelled()),
-            (3, _) => Err(timed_out()),
-            (4, Err(error)) => Err(error),
-            _ => Err(native_error("invalid Blood job settlement")),
-        }
+    fn elapsed_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
     }
 }
 
@@ -119,7 +103,13 @@ impl CodeIndexExecutionControlV1 for Control {
     }
 
     fn is_deadline_exceeded(&self) -> bool {
-        self.started.elapsed() >= JOB_TIMEOUT
+        match self.deadline_reached() {
+            Ok(value) => value,
+            Err(error) => {
+                self.fault.get_or_init(|| error.to_string());
+                true
+            }
+        }
     }
 }
 

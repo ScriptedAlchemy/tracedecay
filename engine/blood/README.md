@@ -40,9 +40,13 @@ reflect machine load or allocator behavior.
 
 ## Ownership
 
-The [Node bridge](../../crates/tracedecay-engine-node/src/blood.rs) holds
-an opaque, non-copyable engine record under its mutex. The
-[Blood dispatcher](engine.blood) allocates storage for a candidate, lends
+[Engine admission](lifecycle.blood) allocates one block containing a Blood
+engine header and an aligned provider payload. The
+[Node bridge](../../crates/tracedecay-engine-node/src/blood.rs) initializes
+the payload with the project scope and worker runtime. A single admission
+grants exclusive access to the engine until the job retires. The worker
+runs without holding the admission mutex.
+The [Blood dispatcher](engine.blood) allocates storage for a candidate, lends
 the provider the current generation and asks it to initialize the new payload.
 The provider writes only on success. The linear candidate distinguishes an
 uninitialized allocation from a ready generation. After the atomic claim,
@@ -53,25 +57,32 @@ native engine or serve as snapshot identities.
 
 A sample holds navigation aside. Cancellation and failed builds leave both
 live generations unchanged. Ending a sample restores navigation before
-releasing the sample. Closing the last owner releases both generations before
-the worker runtime and allocator pages. Rust owns the host mutex and canonical extraction records inside each generation.
+releasing the sample. Rust owns the canonical extraction records inside
+each generation and supplies the destructors for those records and the
+worker runtime.
 
-[Engine admission](lifecycle.blood) owns the closed flag and current worker
-cell. Admission installs a cell only for an idle, open engine. A sample
-checks availability without reserving a worker. Closing signals the worker
-and prevents new work. The worker releases its cell when its job drops, even
-if input validation failed before queueing. Rust holds a short mutex around
-these transitions, separate from the generation lock, and keeps the provider
-alive until the last handle drops. The finite model checks all four combinations
-of worker presence and closure, including allocation refusal and repeated
-retirement. It assumes the mutex serializes calls and the worker eventually
-releases its handle.
+The host holds a short mutex for admission, sampling, signals and retirement.
+Blood installs a cancellation cell only for an idle, open engine. Close
+blocks new admissions and signals an active worker. Blood detaches an idle
+engine immediately. Otherwise the job's drop releases the cell and triggers
+detachment, including when input validation failed before queueing. After
+detachment Blood releases both generations, drops the provider payload and
+frees the engine block. Repeated close cannot detach the same engine twice.
+
+The finite model covers the four combinations of worker presence and
+closure, allocation refusal and repeated retirement. It assumes serialized
+admission and eventual worker retirement. It checks detachment decisions,
+excluding the actual destructors and pointer lifetimes. Node exercises
+repeated close during a replacement with both generation slots occupied.
 
 [Job control](cancellation.blood) allocates a zeroed byte per job and
 retires it when the last worker or abort listener releases its handle.
 Blood decides which transitions may compete and interprets the result.
 Rust supplies an atomic acquire load and an acquire-release compare-exchange,
-plus elapsed time. A failed compare-exchange refuses the operation. A bridge
+plus elapsed whole milliseconds from a monotonic clock. [Settlement](jobs.blood)
+claims completion before the final clock sample for both generation work
+and ranking. Blood refuses publication at 30,000 ms or later. Cancellation
+takes precedence over expiry. A failed compare-exchange refuses the operation. A bridge
 error prevents publication and is reported separately from cancellation.
 The decision model checks three job states and two invalid codes with and
 without expiry. The competing-task test uses Blood atomics. Node tests
@@ -205,8 +216,10 @@ lends no confirmed roots to route selection.
   seals snapshots, resolves references and stores parsed documents.
 - [Fact transfer](facts.blood) charges fixed row costs, derives relation counts
   from the retained graph and admits complete files in increasing byte order.
-  Canonical file order breaks ties. Rust measures provider strings and emits
-  only relations whose endpoints both survived admission.
+  Canonical file order breaks ties. Blood selects symbols, relations and
+  unresolved references from packed evidence in pages of 256 rows. Both
+  endpoints of a relation must survive admission. Rust measures provider
+  strings, resolves imports and renders selected records.
 - [Impact selection](impact.blood) decides whether to walk incoming calls.
   It streams symbol, caller and test ordinals into separate bounded outputs,
   keeping the first 256 distinct display keys without limiting traversal
@@ -303,7 +316,10 @@ lends no confirmed roots to route selection.
   [per-query evidence index](account_evidence.blood) from batches of 128
   rows, partitions by file and joins relations by end offset. Sealed import
   order determines the first enclosing binding, including unresolved ones.
-  Rust supplies target ordinals, syntax observations and local name comparisons.
+  Blood lends storage for up to 64 readings, joins the readers and visits
+  the initialized cells in file order before reusing the allocation. Rust
+  supplies target ordinals, syntax observations and local name comparisons.
+  It initializes the cells and drops their nested values on release.
   A 64-state model checks one relation against a parsed or broken mention,
   varying group, inheritance, call kind and span boundaries. It assumes valid
   ordinals and does not cover import resolution or cancellation. Blood decides
@@ -369,7 +385,9 @@ a line-by-line scan on generated cases. This is sampled evidence.
 
 The fact transfer test enumerates three file costs from zero through three
 and budgets from zero through nine. It checks each admission against the sum
-of all cheaper files and earlier ties. Addon tests exercise the full transfer
+of all cheaper files and earlier ties. A 576-state model compares selection
+with an independent budget calculation for two files, varying admission,
+anchors and cross edges. Addon tests exercise the full transfer
 limit with 15,000 declarations and check omission reports and endpoint closure.
 
 The roster model explores 85 sequences of up to three attempts against two

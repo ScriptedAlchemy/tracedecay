@@ -374,6 +374,7 @@ impl Task for RankJob {
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
-        self.control.finish(Ok(output))
+        self.control.finish_ranking()?;
+        Ok(output)
     }
 }
