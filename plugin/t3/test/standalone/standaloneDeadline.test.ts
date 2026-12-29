@@ -77,8 +77,8 @@ test('a malformed budget or a budget on another command is a usage error', async
       assert.equal(result.stdout, '');
       assert.match(result.stderr, /Usage: --deadline-ms takes an integer from 1 to 600000/);
     }
-  const adoption = run('--adopt-history', '--history', 'private.sqlite', '--deadline-ms', '1000');
-  assert.equal(adoption.status, 2);
-  assert.equal(adoption.stdout, '');
-  assert.match(adoption.stderr, /Usage: tracedecay <checkout> --history <file> --adopt-history/);
+  const conversation = run('--conversation', '--history', 'private.sqlite', '--deadline-ms', '1000');
+  assert.equal(conversation.status, 2);
+  assert.equal(conversation.stdout, '');
+  assert.match(conversation.stderr, /Usage: tracedecay <checkout> --history <file> --conversation/);
 });

@@ -98,6 +98,14 @@ jobs:
     needs: packages
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    # Waiting publications of this package family run one at a time. A waiting
+    # job reads the registry again when its turn comes, so an older release that
+    # comes second is refused. queue: max keeps every waiting release; the
+    # default would cancel all but the newest.
+    concurrency:
+      group: npm-publish-standalone
+      cancel-in-progress: false
+      queue: max
     # Add required reviewers to this environment to gate the job.
     environment: npm-tracedecay-standalone
     permissions:

@@ -333,12 +333,6 @@ node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs target --history "$HISTORY"
 node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs target --history "$HISTORY"
 ```
 
-With the same history file, registered Git worktrees share decisions under the main checkout’s canonical path. A citation keeps the identity of the checkout that supplied it. Removing a linked worktree leaves the decision available from the main checkout. If a linked checkout already has an independent decision history from an earlier development build, the command reports `incompatible` and leaves both histories intact. To adopt an earlier checkout's decisions, run the following command while that checkout is still registered. Use the same history file for both checkouts.
-
-```sh
-node plugin/t3/standalone.mjs "$LINKED_CHECKOUT" --history "$HISTORY" --adopt-history
-```
-
-Adoption validates the source path, checkout identity and revision sequence before moving any rows. It appends the decisions to the main history in one SQLite transaction and retains each original revision as `checkoutRevision`. A repeat run moves zero records. This command only handles standalone file decisions. It does not import session memory or modify T3’s database.
+With the same history file, registered Git worktrees share one decision sequence. A citation keeps the identity of the checkout that supplied it. Removing a linked worktree leaves the decision available from the main checkout. Decisions that identify a checkout only by path, as earlier development builds saved them, are refused as `incompatible` and left unchanged.
 
 The host test uses an emitted remote with temporary Git and SQLite data and an in-process MCP client. Its PR provider is simulated. The provider replay tests run recorded Codex, Claude and Cursor events through the host and the emitted Node remote. They check nested approval ownership, concurrent delegates and completion after a parent goes idle. The web tests need the T3 web workspace’s Playwright Chromium installation. The Bramblewick test writes a scrubbed timeline through EventSinkV2 into temporary SQLite. It passes the emitted worker’s roster to the emitted panel and checks recorded ownership and chronology, redaction, play, pause, seeking and return to live. The browser fixture supplies the feature client, so this test covers the evidence and panel behavior without a live T3 network transport. The comparison test checks the hosted code operation, the direct project reader and the impact query against the same two saved states. It covers a small edit. Larger repositories can return partial results within the sampling limits above.

@@ -100,39 +100,26 @@ Impact returns the four newest decisions for the selected path and sets `more`
 when older decisions exist. Standalone decisions have a null `threadId`. The
 host records the authoring thread and can include linked pull request checks.
 
-If another writer holds the history lock, saving or adopting a decision returns
+If another writer holds the history lock, saving a decision returns
 `{"state":"conflict"}` and exits with status 1. Read the history again before
 retrying. A refused write leaves the revision unchanged.
 
-Older histories identify a checkout only by path. A read that finds these records
-returns `incompatible`. Verify the records belong to this repository before
-adopting them. Set `CHECKOUT` to the main checkout for the shared sequence, then
-repeat for any linked checkout with an older independent sequence.
-
-```sh
-node plugin/t3/standalone.mjs "$CHECKOUT" --history "$HISTORY" --adopt-history
-```
-
-Adoption validates every record and then moves the records into the main sequence
-in one SQLite transaction. The main sequence keeps its revisions, including
-previously adopted entries. If both main sequences already contain decisions,
-adoption refuses the merge with `conflict`. Each independently adopted linked
-record keeps its original revision as `checkoutRevision`. The command prints
-`{"moved":n,"projectRevision":r}`. Running it again moves zero records.
+A history whose decisions identify a checkout only by path came from a development
+build. Reads and saves return `incompatible` and leave the file unchanged. Use a
+new history file.
 
 ### API
 
 ```js
-import { adoptHistory, standalone } from './standalone.mjs';
+import { standalone } from './standalone.mjs';
 
 const controller = new AbortController();
 const read = await standalone({ root, path: 'src/lib.rs', symbol: 'target', history, signal: controller.signal });
 const saved = await standalone({ root, path: 'src/lib.rs', history, note: 'Keep the public function' });
-const adopted = await adoptHistory({ root: linkedRoot, history });
 ```
 
 Each `standalone` call closes the native reader and SQLite connection on exit.
-Adoption opens only the history. A save commits after the second read and
+A save commits after the second read and
 identity checks. If cancellation interrupts those checks, the transaction rolls
 back. After an interrupted call, read the history before retrying.
 
@@ -712,7 +699,7 @@ and `reason` across both compositions. Standalone defines its own error class.
 | `out-of-range` | A source range starts past the end of the file |
 | `binary` | A source range file is binary or not UTF-8 |
 | `invalid-record` | A stored decision that fails validation or belongs to another path or revision |
-| `incompatible` | Checkout-local history that has not been adopted |
+| `incompatible` | A history whose decisions identify a checkout only by path |
 | `conflict` | Another writer holds the history lock, a save or feedback used an old revision, or no such decision exists |
 
 The CLI rejects `--remember` or `--decisions` without `--history` as a usage error. A malformed

@@ -25,7 +25,7 @@ const integerBounds = Schema.decodeUnknownSync(Schema.Struct({
 
 test('the registry names every standalone operation once with its input', () => {
   assert.deepEqual(operations.map(({ name }) => name),
-    ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'decisions', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard', 'lsp']);
+    ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'decisions', 'conversation', 'hook', 'automation', 'mcp', 'dashboard', 'lsp']);
   assert.equal(operation('automation').input, AutomationRequest);
   for (const flag of ['automation-store', 'automation-output', 'automation-config'])
     assert.deepEqual(named(options, flag).appliesTo, ['automation']);
@@ -39,9 +39,9 @@ test('the registry names every standalone operation once with its input', () => 
   assert.equal(operation('conversation').input, standaloneHistoryRequest);
   assert.equal(operation('decisions').inputFrom, 'argument');
   assert.equal(operation('decisions').input, decisionRequest);
-  for (const name of ['adopt-history', 'mcp', 'dashboard', 'lsp']) assert.equal(operation(name).input, null);
+  for (const name of ['mcp', 'dashboard', 'lsp']) assert.equal(operation(name).input, null);
   assert.deepEqual(named(options, 'history').appliesTo,
-    ['file-impact', 'decisions', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard']);
+    ['file-impact', 'decisions', 'conversation', 'hook', 'automation', 'mcp', 'dashboard']);
   for (const operation of operations.filter(({ flag }) => flag !== null))
     assert.equal(operation.flag, `--${operation.name}`);
 

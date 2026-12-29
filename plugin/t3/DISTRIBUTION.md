@@ -551,8 +551,12 @@ before any other target can publish. Once npm shows that package, a fresh workfl
 run resumes from its attested remotes run and attempt. While npm still hides an
 accepted package, wait for it to appear or re-run the original failed job.
 The publisher refuses conflicting bytes or a superseded version and checks the
-dist-tag after npm shows the uploads. If the original run's artifacts expired,
-ship the next version.
+dist-tag after npm shows the uploads. Publications of one package family wait for
+each other, and each waiting job reads the registry again when its turn comes. If
+a publish job is cancelled or times out after npm accepted a package but before
+npm shows it, the next version's job cannot see that package, so the tag can still
+move back; the check after upload reports this only for a job that is still
+running. If the original run's artifacts expired, ship the next version.
 
 ## Install a published release in T3
 
@@ -732,11 +736,11 @@ CI archives omit the `public/` tree. Unpack one, then use
 `distribution.mjs install` with its pin and point `TD_PREVIOUS_DISTRIBUTION` at
 the installed directory.
 
-No companion has been published, so CI has no earlier release to test against.
+Companions are published on npm as `@tracedecay/t3-companion-<target>`.
 On 2026-12-21 every case in the package test passed on macOS arm64, over two
 runs, upgrading from a retained CI build of `tracedecay-v36` (`2ed44e4b96`, pin
-`1247470409b6`) to `tracedecay-v40` and back. That artifact expires on 2027-01-02. To replace it, the first published
-release must keep these available:
+`1247470409b6`) to `tracedecay-v40` and back. That artifact expires on 2027-01-02. To replace it, use a published
+release that keeps these available:
 
 - its manifest and inventory files, unchanged, for each target
 - its manifest SHA-256, recorded apart from the files

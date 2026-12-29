@@ -7,12 +7,11 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, rs, type TestContext } from '@rstest/core';
 import type { FileImpactResult } from '../../../../sdks/typescript/src/standalone.d.ts';
-import { adoptHistory as adopt, standalone as inspect } from '../../standalone.mjs';
+import { standalone as inspect } from '../../standalone.mjs';
 import { createReader } from '../../engine.mjs';
 import { checkoutAddon } from '../engineResources.mjs';
 
-assert.ok(adopt && inspect);
-const adoptHistory = adopt;
+assert.ok(inspect);
 type Inspection = { root: string; path: string; symbol?: string; history?: string; note?: string; signal?: AbortSignal };
 const standalone: (input: Inspection) => Promise<FileImpactResult> = inspect;
 type Ready = Extract<FileImpactResult['analysis'], { state: 'ready' }>;
@@ -51,7 +50,7 @@ options('standalone reads and saves cited evidence across an edit and deletion',
   assert.equal(deleted.decisions[0]?.source, 'unavailable');
 });
 
-options('a competing history writer refuses decisions and adoption without advancing the revision', async t => {
+options('a competing history writer refuses decisions without advancing the revision', async t => {
   const root = await repository(t);
   const query = { root, path: 'lib.rs', history: join(root, 'decisions.sqlite') };
   const saved = await standalone({ ...query, note: 'Original decision' });
@@ -61,7 +60,6 @@ options('a competing history writer refuses decisions and adoption without advan
     writer.exec('BEGIN IMMEDIATE');
     assert.deepEqual((await standalone(query)).decisions, saved.decisions);
     await assert.rejects(standalone({ ...query, note: 'Refused decision' }), conflict);
-    await assert.rejects(adoptHistory(query), conflict);
   } finally {
     writer.close();
   }
@@ -103,7 +101,7 @@ options('shared SQLite history isolates projects and rejects misfiled citations'
   }
 });
 
-options('path-only main history requires explicit adoption and keeps the original revision', async t => {
+options('a path-only history is refused and left unchanged', async t => {
   const root = await repository(t);
   const query = { root, path: 'lib.rs', history: join(root, 'decisions.sqlite') };
   const saved = await standalone({ ...query, note: 'Keep this decision' });
@@ -111,13 +109,15 @@ options('path-only main history requires explicit adoption and keeps the origina
   try {
     assert.equal(saved.analysis.state, 'ready');
     db.prepare('UPDATE tracedecay_decisions SET project=?').run(saved.analysis.worktree);
+    const rows = db.prepare('SELECT * FROM tracedecay_decisions');
+    const before = rows.all();
+    for (const note of [undefined, 'Do not overwrite'])
+      await assert.rejects(standalone({ ...query, ...(note && { note }) }),
+        { _tag: 'FeatureProjectStorageError', reason: 'incompatible' });
+    assert.deepEqual(rows.all(), before);
   } finally {
     db.close();
   }
-  await assert.rejects(standalone(query), { _tag: 'FeatureProjectStorageError', reason: 'incompatible' });
-  assert.deepEqual(await adoptHistory(query), { moved: 1, projectRevision: 1 });
-  assert.deepEqual(await adoptHistory(query), { moved: 0, projectRevision: 1 });
-  assert.deepEqual((await standalone(query)).decisions, saved.decisions);
 });
 
 options('a path retains its four newest notes and the current project revision across reopen', async t => {
@@ -193,37 +193,13 @@ test('interrupting an inspection closes its open history before retry', async t 
   assert.equal(report.projectRevision, 0);
 });
 
-test('cancelling adoption closes its transaction before retry', async t => {
-  const root = await repository(t);
-  const query = { root, path: 'lib.rs', history: join(root, 'decisions.sqlite') };
-  await writeFile(query.history, '', { mode: 0o600 });
-  const fixture = new DatabaseSync(query.history);
-  fixture.exec('CREATE TABLE tracedecay_decisions (project TEXT, revision INTEGER, path TEXT, record TEXT)');
-  fixture.close();
-  const controller = new AbortController();
-  const exec = DatabaseSync.prototype.exec;
-  let connection: DatabaseSync | undefined;
-  const begin = rs.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql) {
-    exec.call(this, sql);
-    if (sql !== 'BEGIN IMMEDIATE') return;
-    assert.equal(this.isTransaction, true);
-    connection = this;
-    controller.abort();
-  });
-  await assert.rejects(adoptHistory({ ...query, signal: controller.signal }), { name: 'AbortError' });
-  assert.equal(connection?.isOpen, false);
-  begin.mockRestore();
-  assert.deepEqual(await adoptHistory(query), { moved: 0, projectRevision: 0 });
-});
-
-test('standalone impact and history adoption refuse an unavailable checkout before opening history', async t => {
+test('standalone impact refuses an unavailable checkout before opening history', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'tracedecay-unavailable-'));
   t.onTestFinished(() => rm(scratch, { recursive: true, force: true }));
   const history = join(scratch, 'decisions.sqlite');
   const unavailable = { _tag: 'FeatureProjectStorageError', reason: 'unavailable' };
   for (const root of [join(scratch, 'removed-checkout'), scratch]) {
     await assert.rejects(standalone({ root, path: 'lib.rs', history, note: 'Do not write' }), unavailable);
-    await assert.rejects(adoptHistory({ root, history }), unavailable);
     assert.equal(existsSync(history), false);
   }
 });
@@ -236,19 +212,17 @@ test('standalone impact reports unavailable when it cannot open history', async 
   assert.equal(existsSync(history), false);
 });
 
-test('decisions and adoption refuse corrupt or insecure storage without changing it', async t => {
+test('decisions refuse corrupt or insecure storage without changing it', async t => {
   const root = await repository(t);
   const history = join(root, 'decisions.sqlite');
   const query = { root, path: 'lib.rs', history };
   const content = Buffer.from('not a SQLite database');
   await writeFile(history, content, { mode: 0o600 });
   await assert.rejects(standalone(query), { reason: 'unavailable' });
-  await assert.rejects(adoptHistory(query), { reason: 'unavailable' });
   if (process.platform !== 'win32') {
     await chmod(history, 0o644);
     await assert.rejects(standalone(query), { reason: 'denied' });
     await assert.rejects(standalone({ ...query, note: 'Refused' }), { reason: 'denied' });
-    await assert.rejects(adoptHistory(query), { reason: 'denied' });
     assert.equal((await stat(history)).mode & 0o777, 0o644);
   }
   assert.deepEqual(await readFile(history), content);
@@ -305,9 +279,6 @@ options('linked worktrees share decisions without claiming each other’s files,
   const linked = join(directory, 'linked checkout');
   git('worktree', 'add', '-q', '-b', 'topic', linked);
   const query = { root, path: 'lib.rs', history: join(directory, 'decisions.sqlite') };
-  await assert.rejects(adoptHistory({ root: linked, history: query.history }),
-    { _tag: 'FeatureProjectStorageError', reason: 'unavailable' });
-  assert.equal(existsSync(query.history), false);
   const first = await standalone({ ...query, note: 'Main decision' });
   const second = await standalone({ ...query, root: linked, note: 'Topic decision' });
   assert.equal(second.projectRevision, 2);
@@ -318,52 +289,16 @@ options('linked worktrees share decisions without claiming each other’s files,
   assert.deepEqual(second.decisions[1], { ...first.decisions[0], source: 'other-worktree' });
   const db = new DatabaseSync(query.history);
   try {
-    // The earlier standalone writer used each checkout as a separate project starting at 1.
+    // Development builds used each checkout as a separate project starting at 1.
     const { source, ...old } = second.decisions[0]!;
     const prior = JSON.stringify({ ...old, revision: 1, note: 'Previously independent' });
     db.prepare('INSERT INTO tracedecay_decisions VALUES (?,1,?,?)').run(old.worktree, query.path, prior);
     await assert.rejects(standalone({ ...query, root: linked, note: 'Do not overwrite' }),
       { _tag: 'FeatureProjectStorageError', reason: 'incompatible' });
-    const adopt = () => adoptHistory({ root: linked, history: query.history });
-    const existing = db.prepare('SELECT * FROM tracedecay_decisions ORDER BY project, revision');
-    db.prepare('INSERT INTO tracedecay_decisions VALUES (?,2,?,?)').run(old.worktree, 'mismatch.rs', prior);
-    const malformed = existing.all();
-    await assert.rejects(adopt(), { _tag: 'FeatureProjectStorageError', reason: 'invalid-record' });
-    assert.deepEqual(existing.all(), malformed);
-    db.prepare('UPDATE tracedecay_decisions SET path=?, record=? WHERE project=? AND revision=2')
-      .run(query.path, JSON.stringify({ ...old, revision: 2, note: 'Second note' }), old.worktree);
-    const valid = existing.all();
-    const trigger = `TRIGGER interrupt_move BEFORE UPDATE ON tracedecay_decisions WHEN old.revision=2
-      BEGIN SELECT RAISE(ABORT, 'interrupted'); END`;
-    db.exec('CREATE ' + trigger);
-    await assert.rejects(adopt(), error =>
-      error instanceof Error && 'reason' in error && error.reason === 'incompatible' &&
-      'diagnostic' in error && (error.diagnostic as { format?: string } | undefined)?.format === 'foreign-schema');
-    db.exec('DROP TRIGGER interrupt_move');
-    assert.deepEqual(existing.all(), valid);
-    // A persistent trigger makes this a foreign store. Inject the SQLite
-    // failure on the adopting connection after the schema check instead.
-    const exec = DatabaseSync.prototype.exec;
-    let armed = false;
-    const fault = rs.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (this: DatabaseSync, sql) {
-      exec.call(this, sql);
-      if (sql === 'BEGIN IMMEDIATE') {
-        exec.call(this, 'CREATE TEMP ' + trigger);
-        armed = true;
-      }
-    });
-    try {
-      await assert.rejects(adopt(), { reason: 'unavailable' });
-      assert.equal(armed, true);
-      assert.deepEqual(existing.all(), valid);
-    } finally {
-      fault.mockRestore();
-    }
-    assert.deepEqual(await adopt(), { moved: 2, projectRevision: 4 });
-    assert.deepEqual(await adopt(), { moved: 0, projectRevision: 4 });
+    db.prepare('DELETE FROM tracedecay_decisions WHERE project=?').run(old.worktree);
     const fromTopic = await standalone({ ...query, root: linked });
     assert.equal(fromTopic.decisions[0]?.source, 'matching');
-    assert.equal(fromTopic.decisions[1]?.authoredAt, old.authoredAt);
+    assert.deepEqual(fromTopic.decisions, second.decisions);
   } finally {
     db.close();
   }
@@ -371,11 +306,9 @@ options('linked worktrees share decisions without claiming each other’s files,
   git('branch', '-d', 'topic');
   const reopened = await standalone(query);
   assert.deepEqual(reopened.decisions, [
-    { ...second.decisions[0], revision: 4, checkoutRevision: 2, note: 'Second note', source: 'other-worktree' },
-    { ...second.decisions[0], revision: 3, checkoutRevision: 1, note: 'Previously independent', source: 'other-worktree' },
     { ...second.decisions[0], source: 'other-worktree' }, first.decisions[0],
   ]);
-  assert.equal(reopened.projectRevision, 4);
+  assert.equal(reopened.projectRevision, 2);
   const unrelated = await standalone({ ...query, root: await repository(t) });
   assert.deepEqual(unrelated.decisions, []);
 });
@@ -389,10 +322,7 @@ test('an edit to a caller during indexing invalidates the impact snapshot', asyn
       declarationNames() { throw new Error('The impact path must use its own reader'); }
       selectProjectCodeV1() { throw new Error('The impact path must use its own reader'); }
       indexRetained() { throw new Error('A cold query cannot reuse indexed files'); }
-      async index() {
-        require('node:fs').writeFileSync(__dirname + '/use.rs', 'pub fn caller() {}');
-        return { coverage: { notRead: [] } };
-      }
+      async index() { require('node:fs').writeFileSync(__dirname + '/use.rs', 'pub fn caller() {}'); return { coverage: {} }; }
       async impact() { return { sourceDigest: 'initial', symbols: [], callers: [], tests: [] }; }
       cancel() {}
       close() {}

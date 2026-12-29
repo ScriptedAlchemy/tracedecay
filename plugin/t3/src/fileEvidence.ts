@@ -17,7 +17,7 @@ const fileItem = Schema.Union([
 export type FileItem = typeof fileItem.Type;
 export const decodeFileItem = Schema.decodeUnknownResult(Schema.fromJsonString(fileItem));
 
-// The stored JSON encodes the item type before its body. An older host can ignore the query filter.
+// The stored JSON encodes the item type before its body, so a first slice is enough to read it.
 export function turnItemType(prefix: string): string | undefined {
   for (const match of prefix.matchAll(/"type"\s*:\s*"([a-z_]+)"/g)) {
     try {

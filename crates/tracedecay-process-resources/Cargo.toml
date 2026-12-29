@@ -10,7 +10,6 @@ description = "Process-wide resident memory and background CPU admission for Tra
 [dependencies]
 sysinfo.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracing.workspace = true
 

@@ -413,7 +413,7 @@ test('opening a scoped reader binds its Git common directory before the first qu
   })));
 });
 
-test('the original CLI still reads, remembers, and adopts decision history', async t => {
+test('the original CLI still reads and remembers decision history', async t => {
   const { root, linked, scratch, run } = await fixture(t);
   const history = join(scratch, 'decisions.sqlite');
   function read<Result = FileImpactResult>(checkout: string, ...args: string[]): Result {
@@ -429,7 +429,6 @@ test('the original CLI still reads, remembers, and adopts decision history', asy
   assert.equal(saved.projectRevision, 1);
   assert.equal(saved.decisions[0]?.source, 'matching');
   assert.equal(read(root, symbol.filePath, '--history', history).decisions[0]?.source, 'other-worktree');
-  assert.deepEqual(read(linked, '--history', history, '--adopt-history'), { moved: 0, projectRevision: 1 });
 });
 
 async function session(t: TestContext, root: string) {

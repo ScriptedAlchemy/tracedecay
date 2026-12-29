@@ -62,7 +62,7 @@ const hooked = hook !== undefined && await hook.runHookCommand(args);
 const application = hooked ? undefined : await load('standalone.mjs');
 
 export const {
-  adoptHistory, checkoutSessions, createClient, openStandaloneQueries, standalone, standaloneAutomation, standaloneConversation,
+  checkoutSessions, createClient, openStandaloneQueries, standalone, standaloneAutomation, standaloneConversation,
   standaloneDecisions,
 } = application ?? {};
 

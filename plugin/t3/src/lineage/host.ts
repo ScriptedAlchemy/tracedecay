@@ -50,11 +50,10 @@ export const queryCodeLineage = Effect.fn('TraceDecay.queryCodeLineage')(functio
   if (!activeWorkspace(before, scope) || !isAbsolute(before.cwd) || root === undefined || !isAbsolute(root))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const gaps = new Set<LineageGap>();
-  const history = yield* readEdits(source, before, root, input.filePath, gaps)
-    .pipe(Effect.catch(error => error.reason === 'undeclared' ? Effect.succeed(null) : Effect.fail(error)));
+  const history = yield* readEdits(source, before, root, input.filePath, gaps);
   const postimages: (Postimage & { changedLines: number[] })[] = [];
   const proofIndices = new Map<string, number>();
-  for (const edit of history?.edits ?? []) {
+  for (const edit of history.edits ?? []) {
     if (!edit.bound || edit.action === 'rename' || edit.action === 'delete') continue;
     for (const { postimage, changedLines } of edit.hunks) {
       if (postimage === null) continue;
@@ -112,7 +111,7 @@ export const queryCodeLineage = Effect.fn('TraceDecay.queryCodeLineage')(functio
   if (checkout === 'verified' && !verified?.symbolsComplete) gaps.add('symbol-coverage-incomplete');
   if (ambiguousSymbol) gaps.add('symbol-ambiguous');
   const edits: LineageEdit[] = [];
-  for (const { hunks, bound, ...edit } of history?.edits ?? []) {
+  for (const { hunks, bound, ...edit } of history.edits ?? []) {
     const resolved: LineageEdit['hunks'][number][] = [];
     for (const { before, after, changedLines, postimage } of hunks) {
       const index = postimage === null ? undefined : proofIndices.get(JSON.stringify(postimage));
@@ -161,7 +160,7 @@ export const queryCodeLineage = Effect.fn('TraceDecay.queryCodeLineage')(functio
     coverage: {
       history: 'complete' as CodeLineageResult['coverage']['history'], checkout,
       symbols: checkout !== 'verified' ? 'unavailable' : verified?.symbolsComplete ? 'complete' : 'partial',
-      itemsScanned: history?.itemsScanned ?? 0, gaps: [] as LineageGap[],
+      itemsScanned: history.itemsScanned ?? 0, gaps: [] as LineageGap[],
     },
   } satisfies CodeLineageResult;
   const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
