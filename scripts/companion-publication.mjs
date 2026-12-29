@@ -152,8 +152,8 @@ export async function resolvePublication(tag, requestedRun, api = services) {
   if (release.assets.some(({ name, state }) => name === companionAsset && state === 'uploaded'))
     return { state: 'done', reason: `${tag} already has ${companionAsset}, which is added last.` };
 
-  // A package records the run it came from, and another run packs other bytes.
-  // Finish a partial publication from the same run.
+  // Resume from the run attested by npm. While an accepted package is hidden,
+  // the publisher checks the first package's bytes before uploading any others.
   let recorded;
   for (const [target, document] of await documentsOf(api)) {
     const dist = publishedAt(document, version);
