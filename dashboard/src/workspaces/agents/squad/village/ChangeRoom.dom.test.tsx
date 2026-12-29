@@ -189,6 +189,28 @@ it('walks to a caller of the exact bytes and comes back to the same change', asy
   expect(within(directory).getByRole('button', { name: /^Changed edited/ }).getAttribute('aria-pressed')).toBe('true');
 });
 
+it('keeps callers and tests with the declaration that requested them', async () => {
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  const read = reader(query => query.known ? unchanged : change);
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async query => {
+    if ('reach' in query && query.reach === 'edited') await delayed;
+    return read(query);
+  });
+  await openChange(readPlaces);
+  fireEvent.click(button(/^Changed edited/));
+  fireEvent.click(button('Callers and tests of edited'));
+  expect(readPlaces.mock.lastCall?.[0]).toMatchObject({ reach: 'edited' });
+
+  fireEvent.click(button(/^Changed other/));
+  await act(async () => release());
+  const other = within(screen.getByRole('region', { name: 'Follow other' }));
+  expect(other.queryByText('Callers')).toBeNull();
+  expect(other.queryByText('Tests')).toBeNull();
+  expect(readPlaces.mock.lastCall?.[1].aborted).toBe(true);
+  expect(other.getByRole<HTMLButtonElement>('button', { name: 'Callers and tests of other' }).disabled).toBe(false);
+});
+
 it('keeps the way back when a caller is reached by its search address', async () => {
   const travel = vi.fn<(trip: SymbolTrip) => void>();
   const bench = { ...address, path: 'src/changed.ts', digest: callerDigest, definition: 'edited', analyzer: 'test',
