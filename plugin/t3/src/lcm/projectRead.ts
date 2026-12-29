@@ -17,7 +17,7 @@ import { omittedRange, summaryExcerpt, visibleParts } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
 import {
   maxEarlierTurns, maxListed, maxListedExcerpt, projectSummaryCollection, projectSummaryDomain,
-  type ProjectSummaryRecord, ProjectSummaryState, type ThreadSearchSource,
+  type ProjectSummaryRecord, ProjectSummaryState, type ThreadSearchSource, threadReadEvidence,
   readEarlierTurns, readProjectSummary, readProjectSummarySettings, searchProjectSummaries,
 } from './projectDefinition.ts';
 import {
@@ -70,6 +70,38 @@ const verify = Effect.fn('TraceDecay.verifyProjectSummaries')(function* (scope: 
     Effect.orElseSucceed(() => null));
 });
 const listing = ({ id, threadId, ordinal, completedAt }: Saved, threadTitle: string) => ({ id, threadId, threadTitle, turn: ordinal, completedAt });
+
+/** Read only the turns on the host's page, without searching the project or scheduling generation. */
+export const threadSummaries = implementFeatureOperation(threadReadEvidence, ({ runIds }) => Effect.gen(function* () {
+  const { settings, revision } = yield* readProjectSettingsSnapshot();
+  if (!settings?.enabled) return { summaries: [] };
+  const { scope } = yield* FeatureInvocation;
+  const storage = yield* FeatureProjectStorage;
+  const rows: Saved[] = [];
+  for (const runId of new Set(runIds)) {
+    const id = summaryId(scope, runId);
+    const saved = yield* storage.read(projectSummaryCollection.localId, summaryPrefix + id);
+    if (saved.revision !== revision) return { summaries: [] };
+    const row = Option.getOrUndefined(decodeSummary(saved.record?.value));
+    if (row?.status === 'published' && row.threadId === scope.threadId && row.runId === runId)
+      rows.push({ ...row, id });
+  }
+  if (!rows.length) return { summaries: [] };
+  const workspace = yield* workspaceFor(scope);
+  const checked = yield* readCited(yield* FeatureEvidence, workspace.revision, rows);
+  const summaries = rows.flatMap((row, index) => {
+    if (!checked[index]) return [];
+    const statement = row.statements.find(item => item.text.length <= 360 && item.sourceKeys.length <= 6 &&
+      item.sourceKeys.every(key => row.sources.some(source => source.key === key && source.role !== 'agent')));
+    if (!statement) return [];
+    const sources = row.sources.filter(source => statement.sourceKeys.includes(source.key))
+      .map(({ messageId, digest }) => ({ messageId, digest }));
+    return [{ runId: row.runId, text: statement.text, sources }];
+  });
+  if ((yield* readProjectSettingsSnapshot()).revision !== revision ||
+      (yield* workspaceFor(scope)).revision !== workspace.revision) return { summaries: [] };
+  return { summaries };
+}).pipe(Effect.orElseSucceed(() => ({ summaries: [] }))));
 
 export const summarySources = Effect.fn('TraceDecay.summarySources')(function* (
   matches: (text: string) => boolean, limit: number,

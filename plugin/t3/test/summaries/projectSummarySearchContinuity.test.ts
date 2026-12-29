@@ -2,13 +2,34 @@ import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import { forgetFact, saveFact, setRecall } from '../../src/facts/definition.ts';
-import { threadSearchEvidence } from '../../src/lcm/projectDefinition.ts';
+import { threadReadEvidence, threadSearchEvidence } from '../../src/lcm/projectDefinition.ts';
+import { linkedWorkEvidence } from '../../src/linkedWorkDefinition.ts';
 import { digest } from '../../src/lcm/turnEvidence.ts';
 import { panel } from '../factsFixture.mjs';
 import { longAnswer, projectSummaryHost, scripted } from '../projectSummaryFixture.mjs';
 
 const hostTest = test.skipIf(!process.env.T3_ROOT);
 const options = { timeout: 60_000 };
+
+hostTest('linked work uses completed file observations and prioritizes the host review paths', options, async t => {
+  const app = await projectSummaryHost(t, 'linked-work');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a', 'b');
+    const extraItems = ['one.ts', 'two.ts', '../outside.ts'].map(fileName => ({
+      type: 'file_change', fileName, changes: [{ operation: 'update', path: fileName }],
+    }));
+    yield* app.say('a', 1, { extraItems });
+    const input = {
+      target: { kind: 'pull-request' as const, host: 'github.com', repository: 'one/two', number: 7, headSha: '123',
+        checks: { passed: 0, pending: 1, failed: 0, incomplete: false } },
+      reviewPaths: ['two.ts'],
+    };
+    const read = (thread: string) => app.invoke(linkedWorkEvidence, app.thread(thread), input);
+    assert.deepEqual((yield* read('a')).recordedChanges.map(change => change.path), ['two.ts', 'one.ts']);
+    assert.deepEqual((yield* read('b')).recordedChanges, []);
+    assert.equal(app.requests.length, 0);
+  }));
+});
 
 hostTest('a published summary invalidates the previous search continuation', options, async t => {
   const short = 'ledger postgres';
@@ -51,11 +72,17 @@ hostTest('thread search returns only current, opted-in message references withou
     yield* app.on();
     const turn = yield* app.say('a', 1);
     yield* app.settle;
+    const read = () => app.invoke(threadReadEvidence, app.thread('a'), { runIds: ['a-1'] });
+    const context = yield* read();
+    assert.equal(context.summaries[0]?.text, 'Bookkeeping uses transactions.');
+    assert.equal(context.summaries[0]?.runId, 'a-1');
+    assert.ok(context.summaries[0]?.sources.length);
     const summary = yield* search('bookkeeping');
     assert.equal(summary.matches.length, 1);
     assert.equal(summary.matches[0]?.threadId, 'a');
     assert.deepEqual(yield* search('bookkeeping unrelated'), { matches: [] });
     yield* app.write([turn.edited]);
+    assert.deepEqual(yield* read(), { summaries: [] });
     assert.deepEqual(yield* search('bookkeeping'), { matches: [] });
     yield* app.off;
 
