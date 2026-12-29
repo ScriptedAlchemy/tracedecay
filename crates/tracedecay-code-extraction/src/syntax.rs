@@ -167,6 +167,24 @@ mod tests {
     }
 
     #[test]
+    fn missing_type_keeps_its_field_and_zero_width_at_the_row_limit() {
+        let source = "struct A { x: }";
+        let Ok(SyntaxRead::Rows(tree)) = syntax_rows("rust", source, 8, &|| true) else {
+            panic!("the recovered tree fits exactly eight rows");
+        };
+        assert_eq!(tree.nodes.len(), 8 * SYNTAX_COLUMNS);
+        let last = &tree.nodes[7 * SYNTAX_COLUMNS..];
+        assert_eq!(tree.names[last[0] as usize / 2], "MISSING");
+        assert_eq!(last[0] % 2, 1);
+        assert_eq!(tree.names[last[1] as usize], "type");
+        assert_eq!(last[2..], [13, 13, 8]);
+        assert!(matches!(
+            syntax_rows("rust", source, 7, &|| true),
+            Ok(SyntaxRead::TooLarge)
+        ));
+    }
+
+    #[test]
     fn an_oversized_or_stopped_read_returns_no_partial_tree() {
         let source = "x = 1\n".repeat(400);
         assert!(matches!(
