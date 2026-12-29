@@ -44,6 +44,12 @@ it('reserves separate doors when several real residents share a house style', ()
   expect(other.homes.some(home => home.label.includes('three'))).toBe(false);
 });
 
+it('gives homes the lots that the landings do not hold, in order', () => {
+  const [a, b, c] = [person('one'), person('two'), person('three')];
+  expect(homeGates([a, b, c], [a, b, c], new Map(), new Set([0, 1, 3])).homes.map(home => home.slot)).toEqual([2, 4]);
+  expect(homeGates([a, b, c], [a, b, c], new Map()).homes.map(home => home.slot)).toEqual([0, 1]);
+});
+
 const root: RepositorySurvey = {
   checkoutId: 'work', head: 'tip', branch: 'main', total: 25, observedAt: 1, count: 25, shallow: false, baseline: null,
   partial: false, changes: [], tips: [], largest: [],
