@@ -157,6 +157,93 @@ impl Gate {
     }
 }
 
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct RefreshDirectory {
+    head: usize,
+}
+
+unsafe extern "C" {
+    fn td_register_refresh(directory: *mut RefreshDirectory, ticket: u64, cell: usize) -> bool;
+    fn td_retire_refresh(directory: *mut RefreshDirectory, cell: usize);
+    fn td_cancel_refresh(
+        directory: *mut RefreshDirectory,
+        ticket: u64,
+        load: usize,
+        cas: usize,
+    ) -> u32;
+}
+
+impl RefreshDirectory {
+    pub(crate) fn cancel(&mut self, ticket: u32) -> Result<()> {
+        // SAFETY: the directory lock excludes retirement until the CAS returns.
+        match checked(unsafe {
+            td_cancel_refresh(
+                self,
+                ticket.into(),
+                load_byte as *const () as usize,
+                exchange_byte as *const () as usize,
+            )
+        })? {
+            1 | 2 => Ok(()),
+            _ => Err(native_error("invalid Blood refresh signal")),
+        }
+    }
+}
+
+/// Keep the registered cell alive through the last worker access. Dropping
+/// a task that never reached compute must also withdraw its registration.
+pub(crate) struct RefreshControl {
+    cell: JobCell,
+    directory: Option<Arc<Mutex<RefreshDirectory>>>,
+}
+
+impl RefreshControl {
+    pub(crate) fn register(directory: Arc<Mutex<RefreshDirectory>>, ticket: u32) -> Result<Self> {
+        let cell = JobCell::new()?;
+        {
+            let mut entries = directory.lock().map_err(native_error)?;
+            // SAFETY: the guard below removes this cell before its destructor runs.
+            if !checked(unsafe { td_register_refresh(&mut *entries, ticket.into(), cell.0) })? {
+                return Err(native_error("cannot allocate Blood refresh ticket"));
+            }
+        }
+        Ok(Self {
+            cell,
+            directory: Some(directory),
+        })
+    }
+
+    pub(crate) fn cell(&self) -> &JobCell {
+        &self.cell
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<()> {
+        let Some(directory) = &self.directory else {
+            return Ok(());
+        };
+        let mut entries = directory.lock().map_err(native_error)?;
+        // SAFETY: the directory is exclusively borrowed and this cell is live.
+        checked(unsafe { td_retire_refresh(&mut *entries, self.cell.0) })?;
+        drop(entries);
+        self.directory = None;
+        Ok(())
+    }
+}
+
+impl Drop for RefreshControl {
+    fn drop(&mut self) {
+        let Some(directory) = &self.directory else {
+            return;
+        };
+        let mut entries = directory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: removal by cell identity is idempotent, including after replacement.
+        unsafe { td_retire_refresh(&mut *entries, self.cell.0) }
+    }
+}
+
 pub(crate) struct JobCell(usize, Option<Arc<Mutex<crate::Lifecycle>>>);
 
 impl JobCell {

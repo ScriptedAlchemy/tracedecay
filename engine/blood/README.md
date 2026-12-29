@@ -279,8 +279,14 @@ lends no confirmed roots to route selection.
 - [Source readers](readers.blood) schedule checkout reads, name accounting
   and vocabulary translation. A Blood atomic assigns disjoint ranges after
   admission. Each admitted range finishes before the join, so a soft stop
-  exposes only the completed prefix. Word refreshes use a Blood cancellation
-  cell per ticket. The Node bridge keeps the ticket map and clock. A budget
+  exposes only the completed prefix. The Blood [ticket directory](tickets.blood)
+  routes cancellation to the latest registration for each ticket. Retirement
+  checks cell identity so a displaced job cannot remove its successor.
+  Lookup scans outstanding tickets for one word index. The Node bridge
+  serializes access, supplies the clock and withdraws the registration before
+  freeing the worker cell, including when a task drops before execution.
+  The replacement test checks serialized actions, not thread interleavings.
+  A budget
   stop returns a partial view, while explicit cancellation rejects the promise
   and keeps completed reads for the next refresh. A worker error rejects the operation.
   Rust supplies source bytes, name-site extraction, regex and result storage.

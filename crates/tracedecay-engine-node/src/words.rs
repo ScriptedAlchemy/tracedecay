@@ -731,7 +731,7 @@ pub struct Holders {
 struct Shared {
     words: Mutex<Words>,
     /// The refreshes that run or wait, by the caller's number.
-    running: Mutex<HashMap<u32, Arc<blood::JobCell>>>,
+    running: Arc<Mutex<blood::RefreshDirectory>>,
 }
 
 /// One index serves every checkout and every question of a process.
@@ -748,8 +748,7 @@ pub struct RefreshJob {
     buffers: Vec<Buffer>,
     git: Option<GitIndex>,
     hosted: Option<Vec<CheckoutSource>>,
-    ticket: u32,
-    stop: Arc<blood::JobCell>,
+    stop: blood::RefreshControl,
     budget: Option<Duration>,
 }
 
@@ -764,20 +763,16 @@ impl Task for RefreshJob {
             &self.buffers,
             self.git.as_ref(),
             self.hosted.as_deref(),
-            &self.stop,
+            self.stop.cell(),
             self.budget.map(|budget| Instant::now() + budget),
         );
-        self.shared
-            .running
-            .lock()
-            .map_err(native_error)?
-            .remove(&self.ticket);
+        self.stop.finish()?;
         let view = view?;
         if view.changed > 1000 {
             // The checkout tasks have joined and released their source buffers.
             let _ = release_process_allocator_memory_v1();
         }
-        if self.stop.is_cancelled()? {
+        if self.stop.cell().is_cancelled()? {
             return Err(cancelled());
         }
         Ok(view)
@@ -814,12 +809,7 @@ impl WordIndex {
         git: Option<GitIndex>,
         hosted: Option<Vec<CheckoutSource>>,
     ) -> Result<AsyncTask<RefreshJob>> {
-        let stop = Arc::new(blood::JobCell::new()?);
-        self.shared
-            .running
-            .lock()
-            .map_err(native_error)?
-            .insert(ticket, Arc::clone(&stop));
+        let stop = blood::RefreshControl::register(Arc::clone(&self.shared.running), ticket)?;
         Ok(AsyncTask::new(RefreshJob {
             shared: Arc::clone(&self.shared),
             root,
@@ -827,7 +817,6 @@ impl WordIndex {
             buffers: buffers.unwrap_or_default(),
             git,
             hosted,
-            ticket,
             stop,
             budget: budget_ms.map(|budget| Duration::from_millis(budget.into())),
         }))
@@ -836,11 +825,11 @@ impl WordIndex {
     /// Stops one refresh. The files it has read stay.
     #[napi]
     pub fn cancel(&self, ticket: u32) -> Result<()> {
-        let running = self.shared.running.lock().map_err(native_error)?;
-        if let Some(stop) = running.get(&ticket) {
-            stop.cancel()?;
-        }
-        Ok(())
+        self.shared
+            .running
+            .lock()
+            .map_err(native_error)?
+            .cancel(ticket)
     }
 
     #[napi]
