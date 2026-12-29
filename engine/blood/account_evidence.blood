@@ -1,0 +1,107 @@
+namespace engine
+
+// Group zero is a target outside the followed names. Import slots are
+// one-based sealed ordinals, so a missing binding still has a stable order.
+@repr(C) @derive(Copy)
+pub struct AccountEdge {
+    file: u64
+    start: u64
+    end: u64
+    group: u64
+    binding: u64
+    call: bool
+    inherited: bool
+    resolved: bool
+}
+
+extern service AccountProvider {
+    @indirect priv fn read(callback: u64, context: u64, mut rows: [AccountEdge]) -> u64;
+    @indirect priv fn file(callback: u64, context: u64, index: u64) -> u64;
+    @indirect priv fn visit(callback: u64, context: u64, index: u64, slot: u64, edges: [AccountEdge], imports: [AccountEdge]) -> u32;
+    @indirect priv fn same(callback: u64, context: u64, binding: u64, name: u64, start: u64, broken: bool) -> u32;
+}
+
+// Relations for an end offset are contiguous. Imports follow all relations
+// in their original order because the first enclosing statement wins.
+priv fn index_accounts(mut rows: Vec<AccountEdge>, read: (mut [AccountEdge]) -> u64) -> bool {
+    let batch = [AccountEdge { file: 0, start: 0, end: 0, group: 0, binding: 0,
+        call: false, inherited: false, resolved: false }; 128]
+    loop {
+        let count = read(mut batch)
+        if count > batch.len() { return false }
+        for i in 0..count {
+            if batch[i].file != 0 { rows.push(batch[i]) }
+        }
+        if count < batch.len() { break }
+    }
+    rows.sort_by { a, b =>
+        if a.file != b.file { a.file.cmp(b.file) }
+        else if a.binding != b.binding { a.binding.cmp(b.binding) }
+        else { a.end.cmp(b.end) }
+    }
+    true
+}
+
+priv fn account_file(rows: [AccountEdge], file: u64,
+                     visit: ([AccountEdge], [AccountEdge]) -> u32) -> bool {
+    let start = std.slice.partition_point(rows, { row => row.file < file })
+    let end = std.slice.partition_point(rows, { row => row.file <= file })
+    let split = start + std.slice.partition_point(rows[start..end], { row => row.binding == 0 })
+    visit(rows[start..split], rows[split..end]) == 1
+}
+
+@export("td_account_evidence")
+pub fn account_evidence(files: u64, context: u64, read: u64, file: u64, visit: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { AccountProvider } {
+            let rows = Vec.new<AccountEdge>()
+            if !index_accounts(mut rows, { mut batch => AccountProvider.read(read, context, mut batch) }) { return false }
+            for i in 0..files {
+                let slot = AccountProvider.file(file, context, i)
+                if slot == std.u64.MAX { return false }
+                if !account_file(rows, slot, { edges, imports =>
+                    AccountProvider.visit(visit, context, i, slot, edges, imports)
+                }) { return false }
+            }
+            true
+        }
+    }
+}
+
+priv fn join_account(mut m: Mention, edges: [AccountEdge], imports: [AccountEdge],
+                     same: u64 -> u32) -> bool {
+    if m.role == 0 { return true }
+    let broken = m.role == 9
+    let group = m.name + 1
+    let first = std.slice.partition_point(edges, { row => row.end < m.end })
+    for i in first..edges.len() {
+        let row = edges[i]
+        if row.end != m.end { break }
+        if row.start > m.start { continue }
+        if row.group == group || (broken && row.group != 0) {
+            m.related_call = m.related_call || row.call
+            m.related_use = true
+        } else if !broken && !row.inherited { m.unrelated = true }
+    }
+    if m.role == 7 {
+        for row in imports {
+            if row.start <= m.start && m.start < row.end {
+                m.resolved = row.resolved
+                m.other = row.resolved && row.group != group
+                break
+            }
+        }
+    } else if broken || m.role == 4 || m.role == 6 {
+        m.other = !broken
+        for row in imports {
+            if broken && (row.start > m.start || row.end != m.end || row.group != group) { continue }
+            let match_code = same(row.binding)
+            if match_code == 2 { continue }
+            if match_code != 1 { return false }
+            m.resolved = row.resolved
+            if broken || !m.resolved { break }
+            m.other = m.other && row.group != group
+        }
+    }
+    true
+}

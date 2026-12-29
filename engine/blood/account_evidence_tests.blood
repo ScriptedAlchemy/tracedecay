@@ -1,0 +1,106 @@
+namespace engine
+
+// One relation row over six independent conditions: matching group,
+// inherited, call, broken role 9 versus role 6, wrong end, and a start after
+// the mention. Each bit is enabled once, so the reachable space is all 64
+// subsets.
+@derive(Copy)
+priv struct AccountMasks {}
+
+impl verify.Model<u64, u64> for AccountMasks {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..6 {
+            let action = 1u64 << bit
+            if state & action == 0 { out.push(action) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
+        if action >= 1 && action <= 32 && action & (action - 1) == 0 {
+            return .Some(state | action)
+        }
+        .None
+    }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !account_correct(state) {
+            broken.push(verify.FailureId.invariant("accounts", .Custom("incorrect account relation join")))
+        }
+    }
+}
+
+priv fn account_correct(mask: u64) -> bool {
+    let matching = mask & 1 != 0
+    let inherited = mask & 2 != 0
+    let call = mask & 4 != 0
+    let broken = mask & 8 != 0
+    let wrong_end = mask & 16 != 0
+    let after = mask & 32 != 0
+    let reached = !wrong_end && !after
+    let matches = reached && (matching || broken)
+    let expected_use = matches
+    let expected_call = matches && call
+    let expected_unrelated = reached && !broken && !matching && !inherited
+    let m = Mention { start: 10, end: 20, name: 2,
+        role: if broken { 9 } else { 6 }, module_path: false, renamed: false,
+        home: false, callable: false, scoped: false, original: false,
+        default_export: false, top: false, related_call: false, related_use: false,
+        unrelated: false, resolved: false, other: false, declared_here: false }
+    let row = AccountEdge { file: 1, start: if after { 11 } else { 10 },
+        end: if wrong_end { 21 } else { 20 },
+        group: if matching { 3 } else { 4 }, binding: 0, call: call,
+        inherited: inherited, resolved: false }
+    let edges = [row; 1]
+    let imports = Vec.new<AccountEdge>()
+    if !join_account(mut m, edges, imports, { _binding => 1 }) { return false }
+    m.related_use == expected_use &&
+        m.related_call == expected_call &&
+        m.unrelated == expected_unrelated
+}
+
+test "account relation joins cover every mask of matching, inheritance, calls, broken roles and offsets" {
+    let space = verify.spec<AccountMasks, u64, u64>(AccountMasks {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 64
+}
+
+test "accounting keeps import order within a file and rejects incomplete evidence" {
+    let rows = Vec.new<AccountEdge>()
+    assert !index_accounts(mut rows, { mut batch => batch.len() + 1 })
+    let row = AccountEdge { file: 2, start: 2, end: 8, group: 1, binding: 2,
+        call: false, inherited: false, resolved: true }
+    assert index_accounts(mut rows, { mut batch =>
+        batch[0] = row
+        batch[1] = row
+        batch[1].file = 1
+        batch[2] = row
+        batch[2].binding = 0
+        batch[3] = row
+        batch[3].binding = 1
+        batch[3].group = 0
+        batch[3].resolved = false
+        batch[4] = row
+        batch[4].file = 0
+        5
+    })
+    assert rows.len() == 4
+    for file in [0u64, 3u64] {
+        assert account_file(rows, file, { edges, imports =>
+            if edges.len() == 0 && imports.len() == 0 { 1 } else { 0 }
+        })
+    }
+    assert !account_file(rows, 2, { _edges, _imports => 0 })
+    assert account_file(rows, 2, { edges, imports =>
+        if edges.len() != 1 || imports.len() != 2 || imports[0].binding != 1 { return 0 }
+        let m = Mention { start: 4, end: 8, name: 0, role: 7, module_path: false,
+            renamed: false, home: false, callable: true, scoped: true, original: false,
+            default_export: false, top: false, related_call: false, related_use: false,
+            unrelated: false, resolved: false, other: false, declared_here: false }
+        if !join_account(mut m, edges, imports, { _id => 0 }) || m.resolved { return 0 }
+        m.role = 6
+        if join_account(mut m, edges, imports, { _id => 0 }) { return 0 }
+        if !join_account(mut m, edges, imports, { _id => 1 }) || m.resolved { return 0 }
+        m.role = 9
+        if !join_account(mut m, edges, imports, { _id => 1 }) || !m.resolved { return 0 }
+        1
+    })
+}

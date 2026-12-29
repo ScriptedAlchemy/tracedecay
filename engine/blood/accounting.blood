@@ -15,6 +15,7 @@ priv fn emit_node(output: WalkOutput, key: u64, hop: u32, depth: u32) -> bool {
 @repr(C) @derive(Copy)
 pub struct Mention {
     start: u64
+    end: u64
     name: u64
     role: u8
     module_path: bool
@@ -113,10 +114,20 @@ pub struct AccountBatch {
 
 @export("td_open_places")
 pub fn open_places(batch: [Mention], text: [u8], mode: AccountBatch,
+                   edges: [AccountEdge], imports: [AccountEdge], context: u64, same: u64,
                    mut sites: [OpenSite], mut totals: [u32]) -> bool {
     if sites.len() != 20 || totals.len() != 2 || totals[0] > 20 { return false }
-    for m in batch {
-        if m.start > text.len() { return false }
+    for input in batch {
+        let m = input
+        if m.start > text.len() || m.name == std.u64.MAX { return false }
+        let joined = provide { std.Unsafe } {
+            provide { AccountProvider } {
+                join_account(mut m, edges, imports, { binding =>
+                    AccountProvider.same(same, context, binding, input.name, input.start, input.role == 9)
+                })
+            }
+        }
+        if !joined { return false }
         let .Some(reason) = explain(m, mode.calls) else { return false }
         if reason != .Open { continue }
         retain_place(mut sites, totals[0].to_u64(), OpenSite { start: m.start, name: m.name, line: 0, parsed: m.role != 0 && m.role != 9 })
@@ -168,7 +179,7 @@ test "accounting preserves source order and ties when the file overflows" {
 }
 
 test "a use cannot explain a missing call and a renamed import stays visible" {
-    let m = Mention { start: 0, name: 0, role: 8, module_path: false, renamed: false,
+    let m = Mention { start: 0, end: 1, name: 0, role: 8, module_path: false, renamed: false,
         home: true, callable: true, scoped: true, original: false, default_export: false, top: false,
         related_call: false, related_use: true, unrelated: false, resolved: true, other: false, declared_here: false }
     assert explain(m, true) == .Some(.Open)

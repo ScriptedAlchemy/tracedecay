@@ -290,8 +290,14 @@ lends no confirmed roots to route selection.
 - [Reach and accounting](accounting.blood) distinguish the public walk from
   the names whose uses still need explaining. Both count the full traversal
   against the budget. Accounting withholds truncated walks and omits names
-  at the last hop. Neither needs a list of followed edges. Rust joins source
-  evidence and supplies at most 128 observations at a time. Blood decides
+  at the last hop. Neither needs a list of followed edges. Blood builds a
+  [per-query evidence index](account_evidence.blood) from batches of 128
+  rows, partitions by file and joins relations by end offset. Sealed import
+  order determines the first enclosing binding, including unresolved ones.
+  Rust supplies target groups, syntax observations and local name comparisons.
+  A 64-state model checks one relation against a parsed or broken mention,
+  varying group, inheritance, call kind and span boundaries. It assumes valid
+  ordinals and does not cover import resolution or cancellation. Blood decides
   whether a use is explained by a call, another relation, a binding,
   a module path or syntax. Only the first 20 unresolved positions survive
   each batch. Equal offsets retain input order. The final batch computes

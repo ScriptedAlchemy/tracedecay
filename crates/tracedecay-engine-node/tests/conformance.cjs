@@ -1230,6 +1230,19 @@ test('parallel name accounting keeps withheld files in request order', async t =
   assert.deepEqual(account.unreadable, others.filter((_, i) => i % 2 === 1));
 });
 
+test('accounting isolates equal import and call spans across files', async t => {
+  const engine = new CodeEngine('fixture.bindings', 'checkout');
+  t.after(() => engine.close());
+  const sources = [
+    { path: 'a.ts', source: 'export function target() {}' },
+    { path: 'bound.ts', source: "import { target } from './a';\nfunction use() { target(); }" },
+    { path: 'open.ts', source: "import { target } from './z';\nfunction use() { target(); }" },
+  ];
+  await engine.index(sources);
+  const answer = await engine.account('callers', 1, sources, 'unused', [], 'a.ts', 'target', undefined, []);
+  assert.deepEqual(answer.places.map(row => [row.path, row.line]), [['open.ts', 1], ['open.ts', 2]]);
+});
+
 test('accounting follows transitive overrides and forgets removed base links', async t => {
   const engine = new CodeEngine('fixture.account', 'checkout');
   t.after(() => engine.close());
