@@ -31,8 +31,15 @@ permissions:
 jobs:
   rehearse:
     name: ${{ matrix.target }}
+    # The release bot (41898282) starts the companion release on master.
     runs-on: >-
       ${{ matrix.target == 'darwin-arm64' &&
+      github.repository == 'ScriptedAlchemy/tracedecay' &&
+      github.actor_id == '41898282' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/master' &&
+      'tracedecay-m1-pro' ||
+      matrix.target == 'darwin-arm64' &&
       github.repository == 'ScriptedAlchemy/tracedecay' &&
       github.actor_id == github.repository_owner_id &&
       (github.event_name == 'workflow_dispatch' ||
