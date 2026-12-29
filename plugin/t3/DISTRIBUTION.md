@@ -546,11 +546,13 @@ gh workflow run t3-companion-release.yml --ref master -f release_tag=vX.Y.Z-beta
 ```
 
 It publishes the packages that are missing and skips those that already have these
-bytes. The packages name the remotes run they came from, so a partial publication
-is always finished from that run. It stops before publishing anything if one
-version holds other bytes, or if npm already tags a newer version. Only the commit
-that the version's tag names can be packed, so changed bytes always need a new
-release. If the run's artifacts expired in between, ship the next version.
+bytes. The first package must be visible on npm with the exact rehearsed bytes
+before any other target can publish. Once npm shows that package, a fresh workflow
+run resumes from its attested remotes run and attempt. While npm still hides an
+accepted package, wait for it to appear or re-run the original failed job.
+The publisher refuses conflicting bytes or a superseded version and checks the
+dist-tag after npm shows the uploads. If the original run's artifacts expired,
+ship the next version.
 
 ## Install a published release in T3
 

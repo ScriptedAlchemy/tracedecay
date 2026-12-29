@@ -34,7 +34,7 @@ defaults:
     shell: bash
 
 # GitHub drops all but one queued run of a group, so each tag has its own. The
-# publisher refuses to move a dist-tag back to an older version.
+# publisher checks for a superseded version before upload and verifies the tag after upload.
 concurrency:
   group: t3-companion-release-${{ inputs.release_tag }}
   cancel-in-progress: false
@@ -260,6 +260,9 @@ jobs:
           node plugin/t3/companion-release.mjs check "$RUNNER_TEMP/pin.json" "$RUNNER_TEMP/release"
 
       - uses: ./.github/actions/publish-npm
+        env:
+          # The first package records the rehearsed run on npm before another target can publish.
+          NPM_WAIT_FOR_FIRST_PACKAGE: '1'
         with:
           directory: ${{ runner.temp }}/release
           packages: ${{ needs.candidate.outputs.packages }}
