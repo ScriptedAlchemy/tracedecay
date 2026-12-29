@@ -329,20 +329,25 @@ static void drop(napi_env env, void *data, void *hint) {
   if (--job->owners == 0) free(job);
 }
 
-// The signal can outlive many batches, so each batch removes its listener.
-static void unlisten(napi_env env, Job *job) {
-  if (job->signal && job->listener && !exception_pending(env)) {
+// addEventListener may register the listener before throwing. The caller
+// takes the original exception first so cleanup can still call JavaScript.
+static napi_value unlisten(napi_env env, Job *job, napi_value original) {
+  Failure failure = {0};
+  if (job->signal && job->listener) {
     napi_value signal, remove, ignored, arguments[2];
-    if (node.napi_get_reference_value(env, job->signal, &signal) == napi_ok &&
-        node.napi_get_reference_value(env, job->listener, &arguments[1]) == napi_ok &&
-        node.napi_get_named_property(env, signal, "removeEventListener", &remove) == napi_ok &&
-        node.napi_create_string_utf8(env, "abort", NAPI_AUTO_LENGTH, &arguments[0]) == napi_ok) {
-      node.napi_call_function(env, signal, remove, 2, arguments, &ignored);
+    napi_status status = node.napi_get_reference_value(env, job->signal, &signal);
+    if (status == napi_ok) status = node.napi_get_reference_value(env, job->listener, &arguments[1]);
+    if (status == napi_ok) status = node.napi_get_named_property(env, signal, "removeEventListener", &remove);
+    if (status == napi_ok) status = node.napi_create_string_utf8(env, "abort", NAPI_AUTO_LENGTH, &arguments[0]);
+    if (status == napi_ok) status = node.napi_call_function(env, signal, remove, 2, arguments, &ignored);
+    if (!node_ok(status, &failure, "cannot remove memory ranking abort listener")) {
+      napi_value cleanup = take_error(env, &failure);
+      if (!original) original = cleanup;
     }
-    if (exception_pending(env)) node.napi_get_and_clear_last_exception(env, &ignored);
   }
   if (job->signal) node.napi_delete_reference(env, job->signal);
   if (job->listener) node.napi_delete_reference(env, job->listener);
+  return original;
 }
 
 static void close_inputs(Job *job) {
@@ -351,7 +356,6 @@ static void close_inputs(Job *job) {
 }
 
 static void release(napi_env env, Job *job) {
-  unlisten(env, job);
   // Node frees a deferred only when it settles. Nobody holds this promise.
   napi_value undefined;
   if (job->deferred && node.napi_get_undefined(env, &undefined) == napi_ok) {
@@ -542,22 +546,26 @@ static bool evidence(napi_env env, const Job *job, napi_value *rows, Failure *fa
 static void complete(napi_env env, napi_status status, void *data) {
   Job *job = data;
   Failure *failure = &job->failure;
-  napi_value value = NULL, name;
+  napi_value value = NULL, error = NULL;
   if (status == napi_cancelled) {
     // The batch never left the queue.
     fail(failure, CANCELLED, "AbortError");
-    value = take_error(env, failure);
-    if (value && node.napi_create_string_utf8(env, "AbortError", NAPI_AUTO_LENGTH, &name) == napi_ok) {
-      node.napi_set_named_property(env, value, "name", name);
+    error = take_error(env, failure);
+    napi_value name;
+    if (error && node.napi_create_string_utf8(env, "AbortError", NAPI_AUTO_LENGTH, &name) == napi_ok) {
+      node.napi_set_named_property(env, error, "name", name);
     }
-  } else if (!failure->code && node_ok(status, failure, "") && claim(job, failure)) {
-    evidence(env, job, &value, failure);
-  }
-  if (!failure->code) {
-    node.napi_resolve_deferred(env, job->deferred, value);
   } else {
-    if (status != napi_cancelled) value = take_error(env, failure);
-    if (value) node.napi_reject_deferred(env, job->deferred, value);
+    if (!failure->code && node_ok(status, failure, "") && claim(job, failure)) {
+      evidence(env, job, &value, failure);
+    }
+    if (failure->code) error = take_error(env, failure);
+  }
+  error = unlisten(env, job, error);
+  if (error) {
+    node.napi_reject_deferred(env, job->deferred, error);
+  } else if (!failure->code) {
+    node.napi_resolve_deferred(env, job->deferred, value);
   }
   job->deferred = NULL;
   release(env, job);
@@ -603,19 +611,18 @@ static bool start(napi_env env, napi_callback_info info, Job *job, napi_value *p
 static napi_value rank_batch(napi_env env, napi_callback_info info) {
   Failure failure = {0};
   Job *job = calloc(1, sizeof *job);
+  napi_value error;
   if (job) {
     napi_value promise;
     job->owners = 1;
     if (start(env, info, job, &promise, &failure)) return promise;
+    error = unlisten(env, job, take_error(env, &failure));
     release(env, job);
   } else {
     fail(&failure, GENERIC, "cannot allocate memory ranking batch");
+    error = take_error(env, &failure);
   }
-  // A getter's own exception is already on its way to the caller.
-  if (!exception_pending(env)) {
-    napi_value error = take_error(env, &failure);
-    if (error) node.napi_throw(env, error);
-  }
+  if (error) node.napi_throw(env, error);
   return NULL;
 }
 

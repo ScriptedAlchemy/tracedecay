@@ -1147,6 +1147,46 @@ test('rankBatch detaches each listener when a shared signal outlives its jobs', 
   assert.equal(outstanding(), 0);
 });
 
+test('rankBatch removes a listener registered by a throwing addEventListener override', async () => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const addEventListener = signal.addEventListener;
+  const failure = new Error('addEventListener failed');
+  signal.addEventListener = function (...args) {
+    addEventListener.apply(this, args);
+    throw failure;
+  };
+
+  const removeEventListener = signal.removeEventListener;
+  signal.removeEventListener = function (...args) {
+    removeEventListener.apply(this, args);
+    throw new Error('cleanup must not replace the registration error');
+  };
+
+  assert.throws(() => rankBatch('', [], [], 1, signal), error => error === failure);
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
+  assert.deepEqual(await Promise.all([
+    rankBatch('', [], [], 1),
+    rankBatch('', [], [], 1),
+  ]), [[], []]);
+  controller.abort();
+});
+
+test('rankBatch rejects a failed removal and ignores a late abort from the retained listener', async () => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const failure = new Error('removeEventListener failed');
+  signal.removeEventListener = () => { throw failure; };
+
+  await assert.rejects(rankBatch('', [], [], 1, signal), error => error === failure);
+  const listeners = getEventListeners(signal, 'abort');
+  assert.equal(listeners.length, 1);
+  const pending = [rankBatch('', [], [], 1), rankBatch('', [], [], 1)];
+  controller.abort();
+  AbortSignal.prototype.removeEventListener.call(signal, 'abort', listeners[0]);
+  assert.deepEqual(await Promise.all(pending), [[], []]);
+});
+
 test('rankBatch shares capacity across Node workers until settlement', async () => {
   const gate = new Int32Array(new SharedArrayBuffer(4));
   const worker = new Worker(`
