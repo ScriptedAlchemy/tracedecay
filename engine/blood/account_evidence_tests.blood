@@ -64,11 +64,13 @@ test "account relation joins cover every mask of matching, inheritance, calls, b
 }
 
 test "accounting keeps import order within a file and rejects incomplete evidence" {
+    let groups = Map.new<u64, u64>()
+    let inherited = Set.new<u64>()
+    groups.insert(0, 1)
     let rows = Vec.new<AccountEdge>()
-    assert !index_accounts(mut rows, { mut batch => batch.len() + 1 })
-    let row = AccountEdge { file: 2, start: 2, end: 8, group: 1, binding: 2,
-        call: false, inherited: false, resolved: true }
-    assert index_accounts(mut rows, { mut batch =>
+    assert !index_accounts(mut rows, 1, groups, inherited, { mut batch => batch.len() + 1 })
+    let row = AccountInput { file: 2, start: 2, end: 8, target: 1, binding: 2, call: false }
+    assert index_accounts(mut rows, 1, groups, inherited, { mut batch =>
         batch[0] = row
         batch[1] = row
         batch[1].file = 1
@@ -76,8 +78,7 @@ test "accounting keeps import order within a file and rejects incomplete evidenc
         batch[2].binding = 0
         batch[3] = row
         batch[3].binding = 1
-        batch[3].group = 0
-        batch[3].resolved = false
+        batch[3].target = 0
         batch[4] = row
         batch[4].file = 0
         5

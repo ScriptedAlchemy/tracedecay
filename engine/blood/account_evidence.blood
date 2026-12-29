@@ -14,8 +14,20 @@ pub struct AccountEdge {
     resolved: bool
 }
 
+// A zero target is an unresolved import. Other targets are one-based.
+@repr(C) @derive(Copy)
+pub struct AccountInput {
+    file: u64
+    start: u64
+    end: u64
+    target: u64
+    binding: u64
+    call: bool
+}
+
 extern service AccountProvider {
-    @indirect priv fn read(callback: u64, context: u64, mut rows: [AccountEdge]) -> u64;
+    @indirect priv fn group(callback: u64, context: u64, symbol: u64) -> u64;
+    @indirect priv fn read(callback: u64, context: u64, mut rows: [AccountInput]) -> u64;
     @indirect priv fn file(callback: u64, context: u64, index: u64) -> u64;
     @indirect priv fn visit(callback: u64, context: u64, index: u64, slot: u64, edges: [AccountEdge], imports: [AccountEdge]) -> u32;
     @indirect priv fn same(callback: u64, context: u64, binding: u64, name: u64, start: u64, broken: bool) -> u32;
@@ -23,14 +35,20 @@ extern service AccountProvider {
 
 // Relations for an end offset are contiguous. Imports follow all relations
 // in their original order because the first enclosing statement wins.
-priv fn index_accounts(mut rows: Vec<AccountEdge>, read: (mut [AccountEdge]) -> u64) -> bool {
-    let batch = [AccountEdge { file: 0, start: 0, end: 0, group: 0, binding: 0,
-        call: false, inherited: false, resolved: false }; 128]
+priv fn index_accounts(mut rows: Vec<AccountEdge>, symbols: u64, groups: Map<u64, u64>,
+                       inherited: Set<u64>, read: (mut [AccountInput]) -> u64) -> bool {
+    let batch = [AccountInput { file: 0, start: 0, end: 0, target: 0, binding: 0, call: false }; 128]
     loop {
         let count = read(mut batch)
         if count > batch.len() { return false }
         for i in 0..count {
-            if batch[i].file != 0 { rows.push(batch[i]) }
+            let row = batch[i]
+            if row.file == 0 { continue }
+            if row.target > symbols || (row.binding == 0 && row.target == 0) { return false }
+            let target = if row.target == 0 { std.u64.MAX } else { row.target - 1 }
+            rows.push(AccountEdge { file: row.file, start: row.start, end: row.end,
+                group: groups.lookup(target) ?? 0, binding: row.binding, call: row.call,
+                inherited: inherited.contains(target), resolved: row.target != 0 })
         }
         if count < batch.len() { break }
     }
@@ -50,12 +68,40 @@ priv fn account_file(rows: [AccountEdge], file: u64,
     visit(rows[start..split], rows[split..end]) == 1
 }
 
+priv fn account_targets(symbols: u64, followed: [u64], pairs: [u64], classes: [u8],
+                        group: u64 -> u64, check: () -> u32,
+                        mut groups: Map<u64, u64>, mut inherited: Set<u64>) -> bool {
+    for id in followed {
+        if id >= symbols || groups.contains(id) { return false }
+        let key = group(id)
+        if key == 0 || key == std.u64.MAX { return false }
+        groups.insert(id, key)
+    }
+    let .Some(ids) = select_inherited(symbols, pairs, classes, { id =>
+        if groups.contains(id) { return 1 }
+        let key = group(id)
+        if key == std.u64.MAX { return 0 }
+        if key == 0 { 3 } else { 2 }
+    }, check) else { return false }
+    for id in ids { inherited.insert(id) }
+    true
+}
+
 @export("td_account_evidence")
-pub fn account_evidence(files: u64, context: u64, read: u64, file: u64, visit: u64) -> bool {
+pub fn account_evidence(files: u64, symbols: u64, followed: [u64], pairs: [u64], classes: [u8],
+                        context: u64, group: u64, read: u64, file: u64, visit: u64,
+                        control: u64, check: u64) -> bool {
     provide { std.Unsafe } {
-        provide { AccountProvider } {
+        provide { AccountProvider, Graph } {
+            let groups = Map.new<u64, u64>()
+            let inherited = Set.new<u64>()
+            if !account_targets(symbols, followed, pairs, classes,
+                { id => AccountProvider.group(group, context, id) },
+                { => Graph.check(check, control) }, mut groups, mut inherited) { return false }
             let rows = Vec.new<AccountEdge>()
-            if !index_accounts(mut rows, { mut batch => AccountProvider.read(read, context, mut batch) }) { return false }
+            if !index_accounts(mut rows, symbols, groups, inherited, { mut batch =>
+                AccountProvider.read(read, context, mut batch)
+            }) { return false }
             for i in 0..files {
                 let slot = AccountProvider.file(file, context, i)
                 if slot == std.u64.MAX { return false }

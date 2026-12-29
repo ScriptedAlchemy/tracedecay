@@ -100,10 +100,20 @@ struct AccountBatch {
 unsafe extern "C" {
     fn td_account_evidence(
         files: usize,
+        symbols: usize,
+        followed: *const usize,
+        followed_len: usize,
+        pairs: *const u64,
+        pairs_len: usize,
+        classes: *const u8,
+        classes_len: usize,
         context: usize,
+        group: usize,
         read: usize,
         file: usize,
         visit: usize,
+        control: usize,
+        check: usize,
     ) -> bool;
     fn td_open_places(
         batch: *const Mention,
@@ -128,8 +138,17 @@ const MAX_PARSED: usize = 1024 * 1024;
 struct Wanted {
     /// Only functions. A type is used by what looks like no call.
     callable: bool,
-    ids: HashSet<usize>,
     homes: HashSet<usize>,
+}
+
+#[repr(C)]
+struct AccountInput {
+    file: usize,
+    start: u64,
+    end: u64,
+    target: usize,
+    binding: usize,
+    call: bool,
 }
 
 #[repr(C)]
@@ -203,9 +222,6 @@ struct Accountant<'a> {
     index: &'a GenerationIndex,
     calls_only: bool,
     wanted: Vec<(String, Wanted)>,
-    /// The same methods in the interfaces and base classes of their types. A call of
-    /// one can run a followed method.
-    inherited: blood::OrdinalSet,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -220,7 +236,8 @@ pub(crate) fn account(
     control: &Control,
 ) -> Result<Account> {
     let symbols = &index.sealed.symbols().symbols;
-    let (truncated, wanted) = index.with_reached(query, control, true, |walk| {
+    let (truncated, wanted, followed) = index.with_reached(query, control, true, |walk| {
+        let mut followed = Vec::new();
         let mut wanted = BTreeMap::<String, Wanted>::new();
         for (node, _) in walk.visited() {
             control.checkpoint()?;
@@ -238,15 +255,14 @@ pub(crate) fn account(
                 .entry(record.simple_name.clone())
                 .or_insert_with(|| Wanted {
                     callable: true,
-                    ids: HashSet::new(),
                     homes: HashSet::new(),
                 });
             entry.callable &= record.kind.contains("function") || record.kind.contains("method");
-            entry.ids.insert(id);
+            followed.push(id);
             entry.homes.insert(file);
         }
 
-        Ok((walk.truncated, wanted))
+        Ok((walk.truncated, wanted, followed))
     })?;
     let mut account = Account {
         truncated,
@@ -282,7 +298,12 @@ pub(crate) fn account(
         hosted.as_ref(),
         control,
     )?;
-    let accountant = Accountant::new(index, query, wanted, control)?;
+    let (pairs, classes, _) = index.graph_inputs();
+    let accountant = Accountant {
+        index,
+        calls_only: !matches!(query.operation, Operation::References | Operation::Impact),
+        wanted: wanted.into_iter().collect(),
+    };
     let mut evidence = accountant.evidence_rows(prepared, control)?;
     let mut context = AccountContext {
         accountant: &accountant,
@@ -299,16 +320,27 @@ pub(crate) fn account(
     let ok = blood::checked(unsafe {
         td_account_evidence(
             files.len(),
+            symbols.len(),
+            followed.as_ptr(),
+            followed.len(),
+            pairs.as_ptr(),
+            pairs.len(),
+            classes.as_ptr(),
+            classes.len(),
             std::ptr::from_mut(&mut context) as usize,
+            account_group as *const () as usize,
             read_evidence as *const () as usize,
             account_file as *const () as usize,
             visit_file as *const () as usize,
+            std::ptr::from_ref(control) as usize,
+            blood::check_control as *const () as usize,
         )
     })?;
     if let Some(error) = context.error {
         return Err(error);
     }
     if !ok {
+        control.checkpoint()?;
         return Err(native_error("invalid accounting directory"));
     }
     Ok(account)
@@ -411,7 +443,7 @@ struct AccountContext<'a> {
     files: &'a [String],
     source_count: usize,
     readings: &'a [FileReading],
-    evidence: &'a mut dyn Iterator<Item = Result<AccountEdge>>,
+    evidence: &'a mut dyn Iterator<Item = Result<AccountInput>>,
     account: &'a mut Account,
     control: &'a Control,
     error: Option<napi::Error>,
@@ -441,10 +473,30 @@ impl AccountContext<'_> {
     }
 }
 
-unsafe extern "C" fn read_evidence(context: usize, out: *mut AccountEdge, len: usize) -> usize {
+unsafe extern "C" fn account_group(context: usize, id: usize) -> usize {
+    // SAFETY: the query lends its symbols and sorted names until return.
+    let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
+    ctx.provide(usize::MAX, |ctx| {
+        let symbol = ctx
+            .accountant
+            .index
+            .sealed
+            .symbols()
+            .symbols
+            .get(id)
+            .ok_or_else(|| native_error("invalid accounting symbol"))?;
+        Ok(ctx
+            .accountant
+            .wanted
+            .binary_search_by(|(word, _)| word.cmp(&symbol.simple_name))
+            .map_or(0, |group| group + 1))
+    })
+}
+
+unsafe extern "C" fn read_evidence(context: usize, out: *mut AccountInput, len: usize) -> usize {
     // SAFETY: Blood lends the exclusive initialized scratch batch until return.
     let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
-    if out.is_null() || len == 0 || len > isize::MAX as usize / size_of::<AccountEdge>() {
+    if out.is_null() || len == 0 || len > isize::MAX as usize / size_of::<AccountInput>() {
         return usize::MAX;
     }
     ctx.provide(usize::MAX, |ctx| {
@@ -519,47 +571,12 @@ unsafe extern "C" fn visit_file(
     })
 }
 
-impl<'a> Accountant<'a> {
-    fn new(
-        index: &'a GenerationIndex,
-        query: &Query,
-        wanted: BTreeMap<String, Wanted>,
-        control: &Control,
-    ) -> Result<Self> {
-        let (pairs, classes, _) = index.graph_inputs();
-        let symbols = &index.sealed.symbols().symbols;
-        Ok(Self {
-            inherited: blood::OrdinalSet::inherited(
-                symbols.len(),
-                pairs,
-                classes,
-                |target| match wanted.get(&symbols[target].simple_name) {
-                    Some(group) if group.ids.contains(&target) => blood::Member::Followed,
-                    Some(_) => blood::Member::SameName,
-                    None => blood::Member::Other,
-                },
-                control,
-            )?,
-            index,
-            calls_only: !matches!(query.operation, Operation::References | Operation::Impact),
-            wanted: wanted.into_iter().collect(),
-        })
-    }
-
-    fn group(&self, target: usize) -> usize {
-        let name = &self.index.sealed.symbols().symbols[target].simple_name;
-        self.wanted
-            .binary_search_by(|(word, _)| word.cmp(name))
-            .ok()
-            .filter(|&id| self.wanted[id].1.ids.contains(&target))
-            .map_or(0, |id| id + 1)
-    }
-
+impl Accountant<'_> {
     fn evidence_rows<'b>(
         &'b self,
         prepared: &'b Roster,
         control: &'b Control,
-    ) -> Result<impl Iterator<Item = Result<AccountEdge>> + 'b> {
+    ) -> Result<impl Iterator<Item = Result<AccountInput>> + 'b> {
         let edges = self
             .index
             .relations()
@@ -577,15 +594,13 @@ impl<'a> Accountant<'a> {
                 ) {
                     return None;
                 }
-                Some(Ok(AccountEdge {
+                Some(Ok(AccountInput {
                     file: self.index.file_of(source)? + 1,
                     start: edge.evidence_span.start_byte,
                     end: edge.evidence_span.end_byte,
-                    group: self.group(target),
+                    target: target + 1,
                     binding: 0,
                     call: edge.kind == RelationEdgeKindV1::Calls,
-                    inherited: self.inherited.contains(target),
-                    resolved: true,
                 }))
             });
         let imports = facts::imports(self.index, prepared, true, control)?
@@ -596,18 +611,16 @@ impl<'a> Accountant<'a> {
                     .target_symbol
                     .as_ref()
                     .and_then(|id| self.index.ordinal(id));
-                Ok(AccountEdge {
+                Ok(AccountInput {
                     file: self
                         .index
                         .file(&import.row.logical_path)
                         .map_or(0, |file| file + 1),
                     start: import.row.span.start_byte,
                     end: import.row.span.end_byte,
-                    group: target.map_or(0, |target| self.group(target)),
+                    target: target.map_or(0, |target| target + 1),
                     binding: id + 1,
                     call: false,
-                    inherited: false,
-                    resolved: target.is_some(),
                 })
             });
         Ok(edges.chain(imports))

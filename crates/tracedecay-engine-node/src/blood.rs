@@ -513,23 +513,6 @@ pub(crate) struct OrdinalSet {
     words: usize,
 }
 
-pub(crate) enum Member {
-    Followed,
-    SameName,
-    Other,
-}
-
-unsafe extern "C" fn classify_member<F: Fn(usize) -> Member>(provider: u64, member: usize) -> u32 {
-    // SAFETY: the synchronous walk borrows its caller's classifier.
-    let classify = unsafe { &*(provider as *const F) };
-    match catch_unwind(AssertUnwindSafe(|| classify(member))) {
-        Ok(Member::Followed) => 1,
-        Ok(Member::SameName) => 2,
-        Ok(Member::Other) => 3,
-        Err(_) => 0,
-    }
-}
-
 pub(crate) unsafe extern "C" fn check_control(context: u64) -> u32 {
     // SAFETY: the synchronous join borrows control until it returns.
     let control = unsafe { &*(context as *const Control) };
@@ -537,19 +520,6 @@ pub(crate) unsafe extern "C" fn check_control(context: u64) -> u32 {
 }
 
 unsafe extern "C" {
-    fn td_inherited(
-        symbols: usize,
-        pairs: *const u64,
-        pairs_len: usize,
-        classes: *const u8,
-        classes_len: usize,
-        provider: u64,
-        classify: u64,
-        context: u64,
-        check: u64,
-        result: *mut usize,
-        result_len: usize,
-    ) -> u32;
     fn td_ordinals(
         symbols: usize,
         ids: *const usize,
@@ -573,36 +543,6 @@ impl OrdinalSet {
                 result.len(),
             )
         })?;
-        Self::from_result(symbols, status, result)
-    }
-
-    pub(crate) fn inherited<F: Fn(usize) -> Member>(
-        symbols: usize,
-        pairs: &[u64],
-        classes: &[u8],
-        classify: F,
-        control: &Control,
-    ) -> Result<Self> {
-        let mut result = [0; 2];
-        // SAFETY: the synchronous walk borrows all three inputs and the control.
-        let status = checked(unsafe {
-            td_inherited(
-                symbols,
-                pairs.as_ptr(),
-                pairs.len(),
-                classes.as_ptr(),
-                classes.len(),
-                &classify as *const F as u64,
-                classify_member::<F> as *const () as u64,
-                control as *const Control as u64,
-                check_control as *const () as u64,
-                result.as_mut_ptr(),
-                result.len(),
-            )
-        })?;
-        if status == 0 {
-            control.checkpoint()?;
-        }
         Self::from_result(symbols, status, result)
     }
 

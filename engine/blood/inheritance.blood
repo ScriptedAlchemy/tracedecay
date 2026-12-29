@@ -32,10 +32,6 @@ priv fn inherited_members(owners: [u64], bases: [TypeLink], candidates: [TypeLin
     .Some(move result)
 }
 
-extern service MemberProvider {
-    @indirect priv fn classify(callback: u64, context: u64, member: u64) -> u32;
-}
-
 // Only name comparison needs the host's canonical strings. The same sealed
 // pairs used by public walks supply the owner and base graph.
 priv fn select_inherited(symbols: u64, pairs: [u64], classes: [u8],
@@ -64,24 +60,4 @@ priv fn select_inherited(symbols: u64, pairs: [u64], classes: [u8],
         }
     }
     inherited_members(owners, bases, candidates, check)
-}
-
-@export("td_inherited")
-pub fn inherited(symbols: u64, pairs: [u64], classes: [u8], provider: u64, classify: u64,
-                 context: u64, check: u64, mut result: [u64]) -> u32 {
-    if result.len() != 2 || symbols > std.u32.MAX.to_u64() { return 0 }
-    provide { std.Unsafe } {
-        provide { Graph, OrdinalMemory, MemberProvider } {
-            let .Some(ids) = select_inherited(symbols, pairs, classes,
-                { member => MemberProvider.classify(classify, provider, member) },
-                { => Graph.check(check, context) }) else { return 0 }
-            let bits = ordinals(symbols, ids) catch {
-                OrdinalError.InvalidOrdinal => return 2,
-                OrdinalError.Allocation => return 3,
-            }
-            result[0] = bits.raw()
-            result[1] = word_count(symbols)
-            1
-        }
-    }
 }

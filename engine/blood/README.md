@@ -253,8 +253,9 @@ lends no confirmed roots to route selection.
   candidates from sealed endpoint pairs. Structural flags share the class
   byte with the public traversal mask but never authorize a public edge.
   Blood walks base types and implemented interfaces using the compressed
-  rows and breadth-first traversal. It returns a bitmap of same-name candidates
-  reachable from those owners. Rust supplies the name comparisons and retains
+  rows and breadth-first traversal. The accounting query keeps the resulting
+  candidate set and the followed symbol-to-name map in Blood. Both are
+  released with the query. Rust supplies the sorted name lookup and retains
   the canonical relation rows for reporting individual source locations.
 - [Relation selection](projection.blood) admits verified edges by view, direction,
   endpoint, and anchor availability. Blood stores a four-byte canonical ID
@@ -294,7 +295,7 @@ lends no confirmed roots to route selection.
   [per-query evidence index](account_evidence.blood) from batches of 128
   rows, partitions by file and joins relations by end offset. Sealed import
   order determines the first enclosing binding, including unresolved ones.
-  Rust supplies target groups, syntax observations and local name comparisons.
+  Rust supplies target ordinals, syntax observations and local name comparisons.
   A 64-state model checks one relation against a parsed or broken mention,
   varying group, inheritance, call kind and span boundaries. It assumes valid
   ordinals and does not cover import resolution or cancellation. Blood decides
@@ -403,6 +404,8 @@ The ticket model replays 1,555 serialized histories against the actual
 directory, checking both tickets after each registration and retirement.
 It assumes the host lock and distinct live cell addresses. The inheritance
 model checks every non-self base graph and owner subset on three types.
+It compares the ordered candidates and accounting membership tables with
+direct reachability across 512 states, assuming correct name comparisons.
 The discovery model checks 2,160 two-file cases against maximal feasible
 prefixes. Resource cleanup across the native boundary lacks an end-to-end
 model.
