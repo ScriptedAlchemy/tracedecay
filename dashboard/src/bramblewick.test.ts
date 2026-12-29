@@ -9,6 +9,8 @@ const root = { directory: '', branches: false, offset: 0 };
 function directory() {
   let generation = 'first';
   let head = 'revision';
+  // Pages of a changed checkout can break at other rows than the old ones did.
+  let shift = 0;
   const cursor = (offset: number) => offset > 0 && offset < 60
     ? { offset, continuation: generation + '-' + offset } : null;
   const query = vi.fn(async (_method: string, request: object) => {
@@ -19,11 +21,11 @@ function directory() {
     }));
     return {
       ...address, head, generation, entries, branch: 'main', largest: [], total: 60,
-      previous: cursor(offset - 12), current: cursor(offset), next: cursor(offset + 12),
+      previous: cursor(offset - 12), current: cursor(offset), next: cursor(offset + 12 + shift),
     };
   });
   const { readMap } = checkoutReaders(address, query as Parameters<typeof checkoutReaders>[1], vi.fn());
-  return { readMap, query, changeHead: () => head = 'new', changeGeneration: () => generation = 'second' };
+  return { readMap, query, changeHead: () => head = 'new', changeGeneration: () => generation = 'second', shorten: () => shift = 1 };
 }
 
 it('keeps adopted streets refreshable and paginates backward and forward from a distant file', async () => {
@@ -43,10 +45,25 @@ it('keeps adopted streets refreshable and paginates backward and forward from a 
     await expect(readMap({ ...root, ...filter, offset: 12 }, signal)).rejects.toThrow('stale');
 });
 
-it.each(['changeHead', 'changeGeneration'] as const)('rejects a stale cursor after %s', async change => {
+it.each(['changeHead', 'changeGeneration'] as const)('pages forward from the first page to the same address after %s', async change => {
   const reader = directory();
   await reader.readMap(root, signal);
   reader[change]();
+  // The cursor saved for page 12 belongs to the old generation. A second request has to succeed too.
+  for (const attempt of [1, 2]) {
+    reader.query.mockClear();
+    const page = await reader.readMap({ ...root, offset: 12 }, signal);
+    expect(page.entries[0]?.ordinal, 'attempt ' + attempt).toBe(12);
+    if (attempt === 1) expect(reader.query.mock.calls.map(([, input]) => (input as { offset: number }).offset)).toEqual([12, 0, 12]);
+  }
+});
+
+it('stays refused when the pages of the new generation no longer reach the address', async () => {
+  const reader = directory();
+  await reader.readMap(root, signal);
+  await reader.readMap({ ...root, offset: 12 }, signal);
+  reader.changeGeneration();
+  reader.shorten();
   await expect(reader.readMap({ ...root, offset: 12 }, signal)).rejects.toThrow('stale');
 });
 

@@ -205,9 +205,12 @@ const trackedRepositories = Effect.fn('TraceDecay.trackedRepositories')(function
 
 const prove = Effect.fn('TraceDecay.proveMembers')(function* (root, candidates, excluded) {
   const paths = [...new Map(candidates)].filter(([path]) => readable(path)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  const depth = path => path.split('/').length;
+  const nearest = paths.filter(([path]) => !excluded.has(path)).sort(([a], [b]) => depth(a) - depth(b));
+  const selected = new Set(nearest.slice(0, maxMembers).map(([path]) => path));
   // One that is left out says nothing but its name, and is not opened to find out.
-  return yield* Effect.forEach(paths, ([path, kind], index) => excluded.has(path) ? Effect.succeed({ path, kind, closed: 'not-listed' })
-    : index >= maxMembers ? Effect.succeed({ path, kind, closed: 'limit' })
+  return yield* Effect.forEach(paths, ([path, kind]) => excluded.has(path) ? Effect.succeed({ path, kind, closed: 'not-listed' })
+    : !selected.has(path) ? Effect.succeed({ path, kind, closed: 'limit' })
     : Effect.map(proveMember(root, path), proof => ({ path, kind, ...proof })), { concurrency: 4 });
 });
 

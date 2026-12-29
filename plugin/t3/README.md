@@ -173,9 +173,9 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 | `discover-delegation` | Finds local delegated threads. Follow `next` even when a path filter gives an empty page. |
 | `expand-delegation` | Reads one authorized descendant’s repository list or edit evidence. [Follow an edit to its run](HOSTED-EVIDENCE.md). |
 | `decision-search` | Lists project decisions without a worker. A query requests native ranking, which requires filesystem read permission. A search reads up to 16 pages of 64 records at one project revision, ranks up to 128 lexical matches and returns up to 16 results. The response marks partial coverage when a limit cuts the search short. Stored citations have unverified file freshness. |
-| `memory-search` | Searches [project facts](#project-memory) and file decisions together, or reads one fact by ID. Checking a cited file requires filesystem read permission. |
+| `memory-search` | Searches [project facts](#project-memory) and file decisions together, or reads one fact by ID. Pass `next` as `cursor` for the same search. If either collection changes, start again without a cursor. Checking a cited file requires filesystem read permission. |
 | `fact-save`, `fact-edit`, `fact-supersede`, `fact-restore`, `fact-forget`, `fact-feedback` | Change project facts, in every permission mode and without an approval prompt. Each call needs a command ID and the memory revision it last read. |
-| `project-summaries` | Searches saved [conversation summaries](#conversation-summaries) in every thread of the project with `{ "query": "storage" }`, or lists the newest with empty input. Add `threadId` for one thread. Never calls a model. |
+| `project-summaries` | Searches saved [conversation summaries](#conversation-summaries) in every thread of the project with `{ "query": "storage" }`, or lists the newest with empty input. Add `threadId` for one thread. Pass `next` as `cursor` for the same search. If the collection changes, start again without a cursor. Never calls a model. |
 | `project-summary` | Reads one summary with `{ "id": "…" }`. Add `"source": 1` for the original messages and follow `next`. |
 | `compare-thread-activity` | Compares the local thread with one linked thread. Put the destination `environmentId` and `threadId` in the input. Each result carries its own revision and coverage. |
 | `thread-activity` | Reads the thread revision and counts up to 100 messages and 100 runs. Partial coverage means at least one count is a lower bound. This is the only tool that opts into linked environments. Pass the destination environment and thread IDs. |
@@ -214,7 +214,7 @@ In **Tools**, open **Project memory** to search facts and file decisions, or to 
 
 Every change names the memory revision its author last read. A retry with the same command ID returns the first result. A retry with a new command ID gets a conflict, so nothing is saved twice. A change to an unknown or forgotten ID is refused with the reason, and nothing is stored. So is an edit, a second supersede or a vote on a superseded fact.
 
-An open panel looks for changes from other conversations every five seconds. If the fact you are editing was forgotten or superseded, the panel closes the draft.
+An open panel looks for changes from other conversations every five seconds. If the fact you are editing was forgotten or superseded, the panel closes the draft. If a refresh cannot read project memory, the list stays as it was and the panel says it may be out of date until a search or a later refresh succeeds.
 
 Search and recall match a Chinese or Japanese word inside a longer run of text by comparing pairs of characters.
 
@@ -289,7 +289,7 @@ After each finished turn, one task chooses the messages and a second one sends t
 | Several turns finish together | It sends one request at a time across all projects. |
 | The hourly limit is reached, or the thread is busy | The turn waits. It continues after the thread’s next finished turn, or when you start it under **Check this thread’s earlier turns**. Nothing polls. |
 | A request takes too long | After dispatch, TraceDecay tries once more with a shorter prompt, keeping the beginning and end of each long message. If the same text would be sent again, it skips the turn. If T3 confirms that nothing was sent, TraceDecay retries with the full text. After a second timeout of the same kind, the turn is skipped and counted. |
-| Three turns in a row fail | Summaries stop, and the settings show why. |
+| Three turns in a row fail under the current model choice | Summaries stop, and the settings show why. |
 | The model is missing, reports an error, or T3 refuses the call | Summaries stop at once. Select **Retry summaries** after reviewing your settings when the cause is gone. |
 | T3 stops during a request | The request is never repeated, because it may have been charged. |
 | You turn summaries off or change the model | Nothing more is sent under the old choice, including earlier turns you had started. Saved summaries stay in place. While summaries are off, TraceDecay skips thread checks and hides saved summaries until you turn them back on. |

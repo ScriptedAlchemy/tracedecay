@@ -272,6 +272,32 @@ it('rechecks a recording before advancing after a checkout edit', async () => {
   expect(show.mock.lastCall?.[0]).toBeUndefined();
 });
 
+it('keeps the room opened while the next recording event is checked', async () => {
+  const page = placePage(program);
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>().mockResolvedValue(page);
+  const show = vi.fn<(view?: InteriorView) => void>();
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head} readPlaces={readPlaces} show={show} />);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  select('Open recording', { ...trace, events: [...trace.events, { ...trace.events[0]!, operation: 'finish', at: 4 }],
+    probes: [...trace.probes, { definition: 'main', operation: 'finish' }] });
+  fireEvent.click(await screen.findByRole('button', { name: 'Next event' }));
+  await screen.findByText('Recorded execution');
+  let finish!: (value: PlaceResult) => void;
+  readPlaces.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  fireEvent.click(button('Next event'));
+  const check = readPlaces.mock.lastCall![1];
+  expect(check.aborted).toBe(false);
+  fireEvent.click(button('Follow nested'));
+  expect(show.mock.lastCall?.[0]).toMatchObject({ definition: { id: 'child' } });
+
+  await act(async () => finish(page));
+  expect(show.mock.lastCall?.[0]).toMatchObject({ definition: { id: 'child' } });
+  expect(check.aborted).toBe(true);
+  fireEvent.click(button('Back'));
+  expect(show.mock.lastCall?.[0]).toMatchObject({ definition: { id: 'main' }, operation: 0 });
+});
+
 it.each(['generation', 'checkout', 'denied', 'failed'])('withdraws the directory after an unsuccessful recording check (%s)', async mismatch => {
   const page = placePage(program);
   const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>().mockResolvedValueOnce(page);

@@ -1,5 +1,5 @@
 import { OrchestrationV2RunJson, PLUGIN_OPERATION_MAX_BYTES, type ThreadId } from '@t3tools/contracts';
-import { FeatureEvidence, FeatureEvidenceError, FeatureProjectEvidence, type FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureProjectEvidence, type FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
 import type { FeatureContextHandoffRequest, FeatureContextHandoffSummary } from '@t3tools/plugin-api/feature-context';
 import { FeatureProjectStorage, FeatureProjectStorageError, type FeatureProjectStoragePage } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
@@ -12,7 +12,7 @@ import * as Schema from 'effect/Schema';
 import { readProviderChoices } from '../generationModel.ts';
 import { decisionCandidates, indexTerms, wordTerms } from '../recall/rank.ts';
 import { recordReader } from '../recordReader.ts';
-import { digest, workspaceFor } from './turnEvidence.ts';
+import { digest, readWhole, workspaceFor } from './turnEvidence.ts';
 import { omittedRange, summaryExcerpt, visibleParts } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
 import {
@@ -21,7 +21,7 @@ import {
   readEarlierTurns, readProjectSummary, readProjectSummarySettings, searchProjectSummaries,
 } from './projectDefinition.ts';
 import {
-  decodeSummary, isQueued, readProjectSettings, readProjectUsage, sentLastHour, summaryId, summaryPrefix,
+  decodeSummary, isQueued, readProjectSettings, readProjectSettingsSnapshot, readProjectUsage, sentLastHour, summaryId, summaryPrefix,
 } from './projectSummaries.ts';
 
 type Record = typeof ProjectSummaryRecord.Type;
@@ -29,6 +29,7 @@ type Published = Extract<Record, { status: 'published' }>;
 type Saved<R = Published> = R & { readonly id: string };
 const isPublished = (row: Saved<Record>): row is Saved => row.status === 'published';
 const unavailable = { state: 'unavailable' } as const;
+const conflict = { state: 'conflict' } as const;
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 // ponytail: a search reads every saved summary, 64 at a time. Keep a word index beside them if a project outgrows this.
 const maxPages = 128;
@@ -39,18 +40,20 @@ const loadSummaries = Effect.fn('TraceDecay.loadProjectSummaries')(function* () 
   const storage = yield* FeatureProjectStorage;
   const rows: Saved<Record>[] = [];
   let cursor: FeatureProjectStoragePage['nextCursor'];
-  for (let page = 0; page < maxPages; page++) {
-    const { records, complete, nextCursor }: FeatureProjectStoragePage = yield* storage.list(projectSummaryCollection.localId,
+  let page: FeatureProjectStoragePage;
+  let pages = 0;
+  do {
+    page = yield* storage.list(projectSummaryCollection.localId,
       { prefix: summaryPrefix, limit: 64, ...(cursor && { cursor }) });
-    for (const { key, value } of records) {
+    if (cursor && cursor.revision !== page.revision) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+    for (const { key, value } of page.records) {
       const record = Option.getOrUndefined(decodeSummary(value));
       if (record) rows.push({ ...record, id: key.slice(summaryPrefix.length) });
     }
-    if (complete) return { rows, complete };
-    if (!nextCursor) return yield* new FeatureProjectStorageError({ reason: 'invalid-record' });
-    cursor = nextCursor;
-  }
-  return { rows, complete: false };
+    if (!page.complete && !page.nextCursor) return yield* new FeatureProjectStorageError({ reason: 'invalid-record' });
+    cursor = page.nextCursor;
+  } while (!page.complete && ++pages < maxPages);
+  return { rows, complete: page.complete, revision: page.revision };
 });
 
 /** One active thread of the project. Fails for a thread that is archived, deleted or in another project. */
@@ -68,11 +71,13 @@ const verify = Effect.fn('TraceDecay.verifyProjectSummaries')(function* (scope: 
 });
 const listing = ({ id, threadId, ordinal, completedAt }: Saved, threadTitle: string) => ({ id, threadId, threadTitle, turn: ordinal, completedAt });
 
-export const projectSummarySearch = implementFeatureOperation(searchProjectSummaries, ({ query, threadId, limit = maxListed, offset = 0 }) => Effect.gen(function* () {
-  const settings = yield* readProjectSettings();
+export const projectSummarySearch = implementFeatureOperation(searchProjectSummaries, ({ query, threadId, limit = maxListed, cursor }) => Effect.gen(function* () {
+  const { settings, revision } = yield* readProjectSettingsSnapshot();
+  if (cursor && cursor.revision !== revision) return conflict;
   if (!settings?.enabled) return { state: 'ready', enabled: false, coverage: 'complete', summaries: [], hidden: 0, next: null } as const;
   const { scope } = yield* FeatureInvocation;
-  const { rows, complete } = yield* loadSummaries();
+  const { rows, complete, revision: loadedRevision } = yield* loadSummaries();
+  if (loadedRevision !== revision) return conflict;
   const newest = rows.filter(isPublished).filter(row => threadId === undefined || row.threadId === threadId)
     .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt))
     .map(row => ({ ...row, note: row.statements.map(({ text }) => text).join('\n'), path: '', authoredAt: row.completedAt }));
@@ -83,6 +88,7 @@ export const projectSummarySearch = implementFeatureOperation(searchProjectSumma
       .sort((a, b) => b.candidate.fts - a.candidate.fts).map(({ decision }) => decision);
 
   const answer = { state: 'ready' as const, enabled: true, coverage: complete ? 'complete' as const : 'partial' as const };
+  const offset = cursor?.offset ?? 0;
   const page = matches.slice(offset, offset + maxChecked);
   const checked = new Map<string, { title: string; text: boolean }>();
   const summaries = [];
@@ -104,8 +110,8 @@ export const projectSummarySearch = implementFeatureOperation(searchProjectSumma
     }
   }
   const end = offset + used;
-  return { ...answer, summaries, hidden: used - summaries.length, next: end < matches.length ? end : null };
-}).pipe(Effect.catch(() => Effect.succeed(unavailable))));
+  return { ...answer, summaries, hidden: used - summaries.length, next: end < matches.length ? { offset: end, revision } : null };
+}).pipe(Effect.catch(({ reason }) => Effect.succeed(reason === 'conflict' ? conflict : unavailable))));
 
 export const projectSummaryReader = implementFeatureOperation(readProjectSummary, ({ id: given, threadId, runId, source, offset = 0, maxChars = 8_000 }) => Effect.gen(function* () {
   if (!(yield* readProjectSettings())?.enabled) return { state: 'off' } as const;
@@ -180,9 +186,7 @@ export const earlierTurns = implementFeatureOperation(readEarlierTurns, () => Ef
     const missing = page.items.filter(({ id }) => !known.has(summaryId(scope, id)));
     reader.want(missing.map(({ id }) => id));
     for (const { id } of missing) {
-      const { json, nextOffset } = yield* reader.read(id, 0, 8_192);
-      if (nextOffset !== null) return yield* new FeatureEvidenceError({ reason: 'invalid-input' });
-      const run = yield* decodeRun(json);
+      const run = yield* decodeRun(yield* readWhole(reader, id));
       if (run.status === 'completed' && run.completedAt !== null)
         turns.push({ runId: run.id, ordinal: run.ordinal, completedAt: DateTime.formatIso(run.completedAt) });
     }

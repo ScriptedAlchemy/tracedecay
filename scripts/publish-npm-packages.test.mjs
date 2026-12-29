@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { advertisedTargets, packageName } from '../plugin/t3/companion-release.mjs';
 import { npmEnvironment, runNpm, startRegistry } from './npm-registry-fixture.mjs';
 
 const run = promisify(execFile);
@@ -14,12 +15,13 @@ const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process
 const engine = '@example/app-linux-x64';
 const main = '@example/app';
 
-async function fixture(t, { seed = [engine, main] } = {}) {
+async function fixture(t, { seed = [engine, main], waitForFirst = false } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'td-publish-'));
   const registry = await startRegistry();
   t.after(async () => { registry.close(); await rm(home, { recursive: true, force: true }); });
   for (const name of seed) registry.add({ name, version: '0.0.0' }, Buffer.from('seed'), ['latest']);
   const env = { PATH: process.env.PATH, HOME: home, NPM_CLI: npmCli, NPM_VISIBLE_WITHIN_MS: '1000', ...npmEnvironment(registry, home) };
+  if (waitForFirst) env.NPM_WAIT_FOR_FIRST_PACKAGE = '1';
   // Trusted publishing needs GitHub, so the fixture's own token stands in.
   await writeFile(join(home, 'npmrc'), `//${new URL(registry.url).host}/:_authToken=fixture\n`);
   const pack = async (name, version, text = 'one') => {
@@ -125,6 +127,63 @@ test('a newer release that finishes meanwhile keeps its tag', async t => {
   await assert.rejects(publish(files), /app@beta is already 1.0.0-beta.10. Publishing 1.0.0-beta.2 would move it back/);
   assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`]);
   assert.equal(tags(main).beta, '1.0.0-beta.10');
+});
+
+test('overlapping publications detect a regressed tag after npm shows both uploads', async t => {
+  const { registry, pack, publish, tags } = await fixture(t);
+  const newer = await pack(engine, '1.0.0-beta.10');
+  const older = await pack(engine, '1.0.0-beta.2');
+  registry.stale.set(engine, structuredClone(registry.packages.get(engine).document));
+  const { promise: uploaded, resolve: markUploaded } = Promise.withResolvers();
+  const { promise: olderFinished, resolve: finishOlder } = Promise.withResolvers();
+  let held = false;
+  registry.read = async name => {
+    if (name === engine && registry.writes.length === 1 && !held) {
+      held = true;
+      markUploaded();
+      await olderFinished;
+    }
+    return true;
+  };
+  registry.fail = (name, version) => {
+    if (name === engine && version === '1.0.0-beta.2') registry.stale.clear();
+    return false;
+  };
+  const first = publish([newer]);
+  const second = Promise.race([uploaded, first]).then(() => publish([older])).finally(finishOlder);
+  const results = await Promise.allSettled([first, second]);
+  const repair = /npm dist-tag add @example\/app-linux-x64@1\.0\.0-beta\.10 beta/;
+  assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.10`, `${engine}@1.0.0-beta.2`]);
+  assert.equal(tags(engine).beta, '1.0.0-beta.2');
+  for (const result of results) {
+    assert.equal(result.status, 'rejected');
+    assert.match(result.reason.stderr, repair);
+  }
+  await assert.rejects(publish([newer]), error => repair.test(error.stderr));
+  tags(engine).beta = '1.0.0-beta.10';
+  assert.match((await publish([newer])).stdout, /\(beta\): published$/m);
+  assert.equal(registry.writes.length, 2);
+});
+
+test('a stopped companion publication keeps its remaining packages free for the original run', async t => {
+  const [first, second] = advertisedTargets.map(packageName);
+  const { registry, pack, publish } = await fixture(t, { seed: [first, second], waitForFirst: true });
+  const version = '1.0.0-beta.10';
+  const fromRun = runId => Promise.all([pack(first, version, runId), pack(second, version, runId)]);
+  const [original, newer] = await Promise.all([fromRun('7'), fromRun('9')]);
+  registry.stale.set(first, structuredClone(registry.packages.get(first).document));
+  registry.fail = name => name === second;
+  await assert.rejects(publish(original), /the registry does not show it yet/);
+  assert.deepEqual(registry.writes, [`${first}@${version}`]);
+
+  registry.fail = name => {
+    if (name === first) registry.stale.clear();
+    return false;
+  };
+  await assert.rejects(publish(newer), /darwin-arm64@1\.0\.0-beta\.10 is already published with different bytes/);
+  assert.deepEqual(registry.writes, [`${first}@${version}`]);
+  await publish(original);
+  assert.deepEqual(registry.writes, [`${first}@${version}`, `${second}@${version}`]);
 });
 
 test('a stale registry answer neither republishes a version nor releases its dependents early', async t => {

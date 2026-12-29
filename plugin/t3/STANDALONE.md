@@ -576,6 +576,8 @@ uses in-memory text for open documents, including new files. It checks path
 policy before reading an editor buffer. Closing the document returns future
 queries to the saved file. A changed revision or lost update can yield
 `ContentModified` (−32801). After a ranged change, send the full text again.
+The server retains up to 128 open documents per connection. Queries return
+`ContentModified` while any documents opened beyond that limit are still open.
 Restart the session after an oversized notification or one that is not valid
 JSON-RPC. File reads can return `RequestFailed` (−32803) with `policy` set to
 `ignored`, `outside` or `missing`.
@@ -689,8 +691,10 @@ Single-command invocations return 0 on success, 1 for a reported failure,
 2 for usage errors and 70 for an internal defect. Usage errors go to stderr.
 On cancellation the CLI prints `{"state":"cancelled"}` after cleanup and
 reports 130 for SIGINT or 143 for SIGTERM. A second signal stops waiting
-for cleanup. On Windows, Ctrl+C is SIGINT. Ending the process from another
-program, including Node's `child.kill()`, skips cleanup and prints nothing.
+for cleanup. Once the CLI starts writing its response, a signal can end
+the process even if the output reader has stopped. On Windows, Ctrl+C is
+SIGINT. Ending the process from another program, including Node's
+`child.kill()`, skips cleanup and prints nothing.
 For Git for Windows, the CLI starts Git itself, not the launcher in `cmd` or
 `bin`, so a cancelled command does not leave Git running.
 MCP and LSP keep protocol frames on stdout during shutdown.

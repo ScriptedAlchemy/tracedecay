@@ -764,8 +764,9 @@ hostTest('agents in any thread search, list, read and expand to the original tex
     assert.deepEqual(ready(yield* app.search('b', { query: 'ledger lighthouse' })).summaries, [], 'every word must match');
     assert.deepEqual(ready(yield* app.search('b', { threadId: 'b' })).summaries.length, 1);
     const first = ready(yield* app.search('b', { limit: 1 }));
-    assert.equal(first.next, 1);
-    assert.deepEqual(present(ready(yield* app.search('b', { limit: 1, offset: present(first.next) })).summaries[0]).threadId, 'a');
+    const cursor = present(first.next);
+    assert.equal(cursor.offset, 1);
+    assert.deepEqual(present(ready(yield* app.search('b', { limit: 1, cursor })).summaries[0]).threadId, 'a');
 
     const { id } = present(found.summaries[0]);
     const described = ready(yield* app.read('b', { id }));

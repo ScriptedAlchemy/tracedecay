@@ -103,7 +103,9 @@ repositories. Choose one in the **Checkout** picker, or open its entrance.
   no files checked out.
 - Files of the folder itself show names and sizes. There is no revision, so they
   have no source view or code links. Hidden files and `node_modules` are left out.
-- Up to 128 repositories and 20,000 loose files are listed, nearest the top first.
+- Up to 128 repositories are checked, nearest the top first. Ignored repositories
+  stay closed and leave room for other checkouts. Up to 20,000 loose files are
+  listed, nearest the top first.
 - A repository you add appears after **Refresh checkout**. It gets new land, and
   nothing else moves.
 - Withdrawing the folder withdraws every repository inside it, even when a wider
