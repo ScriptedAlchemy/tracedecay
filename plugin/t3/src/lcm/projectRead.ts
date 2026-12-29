@@ -17,7 +17,7 @@ import { omittedRange, summaryExcerpt, visibleParts } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
 import {
   maxEarlierTurns, maxListed, maxListedExcerpt, projectSummaryCollection, projectSummaryDomain,
-  type ProjectSummaryRecord, ProjectSummaryState,
+  type ProjectSummaryRecord, ProjectSummaryState, type ThreadSearchSource,
   readEarlierTurns, readProjectSummary, readProjectSummarySettings, searchProjectSummaries,
 } from './projectDefinition.ts';
 import {
@@ -70,6 +70,30 @@ const verify = Effect.fn('TraceDecay.verifyProjectSummaries')(function* (scope: 
     Effect.orElseSucceed(() => null));
 });
 const listing = ({ id, threadId, ordinal, completedAt }: Saved, threadTitle: string) => ({ id, threadId, threadTitle, turn: ordinal, completedAt });
+
+export const summarySources = Effect.fn('TraceDecay.summarySources')(function* (
+  matches: (text: string) => boolean, limit: number,
+) {
+  const { settings, revision } = yield* readProjectSettingsSnapshot();
+  if (!settings?.enabled) return [];
+  const { scope } = yield* FeatureServiceInvocation;
+  if (scope.type !== 'project') return [];
+  const saved = yield* loadSummaries();
+  if (saved.revision !== revision) return [];
+  const found = new Map<ThreadId, ThreadSearchSource>();
+  let checked = 0;
+  for (const row of saved.rows.filter(isPublished).sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt))) {
+    if (found.has(row.threadId)) continue;
+    const statement = row.statements.find(({ text }) => matches(text));
+    if (!statement) continue;
+    const source = row.sources.find(({ key, role }) => role !== 'agent' && statement.sourceKeys.includes(key));
+    if (!source) continue;
+    const result = yield* verify(scope, row.threadId, [row]);
+    if (result?.texts[0]) found.set(row.threadId, { threadId: row.threadId, messageId: source.messageId, digest: source.digest });
+    if (found.size === limit || ++checked >= limit * 2) break;
+  }
+  return (yield* readProjectSettingsSnapshot()).revision === revision ? [...found.values()] : [];
+});
 
 export const projectSummarySearch = implementFeatureOperation(searchProjectSummaries, ({ query, threadId, limit = maxListed, cursor }) => Effect.gen(function* () {
   const { settings, revision } = yield* readProjectSettingsSnapshot();

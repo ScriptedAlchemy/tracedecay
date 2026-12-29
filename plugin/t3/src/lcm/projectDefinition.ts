@@ -187,6 +187,20 @@ const listed = {
   id: SummaryId, threadId: ThreadId, threadTitle: Schema.String, turn: Count, completedAt: Schema.String,
 };
 const SummaryCursor = strictStruct({ offset: Count, revision: Count });
+export const threadSearchEvidence = defineFeatureOperation({
+  localId: 'thread-search-evidence', version: '1', scope: 'project', access: 'read',
+  input: strictStruct({
+    query: Schema.String.check(Schema.isBetweenLength(2, 200)),
+    limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5 })),
+  }),
+  output: Schema.Struct({
+    matches: Schema.Array(Schema.Struct({ threadId: ThreadId, messageId: MessageId, digest: SummaryId })).check(Schema.isMaxLength(5)),
+  }),
+  error: Schema.Never,
+});
+
+export type ThreadSearchSource = typeof threadSearchEvidence.output.Type['matches'][number];
+
 export const searchProjectSummaries = defineFeatureOperation({
   localId: 'project-summaries', version: '2', scope: 'thread', access: 'read',
   input: strictStruct({

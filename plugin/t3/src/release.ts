@@ -6,7 +6,7 @@ import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuratio
 import { factsCollection, factsDomain, factTools, searchMemory } from './facts/definition.ts';
 import {
   conversationSummariesScreen, projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, projectSummaryTools, readEarlierTurns, readProjectSummary,
-  readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries,
+  readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, threadSearchEvidence,
 } from './lcm/projectDefinition.ts';
 import { landCollection } from './land.ts';
 import { mapCollection } from './savedMaps.ts';
@@ -78,7 +78,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     operations: [
       projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readDecisionCuration, readModelReview, generationModels,
-      searchMemory,
+      searchMemory, threadSearchEvidence,
       readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
     screens: [conversationSummariesScreen],
