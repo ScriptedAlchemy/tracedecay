@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { copyFile, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -38,6 +38,11 @@ test('a question about a name reads only the files that can hold it', async t =>
     'src/lib.ts': 'export function target() {}\nexport function größe() {}\n', 'src/clean.ts': user('target'), 'src/edited.ts': '\n',
     'src/dropped.ts': user('target'), 'src/wide.ts': user('größe'), 'src/one.ts': 'export function twice() {}\n', 'src/two.ts': 'export function twice() {}\n',
     'src/near.ts': 'export const targets = 1, targetSize = 2, größer = 3;\n',
+    'package.json': '{ "name": "@large/app" }\n', 'src/deep.ts': 'export function buried() {}\n', 'src/inner.ts': "export * from './deep';\n",
+    'src/middle.ts': "export { buried } from './inner';\n", 'src/outer.ts': "export * from './middle';\n",
+    'src/far.ts': "import { buried } from './outer';\nexport const dig = () => buried();\n",
+    'src/spread.ts': "export * from './one';\nimport * as deep from './deep';\nexport { deep };\n",
+    'src/whole.ts': "import { deep } from './spread';\nexport const dug = () => deep.buried();\n",
   });
   const staged = await installStandalone(scratch), plugin = join(staged.root, 'plugin/t3');
   await copyFile(checkoutAddon(staged.root), join(plugin, 'engine.node'));
@@ -48,6 +53,8 @@ test('a question about a name reads only the files that can hold it', async t =>
   put('src/edited.ts', user('target'));
   put('src/dropped.ts', '\n');
   put('src/untracked.ts', user('target'));
+  // A checkout can lack more of its tracked files than may change before T3 has to search again.
+  for (let i = 60; i < 66; i++) rmSync(join(root, `src/part${i}`), { recursive: true });
   await settle();
 
   /** A worker, and a T3 that may be able to search. */
@@ -102,6 +109,11 @@ test('a question about a name reads only the files that can hold it', async t =>
     assert.deepEqual(narrow.answer, whole.answer, JSON.stringify(question));
     assert.ok(narrow.reads <= 12, `${JSON.stringify(question)} took ${narrow.reads} reads`);
   }
+  // Every barrel on the way is a new name to look for. One search for each would take longer than T3 waits.
+  const chain = open({ checkoutSearch: 1 }), buried = await chain.ask(callers('buried'));
+  assert.deepEqual([users(buried.answer), buried.searches], [['src/deep.ts', 'src/far.ts', 'src/whole.ts'], 2]);
+  assert.deepEqual(buried.answer, (await older.ask(callers('buried'))).answer);
+  await chain.close();
   const named = await searching.ask({ operation: 'symbols', name: 'target' });
   assert.ok(named.notes.some(note => note.includes('Folders that T3 excludes were not searched')));
 

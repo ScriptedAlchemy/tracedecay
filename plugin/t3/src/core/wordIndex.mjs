@@ -2,6 +2,7 @@
 // a file once, and again only after it changed, so a question about names never
 // scans the checkout. It cannot tell a declaration from a use: its answers only
 // choose the files that the engine then parses.
+import { lstatSync } from 'node:fs';
 import { lstat, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import * as Cause from 'effect/Cause';
@@ -117,6 +118,8 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root,
     holders,
     /** The same for the files of a question about uses, where T3 can answer instead. */
     find: names => Effect.succeed(holders(names)),
+    /** Whether the answer for these names takes no search. */
+    known: () => true,
     /** Files whose first lines say that they are generated. */
     generated: () => new Set(holders(['generated header'])[0].keys()),
     /** How many Rust files seem to declare a function or type of this name. */
@@ -130,10 +133,12 @@ export const starExport = 'export *', wholeModule = 'whole module ';
 /** Files that can import from the package of this name. T3 looks for the start of a quoted path, and the index for the longest word. */
 export const packageText = 'package/';
 const special = name => name === starExport || name.startsWith(wholeModule) || name.startsWith(packageText);
-/** What T3 looks for in one line in place of a word of the index. A module's name ends the path of its import. */
-const termsOf = name => name.startsWith(wholeModule)
-  ? ['"', "'", '.', '/index', '/"', "/'"].map(end => ['* as', 'from', name.slice(wholeModule.length) + end])
-  : name.startsWith(packageText) ? ['"', "'"].flatMap(quote => [quote, '/'].map(end => [quote + name.slice(packageText.length) + end])) : [[name]];
+/**
+ * What T3 looks for in one line in place of a word of the index. T3 ends a term where a word ends, so one term covers
+ * a module's name before a quote, an extension or `/index`. It also finds longer paths, which their text rules out.
+ */
+const termsOf = name => name.startsWith(wholeModule) ? [['* as', 'from', name.slice(wholeModule.length)]] :
+  name.startsWith(packageText) ? ['"', "'"].map(quote => [quote + name.slice(packageText.length)]) : [[name]];
 const searchable = text => text.length <= 256 && /[^\t ]/.test(text) && !/[\0\r\n]/.test(text);
 export const longestWord = text => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
 const mostTerms = 32;
@@ -145,11 +150,15 @@ const mostTerms = 32;
 const answers = new Map();
 // So many changes can be another branch, and one search costs less than reading them.
 const mostChanged = 256;
+/** A deleted file that is still deleted did not change. A checkout can lack thousands of its tracked files. */
+const gone = path => {
+  try { return !lstatSync(path, { throwIfNoEntry: false }); } catch { return false; }
+};
 const recall = Effect.fnUntraced(function* ({ root, searched }) {
   const now = yield* Clock.currentTimeMillis;
   // Without these names nothing is kept, and T3 searches again next time.
   const paths = (yield* git(root, ['ls-files', '-z']).pipe(Effect.orElseSucceed(() => ''))).split('\0').filter(Boolean);
-  const stamps = yield* localStamps(root, paths), last = answers.get(root);
+  const last = answers.get(root), stamps = (yield* localStamps(root, paths)).map((stamp, at) => stamp ?? (gone(join(root, paths[at])) ? 'gone' : null));
   // A folder that T3 stops excluding shows up in a new search only.
   if (last && paths.length && now - last.since < Duration.toMillis(readerIdleTime)) {
     const changed = paths.filter((path, at) => !last.unsearched.has(path) && (!stamps[at] || last.stamps.get(path) !== stamps[at]));
@@ -167,16 +176,22 @@ const recall = Effect.fnUntraced(function* ({ root, searched }) {
   Object.assign(searched, { stamps: new Map(paths.map((path, at) => [path, stamps[at]])), since: now });
 });
 
-/** Asks T3 for the names that nobody has asked for. False when T3 cannot answer for all of its files. */
+/**
+ * Asks T3 for the names that nobody has asked for. False when T3 cannot answer for all of its files.
+ * T3 finishes each search that it starts, and the reply has to wait for that. So none starts that would end too late.
+ */
 const askHost = Effect.fnUntraced(function* (host, names, budget) {
-  const { root, search, searched } = host;
+  const { root, search, searched } = host, asked = yield* Clock.currentTimeMillis;
   if (!searched.stamps && !searched.failed) yield* recall(host);
   const found = new Map(names.filter(name => !searched.found.has(name)).map(name => [name, new Set()]));
   const terms = [...found].flatMap(([name, paths]) => termsOf(name).map(term => ({ term, paths })));
   if (!terms.every(({ term }) => term.every(searchable))) searched.failed = true;
   const ask = Effect.gen(function* () {
     for (let at = 0; !searched.failed && at < terms.length; at += mostTerms) {
-      const batch = terms.slice(at, at + mostTerms), reply = yield* search(batch.map(({ term }) => term));
+      const batch = terms.slice(at, at + mostTerms), began = yield* Clock.currentTimeMillis;
+      if (began - asked + (searched.took ?? 0) > budget) return yield* Effect.fail(new Cause.TimeoutError('No time for another search'));
+      const reply = yield* search(batch.map(({ term }) => term));
+      searched.took = (yield* Clock.currentTimeMillis) - began;
       if (!reply) searched.failed = true;
       reply?.unsearched.forEach(path => searched.unsearched.add(path));
       reply?.found.forEach((held, i) => held.forEach(path => batch[i].paths.add(path)));
@@ -250,6 +265,7 @@ export const findWords = Effect.fn('TraceDecay.findWords')(function* (api, root,
     get leftOut() { return [...new Set([...view.leftOut, ...[...unread].filter(path => requested.has(path))])]; },
     get data() { return view.data; },
     get links() { return view.links; },
+    known: names => known === Infinity || names.every(name => found.has(name)),
     find: names => Effect.map(complete(names), view => names.map((name, i) => {
       if (known === Infinity) return view.holders([name])[0];
       // The index takes letters beyond ASCII for part of a word and T3 does not, so take every word with the name in it.

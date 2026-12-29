@@ -72,15 +72,15 @@ test('the index covers what T3 did not search, and everything when T3 cannot sea
       searches.push(terms);
       const holders = ['clean.ts', 'edited.ts', 'unsaved.ts'];
       if (state === 'silent') return Effect.never;
-      return Effect.succeed(state === 'unavailable' ? undefined : {
+      return Effect.delay(state === 'slow' ? 300 : 0)(Effect.succeed(state === 'unavailable' ? undefined : {
         found: terms.map(([text]) => new Set(text === 'plugins' ? holders : [])),
         // T3 can learn of an edit between two searches.
         unsearched: ['korean.md', ...late && searches.length === 1 ? [] : ['edited.ts']],
-      });
+      }));
     };
     const host = { root, read, search, left: () => ({ reads: room, bytes: Infinity }), searched: { found: new Map(), unsearched: new Set<string>(), failed: false } };
     const documents = new Map([['unsaved.ts', { text: 'plugins()' }]]);
-    const words = findWords(api, root, paths, documents, state === 'silent' ? 50 : 60_000, { tracked, unread: new Set(['clean.ts']) }) as unknown as Effect.Effect<Words, unknown>;
+    const words = findWords(api, root, paths, documents, state === 'silent' ? 50 : state === 'slow' ? 500 : 60_000, { tracked, unread: new Set(['clean.ts']) }) as unknown as Effect.Effect<Words, unknown>;
     return Effect.runPromise(Effect.result(words.pipe(Effect.flatMap(use), Effect.provideService(HostSources, host)))).then(result => ({ result, sent, searches }));
   };
   const plugins = (words: Words) => Effect.map(words.find(['plugins']), ([found]) => [...found?.keys() ?? []].sort());
@@ -107,8 +107,12 @@ test('the index covers what T3 did not search, and everything when T3 cannot sea
   }
 
   const many = await ask(words => words.find([...Array.from({ length: 40 }, (_, i) => 'name' + i), 'whole module plugins']));
-  assert.deepEqual(many.searches.map(terms => terms.length), [1, 32, 14]);
-  assert.ok(many.searches.flat().some(term => term.join('|') === '* as|from|plugins"'));
+  assert.deepEqual(many.searches.map(terms => terms.length), [1, 32, 9]);
+  assert.ok(many.searches.flat().some(term => term.join('|') === '* as|from|plugins'));
+  // T3 finishes a search once it has begun, and the reply waits for it.
+  const slow = await ask(words => words.find(['late']), { state: 'slow' });
+  assert.ok(slow.result._tag === 'Failure' && Cause.isTimeoutError(slow.result.failure));
+  assert.equal(slow.searches.length, 1, 'no search starts that would end too late');
   const long = await ask(words => words.find(['x'.repeat(257)]));
   assert.deepEqual([long.result._tag, long.searches.length, long.sent.length], ['Success', 1, 5], 'T3 takes no term this long');
 });
