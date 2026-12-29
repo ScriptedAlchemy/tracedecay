@@ -65,6 +65,10 @@ pub struct ImportLink {
     named: bool
 }
 
+extern service ImportProvider {
+    @indirect priv fn fill(callback: u64, provider: u64, mut batch: [ImportFact]) -> u32;
+}
+
 extern service ImportMemory {
     priv fn allocate(bytes: u64) -> Option<std.ffi.MutPtr<ImportLink>> = "malloc";
     priv fn release(address: std.ffi.MutPtr<ImportLink>) = "free";
@@ -93,13 +97,33 @@ priv fn import_links(rows: [ImportFact], put: (u64, ImportLink) -> bool, check: 
     .Some(count)
 }
 
+// Only fully populated rows participate in the join. A provider failure
+// discards its partial batch with the rest of the query scratch space.
+priv fn prepare_imports(mut rows: [ImportFact], anchors: [Anchor], modules: bool,
+                        fill: (mut [ImportFact]) -> u32, check: () -> u32) -> bool {
+    let start = 0u64
+    while start < rows.len() {
+        if check() == 0 { return false }
+        let end = start + std.num.min(rows.len() - start, 1024)
+        if fill(mut rows[start..end]) != 1 { return false }
+        start = end
+    }
+    join_imports(mut rows, anchors, modules, check)
+}
+
 @export("td_join_imports")
-pub fn import_projection(mut rows: [ImportFact], anchors: [Anchor], modules: bool,
+pub fn import_projection(length: u64, provider: u64, fill: u64, anchors: [Anchor], modules: bool,
                          context: u64, check: u64, mut result: [u64]) -> u32 {
     if result.len() != 2 { return 0 }
     provide { std.Unsafe } {
-        provide { Graph, ImportMemory } {
-            if !join_imports(mut rows, anchors, modules, { => Graph.check(check, context) }) { return 0 }
+        provide { Graph, ImportMemory, ImportProvider } {
+            if length > std.i64.MAX.to_u64() / std.mem.size_of<ImportFact>() { return 2 }
+            let rows = Vec.filled(length, ImportFact { source: 0, file: 0, symbol: 0, start: 0,
+                units: 0, module_units: 0, statement: false, public_binding: false, type_only: false,
+                binding: false, module: false, forwards: false, show_module: false })
+            if !prepare_imports(mut rows, anchors, modules,
+                { mut batch => ImportProvider.fill(fill, provider, mut batch) },
+                { => Graph.check(check, context) }) { return 0 }
             let size = std.mem.size_of<ImportLink>()
             if rows.len() > std.u64.MAX / size / 2 { return 2 }
             let count = 0u64

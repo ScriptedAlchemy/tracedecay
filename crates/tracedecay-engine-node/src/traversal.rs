@@ -36,8 +36,9 @@ unsafe extern "C" {
     fn td_free_seeds(address: u64);
     fn td_release_projection(table: *mut u32);
     fn td_join_imports(
-        rows: *mut ImportFact,
         len: usize,
+        provider: u64,
+        fill: u64,
         anchors: *const Anchor,
         symbols: usize,
         modules: bool,
@@ -155,6 +156,37 @@ pub(crate) struct ImportFact {
     pub(crate) module: bool,
     pub(crate) forwards: bool,
     pub(crate) show_module: bool,
+}
+
+struct ImportSource<'a> {
+    rows: &'a mut dyn Iterator<Item = Result<ImportFact>>,
+    error: Option<napi::Error>,
+}
+
+unsafe extern "C" fn fill_imports(provider: u64, batch: *mut ImportFact, len: usize) -> u32 {
+    // SAFETY: Blood lends one initialized, exclusive batch at a time to
+    // the synchronous provider. No row borrows from the source iterator.
+    let source = unsafe { &mut *(provider as *mut ImportSource<'_>) };
+    if batch.is_null() || len > isize::MAX as usize / size_of::<ImportFact>() {
+        return 0;
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        for slot in unsafe { slice::from_raw_parts_mut(batch, len) } {
+            *slot = source
+                .rows
+                .next()
+                .ok_or_else(|| native_error("missing sealed import"))??;
+        }
+        Ok(())
+    }))
+    .unwrap_or_else(|_| Err(native_error("import provider panicked")));
+    match outcome {
+        Ok(()) => 1,
+        Err(error) => {
+            source.error = Some(error);
+            0
+        }
+    }
 }
 
 #[repr(C)]
@@ -339,7 +371,7 @@ impl<'a> Graph<'a> {
 
     pub(crate) fn join_imports(
         &mut self,
-        rows: &mut [ImportFact],
+        mut rows: impl Iterator<Item = Result<ImportFact>>,
         modules: bool,
         control: &Control,
     ) -> Result<()> {
@@ -348,12 +380,17 @@ impl<'a> Graph<'a> {
         }
         let (_, _, anchors) = self.index.graph_inputs();
         let mut result = [0; 2];
-        // SAFETY: rows and result are exclusive. The graph adopts the table
+        let mut source = ImportSource {
+            rows: &mut rows,
+            error: None,
+        };
+        // SAFETY: source and result are exclusive. The graph adopts the table
         // before checking cancellation so that unwinding always releases it.
         let status = blood::checked(unsafe {
             td_join_imports(
-                rows.as_mut_ptr(),
-                rows.len(),
+                self.index.sealed.imports().len(),
+                &mut source as *mut ImportSource<'_> as u64,
+                fill_imports as *const () as u64,
                 anchors.as_ptr(),
                 anchors.len(),
                 modules,
@@ -366,6 +403,9 @@ impl<'a> Graph<'a> {
         if status == 1 {
             self.imports = result[0];
             self.imports_len = result[1];
+        }
+        if let Some(error) = source.error {
+            return Err(error);
         }
         control.checkpoint()?;
         match status {

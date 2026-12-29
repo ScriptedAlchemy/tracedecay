@@ -20,12 +20,11 @@ impl<'a> Render<'a, '_> {
                 .filter(|&id| index.admitted_file(id))
                 .map_or(0, |id| id + 1)
         };
-        let mut rows = Vec::with_capacity(imports.len());
-        for import in facts::imports(index, self.prepared, true, self.control)? {
+        let rows = facts::imports(index, self.prepared, true, self.control)?.map(|import| {
             let import = import?;
             self.result.unresolved_imports |= import.target_path.is_none();
             let row = import.row;
-            rows.push(ImportFact {
+            Ok(ImportFact {
                 source: file_slot(&row.logical_path),
                 file: import.target_path.map_or(0, file_slot),
                 symbol: import
@@ -43,8 +42,8 @@ impl<'a> Render<'a, '_> {
                 public_binding: row.is_public,
                 type_only: row.namespace == ImportNamespaceV1::Type,
                 ..ImportFact::default()
-            });
-        }
-        graph.join_imports(&mut rows, modules, self.control)
+            })
+        });
+        graph.join_imports(rows, modules, self.control)
     }
 }

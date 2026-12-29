@@ -1316,6 +1316,23 @@ test('accounting distinguishes type references from calls without hiding unresol
   }
 });
 
+test('import projection preserves the final binding after a full batch', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const names = Array.from({ length: 1024 }, (_, i) => 'other as alias' + i);
+  const source = "import {" + names.join(', ') + ", target} from './a';";
+  await engine.index([
+    { path: 'a.ts', source: 'export function target() {} export function other() {}' },
+    { path: 'b.ts', source },
+  ]);
+  const facts = await engine.facts(true);
+  assert.equal(facts.imports.length, 1025);
+  assert.equal(facts.imports.at(-1).importedName, 'target');
+  const result = await engine.selectProjectCodeV1('references', 50, 1, 'a.ts', 'target');
+  assert.deepEqual(result.relations.filter(row => row.kind === 'imports')
+    .map(row => [row.source, row.name, row.authority]), [['file:b.ts', 'target', 'name_resolved']]);
+});
+
 test('impact follows module imports after bindings and excludes function-local uses', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());

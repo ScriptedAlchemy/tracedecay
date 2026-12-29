@@ -1,0 +1,118 @@
+namespace engine
+
+// Two importers of symbol 0 feed a common dependent, which in turn has
+// an importer and a cycle back to the first file. Evidence arrives in
+// traversal order. File and declaration keys deliberately share ordinals.
+@derive(Copy)
+priv struct ModuleDiamond {}
+
+impl verify.Model<u64, u64> for ModuleDiamond {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..10 {
+            if !present(state, bit) { out.push(1u64 << bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !module_diamond(state) {
+            broken.push(verify.FailureId.invariant("dependencies", .Custom("incorrect module propagation or evidence order")))
+        }
+    }
+}
+
+priv fn module_diamond(state: u64) -> bool {
+    let anchors = [empty_anchor(); 3]
+    for i in 0..3 { anchors[i].file_slot = i.to_u32() + 1 }
+    let all = [
+        Dependency { source: 3, target: 0, module: false, forwards: present(state, 8) },
+        Dependency { source: 5, target: 0, module: false, forwards: present(state, 9) },
+        Dependency { source: 2, target: 0, module: false, forwards: false },
+        Dependency { source: 4, target: 0, module: false, forwards: false },
+        Dependency { source: 7, target: 3, module: true, forwards: false },
+        Dependency { source: 7, target: 5, module: true, forwards: false },
+        Dependency { source: 9, target: 7, module: true, forwards: false },
+        Dependency { source: 3, target: 9, module: true, forwards: false },
+    ]
+    let rows = Vec.new<Dependency>()
+    let ids = Vec.new<u64>()
+    for i in 0..8 {
+        if present(state, i) {
+            rows.push(all[i])
+            ids.push(100 + i)
+        }
+    }
+    let left = present(state, 0) && !present(state, 2) && !present(state, 8) && present(state, 4)
+    let right = present(state, 1) && !present(state, 3) && !present(state, 9) && present(state, 5)
+    let tail = (left || right) && present(state, 6)
+    let expected = [present(state, 0), present(state, 1), present(state, 2), present(state, 3),
+                    left, right, tail, tail && present(state, 7)]
+    let count = dependency_order(0, rows, anchors, mut ids, { => 1 })
+    let at = 0u64
+    for i in 0..8 {
+        if expected[i] {
+            if at >= ids.len() || ids[at] != 100 + i { return false }
+            at += 1
+        }
+    }
+    count == at
+}
+
+test "module propagation through a diamond preserves both independent paths and the closing cycle" {
+    let space = verify.spec<ModuleDiamond, u64, u64>(ModuleDiamond {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 1024
+}
+
+// Interrupt or reject each of three batches. The join must leave all
+// derived flags untouched until the final batch succeeds.
+@derive(Copy)
+priv struct ImportBatches {}
+
+impl verify.Model<u64, u64> for ImportBatches {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for failure in 1..7 { out.push(failure) } }
+    }
+    fn step(_m: Self, _state: u64, failure: u64) -> Option<u64> { .Some(failure) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !import_batches(state) {
+            broken.push(verify.FailureId.invariant("import batches", .Custom("unexpected join or incomplete provider input")))
+        }
+    }
+}
+
+priv fn import_batches(failure: u64) -> bool {
+    let row = ImportFact { source: 1, file: 2, symbol: 1, start: 0, units: 1, module_units: 1,
+        statement: false, public_binding: false, type_only: false, binding: false,
+        module: false, forwards: false, show_module: false }
+    let rows = Vec.filled(2049, row)
+    let anchors = [empty_anchor(); 1]
+    anchors[0].file_slot = 2
+    let calls = 0u64
+    let checks = 0u64
+    let filled = 0u64
+    let valid = prepare_imports(mut rows, anchors, false, { mut batch =>
+        calls += 1
+        if calls == failure { return 0 }
+        for i in 0..batch.len() {
+            filled += 1
+            batch[i].start = filled
+        }
+        1
+    }, { =>
+        checks += 1
+        if failure > 3 && checks == failure - 3 { 0 } else { 1 }
+    })
+    if valid != (failure == 0) { return false }
+    let expected = if failure == 0 { 3u64 } else if failure <= 3 { failure } else { failure - 4 }
+    if calls != expected { return false }
+    for i in 0..rows.len() {
+        if rows[i].binding != valid || (valid && rows[i].start != i + 1) { return false }
+    }
+    true
+}
+
+test "import projection waits for all provider batches before joining" {
+    let space = verify.spec<ImportBatches, u64, u64>(ImportBatches {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 7
+}

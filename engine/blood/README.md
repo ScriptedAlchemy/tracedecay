@@ -262,7 +262,8 @@ lends no confirmed roots to route selection.
   anchors, deduplicates module statements, and orders direct uses before
   transitive module imports. A local use, type import, or re-export cannot
   alone propagate impact to a whole module. Rust supplies resolved paths,
-  statement spans, UTF-16 lengths and temporary FFI rows. Blood allocates
+  statement spans and UTF-16 lengths. Blood lends the provider at most
+  1,024 rows at a time, checks cancellation between batches and allocates
   an exact-size table of selected import edges and builds adjacency keys
   directly from it. Rust borrows names by import ordinal and calls the Blood
   release function when the graph drops, including after cancellation.
@@ -270,7 +271,8 @@ lends no confirmed roots to route selection.
   re-export, type and module flags for a repeated statement. It checks
   edge keys, source ordinals and ordering before allocation. It assumes
   correct input from language resolution. Eight cases check propagation
-  through one intermediate file.
+  through one intermediate file. A separate 1,024-state model checks two
+  paths into a shared dependent and a cycle back to the first importer.
 - [Graph construction and traversal](graph.blood) allocate compressed rows
   in Blood for the duration of a query. The key scratch buffer is released
   before traversal. Grouped walks share the rows and each gets a fresh
