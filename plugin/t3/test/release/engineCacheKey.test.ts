@@ -15,7 +15,7 @@ function key(target: string, linkOptions?: string, qualification = '') {
   }).trim();
 }
 
-test('engine cache keys distinguish default, disabled and explicit link options', () => {
+test('engine cache prefixes distinguish default, disabled and explicit link options', () => {
   const target = 'Linux-ARM64';
   const defaults = key(target);
   const disabled = key(target, '');
@@ -23,11 +23,22 @@ test('engine cache keys distinguish default, disabled and explicit link options'
   assert.notEqual(defaults, disabled);
   assert.notEqual(defaults, bfd);
   assert.notEqual(disabled, bfd);
+  assert.ok(!bfd.startsWith(defaults.slice(0, -'untested'.length)));
+  assert.ok(!bfd.startsWith(disabled.slice(0, -'untested'.length)));
 });
 
 test('an unqualified release engine cannot satisfy a cache lookup that requires tests', () => {
   const release = key('macOS-ARM64');
   const qualified = key('macOS-ARM64', undefined, darwinTest);
   assert.notEqual(release, qualified);
+  assert.ok(!release.startsWith(qualified));
   assert.equal(qualified, key('macOS-ARM64', undefined, darwinTest));
+});
+
+test('an unqualified release lookup can restore an engine qualified by a test', () => {
+  const release = key('macOS-ARM64');
+  const qualified = key('macOS-ARM64', undefined, darwinTest);
+  const prefix = release.slice(0, -'untested'.length);
+  assert.ok(qualified.startsWith(prefix));
+  assert.ok(release.endsWith('-untested'));
 });

@@ -19,5 +19,6 @@ for (const file of files) {
 }
 const [target, config, test = ''] = process.argv.slice(2);
 if (!target || !config) throw new Error('Usage: key.mjs <target> <config> [test]');
-hash.update(JSON.stringify({ linkOptions: process.env.BAZEL_LINKOPTS ?? null, test }));
-console.log(['tracedecay-engine', target, config, process.env.ImageOS ?? 'local', hash.digest('hex')].join('-'));
+hash.update(JSON.stringify(process.env.BAZEL_LINKOPTS ?? null));
+const qualification = test ? createHash('sha256').update(test).digest('hex') : 'untested';
+console.log(['tracedecay-engine', target, config, process.env.ImageOS ?? 'local', hash.digest('hex'), qualification].join('-'));

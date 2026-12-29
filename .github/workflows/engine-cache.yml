@@ -1,7 +1,7 @@
 name: Engine cache
 
-# A pull request can restore only what it or master saved. Each entry below must
-# match its job in td-remote-t3-bazel.yml, including link options and test.
+# A pull request can restore only what it or master saved. Seed each build from
+# td-remote-t3-bazel.yml with its link options and any test it requires.
 on:
   push:
     branches: [master]
