@@ -17,9 +17,10 @@ On a compatible T3 host, the first messages page may include generated
 `summaries`. Check the cited `itemIds` against the originals before quoting.
 Use `t3_project_file_history` for checkpoints and optional `lineage`. A
 recorded edit and a matching current symbol are separate observations.
-`pull_request_read` and `read_issue` may include `threadEvidence` for the
-linked thread. These files can include work outside the PR. Check the diff
-and its head SHA before attributing a change or a check result.
+T3's native reads of linked issues and pull requests may include
+`threadEvidence` from the calling thread. Those files can include work
+outside the PR. Check the diff and its head SHA before attributing a
+change or a check result.
 
 For standalone TraceDecay, make the one call that matches the question.
 
