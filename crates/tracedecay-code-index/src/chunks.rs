@@ -3034,7 +3034,7 @@ mod tests {
         CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId, CodeSnapshotFileV1,
         CodeSnapshotV1, ContentDigest, FileOccurrenceId, GrammarRevision,
         LanguageDescriptorRevision, LanguageId, ProjectId, SnapshotFileDispositionV1, SourceSpan,
-        SymbolOccurrenceId, UtcMicros, ValidatedCodeFileV1,
+        SymbolOccurrenceId, UtcMicros, ValidatedCodeFileV1, canonical_json_bytes,
     };
     use tracedecay_process_resources::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1;
 
@@ -3260,6 +3260,7 @@ mod tests {
     }
 
     const RUST_SOURCE: &str = "//! Module documentation.\n\nuse std::collections::HashMap;\n\n/// Doc comment.\npub fn alpha(x: u32) -> u32 {\n    x + 1\n}\n\npub struct Holder {\n    map: HashMap<u32, u32>,\n}\n\nimpl Holder {\n    pub fn get(&self, key: u32) -> Option<u32> {\n        self.map.get(&key).copied()\n    }\n}\n\n// A trailing free-floating comment.\n";
+    const NON_ASCII_ESCAPED_PATH: &str = "src/naïve \"quoted\".rs";
 
     fn chunker() -> DeterministicCodeChunker {
         DeterministicCodeChunker::new(
@@ -3971,6 +3972,61 @@ mod tests {
             .zip(&edited.chunks)
             .any(|(left, right)| left.content_digest != right.content_digest);
         assert!(digest_changed, "content digests track content");
+    }
+
+    #[test]
+    fn file_identity_pins_canonical_bytes_and_final_digest() {
+        let repository = "repo.fixture";
+        assert_eq!(
+            canonical_json_bytes(&(
+                FILE_IDENTITY_SEPARATOR,
+                (repository, NON_ASCII_ESCAPED_PATH)
+            ))
+            .expect("canonical file identity bytes")
+            .as_slice(),
+            r#"["tracedecay.code-file-identity.v1",["repo.fixture","src/naïve \"quoted\".rs"]]"#
+                .as_bytes(),
+        );
+        assert_eq!(
+            code_file_identity(repository, NON_ASCII_ESCAPED_PATH)
+                .expect("file identity")
+                .as_str(),
+            "sha256:756c25642e2ead1f1e0687ec953763dd252dc3e10b505c93837d46ecd2ff6aa6",
+        );
+    }
+
+    #[test]
+    fn indexed_chunk_identity_pins_canonical_bytes_and_final_id() {
+        let file = validated_file(NON_ASCII_ESCAPED_PATH, RUST_SOURCE.as_bytes());
+        let indexed = index_rust(&file).expect("real indexing").0.chunks;
+        let preamble = indexed
+            .chunks
+            .iter()
+            .find(|chunk| chunk.anchor.grain == CodeSearchChunkGrainV1::FilePreamble)
+            .expect("real indexing emits a file preamble");
+        let file_identity =
+            code_file_identity("repo.fixture", NON_ASCII_ESCAPED_PATH).expect("file identity");
+        let identity = ChunkLogicalIdentityV1 {
+            repository: id("repo.fixture"),
+            file_identity,
+            symbol_identity: None,
+            grain: CodeSearchChunkGrainV1::FilePreamble,
+            split_path: Vec::new(),
+            chunker_revision: id("chunker.v1"),
+        };
+
+        assert_eq!(
+            canonical_json_bytes(&(CHUNK_IDENTITY_SEPARATOR, &identity))
+                .expect("canonical chunk identity bytes")
+                .as_slice(),
+            r#"["tracedecay.code-search-chunk-id.v1",{"chunker_revision":"chunker.v1","file_identity":"sha256:756c25642e2ead1f1e0687ec953763dd252dc3e10b505c93837d46ecd2ff6aa6","grain":"file_preamble","repository":"repo.fixture","split_path":[],"symbol_identity":null}]"#
+                .as_bytes(),
+        );
+        let expected_id =
+            "chunk.v1.sha256:b885444b17b060e33cadec1bd971d49d8d7b14dfcf2a2a4bcc67512e345b93fc";
+        let returned_id = code_chunk_id(identity).expect("chunk identity");
+        assert_eq!(returned_id, preamble.id);
+        assert_eq!(returned_id.as_str(), expected_id);
     }
 
     #[test]
