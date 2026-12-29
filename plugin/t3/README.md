@@ -289,7 +289,7 @@ After each finished turn, one task chooses the messages and a second one sends t
 | Several turns finish together | It sends one request at a time across all projects. |
 | The hourly limit is reached, or the thread is busy | The turn waits. It continues after the thread’s next finished turn, or when you start it under **Check this thread’s earlier turns**. Nothing polls. |
 | A request takes too long | After dispatch, TraceDecay tries once more with a shorter prompt, keeping the beginning and end of each long message. If the same text would be sent again, it skips the turn. If T3 confirms that nothing was sent, TraceDecay retries with the full text. After a second timeout of the same kind, the turn is skipped and counted. |
-| Three turns in a row fail | Summaries stop, and the settings show why. |
+| Three turns in a row fail under the current model choice | Summaries stop, and the settings show why. |
 | The model is missing, reports an error, or T3 refuses the call | Summaries stop at once. Select **Retry summaries** after reviewing your settings when the cause is gone. |
 | T3 stops during a request | The request is never repeated, because it may have been charged. |
 | You turn summaries off or change the model | Nothing more is sent under the old choice, including earlier turns you had started. Saved summaries stay in place. While summaries are off, TraceDecay skips thread checks and hides saved summaries until you turn them back on. |

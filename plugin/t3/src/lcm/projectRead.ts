@@ -1,5 +1,5 @@
 import { OrchestrationV2RunJson, PLUGIN_OPERATION_MAX_BYTES, type ThreadId } from '@t3tools/contracts';
-import { FeatureEvidence, FeatureEvidenceError, FeatureProjectEvidence, type FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureProjectEvidence, type FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
 import type { FeatureContextHandoffRequest, FeatureContextHandoffSummary } from '@t3tools/plugin-api/feature-context';
 import { FeatureProjectStorage, FeatureProjectStorageError, type FeatureProjectStoragePage } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
@@ -12,7 +12,7 @@ import * as Schema from 'effect/Schema';
 import { readProviderChoices } from '../generationModel.ts';
 import { decisionCandidates, indexTerms, wordTerms } from '../recall/rank.ts';
 import { recordReader } from '../recordReader.ts';
-import { digest, workspaceFor } from './turnEvidence.ts';
+import { digest, readWhole, workspaceFor } from './turnEvidence.ts';
 import { omittedRange, summaryExcerpt, visibleParts } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
 import {
@@ -186,9 +186,7 @@ export const earlierTurns = implementFeatureOperation(readEarlierTurns, () => Ef
     const missing = page.items.filter(({ id }) => !known.has(summaryId(scope, id)));
     reader.want(missing.map(({ id }) => id));
     for (const { id } of missing) {
-      const { json, nextOffset } = yield* reader.read(id, 0, 8_192);
-      if (nextOffset !== null) return yield* new FeatureEvidenceError({ reason: 'invalid-input' });
-      const run = yield* decodeRun(json);
+      const run = yield* decodeRun(yield* readWhole(reader, id));
       if (run.status === 'completed' && run.completedAt !== null)
         turns.push({ runId: run.id, ordinal: run.ordinal, completedAt: DateTime.formatIso(run.completedAt) });
     }
