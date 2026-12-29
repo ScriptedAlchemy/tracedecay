@@ -353,6 +353,42 @@ fn unsupported_language_oversize_and_deadline_are_distinct() {
 }
 
 #[test]
+fn reparse_keeps_utf8_boundaries_and_byte_columns_across_crlf() {
+    let prefix = "// α\r\nfn λ() { let s = \"";
+    let suffix = "\"; }\r\nfn after() {}\r\n";
+    let before = format!("{prefix}éÀ{suffix}");
+    let after = format!("{prefix}ê\r\n中Ā{suffix}");
+    let (mut document, _) = RetainedParseDocument::open(
+        identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
+        "rust",
+        &before,
+        ParseLimits::default(),
+    )
+    .unwrap();
+    let report = document
+        .reparse(
+            identity("commit-b", "tree-b", RepositoryDirtyStateV1::Dirty),
+            &after,
+        )
+        .unwrap();
+    assert_eq!(report.reuse, ParseReuse::Incremental);
+    let edit = report.source_edit.unwrap();
+    assert_eq!(edit.start_byte, prefix.len());
+    assert_eq!(&before[edit.start_byte..edit.old_end_byte], "éÀ");
+    assert_eq!(&after[edit.start_byte..edit.new_end_byte], "ê\r\n中Ā");
+    let column = "fn λ() { let s = \"".len();
+    assert_eq!(edit.start_position, ParsePoint { row: 1, column });
+    assert_eq!(
+        edit.old_end_position,
+        ParsePoint {
+            row: 1,
+            column: column + 4
+        }
+    );
+    assert_eq!(edit.new_end_position, ParsePoint { row: 2, column: 5 });
+}
+
+#[test]
 fn a_rejected_prepared_edit_leaves_the_previous_document_reusable() {
     let initial = identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean);
     let next = identity("commit-b", "tree-b", RepositoryDirtyStateV1::Dirty);
