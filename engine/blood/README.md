@@ -374,8 +374,20 @@ The verifier requires exhaustive exploration of these finite models.
 The tests also enumerate three-file invalidation decisions and exercise
 sample restoration and floating-point boundaries.
 
-Ranking admission has a finite queue model. Numerical scores and Unicode
-tokenization have fixture tests. The ticket model replays 1,555 serialized histories against the actual
+A separate path model checks 1,728 combinations of graph, target, depth
+and budget, including refusal before the target and a zero-hop answer.
+The ordinal model replays 768 subsets and generation sizes using the
+production allocator. It checks both sides of two word boundaries.
+Fact transfer checks 576 two-file plans around the 8 MiB limit. Reference
+and impact models each check 768 streams for order, limits and refusal.
+
+Ranking admission has a finite queue model. A 120-case grid checks score
+components and rounded millionths at fixed lexical inputs against tabulated
+decay and boost values. Unicode tokenization has fixture tests. The reader
+model checks 512 single-lane schedules, including stop, denial and read
+failure. It assumes atomic claims and excludes simultaneous lanes.
+
+The ticket model replays 1,555 serialized histories against the actual
 directory, checking both tickets after each registration and retirement.
 It assumes the host lock and distinct live cell addresses. The inheritance
 model checks every non-self base graph and owner subset on three types.

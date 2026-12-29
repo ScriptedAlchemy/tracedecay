@@ -1,0 +1,61 @@
+namespace engine
+
+// Each file starts within 256 bytes of half the transfer budget.
+// Cross edges charge only the source when both endpoints are anchored.
+@derive(Copy)
+priv struct FactPlans {}
+
+impl verify.Model<u64, u64> for FactPlans {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state / 64 < 8 { out.push(64) }
+        for bit in 0..6 {
+            if !present(state, bit) { out.push(1u64 << bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state + bit) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !fact_plan_correct(state) {
+            broken.push(verify.FailureId.invariant("facts", .Custom("incorrect fact transfer fit")))
+        }
+    }
+}
+
+priv fn fact_plan_correct(state: u64) -> bool {
+    let budget: u64 = 8 * 1024 * 1024
+    let base0: u64 = budget / 2 - 256 + (state / 64 % 3) * 256
+    let base1: u64 = budget / 2 - 256 + (state / 192) * 256
+    let admitted0 = present(state, 0)
+    let admitted1 = present(state, 1)
+    let anchor0 = present(state, 2)
+    let anchor1 = present(state, 3)
+    let edge12 = present(state, 4)
+    let edge21 = present(state, 5)
+    let files = [
+        FactInput { text: base0 - 128, symbols: 0, references: 0, imports: 0, admitted: admitted0 },
+        FactInput { text: base1 - 128, symbols: 0, references: 0, imports: 0, admitted: admitted1 },
+    ]
+    let anchors = [
+        Anchor { file_slot: if anchor0 { 1 } else { 0 }, start: 0, end: 0, site_slot: 0, after_last: 0 },
+        Anchor { file_slot: if anchor1 { 2 } else { 0 }, start: 0, end: 0, site_slot: 0, after_last: 0 },
+    ]
+    let pairs = Vec.new<u64>()
+    if edge12 { pairs.push(1u64 | (2u64 << 32)) }
+    if edge21 { pairs.push(2u64 | (1u64 << 32)) }
+    let fits = [9u8; 2]
+    if !plan_facts(files, pairs, anchors, mut fits, { => 1 }) { return false }
+    let both_anchors = anchor0 && anchor1
+    let charge0 = if both_anchors && edge12 { 256 } else { 0 }
+    let charge1 = if both_anchors && edge21 { 256 } else { 0 }
+    let cost0 = if admitted0 { base0 + charge0 } else { 0 }
+    let cost1 = if admitted1 { base1 + charge1 } else { 0 }
+    let both_fit = cost0 + cost1 <= budget
+    fits[0] == (if admitted0 && (both_fit || cost0 <= cost1) { 1u8 } else { 0 }) &&
+        fits[1] == (if admitted1 && (both_fit || cost1 < cost0) { 1u8 } else { 0 })
+}
+
+test "fact transfer charges anchored cross edges and fits by total and minimum" {
+    let space = verify.spec<FactPlans, u64, u64>(FactPlans {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 576
+}

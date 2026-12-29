@@ -1,0 +1,89 @@
+namespace engine
+
+// Exhaustively checks score_candidate on a finite grid only:
+//   trust   = -1, 0, 0.5, 1, 2        (clamped by the real function)
+//   cosine  = -1, 0, 1
+//   age     = 0, 1, 2, 10 years       (all timestamps positive)
+//   count   = 0, 20                   (usage count)
+// with fts = 0.5, jaccard = 0.5 and a fixed "now" ten years after the epoch.
+// The oracle uses tabulated decay factors (no pow) and independent clamping.
+priv const YEAR_MS: f64 = 31536000000.0
+priv const BASE_NOW: f64 = 1000000.0 + 10.0 * YEAR_MS
+priv const SCORE_TOLERANCE: f64 = 0.000000000001
+
+priv fn score_close(actual: f64, expected: f64) -> bool {
+    let delta = actual - expected
+    delta <= SCORE_TOLERANCE && delta >= -SCORE_TOLERANCE
+}
+
+@derive(Copy)
+priv struct ScoreGrid {}
+
+impl verify.Model<u64, u64> for ScoreGrid {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for i in 1..120 { out.push(i) } }
+    }
+    fn step(_m: Self, _state: u64, action: u64) -> Option<u64> { .Some(action) }
+
+}
+
+priv fn score_matches(state: u64) -> bool needs { Math } {
+    let trust_index = state % 5
+    let cosine_index = (state / 5) % 3
+    let age_index = (state / 15) % 4
+    let count_index = (state / 60) % 2
+    let trusts = [-1.0f64, 0.0, 0.5, 1.0, 2.0]
+    let cosines = [-1.0f64, 0.0, 1.0]
+    let ages = [0.0f64, 1.0, 2.0, 10.0]
+    // 0.5 ** age, clamped to the production floor of 0.1; no pow in the oracle.
+    let expected_decays = [1.0f64, 0.5, 0.25, 0.1]
+    let counts = [0u64, 20u64]
+    let trust = trusts[trust_index]
+    let cosine = cosines[cosine_index]
+    let updated = BASE_NOW - ages[age_index] * YEAR_MS
+    let count = counts[count_index]
+
+    let outputs = Vec.filled<f64>(5, 0.0)
+    let millionths = Vec.filled<u32>(1, 0)
+    score_candidate(0.5, 0.5, cosine, trust, updated, BASE_NOW, count,
+            mut outputs, mut millionths, 0)
+
+    let expected_trust = if trust < 0.0 { 0.0 } else if trust > 1.0 { 1.0 } else { trust }
+    let expected_midpoint = if cosine < -1.0 { 0.0 } else if cosine > 1.0 { 1.0 } else {
+        (cosine + 1.0) * 0.5
+    }
+    let expected_decay = expected_decays[age_index]
+    let expected_boost = if count_index == 0 { 1.0 } else { 1.0608904487544684 }
+    let expected_relevance = 0.35 + expected_midpoint * 0.3
+    let expected_score = expected_relevance * expected_trust * expected_decay * expected_boost
+    let expected_millionths = (expected_score * 1000000.0 + 0.5).to_u64().to_u32()
+
+    let midpoint = outputs[1]
+    let decay = outputs[2]
+    let boost = outputs[3]
+    let score = outputs[4]
+    outputs[0] == cosine &&
+        midpoint >= 0.0 && midpoint <= 1.0 &&
+        decay >= 0.1 && decay <= 1.0 &&
+        boost >= 1.0 && boost <= 1.5 &&
+        score >= 0.0 && score <= 1.5 &&
+        millionths[0] <= 1500000 &&
+        score_close(midpoint, expected_midpoint) &&
+        score_close(decay, expected_decay) &&
+        score_close(boost, expected_boost) &&
+        score_close(score, expected_score) &&
+        millionths[0] == expected_millionths
+}
+
+test "finite score grid preserves clamping, factors and millionths" {
+    let space = verify.spec<ScoreGrid, u64, u64>(ScoreGrid {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 120
+    provide { Math } {
+        for i in 0..space.states_len() {
+            let .Some(state) = space.get_cloned(i) else { assert false; return }
+            assert score_matches(state)
+        }
+    }
+}

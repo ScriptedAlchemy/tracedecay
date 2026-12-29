@@ -1,0 +1,100 @@
+namespace engine
+
+// Seven representative ordinals span every word boundary and an out-of-range
+// value. Six lengths cover empty, single-word, exact-boundary, multi-word and
+// one-past-boundary generations: 128 subsets * 6 lengths = 768 states.
+@derive(Copy)
+priv struct OrdinalSets {}
+
+impl verify.Model<u64, u64> for OrdinalSets {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        let subset = state & 127
+        for bit in 0..7 {
+            if subset & (1u64 << bit) == 0 { out.push(bit) }
+        }
+        if state < 5 * 128 { out.push(7) }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
+        if action < 7 {
+            let bit = 1u64 << action
+            if state & bit != 0 { return .None }
+            .Some(state | bit)
+        } else if action == 7 && state < 5 * 128 {
+            .Some(state + 128)
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn correct_ordinals(state: u64) -> bool needs { std.Unsafe, OrdinalMemory } {
+    let subset = state & 127
+    let lengths = [0u64, 1, 64, 65, 128, 129]
+    let symbols = lengths[state / 128]
+    let candidates = [0u64, 1, 63, 64, 65, 127, 128]
+    let ids = Vec.new<u64>()
+    let valid = true
+    for i in 0..7 {
+        if subset & (1u64 << i) != 0 {
+            ids.push(candidates[i])
+            if candidates[i] >= symbols { valid = false }
+        }
+    }
+    let bits = ordinals(symbols, ids) catch {
+        OrdinalError.InvalidOrdinal => return !valid,
+        OrdinalError.Allocation => return false,
+    }
+    if !valid {
+        OrdinalMemory.release(bits)
+        return false
+    }
+    let count = word_count(symbols)
+    let words = [0u64; 3]
+    let ok = true
+    for word in 0..count {
+        let actual = bits.add(word).read()
+        words[word] = actual
+        let expected = 0u64
+        for i in 0..7 {
+            if subset & (1u64 << i) != 0 && candidates[i] / 64 == word {
+                expected |= 1u64 << (candidates[i] % 64)
+            }
+        }
+        if actual != expected { ok = false }
+    }
+    let borrowed = words[0..count]
+    for id in 0..130 {
+        let selected = false
+        for i in 0..7 {
+            if subset & (1u64 << i) != 0 && candidates[i] == id { selected = true }
+        }
+        let member = id < symbols && selected
+        let symbol = id * 2
+        let file = symbol + 1
+        if attributed(borrowed, symbol) != member { ok = false }
+        if attributed(borrowed, file) { ok = false }
+        if test_route(borrowed, symbol, 0) { ok = false }
+        if test_route(borrowed, file, 0) { ok = false }
+        for hops in 1..4 {
+            if test_route(borrowed, symbol, hops.to_u32()) != member { ok = false }
+            if test_route(borrowed, file, hops.to_u32()) { ok = false }
+        }
+    }
+    OrdinalMemory.release(bits)
+    ok
+}
+
+test "all ordinal subsets across word boundaries preserve attribution" {
+    let space = verify.spec<OrdinalSets, u64, u64>(OrdinalSets {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 768
+    for i in 0..space.states_len() {
+        let .Some(state) = space.get_cloned(i) else {
+            assert false
+            return
+        }
+        provide { std.Unsafe, OrdinalMemory } {
+            assert correct_ordinals(state)
+        }
+    }
+}

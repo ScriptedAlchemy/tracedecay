@@ -1,0 +1,80 @@
+namespace engine
+
+// Single-lane model: one consume loop owns `next`, so every successful claim
+// is a contiguous prefix and the concurrent `start >= files` branch is never
+// taken. Each state picks files (0..3), chunk (1 or 2), and three successive
+// decisions from admit+read, stop, deny, and read failure.
+@derive(Copy)
+priv struct ReaderSchedules {}
+
+impl verify.Model<u64, u64> for ReaderSchedules {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state % 4 == 0 {
+            for value in 1..4 { out.push(value) }
+        }
+        if (state / 4) % 2 == 0 { out.push(4) }
+        if (state / 8) % 4 == 0 {
+            for value in 1..4 { out.push(value * 8) }
+        }
+        if (state / 32) % 4 == 0 {
+            for value in 1..4 { out.push(value * 32) }
+        }
+        if (state / 128) % 4 == 0 {
+            for value in 1..4 { out.push(value * 128) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state + action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !reader_schedule(state) {
+            broken.push(verify.FailureId.invariant("reader",
+                .Custom("wrong reader prefix, exit, cursor or refusal handling")))
+        }
+    }
+}
+
+priv fn reader_schedule(state: u64) -> bool {
+    let files = state % 4
+    let chunk = if (state / 4) % 2 == 0 { 1u64 } else { 2u64 }
+    let encoded = state / 8
+    let decisions = [encoded % 4, (encoded / 4) % 4, (encoded / 16) % 4]
+
+    // Independent oracle. Decision codes: 0 admit+read, 1 stop, 2 deny,
+    // 3 admit then read failure. A failed read still claimed its chunk.
+    let batches = (files + chunk - 1) / chunk
+    let attempts = batches
+    let claims = batches
+    let expected = ReaderExit.Complete
+    for i in 0..batches {
+        if decisions[i] == 0 { continue }
+        attempts = i + 1
+        claims = if decisions[i] == 3 { attempts } else { i }
+        expected = if decisions[i] == 1 { .Stopped } else { .Failed }
+        break
+    }
+
+    let next = Atomic.new(0u64)
+    let admits = 0u64
+    let reads = 0u64
+    let valid = true
+    let result = consume(next, files, chunk,
+        { =>
+            if admits >= attempts { admits += 1; return 0 }
+            let decision = decisions[admits]
+            admits += 1
+            if decision == 1 { 2 } else if decision == 2 { 0 } else { 1 }
+        },
+        { start, end =>
+            if reads >= claims || start != reads * chunk ||
+                end != std.num.min(files, (reads + 1) * chunk) { valid = false; return 0 }
+            reads += 1
+            if decisions[reads - 1] == 3 { 0 } else { 1 }
+        })
+    valid && result == expected && admits == attempts && reads == claims && next.load(.Relaxed) == claims * chunk
+}
+
+test "three reader decisions preserve contiguous claims, partial tails and refusals" {
+    let space = verify.spec<ReaderSchedules, u64, u64>(ReaderSchedules {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 512
+}
