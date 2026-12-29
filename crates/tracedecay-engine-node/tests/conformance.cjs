@@ -205,6 +205,50 @@ test('a rejected request releases admission before another job or close', async 
   assert.equal(engine.cancel(), false);
 });
 
+test('coverage snapshots stay isolated and restore original generation after a sample', async t => {
+  const engine = new CodeEngine('fixture.coverage', 'checkout');
+  t.after(() => engine.close());
+  const oversized = 'x'.repeat(1024 * 1024 + 1);
+  const omissions = ['oversized-é.rs', 'oversized-雪.rs'];
+  const indexed = await engine.index([
+    { path: 'lib.rs', source: 'pub fn target() {}' },
+    { path: omissions[1], source: oversized },
+    { path: omissions[0], source: oversized },
+    { path: 'notes.unknown', source: 'unsupported' },
+  ]);
+  const originalGeneration = indexed.generation;
+  const savedCoverage = structuredClone(indexed.coverage);
+  assert.equal(indexed.coverage.notRead.length, 2);
+  assert.deepEqual(indexed.coverage.notRead.map(row => row.path), omissions);
+
+  indexed.coverage.notRead[0].path = 'mutated.rs';
+  indexed.coverage.notRead.reverse();
+  indexed.coverage.notRead.push({ path: 'injected.rs', reason: 'mutated' });
+  const beforeSample = await engine.impact('lib.rs');
+  assert.equal(beforeSample.generation, originalGeneration);
+  assert.deepEqual(beforeSample.coverage, savedCoverage);
+
+  engine.beginSample();
+  const sampled = await engine.index([
+    { path: 'sample.unknown', source: 'unsupported' },
+    { path: 'sample.rs', source: oversized },
+  ]);
+  assert.equal(sampled.coverage.filesIndexed, 0);
+  assert.deepEqual(sampled.coverage.notRead.map(row => row.path), ['sample.rs']);
+  assert.deepEqual(sampled.coverage, (await engine.impact('sample.unknown')).coverage);
+  engine.endSample();
+
+  const restored = await engine.impact('lib.rs');
+  assert.equal(restored.generation, originalGeneration);
+  assert.deepEqual(restored.coverage.notRead.map(row => row.path), omissions);
+  assert.deepEqual([
+    restored.coverage.filesListed,
+    restored.coverage.filesIndexed,
+    restored.coverage.filesUnsupported,
+  ], [4, 1, 1]);
+  assert.deepEqual(restored.coverage, savedCoverage);
+});
+
 test('supplied sources produce symbols across the lite, medium and full grammar tiers', async t => {
   const engine = new CodeEngine('fixture.grammars', 'fixture.worktree');
   t.after(() => engine.close());
