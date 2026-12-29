@@ -464,6 +464,31 @@ test('a roster with no readable source explains every file and stays usable', as
   assert.deepEqual((await engine.facts()).symbols.map(row => row.name), ['target']);
 });
 
+test('depth cuts preserve later callers and clear on a shallow edit', async t => {
+  const engine = new CodeEngine('fixture.depth', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'src/deep.rs';
+  for (const [levels, partial] of [[1500, 1], [4, 0]]) {
+    const expression = '('.repeat(levels) + '1' + ' + 1)'.repeat(levels);
+    const source = [
+      '// λ',
+      'fn deep() { let a = ' + expression + '; }',
+      'fn after() { target(); }',
+      'fn target() {}',
+      '',
+    ].join('\r\n');
+    const indexed = await engine.index([{ path, source }]);
+    assert.equal(indexed.coverage.filesPartial, partial);
+    const facts = await engine.facts();
+    assert.deepEqual(
+      facts.symbols.map(row => [row.name, row.startLine]).sort((a, b) => a[1] - b[1]),
+      [['deep', 2], ['after', 3], ['target', 4]],
+    );
+    const impact = await engine.impact(path, 'target');
+    assert.deepEqual(impact.callers, [{ path, name: 'after', line: 3 }]);
+  }
+});
+
 test('syntax rows preserve UTF-8 spans, field labels, and malformed recovery', async t => {
   const engine = new CodeEngine('fixture.syntax-rows', 'fixture.worktree');
   t.after(() => engine.close());
