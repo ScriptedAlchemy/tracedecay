@@ -151,6 +151,12 @@ preamble and gap pieces. Rust folds adjacent whitespace, computes each
 canonical ID once and links children to the first body or member piece.
 The split path used for identity survives any widening of the display span.
 
+[Diagnostic scanning](error_terms.blood) recognizes compiler errors,
+runtime errors and panics in that priority order within each line. Blood
+trims Unicode whitespace and reports byte ranges. Rust validates each
+range against the borrowed chunk, adds its base offset and records the
+typed term.
+
 [Manifest planning](incremental_plan.blood) rejects repeated file occurrences,
 orders chunk ordinals in parallel runs and decides whether a successor can
 share its parent's reused partition. Rust compares typed keys and swaps

@@ -39,6 +39,7 @@ use super::{
 use crate::extract::{ExtractionBatchV1, ParseOutcomeV1};
 
 mod artifacts;
+mod error_terms;
 mod plan;
 mod prefix;
 mod symbols;
@@ -779,7 +780,10 @@ pub(crate) fn snap_down(source: &str, mut offset: usize) -> usize {
 /// Exact technical terms and language-profiled subtokens for one chunk's
 /// source text (Plan 25: whole exact terms and subtokens are distinct
 /// fields; this is extraction evidence only).
-fn classify_chunk_text(text: &str, base_offset: u64) -> (Vec<ExactTechnicalTermV1>, Vec<String>) {
+fn classify_chunk_text(
+    text: &str,
+    base_offset: u64,
+) -> Result<(Vec<ExactTechnicalTermV1>, Vec<String>), ChunkingFailureV1> {
     let mut terms = Vec::new();
     let mut seen_terms = BTreeSet::new();
     let mut subtokens = Vec::new();
@@ -800,58 +804,7 @@ fn classify_chunk_text(text: &str, base_offset: u64) -> (Vec<ExactTechnicalTermV
             mint_exact_term(&mut terms, &mut seen_terms, kind, token.as_bytes(), span);
         }
     }
-    let mut line_start = 0usize;
-    for line in text.split_inclusive('\n') {
-        let line_without_newline = line.strip_suffix('\n').unwrap_or(line);
-        if !line_has_ascii_error_marker(line_without_newline) {
-            line_start += line.len();
-            continue;
-        }
-        let lowercase = line_without_newline.to_ascii_lowercase();
-        let marker = [
-            (
-                "compiler error:",
-                ExactTechnicalTermKindV1::CompilerErrorText,
-            ),
-            ("runtime error:", ExactTechnicalTermKindV1::RuntimeErrorText),
-            ("panic:", ExactTechnicalTermKindV1::RuntimeErrorText),
-        ]
-        .into_iter()
-        .find_map(|(marker, kind)| {
-            lowercase
-                .find(marker)
-                .map(|start| (start, marker.len(), kind))
-        });
-        if let Some((marker_start, marker_len, kind)) = marker {
-            let mut start = marker_start + marker_len;
-            while line_without_newline[start..]
-                .chars()
-                .next()
-                .is_some_and(char::is_whitespace)
-            {
-                start += line_without_newline[start..]
-                    .chars()
-                    .next()
-                    .expect("whitespace was present")
-                    .len_utf8();
-            }
-            let end = line_without_newline.trim_end().len();
-            if start < end {
-                let original = &line_without_newline.as_bytes()[start..end];
-                mint_exact_term(
-                    &mut terms,
-                    &mut seen_terms,
-                    kind,
-                    original,
-                    SourceSpan {
-                        start_byte: base_offset + (line_start + start) as u64,
-                        end_byte: base_offset + (line_start + end) as u64,
-                    },
-                );
-            }
-        }
-        line_start += line.len();
-    }
+    error_terms::mint_terms(text, base_offset, &mut terms, &mut seen_terms)?;
     terms.sort_by(|left, right| {
         (
             left.span().start_byte,
@@ -868,17 +821,7 @@ fn classify_chunk_text(text: &str, base_offset: u64) -> (Vec<ExactTechnicalTermV
                 right.original_bytes(),
             ))
     });
-    (terms, subtokens)
-}
-
-fn line_has_ascii_error_marker(line: &str) -> bool {
-    const MARKERS: [&[u8]; 3] = [b"compiler error:", b"runtime error:", b"panic:"];
-    let bytes = line.as_bytes();
-    MARKERS.iter().any(|marker| {
-        bytes
-            .windows(marker.len())
-            .any(|window| window.eq_ignore_ascii_case(marker))
-    })
+    Ok((terms, subtokens))
 }
 
 /// Mint a whole technical term only after a type-specific recognizer has
@@ -1418,7 +1361,7 @@ impl DeterministicCodeChunker {
                         std::mem::take(&mut piece.split_path),
                     )?;
                     let (mut exact_terms, subtokens) =
-                        classify_chunk_text(text, piece.span.start_byte);
+                        classify_chunk_text(text, piece.span.start_byte)?;
                     if let Some(symbol) = symbol
                         && let Some(span) = symbol_name_span(source, symbol)
                         && span.start_byte >= piece.span.start_byte
@@ -2770,6 +2713,62 @@ mod tests {
 
     use tracedecay_domain::test_fixtures::repeated_sha256_text as digest;
 
+    #[test]
+    fn mixed_case_diagnostics_preserve_utf8_spans_across_crlf() {
+        let source = concat!(
+            "pub fn marker_fixture() {\r\n",
+            "    // CompILer ERROR:\u{2003}compile failure\u{2002}\r\n",
+            "    // rUnTiMe ErRoR:\u{2009}runtime failure\u{00a0}\r\n",
+            "    // PaNiC:\u{3000}panic failure\u{202f}\r\n",
+            "}\r\n",
+        );
+
+        let observed = chunk_source(source)
+            .chunks
+            .iter()
+            .flat_map(|chunk| chunk.exact_terms.iter())
+            .filter(|term| {
+                matches!(
+                    term.kind(),
+                    ExactTechnicalTermKindV1::CompilerErrorText
+                        | ExactTechnicalTermKindV1::RuntimeErrorText
+                )
+            })
+            .map(|term| {
+                (
+                    term.kind(),
+                    term.original_bytes().to_vec(),
+                    term.span().start_byte,
+                    term.span().end_byte,
+                )
+            })
+            .collect::<BTreeSet<_>>();
+
+        assert_eq!(
+            observed,
+            BTreeSet::from([
+                (
+                    ExactTechnicalTermKindV1::CompilerErrorText,
+                    b"compile failure".to_vec(),
+                    52,
+                    67,
+                ),
+                (
+                    ExactTechnicalTermKindV1::RuntimeErrorText,
+                    b"runtime failure".to_vec(),
+                    96,
+                    111,
+                ),
+                (
+                    ExactTechnicalTermKindV1::RuntimeErrorText,
+                    b"panic failure".to_vec(),
+                    131,
+                    144,
+                ),
+            ])
+        );
+    }
+
     fn fixture_function_row(
         source: &str,
         node_id: &str,
@@ -3964,7 +3963,8 @@ mod tests {
         let (terms, subtokens) = classify_chunk_text(
             "std::collections::HashMap src/main.rs --release tracedecay.data.dir E0308 pub fn alpha() {} betaValue",
             0,
-        );
+        )
+        .expect("error-term classification");
         let kinds: BTreeSet<ExactTechnicalTermKindV1> =
             terms.iter().map(ExactTechnicalTermV1::kind).collect();
         assert!(kinds.contains(&ExactTechnicalTermKindV1::QualifiedName));
@@ -4013,9 +4013,44 @@ mod tests {
         let again = classify_chunk_text(
             "std::collections::HashMap src/main.rs --release tracedecay.data.dir E0308 pub fn alpha() {} betaValue",
             0,
-        );
+        )
+        .expect("error-term classification");
         assert_eq!(terms, again.0);
         assert_eq!(subtokens, again.1);
+    }
+
+    #[test]
+    fn diagnostic_priority_precedes_marker_position_and_preserves_base_offsets() {
+        let text = "prefix\n\
+            panic: early runtime error: earlier compiler error:\u{2003}typed failure\u{2003}\n\
+            panic: ignored runtime error: failed\n\
+            compiler error:   \r\n\
+            panic: exploded";
+        let base_offset = 5_000;
+        let (terms, _) = classify_chunk_text(text, base_offset).expect("error-term classification");
+        let contextual = terms
+            .iter()
+            .filter(|term| {
+                matches!(
+                    term.kind(),
+                    ExactTechnicalTermKindV1::CompilerErrorText
+                        | ExactTechnicalTermKindV1::RuntimeErrorText
+                )
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(contextual.len(), 3);
+        for (term, (kind, expected)) in contextual.into_iter().zip([
+            (ExactTechnicalTermKindV1::CompilerErrorText, "typed failure"),
+            (ExactTechnicalTermKindV1::RuntimeErrorText, "failed"),
+            (ExactTechnicalTermKindV1::RuntimeErrorText, "exploded"),
+        ]) {
+            assert_eq!(term.kind(), kind);
+            assert_eq!(term.original_bytes(), expected.as_bytes());
+            let start = text.find(expected).expect("expected term text") as u64 + base_offset;
+            assert_eq!(term.span().start_byte, start);
+            assert_eq!(term.span().end_byte, start + expected.len() as u64);
+        }
     }
 
     #[test]
@@ -4031,7 +4066,8 @@ mod tests {
              fn\nnewline_fake\n\
              fn;;;punctuation_fake\n",
             0,
-        );
+        )
+        .expect("error-term classification");
 
         for rejected in [
             "ordinary",
