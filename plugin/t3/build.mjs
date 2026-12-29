@@ -141,6 +141,7 @@ verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]), { hosted: tru
 }
 
 async function build() {
+  const { readSkillMarkdown } = await import("./src/skillMarkdown.ts");
   const { resources, target: engineTarget } = await stageEngine();
   // The descriptor this bundle implements; packaging refuses a release that differs from it.
   const { releaseSnapshot, buildSnapshot } = await import("./distribution.mjs");
@@ -157,7 +158,10 @@ async function build() {
       content.lib[0].output.distPath.root = path.join(dist, target);
       content.lib[0].output.cleanDistPath = false;
     }
-    if (target === "node") content.source.define = { __TRACEDECAY_RESOURCES__: JSON.stringify(resources) };
+    if (target === "node") content.source.define = {
+      __TRACEDECAY_RESOURCES__: JSON.stringify(resources),
+      __TRACEDECAY_SKILLS__: JSON.stringify(readSkillMarkdown()),
+    };
     else content.source.define = {
       __TRACEDECAY_HAS_ENGINE__: JSON.stringify(native), __TRACEDECAY_IDENTITY__: JSON.stringify(identity),
     };
