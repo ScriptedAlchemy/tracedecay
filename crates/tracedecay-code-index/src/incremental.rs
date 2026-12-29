@@ -383,4 +383,49 @@ mod tests {
             CodeIndexProductionErrorV1::ResidentMemoryRefused(_)
         ));
     }
+
+    #[test]
+    fn late_charged_manifest_refusal_preserves_the_error_and_retries_cleanly() {
+        let generation =
+            CodeGenerationId::new("generation.late-charged-refusal").expect("generation");
+        let first = empty_file(&generation, "file.late.first");
+        let second = empty_file(&generation, "file.late.second");
+        let files = [&first, &second];
+        let mut charges = Vec::new();
+
+        let refused = GenerationChunkManifestV1::from_files_charged(
+            generation.clone(),
+            &files,
+            64,
+            |bytes| {
+                charges.push(bytes);
+                if bytes == 64 {
+                    Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(
+                        "late construction limit".to_owned(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect_err("late scratch release must refuse");
+
+        assert_eq!(charges, [64 + 16, 64]);
+        match refused {
+            CodeIndexProductionErrorV1::ResidentMemoryRefused(message) => {
+                assert_eq!(message, "late construction limit");
+            }
+            other => panic!("expected the original resident-memory refusal, got {other:?}"),
+        }
+
+        let retried =
+            GenerationChunkManifestV1::from_files_charged(generation.clone(), &files, 64, |_| {
+                Ok(())
+            })
+            .expect("identical manifest retries cleanly");
+        let expected =
+            GenerationChunkManifestV1::new(generation, vec![first, second]).expect("manifest");
+        assert_eq!(retried, expected);
+        assert!(retried.chunks().is_empty());
+    }
 }
