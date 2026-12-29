@@ -150,20 +150,30 @@ class GitHubHostedRunnerPolicyTests(unittest.TestCase):
                             validate(with_bot.replace(condition, "true", 1))
 
     def test_mac_rehearsal_still_checks_the_other_matrix_runners(self) -> None:
-        (route,) = self.policy.MAC_JOBS[("t3-companion-rehearsal.yml", "rehearse")]
         workflow = """jobs:
   rehearse:
     runs-on: ${{ ROUTE }}
     strategy:
       matrix:
         include:
-          - {target: linux, runner: '"tracedecay-m1-pro"'}
-""".replace("ROUTE", route)
+          - {target: linux, runner: '"LABEL"'}
+"""
+        current, with_bot = self.policy.MAC_JOBS[("t3-companion-rehearsal.yml", "rehearse")]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "t3-companion-rehearsal.yml"
-            path.write_text(workflow)
-            with self.assertRaises(self.policy.PolicyViolation):
+
+            def validate(route: str, label: str = "ubuntu-22.04") -> None:
+                path.write_text(workflow.replace("ROUTE", route).replace("LABEL", label))
                 self.policy.validate_workflow(path)
+
+            for route in (current, with_bot):
+                validate(route)
+                with self.assertRaises(self.policy.PolicyViolation):
+                    validate(route, "tracedecay-m1-pro")
+            for condition in ("github.actor_id == '41898282'", "github.ref == 'refs/heads/master'"):
+                with self.subTest(condition=condition):
+                    with self.assertRaises(self.policy.PolicyViolation):
+                        validate(with_bot.replace(condition, "true", 1))
 
     def test_rejects_runner_group(self) -> None:
         self.assert_rejected(
