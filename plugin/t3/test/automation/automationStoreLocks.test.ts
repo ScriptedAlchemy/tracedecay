@@ -45,6 +45,24 @@ test('a write that meets a reader waits without blocking the process and then co
   })));
 });
 
+for (const readOnly of [false, true]) {
+  test(`opening a store to ${readOnly ? 'read' : 'write'} waits for another process to finish its commit`, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'td-automation-locks-'));
+    t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'automation.sqlite');
+    await Effect.runPromise(Effect.scoped(makeRunLedger(file)));
+    // A commit in another process holds this lock for a moment.
+    const writer = new DatabaseSync(file);
+    t.onTestFinished(() => { if (writer.isOpen) writer.close(); });
+    writer.exec('BEGIN EXCLUSIVE');
+    setTimeout(() => writer.close(), 120);
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const ledger = yield* makeRunLedger(file, readOnly);
+      assert.deepEqual(yield* ledger.inFlight(), []);
+    })));
+  });
+}
+
 test('a commit refused past the retry budget leaves nothing behind and the connection usable', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'td-automation-locks-'));
   t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
