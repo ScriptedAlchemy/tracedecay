@@ -1,5 +1,5 @@
 import { type DOMAttributes, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react';
-import type { FileGate, TravelPlace } from '../model.ts';
+import type { FileGate, ProjectWork, TravelPlace } from '../model.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
 import type { WorldMap } from './worldmap.ts';
 import { working, type Resident } from './residents.ts';
@@ -92,6 +92,7 @@ type GuidedProps = {
     /** A followed link that is no longer verified, and the way back to where it was followed. */
     landing?: ReactNode;
     directoryStatus?: ReactNode;
+    directoryRead?: { reader: NonNullable<ProjectWork['readMap']>; address: string; verified: boolean } | undefined;
     search?: ReactNode;
     shop: readonly Resident[];
   };
@@ -130,6 +131,13 @@ export function GuidedWalk({
     if (guide && !destination) setGuide(undefined);
   }, [guide, destination]);
   const { follow, journey } = village;
+  const { reader: directoryReader, address: directoryAddress, verified: directoryVerified } = village.directoryRead ?? {};
+  const interruptedWalk = useRef<{
+    bookmark: WalkBookmark;
+    reader: typeof directoryReader;
+    address: string;
+    stance: { pose: WalkPose; route: RoadBounds | undefined; look: Look | undefined };
+  }>(undefined);
   const warning = review.plots.size ? plots.find(plot => plot.entry && review.plots.has(plot.entry.path)) : undefined;
   const region = village.region;
   const driver = region?.course ? region : follow;
@@ -235,6 +243,22 @@ export function GuidedWalk({
       pause(true);
     };
     const roads = start();
+    const interrupted = interruptedWalk.current;
+    if (interrupted && (interrupted.bookmark !== bookmark || interrupted.reader !== directoryReader ||
+      interrupted.address !== directoryAddress || course)) interruptedWalk.current = undefined;
+    if (directoryVerified && interruptedWalk.current) {
+      const { stance } = interruptedWalk.current;
+      if (roads.some(road => road.path === stance.pose.path)) Object.assign(bookmark, stance);
+      interruptedWalk.current = undefined;
+    }
+    const bookmarkedRoad = roads.find(road => road.path === bookmark.pose?.path);
+    // A retry may prove the missing door again. Leave its stance available while
+    // the walker uses the remaining streets.
+    if (directoryAddress && !directoryVerified && !interruptedWalk.current && !course &&
+      !bookmarkedRoad && bookmark.pose && !bookmark.free) {
+      const { pose, route, look } = bookmark;
+      interruptedWalk.current = { bookmark, reader: directoryReader, address: directoryAddress, stance: { pose, route, look } };
+    }
     setBlocked(false);
     const choices = roads.filter(r => r.path !== 'departure');
     const laneDoors = streetDoors(choices);
@@ -251,7 +275,7 @@ export function GuidedWalk({
       update({ path: '', zone: 'No footpaths available', camera: undefined, express: false });
       return;
     }
-    let road = roads.find(r => r.path === bookmark.pose?.path) ?? roads[0]!;
+    let road = bookmarkedRoad ?? roads[0]!;
     function remember({ path, near, far, length }: Street) {
       bookmark.route = { path, near, far, length };
     }
@@ -274,7 +298,7 @@ export function GuidedWalk({
     function paint(lift = 0, express = false) {
       bookmark.pose = pose;
       if (journey && !overview && !bookmark.free) {
-        journey.remember(roadPosition(pose, road.site));
+        if (!interruptedWalk.current) journey.remember(roadPosition(pose, road.site));
         target.dataset.distance = pose.distance.toFixed(4);
       }
       const angle = bookmark.free ? graphics.step(pose, phase, undefined, overview, bookmark.free)
@@ -477,6 +501,7 @@ export function GuidedWalk({
     interrupt.current = () => {
       setBlocked(false);
       cancelHold();
+      interruptedWalk.current = undefined;
       bookmark.manual = true;
       cancelTravel();
       motion.current = undefined;
@@ -663,7 +688,8 @@ export function GuidedWalk({
       target.removeEventListener('pointercancel', release);
       target.removeEventListener('lostpointercapture', release);
     };
-  }, [start, graphics, bookmark, course, journey, overview, unavailable, opening]);
+  }, [start, graphics, bookmark, course, journey, overview, unavailable, opening,
+    directoryAddress, directoryReader, directoryVerified]);
   useLayoutEffect(() => {
     if (overview) return;
     blurred.current = false;
