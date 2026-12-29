@@ -1,0 +1,127 @@
+namespace engine
+
+// Every input state and deadline combination must decide without trapping,
+// and only a running job may accept cancellation or claim completion.
+@derive(Copy)
+priv struct JobDecisions {}
+
+impl verify.Model<u64, u64> for JobDecisions {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        let code = state / 2
+        let expired = state % 2 != 0
+        if code < 4 {
+            if !expired { out.push(state + 1) }
+            out.push(state + 2)
+        }
+    }
+
+    fn step(_m: Self, _state: u64, action: u64) -> Option<u64> { .Some(action) }
+
+    fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        let code = (s / 2).to_u32()
+        let expired = s % 2 != 0
+        let cancel = cancel_with({ => code }, { _, desired => if desired == 1 { 1 } else { 0 } })
+        let claim = claim_with({ => code }, { _, desired => if desired == 2 { 1 } else { 0 } })
+        let checkpoint = checkpoint_with({ => code }, expired)
+        let valid_state = code <= 2
+        let cancel_ok = if !valid_state { cancel == 0 } else if code == 0 { cancel == 1 } else { cancel == 2 }
+        let claim_ok = if !valid_state { claim == 0 } else if code == 0 { claim == 1 } else { claim == 2 }
+        let checkpoint_ok = if !valid_state { checkpoint == 0 }
+                            else if code == 1 { checkpoint == 2 }
+                            else if expired { checkpoint == 3 }
+                            else { checkpoint == 1 }
+        if !cancel_ok || !claim_ok || !checkpoint_ok {
+            broken.push(verify.FailureId.invariant("state", .Custom("invalid cancellation decision")))
+        }
+    }
+}
+
+test "every job state and deadline pair has one typed decision" {
+    let spec = verify.spec<JobDecisions, u64, u64>(JobDecisions {})
+    let space = spec.explore(.{})
+    assert space.is_exhausted() && space.states_len() == 10
+}
+
+// A single cell and lock-free CAS primitives model the production transitions
+// under competing threads, repeated attempts and deadline expiry.
+priv fn cancel_cell(cell: Atomic<u32>) -> u32 {
+    cancel_with({ => cell.load(.Acquire) }, { expected, desired =>
+        let (_, won) = cell.compare_exchange(expected, desired, .AcqRel, .Acquire)
+        if won { 1 } else { 0 }
+    })
+}
+
+priv fn claim_cell(cell: Atomic<u32>) -> u32 {
+    claim_with({ => cell.load(.Acquire) }, { expected, desired =>
+        let (_, won) = cell.compare_exchange(expected, desired, .AcqRel, .Acquire)
+        if won { 1 } else { 0 }
+    })
+}
+
+priv fn checkpoint_cell(cell: Atomic<u32>, expired: bool) -> u32 {
+    checkpoint_with({ => cell.load(.Acquire) }, expired)
+}
+
+test "settlement refuses unclaimed, expired and failed work in that order" {
+    assert settle(false, false, true) == 2
+    assert settle(false, true, false) == 2
+    assert settle(true, true, true) == 3
+    assert settle(true, false, false) == 4
+    assert settle(true, false, true) == 1
+    assert CONTROL_RUNNING == 0 && CONTROL_CANCELLED == 1 && CONTROL_COMPLETED == 2
+    assert cancel_with({ => 0u32 }, { _, _ => 0 }) == 2
+    assert cancel_with({ => 0u32 }, { _, _ => 1 }) == 1
+    assert cancel_with({ => 1u32 }, { _, _ => 0 }) == 2
+    assert cancel_with({ => 2u32 }, { _, _ => 0 }) == 2
+    assert cancel_with({ => 3u32 }, { _, _ => 0 }) == 0
+    let lost = claim_with({ => 0u32 }, { _, _ => 0 })
+    assert lost == 2 && settle(lost == 1, false, true) == 2
+    assert claim_with({ => 1u32 }, { _, _ => 0 }) == 2
+    assert claim_with({ => 3u32 }, { _, _ => 0 }) == 0
+    assert checkpoint_with({ => 0u32 }, false) == 1
+    assert checkpoint_with({ => 0u32 }, true) == 3
+    assert checkpoint_with({ => 1u32 }, false) == 2
+    assert checkpoint_with({ => 1u32 }, true) == 2
+    assert checkpoint_with({ => 2u32 }, false) == 1
+    assert checkpoint_with({ => 2u32 }, true) == 3
+    assert checkpoint_with({ => 3u32 }, false) == 0
+}
+
+test "sequential cancel and claim transitions refuse repeated attempts" {
+    let cell = Atomic.new(CONTROL_RUNNING)
+    assert cancel_cell(cell) == 1
+    assert cancel_cell(cell) == 2
+    assert claim_cell(cell) == 2
+    assert cell.load(.Acquire) == CONTROL_CANCELLED
+    assert checkpoint_cell(cell, false) == 2 && checkpoint_cell(cell, true) == 2
+
+    let second = Atomic.new(CONTROL_RUNNING)
+    assert claim_cell(second) == 1
+    assert claim_cell(second) == 2
+    assert cancel_cell(second) == 2
+    assert second.load(.Acquire) == CONTROL_COMPLETED
+    assert checkpoint_cell(second, false) == 1 && checkpoint_cell(second, true) == 3
+}
+
+test "competing cancellation and completion have exactly one winner" {
+    provide { std.tasks.PoolTasks } {
+        for round in 0..64u64 {
+            let cell = Atomic.new(CONTROL_RUNNING)
+            let lanes: Vec<u64> = [0u64, 1u64]
+            let results = std.tasks.par_map(lanes, { lane =>
+                let cancel_first = (lane + round) % 2 == 0
+                if cancel_first { cancel_cell(cell) == 1 } else { claim_cell(cell) == 1 }
+            })
+            let state = cell.load(.Acquire)
+            let cancel_lane = round % 2
+            let expected = if results[cancel_lane] { CONTROL_CANCELLED } else { CONTROL_COMPLETED }
+            assert results[0] != results[1]
+            assert state == expected
+            assert state == CONTROL_CANCELLED || state == CONTROL_COMPLETED
+            assert checkpoint_cell(cell, false) == (if state == CONTROL_CANCELLED { 2 } else { 1 })
+            assert checkpoint_cell(cell, true) == (if state == CONTROL_CANCELLED { 2 } else { 3 })
+        }
+    }
+}

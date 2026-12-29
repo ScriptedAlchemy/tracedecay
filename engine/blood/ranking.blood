@@ -7,82 +7,436 @@ extern service Math {
     priv fn rounded(x: f64) -> f64 = "round";
 }
 
-extern service Mapc {
-    @indirect priv fn cosine(callback: u64, context: u64, candidate: u32,
-                             mut result: [f64]) -> u32;
+extern service RankControl {
+    @indirect priv fn check(callback: u64, context: u64) -> u32;
 }
 
-// Inputs hold four values per candidate: FTS, Jaccard, trust and updated-at
-// milliseconds. Outputs hold raw cosine, holographic midpoint, decay,
-// reinforcement and the combined score. MAP-C owns only the encoding and
-// similarity calculation; Blood owns batch order, scoring and admission shape.
-priv fn drive(inputs: [f64], counts: [u64], now: f64,
-              similarity: (u32, mut [f64]) -> u32,
-              mut outputs: [f64], mut millionths: [u32]) -> u32 needs { Math } {
-    let candidates = counts.len()
-    if candidates > 32 || inputs.len() != candidates * 4 ||
-        outputs.len() != candidates * 5 || millionths.len() != candidates {
-        return 0
-    }
-    for i in 0..candidates {
-        let raw_cosine = [0.0f64; 1]
-        if similarity(i.to_u32(), mut raw_cosine) != 1 { return 2 }
-        let input = i * 4
-        let fts = inputs[input]
-        let jaccard = inputs[input + 1]
-        let trust = inputs[input + 2]
-        let updated = inputs[input + 3]
-        let cosine = raw_cosine[0]
-        let midpoint = std.num.clamp((cosine + 1.0) * 0.5, 0.0, 1.0)
-        let age = std.num.max((now - updated) * 1000.0, 0.0)
-        let decay = if updated <= 0.0 { 1.0 } else {
-            std.num.clamp(Math.power(0.5, age / 86400000000.0 / 365.0), 0.1, 1.0)
+priv const DIMENSIONS: u64 = 2048
+priv const ROLE_CONTENT: str = "__hrr_role_content__"
+priv const ROLE_ENTITY: str = "__hrr_role_entity__"
+priv const NORM_FLOOR: f64 = 1e-10
+priv const MAX_CANDIDATES: u64 = 32
+priv const MAX_ENTITIES: u64 = 64
+
+// Spans address UTF-8 slices of one borrowed text blob. A query names its
+// content span and the first of its token spans; each candidate does the same
+// for its entities. Rust supplies the canonical strings and numeric inputs.
+@repr(C) @derive(Copy)
+pub struct RankSpan {
+    offset: u64
+    length: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct RankQuery {
+    content: u64
+    entities: u64
+    entity_count: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct RankCandidate {
+    content: u64
+    entities: u64
+    entity_count: u64
+    count: u64
+    fts: f64
+    jaccard: f64
+    trust: f64
+    updated: f64
+}
+
+@derive(Copy)
+priv enum RankError { InvalidInput, Interrupted }
+
+priv fn deterministic_coefficients(label: str, check: () -> u32) -> Vec<f64>
+needs { Math } fails { RankError } {
+    let coefficients = Vec.with_capacity<f64>(DIMENSIONS)
+    let counter = 0u64
+    let max = std.u64.MAX.to_f64()
+    let iterations = 0u64
+    while coefficients.len() < DIMENSIONS {
+        if iterations % 64 == 0 && check() == 0 { fail .Interrupted }
+        iterations += 1
+        let hasher = std.crypto.Sha256.new()
+        hasher.update(label)
+        let block = [0u8; 8]
+        std.bytes.store_u64_le_slice(mut block, 0, counter)
+        hasher.update(block)
+        let digest = hasher.finish()
+        for i in 0..4 {
+            if coefficients.len() == DIMENSIONS { break }
+            let word = std.bytes.load_u64_le(digest, i * 8)
+            let unit = word.to_f64() / max
+            coefficients.push(Math.fused(unit, 2.0, -1.0))
         }
-        let boost = 1.0 + std.num.min(0.02 * Math.log_one_plus(counts[i].to_f64()), 0.5)
-        let relevance = Math.fused(fts, 0.4, Math.fused(jaccard, 0.3, midpoint * 0.3))
-        let score = relevance * std.num.clamp(trust, 0.0, 1.0) * decay * boost
-        let output = i * 5
-        outputs[output] = cosine
-        outputs[output + 1] = midpoint
-        outputs[output + 2] = decay
-        outputs[output + 3] = boost
-        outputs[output + 4] = score
-        millionths[i] = Math.rounded(std.num.clamp(score, 0.0, 1.5) * 1000000.0).to_u32()
+        counter += 1
     }
-    1
+    coefficients
 }
 
+priv fn normalize_coefficients(move coefficients: Vec<f64>) -> Vec<f64> {
+    let sum = 0.0f64
+    for value in coefficients { sum += value * value }
+    let magnitude = std.f64.sqrt(sum)
+    if magnitude > std.f64.EPSILON {
+        for i in 0..coefficients.len() { coefficients[i] /= magnitude }
+    }
+    coefficients
+}
+
+priv fn encode_atom(label: str, check: () -> u32) -> Vec<f64>
+needs { Math } fails { RankError } {
+    let coefficients = deterministic_coefficients(label, check)?
+    normalize_coefficients(move coefficients)
+}
+
+// Unicode alphanumeric characters, '_', '/', ':' and '.' continue a token.
+// Lowercasing is per character, matching Rust char::to_lowercase: the dotted
+// capital I expands to "i" plus U+0307 and a lone capital sigma becomes σ.
+priv fn tokenize_text(text: str, check: () -> u32) -> Vec<str> fails { RankError } {
+    let tokens = Vec.new<str>()
+    let current = ""
+    let inspected = 0u64
+    for ch in std.text.chars(text) {
+        if inspected % 256 == 0 && check() == 0 { fail .Interrupted }
+        inspected += 1
+        let code = ch.to_u64()
+        if std.text.is_alphanumeric(ch) || code == 95 || code == 47 || code == 58 || code == 46 {
+            if code < 128 {
+                let lower = if code >= 65 && code <= 90 { code + 32 } else { code }
+                std.text.push_scalar(mut current, lower.to_u32())
+            } else if code == 0x130 {
+                std.text.push(mut current, "i\u{307}")
+            } else {
+                let lowered = std.text.lower(std.text.from_scalar(ch))
+                std.text.push(mut current, lowered)
+            }
+        } else if current.len() != 0 {
+            if current.len() >= 2 {
+                tokens.push(current)
+                current = ""
+            } else {
+                std.text.clear(mut current)
+            }
+        }
+    }
+    if current.len() >= 2 { tokens.push(current) }
+    tokens.sort()
+    tokens.dedup()
+    tokens
+}
+
+// Accumulate components into one vector in exact token order so a legal
+// 16 KiB text with thousands of unique tokens never retains every vector.
+priv fn add_component(mut accumulator: Vec<f64>, component: [f64]) {
+    for i in 0..accumulator.len() { accumulator[i] += component[i] }
+}
+
+priv fn finish_average(move accumulator: Vec<f64>, count: f64) -> Vec<f64> {
+    for i in 0..accumulator.len() { accumulator[i] /= count }
+    normalize_coefficients(move accumulator)
+}
+
+priv fn encode_text(text: str, check: () -> u32) -> Vec<f64>
+needs { Math } fails { RankError } {
+    let tokens = tokenize_text(text, check)?
+    if tokens.len() == 0 { return encode_atom("text:__hrr_empty__", check)? }
+    let first_label = std.text.concat("text:", tokens[0])
+    let accumulator = encode_atom(first_label, check)?
+    for i in 1..tokens.len() {
+        if check() == 0 { fail .Interrupted }
+        let label = std.text.concat("text:", tokens[i])
+        let component = encode_atom(label, check)?
+        add_component(mut accumulator, component)
+    }
+    finish_average(move accumulator, tokens.len().to_f64())
+}
+
+priv fn bind(move value: Vec<f64>, role: [f64]) -> Vec<f64> {
+    for i in 0..role.len() { value[i] = role[i] * value[i] }
+    value
+}
+
+priv fn blank(value: str) -> bool {
+    for ch in std.text.chars(value) {
+        if !std.text.is_whitespace(ch) { return false }
+    }
+    true
+}
+
+priv fn encode_fact(content: str, entities: Vec<str>, role_content: [f64], role_entity: [f64],
+                    check: () -> u32) -> Vec<f64> needs { Math } fails { RankError } {
+    let raw_content = encode_text(content, check)?
+    let content_component = bind(move raw_content, role_content)
+    let normalized = Vec.new<str>()
+    for entity in entities {
+        let lowered = std.text.ascii_lower_str(entity)
+        if !blank(lowered) { normalized.push(lowered) }
+    }
+    normalized.sort()
+    normalized.dedup()
+    let accumulator = content_component
+    let count = 1u64
+    for entity in normalized {
+        if check() == 0 { fail .Interrupted }
+        let raw = encode_text(entity, check)?
+        let component = bind(move raw, role_entity)
+        add_component(mut accumulator, component)
+        count += 1
+    }
+    finish_average(move accumulator, count.to_f64())
+}
+
+priv fn norm_of(values: [f64]) -> f64 {
+    let sum = 0.0f64
+    for value in values { sum += value * value }
+    std.f64.sqrt(sum)
+}
+
+priv fn similarity(query: [f64], query_norm: f64, fact: [f64]) -> f64 {
+    let fact_norm = norm_of(fact)
+    if query_norm < NORM_FLOOR || fact_norm < NORM_FLOOR { return 0.0 }
+    let dot = 0.0f64
+    for i in 0..query.len() { dot += query[i] * fact[i] }
+    dot / (query_norm * fact_norm)
+}
+
+// Inputs hold FTS, Jaccard, trust and updated-at milliseconds. Outputs hold
+// raw cosine, holographic midpoint, decay, reinforcement and the combined
+// score. The fused relevance expression matches the recorded score contract.
+priv fn score_candidate(fts: f64, jaccard: f64, cosine: f64, trust: f64, updated: f64,
+                        now: f64, count: u64, mut outputs: [f64], mut millionths: [u32],
+                        index: u64) needs { Math } {
+    let midpoint = std.num.clamp((cosine + 1.0) * 0.5, 0.0, 1.0)
+    let age = std.num.max((now - updated) * 1000.0, 0.0)
+    let decay = if updated <= 0.0 { 1.0 } else {
+        std.num.clamp(Math.power(0.5, age / 86400000000.0 / 365.0), 0.1, 1.0)
+    }
+    let boost = 1.0 + std.num.min(0.02 * Math.log_one_plus(count.to_f64()), 0.5)
+    let relevance = Math.fused(fts, 0.4, Math.fused(jaccard, 0.3, midpoint * 0.3))
+    let score = relevance * std.num.clamp(trust, 0.0, 1.0) * decay * boost
+    let output = index * 5
+    outputs[output] = cosine
+    outputs[output + 1] = midpoint
+    outputs[output + 2] = decay
+    outputs[output + 3] = boost
+    outputs[output + 4] = score
+    millionths[index] = Math.rounded(std.num.clamp(score, 0.0, 1.5) * 1000000.0).to_u32()
+}
+
+priv fn text_span(text: [u8], spans: [RankSpan], index: u64) -> str fails { RankError } {
+    if index >= spans.len() { fail .InvalidInput }
+    let span = spans[index]
+    if span.offset > text.len() || span.length > text.len() - span.offset { fail .InvalidInput }
+    let start = span.offset
+    let end = start + span.length
+    let piece = text[start..end]
+    let value = std.text.from_utf8_slice(piece) catch {
+        std.Malformed { .. } => fail .InvalidInput,
+    }
+    value
+}
+
+priv fn entity_texts(text: [u8], spans: [RankSpan], first: u64, count: u64) -> Vec<str> fails { RankError } {
+    if count > MAX_ENTITIES || first > spans.len() || count > spans.len() - first { fail .InvalidInput }
+    let values = Vec.new<str>()
+    for i in 0..count { values.push(text_span(text, spans, first + i)?) }
+    values
+}
+
+priv fn rank_all(text: [u8], spans: [RankSpan], query: RankQuery, candidates: [RankCandidate],
+                 now: f64, check: () -> u32, mut outputs: [f64], mut millionths: [u32])
+needs { Math } fails { RankError } {
+    if candidates.len() > MAX_CANDIDATES || outputs.len() != candidates.len() * 5 ||
+        millionths.len() != candidates.len() || query.entity_count > MAX_ENTITIES {
+        fail .InvalidInput
+    }
+    let role_content = encode_atom(ROLE_CONTENT, check)?
+    let role_entity = encode_atom(ROLE_ENTITY, check)?
+    let query_content = text_span(text, spans, query.content)?
+    let query_entities = entity_texts(text, spans, query.entities, query.entity_count)?
+    let query_vector = encode_fact(query_content, query_entities, role_content, role_entity, check)?
+    let query_norm = norm_of(query_vector)
+    for i in 0..candidates.len() {
+        if check() == 0 { fail .Interrupted }
+        let candidate = candidates[i]
+        if candidate.entity_count > MAX_ENTITIES { fail .InvalidInput }
+        let content = text_span(text, spans, candidate.content)?
+        let entities = entity_texts(text, spans, candidate.entities, candidate.entity_count)?
+        let vector = encode_fact(content, entities, role_content, role_entity, check)?
+        let cosine = similarity(query_vector, query_norm, vector)
+        score_candidate(candidate.fts, candidate.jaccard, cosine, candidate.trust, candidate.updated,
+            now, candidate.count, mut outputs, mut millionths, i)
+    }
+}
+
+// One synchronous batch computes MAP-C similarities and scores in candidate
+// order. Cancellation checks run between hash rounds, token runs and
+// candidates; a stopped batch returns 2 without promising partial outputs.
 @export("td_rank_batch")
-pub fn rank_batch(inputs: [f64], counts: [u64], now: f64,
-                  context: u64, callback: u64,
-                  mut outputs: [f64], mut millionths: [u32]) -> u32 {
+pub fn rank_batch(text: [u8], spans: [RankSpan], query: [RankQuery], candidates: [RankCandidate],
+                  now: f64, context: u64, check: u64, mut outputs: [f64], mut millionths: [u32]) -> u32 {
+    if query.len() != 1 { return 3 }
     provide { std.Unsafe } {
-        provide { Math, Mapc } {
-            drive(inputs, counts, now,
-                { candidate, mut result =>
-                    Mapc.cosine(callback, context, candidate, mut result) },
-                mut outputs, mut millionths)
+        provide { Math, RankControl } {
+            try {
+                rank_all(text, spans, query[0], candidates, now,
+                    { => RankControl.check(check, context) },
+                    mut outputs, mut millionths)?
+                1
+            } catch {
+                RankError.InvalidInput => 3,
+                RankError.Interrupted => 2,
+            }
         }
     }
 }
 
-test "batch driver preserves fused score arithmetic and candidate order" {
+priv fn bits_digest(values: [f64]) -> str {
+    let hasher = std.crypto.Sha256.new()
+    let block = [0u8; 8]
+    for i in 0..values.len() {
+        std.bytes.store_u64_le_slice(mut block, 0, std.f64.to_bits(values[i]))
+        hasher.update(block)
+    }
+    let digest = hasher.finish()
+    let out = Vec.new<u8>()
+    for i in 0..32 { out.push(digest[i]) }
+    std.text.to_hex(out)
+}
+
+priv fn span_for(mut blob: Vec<u8>, value: str) -> RankSpan {
+    let start = blob.len()
+    blob.push_str(value)
+    RankSpan { offset: start, length: value.len() }
+}
+
+// Recorded from the Rust encoder before this policy moved into Blood. Any
+// drift in coefficients, signed zeros, token order or similarity rounding
+// changes a digest.
+test "encoding preserves recorded FHRR coefficient bits" {
+    provide { Math } {
+        let role_content = encode_atom(ROLE_CONTENT, { => 1 }) catch { _ => { assert false; return } }
+        let role_entity = encode_atom(ROLE_ENTITY, { => 1 }) catch { _ => { assert false; return } }
+        let contents: Vec<str> = ["", "a b", "duplicate duplicate words", "Grüße 東京 naïve café", "src/memory/encoding.rs crate::memory::encoding v1.2"]
+        let entity_lists: Vec<Vec<str>> = [
+            [],
+            [" "],
+            ["SQLite", "sqlite", "Grafeo"],
+            ["Ünïcode", "東京"],
+            ["path/to/file.rs", "crate::memory"],
+        ]
+        let fact_digests = Vec.new<str>()
+        let text_digests = Vec.new<str>()
+        for i in 0..5 {
+            let fact = encode_fact(contents[i], entity_lists[i], role_content, role_entity, { => 1 }) catch { _ => { assert false; return } }
+            fact_digests.push(bits_digest(fact))
+            let text = encode_text(contents[i], { => 1 }) catch { _ => { assert false; return } }
+            text_digests.push(bits_digest(text))
+        }
+        let empty_fact = "0c08ff5e22e7be2347afb9f78422791d5bbc914c49d704a52693c5aa5d049390"
+        let empty_text = "e593b72f6e003502f1349297be6864ab34cb1512a6959e539e165bd5c0398c88"
+        assert fact_digests[0] == empty_fact
+        assert fact_digests[1] == empty_fact
+        assert fact_digests[2] == "2de528046e516045c693b05a64cae2cb4315387d66c4e7ff5d217f4e6902706b"
+        assert fact_digests[3] == "1b37fe065aec12b6900dabb6f798212da901b125eb2de36de58eb951a7a5c472"
+        assert fact_digests[4] == "d1f062a392f72a47b4bd48e2091ac17b01031ff2a2e9196afdb18775ff195213"
+        assert text_digests[0] == empty_text
+        assert text_digests[1] == empty_text
+        assert text_digests[2] == "a432fed6f54c020a9295fa4aa163994ad8fe647751b29e57e4a0611a94b38114"
+        assert text_digests[3] == "8b31db77b36075fbfc50140812250700d12b2c6a112c42fe01e77e9eba2145ea"
+        assert text_digests[4] == "01126c766c9a8c83f1c51f791be3c8492cfbaacdada83d4bd143a9c0bf3fc51c"
+    }
+}
+
+test "streaming averages a legal 16 KiB text with thousands of distinct tokens" {
+    provide { Math } {
+        let text = std.text.Builder.new()
+        let count = 0u64
+        for i in 0..2800 {
+            let token = std.text.Builder.new()
+            token.push_str("t")
+            token.push_u64(i)
+            token.push_str(" ")
+            text.push_str(token.to_str())
+            count += 1
+        }
+        let source = text.finish()
+        assert source.len() <= 16384 && source.len() >= 12000
+        let tokens = tokenize_text(source, { => 1 }) catch { _ => { assert false; return } }
+        assert tokens.len() == count
+        let encoded = encode_text(source, { => 1 }) catch { _ => { assert false; return } }
+        assert encoded.len() == 2048
+        let magnitude = norm_of(encoded)
+        assert magnitude > 0.999999 && magnitude < 1.000001
+    }
+}
+
+test "tokenization keeps Unicode lowercase, significant spaces and final sigma" {
+    let tokens = tokenize_text("Grüße 東京 naïve café", { => 1 }) catch { _ => { assert false; return } }
+    assert tokens.len() == 4
+    assert tokens[0] == "café" && tokens[1] == "grüße" && tokens[2] == "naïve" && tokens[3] == "東京"
+    let dotted = tokenize_text("İ", { => 1 }) catch { _ => { assert false; return } }
+    assert dotted.len() == 1 && dotted[0] == "i\u{307}"
+    let upper = tokenize_text("ΟΣ", { => 1 }) catch { _ => { assert false; return } }
+    let lower = tokenize_text("οσ", { => 1 }) catch { _ => { assert false; return } }
+    let final = tokenize_text("ος", { => 1 }) catch { _ => { assert false; return } }
+    assert upper[0] == lower[0] && lower[0] == "οσ" && final[0] == "ος"
+    let paths = tokenize_text("src/memory/encoding.rs crate::memory::encoding v1.2", { => 1 }) catch { _ => { assert false; return } }
+    assert paths.len() == 3
+    assert paths[0] == "crate::memory::encoding" && paths[1] == "src/memory/encoding.rs" && paths[2] == "v1.2"
+    let split = tokenize_text("a-b x_y", { => 1 }) catch { _ => { assert false; return } }
+    assert split.len() == 1 && split[0] == "x_y"
+}
+
+test "ranking preserves recorded fixture scores in candidate order" {
+    provide { Math } {
+        let blob = Vec.new<u8>()
+        let spans = Vec.new<RankSpan>()
+        spans.push(span_for(mut blob, "Grüße 東京 naïve café"))
+        spans.push(span_for(mut blob, "SQLite"))
+        spans.push(span_for(mut blob, "東京"))
+        spans.push(span_for(mut blob, "東京 café src/lib.rs"))
+        spans.push(span_for(mut blob, "sqlite"))
+        spans.push(span_for(mut blob, "SQLite"))
+        spans.push(span_for(mut blob, "東京"))
+        let query = [RankQuery { content: 0, entities: 1, entity_count: 2 }]
+        let candidates = [RankCandidate {
+            content: 3, entities: 4, entity_count: 3, count: 7,
+            fts: 0.625, jaccard: 0.25, trust: 0.79, updated: 1.0,
+        }]
+        let outputs = Vec.filled<f64>(5, 0.0)
+        let millionths = Vec.filled<u32>(1, 0)
+        let state = try {
+            rank_all(blob, spans, query[0], candidates, 1.0 + 365.0 * 86400000.0,
+                { => 1 }, mut outputs, mut millionths)?
+            1u32
+        } catch {
+            RankError.InvalidInput => 3u32,
+            RankError.Interrupted => 2u32,
+        }
+        assert state == 1
+        assert outputs[0] == 0.8533974202512957
+        assert outputs[1] == 0.9266987101256479
+        assert outputs[2] == 0.5
+        assert outputs[3] == 1.0415888308335968
+        assert outputs[4] == 0.24809479074101395
+        assert millionths[0] == 248095
+    }
+}
+
+test "scoring boundaries, clamped trust and annual half-life" {
     provide { Math } {
         let year = 31536000000.0
-        let inputs: Vec<f64> = [
-            0.6225797407729144, 0.21927807219278073, 1.0, 0.0,
-            1.0, 1.0, 2.0, 9.0 * year + 0.25,
-            1.0, 1.0, -1.0, 0.25,
-        ]
-        let counts: Vec<u64> = [0, 0, 20]
         let outputs = Vec.filled<f64>(15, -1.0)
         let millionths = Vec.filled<u32>(3, 99)
-        let state = drive(inputs, counts, 10.0 * year + 0.25,
-            { candidate, mut result =>
-                if candidate == 0 { result[0] = 0.23456788022 } else { result[0] = 1.0 }
-                1
-            }, mut outputs, mut millionths)
-        assert state == 1
+        score_candidate(0.6225797407729144, 0.21927807219278073, 0.23456788022, 1.0,
+            0.0, 10.0 * year + 0.25, 0, mut outputs, mut millionths, 0)
+        score_candidate(1.0, 1.0, 1.0, 2.0, 9.0 * year + 0.25, 10.0 * year + 0.25, 0,
+            mut outputs, mut millionths, 1)
+        score_candidate(1.0, 1.0, -1.0, -1.0, 0.25, 10.0 * year + 0.25, 20,
+            mut outputs, mut millionths, 2)
         assert outputs[0] == 0.23456788022
         assert outputs[1] == 0.61728394011
         assert outputs[2] == 1.0
@@ -95,40 +449,56 @@ test "batch driver preserves fused score arithmetic and candidate order" {
     }
 }
 
-test "batch driver stops on interruption and reports invalid shapes" {
+test "ranking stops on interruption and refuses malformed spans" {
     provide { Math } {
-        let inputs: Vec<f64> = [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0]
-        let counts: Vec<u64> = [0, 0]
+        let blob = Vec.new<u8>()
+        let spans = Vec.new<RankSpan>()
+        spans.push(span_for(mut blob, "sqlite"))
+        spans.push(span_for(mut blob, "sqlite"))
+        let query = [RankQuery { content: 0, entities: 1, entity_count: 0 }]
+        let candidates = [
+            RankCandidate { content: 1, entities: 1, entity_count: 0, count: 0, fts: 1.0, jaccard: 1.0, trust: 1.0, updated: 0.0 },
+            RankCandidate { content: 1, entities: 1, entity_count: 0, count: 0, fts: 1.0, jaccard: 1.0, trust: 1.0, updated: 0.0 },
+        ]
         let outputs = Vec.filled<f64>(10, -1.0)
         let millionths = Vec.filled<u32>(2, 99)
-        let state = drive(inputs, counts, 1.0,
-            { candidate, mut result =>
-                if candidate == 1 { return 0 }
-                result[0] = 0.0
-                1
-            }, mut outputs, mut millionths)
-        assert state == 2
-        assert millionths[0] == 850000
-        assert millionths[1] == 99
-    }
+        let state = try {
+            rank_all(blob, spans, query[0], candidates, 1.0,
+                { => 1 }, mut outputs, mut millionths)?
+            1u32
+        } catch {
+            RankError.InvalidInput => 3u32,
+            RankError.Interrupted => 2u32,
+        }
+        assert state == 1
+        assert millionths[0] == 1000000 && millionths[1] == 1000000
 
-    provide { Math } {
-        let inputs = Vec.filled<f64>(33 * 4, 0.0)
-        let counts = Vec.filled<u64>(33, 0)
-        let outputs = Vec.filled<f64>(33 * 5, 0.0)
-        let millionths = Vec.filled<u32>(33, 0)
-        assert drive(inputs, counts, 1.0,
-            { _, mut result => { result[0] = 0.0; 1 } },
-            mut outputs, mut millionths) == 0
-    }
+        let cancelled = 0u32
+        let stopped = try {
+            rank_all(blob, spans, query[0], candidates, 1.0,
+                { => cancelled += 1; if cancelled == 3 { 0 } else { 1 } }, mut outputs, mut millionths)?
+            1u32
+        } catch {
+            RankError.InvalidInput => 3u32,
+            RankError.Interrupted => 2u32,
+        }
+        assert stopped == 2
 
-    provide { Math } {
-        let inputs: Vec<f64> = [1.0, 1.0, 1.0, 0.0]
-        let counts: Vec<u64> = [0, 0]
-        let outputs = Vec.filled<f64>(10, 0.0)
-        let millionths = Vec.filled<u32>(2, 0)
-        assert drive(inputs, counts, 1.0,
-            { _, mut result => { result[0] = 0.0; 1 } },
-            mut outputs, mut millionths) == 0
+        let invalid = [RankSpan { offset: 4, length: 8 }]
+        let bad_state = try {
+            rank_all(blob, invalid, query[0], candidates, 1.0, { => 1 }, mut outputs, mut millionths)?
+            1u32
+        } catch {
+            RankError.InvalidInput => 3u32,
+            RankError.Interrupted => 2u32,
+        }
+        assert bad_state == 3
+
+        let too_many = Vec.filled<RankCandidate>(33, candidates[0])
+        let many_outputs = Vec.filled<f64>(165, 0.0)
+        let many_millionths = Vec.filled<u32>(33, 0)
+        assert rank_batch(blob, spans, query, too_many, 1.0, 0, 0, mut many_outputs, mut many_millionths) == 3
+        let no_query: Vec<RankQuery> = []
+        assert rank_batch(blob, spans, no_query, candidates, 1.0, 0, 0, mut outputs, mut millionths) == 3
     }
 }

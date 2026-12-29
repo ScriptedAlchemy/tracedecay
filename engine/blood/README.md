@@ -37,8 +37,17 @@ native engine or serve as snapshot identities.
 A sample holds navigation aside. Cancellation and failed builds leave both
 live generations unchanged. Ending a sample restores navigation before
 releasing the sample. Closing the last owner releases both generations before
-the worker runtime and allocator pages. Rust owns the host mutex, cancellation
-atomic and the canonical extraction records inside each generation.
+the worker runtime and allocator pages. Rust owns the host mutex and canonical extraction records inside each generation.
+
+[Job control](cancellation.blood) allocates a zeroed byte per job and
+retires it when the last worker or abort listener releases its handle.
+Blood decides which transitions may compete and interprets the result.
+Rust supplies an atomic acquire load and an acquire-release compare-exchange,
+plus elapsed time. A failed compare-exchange refuses the operation. A bridge
+error prevents publication and is reported separately from cancellation.
+The decision model checks three job states and two invalid codes with and
+without expiry. The competing-task test uses Blood atomics. Node tests
+exercise the actual host callbacks. Neither verifies every thread schedule.
 
 [Generation assembly](assembly.blood) selects reuse or fresh extraction,
 allocates the prepared index and reservation slots, and charges the index
@@ -171,8 +180,14 @@ lends no confirmed roots to route selection.
   lines once, and the omitted count includes displaced results. A bounded model
   compares the selection with independent ordinal ranks for up to three
   positions and two output slots. Node exercises the production cap and CRLF.
-- [Ranking](ranking.blood) requests MAP-C similarities from Rust in candidate
-  order, then computes score components and rounded millionths.
+- [Ranking](ranking.blood) borrows one UTF-8 buffer and checked spans from
+  Node. Blood tokenizes, orders and deduplicates labels, encodes the MAP-C
+  role and text vectors, and computes cosine similarity and score components
+  in candidate order. Each vector contributes to a running sum before its
+  storage is released. Dividing once before normalization preserves rounding.
+  Rust validates Node inputs and holds the queue permit through settlement.
+  Recorded coefficient digests and score fixtures check specific examples.
+  They do not prove equivalence across all Unicode strings or platforms.
 - [Source readers](readers.blood) schedule checkout reads, name accounting
   and vocabulary translation. A Blood atomic assigns disjoint ranges after
   admission. Each admitted range finishes before the join, so a soft stop

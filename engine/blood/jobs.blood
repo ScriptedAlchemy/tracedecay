@@ -1,19 +1,11 @@
 namespace engine
 
 // The host linearizes completion against cancellation with a single CAS,
-// then samples the deadline. Only a successful settlement may expose output.
+// then samples the deadline. Cancellation, claim and settlement decisions
+// live in cancellation.blood; this module exposes them to the Node bridge.
 @export("td_settle")
 pub fn resolve(flags: u32) -> u32 {
     settle(flags & 1 != 0, flags & 2 != 0, flags & 4 != 0)
-}
-
-priv fn settle(claimed: bool, expired: bool, succeeded: bool) -> u32
-ensures { status => (status == 1) == (claimed && !expired && succeeded) }
-{
-    if !claimed { return 2 }
-    if expired { return 3 }
-    if !succeeded { return 4 }
-    1
 }
 
 // A permit covers a full batch until Node settles the promise. The host

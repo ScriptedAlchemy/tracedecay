@@ -1,5 +1,4 @@
 use std::fmt::Display;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -41,51 +40,60 @@ use facts::{Facts, Syntax};
 use generation::{Generation, Impact, Indexed, Outline, build_generation, outline};
 use selector::{Operation, Query, Reached, Selection, Selector};
 
-const RUNNING: u8 = 0;
-const CANCELLED: u8 = 1;
-const COMPLETED: u8 = 2;
 const JOB_TIMEOUT: Duration = Duration::from_secs(30);
 static RESIDENT_MEMORY: OnceLock<Arc<ProcessResidentMemoryV1>> = OnceLock::new();
 
 pub(crate) struct Control {
-    state: AtomicU8,
+    cell: blood::JobCell,
     started: Instant,
+    // Abort listeners and extraction probes cannot return errors directly.
+    fault: OnceLock<String>,
 }
 
 impl Control {
-    fn new() -> Self {
-        Self {
-            state: AtomicU8::new(RUNNING),
+    fn new() -> Result<Self> {
+        Ok(Self {
+            cell: blood::JobCell::new()?,
             started: Instant::now(),
+            fault: OnceLock::new(),
+        })
+    }
+
+    fn cancel(&self) -> Result<bool> {
+        self.cell.cancel()
+    }
+
+    fn request_stop(&self) {
+        if let Err(error) = self.cancel() {
+            self.fault.get_or_init(|| error.to_string());
         }
     }
 
-    fn cancel(&self) -> bool {
-        self.state
-            .compare_exchange(RUNNING, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    pub(crate) fn checkpoint(&self) -> Result<()> {
-        if self.is_cancelled() {
-            return Err(cancelled());
-        }
-        if self.is_deadline_exceeded() {
-            return Err(timed_out());
+    fn check_fault(&self) -> Result<()> {
+        if let Some(reason) = self.fault.get() {
+            return Err(native_error(reason));
         }
         Ok(())
     }
 
-    fn claim(&self) -> u32 {
-        let claimed = self
-            .state
-            .compare_exchange(RUNNING, COMPLETED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok();
-        u32::from(claimed) | (u32::from(self.is_deadline_exceeded()) << 1)
+    pub(crate) fn checkpoint(&self) -> Result<()> {
+        self.check_fault()?;
+        match self.cell.checkpoint(self.is_deadline_exceeded())? {
+            1 => Ok(()),
+            2 => Err(cancelled()),
+            3 => Err(timed_out()),
+            _ => Err(native_error("invalid Blood job state")),
+        }
+    }
+
+    fn claim(&self) -> Result<u32> {
+        self.check_fault()?;
+        let claimed = self.cell.claim()?;
+        Ok(u32::from(claimed) | (u32::from(self.is_deadline_exceeded()) << 1))
     }
 
     fn finish<T>(&self, result: Result<T>) -> Result<T> {
-        let flags = self.claim() | (u32::from(result.is_ok()) << 2);
+        let flags = self.claim()? | (u32::from(result.is_ok()) << 2);
         // SAFETY: only the observed outcome crosses the boundary. The candidate
         // is dropped here unless settlement explicitly permits publication.
         match (blood::checked(unsafe { blood::td_settle(flags) })?, result) {
@@ -100,7 +108,13 @@ impl Control {
 
 impl CodeIndexExecutionControlV1 for Control {
     fn is_cancelled(&self) -> bool {
-        self.state.load(Ordering::Acquire) == CANCELLED
+        match self.cell.is_cancelled() {
+            Ok(value) => value,
+            Err(error) => {
+                self.fault.get_or_init(|| error.to_string());
+                true
+            }
+        }
     }
 
     fn is_deadline_exceeded(&self) -> bool {
@@ -239,7 +253,7 @@ struct Lifecycle {
 impl Lifecycle {
     fn close(&mut self) {
         if let Some(control) = self.active.upgrade() {
-            control.cancel();
+            control.request_stop();
         }
         self.engine.take();
     }
@@ -447,10 +461,10 @@ impl CodeEngine {
     #[napi]
     pub fn cancel(&self) -> Result<bool> {
         let lifecycle = self.lifecycle.lock().map_err(native_error)?;
-        Ok(lifecycle
-            .active
-            .upgrade()
-            .is_some_and(|control| control.cancel()))
+        match lifecycle.active.upgrade() {
+            Some(control) => control.cancel(),
+            None => Ok(false),
+        }
     }
 
     #[napi]
@@ -501,7 +515,7 @@ impl CodeEngine {
         if lifecycle.active.upgrade().is_some() {
             return Err(native_error("code engine already has an in-flight job"));
         }
-        let control = Arc::new(Control::new());
+        let control = Arc::new(Control::new()?);
         lifecycle.active = Arc::downgrade(&control);
         Ok(Job { engine, control })
     }

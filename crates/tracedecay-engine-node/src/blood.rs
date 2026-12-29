@@ -3,6 +3,7 @@
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use napi::Result;
 
@@ -70,7 +71,92 @@ unsafe extern "C" {
     ) -> u32;
     pub(crate) fn td_settle(flags: u32) -> u32;
     pub(crate) fn td_permit(outstanding: u64, candidates: u32) -> u32;
+    fn td_control_open() -> usize;
+    fn td_control_close(address: usize);
+    fn td_control_cancel(address: usize, load: usize, cas: usize) -> u32;
+    fn td_control_claim(address: usize, load: usize, cas: usize) -> u32;
+    fn td_control_checkpoint(address: usize, expired: bool, load: usize) -> u32;
+    fn td_control_is_cancelled(address: usize, load: usize) -> u32;
     fn blood_last_trap_code() -> i32;
+}
+
+// Blood lends the initialized byte for exactly one atomic operation. Its
+// owning Control stays live through the synchronous call, including on abort.
+unsafe extern "C" fn load_byte(address: usize) -> u32 {
+    // SAFETY: the cell is allocated by td_control_open and only accessed atomically.
+    let cell = unsafe { AtomicU8::from_ptr(address as *mut u8) };
+    u32::from(cell.load(Ordering::Acquire))
+}
+
+unsafe extern "C" fn exchange_byte(address: usize, expected: u32, desired: u32) -> u32 {
+    // SAFETY: same lifetime and alignment as load_byte.
+    let cell = unsafe { AtomicU8::from_ptr(address as *mut u8) };
+    u32::from(
+        cell.compare_exchange(
+            expected as u8,
+            desired as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok(),
+    )
+}
+
+pub(crate) struct JobCell(usize);
+
+impl JobCell {
+    pub(crate) fn new() -> Result<Self> {
+        // SAFETY: the returned allocation is unique and owned by this handle.
+        let address = checked(unsafe { td_control_open() })?;
+        if address == 0 {
+            return Err(native_error("cannot allocate Blood job control"));
+        }
+        Ok(Self(address))
+    }
+
+    fn transition(&self, apply: unsafe extern "C" fn(usize, usize, usize) -> u32) -> Result<bool> {
+        // SAFETY: both callbacks are synchronous and operate on this live cell only.
+        match checked(unsafe {
+            apply(
+                self.0,
+                load_byte as *const () as usize,
+                exchange_byte as *const () as usize,
+            )
+        })? {
+            1 => Ok(true),
+            2 => Ok(false),
+            _ => Err(native_error("invalid Blood job transition")),
+        }
+    }
+
+    pub(crate) fn cancel(&self) -> Result<bool> {
+        self.transition(td_control_cancel)
+    }
+    pub(crate) fn claim(&self) -> Result<bool> {
+        self.transition(td_control_claim)
+    }
+
+    pub(crate) fn checkpoint(&self, expired: bool) -> Result<u32> {
+        // SAFETY: the loader borrows this cell only during this call.
+        checked(unsafe { td_control_checkpoint(self.0, expired, load_byte as *const () as usize) })
+    }
+
+    pub(crate) fn is_cancelled(&self) -> Result<bool> {
+        // SAFETY: the loader borrows this cell only during this call.
+        match checked(unsafe { td_control_is_cancelled(self.0, load_byte as *const () as usize) })?
+        {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(native_error("invalid Blood cancellation state")),
+        }
+    }
+}
+
+impl Drop for JobCell {
+    fn drop(&mut self) {
+        // SAFETY: the last Arc<Control> has released all concurrent users.
+        unsafe { td_control_close(self.0) }
+    }
 }
 
 pub(crate) fn checked<T>(value: T) -> Result<T> {
@@ -86,6 +172,7 @@ struct Invocation<'a, F, T> {
     control: &'a Control,
     work: Option<F>,
     result: Option<Result<T>>,
+    claim_error: Option<napi::Error>,
 }
 
 unsafe extern "C" fn invoke<F, T>(context: u64, source: u64, destination: u64, workers: u32) -> u32
@@ -123,8 +210,14 @@ where
 
 unsafe extern "C" fn claim<F, T>(context: u64) -> u32 {
     // SAFETY: dispatch supplies the same live invocation, after invoke returns.
-    let invocation = unsafe { &*(context as *const Invocation<'_, F, T>) };
-    invocation.control.claim()
+    let invocation = unsafe { &mut *(context as *mut Invocation<'_, F, T>) };
+    match invocation.control.claim() {
+        Ok(flags) => flags,
+        Err(error) => {
+            invocation.claim_error = Some(error);
+            0
+        }
+    }
 }
 
 pub(crate) fn dispatch<F, T>(
@@ -140,6 +233,7 @@ where
         control,
         work: Some(work),
         result: None::<Result<T>>,
+        claim_error: None,
     };
     let available = match operation {
         Operation::Discover => std::thread::available_parallelism()
@@ -161,6 +255,9 @@ where
             destroy as *const () as u64,
         )
     })?;
+    if let Some(error) = invocation.claim_error {
+        return Err(error);
+    }
     match (status, invocation.result) {
         (1, Some(Ok(value))) => Ok(value),
         (2, _) => Err(cancelled()),
