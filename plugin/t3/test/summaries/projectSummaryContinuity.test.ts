@@ -9,6 +9,10 @@ import { projectSummaryHost } from '../projectSummaryFixture.mjs';
 
 const hostTest = test.skipIf(!process.env.T3_ROOT);
 const options = { timeout: 60_000 };
+const deadline = Effect.fail(new TextGenerationError({
+  operation: 'generateFeature', detail: 'scripted timeout',
+  cause: new FeatureGenerationError({ code: 'deadline', retryable: false }),
+}));
 
 hostTest('earlier turns stay available when a run has a large output schema', options, async t => {
   const app = await projectSummaryHost(t, 'earlier-turns-with-output-schema');
@@ -36,10 +40,6 @@ hostTest('earlier turns stay available when a run has a large output schema', op
 hostTest('only failures under the selected model count toward stopping summaries', options, async t => {
   const held = Deferred.makeUnsafe<void>();
   const release = Deferred.makeUnsafe<void>();
-  const deadline = Effect.fail(new TextGenerationError({
-    operation: 'generateFeature', detail: 'scripted timeout',
-    cause: new FeatureGenerationError({ code: 'deadline', retryable: false }),
-  }));
   const app = await projectSummaryHost(t, 'summary-model-failure-streak', {
     otherModels: ['other-model'],
     answer: request => request.beforeDispatch.pipe(Effect.andThen(
@@ -71,5 +71,37 @@ hostTest('only failures under the selected model count toward stopping summaries
     }
     assert.deepEqual(app.requests.map(({ modelSelection }) => modelSelection.model),
       ['small-model', 'other-model', 'other-model', 'other-model']);
+  }));
+});
+
+hostTest('saving the same summary model starts a fresh failure streak', options, async t => {
+  const held = Deferred.makeUnsafe<void>();
+  const release = Deferred.makeUnsafe<void>();
+  const app = await projectSummaryHost(t, 'summary-model-resaved', {
+    answer: request => request.beforeDispatch.pipe(
+      Effect.andThen(Deferred.succeed(held, undefined)), Effect.andThen(Deferred.await(release)), Effect.andThen(deadline),
+    ),
+  });
+  const streak = () => app.stored().map(({ value }) => value).find(value => 'failedInRow' in value)?.failedInRow;
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    const before = yield* app.settings;
+    assert.equal(before.state, 'ready');
+    assert.ok(before.settings);
+    yield* app.say('a', 1, { question: 'Where is the note?', answer: 'In the ledger.' });
+    const worker = yield* Effect.forkChild(app.settle);
+    yield* Deferred.await(held);
+    yield* app.on();
+    const saved = yield* app.settings;
+    assert.equal(saved.state, 'ready');
+    assert.ok(saved.settings);
+    assert.equal(saved.settings.optIn, before.settings.optIn);
+    assert.notEqual(saved.settings.changedAt, before.settings.changedAt);
+    assert.equal(streak(), 0);
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(worker);
+    assert.equal(streak(), 0);
+    assert.equal(app.requests.length, 1);
   }));
 });

@@ -217,10 +217,12 @@ const writeTurn = defineFeatureTask({
       /** Nothing was sent. The turn waits until this thread completes another one or the user starts it. */
       const wait = plan(held(state, id));
       let sentAt = 0;
+      let settingsChangedAt = settings.changedAt;
       let halt: Stop | undefined;
       const now = yield* Clock.currentTimeMillis;
       const took = (usage: Usage, at: number) => sentAt ? [...usage.took, at - sentAt].slice(-keptDurations) : usage.took;
-      const halted = (rows: Rows, reason: Stop | undefined, at: number) => reason && rows.settings?.optIn === optIn && runs(rows.settings)
+      const currentChoice = (choice: Settings | undefined) => choice?.optIn === optIn && choice.changedAt === settingsChangedAt;
+      const halted = (rows: Rows, reason: Stop | undefined, at: number) => reason && currentChoice(rows.settings) && runs(rows.settings)
         ? { settings: { ...rows.settings, stopped: { reason, at: DateTime.formatIso(DateTime.makeUnsafe(at)) } } } : {};
       const stop = Effect.fnUntraced(function* (reason: Stop) {
         const at = yield* Clock.currentTimeMillis;
@@ -237,7 +239,7 @@ const writeTurn = defineFeatureTask({
         yield* commit(id, mutation('skip-'), rows => {
           if (rows.record?.status !== 'prepared') return undefined;
           const { sentBy: _sent, halved: _halved, leftOut: _leftOut, ...record } = rows.record;
-          const inRow = rows.settings?.optIn === optIn ? options.inRow : undefined;
+          const inRow = currentChoice(rows.settings) ? options.inRow : undefined;
           const failedInRow = rows.usage.failedInRow + Number(inRow !== undefined);
           halt = options.stop ?? (failedInRow >= maxFailuresInRow ? inRow : undefined);
           return { record: { ...record, status: 'skipped', reason, triedAt: at },
@@ -283,11 +285,17 @@ const writeTurn = defineFeatureTask({
         Effect.mapError(() => new FeatureGenerationError({ code: 'stale', retryable: false })));
       const reserve = Effect.gen(function* () {
         const at = yield* Clock.currentTimeMillis;
-        const reserved = yield* commit(id, mutation('send-'), ({ record: saved, usage, settings: current }) =>
-          saved?.status !== 'prepared' || saved.sentBy !== undefined || !runs(current) || current.optIn !== optIn ||
-            sentLastHour(usage, at) >= current.hourlyLimit ? undefined
-            : { record: { ...saved, sentBy: claim.taskId }, usage: { ...usage, sent: [...usage.sent.filter(time => time > at - hourMs), at] } });
-        if (reserved) sentAt = at;
+        let changedAt = settings.changedAt;
+        const reserved = yield* commit(id, mutation('send-'), ({ record: saved, usage, settings: current }) => {
+          if (saved?.status !== 'prepared' || saved.sentBy !== undefined || !runs(current) || current.optIn !== optIn ||
+            sentLastHour(usage, at) >= current.hourlyLimit) return undefined;
+          changedAt = current.changedAt;
+          return { record: { ...saved, sentBy: claim.taskId }, usage: { ...usage, sent: [...usage.sent.filter(time => time > at - hourMs), at] } };
+        });
+        if (reserved) {
+          sentAt = at;
+          settingsChangedAt = changedAt;
+        }
         return reserved;
       });
       const checkpoint = Effect.fnUntraced(function* ({ statements }: typeof SummaryOutput.Type) {
