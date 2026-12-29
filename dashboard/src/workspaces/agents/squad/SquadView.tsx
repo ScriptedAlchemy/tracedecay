@@ -615,6 +615,12 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     !villageAvailable && !showDoors && projectWork?.source === 'indexed' ? undefined : readMap,
     fileKey, checkout, currentActorId, board,
   );
+  // A walk mounts at the root street. The survey outlives the village, so it must be reading that street
+  // too, or a new walk finds only a page it cannot show.
+  function surveyRoot() {
+    const { directory, offset, branches, search, locate, filesOnly } = survey.query;
+    if (directory || offset || branches || search || locate || filesOnly) survey.go({ directory: '', offset: 0, branches: false });
+  }
   const snapshot = survey.rootData;
   const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);
   const planned = useMemo(() => assignDistricts(model.actors, districts, homes), [model.actors, districts, homes]);
@@ -767,7 +773,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         <h2 id={headingId} className="td-squad-sr-only">Bramblewick</h2>
         {!villageAvailable && (
           <button type="button" className="td-squad-control" aria-describedby={unavailableId}
-            onClick={() => { setShowDoors(false); setVillageAvailable(supportsVillage()); }}>Retry village</button>
+            onClick={() => { setShowDoors(false); surveyRoot(); setVillageAvailable(supportsVillage()); }}>Retry village</button>
         )}
         <div className="td-squad-hud-actions">
           {!villageAvailable && drawerActions}
@@ -844,9 +850,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                   <p className="td-squad-map-counts">{visible.length} visible · {agents.length - visible.length} folded · {omissions}</p>
                   {readMap && <button type="button" className="td-squad-control" aria-expanded={showDoors}
                     onClick={() => {
-                      const { directory, offset, branches, search, locate, filesOnly } = survey.query;
-                      if (!showDoors && (directory || offset || branches || search || locate || filesOnly))
-                        survey.go({ directory: '', offset: 0, branches: false });
+                      if (!showDoors) surveyRoot();
                       setShowDoors(!showDoors);
                     }}>File doors</button>}
                   {opened && (
