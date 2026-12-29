@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.159](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.158...v1.0.0-beta.159) (2026-12-29)
+
+
+### Bug Fixes
+
+* **bramblewick:** keep the walk and focus when a request returns ([cda106e](https://github.com/ScriptedAlchemy/tracedecay/commit/cda106ed52eb61e677f342d9a5455290bd85437c))
+* **ci:** clear t3linux's build folder before an engine build ([87e089a](https://github.com/ScriptedAlchemy/tracedecay/commit/87e089a038fb9df1c099496e2f5b1941ed055278))
+* **ci:** clear t3linux's build folder before an engine build ([89e3523](https://github.com/ScriptedAlchemy/tracedecay/commit/89e352369c2b7087cc8450af6fb6416d7bf0bda6))
+* **release:** build automatic Mac releases on the owner's Mac ([7477df8](https://github.com/ScriptedAlchemy/tracedecay/commit/7477df8108060a900df6b111f72c4354b7d40be0))
+* **release:** build automatic Mac releases on the owner's Mac ([1d40130](https://github.com/ScriptedAlchemy/tracedecay/commit/1d401303423dfa5510b1094b188c083fe420ea1e))
+* **release:** rehearse a companion upgrade from an older worker protocol ([4eae6fb](https://github.com/ScriptedAlchemy/tracedecay/commit/4eae6fb803cf35ae9d6c9e5a2b3a33f3b1fdd767))
+* **release:** rehearse a companion upgrade from an older worker protocol ([b5d51f3](https://github.com/ScriptedAlchemy/tracedecay/commit/b5d51f392edd129f6a1ea1db3e5a4ca9f8375d35))
+* **release:** stop missing T3 companion releases ([#5965](https://github.com/ScriptedAlchemy/tracedecay/issues/5965)) ([c567f2c](https://github.com/ScriptedAlchemy/tracedecay/commit/c567f2cb4be1f62599027529657f70a8819cec20))
+* **t3:** answer questions about large checkouts that never finished ([8430020](https://github.com/ScriptedAlchemy/tracedecay/commit/8430020fde25de938751e4949f205661cd90d348))
+* **t3:** answer questions about large checkouts, and keep the walk on return ([fed6d62](https://github.com/ScriptedAlchemy/tracedecay/commit/fed6d6297ca91a4ed2027b9f665ad71f5b34aa38))
+* **t3:** keep every user of a declaration in small checkouts ([#5974](https://github.com/ScriptedAlchemy/tracedecay/issues/5974)) ([c194c8d](https://github.com/ScriptedAlchemy/tracedecay/commit/c194c8d452acedbd3b172a3cb5106ff9a3623fd7))
+* **t3:** let people refresh an empty model list for summaries ([cfc962e](https://github.com/ScriptedAlchemy/tracedecay/commit/cfc962ed19da923af90d5103fab471045609bca1))
+* **t3:** say when a file type cannot be read ([1993caa](https://github.com/ScriptedAlchemy/tracedecay/commit/1993caa3e78ab8b0327269316fc80a4b8b30d599))
+
 ## [1.0.0-beta.158](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.157...v1.0.0-beta.158) (2026-12-28)
 
 
