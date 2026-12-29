@@ -44,8 +44,15 @@ function Details({ scope }: { scope: Scope }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [failedClient, setFailedClient] = useState<typeof client>();
+  // A refresh that failed leaves the list as it was. Nothing else tells the reader it may be behind.
+  const [stale, setStale] = useState(false);
   const watching = useRef<AbortSignal | undefined>(undefined);
   const reading = useRef<AbortController | null>(null);
+  // The read under way answers a search the user asked for. A change that replaces it must not make it quiet.
+  const asked = useRef(false);
+  // The fact whose edit is open now, for a reply that arrives after the user moved on.
+  const editingNow = useRef<Fact | undefined>(undefined);
+  useEffect(() => { editingNow.current = draft.fact; }, [draft.fact]);
   const opening = useRef<AbortController | null>(null);
   const shown = useRef({ query: '', offset: 0 });
   const latest = useRef<Answer | undefined>(undefined);
@@ -63,13 +70,17 @@ function Details({ scope }: { scope: Scope }) {
     const controller = new AbortController();
     reading.current = controller;
     shown.current = { query: text, offset };
+    asked.current = !quiet;
     const { signal } = controller;
     const next = await read({ ...(text.trim() && { query: text.trim() }), ...(offset && { offset }) }, signal);
     if (signal.aborted) return;
+    asked.current = false;
     if (!next) {
-      if (!quiet) setNotice('Project memory is unavailable. Search again.');
+      if (quiet) setStale(true);
+      else setNotice('Project memory is unavailable. Search again.');
       return;
     }
+    setStale(false);
     latest.current = next;
     setAnswer(next);
     if (editing.fact && editing.memoryRevision !== next.memoryRevision) {
@@ -81,9 +92,12 @@ function Details({ scope }: { scope: Scope }) {
         setDraft(open => open.fact === editing.fact
           ? current ? { ...open, fact: current, memoryRevision: detail.memoryRevision } : blank
           : open);
-        if (!current) setNotice(gone);
-        else if (current.revision !== editing.fact.revision)
-          setNotice('This fact was changed elsewhere. Saving replaces the new text with yours.');
+        // The user may have moved on to another fact while this one was read.
+        if (editingNow.current === editing.fact) {
+          if (!current) setNotice(gone);
+          else if (current.revision !== editing.fact.revision)
+            setNotice('This fact was changed elsewhere. Saving replaces the new text with yours.');
+        }
       }
     }
   }, [read]);
@@ -91,7 +105,7 @@ function Details({ scope }: { scope: Scope }) {
   const refresh = useEffectEvent((revisionField?: typeof watches[number][1], revision?: number) => {
     if (revisionField && latest.current?.[revisionField] === revision) return;
     const { query, offset } = shown.current;
-    void search(query, offset, draft, latest.current !== undefined);
+    void search(query, offset, draft, latest.current !== undefined && !asked.current);
   });
 
   useEffect(() => {
@@ -184,6 +198,7 @@ function Details({ scope }: { scope: Scope }) {
       </fieldset>
     </form>
     {notice && <p role="status">{notice}</p>}
+    {stale && <p role="status">The list may be out of date, because it could not be refreshed. Search again to reload it.</p>}
     {pending && !busy && <button type="button" onClick={() => void apply(pending)}>Retry same change</button>}
     {answer && <section aria-label="Project memory results">
       {answer.items.length === 0 && <p>Nothing saved matches.</p>}

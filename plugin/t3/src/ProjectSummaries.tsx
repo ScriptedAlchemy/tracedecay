@@ -15,7 +15,7 @@ type Listed = Page['summaries'][number];
 type Opened = Extract<typeof readProjectSummary.output.Type, { state: 'ready' }>;
 type Earlier = typeof readEarlierTurns.output.Type;
 
-/** Reads for one thread. Leaving the thread cancels them. */
+/** Reads for one thread. Leaving the thread cancels them, and so does the optional signal of one read. */
 function useReads({ environmentId, projectId, threadId }: Scope) {
   const client = useFeatureClient();
   const active = useRef(new AbortController());
@@ -24,8 +24,8 @@ function useReads({ environmentId, projectId, threadId }: Scope) {
     return () => active.current.abort();
   }, [environmentId, projectId, threadId]);
   const scope = { environmentId, projectId, threadId };
-  return { client, scope, read: async <Input, Output, Error>(operation: FeatureOperation<Input, Output, Error>, input: Input) => {
-    const { signal } = active.current;
+  return { client, scope, read: async <Input, Output, Error>(operation: FeatureOperation<Input, Output, Error>, input: Input, cancel?: AbortSignal) => {
+    const signal = cancel ? AbortSignal.any([active.current.signal, cancel]) : active.current.signal;
     const result = await client.invoke(identity, operation, input, { scope, signal, deadlineMs: 15_000 }).catch(() => undefined);
     return signal.aborted ? undefined : result?.ok ? result.value : null;
   } };
@@ -36,10 +36,14 @@ function Summary({ scope, summary }: { scope: Scope; summary: Listed }) {
   const [opened, setOpened] = useState<Opened>();
   const [hidden, setHidden] = useState(false);
   const [notice, setNotice] = useState('');
+  // A second click on the same button would ask for the same piece again and show it twice.
+  const [checking, setChecking] = useState(false);
   async function open(next: { source: number; offset: number }) {
+    setChecking(true);
     setNotice('Checking the messages…');
     const result = await read(readProjectSummary, { id: summary.id, ...next });
     if (result === undefined) return;
+    setChecking(false);
     if (!result || result.state === 'unavailable') return setNotice('The messages could not be checked. Try again.');
     if (result.state !== 'ready') {
       setOpened(undefined);
@@ -61,8 +65,8 @@ function Summary({ scope, summary }: { scope: Scope; summary: Listed }) {
       {offset === 0 && <strong>{source}. {opened.sources[source - 1]?.role === 'assistant' ? 'Assistant' : 'User'} </strong>}{text}
     </blockquote>)}
     {opened && <p>Written by {opened.model}.{opened.sources.some(({ whole }) => !whole) && ' The model saw only parts of a longer message.'}</p>}
-    {!opened && <button type="button" onClick={() => void open({ source: 1, offset: 0 })}>Show the original messages</button>}
-    {next && <button type="button" onClick={() => void open(next)}>Show more</button>}
+    {!opened && <button type="button" disabled={checking} onClick={() => void open({ source: 1, offset: 0 })}>Show the original messages</button>}
+    {next && <button type="button" disabled={checking} onClick={() => void open(next)}>Show more</button>}
     <p role="status">{notice}</p>
   </article>;
 }
@@ -115,9 +119,13 @@ function Details({ scope }: { scope: Scope }) {
   const [page, setPage] = useState<Page>();
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
+  const searching = useRef<AbortController>(undefined);
   async function search(text: string, offset = 0) {
     setNotice('Checking saved summaries…');
-    const result = await read(searchProjectSummaries, { ...(text && { query: text }), ...(offset && { offset }) });
+    // Only the last search may answer. An older one that is slower would put its list under the newer query.
+    searching.current?.abort();
+    const own = searching.current = new AbortController();
+    const result = await read(searchProjectSummaries, { ...(text && { query: text }), ...(offset && { offset }) }, own.signal);
     if (result === undefined) return;
     if (result?.state !== 'ready') return setNotice('The summaries could not be read.');
     setQuery(text);

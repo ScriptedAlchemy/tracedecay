@@ -214,7 +214,7 @@ In **Tools**, open **Project memory** to search facts and file decisions, or to 
 
 Every change names the memory revision its author last read. A retry with the same command ID returns the first result. A retry with a new command ID gets a conflict, so nothing is saved twice. A change to an unknown or forgotten ID is refused with the reason, and nothing is stored. So is an edit, a second supersede or a vote on a superseded fact.
 
-An open panel looks for changes from other conversations every five seconds. If the fact you are editing was forgotten or superseded, the panel closes the draft.
+An open panel looks for changes from other conversations every five seconds. If the fact you are editing was forgotten or superseded, the panel closes the draft. If a refresh cannot read project memory, the list stays as it was and the panel says it may be out of date until a search or a later refresh succeeds.
 
 Search and recall match a Chinese or Japanese word inside a longer run of text by comparing pairs of characters.
 
