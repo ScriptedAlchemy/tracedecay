@@ -50,6 +50,7 @@ class Services:
         self.cancelled_runs = []
         self.checks = []
         self.history = []
+        self.releases = {}
         self.merged = {}
 
     def github(self, repository, path, **fields):
@@ -61,6 +62,8 @@ class Services:
         if path.endswith("/force-cancel"):
             self.cancelled_runs.append((path, fields))
             return {}
+        if match := re.fullmatch(r"actions/workflows/(.+)/runs\?per_page=10", path):
+            return {"workflow_runs": self.releases.get(match[1], [])}
         if path.startswith("actions/runs/"):
             return {"jobs": self.checks}
         if path.startswith("issues/"):
@@ -101,7 +104,7 @@ class Services:
                               "input": body.get("input")}
             return {"id": key}
         if call.startswith("get_active_jobs"):
-            return {"rows": [job for job in self.jobs.values() if not job["final"]]}
+            return {"rows": [{"id": key, **job} for key, job in self.jobs.items() if not job["final"]]}
         if call.startswith("search_jobs"):
             if self.history is None:
                 raise RuntimeError("Search unavailable")
@@ -119,6 +122,11 @@ class BridgeTests(unittest.TestCase):
         self.services = Services()
         bridge.pull_paths.cache_clear()
         bridge.durations.clear()
+        self.addCleanup(setattr, bridge, "releasing", set())
+        self.touched = []
+        ssh = patch.object(bridge.subprocess, "run", lambda command, **_: self.touched.append(command[-1]))
+        ssh.start()
+        self.addCleanup(ssh.stop)
         for name, replacement in (("github", self.services.github), ("xyops", self.services.xyops),
                                   ("print", lambda *_, **__: None)):
             override = patch.object(bridge, name, replacement, create=True)
@@ -745,6 +753,31 @@ class BridgeTests(unittest.TestCase):
             self.turn()
             self.assertEqual(len(heavy()), 3)
             self.assertEqual(len(self.services.jobs), 4)
+
+    def test_a_release_goes_first_on_the_mac_and_the_others_start_again(self):
+        events = {"tdmac": {"status": MAC_STATUS, "required": False, "cancel_superseded": False}}
+        run = {"id": 1, "status": "queued", "event": "workflow_dispatch", "head_branch": "master"}
+        mac = lambda: [(job["params"]["ref"], job.get("code")) for job in self.services.jobs.values()]
+        self.services.history = [1800]
+        self.services.pulls = [pull(1, "a")]
+        with patch.dict(bridge.REPOSITORIES, {TRACEDECAY: {"branch": "none", "events": events}}), \
+                patch.object(bridge, "wanted", lambda *_: {"#1": bridge.Target("a", "master", "topic")}):
+            self.turn()
+            self.assertEqual(mac(), [("a", None)])
+            job = self.services.jobs["j1"]
+            job.update(started=bridge.time.time() - 1200, procs={"1": {"command": "/Users/xyops-ci/jobs/j1/job.sh"}})
+            self.services.releases = {"release-beta.yml": [run]}
+            self.turn()
+            self.assertEqual(mac(), [("a", None)], "a test that is nearly done may finish")
+            job["started"] = bridge.time.time() - 60
+            self.turn()
+            self.turn()
+            self.assertEqual(mac(), [("a", "abort")])
+            self.assertIn("touch ci-heavy/release", self.touched)
+            self.services.releases = {"release-beta.yml": [dict(run, status="completed")],
+                                      "td-remote-t3-bazel.yml": [dict(run, event="pull_request", head_branch="topic")]}
+            self.turn()
+            self.assertEqual(mac(), [("a", "abort"), ("a", None)])
 
     def test_a_job_learns_its_usual_duration(self):
         self.services.history = [600, 700.4, 0, 9000, 650]
