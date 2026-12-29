@@ -159,7 +159,7 @@ test "walk planning separates seed totals, path targets and single seed reports"
         for seeds in 0..3 {
             let input = WalkInput { report: code.to_u32(), depth: 2, budget: 5, seeds, argument: 7 }
             let .Some(kind) = report_kind(input.report) else {
-                assert code == 7
+                assert code == 5 || code == 7
                 continue
             }
             let single = code == 3 || code == 6

@@ -1,0 +1,169 @@
+namespace engine
+
+// Symbols 0 and 1 are same-named declarations on one line, so they share a
+// display key, as do symbols 3 and 4. Every other symbol has its own key.
+priv fn display_key(slot: u64) -> u64 {
+    let id = slot - 1
+    if id == 1 { 0 } else if id == 4 { 3 } else { id }
+}
+
+priv fn by_display(a: u64, b: u64) -> u32 {
+    let left = display_key(a)
+    let right = display_key(b)
+    if left < right { 1 } else if left == right { 2 } else { 3 }
+}
+
+priv fn anchored(count: u64) -> Vec<Anchor> {
+    let anchors = Vec.new<Anchor>()
+    for _ in 0..count {
+        anchors.push(Anchor { file_slot: 1, start: 0, end: 1, site_slot: 0, after_last: 0 })
+    }
+    anchors
+}
+
+priv fn call(source: u64, target: u64) -> u64 {
+    (source + 1) | ((target + 1) << 32)
+}
+
+// Callers 3 and 4 share a display key. Symbol 6 reaches seed 0 through caller
+// 3, symbol 7 reaches seed 2 only, and symbol 5 calls seed 0 directly.
+priv fn calls() -> Vec<u64> {
+    let pairs = Vec.new<u64>()
+    pairs.push(call(3, 0))
+    pairs.push(call(4, 1))
+    pairs.push(call(5, 0))
+    pairs.push(call(6, 3))
+    pairs.push(call(7, 2))
+    pairs.push(call(3, 0))
+    pairs
+}
+
+priv struct Delivered {
+    status: u32
+    deliveries: u64
+    selection: u32
+    limited: bool
+    symbols: Vec<u64>
+    callers: Vec<u64>
+    tests: Vec<u64>
+}
+
+priv fn copy_rows(rows: [u64]) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for row in rows { out.push(row) }
+    out
+}
+
+// Symbols 6 and 7 are attributed tests. A check that has refused stays refused.
+priv fn deliver(named: bool, seeds: [u32], pairs: [u64], anchors: [Anchor], limit: u64,
+                allowed: u64, mut checks: u64) -> Delivered {
+    let classes = Vec.filled(pairs.len(), 1u8)
+    let deliveries = 0u64
+    let selected = 0u32
+    let cut = false
+    let symbols = Vec.new<u64>()
+    let callers = Vec.new<u64>()
+    let tests = Vec.new<u64>()
+    let status = run_impact(named, seeds, pairs, classes, anchors, [(1u64 << 6) | (1u64 << 7)], limit,
+        { a, b => by_display(a, b) },
+        { =>
+            checks += 1
+            if checks > allowed { 0 } else { 1 }
+        },
+        { selection, limited, found, direct, reaching =>
+            deliveries += 1
+            selected = selection
+            cut = limited
+            symbols = copy_rows(found)
+            callers = copy_rows(direct)
+            tests = copy_rows(reaching)
+            1
+        })
+    Delivered {
+        status, deliveries, selection: selected, limited: cut,
+        symbols: move symbols, callers: move callers, tests: move tests,
+    }
+}
+
+priv fn same(rows: [u64], expected: [u64]) -> bool {
+    if rows.len() != expected.len() { return false }
+    for i in 0..rows.len() {
+        if display_key(rows[i]) != display_key(expected[i]) { return false }
+    }
+    true
+}
+
+test "same-named declarations stay ambiguous although they display once" {
+    let checks = 0u64
+    let answer = deliver(true, [0, 1], calls(), anchored(8), 256, std.u64.MAX, mut checks)
+    assert answer.status == 1 && answer.deliveries == 1 && answer.selection == 5
+    assert same(answer.symbols, [1])
+    assert answer.callers.len() == 0 && answer.tests.len() == 0 && !answer.limited
+}
+
+test "a file walks every declaration and lists each display key once" {
+    let checks = 0u64
+    let answer = deliver(false, [0, 1, 2], calls(), anchored(8), 256, std.u64.MAX, mut checks)
+    assert answer.status == 1 && answer.selection == 2 && !answer.limited
+    assert same(answer.symbols, [1, 3])
+    assert same(answer.callers, [4, 6, 8])
+    assert same(answer.tests, [7, 8])
+}
+
+test "the display limit cuts each list without cutting the walk" {
+    // Three distinct callers fit a limit of three despite their duplicates.
+    let checks = 0u64
+    let fits = deliver(false, [0, 1, 2], calls(), anchored(8), 3, std.u64.MAX, mut checks)
+    assert fits.status == 1 && !fits.limited && same(fits.callers, [4, 6, 8])
+    let cut = deliver(false, [0, 1, 2], calls(), anchored(8), 1, std.u64.MAX, mut checks)
+    assert cut.status == 1 && cut.limited
+    assert same(cut.symbols, [1]) && same(cut.callers, [4]) && same(cut.tests, [7])
+    // Seed 2 is past the symbol limit, yet its caller still decides the list.
+    let hidden = deliver(false, [0, 2], [call(7, 2)], anchored(8), 1, std.u64.MAX, mut checks)
+    assert hidden.status == 1 && hidden.limited
+    assert same(hidden.symbols, [1]) && same(hidden.callers, [8]) && same(hidden.tests, [8])
+}
+
+test "empty files, missing names and unique names choose whether to walk" {
+    let checks = 0u64
+    let empty = deliver(false, [], calls(), anchored(8), 256, std.u64.MAX, mut checks)
+    assert empty.status == 1 && empty.selection == 1 && empty.symbols.len() == 0 && empty.callers.len() == 0
+    let missing = deliver(true, [], calls(), anchored(8), 256, std.u64.MAX, mut checks)
+    assert missing.status == 1 && missing.selection == 3 && missing.callers.len() == 0
+    let unique = deliver(true, [2], calls(), anchored(8), 256, std.u64.MAX, mut checks)
+    assert unique.status == 1 && unique.selection == 4
+    assert same(unique.callers, [8]) && same(unique.tests, [8])
+}
+
+test "interruption at any projection, walk or listing check delivers nothing" {
+    let total = 0u64
+    let full = deliver(false, [0, 1, 2], calls(), anchored(8), 256, std.u64.MAX, mut total)
+    assert full.status == 1 && total > 0
+    for allowed in 0..total {
+        let checks = 0u64
+        let answer = deliver(false, [0, 1, 2], calls(), anchored(8), 256, allowed, mut checks)
+        assert answer.status == 0 && answer.deliveries == 0
+    }
+}
+
+test "invalid views, broken endpoints and unanchored callers preserve rejection" {
+    let checks = 0u64
+    let invalid = run_impact(false, [0], [call(1, 0)], [], anchored(2), [], 256,
+        { a, b => by_display(a, b) }, { => 1 }, { _, _, _, _, _ => 1 })
+    assert invalid == 4
+    let outside = deliver(false, [0], [call(8, 0)], anchored(8), 256, std.u64.MAX, mut checks)
+    assert outside.status == 2 && outside.deliveries == 0
+    let anchors = anchored(8)
+    anchors[5] = Anchor { file_slot: 0, start: 0, end: 0, site_slot: 0, after_last: 0 }
+    let unanchored = deliver(false, [0], calls(), anchors, 256, std.u64.MAX, mut checks)
+    assert unanchored.status == 3 && unanchored.deliveries == 0
+}
+
+test "impact includes a test that is itself a seed and sorts it with reaching tests" {
+    let checks = 0u64
+    let answer = deliver(true, [7], [call(6, 7), call(7, 6)], anchored(8), 2, std.u64.MAX, mut checks)
+    assert answer.status == 1 && !answer.limited
+    assert same(answer.tests, [7, 8]) && same(answer.callers, [7])
+    let cut = deliver(true, [7], [call(6, 7), call(7, 6)], anchored(8), 1, std.u64.MAX, mut checks)
+    assert cut.status == 1 && cut.limited && same(cut.tests, [7])
+}

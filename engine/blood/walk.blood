@@ -3,7 +3,6 @@ namespace engine
 // The planned walk. Only traversal planning derives one from host input.
 @derive(Copy)
 priv struct WalkRequest {
-    mode: u32
     depth: u32
     budget: u64
     total: u64
@@ -19,7 +18,7 @@ pub struct WalkVisit { key: u64, hops: u64 }
 pub struct WalkRoute { key: u64, start: u64, end: u64 }
 
 @derive(Copy, Eq)
-priv enum Report { Edges, Reach, Names, Tests, Path, Impact, Dependencies }
+priv enum Report { Edges, Reach, Names, Tests, Path, Dependencies }
 
 priv fn evidence_link(id: u64, pairs: [u64], selected: [u32], imports: [ImportLink]) -> Option<Dependency> {
     if id < selected.len() {
@@ -54,7 +53,6 @@ priv fn report_walk(kind: Report, q: WalkRequest, seen: Map<u64, Discovery>, tru
             let include = match kind {
                 .Reach => emit_node(.Reached, node, step.hops, q.depth),
                 .Names => emit_node(.Account, node, step.hops, q.depth),
-                .Impact => attributed(tests, node),
                 _ => false,
             }
             if include { visits.push(WalkVisit { key: node, hops: step.hops.to_u64() }) }

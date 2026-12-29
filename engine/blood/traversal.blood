@@ -91,7 +91,6 @@ priv fn report_kind(code: u32) -> Option<Report> {
         2 => .Some(.Names),
         3 => .Some(.Tests),
         4 => .Some(.Path),
-        5 => .Some(.Impact),
         6 => .Some(.Dependencies),
         _ => .None,
     }
@@ -103,7 +102,6 @@ priv fn plan_walk(kind: Report, input: WalkInput, graph: GraphState) -> Option<W
     if input.seeds > std.i64.MAX.to_u64() / 8 { return .None }
     if (kind == .Dependencies || kind == .Tests) && input.seeds != 1 { return .None }
     .Some(WalkRequest {
-        mode: input.report,
         depth: input.depth,
         budget: input.budget,
         total: if kind == .Reach || kind == .Names { input.argument } else { 0 },

@@ -10,7 +10,7 @@ use super::{GenerationIndex, MemberCalls, PathSearch, Query, Selection, SymbolGr
 use crate::capture::Roster;
 use crate::declarations::{Anchor, GroupAction, groups};
 use crate::facts::{self, Relation, Symbol};
-use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, GraphScope, Node, Report, Rows};
+use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node, Report, Rows};
 use crate::{Control, blood, native_error};
 
 #[repr(C)]
@@ -445,7 +445,6 @@ impl<'a, 'r> Host<'a, 'r> {
             direction,
             follow,
             plan.near.then_some(seed),
-            GraphScope::Anchored,
             self.control,
         )?;
         if plan.imports != 0 {

@@ -289,11 +289,15 @@ lifetimes and unbounded cases.
   endpoints of a relation must survive admission. Rust measures provider
   strings, resolves imports and renders selected records.
 - [Impact selection](impact.blood) decides whether to walk incoming calls.
-  It streams symbol, caller and test ordinals into separate bounded outputs,
+  [Impact queries](impact_query.blood) project calls, walk incoming callers,
+  and stream symbol, caller and test ordinals into separate bounded outputs,
   keeping the first 256 distinct display keys without limiting traversal
-  seeds. The bridge lends the output slice and compares path, name and line.
-  The small membership oracle checks all four-row streams over three keys
-  with two slots. Node covers duplicate calls at capacity and late insertions.
+  seeds. Cancellation is checked during projection and traversal, while
+  streaming each list and before delivery. The bridge compares path, name and
+  line and hydrates the delivered slots. The small membership oracle checks
+  all four-row streams over three keys with two slots; query tests cover
+  ambiguity, duplicate callers, limits, walk interruption and rejection.
+  Node covers duplicate calls at capacity and late insertions.
 - [Query dispatch](query.blood) validates bounded selectors and filters, checks
   generation availability, resolves path endpoints in order and selects the
   traversal view. [Selection](selector_execution.blood) handles candidates,

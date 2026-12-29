@@ -80,7 +80,7 @@ priv fn correct(state: u64) -> bool {
             if actual != predecessor(state, i, depth) { return false }
         }
         let empty = Vec.new<u64>()
-        let q = WalkRequest { mode: 3, depth: depth.to_u32(), budget: 3, total: seeds.len(),
+        let q = WalkRequest { depth: depth.to_u32(), budget: 3, total: seeds.len(),
                               stop: std.u64.MAX, incoming: false, follow_imports: false }
         let result = report_walk(.Tests, q, seen, false, [7], empty, empty, { => 1 },
             { cut, count, visits, edges, paths, steps, direct =>
@@ -197,4 +197,27 @@ test "owned adjacency handles empty, shifted and interrupted inputs" {
     assert rows.ids[0] == 1 && rows.ids[1] == 0 && rows.ids[2] == 2
     assert build_rows(1, { mut _keys => 0 }, { => 1 }) is .None
     assert build_rows(1, { mut _keys => 1 }, { => 0 }) is .None
+}
+
+test "a high fan-in row observes cancellation before visiting all callers" {
+    let ids = Vec.filled(4096, 0u64)
+    let interrupted = false
+    for allowed in 0..6 {
+        let seen = Map.new<u64, Discovery>()
+        let visited = 0u64
+        let checks = 0u64
+        let status = traverse([0], 1, std.u64.MAX, std.u64.MAX, 0, [0, 4096], mut ids,
+            { mut _row => 1 },
+            { _, mut evidence =>
+                visited += 1
+                evidence[0] = visited
+                evidence[1] = 0
+                3
+            }, { =>
+                checks += 1
+                if checks > allowed { 0 } else { 1 }
+            }, mut seen)
+        if status == 0 && visited > 0 && visited < ids.len() { interrupted = true }
+    }
+    assert interrupted
 }

@@ -87,7 +87,7 @@ priv fn path_correct(state: u64) -> bool {
             3
         }, { => 1 }, mut seen)
     if status != oracle.status || seen.len() != oracle.count { return false }
-    let q = WalkRequest { mode: 4, depth: depth.to_u32(), budget, total: 1,
+    let q = WalkRequest { depth: depth.to_u32(), budget, total: 1,
                           stop, incoming: false, follow_imports: false }
     let truncated = status == 2 || q.total > q.budget
     let empty = Vec.new<u64>()

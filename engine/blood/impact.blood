@@ -19,17 +19,6 @@ ensures { result => (result == .Ambiguous) == (named && count > 1) }
     .Ambiguous
 }
 
-@export("td_impact_plan")
-pub fn impact_plan(named: bool, count: u64) -> u32 {
-    match decide_impact(named, count) {
-        .EmptyFile => 1,
-        .File => 2,
-        .Missing => 3,
-        .Unique => 4,
-        .Ambiguous => 5,
-    }
-}
-
 test "impact selection covers both named states and boundary counts" {
     for count in [0u64, 1, 2, std.u64.MAX] {
         let unnamed = decide_impact(false, count)
@@ -41,23 +30,9 @@ test "impact selection covers both named states and boundary counts" {
     }
 }
 
-test "impact plan codes preserve selection order for both named states" {
-    for count in [0u64, 1, 2, std.u64.MAX] {
-        assert impact_plan(false, count) == if count == 0 { 1 } else { 2 }
-        assert impact_plan(true, count) == if count == 0 { 3 }
-            else if count == 1 { 4 }
-            else { 5 }
-    }
-}
-
 // Keep the first distinct display keys. The stream is never truncated, since
 // a later row can displace the current largest key. Duplicate edges at the
 // exact limit do not imply missing evidence.
-extern service ImpactRows {
-    @indirect priv fn read_row(callback: u64, context: u64) -> u64;
-    @indirect priv fn order(callback: u64, context: u64, a: u64, b: u64) -> u32;
-}
-
 priv fn display_rows(mut rows: [u64], next: () -> u64, order: (u64, u64) -> u32) -> u64
 requires rows.len() > 0 && rows.len() < std.u64.MAX - 1
 ensures { count => count == std.u64.MAX || count <= rows.len() + 1 }
@@ -95,17 +70,6 @@ ensures { count => count == std.u64.MAX || count <= rows.len() + 1 }
         rows[lo] = id
     }
     if overflow { count + 1 } else { count }
-}
-
-@export("td_impact_rows")
-pub fn impact_rows(mut rows: [u64], context: u64, reader: u64, compare: u64) -> u64 {
-    if rows.len() == 0 || rows.len() >= std.u64.MAX - 1 { return std.u64.MAX }
-    provide { std.Unsafe } {
-        provide { ImpactRows } {
-            display_rows(mut rows, { => ImpactRows.read_row(reader, context) },
-                { a, b => ImpactRows.order(compare, context, a, b) })
-        }
-    }
 }
 
 test "impact rows match direct membership over every four-row stream of three keys" {

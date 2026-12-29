@@ -1,0 +1,189 @@
+namespace engine
+
+extern service ImpactHost {
+    // Display keys are the path, name and line of one-based symbol slots.
+    @indirect priv fn order(callback: u64, context: u64, a: u64, b: u64) -> u32;
+    @indirect priv fn emit(callback: u64, context: u64, selection: u32, limited: bool,
+                           symbols: [u64], callers: [u64], tests: [u64]) -> u32;
+}
+
+// The host recovers the cause of an interruption from its own control.
+@derive(Copy, Eq)
+priv enum ImpactError { Refused, InvalidView, InvalidEndpoint, Unanchored }
+
+priv struct Listing {
+    rows: Vec<u64>
+    limited: bool
+}
+
+priv struct CallWalk {
+    rows: Adjacency
+    selected: Vec<u32>
+    imports: Vec<ImportLink>
+}
+
+// Symbols are even graph keys. A zero file slot means no display identity.
+priv fn anchor_slot(node: u64, anchors: [Anchor]) -> Option<u64> {
+    if node & 1 != 0 { return .None }
+    let id = node >> 1
+    if id >= anchors.len() || anchors[id].file_slot == 0 { return .None }
+    .Some(id + 1)
+}
+
+// Filter the walk in place. Even rejected nodes count toward cancellation checks.
+priv fn listing(nodes: [u64], anchors: [Anchor], limit: u64, order: (u64, u64) -> u32,
+                check: () -> u32, include: u64 -> bool) -> Listing fails { ImpactError } {
+    let fault = ImpactError.Refused
+    let cursor = 0u64
+    let rows = Vec.filled(limit, 0u64)
+    let count = display_rows(mut rows, { =>
+        while cursor < nodes.len() {
+            if check() == 0 { return std.u64.MAX }
+            let node = nodes[cursor]
+            cursor += 1
+            if !include(node) { continue }
+            let .Some(id) = anchor_slot(node, anchors) else {
+                fault = .Unanchored
+                return std.u64.MAX
+            }
+            return id
+        }
+        0
+    }, order)
+    if count == std.u64.MAX { fail fault }
+    let limited = count > limit
+    rows.truncate(if limited { limit } else { count })
+    Listing { rows: move rows, limited }
+}
+
+// Stream direct callers from the adjacency rows without collecting a second
+// vector of every edge. The producer checks cancellation before each step.
+priv fn caller_listing(seeds: [u64], walked: CallWalk, pairs: [u64], anchors: [Anchor],
+                       limit: u64, order: (u64, u64) -> u32,
+                       check: () -> u32) -> Listing fails { ImpactError } {
+    let seed_cursor = 0u64
+    let edge_cursor = 0u64
+    let span = RowSpan { start: 0, end: 0 }
+    let fault = ImpactError.Refused
+    let listed = Vec.filled(limit, 0u64)
+    let count = display_rows(mut listed, { =>
+        loop {
+            if check() == 0 { return std.u64.MAX }
+            if edge_cursor < span.end {
+                let edge = walked.rows.ids[edge_cursor]
+                edge_cursor += 1
+                let .Some(link) = evidence_link(edge, pairs, walked.selected, walked.imports) else {
+                    fault = .InvalidEndpoint
+                    return std.u64.MAX
+                }
+                let .Some(id) = anchor_slot(link.source, anchors) else {
+                    fault = .Unanchored
+                    return std.u64.MAX
+                }
+                return id
+            }
+            if seed_cursor == seeds.len() { return 0 }
+            let seed = seeds[seed_cursor]
+            seed_cursor += 1
+            let .Some(row) = row_span(seed, walked.rows.base, walked.rows.offsets) else { continue }
+            span = row
+            edge_cursor = row.start
+        }
+    }, order)
+    if count == std.u64.MAX { fail fault }
+    let limited = count > limit
+    listed.truncate(if limited { limit } else { count })
+    Listing { rows: move listed, limited }
+}
+
+// Collect the direct callers of the seeds and every attributed test that
+// reaches them. The walk has no depth or visit budget and listings sort by
+// display key, so adjacency rows need no ordering of their own.
+priv fn walk_calls(seeds: [u64], pairs: [u64], classes: [u8], anchors: [Anchor],
+                   check: () -> u32, mut seen: Map<u64, Discovery>) -> CallWalk fails { ImpactError } {
+    if check() == 0 { fail .Refused }
+    let view = GraphView { near: 0, reference: 0, kind: 1, incoming: true, anchored: false }
+    let membership = [0u64; 1]
+    let selected = select_relations(view, pairs, classes, anchors, mut membership, check) catch {
+        ProjectionError.InvalidView => fail .InvalidView,
+        ProjectionError.InvalidEndpoint => fail .InvalidEndpoint,
+        ProjectionError.Interrupted => fail .Refused,
+    }
+    let imports = Vec.new<ImportLink>()
+    let .Some(rows) = relation_rows(true, pairs, selected, imports, check) else { fail .Refused }
+    let state = traverse(seeds, std.u32.MAX, std.u64.MAX, std.u64.MAX, rows.base, rows.offsets,
+        mut rows.ids, { _ => 1 },
+        { id, mut evidence =>
+            let .Some(link) = evidence_link(id, pairs, selected, imports) else { return 0 }
+            evidence[0] = link.source
+            evidence[1] = id
+            3
+        }, check, mut seen)
+    if state != 1 { fail .Refused }
+    CallWalk { rows: move rows, selected: move selected, imports: move imports }
+}
+
+priv fn selection_code(selection: ImpactSelection) -> u32 {
+    match selection {
+        .EmptyFile => 1,
+        .File => 2,
+        .Missing => 3,
+        .Unique => 4,
+        .Ambiguous => 5,
+    }
+}
+
+// Every seed takes part in the ambiguity decision and the walk. The display
+// limit applies to each list only after that. Nothing is delivered until all
+// three lists are complete.
+priv fn answer_impact(named: bool, seeds: [u32], pairs: [u64], classes: [u8], anchors: [Anchor],
+                      tests: [u64], limit: u64, order: (u64, u64) -> u32, check: () -> u32,
+                      emit: (u32, bool, [u64], [u64], [u64]) -> u32) fails { ImpactError } {
+    let selection = decide_impact(named, seeds.len())
+    let keys = Vec.new<u64>()
+    for i in 0..seeds.len() {
+        if i % 1024 == 0 && check() == 0 { fail .Refused }
+        keys.push(seeds[i].to_u64() * 2)
+    }
+    let symbols = listing(keys, anchors, limit, order, check, { _ => true })?
+    let callers = Listing { rows: Vec.new<u64>(), limited: false }
+    let tested = Listing { rows: Vec.new<u64>(), limited: false }
+    if selection == .File || selection == .Unique {
+        let seen = Map.new<u64, Discovery>()
+        let walked = walk_calls(keys, pairs, classes, anchors, check, mut seen)?
+        tested = listing(seen.keys_view(), anchors, limit, order, check, { node => attributed(tests, node) })?
+        callers = caller_listing(keys, walked, pairs, anchors, limit, order, check)?
+    }
+    if check() == 0 { fail .Refused }
+    if emit(selection_code(selection), symbols.limited || callers.limited || tested.limited,
+            symbols.rows, callers.rows, tested.rows) != 1 {
+        fail .Refused
+    }
+}
+
+priv fn run_impact(named: bool, seeds: [u32], pairs: [u64], classes: [u8], anchors: [Anchor],
+                   tests: [u64], limit: u64, order: (u64, u64) -> u32, check: () -> u32,
+                   emit: (u32, bool, [u64], [u64], [u64]) -> u32) -> u32 {
+    answer_impact(named, seeds, pairs, classes, anchors, tests, limit, order, check, emit) catch {
+        ImpactError.Refused => return 0,
+        ImpactError.InvalidView => return 4,
+        ImpactError.InvalidEndpoint => return 2,
+        ImpactError.Unanchored => return 3,
+    }
+    1
+}
+
+@export("td_impact")
+pub fn impact(named: bool, seeds: [u32], pairs: [u64], classes: [u8], anchors: [Anchor], tests: [u64],
+              control: u64, check: u64, context: u64, order: u64, emit: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { Graph, ImpactHost } {
+            run_impact(named, seeds, pairs, classes, anchors, tests, 256,
+                { a, b => ImpactHost.order(order, context, a, b) },
+                { => Graph.check(check, control) },
+                { selection, limited, symbols, callers, reaching =>
+                    ImpactHost.emit(emit, context, selection, limited, symbols, callers, reaching)
+                })
+        }
+    }
+}

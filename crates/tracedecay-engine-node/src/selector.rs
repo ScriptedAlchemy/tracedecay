@@ -21,7 +21,7 @@ use crate::declarations::{
     Anchor, Chunk, Directory, EvidenceTable, Layout, QueryWindow, RelationInput, Site, SymbolInfo,
 };
 use crate::facts::{File, Reference, Relation, Symbol};
-use crate::traversal::{Direction, Follow, Graph, GraphScope, Node, Report, Walk};
+use crate::traversal::{Direction, Follow, Graph, Node, Report, Walk};
 use crate::{
     Control,
     blood::{self, OrdinalSet},
@@ -430,7 +430,12 @@ impl GenerationIndex {
     pub(crate) fn location(&self, index: usize) -> Option<(&str, SourceSpan)> {
         let anchor = self.layout.anchor(index)?;
         Some((
-            &self.sealed.snapshot().files[anchor.file()].logical_path,
+            &self
+                .sealed
+                .snapshot()
+                .files
+                .get(anchor.file())?
+                .logical_path,
             anchor.span(),
         ))
     }
@@ -564,14 +569,7 @@ impl GenerationIndex {
             VISIT_LIMIT,
             control,
             |seeds, seeds_total| {
-                let graph = Graph::collect(
-                    self,
-                    Direction::Incoming,
-                    follow,
-                    None,
-                    GraphScope::Anchored,
-                    control,
-                )?;
+                let graph = Graph::collect(self, Direction::Incoming, follow, None, control)?;
                 graph.with_rows(control, |rows| {
                     rows.with_walk(
                         seeds.iter().map(|&id| Node::Symbol(id as usize)),

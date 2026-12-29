@@ -1,9 +1,9 @@
 //! The one breadth-first walk over a sealed generation.
 //!
-//! File impact and every project-code operation follow edges through this
-//! module, so they agree on which evidence is verified and in what order it
-//! is visited. Blood selects, stores, orders and walks the graph. This side
-//! names the view to open and hydrates the evidence IDs a walk returns.
+//! Every project-code operation follows edges through this module, so they
+//! agree on which evidence is verified and in what order it is visited.
+//! Blood selects, stores, orders and walks the graph. This side names the
+//! view to open and hydrates the evidence IDs a walk returns.
 
 mod bridge;
 
@@ -38,11 +38,6 @@ pub(crate) enum Follow {
     Calls,
     Dependencies,
     References(usize),
-}
-
-pub(crate) enum GraphScope {
-    Anchored,
-    Published,
 }
 
 #[derive(Clone, Copy)]
@@ -103,7 +98,6 @@ pub(crate) enum Report<'a> {
     To(Node),
     Reached { accounting: bool, total: usize },
     Tests(&'a [u64]),
-    Impact(&'a [u64]),
 }
 
 impl<'a> Report<'a> {
@@ -114,7 +108,6 @@ impl<'a> Report<'a> {
             Self::Reached { accounting, total } => (1 + u32::from(accounting), total as u64, &[]),
             Self::Tests(bits) => (3, 0, bits),
             Self::To(node) => (4, node.key(), &[]),
-            Self::Impact(bits) => (5, 0, bits),
             Self::Dependencies => (6, 0, &[]),
         }
     }
@@ -153,7 +146,6 @@ impl<'a> Graph<'a> {
         direction: Direction,
         follow: Follow,
         near: Option<usize>,
-        scope: GraphScope,
         control: &Control,
     ) -> Result<Self> {
         control.checkpoint()?;
@@ -170,7 +162,7 @@ impl<'a> Graph<'a> {
                 Follow::References(_) => 3,
             },
             incoming: direction == Direction::Incoming,
-            anchored: matches!(scope, GraphScope::Anchored),
+            anchored: true,
         };
         let mut state = GraphState::default();
         // SAFETY: all inputs belong to the borrowed generation. The state owns

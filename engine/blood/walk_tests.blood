@@ -8,7 +8,7 @@ priv fn report_case(kind: Report, bits: u64, cut: bool) -> bool {
     seen.insert(1, Discovery { parent: 0, edge: 17, hops: 1 })
     seen.insert(2, Discovery { parent: 0, edge: 23, hops: 1 })
     seen.insert(4, Discovery { parent: 2, edge: 29, hops: 2 })
-    let q = WalkRequest { mode: 0, depth: 2, budget: 4, total: 1, stop: 0, incoming: true, follow_imports: false }
+    let q = WalkRequest { depth: 2, budget: 4, total: 1, stop: 0, incoming: true, follow_imports: false }
     let empty = Vec.new<u64>()
     let answer = report_walk(kind, q, seen, cut, [bits], empty, empty, { => 1 },
         { truncated, count, visits, edges, paths, steps, direct =>
@@ -18,7 +18,7 @@ priv fn report_case(kind: Report, bits: u64, cut: bool) -> bool {
             let s = 0u64
             for id in 0..3 {
                 let marked = bits & (1u64 << id) != 0
-                if kind == .Reach || (kind == .Names && !cut && id < 2) || (kind == .Impact && marked) {
+                if kind == .Reach || (kind == .Names && !cut && id < 2) {
                     if v >= visits.len() || visits[v].key != id * 2 || visits[v].hops != id { return 0 }
                     v += 1
                 }
@@ -35,10 +35,10 @@ priv fn report_case(kind: Report, bits: u64, cut: bool) -> bool {
     answer == 1
 }
 
-test "walk reports separate accounting, impact, public reach and complete routes" {
+test "walk reports separate accounting, public reach and complete routes" {
     for bits in 0..8 {
         for cut in [false, true] {
-            for kind in [Report.Reach, Report.Names, Report.Impact, Report.Tests, Report.Path] {
+            for kind in [Report.Reach, Report.Names, Report.Tests, Report.Path] {
                 assert report_case(kind, bits, cut)
             }
         }
@@ -48,7 +48,7 @@ test "walk reports separate accounting, impact, public reach and complete routes
 test "cancellation and broken predecessor chains withhold the entire report" {
     let seen = Map.new<u64, Discovery>()
     seen.insert(2, Discovery { parent: 0, edge: 13, hops: 1 })
-    let q = WalkRequest { mode: 4, depth: 1, budget: 2, total: 1, stop: 2, incoming: false, follow_imports: false }
+    let q = WalkRequest { depth: 1, budget: 2, total: 1, stop: 2, incoming: false, follow_imports: false }
     let empty = Vec.new<u64>()
     for cancel in [false, true] {
         let called = false

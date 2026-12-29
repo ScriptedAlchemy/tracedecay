@@ -57,6 +57,11 @@ priv struct Adjacency {
 priv fn build_rows(count: u64, supply: (mut [u64]) -> u32, check: () -> u32) -> Option<Adjacency> {
     let keys = Vec.filled(count, 0u64)
     if count != 0 && supply(mut keys) != 1 { return .None }
+    index_rows(keys, check)
+}
+
+priv fn index_rows(keys: [u64], check: () -> u32) -> Option<Adjacency> {
+    let count = keys.len()
     let base = if count == 0 { 0u64 } else { keys[0] }
     let last = base
     for i in 0..count {
@@ -81,20 +86,23 @@ priv fn row_span(node: u64, base: u64, offsets: [u64]) -> Option<RowSpan> {
     .Some(RowSpan { start: offsets[node - base], end: offsets[node - base + 1] })
 }
 
+priv fn relation_rows(incoming: bool, pairs: [u64], selected: [u32], imports: [ImportLink],
+                      check: () -> u32) -> Option<Adjacency> {
+    let keys = Vec.filled(selected.len() + imports.len(), 0u64)
+    for i in 0..keys.len() {
+        if i % 1024 == 0 && check() == 0 { return .None }
+        let .Some(link) = evidence_link(i, pairs, selected, imports) else { return .None }
+        keys[i] = if incoming { link.target } else { link.source }
+    }
+    index_rows(keys, check)
+}
+
 @export("td_graph_query")
 pub fn graph_query(graph: GraphState, pairs: [u64], selected: [u32], imports: [ImportLink],
                    context: u64, check: u64, query: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph } {
-            let .Some(rows) = build_rows(selected.len() + imports.len(),
-                { mut keys =>
-                    for i in 0..keys.len() {
-                        if i % 1024 == 0 && Graph.check(check, context) == 0 { return 0 }
-                        let .Some(link) = evidence_link(i, pairs, selected, imports) else { return 0 }
-                        keys[i] = if graph.incoming { link.target } else { link.source }
-                    }
-                    1
-                },
+            let .Some(rows) = relation_rows(graph.incoming, pairs, selected, imports,
                 { => Graph.check(check, context) }) else { return 0 }
             Graph.query(query, context, rows.base, rows.offsets, mut rows.ids)
         }
@@ -131,7 +139,9 @@ requires seen.len() == 0
 ensures { r => r <= 2 }
 {
     // Map insertion order doubles as the breadth-first queue.
-    for seed in seeds {
+    for i in 0..seeds.len() {
+        if i % 1024 == 0 && check() == 0 { return 0 }
+        let seed = seeds[i]
         if !seen.contains(seed) { seen.insert(seed, Discovery { parent: seed, edge: std.u64.MAX, hops: 0 }) }
     }
     if seen.contains(stop) { return 1 }
@@ -141,6 +151,7 @@ ensures { r => r <= 2 }
         let end = seen.len()
         if start == end { break }
         for i in start..end {
+            if i % 1024 == 0 && check() == 0 { return 0 }
             let near = seen.keys_view()[i]
             let .Some(row) = row_span(near, base, offsets) else {
                 if check() == 0 { return 0 }
@@ -150,6 +161,7 @@ ensures { r => r <= 2 }
             let last = row.end
             if first > last || last > ids.len() || order(mut ids[first..last]) == 0 { return 0 }
             for position in first..last {
+                if position > first && (position - first) % 1024 == 0 && check() == 0 { return 0 }
                 let state = edge(ids[position], mut evidence)
                 if state == 2 { continue }
                 if state != 3 { return 0 }
