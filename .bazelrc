@@ -105,6 +105,8 @@ build:ci-windows --features=-fastbuild
 build:ci-windows --host_features=-fastbuild
 build:ci-windows --copt=/Od
 build:ci-windows --host_copt=/Od
+# Build scripts and procedural macros run only on the CI host.
+build:ci-windows --@rules_rust//rust/settings:extra_exec_rustc_flag=-Copt-level=0
 build:ci-windows --linkopt=/INCREMENTAL:NO
 build:ci-windows --host_linkopt=/INCREMENTAL:NO
 
