@@ -310,10 +310,15 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const graphPage = useMemo(() => Symbol(), [graphAddress, value, readGraph]);
   const [focus, setFocus] = useScopedState<{ page: symbol; path: string } | undefined>(scope, () => undefined);
   const focusedPath = focus?.page === graphPage ? focus.path : undefined;
-  const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators),
-    [replay, journey, owner, people, neighbors, discriminators]);
+  // Homes keep off the lots the landings hold. The landings are planned from the homes, so their lots come
+  // back one render later. They share the landings' scope, which is where those lots are remembered.
+  const [shore, hold] = useScopedState<string>(owned, () => '[]');
+  const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators,
+    new Set<number>(JSON.parse(shore))), [replay, journey, owner, people, neighbors, discriminators, shore]);
   const landings = useCheckoutLandings(owned, rechecking || survey?.error ? undefined : value, projectWork?.readMap,
     projectWork?.readWorktrees, housing.homes);
+  const landingLots = JSON.stringify(landings.gates.map(({ slot }) => slot).sort((a, b) => a - b));
+  useLayoutEffect(() => hold(landingLots), [hold, landingLots]);
   // The first census settles the estate. Homes on its shores may extend it later.
   const homeRows = useMemo(() => value ? Math.max(landNeeded({ directory, offset }, value, offset),
     ...[...housing.homes, ...landings.gates].map(({ slot }) => (homeParcel(slot).chunk + 1) * bandLanes)) : 0,
