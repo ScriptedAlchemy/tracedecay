@@ -1,0 +1,69 @@
+namespace engine
+
+// In `using typename Base::type;` the error can cover either `typename`
+// itself or the base name when the parser treats `typename` as a namespace.
+priv fn cpp_using(source: [u8], node: TSNode, mut edits: Vec<CppEdit>)
+needs { SyntaxWalkTree } {
+    if !recovery_kind(cpp_child(node, 0), "using") { return }
+    let next = cpp_child(node, 1)
+    let keyword = if cpp_error(next) {
+        if !recovery_kind(cpp_next(next), "qualified_identifier") { return }
+        next
+    } else {
+        if !recovery_kind(next, "qualified_identifier") ||
+           !recovery_kind(cpp_child(next, 2), "::") { return }
+        let base = cpp_child(next, 1)
+        if !cpp_error(base) || cpp_count(base) != 1 ||
+           !recovery_kind(cpp_child(base, 0), "identifier") { return }
+        let qualifier = cpp_child(next, 0)
+        if !recovery_kind(qualifier, "namespace_identifier") { return }
+        qualifier
+    }
+    if cpp_text(source, keyword) == "typename" { cpp_blank(keyword, mut edits) }
+}
+
+// A namespace-scope deleted function parses as a delete expression missing
+// its operand. Keep the declaration and blank both tokens together.
+priv fn cpp_deleted(node: TSNode, mut edits: Vec<CppEdit>)
+needs { SyntaxWalkTree } {
+    if cpp_count(node) != 3 || !recovery_kind(cpp_child(node, 0), "function_declarator") {
+        return
+    }
+    let assign = cpp_child(node, 1)
+    let value = cpp_child(node, 2)
+    if !recovery_kind(assign, "=") || !recovery_kind(value, "delete_expression") ||
+       cpp_count(value) != 2 || !cpp_missing(cpp_child(value, 1)) { return }
+    let keyword = cpp_child(value, 0)
+    if !recovery_kind(keyword, "delete") || !recovery_kind(cpp_parent(node), "declaration") ||
+       !recovery_kind(cpp_next(node), ";") { return }
+    cpp_blank(assign, mut edits)
+    cpp_blank(keyword, mut edits)
+}
+
+// In a template parameter such as ENABLE_IF(!cond), the parser treats the
+// macro as a function declarator and rejects the leading negation.
+priv fn cpp_negated(source: [u8], node: TSNode, mut edits: Vec<CppEdit>)
+needs { SyntaxWalkTree } {
+    let count = cpp_count(node)
+    if count == 0 { return }
+    let index: u32 = 0
+    while index < count {
+        if !recovery_kind(cpp_child(node, index), "!") { return }
+        index += 1
+    }
+    let list = cpp_parent(node)
+    if !recovery_kind(list, "parameter_list") || !recovery_kind(cpp_prev(node), "(") ||
+       !recovery_kind(cpp_next(node), "parameter_declaration") { return }
+    let declarator = cpp_parent(list)
+    if !recovery_kind(declarator, "abstract_function_declarator") &&
+       !recovery_kind(declarator, "function_declarator") { return }
+    let parameter = cpp_parent(declarator)
+    if !recovery_kind(parameter, "parameter_declaration") ||
+       !recovery_kind(cpp_parent(parameter), "template_parameter_list") { return }
+    let identifier = cpp_child(parameter, 0)
+    if !recovery_kind(identifier, "type_identifier") { return }
+    let name = cpp_text(source, identifier)
+    if cpp_macro_name(name) && (name == "ENABLE_IF" || name.ends_with("_ENABLE_IF")) {
+        cpp_blank(node, mut edits)
+    }
+}

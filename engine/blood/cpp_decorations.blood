@@ -1,0 +1,96 @@
+namespace engine
+
+priv fn cpp_function_wrappers(source: [u8], mut output: [u8], item: TSNode, following: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    // Both repairs can apply to the same function.
+    let decorated = cpp_decoration(source, mut output, item)
+    let paired = cpp_exception_pair(source, mut output, item, following)
+    decorated || paired
+}
+
+// The annotation occupied the return type slot. The entire error must
+// belong to a single, intact qualified type.
+priv fn cpp_decoration(source: [u8], mut output: [u8], item: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let api = cpp_child(item, 0)
+    if !recovery_kind(api, "type_identifier") { return false }
+    let name = cpp_text(source, api)
+    let suffix = "_API"
+    if !name.ends_with(suffix) || !cpp_macro_name(name[0..name.len() - suffix.len()]) {
+        return false
+    }
+    let second = cpp_child(item, 1)
+    let displaced = if recovery_kind(second, "type_qualifier") { cpp_child(item, 2) } else { second }
+    if !recovery_kind(displaced, "ERROR") { return false }
+    let qualified = cpp_child(displaced, 0)
+    if !recovery_kind(qualified, "qualified_identifier") || cpp_damaged(qualified) ||
+       cpp_start(displaced) != cpp_start(qualified) || cpp_end(displaced) != cpp_end(qualified) {
+        return false
+    }
+    grammar_blank(mut output, cpp_start(api), cpp_end(api))
+    true
+}
+
+// A namespace opener can occupy the return type slot instead, pushing
+// the matching API annotation into the qualified name before `const`.
+priv fn cpp_wrapped_decoration(source: [u8], mut output: [u8], first: TSNode, prefix: str)
+needs { SyntaxWalkTree } {
+    if !recovery_kind(first, "function_definition") { return }
+    let misplaced = cpp_child(first, 1)
+    if !recovery_kind(misplaced, "ERROR") { return }
+    let qualified = cpp_child(misplaced, 0)
+    if !recovery_kind(qualified, "qualified_identifier") { return }
+    let api = cpp_child(qualified, 0)
+    if !recovery_kind(api, "namespace_identifier") || cpp_text(source, api) != "${prefix}_API" {
+        return
+    }
+    let displaced = cpp_child(qualified, 1)
+    if !recovery_kind(displaced, "ERROR") || cpp_count(displaced) != 2 ||
+       cpp_text(source, cpp_child(displaced, 0)) != "const" ||
+       !recovery_kind(cpp_child(displaced, 1), "identifier") ||
+       !recovery_kind(cpp_child(qualified, 2), "::") { return }
+    grammar_blank(mut output, cpp_start(api), cpp_end(api))
+}
+
+// A missing initializer brace ends the function early, so the catch-all
+// parses as a sibling function. Validate both macros before editing either.
+priv fn cpp_exception_pair(source: [u8], mut output: [u8], item: TSNode, following: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    if !recovery_kind(following, "function_definition") { return false }
+    let statement = cpp_child(cpp_field(item, "body"), 1)
+    if !recovery_kind(statement, "expression_statement") { return false }
+    let literal = cpp_child(statement, 0)
+    if !recovery_kind(literal, "compound_literal_expression") { return false }
+    let attempt = cpp_child(literal, 0)
+    if !recovery_kind(attempt, "type_identifier") { return false }
+    let name = cpp_text(source, attempt)
+    let suffix = "_TRY"
+    if !name.ends_with(suffix) { return false }
+    let prefix = name[0..name.len() - suffix.len()]
+    if !cpp_macro_name(prefix) { return false }
+    let initializer = cpp_child(literal, 1)
+    if !recovery_kind(initializer, "initializer_list") { return false }
+    let count = cpp_count(initializer)
+    if count == 0 { return false }
+    let close = cpp_child(initializer, count - 1)
+    if !recovery_kind(close, "}") || !cpp_missing(close) { return false }
+
+    let declarator = cpp_child(following, 0)
+    if !recovery_kind(declarator, "function_declarator") { return false }
+    let handler = cpp_child(declarator, 0)
+    let params = cpp_child(declarator, 1)
+    if !recovery_kind(handler, "identifier") || cpp_text(source, handler) != "${prefix}_CATCH" ||
+       !recovery_kind(params, "parameter_list") || cpp_text(source, params) != "(...)" ||
+       !recovery_kind(cpp_child(following, 1), "compound_statement") { return false }
+    cpp_replace_keyword(mut output, attempt, "try")
+    cpp_replace_keyword(mut output, handler, "catch")
+    true
+}
+
+priv fn cpp_replace_keyword(mut output: [u8], token: TSNode, keyword: str)
+needs { SyntaxWalkTree } {
+    if output.len() == 0 { return }
+    let start = cpp_start(token)
+    for i in 0..keyword.len() { output[start + i] = keyword.byte(i) }
+    grammar_blank(mut output, start + keyword.len(), cpp_end(token))
+}

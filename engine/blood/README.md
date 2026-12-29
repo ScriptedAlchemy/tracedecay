@@ -414,12 +414,17 @@ lifetimes and unbounded cases.
 - [Incremental edits](minimal_edit.blood) stop at UTF-8 boundaries and
   report byte columns. Blood checks the [ordered edits](edit_validation.blood)
   against the evolving length and verifies [prepared source](source_shape.blood)
-  before Rust edits a copy of the retained tree.
-- For [C](recovery_c.blood), [Fortran](recovery_fortran.blood) and
-  [TypeScript](recovery_typescript.blood), Blood walks the damaged tree and
-  proposes a repair. Rust handles C++ repairs and decides whether to accept
-  the single retry. Blood checks all changed bytes for ASCII substitutions
-  that preserve line endings and identifies the last edit for the C++ check.
+  before Rust edits a copy of the retained tree. After reparsing, Blood
+  expands the edit and structural changes into [extraction ranges](extraction_ranges.blood),
+  including attached comments, annotations and same-line siblings. Rust
+  publishes the updated document only after range planning succeeds.
+- For [C](recovery_c.blood), [C++](recovery_cpp.blood),
+  [Fortran](recovery_fortran.blood) and [TypeScript](recovery_typescript.blood),
+  Blood walks the damaged tree and proposes a repair. Blood checks for
+  ASCII substitutions that preserve line endings before Rust retries once.
+  C++ can retain a corrected prefix when Blood verifies that the
+  [damaged suffix](recovery_suffix.blood) has the same top-level symbols and
+  byte ranges and Rust confirms that coverage remains partial.
 - [Nesting limits](syntax_walk.blood) use a Tree-sitter cursor to detect a
   child beyond the extractor limit. Only then does Rust copy the source for
   repair. Blood masks the affected subtrees in place, preserving byte offsets

@@ -1,0 +1,106 @@
+namespace engine
+
+@derive(Copy)
+priv struct CppEdit { at: u64, byte: u8 }
+
+priv fn cpp_blank(node: TSNode, mut edits: Vec<CppEdit>) needs { SyntaxWalkTree } {
+    for at in cpp_start(node)..cpp_end(node) {
+        edits.push(CppEdit { at, byte: ' ' })
+    }
+}
+
+// An earlier error can leave a branch parsed as an unknown directive.
+// Only whitespace between the hash and the exact branch name is allowed.
+priv fn cpp_orphan_branch(text: [u8]) -> bool {
+    if text.len() == 0 || text[0] != '#' { return false }
+    let start = token_trim_start(text, 1, text.len())
+    let name = token_word(text, TokenSpan { start, end: text.len() })
+    name == "if" || name == "elif"
+}
+
+priv fn cpp_collect(source: [u8], node: TSNode, kind: str, mut edits: Vec<CppEdit>)
+needs { SyntaxWalkTree } {
+    match kind {
+        "#if" | "#elif" => cpp_headers(source, node, mut edits),
+        "preproc_call" => {
+            let directive = cpp_child(node, 0)
+            if !recovery_kind(directive, "preproc_directive") { return }
+            let start = cpp_start(directive)
+            let end = cpp_end(directive)
+            if start <= end && end <= source.len() && cpp_orphan_branch(source[start..end]) {
+                cpp_headers(source, directive, mut edits)
+            }
+        },
+        "using_declaration" => cpp_using(source, node, mut edits),
+        "expression_statement" => cpp_keywords(source, node, mut edits),
+        "init_declarator" => cpp_deleted(node, mut edits),
+        "ERROR" => {
+            cpp_negated(source, node, mut edits)
+            if edits.is_empty() { cpp_statement(source, node, mut edits) }
+        },
+        _ => (),
+    }
+}
+
+// A wrapper or an earlier repair touching any byte takes precedence over
+// the entire site. Validate every substitution before writing the first.
+priv fn cpp_apply(source: [u8], mut output: [u8], edits: [CppEdit]) -> bool {
+    if edits.len() == 0 { return false }
+    for edit in edits {
+        if edit.at >= source.len() || output[edit.at] != source[edit.at] { return false }
+    }
+    for edit in edits { output[edit.at] = edit.byte }
+    true
+}
+
+@export("td_repair_cpp")
+pub fn td_repair_cpp(cursor: u64, source: [u8], mut output: [u8]) -> u32 {
+    if cursor == 0 || source.len() != output.len() { return 0 }
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree } {
+            let root = SyntaxWalkTree.current_node(cursor)
+            if root.id == 0 || cpp_end(root) > source.len() { return 0 }
+            let changed = cpp_wrappers(source, mut output, cursor)
+            let edits = Vec.new<CppEdit>()
+            loop {
+                let node = SyntaxWalkTree.current_node(cursor)
+                if node.id == 0 { return 0 }
+                let kind_node = node
+                let .Some(kind) = SyntaxWalkTree.node_type(move kind_node) else { return 0 }
+                let spelling = kind.to_str() catch {
+                    std.Malformed { .. } => return 0,
+                }
+                edits.clear()
+                cpp_collect(source, node, spelling, mut edits)
+                if cpp_apply(source, mut output, edits) { changed = true }
+                if cpp_damaged(node) && SyntaxWalkTree.first_child(cursor) { continue }
+                while !SyntaxWalkTree.next_sibling(cursor) {
+                    if !SyntaxWalkTree.parent(cursor) { return if changed { 2 } else { 1 } }
+                }
+            }
+        }
+    }
+}
+
+test "orphan conditional directives trim only after the hash" {
+    assert cpp_orphan_branch(std.bytes.of_str("#if"))
+    assert cpp_orphan_branch(std.bytes.of_str("#\t\u{2003}elif"))
+    assert !cpp_orphan_branch(std.bytes.of_str("#if "))
+    assert !cpp_orphan_branch(std.bytes.of_str("#ifdef"))
+    assert !cpp_orphan_branch(std.bytes.of_str("elif"))
+}
+
+test "a conflicting or out of range substitution rejects the whole C++ site" {
+    let source = std.bytes.of_str("ab")
+    let output = std.bytes.of_str("a_")
+    let edits = [CppEdit { at: 0, byte: ' ' }, CppEdit { at: 1, byte: ' ' }]
+    assert !cpp_apply(source, mut output, edits)
+    assert output[0] == 'a' && output[1] == '_'
+    edits[1].at = 2
+    assert !cpp_apply(source, mut output, edits)
+    assert output[0] == 'a' && output[1] == '_'
+    edits[1].at = 1
+    output[1] = 'b'
+    assert cpp_apply(source, mut output, edits)
+    assert output[0] == ' ' && output[1] == ' '
+}

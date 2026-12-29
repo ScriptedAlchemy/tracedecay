@@ -1,0 +1,142 @@
+namespace engine
+
+priv const EXTRACTION_RANGE_WORDS: u64 = 6
+
+@derive(Copy)
+priv struct ExtractionRange {
+    start: u32
+    end: u32
+    start_point: TSPoint
+    end_point: TSPoint
+}
+
+priv fn is_attached_leading_syntax(kind: str) -> bool {
+    match kind {
+        "annotation" | "attribute" | "attribute_item" | "block_comment" |
+        "comment" | "decorator" | "line_comment" | "marker_annotation" => true,
+        _ => false,
+    }
+}
+
+priv fn extraction_region(descendant: TSNode, root_id: u64) -> Option<ExtractionRange>
+needs { SyntaxWalkTree } {
+    let owner = descendant
+    loop {
+        let child = owner
+        let parent = SyntaxWalkTree.node_parent(move child)
+        if parent.id == 0 || parent.id == root_id { break }
+        owner = parent
+    }
+
+    let first = owner
+    loop {
+        let current = first
+        let previous = SyntaxWalkTree.node_prev_named(move current)
+        if previous.id == 0 { break }
+        let kind_node = previous
+        let .Some(kind) = SyntaxWalkTree.node_type(move kind_node) else { return .None }
+        let spelling = kind.to_str() catch {
+            std.Malformed { .. } => return .None,
+        }
+        if !is_attached_leading_syntax(spelling) { break }
+        first = previous
+    }
+
+    let last = owner
+    let owner_end = owner
+    let end_point = SyntaxWalkTree.node_end_point(move owner_end)
+    loop {
+        let current = last
+        let next = SyntaxWalkTree.node_next_named(move current)
+        if next.id == 0 { break }
+        let next_start = next
+        if SyntaxWalkTree.node_start_point(move next_start).row != end_point.row { break }
+        last = next
+        let next_end = next
+        end_point = SyntaxWalkTree.node_end_point(move next_end)
+    }
+
+    let first_start = first
+    .Some(ExtractionRange {
+        start: SyntaxWalkTree.node_start(move first),
+        end: SyntaxWalkTree.node_end(move last),
+        start_point: SyntaxWalkTree.node_start_point(move first_start),
+        end_point,
+    })
+}
+
+priv fn write_extraction_ranges(mut ranges: Vec<ExtractionRange>, mut output: [u64]) -> u64 {
+    ranges.sort_by { left, right =>
+        if left.start != right.start { left.start.cmp(right.start) }
+        else { left.end.cmp(right.end) }
+    }
+    let count = 0u64
+    for i in 0..ranges.len() {
+        let row = ranges[i]
+        if i > 0 && ranges[i - 1].start == row.start && ranges[i - 1].end == row.end {
+            continue
+        }
+        let offset = count * EXTRACTION_RANGE_WORDS
+        output[offset] = row.start.to_u64()
+        output[offset + 1] = row.end.to_u64()
+        output[offset + 2] = row.start_point.row.to_u64()
+        output[offset + 3] = row.start_point.column.to_u64()
+        output[offset + 4] = row.end_point.row.to_u64()
+        output[offset + 5] = row.end_point.column.to_u64()
+        count += 1
+    }
+    count
+}
+
+// Seed points are immaterial: both positions come from the expanded syntax.
+// The extra output row accommodates an edit with no structural change.
+@export("td_extraction_ranges")
+pub fn td_extraction_ranges(cursor: u64, length: u64, edit_start: u64, edit_end: u64,
+                            structural: [u64], mut output: [u64]) -> u64 {
+    if structural.len() % EXTRACTION_RANGE_WORDS != 0 ||
+       output.len() != structural.len() + EXTRACTION_RANGE_WORDS { return 0 }
+    if length == 0 { return 1 }
+    if cursor == 0 || length > std.u32.MAX.to_u64() { return 0 }
+
+    let seeds = output.len() / EXTRACTION_RANGE_WORDS
+    let ranges = Vec.with_capacity<ExtractionRange>(seeds)
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree } {
+            let root = SyntaxWalkTree.current_node(cursor)
+            if root.id == 0 { return 0 }
+            for i in 0..seeds {
+                let offset = i * EXTRACTION_RANGE_WORDS
+                let is_edit = offset == structural.len()
+                let start_byte = if is_edit { edit_start } else { structural[offset] }
+                let end_byte = if is_edit { edit_end } else { structural[offset + 1] }
+                let start = std.num.min(start_byte, length - 1)
+                let end = std.num.min(std.num.max(end_byte, start + 1), length)
+                let root_node = root
+                let node = SyntaxWalkTree.node_descendant(move root_node, start.to_u32(), end.to_u32())
+                if node.id == 0 { continue }
+                let .Some(expanded) = extraction_region(node, root.id) else { return 0 }
+                ranges.push(expanded)
+            }
+        }
+    }
+    write_extraction_ranges(mut ranges, mut output) + 1
+}
+
+test "extraction keeps distinct ends at one start and writes each span once" {
+    let wide = ExtractionRange {
+        start: 10, end: 22,
+        start_point: TSPoint { row: 1, column: 2 },
+        end_point: TSPoint { row: 3, column: 4 },
+    }
+    let narrow = wide
+    narrow.end = 13
+    narrow.end_point = TSPoint { row: 1, column: 5 }
+    let ranges = Vec.new<ExtractionRange>()
+    ranges.push(wide)
+    ranges.push(narrow)
+    ranges.push(wide)
+    let output = [0u64; 18]
+    assert write_extraction_ranges(mut ranges, mut output) == 2
+    let expected = [10u64, 13, 1, 2, 1, 5, 10, 22, 1, 2, 3, 4]
+    for i in 0..expected.len() { assert output[i] == expected[i] }
+}

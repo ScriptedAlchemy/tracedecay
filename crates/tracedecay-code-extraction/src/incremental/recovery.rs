@@ -4,11 +4,15 @@ use tree_sitter::{Tree, TreeCursor, ffi::TSTreeCursor};
 
 use crate::incremental::ParseError;
 
-mod cpp;
-mod macros;
-
 unsafe extern "C" {
     fn td_repair_c(
+        cursor: *mut TSTreeCursor,
+        source: *const u8,
+        source_len: usize,
+        output: *mut u8,
+        output_len: usize,
+    ) -> u32;
+    fn td_repair_cpp(
         cursor: *mut TSTreeCursor,
         source: *const u8,
         source_len: usize,
@@ -36,6 +40,11 @@ unsafe extern "C" {
         candidate_len: usize,
         last: *mut u64,
         last_len: usize,
+    ) -> u32;
+    fn td_unchanged_damaged_suffix(
+        original: *mut TSTreeCursor,
+        repaired: *mut TSTreeCursor,
+        last_edit: u64,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -72,7 +81,7 @@ fn repair_with_cursor(
 
 /// Only ASCII substitutions preserving every line ending may be retried.
 /// The final changed byte also bounds the damaged suffix check for C++.
-fn recovery_shape(source: &[u8], candidate: &[u8]) -> Result<Option<usize>, ParseError> {
+fn recovery_shape(source: &[u8], candidate: &[u8]) -> Result<Option<u64>, ParseError> {
     let mut last = u64::MAX;
     // SAFETY: Both slices and the single writable index live through the call.
     let (status, trap) = unsafe {
@@ -87,7 +96,7 @@ fn recovery_shape(source: &[u8], candidate: &[u8]) -> Result<Option<usize>, Pars
         (status, blood_last_trap_code())
     };
     match (status, trap) {
-        (1, 0) if last < source.len() as u64 => Ok(Some(last as usize)),
+        (1, 0) if last < source.len() as u64 => Ok(Some(last)),
         (2 | 3, 0) => Ok(None),
         _ => Err(ParseError::RecoveryFailed { status, trap }),
     }
@@ -133,35 +142,29 @@ impl Grammar {
         tree: Tree,
         parse: impl FnOnce(&str) -> Result<Tree, ParseError>,
     ) -> Result<(Tree, bool), ParseError> {
+        let repair: Repair = match self {
+            Self::C => td_repair_c,
+            Self::Cpp => td_repair_cpp,
+            Self::Fortran => td_repair_fortran,
+            Self::TypeScript => td_repair_typescript,
+            _ => return Ok((tree, false)),
+        };
         // Finding a node's parent recurses once per level above it, so a repair
         // may only read a tree within the limit.
-        if !tree.root_node().has_error()
-            || !matches!(self, Self::C | Self::Cpp | Self::TypeScript | Self::Fortran)
-            || crate::depth::is_too_deep(&tree)?
-        {
+        if !tree.root_node().has_error() || crate::depth::is_too_deep(&tree)? {
             return Ok((tree, false));
         }
         let bytes = source.as_bytes();
         let mut output = bytes.to_vec();
-        let changed = match self {
-            Self::C => repair_with_cursor(td_repair_c, &tree, bytes, &mut output)?,
-            Self::Fortran => repair_with_cursor(td_repair_fortran, &tree, bytes, &mut output)?,
-            Self::TypeScript => {
-                repair_with_cursor(td_repair_typescript, &tree, bytes, &mut output)?
-            }
-            Self::Cpp => {
-                let wrappers = macros::repair(source, &tree, &mut output);
-                cpp::repair(source, &tree, &mut output) || wrappers
-            }
-            _ => false,
-        };
-        if changed && let Some(last_edit) = recovery_shape(bytes, &output)? {
+        if repair_with_cursor(repair, &tree, bytes, &mut output)?
+            && let Some(last_edit) = recovery_shape(bytes, &output)?
+        {
             let candidate = std::str::from_utf8(&output)
                 .map_err(|_| ParseError::PreparedSourceShapeMismatch)?;
             let repaired = parse(candidate)?;
             if !repaired.root_node().has_error()
                 || (matches!(self, Self::Cpp)
-                    && unchanged_damaged_suffix(&tree, &repaired, last_edit))
+                    && unchanged_damaged_suffix(&tree, &repaired, last_edit)?)
             {
                 return Ok((repaired, true));
             }
@@ -173,22 +176,25 @@ impl Grammar {
 // An unrelated error later in the file must not attach a namespace marker
 // to the next declaration. Keep the corrected prefix only if all remaining
 // damaged top-level items match the original suffix and coverage stays partial.
-fn unchanged_damaged_suffix(original: &Tree, repaired: &Tree, last_edit: usize) -> bool {
-    let before = original.root_node();
-    let after = repaired.root_node();
-    let mut old_cursor = before.walk();
-    let mut new_cursor = after.walk();
-    let mut original_errors = before
-        .children(&mut old_cursor)
-        .filter(|n| n.has_error() && n.start_byte() > last_edit);
-    for item in after.children(&mut new_cursor).filter(|n| n.has_error()) {
-        let Some(old) = original_errors.next() else {
-            return false;
-        };
-        if old.kind_id() != item.kind_id() || old.byte_range() != item.byte_range() {
-            return false;
-        }
+fn unchanged_damaged_suffix(
+    original: &Tree,
+    repaired: &Tree,
+    last_edit: u64,
+) -> Result<bool, ParseError> {
+    let mut before = original.walk().into_raw();
+    let mut after = repaired.walk().into_raw();
+    // SAFETY: Each tree outlives its independent cursor. Blood only borrows
+    // them for this call, and Rust reclaims both even when Blood traps.
+    let (status, trap) = unsafe {
+        let status = td_unchanged_damaged_suffix(&mut before, &mut after, last_edit);
+        let trap = blood_last_trap_code();
+        drop(TreeCursor::from_raw(before));
+        drop(TreeCursor::from_raw(after));
+        (status, trap)
+    };
+    match (status, trap) {
+        (1, 0) => Ok(false),
+        (2, 0) => Ok(crate::parsed_extraction::syntax_recovery(repaired).unrecovered_sites > 0),
+        _ => Err(ParseError::RecoveryFailed { status, trap }),
     }
-    original_errors.next().is_none()
-        && crate::parsed_extraction::syntax_recovery(repaired).unrecovered_sites > 0
 }

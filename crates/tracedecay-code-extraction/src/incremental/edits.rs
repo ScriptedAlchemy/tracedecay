@@ -1,10 +1,13 @@
-//! Blood reads and writes one edit as nine consecutive native words.
+//! Blood borrows edits and changed ranges as contiguous native words.
 
 use std::mem::offset_of;
 
-use super::{ParseError, ParseInputEdit, ParsePoint};
+use tree_sitter::{Tree, TreeCursor, ffi::TSTreeCursor};
+
+use super::{ParseChangedRange, ParseError, ParseInputEdit, ParsePoint};
 
 const EDIT_WORDS: usize = 9;
+const RANGE_WORDS: usize = 6;
 
 const _: () = {
     const WORD: usize = size_of::<u64>();
@@ -20,6 +23,12 @@ const _: () = {
     assert!(offset_of!(ParseInputEdit, start_position) == 3 * WORD);
     assert!(offset_of!(ParseInputEdit, old_end_position) == 5 * WORD);
     assert!(offset_of!(ParseInputEdit, new_end_position) == 7 * WORD);
+    assert!(size_of::<ParseChangedRange>() == RANGE_WORDS * WORD);
+    assert!(align_of::<ParseChangedRange>() == align_of::<u64>());
+    assert!(offset_of!(ParseChangedRange, start_byte) == 0);
+    assert!(offset_of!(ParseChangedRange, end_byte) == WORD);
+    assert!(offset_of!(ParseChangedRange, start_position) == 2 * WORD);
+    assert!(offset_of!(ParseChangedRange, end_position) == 4 * WORD);
 };
 
 unsafe extern "C" {
@@ -45,6 +54,16 @@ unsafe extern "C" {
         result: *mut u64,
         result_len: usize,
     ) -> u32;
+    fn td_extraction_ranges(
+        cursor: *mut TSTreeCursor,
+        length: u64,
+        edit_start: u64,
+        edit_end: u64,
+        structural: *const u64,
+        structural_len: usize,
+        output: *mut u64,
+        output_len: usize,
+    ) -> u64;
     fn blood_last_trap_code() -> i32;
 }
 
@@ -122,4 +141,48 @@ pub(super) fn validate_edits(
         }),
         _ => Err(ParseError::EditPlanFailed { status, trap }),
     }
+}
+
+pub(super) fn extraction_ranges(
+    tree: &Tree,
+    source_len: usize,
+    edit: &ParseInputEdit,
+    structural: &[ParseChangedRange],
+) -> Result<Vec<ParseChangedRange>, ParseError> {
+    // Each structural range and the source edit can produce at most one region.
+    let origin = ParsePoint { row: 0, column: 0 };
+    let mut output = vec![
+        ParseChangedRange {
+            start_byte: 0,
+            end_byte: 0,
+            start_position: origin,
+            end_position: origin,
+        };
+        structural.len() + 1
+    ];
+    let mut cursor = tree.walk().into_raw();
+    // SAFETY: The layout checks above ensure six aligned words per range with
+    // no padding. Blood borrows the cursor and both disjoint buffers only for
+    // this call. Every output bit pattern is valid, including after a trap.
+    let (status, trap) = unsafe {
+        let status = td_extraction_ranges(
+            &mut cursor,
+            source_len as u64,
+            edit.start_byte as u64,
+            edit.new_end_byte as u64,
+            structural.as_ptr().cast(),
+            structural.len() * RANGE_WORDS,
+            output.as_mut_ptr().cast(),
+            output.len() * RANGE_WORDS,
+        );
+        let trap = blood_last_trap_code();
+        drop(TreeCursor::from_raw(cursor));
+        (status, trap)
+    };
+    // Blood reserves zero for failure and returns the range count plus one.
+    if trap != 0 || status == 0 || status > output.len() as u64 + 1 {
+        return Err(ParseError::ExtractionRangesFailed { status, trap });
+    }
+    output.truncate((status - 1) as usize);
+    Ok(output)
 }

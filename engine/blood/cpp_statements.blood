@@ -1,0 +1,60 @@
+namespace engine
+
+// A type keyword in a test name leaves a call missing its semicolon and
+// a separate block. Validate both arguments before renaming either one.
+priv fn cpp_keywords(source: [u8], node: TSNode, mut edits: Vec<CppEdit>)
+needs { SyntaxWalkTree } {
+    if cpp_count(node) != 2 || !cpp_in_scope(node) { return }
+    let call = cpp_child(node, 0)
+    let terminator = cpp_child(node, 1)
+    if !recovery_kind(call, "call_expression") || !recovery_kind(terminator, ";") ||
+       !cpp_missing(terminator) || !recovery_kind(cpp_next(node), "compound_statement") {
+        return
+    }
+    let callee = cpp_field(call, "function")
+    if !recovery_kind(callee, "identifier") { return }
+    let name = cpp_text(source, callee)
+    if !cpp_macro_name(name) || !name.split("_").contains("TEST") { return }
+
+    let arguments = cpp_field(call, "arguments")
+    if cpp_named_count(arguments) != 2 { return }
+    let first = cpp_named(arguments, 0)
+    let second = cpp_named(arguments, 1)
+    if !recovery_kind(first, "identifier") || !recovery_kind(second, "identifier") { return }
+    for argument in [first, second] {
+        let word = cpp_text(source, argument)
+        if word == "class" || word == "enum" || word == "struct" ||
+           word == "typename" || word == "union" {
+            edits.push(CppEdit { at: cpp_start(argument), byte: '_' })
+        }
+    }
+}
+
+// A directive hides the rest of its line, so only recover a standalone
+// diagnostic pragma with the complete wrapper shape.
+priv fn cpp_statement(source: [u8], node: TSNode, mut edits: Vec<CppEdit>)
+needs { SyntaxWalkTree } {
+    if cpp_count(node) != 5 || !cpp_in_scope(node) { return }
+    let name = cpp_child(node, 0)
+    let directive = cpp_child(node, 2)
+    let flag = cpp_child(node, 3)
+    if !recovery_kind(name, "identifier") || !recovery_kind(cpp_child(node, 1), "(") ||
+       !recovery_kind(directive, "parameter_declaration") || !recovery_kind(flag, "string_literal") ||
+       !recovery_kind(cpp_child(node, 4), ")") || cpp_damaged(directive) || cpp_damaged(flag) {
+        return
+    }
+    let text = cpp_text(source, name)
+    if !cpp_macro_name(text) || !text.split("_").contains("PRAGMA") { return }
+    let action = cpp_text(source, directive)
+    if action != "diagnostic ignored" && action != "diagnostic warning" &&
+       action != "diagnostic error" { return }
+    if !cpp_text(source, flag).starts_with("\"-W") { return }
+
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    if start > end || end > source.len() { return }
+    let line_end = grammar_line_end(source, start)
+    if end > line_end || !cpp_whitespace(source, recovery_line_start(source, start), start) ||
+       !cpp_whitespace(source, end, line_end) { return }
+    edits.push(CppEdit { at: cpp_start(name), byte: '#' })
+}

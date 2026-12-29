@@ -24,7 +24,7 @@ pub(crate) mod native;
 pub(crate) use native::Grammar as ParseGrammar;
 pub(crate) mod recovery;
 
-use self::edits::{minimal_edit, validate_edits, validate_prepared_source};
+use self::edits::{extraction_ranges, minimal_edit, validate_edits, validate_prepared_source};
 
 /// Default per-document source bound. It matches the LSP overlay hard limit.
 pub const DEFAULT_MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
@@ -174,6 +174,7 @@ impl From<ParseInputEdit> for InputEdit {
 
 /// One bounded Tree-sitter changed range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
 pub struct ParseChangedRange {
     pub start_byte: usize,
     pub end_byte: usize,
@@ -294,6 +295,8 @@ pub enum ParseError {
     GrammarFitFailed { status: u32, trap: i32 },
     #[error("Blood edit planning failed (status {status}, trap {trap})")]
     EditPlanFailed { status: u32, trap: i32 },
+    #[error("Blood extraction range planning failed (status {status}, trap {trap})")]
+    ExtractionRangesFailed { status: u64, trap: i32 },
     #[error("Blood syntax recovery failed (status {status}, trap {trap})")]
     RecoveryFailed { status: u32, trap: i32 },
     #[error("Tree-sitter did not produce a syntax tree")]
@@ -565,10 +568,14 @@ impl RetainedParseDocument {
                     end_position: range.end_point.into(),
                 })
                 .collect::<Vec<_>>();
-            let extraction_ranges =
-                extraction_ranges(&parsed.tree, &new_source, &source_edit, &changed_ranges);
-            (changed_ranges, extraction_ranges)
-        });
+            extraction_ranges(
+                &parsed.tree,
+                new_source.len(),
+                &source_edit,
+                &changed_ranges,
+            )
+            .map(|ranges| (changed_ranges, ranges))
+        })?;
         let next_epoch = self.state_epoch.saturating_add(1);
         let report = report_for(
             ParseReuse::Incremental,
@@ -840,81 +847,6 @@ fn point_at(source: &str, byte: usize) -> ParsePoint {
     ParsePoint { row, column }
 }
 
-fn extraction_ranges(
-    tree: &Tree,
-    source: &str,
-    edit: &ParseInputEdit,
-    structural: &[ParseChangedRange],
-) -> Vec<ParseChangedRange> {
-    if source.is_empty() {
-        return Vec::new();
-    }
-    let mut seeds = structural.to_vec();
-    seeds.push(ParseChangedRange {
-        start_byte: edit.start_byte.min(source.len()),
-        end_byte: edit.new_end_byte.min(source.len()),
-        start_position: edit.start_position,
-        end_position: edit.new_end_position,
-    });
-    let root = tree.root_node();
-    let mut expanded = seeds
-        .into_iter()
-        .filter_map(|range| {
-            let start = range.start_byte.min(source.len().saturating_sub(1));
-            let end = range
-                .end_byte
-                .max(start.saturating_add(1))
-                .min(source.len());
-            let mut node = root.descendant_for_byte_range(start, end)?;
-            while let Some(parent) = node.parent() {
-                if parent.id() == root.id() {
-                    break;
-                }
-                node = parent;
-            }
-            let mut region_start = node;
-            while let Some(previous) = region_start.prev_named_sibling() {
-                if !is_attached_leading_syntax(previous.kind()) {
-                    break;
-                }
-                region_start = previous;
-            }
-            let mut region_end = node;
-            while let Some(next) = region_end.next_named_sibling() {
-                if next.start_position().row != region_end.end_position().row {
-                    break;
-                }
-                region_end = next;
-            }
-            Some(ParseChangedRange {
-                start_byte: region_start.start_byte(),
-                end_byte: region_end.end_byte(),
-                start_position: region_start.start_position().into(),
-                end_position: region_end.end_position().into(),
-            })
-        })
-        .collect::<Vec<_>>();
-    expanded.sort_by_key(|range| (range.start_byte, range.end_byte));
-    expanded.dedup_by(|left, right| {
-        left.start_byte == right.start_byte && left.end_byte == right.end_byte
-    });
-    expanded
-}
-
-fn is_attached_leading_syntax(kind: &str) -> bool {
-    matches!(
-        kind,
-        "annotation"
-            | "attribute"
-            | "attribute_item"
-            | "block_comment"
-            | "comment"
-            | "decorator"
-            | "line_comment"
-            | "marker_annotation"
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn report_for(
     reuse: ParseReuse,
@@ -1065,6 +997,28 @@ mod tests {
         assert!(matches!(parsed, Err(ParseError::WorkLimit)));
         let tree = parse_fresh(parser, "rust", &source).unwrap();
         assert_eq!(tree.root_node().end_byte(), source.len());
+    }
+
+    #[cfg(any(feature = "medium-grammars", feature = "large-grammars"))]
+    #[test]
+    fn rejected_range_length_leaves_the_tree_available_for_expansion() {
+        let grammar = ts_provider::try_grammar("rust").unwrap();
+        let source = "fn a() {}\n  fn b() {}";
+        let tree = parse_fresh(ParseGrammar::new("rust", grammar), "rust", source).unwrap();
+        let edit = minimal_edit("fn a() {}\n  fn c() {}", source).unwrap();
+        assert_eq!(
+            extraction_ranges(&tree, u32::MAX as usize + 1, &edit, &[]),
+            Err(ParseError::ExtractionRangesFailed { status: 0, trap: 0 })
+        );
+        assert_eq!(
+            extraction_ranges(&tree, source.len(), &edit, &[]).unwrap(),
+            [ParseChangedRange {
+                start_byte: 12,
+                end_byte: source.len(),
+                start_position: ParsePoint { row: 1, column: 2 },
+                end_position: ParsePoint { row: 1, column: 11 },
+            }]
+        );
     }
 
     #[test]

@@ -6,8 +6,11 @@ Package {
     ffi: Ffi { symbols: ["td_*", "malloc", "calloc", "realloc", "free", "ts_language_abi_version", "ts_language_is_parseable", "ts_parser_set_language", "ts_parser_new", "ts_parser_delete", "ts_parser_set_included_ranges", "ts_parser_parse_with_options", "ts_tree_delete",
         "ts_tree_cursor_current_node", "ts_tree_cursor_current_field_id", "ts_tree_cursor_current_field_name",
         "ts_tree_cursor_goto_first_child", "ts_tree_cursor_goto_next_sibling", "ts_tree_cursor_goto_parent",
-        "ts_node_is_named", "ts_node_is_missing", "ts_node_type", "ts_node_start_byte", "ts_node_end_byte",
+        "ts_node_is_named", "ts_node_is_missing", "ts_node_type", "ts_node_start_point", "ts_node_end_point", "ts_node_start_byte", "ts_node_end_byte",
         "ts_node_is_error", "ts_node_has_error", "ts_node_child_count", "ts_node_child",
+        "ts_node_named_child_count", "ts_node_named_child", "ts_node_child_by_field_name",
+        "ts_node_symbol", "ts_node_descendant_for_byte_range",
         "ts_node_parent", "ts_node_prev_sibling", "ts_node_next_sibling",
+        "ts_node_prev_named_sibling", "ts_node_next_named_sibling",
         "@indirect", "fma", "log1p", "pow", "round"] }
 }

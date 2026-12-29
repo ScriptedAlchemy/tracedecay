@@ -469,6 +469,45 @@ fn session_overlay_reuses_only_within_exact_scope_and_document_identity() {
 }
 
 #[test]
+fn changed_region_includes_attached_syntax_and_same_line_siblings_once() {
+    let before = "fn a() {}\r\n  // café\r\n  #[inline]\r\n  fn f() {} fn g() {}\r\nfn z() {}";
+    let after = before.replace("fn f()", "async fn fé()");
+    let (mut document, _) = RetainedParseDocument::open(
+        identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
+        "rust",
+        before,
+        ParseLimits::default(),
+    )
+    .unwrap();
+    let report = document
+        .reparse(
+            identity("commit-b", "tree-b", RepositoryDirtyStateV1::Dirty),
+            after.as_str(),
+        )
+        .unwrap();
+    assert_eq!(report.reuse, ParseReuse::Incremental);
+    assert!(!report.changed_ranges.is_empty());
+    let [range] = report.extraction_ranges.as_slice() else {
+        panic!(
+            "expected one expanded range, got {:?}",
+            report.extraction_ranges
+        );
+    };
+    assert_eq!(
+        &after[range.start_byte..range.end_byte],
+        "// café\r\n  #[inline]\r\n  async fn fé() {} fn g() {}"
+    );
+    assert_eq!(range.start_position, ParsePoint { row: 1, column: 2 });
+    assert_eq!(
+        range.end_position,
+        ParsePoint {
+            row: 3,
+            column: "  async fn fé() {} fn g() {}".len(),
+        }
+    );
+}
+
+#[test]
 fn canonical_reextraction_visits_only_changed_top_level_syntax() {
     let before = "fn unchanged() -> u32 { 1 }\n\nfn edited() -> u32 { 2 }\n";
     let after = "fn unchanged() -> u32 { 1 }\n\nasync fn edited() -> u32 { 2 }\n";

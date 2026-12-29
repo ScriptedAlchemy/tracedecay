@@ -1,0 +1,114 @@
+namespace engine
+
+priv struct CppNamespaceMarker {
+    item: TSNode
+    token: TSNode
+    prefix: str
+    begin: bool
+}
+
+// Specifiers can separate the marker from the displaced return type.
+// Only the error immediately before the first declarator counts.
+priv fn cpp_has_displaced_return_after_specifiers(item: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let count = cpp_count(item)
+    let index: u32 = 0
+    while index < count {
+        if recovery_kind(cpp_child(item, index), "function_declarator") {
+            return index > 0 && cpp_error(cpp_child(item, index - 1))
+        }
+        index += 1
+    }
+    false
+}
+
+priv fn cpp_marker_shape(source: [u8], item: TSNode, token: TSNode, closing: bool) -> bool
+needs { SyntaxWalkTree } {
+    let second = cpp_child(item, 1)
+    if recovery_kind(token, "identifier") {
+        return recovery_kind(item, "expression_statement") &&
+               recovery_kind(second, ";") && cpp_missing(second)
+    }
+    if recovery_kind(item, "ERROR") { return recovery_kind(second, "template") }
+    let function = recovery_kind(item, "function_definition")
+    if !function && !recovery_kind(item, "declaration") { return false }
+    if cpp_error(second) { return true }
+    if !closing { return false }
+    if cpp_has_displaced_return_after_specifiers(item) { return true }
+
+    // A closing marker can become the return type of a following test macro.
+    if !function || !recovery_kind(second, "function_declarator") { return false }
+    let ident = cpp_child(second, 0)
+    recovery_kind(ident, "identifier") && cpp_macro_name(cpp_text(source, ident))
+}
+
+priv fn cpp_namespace_marker(source: [u8], item: TSNode) -> Option<CppNamespaceMarker>
+needs { SyntaxWalkTree } {
+    let token = cpp_child(item, 0)
+    if !recovery_kind(token, "identifier") && !recovery_kind(token, "type_identifier") {
+        return .None
+    }
+    let name = cpp_text(source, token)
+    let begin = name.ends_with("_BEGIN_NAMESPACE")
+    if !begin && !name.ends_with("_END_NAMESPACE") { return .None }
+    let suffix = if begin { "_BEGIN_NAMESPACE" } else { "_END_NAMESPACE" }
+    let prefix = name[0..name.len() - suffix.len()]
+    if !cpp_macro_name(prefix) { return .None }
+    let start = cpp_start(token)
+    let end = cpp_end(token)
+    if !cpp_whitespace(source, recovery_line_start(source, start), start) ||
+       !cpp_whitespace(source, end, grammar_line_end(source, end)) ||
+       !cpp_marker_shape(source, item, token, !begin) { return .None }
+    .Some(CppNamespaceMarker { item, token, prefix: prefix.clone(), begin })
+}
+
+// Visit wide scopes in cursor order. A conditional branch saves the outer
+// opener so a closing marker can only pair with a sibling in its own scope.
+// Return the borrowed cursor to the root for the token repair pass.
+priv fn cpp_wrappers(source: [u8], mut output: [u8], cursor: u64) -> bool
+needs { SyntaxWalkTree } {
+    if !SyntaxWalkTree.first_child(cursor) { return false }
+    let changed = false
+    let outer = Vec.new<Option<CppNamespaceMarker>>()
+    let opening: Option<CppNamespaceMarker> = .None
+    loop {
+        let item = SyntaxWalkTree.current_node(cursor)
+        let named = item
+        if SyntaxWalkTree.node_named(move named) {
+            if cpp_damaged(item) {
+                if recovery_kind(item, "preproc_if") || recovery_kind(item, "preproc_ifdef") ||
+                   recovery_kind(item, "preproc_else") || recovery_kind(item, "preproc_elif") {
+                    if SyntaxWalkTree.first_child(cursor) {
+                        outer.push(move opening)
+                        opening = .None
+                        continue
+                    }
+                } else if recovery_kind(item, "function_definition") {
+                    let current = item
+                    let following = SyntaxWalkTree.node_next_named(move current)
+                    if cpp_function_wrappers(source, mut output, item, following) {
+                        changed = true
+                    }
+                }
+            }
+
+            if cpp_namespace_marker(source, item) is .Some(marker) {
+                if marker.begin {
+                    opening = .Some(move marker)
+                } else {
+                    if opening is .Some(first) && first.prefix == marker.prefix {
+                        cpp_wrapped_decoration(source, mut output, first.item, first.prefix)
+                        grammar_blank(mut output, cpp_start(first.token), cpp_end(first.token))
+                        grammar_blank(mut output, cpp_start(marker.token), cpp_end(marker.token))
+                        changed = true
+                    }
+                    opening = .None
+                }
+            }
+        }
+        while !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return changed }
+            opening = outer.pop() catch { std.NotFound { .. } => return changed, }
+        }
+    }
+}

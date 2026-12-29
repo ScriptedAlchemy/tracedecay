@@ -1,0 +1,40 @@
+namespace engine
+
+// The repaired tree has not passed the depth check. Walk only root children
+// with the two borrowed cursors, including anonymous and missing tokens.
+@export("td_unchanged_damaged_suffix")
+pub fn td_unchanged_damaged_suffix(original: u64, repaired: u64, last_edit: u64) -> u32 {
+    if original == 0 || repaired == 0 || original == repaired { return 0 }
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree } {
+            let has_old = SyntaxWalkTree.first_child(original)
+            let has_new = SyntaxWalkTree.first_child(repaired)
+            loop {
+                // Only the original may have damaged items in the edited prefix.
+                while has_old {
+                    let node = SyntaxWalkTree.current_node(original)
+                    if node.id == 0 { return 0 }
+                    if cpp_damaged(node) && cpp_start(node) > last_edit { break }
+                    has_old = SyntaxWalkTree.next_sibling(original)
+                }
+                while has_new {
+                    let node = SyntaxWalkTree.current_node(repaired)
+                    if node.id == 0 { return 0 }
+                    if cpp_damaged(node) { break }
+                    has_new = SyntaxWalkTree.next_sibling(repaired)
+                }
+                if has_old != has_new { return 1 }
+                if !has_old { return 2 }
+
+                let before = SyntaxWalkTree.current_node(original)
+                let after = SyntaxWalkTree.current_node(repaired)
+                if cpp_start(before) != cpp_start(after) || cpp_end(before) != cpp_end(after) ||
+                   SyntaxWalkTree.node_symbol(move before) != SyntaxWalkTree.node_symbol(move after) {
+                    return 1
+                }
+                has_old = SyntaxWalkTree.next_sibling(original)
+                has_new = SyntaxWalkTree.next_sibling(repaired)
+            }
+        }
+    }
+}

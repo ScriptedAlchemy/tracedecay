@@ -12,7 +12,15 @@ priv struct TSNode {
     tree: u64
 }
 
+@repr(C) @derive(Copy)
+priv struct TSPoint {
+    row: u32
+    column: u32
+}
+
 extern service SyntaxWalkTree {
+    priv fn node_start_point(move node: TSNode) -> TSPoint = "ts_node_start_point";
+    priv fn node_end_point(move node: TSNode) -> TSPoint = "ts_node_end_point";
     priv fn current_node(cursor: u64) -> TSNode = "ts_tree_cursor_current_node";
     priv fn current_field_id(cursor: u64) -> u16 = "ts_tree_cursor_current_field_id";
     priv fn current_field_name(cursor: u64) -> Option<std.ffi.CStr> = "ts_tree_cursor_current_field_name";
@@ -22,15 +30,22 @@ extern service SyntaxWalkTree {
     priv fn node_named(move node: TSNode) -> bool = "ts_node_is_named";
     priv fn node_missing(move node: TSNode) -> bool = "ts_node_is_missing";
     priv fn node_type(move node: TSNode) -> Option<std.ffi.CStr> = "ts_node_type";
+    priv fn node_symbol(move node: TSNode) -> u16 = "ts_node_symbol";
     priv fn node_start(move node: TSNode) -> u32 = "ts_node_start_byte";
     priv fn node_end(move node: TSNode) -> u32 = "ts_node_end_byte";
     priv fn node_error(move node: TSNode) -> bool = "ts_node_is_error";
     priv fn node_has_error(move node: TSNode) -> bool = "ts_node_has_error";
     priv fn node_child_count(move node: TSNode) -> u32 = "ts_node_child_count";
     priv fn node_child(move node: TSNode, index: u32) -> TSNode = "ts_node_child";
+    priv fn node_named_count(move node: TSNode) -> u32 = "ts_node_named_child_count";
+    priv fn node_named_child(move node: TSNode, index: u32) -> TSNode = "ts_node_named_child";
+    priv fn node_field(move node: TSNode, @ptr name: [u8], length: u32) -> TSNode = "ts_node_child_by_field_name";
+    priv fn node_descendant(move node: TSNode, start: u32, end: u32) -> TSNode = "ts_node_descendant_for_byte_range";
     priv fn node_parent(move node: TSNode) -> TSNode = "ts_node_parent";
     priv fn node_previous(move node: TSNode) -> TSNode = "ts_node_prev_sibling";
     priv fn node_next(move node: TSNode) -> TSNode = "ts_node_next_sibling";
+    priv fn node_prev_named(move node: TSNode) -> TSNode = "ts_node_prev_named_sibling";
+    priv fn node_next_named(move node: TSNode) -> TSNode = "ts_node_next_named_sibling";
 }
 
 priv fn recovery_kind(node: TSNode, expected: str) -> bool needs { SyntaxWalkTree } {
