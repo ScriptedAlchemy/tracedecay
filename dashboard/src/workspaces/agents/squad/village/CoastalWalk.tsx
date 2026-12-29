@@ -50,7 +50,7 @@ import { districtPlaces, districtRoute, fileAddress, focusedGraphSample, matches
 
 export type CoastalSurvey = Pick<ReturnType<typeof useSurvey>,
   'query' | 'value' | 'projectCheckout' | 'go' | 'busy' | 'error' | 'refresh'> &
-  Partial<Pick<ReturnType<typeof useSurvey>, 'nearby' | 'denied'>>;
+  Partial<Pick<ReturnType<typeof useSurvey>, 'nearby' | 'denied' | 'interrupted'>>;
 
 export type CoastalOuting = {
   previousCheckout?: { scope: string; actorId: string; checkout: Pick<Checkout, 'id' | 'branch'> };
@@ -1156,6 +1156,16 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
       ) : value.partial && <small>Partial directory</small>}
     </nav>
   );
+  const interrupted = survey?.interrupted;
+  const retryPage = value ?? (query?.directory === directory && query.offset === offset && !query.branches &&
+    !query.search && !query.filesOnly && matchesCheckout(interrupted, expected) &&
+    (!previousCheckout || matchesCheckout(interrupted, previousCheckout)) ? interrupted : undefined);
+  const directoryRead = reader && retryPage && {
+    reader: reader.read,
+    address: JSON.stringify([retryPage.checkoutId, retryPage.branch, retryPage.source,
+      retryPage.source === 'indexed' ? retryPage.projectId : undefined, directory, offset]),
+    verified: !!value,
+  };
   const directoryStatus = value ? region.settled ? undefined
     : <small>{region.landFailed ? 'This project’s place on the map could not be read. Retrying shortly.' : 'Finding this project’s place on the map…'}</small> : survey?.busy ? <small>Reading directory…</small>
     : surveyed && expected && !matching
@@ -1344,7 +1354,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
         </button>}
       </>,
       inner: site => site.entry && memberPlace(projectTravel?.places, projectTravel?.currentId, site.entry)?.label,
-      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, landing, directoryStatus, search, symbols }}
+      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, landing, directoryStatus, directoryRead, search, symbols }}
     residents={residents} visitResident={id => {
       const post = life.posts.find(({ row }) => row.actor.id === id);
       if (post) region.go(post.visit.key);
