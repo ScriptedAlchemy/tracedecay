@@ -253,3 +253,16 @@ test('hosted checkout eviction preserves refreshed roots and previously returned
   assert.deepEqual([...original.holders(['OriginalName'])[0].files], [0]);
   assert.deepEqual([...replaced.holders(['OriginalName'])[0].files], []);
 });
+
+test('checkout text scans preserve span batches, escape suffixes and bare module uses', async () => {
+  const buffers = [
+    { path: 'names.txt', text: Array.from({ length: 257 }, (_, i) => 'word' + i).join(' ') },
+    { path: 'escapes.ts', text: '// \\nused café—right $sigil' },
+    { path: 'bare.ts', text: "import * as util from './tools/index';\nexport { util };" },
+    { path: 'qualified.ts', text: "import * as util from './tools/index';\nexport const f = util\u00a0.foo;" },
+  ];
+  const view = await new WordIndex().refresh('test', buffers.map(row => row.path), 1, buffers);
+  const names = ['word127', 'word128', 'word255', 'word256', 'nused', 'used', 'café', 'right', '$sigil', 'sigil', 'whole module tools'];
+  assert.deepEqual(view.holders(names).map(row => [...row.files]),
+    [[0], [0], [0], [0], [1], [1], [1], [1], [1], [1], [2]]);
+});

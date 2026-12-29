@@ -2,6 +2,12 @@
 //! declared. It follows brackets, comments and strings but no grammar, so it is
 //! wrong now and then. Only the order in which files are parsed depends on it.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use napi::Result;
+
+use crate::{blood, native_error};
+
 /// The name is used, or bound inside a function, which no outline lists.
 pub(crate) const USES: u32 = 0;
 /// A word in the title of a test.
@@ -284,9 +290,13 @@ struct Reader<'a> {
 }
 
 /// Calls `found` with every identifier in `source` and how it stands there.
-pub(crate) fn identifiers<'a>(path: &str, source: &'a str, mut found: impl FnMut(&'a str, u32)) {
+pub(crate) fn identifiers<'a>(
+    path: &str,
+    source: &'a str,
+    mut found: impl FnMut(&'a str, u32),
+) -> Result<()> {
     if !is_code(path) {
-        return plain(source, USES, &mut found);
+        return text_words(source, true, USES, &mut found);
     }
     let mut reader = Reader {
         bytes: source.as_bytes(),
@@ -311,25 +321,78 @@ pub(crate) fn identifiers<'a>(path: &str, source: &'a str, mut found: impl FnMut
         indent: 0,
         line: (1, 0),
     };
-    reader.run(&mut found);
+    reader.run(&mut found)
 }
 
-/// The words of text that is no code.
-fn plain<'a>(text: &'a str, evidence: u32, found: &mut impl FnMut(&'a str, u32)) {
-    for word in text.split(|character: char| {
-        !(character.is_ascii_alphanumeric()
-            || character == '_'
-            || character == '$'
-            || !character.is_ascii())
-    }) {
-        if !word.is_empty() && word.len() <= LONGEST && !word.as_bytes()[0].is_ascii_digit() {
-            found(word, evidence);
+unsafe extern "C" {
+    fn td_text_words(
+        text: *const u8,
+        length: usize,
+        code: bool,
+        callback: usize,
+        context: usize,
+    ) -> bool;
+}
+
+struct WordSink<'a, 'b> {
+    text: &'a str,
+    evidence: u32,
+    found: &'b mut dyn FnMut(&'a str, u32),
+}
+
+unsafe extern "C" fn accept_words(context: usize, spans: *const usize, count: usize) -> u32 {
+    if spans.is_null()
+        || count > isize::MAX as usize / size_of::<usize>()
+        || !count.is_multiple_of(2)
+    {
+        return 0;
+    }
+    // SAFETY: the export owns this initialized span batch for the duration
+    // of the callback. Every emitted string borrows the original source.
+    let sink = unsafe { &mut *(context as *mut WordSink<'_, '_>) };
+    let spans = unsafe { std::slice::from_raw_parts(spans, count) };
+    match catch_unwind(AssertUnwindSafe(|| {
+        for pair in spans.as_chunks::<2>().0 {
+            let Some(word) = sink.text.get(pair[0]..pair[1]) else {
+                return false;
+            };
+            (sink.found)(word, sink.evidence);
         }
+        true
+    })) {
+        Ok(true) => 1,
+        _ => 0,
     }
 }
 
+pub(crate) fn text_words<'a>(
+    text: &'a str,
+    code: bool,
+    evidence: u32,
+    found: &mut impl FnMut(&'a str, u32),
+) -> Result<()> {
+    let mut sink = WordSink {
+        text,
+        evidence,
+        found,
+    };
+    // SAFETY: the callback is serial and never retained.
+    if !blood::checked(unsafe {
+        td_text_words(
+            text.as_ptr(),
+            text.len(),
+            code,
+            accept_words as *const () as usize,
+            std::ptr::from_mut(&mut sink) as usize,
+        )
+    })? {
+        return Err(native_error("invalid word spans"));
+    }
+    Ok(())
+}
+
 impl<'a> Reader<'a> {
-    fn run(&mut self, found: &mut impl FnMut(&'a str, u32)) {
+    fn run(&mut self, found: &mut impl FnMut(&'a str, u32)) -> Result<()> {
         while let Some(&byte) = self.bytes.get(self.at) {
             match byte {
                 b'\n' => {
@@ -344,23 +407,24 @@ impl<'a> Reader<'a> {
                 b'/' if matches!(self.bytes.get(self.at + 1), Some(b'/' | b'*'))
                     && !matches!(self.family, Family::Python | Family::Shell) =>
                 {
-                    self.comment(found);
+                    self.comment(found)?;
                 }
                 b'#' if self.family == Family::Shell
                     || self.family == Family::Python
                         && self.bytes.get(self.at + 1) != Some(&b'{') =>
                 {
                     let end = self.line_end(self.at);
-                    plain(&self.source[self.at..end], USES, found);
+                    text_words(&self.source[self.at..end], true, USES, found)?;
                     self.at = end;
                 }
-                b'"' | b'\'' | b'`' => self.string(byte, found),
+                b'"' | b'\'' | b'`' => self.string(byte, found)?,
                 b'$' if self.sigils => self.at += 1,
-                b'/' if self.family == Family::Script && self.pattern(found) => {}
+                b'/' if self.family == Family::Script && self.pattern(found)? => {}
                 _ if is_word(byte) => self.word(found),
                 _ => self.mark(byte, found),
             }
         }
+        Ok(())
     }
 
     /// Bundled code is one long line, so look for its end only once.
@@ -375,7 +439,7 @@ impl<'a> Reader<'a> {
         self.line.1
     }
 
-    fn comment(&mut self, found: &mut impl FnMut(&'a str, u32)) {
+    fn comment(&mut self, found: &mut impl FnMut(&'a str, u32)) -> Result<()> {
         let end = if self.bytes[self.at + 1] == b'/' {
             self.line_end(self.at)
         } else {
@@ -383,12 +447,13 @@ impl<'a> Reader<'a> {
                 .find("*/")
                 .map_or(self.bytes.len(), |length| self.at + length + 4)
         };
-        plain(&self.source[self.at..end], USES, found);
+        text_words(&self.source[self.at..end], true, USES, found)?;
         self.at = end;
+        Ok(())
     }
 
     /// Skips a regular expression, whose brackets need no partner.
-    fn pattern(&mut self, found: &mut impl FnMut(&'a str, u32)) -> bool {
+    fn pattern(&mut self, found: &mut impl FnMut(&'a str, u32)) -> Result<bool> {
         let begins = match self.last {
             Token::Mark(byte) => !matches!(byte, b')' | b']' | b'}' | b'<'),
             Token::Word(word) => is_operator(word),
@@ -403,17 +468,17 @@ impl<'a> Reader<'a> {
                 b'[' => class = true,
                 b']' => class = false,
                 b'/' if !class => {
-                    plain(&self.source[self.at..end], USES, found);
+                    text_words(&self.source[self.at..end], true, USES, found)?;
                     self.at = end + 1;
                     self.last = Token::Text;
                     self.line_start = false;
-                    return true;
+                    return Ok(true);
                 }
                 _ => {}
             }
             end += 1;
         }
-        false
+        Ok(false)
     }
 
     /// Where a template ends, past the templates in its substitutions.
@@ -446,7 +511,7 @@ impl<'a> Reader<'a> {
         None
     }
 
-    fn string(&mut self, quote: u8, found: &mut impl FnMut(&'a str, u32)) {
+    fn string(&mut self, quote: u8, found: &mut impl FnMut(&'a str, u32)) -> Result<()> {
         let start = self.at + 1;
         // A lifetime or a character, and an apostrophe in text.
         if quote == b'\'' && self.family == Family::Rust {
@@ -455,7 +520,7 @@ impl<'a> Reader<'a> {
                 self.at = start + 2;
             }
             self.last = Token::Text;
-            return;
+            return Ok(());
         }
         let mut limit = self.line_end(start);
         let mut end = start;
@@ -471,17 +536,18 @@ impl<'a> Reader<'a> {
             // No string after all, or one over several lines.
             self.at = start;
             self.last = Token::Text;
-            return;
+            return Ok(());
         }
         let text = &self.source[start..end];
         let title = self.last == Token::Mark(b'(') && self.in_test_call();
         if title && !text.is_empty() && text.bytes().all(is_word) {
             found(text, DECLARES);
         } else {
-            plain(text, if title { TITLE } else { USES }, found);
+            text_words(text, true, if title { TITLE } else { USES }, found)?;
         }
         self.at = end + 1;
         self.last = Token::Text;
+        Ok(())
     }
 
     fn mark(&mut self, byte: u8, found: &mut impl FnMut(&'a str, u32)) {

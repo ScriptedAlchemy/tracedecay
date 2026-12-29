@@ -118,7 +118,7 @@ pub fn account_evidence(files: u64, symbols: u64, followed: [AccountSymbol], pai
 }
 
 priv fn join_account(mut m: Mention, edges: [AccountEdge], imports: [AccountEdge],
-                     same: u64 -> u32) -> bool {
+                     slot: u64, same: (u64, u64, u64, bool) -> u32) -> bool {
     if m.role == 0 { return true }
     let broken = m.role == 9
     let group = m.name + 1
@@ -144,7 +144,7 @@ priv fn join_account(mut m: Mention, edges: [AccountEdge], imports: [AccountEdge
         m.other = !broken
         for row in imports {
             if broken && (row.start > m.start || row.end != m.end || row.group != group) { continue }
-            let match_code = same(row.binding)
+            let match_code = same(row.binding, m.name, slot, broken)
             if match_code == 2 { continue }
             if match_code != 1 { return false }
             m.resolved = row.resolved

@@ -526,25 +526,6 @@ impl<'s> Finder<'s> {
     }
 }
 
-fn is_word_char(next: char) -> bool {
-    next.is_alphanumeric() || next == '_'
-}
-
-/// Every place where `name` stands as a word, as in `$name`, `"\nname"` or `r#name`.
-pub fn mentions<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
-    text.match_indices(name).filter_map(move |(at, _)| {
-        let end = at + name.len();
-        let mut before = text[..at].chars().rev();
-        let left = match before.next() {
-            Some(last) if is_word_char(last) => {
-                last.is_ascii_alphabetic() && before.next() == Some('\\')
-            }
-            _ => true,
-        };
-        (left && !text[end..].starts_with(is_word_char)).then_some(at..end)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,28 +649,5 @@ mod tests {
         let paths =
             "#[error(\"no it here\")]\n#[with(\"a::it\")]\nuse it::{a, b};\nuse a::it::b;\n";
         assert_eq!(roles("a.rs", paths, "it"), ["2:Value", "3:Path", "4:Path"]);
-    }
-
-    #[test]
-    fn a_mention_is_a_word_in_any_text() {
-        let found = |text: &str| mentions(text, "used").count();
-        for text in [
-            "used",
-            "$used",
-            "a.used()",
-            "r#used",
-            "'pkg.used'",
-            "\"\\nused\"",
-            "“used”",
-            "used-by",
-            "$(used)",
-            "@used",
-            "used$",
-        ] {
-            assert_eq!(found(text), 1, "{text}");
-        }
-        for text in ["unused", "used_up", "usedé", "2used", "Used"] {
-            assert_eq!(found(text), 0, "{text}");
-        }
     }
 }

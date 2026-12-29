@@ -1,0 +1,84 @@
+namespace engine
+
+// Code-like text keeps dollar signs and every non-ASCII byte in an
+// identifier. The independent checkout scan splits on Unicode punctuation
+// and also indexes a spelling after a leading escape.
+priv fn text_part(b: u8, code: bool) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+        b == 95 || b >= 128 || (code && b == 36)
+}
+
+priv fn split_run(text: [u8], start: u64, end: u64, emit: (u64, u64) -> bool) -> bool
+requires start <= end && end <= text.len()
+{
+    let value = std.text.from_utf8_slice(text[start..end]) catch { std.Malformed { .. } => return false }
+    let first = start
+    let at = start
+    for ch in std.text.chars(value) {
+        let width = if ch < 128 { 1u64 } else if ch < 2048 { 2 } else if ch < 65536 { 3 } else { 4 }
+        if ch != 95 && !std.text.is_alphanumeric(ch) {
+            if first < at && at - first <= 512 && !emit(first, at) { return false }
+            first = at + width
+        }
+        at += width
+    }
+    first == end || end - first > 512 || emit(first, end)
+}
+
+priv fn scan_words(text: [u8], code: bool, emit: (u64, u64) -> bool) -> bool {
+    let at = 0u64
+    while at < text.len() {
+        if !text_part(text[at], code) { at += 1; continue }
+        let start = at
+        let ascii = true
+        while at < text.len() && text_part(text[at], code) {
+            if text[at] >= 128 { ascii = false }
+            at += 1
+        }
+        if code && text[start] >= 48 && text[start] <= 57 { continue }
+        let escaped = !code && start > 0 && text[start - 1] == 92 && text[start] < 128
+        let first = start
+        loop {
+            if code || ascii {
+                if first < at && at - first <= 512 && !emit(first, at) { return false }
+            } else if !split_run(text, first, at, emit) { return false }
+            if !escaped || first != start { break }
+            first += 1
+        }
+    }
+    true
+}
+
+extern service WordSpans {
+    @indirect priv fn send(callback: u64, context: u64, spans: [u64]) -> u32;
+}
+
+@export("td_text_words")
+pub fn text_words(text: [u8], code: bool, callback: u64, context: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { WordSpans } {
+            let spans = [0u64; 256]
+            let used = 0u64
+            let ok = scan_words(text, code, { first, end =>
+                spans[used] = first
+                spans[used + 1] = end
+                used += 2
+                if used < spans.len() { return true }
+                used = 0
+                WordSpans.send(callback, context, spans) == 1
+            })
+            ok && (used == 0 || WordSpans.send(callback, context, spans[0..used]) == 1)
+        }
+    }
+}
+
+test "text scans preserve escape order, Unicode separators and refusal" {
+    let input = [92u8, 110u8, 120u8, 226u8, 128u8, 148u8, 121u8, 36u8, 49u8]
+    let ranges = Vec.new<u64>()
+    assert scan_words(input, false, { start, end => ranges.push(start * 10 + end); true })
+    assert ranges.len() == 5 && ranges[0] == 13 && ranges[1] == 67 && ranges[2] == 23 && ranges[3] == 67 && ranges[4] == 89
+    ranges.clear()
+    assert scan_words(input, true, { start, end => ranges.push(start * 10 + end); true })
+    assert ranges.len() == 1 && ranges[0] == 19
+    assert !scan_words(input, false, { _start, _end => false })
+}

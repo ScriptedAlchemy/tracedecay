@@ -69,10 +69,10 @@ pub struct OpenSite {
     start: u64
     name: u64
     line: u32
-    parsed: bool
+    form: u8
 }
 
-// Keep only the earliest positions across batches. Strict comparison preserves
+// Keep only the earliest positions across names. Strict comparison preserves
 // the input order of aliases with identical offsets, even at the cutoff.
 priv fn retain_place(mut sites: [OpenSite], count: u64, site: OpenSite)
 requires count <= sites.len()
@@ -105,39 +105,6 @@ priv fn locate_places(sites_count: u64, text: [u8], data: bool, mut sites: [Open
     true
 }
 
-@repr(C) @derive(Copy)
-pub struct AccountBatch {
-    calls: bool
-    data: bool
-    last: bool
-}
-
-@export("td_open_places")
-pub fn open_places(batch: [Mention], text: [u8], mode: AccountBatch,
-                   edges: [AccountEdge], imports: [AccountEdge], context: u64, same: u64,
-                   mut sites: [OpenSite], mut totals: [u32]) -> bool {
-    if sites.len() != 20 || totals.len() != 2 || totals[0] > 20 { return false }
-    for input in batch {
-        let m = input
-        if m.start > text.len() || m.name == std.u64.MAX { return false }
-        let joined = provide { std.Unsafe } {
-            provide { AccountProvider } {
-                join_account(mut m, edges, imports, { binding =>
-                    AccountProvider.same(same, context, binding, input.name, input.start, input.role == 9)
-                })
-            }
-        }
-        if !joined { return false }
-        let .Some(reason) = explain(m, mode.calls) else { return false }
-        if reason != .Open { continue }
-        retain_place(mut sites, totals[0].to_u64(), OpenSite { start: m.start, name: m.name, line: 0, parsed: m.role != 0 && m.role != 9 })
-        if totals[0] < 20 { totals[0] += 1 }
-        else if totals[1] < std.u32.MAX { totals[1] += 1 }
-    }
-    if mode.last { return locate_places(totals[0].to_u64(), text, mode.data, mut sites) }
-    true
-}
-
 @derive(Copy)
 priv struct PlaceOrders {}
 
@@ -150,10 +117,10 @@ impl verify.Model<u64, u64> for PlaceOrders {
     fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
         let code = state
         let starts = Vec.new<u64>()
-        let sites = [OpenSite { start: 0, name: 99, line: 0, parsed: false }; 2]
+        let sites = [OpenSite { start: 0, name: 99, line: 0, form: 0 }; 2]
         while code > 1 {
             let id = starts.len()
-            retain_place(mut sites, std.num.min(id, 2u64), OpenSite { start: code % 3, name: id, line: 0, parsed: true })
+            retain_place(mut sites, std.num.min(id, 2u64), OpenSite { start: code % 3, name: id, line: 0, form: 1 })
             starts.push(code % 3)
             code = code / 3
         }
@@ -172,7 +139,7 @@ impl verify.Model<u64, u64> for PlaceOrders {
 test "accounting preserves source order and ties when the file overflows" {
     let space = verify.spec<PlaceOrders, u64, u64>(PlaceOrders {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 40
-    let sites = [OpenSite { start: 1, name: 0, line: 9, parsed: false }; 1]
+    let sites = [OpenSite { start: 1, name: 0, line: 9, form: 0 }; 1]
     assert locate_places(1, [10u8], true, mut sites) && sites[0].line == 0
     sites[0].start = 2
     assert !locate_places(1, [10u8], false, mut sites)

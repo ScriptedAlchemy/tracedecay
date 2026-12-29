@@ -72,3 +72,27 @@ priv fn set_account_homes(mut names: Vec<AccountName>, homes: [AccountHome], fil
         names[homes[i].name].home = active
     }
 }
+
+// Only spellings the identifier index can search are followed. The group
+// stays callable only if every admitted declaration is a method or function.
+@export("td_account_kind")
+pub fn account_kind(name: [u8], kind: [u8]) -> u32
+ensures { result => result <= 2 }
+{
+    if name.len() == 0 || (name[0] >= 48 && name[0] <= 57) { return 0 }
+    for b in name {
+        if b >= 128 || !text_part(b, true) { return 0 }
+    }
+    if std.bytes.find(kind, 0, kind.len(), std.bytes.of_str("function")) < kind.len() ||
+       std.bytes.find(kind, 0, kind.len(), std.bytes.of_str("method")) < kind.len() { return 2 }
+    1
+}
+
+test "source accounting accepts only searchable spellings and classifies composite kinds" {
+    let kind = std.bytes.of_str("async_function")
+    assert account_kind(std.bytes.of_str("$$x9"), kind) == 2
+    assert account_kind(std.bytes.of_str("_"), std.bytes.of_str("method_definition")) == 2
+    assert account_kind(std.bytes.of_str("9x"), kind) == 0
+    assert account_kind(std.bytes.of_str("été"), kind) == 0
+    assert account_kind(std.bytes.of_str("field"), std.bytes.of_str("property")) == 1
+}

@@ -51,7 +51,7 @@ priv fn account_correct(mask: u64) -> bool {
         inherited: inherited, resolved: false }
     let edges = [row; 1]
     let imports = Vec.new<AccountEdge>()
-    if !join_account(mut m, edges, imports, { _binding => 1 }) { return false }
+    if !join_account(mut m, edges, imports, 0, { _binding, _name, _slot, _broken => 1 }) { return false }
     m.related_use == expected_use &&
         m.related_call == expected_call &&
         m.unrelated == expected_unrelated
@@ -96,12 +96,12 @@ test "accounting keeps import order within a file and rejects incomplete evidenc
             renamed: false, home: false, callable: true, scoped: true, original: false,
             default_export: false, top: false, related_call: false, related_use: false,
             unrelated: false, resolved: false, other: false, declared_here: false }
-        if !join_account(mut m, edges, imports, { _id => 0 }) || m.resolved { return 0 }
+        if !join_account(mut m, edges, imports, 0, { _id, _name, _slot, _broken => 0 }) || m.resolved { return 0 }
         m.role = 6
-        if join_account(mut m, edges, imports, { _id => 0 }) { return 0 }
-        if !join_account(mut m, edges, imports, { _id => 1 }) || m.resolved { return 0 }
+        if join_account(mut m, edges, imports, 0, { _id, _name, _slot, _broken => 0 }) { return 0 }
+        if !join_account(mut m, edges, imports, 0, { _id, _name, _slot, _broken => 1 }) || m.resolved { return 0 }
         m.role = 9
-        if !join_account(mut m, edges, imports, { _id => 1 }) || !m.resolved { return 0 }
+        if !join_account(mut m, edges, imports, 0, { _id, _name, _slot, _broken => 1 }) || !m.resolved { return 0 }
         1
     })
 }

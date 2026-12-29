@@ -17,12 +17,11 @@ use napi::bindgen_prelude::{AsyncTask, Uint8Array, Uint32Array};
 use napi::{Env, Result, Task};
 use napi_derive::napi;
 use regex::{Regex, RegexSet};
-use tracedecay_code_index::name_sites::mentions;
 
 use tracedecay_process_resources::resident_memory::release_process_allocator_memory_v1;
 
 use crate::blobs::{Blobs, CleanFiles, GitIndex};
-use crate::tokens::{USES, identifiers};
+use crate::tokens::{USES, identifiers, text_words};
 mod checkouts;
 mod rows;
 mod vocabulary;
@@ -35,7 +34,6 @@ use vocabulary::Vocabulary;
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// A file changed this recently may change again within one clock tick.
 const SETTLING: Duration = Duration::from_secs(2);
-const LONGEST_WORD: usize = 512;
 
 /// One of the first lines says that the file is generated.
 const HEADER: &str = "generated header";
@@ -163,35 +161,26 @@ fn is_script(path: &str) -> bool {
     )
 }
 
-/// Its lines are far longer than people write them.
-pub(crate) fn is_minified(source: &str) -> bool {
-    source.len() > 4096
-        && source.len() / (source.bytes().filter(|byte| *byte == b'\n').count() + 1) > 400
-}
-
 /// `import * as name from 'module'`
 static NAMESPACE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r#"import\s*\*\s*as\s+([\w$]+)\s+from\s*['"]([^'"\n]+)['"]"#).ok());
 
 /// Marks the modules that a file of JavaScript can export as a whole, by the last
 /// part of their name. What it passes on is not named there.
-fn whole_modules(path: &str, source: &str) -> Vec<String> {
+fn whole_modules(path: &str, source: &str) -> Result<Vec<String>> {
     if !is_script(path) || !source.contains("* as ") || !source.contains("export") {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    // The name stands somewhere without a dot behind it.
-    let bare = |name: &str| {
-        mentions(source, name).any(|place| {
-            let line = source[..place.start].rfind('\n').map_or(0, |at| at + 1);
-            !source[place.end..].trim_start().starts_with('.')
-                && !source[line..place.start].trim_start().starts_with("import")
-        })
-    };
     let rows = NAMESPACE
         .iter()
         .flat_map(|names| names.captures_iter(source));
-    rows.filter(|row| bare(&row[1]))
-        .map(|row| {
+    let mut modules = Vec::new();
+    for row in rows {
+        let name = &row[1];
+        // SAFETY: both UTF-8 spans remain borrowed for the synchronous scan.
+        if blood::checked(unsafe {
+            td_bare_module(source.as_ptr(), source.len(), name.as_ptr(), name.len())
+        })? {
             let mut parts = row[2].trim_end_matches('/').rsplit('/');
             let last = parts.next().unwrap_or_default();
             let stem = last.split('.').next().unwrap_or(last);
@@ -200,12 +189,14 @@ fn whole_modules(path: &str, source: &str) -> Vec<String> {
             } else {
                 stem
             };
-            format!("whole module {stem}")
-        })
-        .collect()
+            modules.push(format!("whole module {stem}"));
+        }
+    }
+    Ok(modules)
 }
 
 unsafe extern "C" {
+    fn td_bare_module(source: *const u8, len: usize, name: *const u8, name_len: usize) -> bool;
     fn td_header(source: *const u8, len: usize, callback: u64) -> u32;
 }
 
@@ -291,38 +282,6 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Contents {
         Ok(text) => text,
         Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
     })
-}
-
-/// Every word of a text, by its characters alone. The reader of code above can lose
-/// its place, and a proof that a name stands nowhere else cannot depend on it.
-fn every_word<'a>(source: &'a str, mut found: impl FnMut(&'a str)) {
-    let bytes = source.as_bytes();
-    let part = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 128;
-    let mut at = 0;
-    while at < bytes.len() {
-        if !part(bytes[at]) {
-            at += 1;
-            continue;
-        }
-        let start = at;
-        let mut plain = true;
-        while at < bytes.len() && part(bytes[at]) {
-            plain &= bytes[at] < 128;
-            at += 1;
-        }
-        let word = &source[start..at];
-        // `\nused` is a line break and `used`.
-        let escaped = start > 0 && bytes[start - 1] == b'\\' && bytes[start] < 128;
-        let rest = if escaped { &word[1..] } else { word };
-        for word in [word, rest].into_iter().take(1 + usize::from(escaped)) {
-            if plain {
-                found(word);
-            } else {
-                word.split(|next: char| !(next.is_alphanumeric() || next == '_'))
-                    .for_each(&mut found);
-            }
-        }
-    }
 }
 
 /// One thread's share of a refresh.
@@ -424,13 +383,9 @@ impl Reader<'_> {
                             words.push(number << 3 | evidence);
                         }
                     };
-                    identifiers(path, &source, &mut record);
-                    every_word(&source, |word| {
-                        if !word.is_empty() && word.len() <= LONGEST_WORD {
-                            record(word, USES);
-                        }
-                    });
-                    for module in whole_modules(path, &source) {
+                    identifiers(path, &source, &mut record)?;
+                    text_words(&source, false, USES, &mut record)?;
+                    for module in whole_modules(path, &source)? {
                         record(&module, USES);
                     }
                     if is_generated(&source)? {

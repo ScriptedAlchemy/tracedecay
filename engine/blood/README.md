@@ -308,11 +308,28 @@ lends no confirmed roots to route selection.
   varying group, inheritance, call kind and span boundaries. It assumes valid
   ordinals and does not cover import resolution or cancellation. Blood decides
   whether a use is explained by a call, another relation, a binding,
-  a module path or syntax. Only the first 20 unresolved positions survive
-  each batch. Equal offsets retain input order. The final batch computes
-  lines once, and the omitted count includes displaced results. A bounded model
+  a module path or syntax.
+- [Source observations](source_observations.blood) decide whether to request
+  syntax extraction, index sites by byte offset and track top-level declarations,
+  imports and aliases. Literal matches precede aliases. Equal offsets retain
+  input order. Blood keeps the earliest 20 unexplained positions and counts
+  displaced results. It computes lines and classifies the retained positions
+  before calling the renderer once. Rust supplies decoded source text, typed
+  syntax facts, spelling comparisons and the public display strings.
+  A 128-state model checks evidence combinations at one use. A separate
+  interruption test checks that cancellation suppresses the entire prefix.
+  The model assumes valid parser spans and excludes simultaneous readers.
+  A bounded model
   compares the selection with independent ordinal ranks for up to three
   positions and two output slots. Node exercises the production cap and CRLF.
+- [Word boundaries](source_matches.blood) are shared by source accounting
+  and whole-module search. [Text scanning](text_words.blood) emits batches
+  of UTF-8 byte spans for the checkout vocabulary. The code-oriented pass
+  keeps dollar signs and non-ASCII bytes. The independent text pass splits
+  Unicode punctuation and emits escape suffixes. Rust retains regex capture,
+  filesystem decoding, grammar-specific extraction and the heuristic token
+  reader for declarations and member bindings. Examples cover accented text,
+  escaped names and 257-word delivery, without proving Unicode table parity.
 - [Ranking](ranking.blood) borrows one UTF-8 buffer and checked spans from
   Node. Blood tokenizes, orders and deduplicates labels, encodes the MAP-C
   role and text vectors, and computes cosine similarity and score components
