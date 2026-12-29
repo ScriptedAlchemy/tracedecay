@@ -595,6 +595,55 @@ fn same_line_column_shifts_reextract_following_top_level_syntax() {
     );
 }
 
+#[test]
+fn renaming_an_impl_replaces_its_methods_and_shifted_same_line_rows() {
+    // Rust records arities for free functions, so shift the callee alongside both methods.
+    let before =
+        "impl A { fn run() { sink(1); } } impl B { fn run() { sink(2); } } fn sink(x: u8) {}\n";
+    let after = before.replace("impl A", "impl Longer");
+    let (mut document, opened) = RetainedParseDocument::open(
+        identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
+        "rust",
+        before,
+        ParseLimits::default(),
+    )
+    .unwrap();
+    let initial = document
+        .extract_canonical_artifact(&RustExtractor, &opened, None)
+        .unwrap();
+    let report = document
+        .reparse(
+            identity("commit-b", "tree-b", RepositoryDirtyStateV1::Dirty),
+            after.as_str(),
+        )
+        .unwrap();
+    assert_eq!(report.reuse, ParseReuse::Incremental);
+    let incremental = document
+        .extract_canonical_artifact(&RustExtractor, &report, Some(&initial.artifact))
+        .unwrap();
+    assert_eq!(
+        incremental.disposition,
+        ParsedExtractionDisposition::ChangedRegions
+    );
+
+    let fresh = RustExtractor.extract_artifact("src/lib.rs", &after);
+    let references = &fresh.result.unresolved_refs;
+    assert_eq!(references.len(), 3);
+    assert_eq!(
+        references
+            .iter()
+            .filter(|row| row.reference_name == "sink")
+            .count(),
+        2
+    );
+    assert_eq!(fresh.callable_arities.len(), 1);
+    assert_artifact_rows_match_fresh_parse(&incremental.artifact, &fresh);
+    assert_eq!(
+        incremental.artifact.callable_arities,
+        fresh.callable_arities
+    );
+}
+
 /// Two same-line methods share kind, name, and line. Re-extracting only the
 /// second one's `impl` must not hand it the first one's identity: the merged
 /// rows must equal a cold extraction of the edited source.

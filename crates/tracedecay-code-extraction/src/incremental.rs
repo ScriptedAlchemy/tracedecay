@@ -18,6 +18,7 @@ use tree_sitter_language::LanguageFn;
 use crate::parsed_extraction::{SyntaxRecoveryV1, syntax_recovery};
 use crate::ts_provider;
 
+mod delta;
 mod edits;
 mod extraction;
 pub(crate) mod native;
@@ -297,6 +298,8 @@ pub enum ParseError {
     EditPlanFailed { status: u32, trap: i32 },
     #[error("Blood extraction range planning failed (status {status}, trap {trap})")]
     ExtractionRangesFailed { status: u64, trap: i32 },
+    #[error("Blood extraction delta failed (status {status}, trap {trap})")]
+    ExtractionDeltaFailed { status: u32, trap: i32 },
     #[error("Blood syntax recovery failed (status {status}, trap {trap})")]
     RecoveryFailed { status: u32, trap: i32 },
     #[error("Tree-sitter did not produce a syntax tree")]

@@ -1,5 +1,8 @@
+use std::collections::HashMap;
+
 use tracedecay_domain::{NodeKind, SourceSpan};
 
+use super::delta::superseded_previous_nodes;
 use super::{
     ParseCompleteness, ParseError, ParseInputEdit, ParseReport, ParseResetReason, ParseReuse,
     RetainedParseDocument,
@@ -9,7 +12,6 @@ use crate::extraction_artifact::{ExtractedImportEvidenceV1, ExtractionArtifactV1
 use crate::parsed_extraction::{
     ParsedExtractionArtifactV1, ParsedExtractionDisposition, ParsedExtractionResetReason,
     ParsedExtractionScope, ParsedTraversalMetrics, merge_changed_extraction,
-    superseded_previous_nodes,
 };
 
 impl RetainedParseDocument {
@@ -110,7 +112,7 @@ impl RetainedParseDocument {
             u32::try_from(edit.old_end_position.row).map_err(|_| ParseError::InvalidEdit {
                 detail: "edit end row does not fit canonical extraction rows".to_owned(),
             })?;
-        match merge_changed_artifact(previous, delta.artifact, edit, old_end_row) {
+        match merge_changed_artifact(previous, delta.artifact, edit, old_end_row)? {
             Some(artifact) => Ok(ParsedExtractionArtifactV1::complete(
                 artifact,
                 ParsedExtractionScope::ChangedRegions(&report.extraction_ranges),
@@ -183,9 +185,20 @@ fn merge_changed_artifact(
     delta: ExtractionArtifactV1,
     edit: ParseInputEdit,
     old_end_row: u32,
-) -> Option<ExtractionArtifactV1> {
+) -> Result<Option<ExtractionArtifactV1>, ParseError> {
     crate::observe::measure_emit(|| {
-        merge_changed_artifact_unmeasured(previous, delta, edit, old_end_row)
+        let Some(superseded) =
+            superseded_previous_nodes(&previous.result.nodes, &delta.result.nodes, edit)?
+        else {
+            return Ok(None);
+        };
+        Ok(merge_changed_artifact_unmeasured(
+            previous,
+            delta,
+            edit,
+            old_end_row,
+            &superseded,
+        ))
     })
 }
 
@@ -194,13 +207,13 @@ fn merge_changed_artifact_unmeasured(
     delta: ExtractionArtifactV1,
     edit: ParseInputEdit,
     old_end_row: u32,
+    superseded: &HashMap<&str, usize>,
 ) -> Option<ExtractionArtifactV1> {
-    let superseded = superseded_previous_nodes(&previous.result, &delta.result, edit)?;
     let affected_import_statements = previous
         .result
         .nodes
         .iter()
-        .filter(|node| node.kind == NodeKind::Use && superseded.contains(node.id.as_str()))
+        .filter(|node| node.kind == NodeKind::Use && superseded.contains_key(node.id.as_str()))
         .map(|node| {
             (
                 node.start_line,
@@ -210,7 +223,7 @@ fn merge_changed_artifact_unmeasured(
             )
         })
         .collect::<Vec<_>>();
-    let result = merge_changed_extraction(&previous.result, delta.result, edit)?;
+    let result = merge_changed_extraction(&previous.result, delta.result, superseded)?;
     let mut imports = previous
         .imports
         .iter()
@@ -226,21 +239,21 @@ fn merge_changed_artifact_unmeasured(
     let mut callable_arities = previous
         .callable_arities
         .iter()
-        .filter(|row| !superseded.contains(row.node_id.as_str()))
+        .filter(|row| !superseded.contains_key(row.node_id.as_str()))
         .cloned()
         .collect::<Vec<_>>();
     callable_arities.extend(delta.callable_arities);
     let mut go_method_sets = previous
         .go_method_sets
         .iter()
-        .filter(|row| !superseded.contains(row.node_id.as_str()))
+        .filter(|row| !superseded.contains_key(row.node_id.as_str()))
         .cloned()
         .collect::<Vec<_>>();
     go_method_sets.extend(delta.go_method_sets);
     let mut typescript_types = previous
         .typescript_types
         .iter()
-        .filter(|row| !superseded.contains(row.node_id.as_str()))
+        .filter(|row| !superseded.contains_key(row.node_id.as_str()))
         .cloned()
         .map(|mut row| {
             if let crate::TypeScriptTypeRowV1::ReceiverCall { span, .. } = &mut row.row {

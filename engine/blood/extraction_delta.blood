@@ -1,0 +1,199 @@
+namespace engine
+
+@repr(C) @derive(Copy)
+pub struct DeltaNode {
+    id: u64
+    parent: u64
+    start_row: u32
+    start_column: u32
+    end_row: u32
+    end_column: u32
+    file: u64
+}
+
+@derive(Copy, Eq, Ord)
+priv struct DeltaPoint {
+    row: u64
+    column: u64
+}
+
+@derive(Copy)
+priv struct DeltaSpan {
+    start: DeltaPoint
+    end: DeltaPoint
+}
+
+@derive(Copy, Eq)
+priv enum DeltaPresence { Missing, Previous, Shared }
+
+priv fn delta_span(node: DeltaNode) -> DeltaSpan {
+    DeltaSpan {
+        start: DeltaPoint { row: node.start_row.to_u64(), column: node.start_column.to_u64() },
+        end: DeltaPoint { row: node.end_row.to_u64(), column: node.end_column.to_u64() },
+    }
+}
+
+// Only the unchanged suffix on the edited line moved. Its previous column
+// may exceed u32 even though the parser supplied a u32 column.
+priv fn previous_position(point: DeltaPoint, old_end: DeltaPoint, new_end: DeltaPoint) -> Option<DeltaPoint> {
+    if point.row != new_end.row || point.column < new_end.column { return .Some(point) }
+    let offset = point.column - new_end.column
+    if offset > std.u64.MAX - old_end.column { return .None }
+    .Some(DeltaPoint { row: point.row, column: old_end.column + offset })
+}
+
+priv fn reextracted_regions(mut spans: Vec<DeltaSpan>) {
+    spans.sort_by { left, right =>
+        if left.start != right.start { left.start.cmp(right.start) }
+        else { right.end.cmp(left.end) }
+    }
+    // Keep original outer spans. An overlapping span never extends the
+    // preceding region, even when their ends cross.
+    let kept = 0u64
+    for i in 0..spans.len() {
+        let span = spans[i]
+        if kept > 0 && span.start < spans[kept - 1].end { continue }
+        spans[kept] = span
+        kept += 1
+    }
+    spans.truncate(kept)
+}
+
+priv fn reextracted_start(regions: [DeltaSpan], start: DeltaPoint) -> bool {
+    let after = std.slice.partition_point(regions, { span => span.start <= start })
+    after > 0 && start < regions[after - 1].end
+}
+
+priv fn node_intersects_edit(node: DeltaSpan, edit: DeltaSpan) -> bool {
+    if edit.start == edit.end {
+        node.start <= edit.start && edit.start < node.end
+    } else {
+        node.start < edit.end && edit.start < node.end
+    }
+}
+
+// Parent links are indexed by row, but removal and worklist membership by
+// interned id. Duplicate ids can contribute different links, including cycles.
+@export("td_extraction_delta")
+pub fn td_extraction_delta(previous: [DeltaNode], delta: [DeltaNode], edit: [u64],
+                           mut removed: [u8]) -> u32 {
+    if edit.len() != 6 || removed.len() > previous.len() { return 0 }
+    let old_edit = DeltaSpan {
+        start: DeltaPoint { row: edit[0], column: edit[1] },
+        end: DeltaPoint { row: edit[2], column: edit[3] },
+    }
+    let new_end = DeltaPoint { row: edit[4], column: edit[5] }
+    let has_file = false
+    for node in delta {
+        if node.file > 1 || node.parent != std.u64.MAX ||
+           (node.id != std.u64.MAX && node.id >= removed.len()) { return 0 }
+        if node.file == 1 { has_file = true }
+    }
+    if !has_file { return 1 }
+
+    let presence = Vec.filled<DeltaPresence>(removed.len(), .Missing)
+    let first_child = Vec.filled(removed.len(), std.u64.MAX)
+    let next_sibling = Vec.filled(previous.len(), std.u64.MAX)
+    for i in 0..previous.len() {
+        let node = previous[i]
+        if node.file > 1 || node.id >= removed.len() || removed[node.id] != 0 { return 0 }
+        presence[node.id] = .Previous
+        if node.parent != std.u64.MAX {
+            if node.parent >= removed.len() { return 0 }
+            next_sibling[i] = first_child[node.parent]
+            first_child[node.parent] = i
+        }
+    }
+    if presence.contains(.Missing) { return 0 }
+
+    let regions = Vec.with_capacity<DeltaSpan>(delta.len())
+    for node in delta {
+        if node.file == 1 { continue }
+        if node.id != std.u64.MAX { presence[node.id] = .Shared }
+        let span = delta_span(node)
+        let .Some(start) = previous_position(span.start, old_edit.end, new_end) else { return 0 }
+        let .Some(end) = previous_position(span.end, old_edit.end, new_end) else { return 0 }
+        regions.push(DeltaSpan { start, end })
+    }
+    reextracted_regions(mut regions)
+
+    let pending = Vec.new<u64>()
+    for node in previous {
+        if node.file == 1 || removed[node.id] != 0 { continue }
+        let span = delta_span(node)
+        if presence[node.id] == .Shared || node_intersects_edit(span, old_edit) ||
+           reextracted_start(regions, span.start) {
+            removed[node.id] = 1
+            pending.push(node.id)
+        }
+    }
+
+    let cursor = 0u64
+    while cursor < pending.len() {
+        let row = first_child[pending[cursor]]
+        cursor += 1
+        while row != std.u64.MAX {
+            let child = previous[row].id
+            if removed[child] == 0 {
+                removed[child] = 1
+                pending.push(child)
+            }
+            row = next_sibling[row]
+        }
+    }
+    2
+}
+
+priv fn delta_test_node(id: u64, parent: u64, start: u32, end: u32, file: u64) -> DeltaNode {
+    DeltaNode { id, parent, start_row: 1, start_column: start, end_row: 1, end_column: end, file }
+}
+
+test "shifted delta keeps the outer span and excludes its end and crossing tail" {
+    let none = std.u64.MAX
+    let file = delta_test_node(0, none, 0, 40, 1)
+    let previous = [file, delta_test_node(1, 0, 10, 11, 0), delta_test_node(2, 0, 15, 16, 0),
+                    delta_test_node(3, 0, 16, 17, 0)]
+    let delta = [file, delta_test_node(none, none, 14, 16, 0),
+                 delta_test_node(none, none, 18, 24, 0), delta_test_node(none, none, 14, 20, 0)]
+    let removed = [0u8; 4]
+    assert td_extraction_delta(previous, delta, [1u64, 2, 1, 3, 1, 7], mut removed) == 2
+    assert removed == [0u8, 1, 1, 0]
+}
+
+test "insertion seeds the starting node and follows duplicate ids through a cycle" {
+    let none = std.u64.MAX
+    let previous = [
+        delta_test_node(0, none, 0, 5, 0),
+        delta_test_node(1, 3, 5, 8, 0),
+        delta_test_node(2, none, 20, 21, 0),
+        delta_test_node(2, 1, 22, 23, 0),
+        delta_test_node(3, 2, 24, 25, 1),
+        delta_test_node(4, 1, 26, 27, 0),
+    ]
+    let delta = [delta_test_node(0, none, 0, 30, 1)]
+    let removed = [0u8; 5]
+    assert td_extraction_delta(previous, delta, [1u64, 5, 1, 5, 1, 6], mut removed) == 2
+    assert removed == [0u8, 1, 1, 1, 1]
+}
+
+test "a shared id seeds removal only when the delta contains a file" {
+    let none = std.u64.MAX
+    let previous = [delta_test_node(0, none, 10, 12, 0)]
+    let shared = delta_test_node(0, none, 30, 32, 0)
+    let edit = [1u64, 1, 1, 2, 1, 3]
+    let removed = [0u8]
+    assert td_extraction_delta(previous, [shared], edit, mut removed) == 1
+    assert removed[0] == 0
+    let delta = [shared, delta_test_node(none, none, 0, 40, 1)]
+    assert td_extraction_delta(previous, delta, edit, mut removed) == 2
+    assert removed[0] == 1
+}
+
+test "mapping a column past u64 refuses the delta before writing removals" {
+    let none = std.u64.MAX
+    let previous = [delta_test_node(0, none, 10, 12, 0)]
+    let delta = [delta_test_node(none, none, 0, 40, 1), delta_test_node(0, none, 3, 4, 0)]
+    let removed = [0u8]
+    assert td_extraction_delta(previous, delta, [1u64, 0, 1, std.u64.MAX, 1, 3], mut removed) == 0
+    assert removed[0] == 0
+}

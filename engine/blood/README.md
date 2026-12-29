@@ -418,6 +418,12 @@ lifetimes and unbounded cases.
   expands the edit and structural changes into [extraction ranges](extraction_ranges.blood),
   including attached comments, annotations and same-line siblings. Rust
   publishes the updated document only after range planning succeeds.
+- [Incremental extraction](extraction_delta.blood) maps the new spans back
+  to the prior source and selects replaced nodes by edit overlap, matching
+  identity or inclusion in a re-extracted region. Blood follows parent
+  links to include descendants. Rust interns the prior IDs once and uses
+  the same selection for graph rows, imports, arities, Go method sets and
+  TypeScript receiver evidence. A missing file row requires full extraction.
 - For [C](recovery_c.blood), [C++](recovery_cpp.blood),
   [Fortran](recovery_fortran.blood) and [TypeScript](recovery_typescript.blood),
   Blood walks the damaged tree and proposes a repair. Blood checks for
