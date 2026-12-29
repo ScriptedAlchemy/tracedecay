@@ -2,7 +2,7 @@ import type { FeatureOperation } from '@t3tools/plugin-api/feature';
 import type { FeatureClient, FeatureReadScope } from '@t3tools/plugin-api/feature-client';
 import { FileAccessError, type ProjectWork } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { queryFailure } from './core/queryFailure.ts';
-import { noteMap, noticeScope } from './mapNotice.ts';
+import { noticeScope, readingMap } from './mapNotice.ts';
 import { identity, projectGraph, projectPlaces, projectSurvey, threadGraph, threadPlaces, threadSurvey } from './schema.ts';
 
 export type WorldReaders = Required<Pick<ProjectWork, 'readMap' | 'readPlaces' | 'readGraph'>>;
@@ -27,9 +27,11 @@ export function bindWorldReaders(
 
   return {
     async readMap(query, signal) {
-      const result = await invoke(operations.map, { ...query, ...selected }, signal);
       // A search or a branch list shows no doors, so it says nothing about the map.
-      if (!query.search && !query.filesOnly && !query.branches) noteMap(noticeScope(scope.environmentId, scope.projectId), result);
+      const note = !query.search && !query.filesOnly && !query.branches
+        ? readingMap(noticeScope(scope.environmentId, scope.projectId)) : undefined;
+      const result = await invoke(operations.map, { ...query, ...selected }, signal);
+      if (note) note(result);
       if (!result.ok) {
         const denied = result.code === 'forbidden' || (result.pluginError && 'state' in result.pluginError && result.pluginError.state === 'forbidden');
         throw new (denied ? FileAccessError : Error)('Repository map unavailable', { cause: result });

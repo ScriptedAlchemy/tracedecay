@@ -12,7 +12,7 @@ import * as mapApi from '../../src/core/lastingMap.mjs';
 import type { Survey } from '../../src/core/survey.ts';
 import type { FeatureProjectStorageCommit, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import { memberKey } from '../../src/core/repositoryMark.mjs';
-import { mapNotice, noteMap } from '../../src/mapNotice.ts';
+import { mapNotice, readingMap } from '../../src/mapNotice.ts';
 import { changesFile, writeJson } from '../../src/core/mapFiles.ts';
 import { headsIn, mapHost, noRecords } from '../mapHost.mjs';
 
@@ -184,7 +184,7 @@ test.skipIf(commits.length < 50)('worktrees of this repository keep one map thro
 
 test('the panel says why places are not kept until they are', () => {
   const say = (answer: { ok: true; value: Pick<Page, 'unkept'> } | { ok: false; pluginError: { reason: string } }) => {
-    noteMap('scope', answer as Parameters<typeof noteMap>[1]);
+    readingMap('scope')(answer as Parameters<ReturnType<typeof readingMap>>[0]);
     return mapNotice.get('scope');
   };
   assert.match(say({ ok: true, value: { unkept: 'storage' } }) ?? '', /could not save new places/);
@@ -686,7 +686,7 @@ test('a head that cannot be read is never replaced, and the player hears why', a
     'no stamp': [unstamped, 'damaged'], 'a bad stamp': [{ ...head, stamp: 'short' }, 'damaged'], 'no owner': [restamped({ stamp, ...anonymous }, {}), 'damaged'],
     text: ['garbage', 'damaged'], null: [null, 'damaged'], list: [[], 'damaged'], empty: [{}, 'damaged'],
   };
-  const reply = (value: Parameters<typeof noteMap>[1]) => { noteMap('head', value); return mapNotice.get('head'); };
+  const reply = (value: Parameters<ReturnType<typeof readingMap>>[0]) => { readingMap('head')(value); return mapNotice.get('head'); };
   for (const [name, [value, reason]] of Object.entries(cases)) {
     const records = { revision: base.revision, rows: new Map(base.rows).set(key, value).set('writing:' + key.slice(4), { stamp: 'x' }) };
     t3 = await launch(root, records);

@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useMemo, useLayoutEffect, useRe
 
 import { usePluginActions } from '@t3tools/plugin-api/ui';
 import { requireOpened } from './hostUi.ts';
-import { mapNotice, noteMap, noticeScope } from './mapNotice.ts';
+import { mapNotice, noticeScope, readingMap } from './mapNotice.ts';
 import { sourceOwner, squadForProject } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { identity, projectGraph, projectPlaces, projectLand, projectSurvey, readSquad } from './schema.ts';
@@ -177,8 +177,10 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       regionPlaces, readRegionGraph, readLand, ...(readRegionSquad && { readRegionSquad }),
       async readRegion(id, query, signal) {
         const { scope, selection } = select(id);
+        const note = !query.search && !query.filesOnly && !query.branches
+          ? readingMap(noticeScope(environmentId, scope.projectId)) : undefined;
         const result = await read(identity, projectSurvey, { ...query, ...selection }, { scope, signal, deadlineMs: 20000 });
-        if (!query.search && !query.filesOnly && !query.branches) noteMap(noticeScope(environmentId, scope.projectId), result);
+        if (note) note(result);
         if (!result.ok) throw new Error('Project streets unavailable');
         return result.value;
       },
