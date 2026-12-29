@@ -916,9 +916,7 @@ test('pending review can be cancelled across ' + (priorStore ? 'installed downgr
 
 test('an agent cannot use a read tool or a claimed author to change a vote, save a note or authorize generation',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
-    const { stableId } = await serverImports().load('plugins/DomainPlanner');
-    const toolName = (pluginId: string, localId: string) =>
-      `t3_plugin_${stableId(pluginId, localId).slice('feature-'.length, 'feature-'.length + 16)}_${localId}`;
+    const { featureToolName: toolName } = await serverImports().load('plugins/canonicalIdentity');
     const projectId = 'review-authority';
     const host = await currentFixtureHost(t, projectId);
     const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };

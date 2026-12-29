@@ -107,11 +107,11 @@ export const summarySources = Effect.fn('TraceDecay.summarySources')(function* (
   matches: (text: string) => boolean, limit: number,
 ) {
   const { settings, revision } = yield* readProjectSettingsSnapshot();
-  if (!settings?.enabled) return [];
+  if (!settings?.enabled) return;
   const { scope } = yield* FeatureServiceInvocation;
-  if (scope.type !== 'project') return [];
+  if (scope.type !== 'project') return;
   const saved = yield* loadSummaries();
-  if (saved.revision !== revision) return [];
+  if (saved.revision !== revision) return;
   const found = new Map<ThreadId, ThreadSearchSource>();
   let checked = 0;
   for (const row of saved.rows.filter(isPublished).sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt))) {
@@ -124,13 +124,16 @@ export const summarySources = Effect.fn('TraceDecay.summarySources')(function* (
     if (result?.texts[0]) found.set(row.threadId, { threadId: row.threadId, messageId: source.messageId, digest: source.digest });
     if (found.size === limit || ++checked >= limit * 2) break;
   }
-  return (yield* readProjectSettingsSnapshot()).revision === revision ? [...found.values()] : [];
+  return { revision, sources: [...found.values()] };
 });
 
 export const projectSummarySearch = implementFeatureOperation(searchProjectSummaries, ({ query, threadId, limit = maxListed, cursor }) => Effect.gen(function* () {
   const { settings, revision } = yield* readProjectSettingsSnapshot();
   if (cursor && cursor.revision !== revision) return conflict;
-  if (!settings?.enabled) return { state: 'ready', enabled: false, coverage: 'complete', summaries: [], hidden: 0, next: null } as const;
+  if (!settings?.enabled) return {
+    state: 'ready', enabled: false, generation: { state: settings ? 'paused' : 'off' },
+    coverage: 'complete', summaries: [], hidden: 0, next: null,
+  } as const;
   const { scope } = yield* FeatureInvocation;
   const { rows, complete, revision: loadedRevision } = yield* loadSummaries();
   if (loadedRevision !== revision) return conflict;
@@ -143,7 +146,10 @@ export const projectSummarySearch = implementFeatureOperation(searchProjectSumma
     : (decisionCandidates(wanted, newest.filter(({ note }) => { const words = new Set(indexTerms(note)); return wanted.every(term => words.has(term)); }), indexTerms) ?? [])
       .sort((a, b) => b.candidate.fts - a.candidate.fts).map(({ decision }) => decision);
 
-  const answer = { state: 'ready' as const, enabled: true, coverage: complete ? 'complete' as const : 'partial' as const };
+  const generation = settings.stopped
+    ? { state: 'stopped' as const, ...settings.stopped }
+    : { state: 'enabled' as const };
+  const answer = { state: 'ready' as const, enabled: true, generation, coverage: complete ? 'complete' as const : 'partial' as const };
   const offset = cursor?.offset ?? 0;
   const page = matches.slice(offset, offset + maxChecked);
   const checked = new Map<string, { title: string; text: boolean }>();
