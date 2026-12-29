@@ -167,7 +167,9 @@ branch or a changed ignore rule does.
 No listing is kept when a stale one could go unnoticed: on Windows, on network and
 other file systems that may not stamp folders, across mounts, with
 `core.excludesFile` or an include in the repository's settings, and beside another
-repository that is not ignored.
+repository that is not ignored. A listing is also discarded from the cache if
+an outside rule file such as `.git/info/exclude` changes or disappears while Git
+is listing names.
 
 #### A whole listing
 
