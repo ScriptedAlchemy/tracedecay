@@ -1,0 +1,81 @@
+namespace engine
+
+// Seven left boundaries (none, space, digit, underscore, ASCII letter, dollar,
+// and a backslash-escaped preceding ASCII letter) times six right boundaries
+// (none, space, digit, underscore, ASCII letter, dollar): 42 states.
+@derive(Copy)
+priv struct MentionBoundaries {}
+
+impl verify.Model<u64, u64> for MentionBoundaries {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 {
+            for next in 1..42 { out.push(next) }
+        }
+    }
+    fn step(_m: Self, _state: u64, next: u64) -> Option<u64> {
+        if next >= 1 && next < 42 { return .Some(next) }
+        .None
+    }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !mention_boundary_correct(state) {
+            broken.push(verify.FailureId.invariant("mention", .Custom("wrong mention word boundary")))
+        }
+    }
+}
+
+priv fn mention_boundary_correct(state: u64) -> bool {
+    let left_kind = state % 7
+    let right_kind = state / 7
+    let text = Vec.new<u8>()
+    if left_kind == 1 {
+        text.push(32)
+    } else if left_kind == 2 {
+        text.push(55)
+    } else if left_kind == 3 {
+        text.push(95)
+    } else if left_kind == 4 {
+        text.push(97)
+    } else if left_kind == 5 {
+        text.push(36)
+    } else if left_kind == 6 {
+        text.push(92)
+        text.push(97)
+    }
+    let first = text.len()
+    text.push(120)
+    if right_kind == 1 {
+        text.push(32)
+    } else if right_kind == 2 {
+        text.push(55)
+    } else if right_kind == 3 {
+        text.push(95)
+    } else if right_kind == 4 {
+        text.push(97)
+    } else if right_kind == 5 {
+        text.push(36)
+    }
+    // Matches the Rust mentions oracle: alphanumeric and underscore are word
+    // characters; a preceding ASCII letter is allowed only after a backslash.
+    let left_blocks = left_kind == 2 || left_kind == 3 || left_kind == 4
+    let right_blocks = right_kind == 2 || right_kind == 3 || right_kind == 4
+    let expected = if !left_blocks && !right_blocks { first } else { text.len() }
+    let name = [120u8]
+    next_mention(text, name, 0) == expected
+}
+
+test "mentions exhaust every left and right boundary combination" {
+    let space = verify.spec<MentionBoundaries, u64, u64>(MentionBoundaries {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 42
+}
+
+test "accented UTF-8 neighbors are word characters on both sides" {
+    let name = [120u8]
+    let before = [195u8, 169u8, 120u8]
+    assert next_mention(before, name, 0) == before.len()
+    let after = [120u8, 195u8, 169u8]
+    assert next_mention(after, name, 0) == after.len()
+    let escaped = [92u8, 195u8, 169u8, 120u8]
+    assert next_mention(escaped, name, 0) == escaped.len()
+}

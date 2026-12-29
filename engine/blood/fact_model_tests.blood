@@ -50,8 +50,26 @@ priv fn fact_plan_correct(state: u64) -> bool {
     let cost0 = if admitted0 { base0 + charge0 } else { 0 }
     let cost1 = if admitted1 { base1 + charge1 } else { 0 }
     let both_fit = cost0 + cost1 <= budget
-    fits[0] == (if admitted0 && (both_fit || cost0 <= cost1) { 1u8 } else { 0 }) &&
-        fits[1] == (if admitted1 && (both_fit || cost1 < cost0) { 1u8 } else { 0 })
+    let keep0 = admitted0 && (both_fit || cost0 <= cost1)
+    let keep1 = admitted1 && (both_fit || cost1 < cost0)
+    if fits[0] > 1 || fits[1] > 1 || (fits[0] == 1) != keep0 || (fits[1] == 1) != keep1 { return false }
+
+    // Select from the actual plan, comparing with the independent budget
+    // calculation. Missing anchors cannot contribute rows even if a file fits.
+    let visible0 = keep0 && anchor0
+    let visible1 = keep1 && anchor1
+    let rows = [9u8; 2]
+    if !select_fact_rows(1, [], anchors, fits, mut rows) { return false }
+    if (rows[0] == 1) != visible0 || (rows[1] == 1) != visible1 { return false }
+    if !select_fact_rows(2, pairs, anchors, fits, mut rows[0..pairs.len()]) { return false }
+    for i in 0..pairs.len() {
+        if (rows[i] == 1) != (visible0 && visible1) { return false }
+    }
+    let refs = [1u64, 2u64, std.u64.MAX, 0u64]
+    let unresolved = [9u8; 4]
+    if !select_fact_rows(3, refs, anchors, fits, mut unresolved) { return false }
+    (unresolved[0] == 1) == visible0 && (unresolved[1] == 1) == visible1 &&
+        unresolved[2] == 0 && unresolved[3] == 0
 }
 
 test "fact transfer charges anchored cross edges and fits by total and minimum" {

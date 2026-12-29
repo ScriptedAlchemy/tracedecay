@@ -145,6 +145,10 @@ priv fn fact_visible(slot: u64, anchors: [Anchor], fits: [u8]) -> Option<bool> {
 // pages carry packed generation evidence and borrow the entire anchor table.
 @export("td_fact_rows")
 pub fn fact_rows(kind: u32, evidence: [u64], anchors: [Anchor], fits: [u8], mut selected: [u8]) -> bool {
+    select_fact_rows(kind, evidence, anchors, fits, mut selected)
+}
+
+priv fn select_fact_rows(kind: u32, evidence: [u64], anchors: [Anchor], fits: [u8], mut selected: [u8]) -> bool {
     if kind == 1 {
         if selected.len() != anchors.len() || evidence.len() != 0 { return false }
     } else if (kind != 2 && kind != 3) || selected.len() != evidence.len() { return false }
