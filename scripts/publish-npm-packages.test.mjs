@@ -117,6 +117,15 @@ test('only a stable 1.x companion may replace the latest tag of the old counter'
   await refused([await pack(mac, '1.1.0')], /@latest is already 1\.2\.0/);
 });
 
+test('a rolled-back tag cannot admit an older release or its dependencies', async t => {
+  const { registry, pack, refused } = await fixture(t);
+  registry.add({ name: main, version: '2.0.0' }, Buffer.from('newer'), ['latest']);
+  registry.add({ name: main, version: '1.0.0' }, Buffer.from('rollback'), ['latest']);
+  const files = [await pack(engine, '1.0.1'), await pack(main, '1.0.1')];
+  for (const command of ['check', 'publish'])
+    await refused(files, /npm has 2\.0\.0/, command);
+});
+
 test('a newer release that finishes meanwhile keeps its tag', async t => {
   const { registry, pack, publish, tags } = await fixture(t);
   const files = [await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2')];
