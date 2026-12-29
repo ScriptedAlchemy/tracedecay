@@ -396,6 +396,35 @@ fn a_macro_body_that_parses_deep_keeps_the_process() {
 }
 
 #[test]
+fn a_leaf_at_the_depth_limit_is_kept_but_its_parent_would_be_cut() {
+    // The integer is four edges below the root before adding parentheses:
+    // source_file → function_item → block → let_declaration → integer_literal.
+    let at_limit = MAX_TREE_DEPTH - 4;
+    let completeness = |levels| {
+        let source = format!(
+            "fn deep() {{ let a = {}1{}; }}\n",
+            "(".repeat(levels),
+            ")".repeat(levels)
+        );
+        let (_, report) = RetainedParseDocument::open(
+            identity("src/deep.rs"),
+            "rust",
+            source,
+            ParseLimits::default(),
+        )
+        .expect("parse");
+        report.completeness
+    };
+    assert_eq!(completeness(at_limit), ParseCompleteness::Complete);
+    assert_eq!(
+        completeness(at_limit + 1),
+        ParseCompleteness::Partial {
+            reasons: vec![ParsePartialReason::NestedTooDeeply],
+        }
+    );
+}
+
+#[test]
 fn an_ordinary_depth_is_left_alone() {
     let source = format!("fn deep() {{ let a = {}; }}\n", parenthesized(400));
     let parsed = RetainedParseDocument::open(
