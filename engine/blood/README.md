@@ -24,10 +24,13 @@ build can verify the final link and run the Node tests on that platform.
 ## Comparing generation builds
 
 After building the addon, run this command once per revision with the same
-Bazel configuration, machine and Node version.
+Bazel configuration, machine, Node version and libuv pool size. The example
+uses Node's default pool, matching the T3 reader benchmark. A large inherited
+`UV_THREADPOOL_SIZE` can increase process memory and startup costs.
 
 ```sh
-TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
+env -u UV_THREADPOOL_SIZE \
+  TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
   node crates/tracedecay-engine-node/tests/support/generation-benchmark.cjs
 ```
 

@@ -58,6 +58,7 @@ async function main() {
     median: medianRun.elapsedMs,
     medianRunPhasesMs: medianRun.phasesMs,
     peakMiB: process.resourceUsage().maxRSS / 1024,
+    uvThreadpoolSize: process.env.UV_THREADPOOL_SIZE ?? 'default',
     platform: process.platform,
     arch: process.arch,
     node: process.version,
