@@ -6,11 +6,9 @@
 /// subroutines, and PERFORM statements are the primary call mechanism.
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{ExtractionState, local_node_id};
+use crate::common::ExtractionState;
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind};
 
 /// Extracts code graph nodes and edges from COBOL source files using tree-sitter.
 pub struct CobolExtractor;
@@ -34,15 +32,6 @@ impl<'s> ExtractionState<'s> {
 }
 
 impl CobolExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
-    }
-
     fn visit_node(state: &mut ExtractionState, node: TsNode<'_>) {
         if node.kind() == "program_definition" {
             Self::visit_program_definition(state, node);
@@ -51,19 +40,12 @@ impl CobolExtractor {
 
     /// Visit a `program_definition` node, which contains all four divisions.
     fn visit_program_definition(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "identification_division" => Self::visit_identification_division(state, child),
-                    "data_division" => Self::visit_data_division(state, child),
-                    "procedure_division" => Self::visit_procedure_division(state, child),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "identification_division" => Self::visit_identification_division(state, child),
+                "data_division" => Self::visit_data_division(state, child),
+                "procedure_division" => Self::visit_procedure_division(state, child),
+                _ => {}
             }
         }
     }
@@ -73,18 +55,6 @@ impl CobolExtractor {
         let program_name_node = find_direct_child_by_kind(node, "program_name");
         if let Some(pn) = program_name_node {
             let name = state.node_text(pn);
-            let start_line = node.start_position().row as u32;
-            let end_line = node.end_position().row as u32;
-            let start_column = node.start_position().column as u32;
-            let end_column = node.end_position().column as u32;
-            let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-            let id = local_node_id(
-                &state.file_path,
-                state.source,
-                &NodeKind::Module,
-                name,
-                node,
-            );
 
             let text = state.node_text(node);
             let signature = text
@@ -94,42 +64,11 @@ impl CobolExtractor {
                 .filter(|l| !l.is_empty());
 
             let graph_node = Node {
-                id: id.clone(),
-                kind: NodeKind::Module,
-                name: name.to_string(),
-                qualified_name,
-                file_path: state.file_path.clone(),
-                start_line,
-                attrs_start_line: start_line,
-                end_line,
-                start_column,
-                end_column,
                 signature,
-                docstring: None,
-                visibility: Visibility::Pub,
-                is_async: false,
-                branches: 0,
-                loops: 0,
-                returns: 0,
-                max_nesting: 0,
-                unsafe_blocks: 0,
-                unchecked_calls: 0,
-                assertions: 0,
-                complexity_analysis: ComplexityAnalysisV1::Complete,
-                updated_at: state.timestamp,
-                parent_id: None,
+                ..state.declaration(NodeKind::Module, name, node)
             };
-            state.nodes.push(graph_node);
-
-            // Contains edge from file.
-            if let Some(parent_id) = state.parent_node_id() {
-                state.edges.push(Edge {
-                    source: parent_id.to_string(),
-                    target: id.clone(),
-                    kind: EdgeKind::Contains,
-                    line: Some(start_line),
-                });
-            }
+            let id = graph_node.id.clone();
+            state.push_declaration(graph_node);
 
             // Push module onto stack for qualified names.
             state.node_stack.push((name.to_string(), id));
@@ -138,16 +77,9 @@ impl CobolExtractor {
 
     /// Visit the DATA DIVISION and extract data items.
     fn visit_data_division(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "working_storage_section" {
-                    Self::visit_working_storage(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "working_storage_section" {
+                Self::visit_working_storage(state, child);
             }
         }
     }
@@ -219,51 +151,14 @@ impl CobolExtractor {
             NodeKind::Field
         };
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
         let text = state.node_text(node);
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent (module or file).
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Visit the PROCEDURE DIVISION and extract paragraphs as Functions.
@@ -363,7 +258,6 @@ impl CobolExtractor {
         // Strip trailing period from paragraph name: "MAIN-PROGRAM." -> "MAIN-PROGRAM"
         let name = header_text.trim().trim_end_matches('.').to_string();
 
-        let start_line = header.start_position().row as u32;
         // End line is the last statement in this paragraph.
         let last_child = if end_idx > start_idx + 1 {
             children[end_idx - 1]
@@ -371,16 +265,7 @@ impl CobolExtractor {
             header
         };
         let end_line = last_child.end_position().row as u32;
-        let start_column = header.start_position().column as u32;
         let end_column = last_child.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            header,
-        );
 
         // Count complexity by walking the body statements.
         let mut branches: u32 = 0;
@@ -396,42 +281,17 @@ impl CobolExtractor {
         }
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
             end_line,
-            start_column,
             end_column,
             signature: Some(header_text.trim().to_string()),
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
             branches,
             loops,
             returns,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Function, name.clone(), header)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         for child in &children[(start_idx + 1)..end_idx] {
             Self::extract_call_sites_from_node(state, *child, &id);
@@ -450,16 +310,7 @@ impl CobolExtractor {
                 if let Some(proc_node) = node.child_by_field_name("procedure") {
                     let callee = Self::extract_label_name(state, proc_node);
                     if let Some(name) = callee {
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_node_id.to_string(),
-                            reference_name: name,
-                            reference_kind: EdgeKind::Calls,
-                            line: node.start_position().row as u32,
-                            column: node.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
+                        state.push_reference(fn_node_id, name, EdgeKind::Calls, node);
                     }
                 }
             }
@@ -470,28 +321,12 @@ impl CobolExtractor {
             }
             "call_statement" => {
                 // CALL "program-name": extract the string literal.
-                let mut cursor = node.walk();
-                if cursor.goto_first_child() {
-                    loop {
-                        let child = cursor.node();
-                        if child.kind() == "string" {
-                            let text = state.node_text(child);
-                            let name = text.trim_matches('"').trim_matches('\'').to_string();
-                            if !name.is_empty() {
-                                state.unresolved_refs.push(UnresolvedRef {
-                                    from_node_id: fn_node_id.to_string(),
-                                    reference_name: name,
-                                    reference_kind: EdgeKind::Calls,
-                                    line: node.start_position().row as u32,
-                                    column: node.start_position().column as u32,
-                                    file_path: state.file_path.clone(),
-                                    unmodeled_import: None,
-                                    argument_count: None,
-                                });
-                            }
-                        }
-                        if !cursor.goto_next_sibling() {
-                            break;
+                for child in node.children(&mut node.walk()) {
+                    if child.kind() == "string" {
+                        let text = state.node_text(child);
+                        let name = text.trim_matches('"').trim_matches('\'').to_string();
+                        if !name.is_empty() {
+                            state.push_reference(fn_node_id, name, EdgeKind::Calls, node);
                         }
                     }
                 }
@@ -543,8 +378,8 @@ impl crate::LanguageExtractor for CobolExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

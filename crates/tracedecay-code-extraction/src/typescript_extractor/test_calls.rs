@@ -1,10 +1,9 @@
 use tree_sitter::Node as TsNode;
 
 use super::{ExtractionState, TypeScriptExtractor};
-use crate::common::local_node_id;
 use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{Edge, EdgeKind, Node, NodeKind, Visibility};
+use crate::types::{Node, NodeKind};
 
 /// Root callee names that mark a call as a test-framework construct whose
 /// callback argument should be attributed as an executable test node.
@@ -152,19 +151,6 @@ pub(super) fn visit_test_call<'t>(state: &mut ExtractionState<'t>, call: TsNode<
             .unwrap_or_else(TypeScriptExtractor::anonymous_name),
     );
 
-    let start_line = call.start_position().row as u32;
-    let end_line = call.end_position().row as u32;
-    let start_column = call.start_position().column as u32;
-    let end_column = call.end_position().column as u32;
-    let qualified_name = format!("{}::{}", state.qualified_prefix(), title);
-    let id = local_node_id(
-        &state.file_path,
-        state.source,
-        &NodeKind::Function,
-        &title,
-        call,
-    );
-
     let callback = test_call_callback(args);
     let is_async = callback.is_some_and(|cb| TypeScriptExtractor::has_child_kind(cb, "async"));
     let metrics = match callback {
@@ -176,41 +162,12 @@ pub(super) fn visit_test_call<'t>(state: &mut ExtractionState<'t>, call: TsNode<
     let signature = truncate_title(call_text.lines().next().unwrap_or_default());
 
     let graph_node = Node {
-        id: id.clone(),
-        kind: NodeKind::Function,
-        name: title.clone(),
-        qualified_name,
-        file_path: state.file_path.clone(),
-        start_line,
-        attrs_start_line: start_line,
-        end_line,
-        start_column,
-        end_column,
         signature: Some(signature),
-        docstring: None,
-        visibility: Visibility::Pub,
         is_async,
-        branches: metrics.branches,
-        loops: metrics.loops,
-        returns: metrics.returns,
-        max_nesting: metrics.max_nesting,
-        unsafe_blocks: metrics.unsafe_blocks,
-        unchecked_calls: metrics.unchecked_calls,
-        assertions: metrics.assertions,
-        complexity_analysis: metrics.analysis,
-        updated_at: state.timestamp,
-        parent_id: None,
+        ..state.measured_declaration(NodeKind::Function, title.clone(), call, metrics)
     };
-    state.nodes.push(graph_node);
-
-    if let Some(parent_id) = state.parent_node_id() {
-        state.edges.push(Edge {
-            source: parent_id.to_string(),
-            target: id.clone(),
-            kind: EdgeKind::Contains,
-            line: Some(start_line),
-        });
-    }
+    let id = graph_node.id.clone();
+    state.push_declaration(graph_node);
 
     // `it.todo('x')` and other callback-less forms produce no callback node
     // beyond the node above; nothing more to walk.

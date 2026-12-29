@@ -131,20 +131,21 @@ export type Fact = typeof FactRecord.Type & {
   readonly id: string; readonly supersededBy: string | null;
   readonly feedback: { helpful: number; unhelpful: number; irrelevant: number };
 };
+export const canRecall = (fact: Fact) => !fact.supersededBy && fact.feedback.unhelpful <= fact.feedback.helpful;
 const decodeVote = Schema.decodeUnknownOption(VoteRecord);
 const decodeSettings = Schema.decodeUnknownOption(SettingsRecord);
 const decodeForgotten = Schema.decodeUnknownOption(ForgottenRecord);
 const maxPages = 256;
 
 /** Automatic recall is off until someone turns it on, and stays off if the record cannot be read. */
-const readSettings = Effect.fn('TraceDecay.readFactSettings')(function* () {
+export const readFactSettings = Effect.fn('TraceDecay.readFactSettings')(function* () {
   const { revision, entries } = yield* (yield* FeatureProjectStorage).scan(collectionId, { prefix: settingsKey, limit: 1 });
   const entry = entries[0];
   const recall = entry?.type === 'record' && entry.key === settingsKey &&
     entry.schemaVersion === factsCollection.schemaVersion && Option.exists(decodeSettings(entry.value), settings => settings.recall);
   return { revision, recall };
 });
-export const readRecallSetting = () => Effect.map(readSettings(), ({ recall }) => recall);
+export const readRecallSetting = () => Effect.map(readFactSettings(), ({ recall }) => recall);
 
 /** Every fact at one collection revision, newest first. T3 refuses a page from any other revision. */
 export const loadFacts = Effect.fn('TraceDecay.loadFacts')(function* () {
@@ -296,7 +297,7 @@ export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('T
 
     // Checking citations takes time. Never return a fact that was forgotten, or a decision retracted, meanwhile.
     const storage = yield* FeatureProjectStorage;
-    const facts = yield* readSettings();
+    const facts = yield* readFactSettings();
     const saved = yield* storage.scan(decisions.localId, { limit: 1 });
     if (facts.revision !== memory.revision || saved.revision !== decided.revision)
       return yield* new FeatureProjectStorageError({ reason: 'conflict' });

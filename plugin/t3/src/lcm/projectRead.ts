@@ -17,7 +17,7 @@ import { omittedRange, summaryExcerpt, visibleParts } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
 import {
   maxEarlierTurns, maxListed, maxListedExcerpt, projectSummaryCollection, projectSummaryDomain,
-  type ProjectSummaryRecord, ProjectSummaryState,
+  type ProjectSummaryRecord, ProjectSummaryState, type ThreadSearchSource, threadReadEvidence,
   readEarlierTurns, readProjectSummary, readProjectSummarySettings, searchProjectSummaries,
 } from './projectDefinition.ts';
 import {
@@ -71,10 +71,69 @@ const verify = Effect.fn('TraceDecay.verifyProjectSummaries')(function* (scope: 
 });
 const listing = ({ id, threadId, ordinal, completedAt }: Saved, threadTitle: string) => ({ id, threadId, threadTitle, turn: ordinal, completedAt });
 
+/** Read only the turns on the host's page, without searching the project or scheduling generation. */
+export const threadSummaries = implementFeatureOperation(threadReadEvidence, ({ runIds }) => Effect.gen(function* () {
+  const { settings, revision } = yield* readProjectSettingsSnapshot();
+  if (!settings?.enabled) return { summaries: [] };
+  const { scope } = yield* FeatureInvocation;
+  const storage = yield* FeatureProjectStorage;
+  const rows: Saved[] = [];
+  for (const runId of new Set(runIds)) {
+    const id = summaryId(scope, runId);
+    const saved = yield* storage.read(projectSummaryCollection.localId, summaryPrefix + id);
+    if (saved.revision !== revision) return { summaries: [] };
+    const row = Option.getOrUndefined(decodeSummary(saved.record?.value));
+    if (row?.status === 'published' && row.threadId === scope.threadId && row.runId === runId)
+      rows.push({ ...row, id });
+  }
+  if (!rows.length) return { summaries: [] };
+  const workspace = yield* workspaceFor(scope);
+  const checked = yield* readCited(yield* FeatureEvidence, workspace.revision, rows);
+  const summaries = rows.flatMap((row, index) => {
+    if (!checked[index]) return [];
+    const statement = row.statements.find(item => item.text.length <= 360 && item.sourceKeys.length <= 6 &&
+      item.sourceKeys.every(key => row.sources.some(source => source.key === key && source.role !== 'agent')));
+    if (!statement) return [];
+    const sources = row.sources.filter(source => statement.sourceKeys.includes(source.key))
+      .map(({ messageId, digest }) => ({ messageId, digest }));
+    return [{ runId: row.runId, text: statement.text, sources }];
+  });
+  if ((yield* readProjectSettingsSnapshot()).revision !== revision ||
+      (yield* workspaceFor(scope)).revision !== workspace.revision) return { summaries: [] };
+  return { summaries };
+}).pipe(Effect.orElseSucceed(() => ({ summaries: [] }))));
+
+export const summarySources = Effect.fn('TraceDecay.summarySources')(function* (
+  matches: (text: string) => boolean, limit: number,
+) {
+  const { settings, revision } = yield* readProjectSettingsSnapshot();
+  if (!settings?.enabled) return;
+  const { scope } = yield* FeatureServiceInvocation;
+  if (scope.type !== 'project') return;
+  const saved = yield* loadSummaries();
+  if (saved.revision !== revision) return;
+  const found = new Map<ThreadId, ThreadSearchSource>();
+  let checked = 0;
+  for (const row of saved.rows.filter(isPublished).sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt))) {
+    if (found.has(row.threadId)) continue;
+    const statement = row.statements.find(({ text }) => matches(text));
+    if (!statement) continue;
+    const source = row.sources.find(({ key, role }) => role !== 'agent' && statement.sourceKeys.includes(key));
+    if (!source) continue;
+    const result = yield* verify(scope, row.threadId, [row]);
+    if (result?.texts[0]) found.set(row.threadId, { threadId: row.threadId, messageId: source.messageId, digest: source.digest });
+    if (found.size === limit || ++checked >= limit * 2) break;
+  }
+  return { revision, sources: [...found.values()] };
+});
+
 export const projectSummarySearch = implementFeatureOperation(searchProjectSummaries, ({ query, threadId, limit = maxListed, cursor }) => Effect.gen(function* () {
   const { settings, revision } = yield* readProjectSettingsSnapshot();
   if (cursor && cursor.revision !== revision) return conflict;
-  if (!settings?.enabled) return { state: 'ready', enabled: false, coverage: 'complete', summaries: [], hidden: 0, next: null } as const;
+  if (!settings?.enabled) return {
+    state: 'ready', enabled: false, generation: { state: settings ? 'paused' : 'off' },
+    coverage: 'complete', summaries: [], hidden: 0, next: null,
+  } as const;
   const { scope } = yield* FeatureInvocation;
   const { rows, complete, revision: loadedRevision } = yield* loadSummaries();
   if (loadedRevision !== revision) return conflict;
@@ -87,27 +146,49 @@ export const projectSummarySearch = implementFeatureOperation(searchProjectSumma
     : (decisionCandidates(wanted, newest.filter(({ note }) => { const words = new Set(indexTerms(note)); return wanted.every(term => words.has(term)); }), indexTerms) ?? [])
       .sort((a, b) => b.candidate.fts - a.candidate.fts).map(({ decision }) => decision);
 
-  const answer = { state: 'ready' as const, enabled: true, coverage: complete ? 'complete' as const : 'partial' as const };
+  const generation = settings.stopped
+    ? { state: 'stopped' as const, ...settings.stopped }
+    : { state: 'enabled' as const };
+  const answer = { state: 'ready' as const, enabled: true, generation, coverage: complete ? 'complete' as const : 'partial' as const };
   const offset = cursor?.offset ?? 0;
   const page = matches.slice(offset, offset + maxChecked);
   const checked = new Map<string, { title: string; text: boolean }>();
-  const summaries = [];
-  let used = 0;
-  // Check in small groups by thread, and only as many as this page needs.
-  while (used < page.length && summaries.length < limit) {
-    const group = page.slice(used, used + limit - summaries.length);
-    for (const thread of new Set(group.map(row => row.threadId))) {
-      const own = group.filter(row => row.threadId === thread);
-      const result = yield* verify(scope, thread, own);
-      own.forEach((row, index) => checked.set(row.id, { title: result?.title ?? '', text: !!result?.texts[index] }));
+  const fill = Effect.gen(function* () {
+    const summaries = [];
+    let used = 0;
+    // Check in small groups by thread, and only as many as this page needs.
+    while (used < page.length && summaries.length < limit) {
+      const group = page.slice(used, used + limit - summaries.length);
+      const pending = group.filter(row => !checked.has(row.id));
+      for (const thread of new Set(pending.map(row => row.threadId))) {
+        const own = pending.filter(row => row.threadId === thread);
+        const result = yield* verify(scope, thread, own);
+        own.forEach((row, index) => checked.set(row.id, { title: result?.title ?? '', text: !!result?.texts[index] }));
+      }
+      for (const row of group) {
+        used++;
+        const { title, text } = checked.get(row.id)!;
+        if (!text) continue;
+        const excerpt = summaryExcerpt(row.note, maxListedExcerpt);
+        summaries.push({ ...listing(row, title), excerpt, truncated: excerpt.length < row.note.length });
+      }
     }
-    for (const row of group) {
-      used++;
-      const { title, text } = checked.get(row.id)!;
-      if (!text) continue;
-      const excerpt = summaryExcerpt(row.note, maxListedExcerpt);
-      summaries.push({ ...listing(row, title), excerpt, truncated: excerpt.length < row.note.length });
-    }
+    return { summaries, used };
+  });
+
+  // A later thread can take long enough for an earlier citation to change. Fence the whole
+  // page with T3's project feed and redo only affected listings, once, within the same slice.
+  const project = yield* FeatureProjectEvidence;
+  let changes = yield* project.readChanges({ limit: 1 });
+  let { summaries, used } = yield* fill;
+  for (let pass = 0; summaries.length; pass++) {
+    changes = yield* project.readChanges({ cursor: changes.cursor, limit: 100 });
+    if (changes.completeness !== 'complete') return conflict;
+    const affected = summaries.filter(row => changes.items.some(item => item.subject === 'project' || item.threadId === row.threadId));
+    if (!affected.length) break;
+    if (pass > 0) return conflict;
+    for (const row of affected) checked.delete(row.id);
+    ({ summaries, used } = yield* fill);
   }
   const end = offset + used;
   return { ...answer, summaries, hidden: used - summaries.length, next: end < matches.length ? { offset: end, revision } : null };

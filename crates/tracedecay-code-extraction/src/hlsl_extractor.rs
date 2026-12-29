@@ -2,47 +2,17 @@
 ///
 /// Parses HLSL source files and emits nodes and edges for the code graph.
 /// Handles `.hlsl` and `.fx` files.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{ExtractionState, extract_call_expression_sites, local_node_id};
+use crate::common::{ExtractionState, extract_call_expression_sites};
 use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::traversal::{find_descendant_by_kind, find_direct_child_by_kind, has_direct_child_kind};
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind, Visibility};
 
 /// Extracts code graph nodes and edges from HLSL source files using tree-sitter.
 pub struct HlslExtractor;
 
 impl HlslExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
-        });
-
-        state.node_stack.pop();
-        crate::parsed_extraction::ParsedExtraction::complete(
-            state.into_result(start),
-            scope,
-            metrics,
-        )
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
@@ -71,18 +41,6 @@ impl HlslExtractor {
         let name =
             Self::extract_function_name(state, node).unwrap_or_else(|| "<anonymous>".to_string());
         let signature = Some(Self::extract_function_signature(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            node,
-        );
 
         let body = node.child_by_field_name("body");
         let metrics = match body {
@@ -91,41 +49,11 @@ impl HlslExtractor {
         };
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Function, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = body {
             Self::extract_call_sites(state, body, &id);
@@ -161,55 +89,9 @@ impl HlslExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Struct,
-            &name,
-            node,
-        );
-
-        let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Struct,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let graph_node = state.declaration(NodeKind::Struct, name.clone(), node);
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = node.child_by_field_name("body") {
             state.node_stack.push((name, id));
@@ -219,16 +101,9 @@ impl HlslExtractor {
     }
 
     fn visit_struct_fields(state: &mut ExtractionState, body: TsNode<'_>) {
-        let mut cursor = body.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "field_declaration" {
-                    Self::visit_field_declaration(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in body.children(&mut body.walk()) {
+            if child.kind() == "field_declaration" {
+                Self::visit_field_declaration(state, child);
             }
         }
     }
@@ -241,56 +116,13 @@ impl HlslExtractor {
                 |n| state.node_text(n).to_string(),
             );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
         let sig = state.node_text(node);
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Field,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Field,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(sig.trim().trim_end_matches(';').trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Field, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     fn visit_cbuffer_specifier(state: &mut ExtractionState, node: TsNode<'_>) {
@@ -299,55 +131,12 @@ impl HlslExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Struct,
-            &name,
-            node,
-        );
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Struct,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some("cbuffer".to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Struct, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = node.child_by_field_name("body") {
             state.node_stack.push((name, id));
@@ -357,16 +146,9 @@ impl HlslExtractor {
     }
 
     fn visit_cbuffer_members(state: &mut ExtractionState, body: TsNode<'_>) {
-        let mut cursor = body.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "declaration" {
-                    Self::visit_field_declaration(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in body.children(&mut body.walk()) {
+            if child.kind() == "declaration" {
+                Self::visit_field_declaration(state, child);
             }
         }
     }
@@ -395,49 +177,12 @@ impl HlslExtractor {
             (NodeKind::Static, Visibility::Private)
         };
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().trim_end_matches(';').trim().to_string()),
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     fn extract_declaration_name(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
@@ -467,56 +212,13 @@ impl HlslExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
         let text = state.node_text(node);
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Const,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Const,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Const, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     fn visit_preproc_include(state: &mut ExtractionState, node: TsNode<'_>) {
@@ -527,20 +229,8 @@ impl HlslExtractor {
                 |n| state.node_text(n).to_string(),
             );
 
-        let line = node.start_position().row as u32;
-        let column = node.start_position().column as u32;
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.unresolved_refs.push(UnresolvedRef {
-                from_node_id: parent_id.to_string(),
-                reference_name: include_path,
-                reference_kind: EdgeKind::Uses,
-                line,
-                column,
-                file_path: state.file_path.clone(),
-                unmodeled_import: None,
-                argument_count: None,
-            });
+        if let Some(parent_id) = state.parent_node_id().map(str::to_owned) {
+            state.push_reference(&parent_id, include_path, EdgeKind::Uses, node);
         }
     }
 
@@ -573,7 +263,7 @@ impl crate::LanguageExtractor for HlslExtractor {
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
-            HlslExtractor::extract_tree(file_path, source, tree, scope),
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
         )
     }
 }

@@ -3,18 +3,6 @@ import type {
 } from '../../viz/temporal/types.ts';
 import { fittedWindow } from './tracks.ts';
 
-/** A child's end inside a parent's lifetime proves neither delivery nor return. */
-export function supportedJourney(page: JourneyProjection): JourneyProjection {
-  return {
-    ...page,
-    relations: page.relations.filter(link =>
-      link.kind === 'spawn' || link.grade === 'exact' || link.grade === 'explicit'),
-    gaps: page.gaps.map(gap => gap.kind === 'handoff_unavailable'
-      ? { ...gap, detail: 'No session-bound handoff or result was served. Overlapping lifetimes do not establish a return.' }
-      : gap),
-  };
-}
-
 export function datedStops(page: JourneyProjection) {
   return page.events
     .filter((event): event is JourneyEvent & { time: number } => event.time !== null)

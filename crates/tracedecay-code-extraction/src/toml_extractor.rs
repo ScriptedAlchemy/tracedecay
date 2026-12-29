@@ -156,16 +156,9 @@ impl TomlExtractor {
 
         // Pairs are direct children of the table node, parented to it
         // with a qualified name nested under the table's qualified name.
-        let mut cursor = table_node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "pair" {
-                    Self::emit_pair(state, child, &id, &qualified_name);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in table_node.children(&mut table_node.walk()) {
+            if child.kind() == "pair" {
+                Self::emit_pair(state, child, &id, &qualified_name);
             }
         }
     }
@@ -173,16 +166,9 @@ impl TomlExtractor {
     /// The first key-shaped child of a `table` / `table_array_element`
     /// node holds its name (`bare_key`, `dotted_key`, or `quoted_key`).
     fn find_table_name(state: &ExtractionState, table_node: TsNode<'_>) -> Option<String> {
-        let mut cursor = table_node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if matches!(child.kind(), "bare_key" | "dotted_key" | "quoted_key") {
-                    return Some(state.node_text(child).to_string());
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in table_node.children(&mut table_node.walk()) {
+            if matches!(child.kind(), "bare_key" | "dotted_key" | "quoted_key") {
+                return Some(state.node_text(child).to_string());
             }
         }
         None
@@ -252,16 +238,9 @@ impl TomlExtractor {
     }
 
     fn first_key_child(pair_node: TsNode<'_>) -> Option<TsNode<'_>> {
-        let mut cursor = pair_node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if matches!(child.kind(), "bare_key" | "dotted_key" | "quoted_key") {
-                    return Some(child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in pair_node.children(&mut pair_node.walk()) {
+            if matches!(child.kind(), "bare_key" | "dotted_key" | "quoted_key") {
+                return Some(child);
             }
         }
         None

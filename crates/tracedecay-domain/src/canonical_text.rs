@@ -64,12 +64,6 @@ pub fn encode_tagged_lowercase_hex(tag: &str, bytes: &[u8]) -> String {
     encoded
 }
 
-/// Serde `#[serde(default = "...")]` helper for fields that default to `true`.
-#[must_use]
-pub const fn default_true() -> bool {
-    true
-}
-
 /// Lowercase-hex SHA-256 of `bytes`, the one digest-to-text encoding every
 /// surface shares, so no call site re-rolls its own nibble table.
 #[must_use]

@@ -1,113 +1,19 @@
 /// Tree-sitter based VB.NET source code extractor.
 ///
 /// Parses VB.NET source files and emits nodes and edges for the code graph.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::local_node_id;
+use crate::common::ExtractionState;
 use crate::complexity::body_complexity;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind, UnresolvedRef, Visibility};
 
 /// Extracts code graph nodes and edges from VB.NET source files using tree-sitter.
 pub struct VbNetExtractor;
 
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
-    /// Track nesting depth to distinguish inner classes from top-level classes.
-    class_depth: usize,
-}
-
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            class_depth: 0,
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-}
-
 impl VbNetExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
-        });
-
-        state.node_stack.pop();
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
-            scope,
-            metrics,
-        )
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -126,39 +32,32 @@ impl VbNetExtractor {
     fn visit_type_declaration(state: &mut ExtractionState, node: TsNode<'_>) {
         let docstring = Self::extract_xml_docstring(state, node);
 
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "class_block" => Self::visit_class(state, child, docstring.clone()),
-                    "structure_block" => Self::visit_member_block(
-                        state,
-                        child,
-                        docstring.clone(),
-                        NodeKind::Struct,
-                        "Structure",
-                    ),
-                    "interface_block" => Self::visit_member_block(
-                        state,
-                        child,
-                        docstring.clone(),
-                        NodeKind::Interface,
-                        "Interface",
-                    ),
-                    "enum_block" => Self::visit_enum(state, child, docstring.clone()),
-                    "module_block" => Self::visit_member_block(
-                        state,
-                        child,
-                        docstring.clone(),
-                        NodeKind::Module,
-                        "Module",
-                    ),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "class_block" => Self::visit_class(state, child, docstring.clone()),
+                "structure_block" => Self::visit_member_block(
+                    state,
+                    child,
+                    docstring.clone(),
+                    NodeKind::Struct,
+                    "Structure",
+                ),
+                "interface_block" => Self::visit_member_block(
+                    state,
+                    child,
+                    docstring.clone(),
+                    NodeKind::Interface,
+                    "Interface",
+                ),
+                "enum_block" => Self::visit_enum(state, child, docstring.clone()),
+                "module_block" => Self::visit_member_block(
+                    state,
+                    child,
+                    docstring.clone(),
+                    NodeKind::Module,
+                    "Module",
+                ),
+                _ => {}
             }
         }
     }
@@ -187,18 +86,6 @@ impl VbNetExtractor {
                 .unwrap_or("<anonymous>")
                 .to_string();
 
-            let start_line = node.start_position().row as u32;
-            let end_line = node.end_position().row as u32;
-            let start_column = node.start_position().column as u32;
-            let end_column = node.end_position().column as u32;
-            let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-            let id = local_node_id(
-                &state.file_path,
-                state.source,
-                &NodeKind::Const,
-                &name,
-                node,
-            );
             let docstring = Self::extract_xml_docstring(state, node);
 
             let visibility = if trimmed.starts_with("Private ") {
@@ -210,41 +97,12 @@ impl VbNetExtractor {
             };
 
             let graph_node = Node {
-                id: id.clone(),
-                kind: NodeKind::Const,
-                name,
-                qualified_name,
-                file_path: state.file_path.clone(),
-                start_line,
-                attrs_start_line: start_line,
-                end_line,
-                start_column,
-                end_column,
                 signature: Some(trimmed.to_string()),
                 docstring,
                 visibility,
-                is_async: false,
-                branches: 0,
-                loops: 0,
-                returns: 0,
-                max_nesting: 0,
-                unsafe_blocks: 0,
-                unchecked_calls: 0,
-                assertions: 0,
-                complexity_analysis: ComplexityAnalysisV1::Complete,
-                updated_at: state.timestamp,
-                parent_id: None,
+                ..state.declaration(NodeKind::Const, name, node)
             };
-            state.nodes.push(graph_node);
-
-            if let Some(parent_id) = state.parent_node_id() {
-                state.edges.push(Edge {
-                    source: parent_id.to_string(),
-                    target: id,
-                    kind: EdgeKind::Contains,
-                    line: Some(start_line),
-                });
-            }
+            state.push_declaration(graph_node);
         }
     }
 
@@ -262,71 +120,21 @@ impl VbNetExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), path);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &path, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name: path.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, path.clone(), node)
         };
-        state.nodes.push(graph_node);
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
-
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id,
-            reference_name: path,
-            reference_kind: EdgeKind::Uses,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
+        state.push_reference(&id, path, EdgeKind::Uses, node);
     }
 
     /// Extract a `class_block` declaration.
     fn visit_class(state: &mut ExtractionState, node: TsNode<'_>, docstring: Option<String>) {
         let name =
             Self::extract_block_name(state, node).unwrap_or_else(|| "<anonymous>".to_string());
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
 
         let kind = if state.class_depth > 0 {
             NodeKind::InnerClass
@@ -334,45 +142,15 @@ impl VbNetExtractor {
             NodeKind::Class
         };
 
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let signature = Some(Self::extract_block_signature(state, node, "Class"));
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(type_decl) = node.parent() {
             Self::extract_annotations_from_prev_siblings(state, type_decl, &id);
@@ -398,50 +176,15 @@ impl VbNetExtractor {
     ) {
         let name =
             Self::extract_block_name(state, node).unwrap_or_else(|| "<anonymous>".to_string());
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let signature = Some(Self::extract_block_signature(state, node, keyword));
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name, id));
         state.class_depth += 1;
@@ -454,49 +197,14 @@ impl VbNetExtractor {
     fn visit_enum(state: &mut ExtractionState, node: TsNode<'_>, docstring: Option<String>) {
         let name =
             Self::extract_block_name(state, node).unwrap_or_else(|| "<anonymous>".to_string());
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Enum, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Enum,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(format!("Enum {name}")),
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Enum, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name, id));
         Self::extract_enum_members(state, node);
@@ -506,21 +214,14 @@ impl VbNetExtractor {
     /// Visit the children of a block node (`class_block`, `structure_block`, etc.),
     /// dispatching to the appropriate handler for each child.
     fn visit_block_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "method_declaration" => Self::visit_method(state, child),
-                    "constructor_declaration" => Self::visit_constructor(state, child),
-                    "property_declaration" => Self::visit_property(state, child),
-                    "field_declaration" => Self::visit_field(state, child),
-                    "type_declaration" => Self::visit_type_declaration(state, child),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "method_declaration" => Self::visit_method(state, child),
+                "constructor_declaration" => Self::visit_constructor(state, child),
+                "property_declaration" => Self::visit_property(state, child),
+                "field_declaration" => Self::visit_field(state, child),
+                "type_declaration" => Self::visit_type_declaration(state, child),
+                _ => {}
             }
         }
     }
@@ -529,11 +230,6 @@ impl VbNetExtractor {
     fn visit_method(state: &mut ExtractionState, node: TsNode<'_>) {
         let name = Self::extract_name(state, node).unwrap_or_else(|| "<anonymous>".to_string());
         let visibility = Self::extract_vbnet_visibility(node, state);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
 
         // If inside a class/struct/module, it's a Method; otherwise Function
         let kind = if state.class_depth > 0 {
@@ -542,46 +238,16 @@ impl VbNetExtractor {
             NodeKind::Function
         };
 
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = body_complexity!(state, node, Vbnet);
         let signature = Self::extract_method_signature(state, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_children(state, node, &id);
 
@@ -592,59 +258,18 @@ impl VbNetExtractor {
     fn visit_constructor(state: &mut ExtractionState, node: TsNode<'_>) {
         let name = "New".to_string();
         let visibility = Self::extract_vbnet_visibility(node, state);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Constructor,
-            &name,
-            node,
-        );
         let metrics = body_complexity!(state, node, Vbnet);
 
         let sig_text = state.node_text(node);
         let signature = sig_text.lines().next().map(|l| l.trim().to_string());
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Constructor,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Constructor, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_call_sites_from_children(state, node, &id);
     }
@@ -653,18 +278,6 @@ impl VbNetExtractor {
     fn visit_property(state: &mut ExtractionState, node: TsNode<'_>) {
         let name = Self::extract_name(state, node).unwrap_or_else(|| "<anonymous>".to_string());
         let visibility = Self::extract_vbnet_visibility(node, state);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Property,
-            &name,
-            node,
-        );
 
         let type_str = Self::extract_as_clause_type(state, node);
         let sig = if let Some(t) = &type_str {
@@ -674,41 +287,11 @@ impl VbNetExtractor {
         };
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Property,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(sig),
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Property, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a field declaration.
@@ -735,16 +318,9 @@ impl VbNetExtractor {
                     let field_name = child.child_by_field_name("name").map_or_else(
                         || {
                             // Try direct identifier child
-                            let mut inner = child.walk();
-                            if inner.goto_first_child() {
-                                loop {
-                                    let ic = inner.node();
-                                    if ic.kind() == "identifier" {
-                                        return state.node_text(ic).to_string();
-                                    }
-                                    if !inner.goto_next_sibling() {
-                                        break;
-                                    }
+                            for ic in child.children(&mut child.walk()) {
+                                if ic.kind() == "identifier" {
+                                    return state.node_text(ic).to_string();
                                 }
                             }
                             state.node_text(child).to_string()
@@ -757,55 +333,12 @@ impl VbNetExtractor {
                         continue;
                     }
 
-                    let start_line = node.start_position().row as u32;
-                    let end_line = node.end_position().row as u32;
-                    let start_column = node.start_position().column as u32;
-                    let end_column = node.end_position().column as u32;
-                    let qualified_name = format!("{}::{}", state.qualified_prefix(), field_name);
-                    let id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::Field,
-                        &field_name,
-                        node,
-                    );
-
                     let graph_node = Node {
-                        id: id.clone(),
-                        kind: NodeKind::Field,
-                        name: field_name,
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line,
-                        start_column,
-                        end_column,
                         signature: Some(trimmed.to_string()),
-                        docstring: None,
                         visibility: visibility.clone(),
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
+                        ..state.declaration(NodeKind::Field, field_name, node)
                     };
-                    state.nodes.push(graph_node);
-
-                    if let Some(parent_id) = state.parent_node_id() {
-                        state.edges.push(Edge {
-                            source: parent_id.to_string(),
-                            target: id,
-                            kind: EdgeKind::Contains,
-                            line: Some(start_line),
-                        });
-                    }
+                    state.push_declaration(graph_node);
                 }
                 if !cursor.goto_next_sibling() {
                     break;
@@ -816,16 +349,9 @@ impl VbNetExtractor {
 
     /// Extract enum members from an `enum_block`.
     fn extract_enum_members(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "enum_member" {
-                    Self::extract_single_enum_member(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "enum_member" {
+                Self::extract_single_enum_member(state, child);
             }
         }
     }
@@ -835,71 +361,21 @@ impl VbNetExtractor {
         let name = node.child_by_field_name("name").map_or_else(
             || {
                 // Fallback: try identifier child
-                let mut cursor = node.walk();
-                if cursor.goto_first_child() {
-                    loop {
-                        let child = cursor.node();
-                        if child.kind() == "identifier" {
-                            return state.node_text(child).to_string();
-                        }
-                        if !cursor.goto_next_sibling() {
-                            break;
-                        }
+                for child in node.children(&mut node.walk()) {
+                    if child.kind() == "identifier" {
+                        return state.node_text(child).to_string();
                     }
                 }
                 "<anonymous>".to_string()
             },
             |n| state.node_text(n).to_string(),
         );
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::EnumVariant,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::EnumVariant,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::EnumVariant, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract the name from a block node (`class_block`, etc.) via the first identifier child.
@@ -909,16 +385,9 @@ impl VbNetExtractor {
             return Some(state.node_text(name_node).to_string());
         }
         // Fallback: find first identifier child
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "identifier" {
-                    return Some(state.node_text(child).to_string());
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "identifier" {
+                return Some(state.node_text(child).to_string());
             }
         }
         None
@@ -930,16 +399,9 @@ impl VbNetExtractor {
             return Some(state.node_text(name_node).to_string());
         }
         // Fallback: first identifier child
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "identifier" {
-                    return Some(state.node_text(child).to_string());
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "identifier" {
+                return Some(state.node_text(child).to_string());
             }
         }
         None
@@ -969,31 +431,17 @@ impl VbNetExtractor {
 
     /// Extract the type from an `as_clause` child.
     fn extract_as_clause_type(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "as_clause" {
-                    // The as_clause contains "As" keyword and a type node
-                    if let Some(type_node) = child.child_by_field_name("type") {
-                        return Some(state.node_text(type_node).to_string());
-                    }
-                    // Fallback: get type child
-                    let mut inner = child.walk();
-                    if inner.goto_first_child() {
-                        loop {
-                            let ic = inner.node();
-                            if ic.kind() == "type" {
-                                return Some(state.node_text(ic).to_string());
-                            }
-                            if !inner.goto_next_sibling() {
-                                break;
-                            }
-                        }
-                    }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "as_clause" {
+                // The as_clause contains "As" keyword and a type node
+                if let Some(type_node) = child.child_by_field_name("type") {
+                    return Some(state.node_text(type_node).to_string());
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                // Fallback: get type child
+                for ic in child.children(&mut child.walk()) {
+                    if ic.kind() == "type" {
+                        return Some(state.node_text(ic).to_string());
+                    }
                 }
             }
         }
@@ -1002,34 +450,20 @@ impl VbNetExtractor {
 
     /// Extract VB.NET visibility from modifier keywords.
     fn extract_vbnet_visibility(node: TsNode<'_>, state: &ExtractionState) -> Visibility {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "modifiers" {
-                    // Look inside modifiers for individual modifier nodes
-                    let mut inner = child.walk();
-                    if inner.goto_first_child() {
-                        loop {
-                            let mc = inner.node();
-                            if mc.kind() == "modifier" {
-                                let text = state.node_text(mc);
-                                match text {
-                                    "Public" => return Visibility::Pub,
-                                    "Private" => return Visibility::Private,
-                                    "Friend" => return Visibility::PubCrate,
-                                    "Protected" => return Visibility::PubSuper,
-                                    _ => {}
-                                }
-                            }
-                            if !inner.goto_next_sibling() {
-                                break;
-                            }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "modifiers" {
+                // Look inside modifiers for individual modifier nodes
+                for mc in child.children(&mut child.walk()) {
+                    if mc.kind() == "modifier" {
+                        let text = state.node_text(mc);
+                        match text {
+                            "Public" => return Visibility::Pub,
+                            "Private" => return Visibility::Private,
+                            "Friend" => return Visibility::PubCrate,
+                            "Protected" => return Visibility::PubSuper,
+                            _ => {}
                         }
                     }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
                 }
             }
         }
@@ -1150,33 +584,17 @@ impl VbNetExtractor {
         node: TsNode<'_>,
         fn_node_id: &str,
     ) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "invocation" => {
-                        let callee_name = Self::extract_invocation_name(state, child);
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_node_id.to_string(),
-                            reference_name: callee_name,
-                            reference_kind: EdgeKind::Calls,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                        Self::extract_call_sites_from_children(state, child, fn_node_id);
-                    }
-                    // Skip nested declarations.
-                    "method_declaration" | "constructor_declaration" | "class_block" => {}
-                    _ => {
-                        Self::extract_call_sites_from_children(state, child, fn_node_id);
-                    }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "invocation" => {
+                    let callee_name = Self::extract_invocation_name(state, child);
+                    state.push_reference(fn_node_id, callee_name, EdgeKind::Calls, child);
+                    Self::extract_call_sites_from_children(state, child, fn_node_id);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                // Skip nested declarations.
+                "method_declaration" | "constructor_declaration" | "class_block" => {}
+                _ => {
+                    Self::extract_call_sites_from_children(state, child, fn_node_id);
                 }
             }
         }
@@ -1207,16 +625,9 @@ impl VbNetExtractor {
         node: TsNode<'_>,
         target_id: &str,
     ) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "attribute_block" {
-                    Self::extract_annotations_from_block(state, child, target_id);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "attribute_block" {
+                Self::extract_annotations_from_block(state, child, target_id);
             }
         }
     }
@@ -1246,106 +657,25 @@ impl VbNetExtractor {
         attr_block: TsNode<'_>,
         target_id: &str,
     ) {
-        let mut cursor = attr_block.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "attribute" {
-                    let attr_name = Self::extract_vb_attribute_name(state, child);
-                    let start_line = child.start_position().row as u32;
-                    let end_line = child.end_position().row as u32;
-                    let start_column = child.start_position().column as u32;
-                    let end_column = child.end_position().column as u32;
-                    let qualified_name = format!("{}::@{}", state.qualified_prefix(), attr_name);
-                    let id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::AnnotationUsage,
-                        &attr_name,
-                        child,
-                    );
-
-                    let graph_node = Node {
-                        id: id.clone(),
-                        kind: NodeKind::AnnotationUsage,
-                        name: attr_name.clone(),
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line,
-                        start_column,
-                        end_column,
-                        signature: Some(format!("<{}>", state.node_text(child).trim())),
-                        docstring: None,
-                        visibility: Visibility::Private,
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
-                    };
-                    state.nodes.push(graph_node);
-
-                    state.unresolved_refs.push(UnresolvedRef {
-                        from_node_id: id.clone(),
-                        reference_name: attr_name,
-                        reference_kind: EdgeKind::Annotates,
-                        line: start_line,
-                        column: start_column,
-                        file_path: state.file_path.clone(),
-                        unmodeled_import: None,
-                        argument_count: None,
-                    });
-
-                    state.edges.push(Edge {
-                        source: id,
-                        target: target_id.to_string(),
-                        kind: EdgeKind::Annotates,
-                        line: Some(start_line),
-                    });
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in attr_block.children(&mut attr_block.walk()) {
+            if child.kind() == "attribute" {
+                let attr_name = Self::extract_vb_attribute_name(state, child);
+                let signature = format!("<{}>", state.node_text(child).trim());
+                state.push_annotation(attr_name, signature, child, target_id);
             }
         }
     }
 
     /// Extract the name from a VB.NET attribute node.
     fn extract_vb_attribute_name(state: &ExtractionState, node: TsNode<'_>) -> String {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "identifier" || child.kind() == "qualified_name" {
-                    return state.node_text(child).to_string();
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "identifier" || child.kind() == "qualified_name" {
+                return state.node_text(child).to_string();
             }
         }
         // Fallback: text before '('
         let text = state.node_text(node);
         text.split('(').next().unwrap_or(text).trim().to_string()
-    }
-
-    /// Build the final `ExtractionResult` from the accumulated state.
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
-        }
     }
 }
 
@@ -1367,7 +697,7 @@ impl crate::LanguageExtractor for VbNetExtractor {
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
-            VbNetExtractor::extract_tree(file_path, source, tree, scope),
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
         )
     }
 }

@@ -175,6 +175,49 @@ hostTest('a project without models offers a refresh that keeps the choices', opt
   }));
 });
 
+for (const conflict of ['settings', 'usage'] as const) {
+  hostTest(`T3 replans a save after a ${conflict} change and only a newer save invalidates it`, options, async t => {
+    const planned = Deferred.makeUnsafe<void>();
+    const resume = Deferred.makeUnsafe<void>();
+    let decisions = 0;
+    const app = await projectSummaryHost(t, `summary-save-${conflict}`, {
+      onSettingsDecision: () => { decisions++; },
+      beforeCommandCommit: id => id === 'older-save'
+        ? Deferred.succeed(planned, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+        : Effect.void,
+    });
+    await app.run(Effect.gen(function* () {
+      yield* app.start('a');
+      yield* app.on();
+      const model = modelChoice(yield* read(app), 'small-model');
+      const older = command(yield* review(app, model, '7'), 'Save changes');
+      const save = app.command(app.project, saveConversationSummaries.localId, older, { commandId: 'older-save' });
+      const pending = yield* Effect.forkChild(conflict === 'settings' ? commandFailure(save) : save);
+      yield* Deferred.await(planned);
+      if (conflict === 'settings') {
+        yield* app.on({ hourlyLimit: 9 });
+        const saved = yield* settings(app);
+        assert.equal(saved?.hourlyLimit, 9);
+        yield* Deferred.succeed(resume, undefined);
+        const refusal = yield* Fiber.join(pending);
+        assert.ok(refusal instanceof PluginCommandError);
+        assert.equal(refusal.code, 'refused');
+        assert.deepEqual(yield* settings(app), saved);
+      } else {
+        yield* app.say('a', 1);
+        yield* app.settle;
+        yield* Deferred.succeed(resume, undefined);
+        yield* Fiber.join(pending);
+        const report = yield* app.settings;
+        assert.equal(report.state, 'ready');
+        assert.equal(report.settings?.hourlyLimit, 7);
+        assert.equal(report.sentLastHour, 1);
+      }
+      assert.equal(decisions, 2);
+    }));
+  });
+}
+
 hostTest('a cancelled save changes nothing and its retry cannot undo a later pause', options, async t => {
   let cancel: (() => void) | undefined;
   const app = await projectSummaryHost(t, 'summary-save-cancel', { onSettingsDecision: () => cancel?.() });

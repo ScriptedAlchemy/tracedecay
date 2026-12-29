@@ -52,11 +52,6 @@ function gradeFor(lane: JourneyLane): EvidenceGrade {
   return lane.endSource === 'session_end' ? 'exact' : lane.endSource === 'last_message' ? 'inferred' : 'unavailable';
 }
 
-/** A polyline shared by canvas, SVG hit paths and the miniature. */
-export function pointsPath(points: readonly ScenePoint[]): string {
-  return points.map((point, index) => `${index ? 'L' : 'M'} ${point.x} ${point.y}`).join(' ');
-}
-
 /** Collision is resolved over the whole curved field, including other lanes.
  * Quiet marks remain exact, keyboard-selectable beads rather than vanishing. */
 function placeGlyphs(nodes: readonly SceneNode[], dense: boolean): SceneNode[] {

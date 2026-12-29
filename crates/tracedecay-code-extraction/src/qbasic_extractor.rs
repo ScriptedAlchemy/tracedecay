@@ -11,12 +11,10 @@ use std::time::Instant;
 
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{ExtractionState, basic_identifier_text, local_node_id};
+use crate::common::{ExtractionState, basic_identifier_text};
 use crate::complexity::{ComplexityMetrics, body_complexity};
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind};
 
 /// Extracts code graph nodes and edges from `QBasic` source files using tree-sitter.
 pub struct QBasicExtractor;
@@ -31,10 +29,7 @@ impl QBasicExtractor {
         let start = Instant::now();
         let mut state = ExtractionState::new(file_path, source);
 
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
+        state.open_file(source, tree);
 
         // Collect preceding comments for docstrings.
         let mut pending_comment: Option<String> = None;
@@ -128,50 +123,14 @@ impl QBasicExtractor {
         };
         let name = basic_identifier_text(state.source, id_node);
 
-        let start_line = line.start_position().row as u32;
-        let end_line = line.end_position().row as u32;
-        let start_column = line.start_position().column as u32;
-        let end_column = line.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Const, name, line);
         let text = state.node_text(line);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Const,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
             docstring: pending_comment.map(std::string::ToString::to_string),
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Const, name, line)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Visit a DIM SHARED statement and emit a Field node.
@@ -195,49 +154,12 @@ impl QBasicExtractor {
         };
         let name = basic_identifier_text(state.source, id_node);
 
-        let start_line = line.start_position().row as u32;
-        let end_line = line.end_position().row as u32;
-        let start_column = line.start_position().column as u32;
-        let end_column = line.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Field, name, line);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Field,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
             docstring: pending_comment.map(std::string::ToString::to_string),
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Field, name, line)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Visit a TYPE...END TYPE definition and emit a Struct node with Field children.
@@ -252,71 +174,24 @@ impl QBasicExtractor {
         };
         let name = basic_identifier_text(state.source, name_node);
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
         let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let struct_id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Struct,
-            name,
-            node,
-        );
         let text = state.node_text(node);
         let signature = text.lines().next().unwrap_or("").trim().to_string();
 
         let graph_node = Node {
-            id: struct_id.clone(),
-            kind: NodeKind::Struct,
-            name: name.to_string(),
             qualified_name: qualified_name.clone(),
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(signature),
             docstring: pending_comment.map(std::string::ToString::to_string),
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Struct, name, node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent (file).
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: struct_id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let struct_id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         // Extract type_member children as Field nodes.
         state.node_stack.push((name.to_string(), struct_id.clone()));
-        let mut child_cursor = node.walk();
-        if child_cursor.goto_first_child() {
-            loop {
-                let child = child_cursor.node();
-                if child.kind() == "type_member" {
-                    Self::visit_type_member(state, child);
-                }
-                if !child_cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "type_member" {
+                Self::visit_type_member(state, child);
             }
         }
         state.node_stack.pop();
@@ -329,56 +204,13 @@ impl QBasicExtractor {
             None => return,
         };
 
-        let start_line = member.start_position().row as u32;
-        let end_line = member.end_position().row as u32;
-        let start_column = member.start_position().column as u32;
-        let end_column = member.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Field,
-            name,
-            member,
-        );
         let text = state.node_text(member);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Field,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Field, name, member)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Visit a SUB...END SUB or FUNCTION...END FUNCTION definition and emit a
@@ -393,19 +225,6 @@ impl QBasicExtractor {
         };
         let name = basic_identifier_text(state.source, name_node);
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let fn_id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            name,
-            node,
-        );
-
         // Build signature from the first line of text.
         let text = state.node_text(node);
         let signature = text.lines().next().unwrap_or("").trim().to_string();
@@ -417,41 +236,12 @@ impl QBasicExtractor {
         };
 
         let graph_node = Node {
-            id: fn_id.clone(),
-            kind: NodeKind::Function,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(signature),
             docstring: pending_comment.map(std::string::ToString::to_string),
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Function, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: fn_id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let fn_id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name.to_string(), fn_id.clone()));
         Self::walk_for_calls(state, node);
@@ -467,16 +257,7 @@ impl QBasicExtractor {
 
         let from_node_id = state.node_stack.last().map_or_default(|(_, id)| id.clone());
 
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id,
-            reference_name: target_name.to_string(),
-            reference_kind: EdgeKind::Calls,
-            line: call_stmt.start_position().row as u32,
-            column: call_stmt.start_position().column as u32,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
+        state.push_reference(&from_node_id, target_name, EdgeKind::Calls, call_stmt);
     }
 
     /// Recursively walk AST nodes looking for `call_statement` nodes.
@@ -489,15 +270,8 @@ impl QBasicExtractor {
         }
 
         // Recurse into children.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::walk_for_calls(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::walk_for_calls(state, child);
         }
     }
 }

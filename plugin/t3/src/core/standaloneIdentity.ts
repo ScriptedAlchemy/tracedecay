@@ -114,6 +114,9 @@ const topology = Effect.fn('TraceDecay.checkoutTopology')(function* (named: stri
   const after = yield* stamp(named, before.path);
   if (!same(before, checkout) || !same(before, after)) return yield* changed(before.path);
   if ((yield* gitEntry(before.path)) !== pointer.value) return yield* changed(before.path);
+  // A linked worktree's gitfile can stay byte-identical while its shared repository changes.
+  if (directory.path !== join(before.path, '.git') && !same(directory, yield* stamp(common, before.path)))
+    return yield* changed(before.path);
   return { ...identity(after, directory), rootIdentity: directoryId(after), commonIdentity: directoryId(directory) };
 });
 

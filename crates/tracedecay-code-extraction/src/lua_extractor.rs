@@ -3,26 +3,15 @@
 /// Parses Lua source files and emits nodes and edges for the code graph.
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{ExtractionState, local_node_id};
+use crate::common::ExtractionState;
 use crate::complexity::body_complexity;
 use crate::traversal::{CallOwner, OwnerBindings, find_direct_child_by_kind};
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind, UnresolvedRef, Visibility};
 
 /// Extracts code graph nodes and edges from Lua source files using tree-sitter.
 pub struct LuaExtractor;
 
 impl LuaExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
-    }
-
     fn visit_node(state: &mut ExtractionState, node: TsNode<'_>) {
         match node.kind() {
             "function_declaration" => Self::visit_function_declaration(state, node),
@@ -85,55 +74,22 @@ impl LuaExtractor {
 
         let docstring = Self::extract_docstring(state, node);
         let signature = Self::extract_function_signature(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
         let qualified_name = if let Some(ref ctx) = class_context {
             format!("{}::{}::{}", state.qualified_prefix(), ctx, name)
         } else {
             format!("{}::{}", state.qualified_prefix(), name)
         };
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = body_complexity!(state, node, Lua);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
             qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = node.child_by_field_name("body") {
             let mut bindings = OwnerBindings::default();
@@ -204,106 +160,27 @@ impl LuaExtractor {
         }
 
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
         let text = state.node_text(node);
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Const, name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Const,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
             docstring,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Const, name, node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Emit a Use node for a `require` call.
     fn emit_use_node(state: &mut ExtractionState, node: TsNode<'_>, mod_name: &str) {
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
         let text = state.node_text(node);
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), mod_name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Use,
-            mod_name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name: mod_name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, mod_name, node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract the module name from a `require("module")` call.
@@ -314,22 +191,15 @@ impl LuaExtractor {
             .child_by_field_name("arguments")
             .or_else(|| find_direct_child_by_kind(call_node, "arguments"))?;
         // Look for a string node inside arguments.
-        let mut cursor = args.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "string" {
-                    // The string node contains a string_content child.
-                    if let Some(content) = find_direct_child_by_kind(child, "string_content") {
-                        return Some(state.node_text(content).to_string());
-                    }
-                    // Fall back to stripping quotes from the full text.
-                    let text = state.node_text(child);
-                    return Some(text.trim_matches(|c| c == '"' || c == '\'').to_string());
+        for child in args.children(&mut args.walk()) {
+            if child.kind() == "string" {
+                // The string node contains a string_content child.
+                if let Some(content) = find_direct_child_by_kind(child, "string_content") {
+                    return Some(state.node_text(content).to_string());
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                // Fall back to stripping quotes from the full text.
+                let text = state.node_text(child);
+                return Some(text.trim_matches(|c| c == '"' || c == '\'').to_string());
             }
         }
         None
@@ -429,43 +299,36 @@ impl LuaExtractor {
         node: TsNode<'_>,
         owner: CallOwner<'_>,
     ) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "function_call" => {
-                        if let Some(name_node) = child.child_by_field_name("name") {
-                            // Dotted (`string.format`) and method (`conn:connect`) callees
-                            // keep their full source text as the reference name.
-                            let callee_name = state.node_text(name_node);
-                            if !owner.hides(callee_name)
-                                && !Self::lost_receiver(state.source, root, name_node)
-                            {
-                                state.unresolved_refs.push(UnresolvedRef {
-                                    from_node_id: owner.id.to_string(),
-                                    reference_name: callee_name.to_string(),
-                                    reference_kind: EdgeKind::Calls,
-                                    line: child.start_position().row as u32,
-                                    column: child.start_position().column as u32,
-                                    file_path: state.file_path.clone(),
-                                    unmodeled_import: None,
-                                    argument_count: None,
-                                });
-                            }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "function_call" => {
+                    if let Some(name_node) = child.child_by_field_name("name") {
+                        // Dotted (`string.format`) and method (`conn:connect`) callees
+                        // keep their full source text as the reference name.
+                        let callee_name = state.node_text(name_node);
+                        if !owner.hides(callee_name)
+                            && !Self::lost_receiver(state.source, root, name_node)
+                        {
+                            state.unresolved_refs.push(UnresolvedRef {
+                                from_node_id: owner.id.to_string(),
+                                reference_name: callee_name.to_string(),
+                                reference_kind: EdgeKind::Calls,
+                                line: child.start_position().row as u32,
+                                column: child.start_position().column as u32,
+                                file_path: state.file_path.clone(),
+                                unmodeled_import: None,
+                                argument_count: None,
+                            });
                         }
-                        // Recurse into the call for nested calls.
-                        Self::extract_call_sites(state, root, child, owner);
                     }
-                    "function_declaration" => {
-                        Self::extract_call_sites(state, root, child, owner.local_function());
-                    }
-                    _ => {
-                        Self::extract_call_sites(state, root, child, owner);
-                    }
+                    // Recurse into the call for nested calls.
+                    Self::extract_call_sites(state, root, child, owner);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                "function_declaration" => {
+                    Self::extract_call_sites(state, root, child, owner.local_function());
+                }
+                _ => {
+                    Self::extract_call_sites(state, root, child, owner);
                 }
             }
         }
@@ -489,8 +352,8 @@ impl crate::LanguageExtractor for LuaExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

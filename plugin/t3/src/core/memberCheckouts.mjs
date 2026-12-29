@@ -207,8 +207,27 @@ const prove = Effect.fn('TraceDecay.proveMembers')(function* (root, candidates, 
   const paths = [...new Map(candidates)].filter(([path]) => readable(path)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   const depth = path => path.split('/').length;
   const nearest = paths.filter(([path]) => !excluded.has(path)).sort(([a], [b]) => depth(a) - depth(b));
+  // When proof slots are scarce, prefer ordinary repositories and indexed submodules
+  // over broken markers and linked worktrees. Only proveMember can admit a checkout.
+  if (nearest.length > maxMembers) {
+    const likely = new Set();
+    const waiting = nearest.values();
+    yield* readFolders(nearest.length, async signal => {
+      for (const [path, kind] of waiting) {
+        signal.throwIfAborted();
+        const marker = join(root, path, '.git');
+        try {
+          const entry = await lstat(marker);
+          if (entry.isDirectory() ? await holdsBare(marker) : entry.isFile() && kind === 'submodule') likely.add(path);
+        } catch (error) {
+          if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+        }
+      }
+    });
+    nearest.sort(([a], [b]) => Number(likely.has(b)) - Number(likely.has(a)));
+  }
   const selected = new Set(nearest.slice(0, maxMembers).map(([path]) => path));
-  // One that is left out says nothing but its name, and is not opened to find out.
+  // Excluded paths never enter the ranking or the Git proof.
   return yield* Effect.forEach(paths, ([path, kind]) => excluded.has(path) ? Effect.succeed({ path, kind, closed: 'not-listed' })
     : !selected.has(path) ? Effect.succeed({ path, kind, closed: 'limit' })
     : Effect.map(proveMember(root, path), proof => ({ path, kind, ...proof })), { concurrency: 4 });

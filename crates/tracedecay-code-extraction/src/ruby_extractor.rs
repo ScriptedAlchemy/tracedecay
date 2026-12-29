@@ -5,74 +5,16 @@ use std::time::Instant;
 
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{docstring_from_hash_comments, local_node_id};
+use crate::common::{ExtractionState, docstring_from_hash_comments};
 use crate::complexity::body_complexity;
 use crate::extraction_artifact::{
     ExtractedImportEvidenceV1, ExtractionArtifactV1, ImportBindingV1, ImportNamespaceV1,
 };
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind};
 
 /// Extracts code graph nodes and edges from Ruby source files using tree-sitter.
 pub struct RubyExtractor;
-
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
-    /// Depth of class/module nesting. > 0 means we are inside a class or module.
-    class_depth: usize,
-}
-
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            class_depth: 0,
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-}
 
 impl RubyExtractor {
     fn extract_tree(
@@ -85,10 +27,7 @@ impl RubyExtractor {
         let mut state = ExtractionState::new(file_path, source);
         let mut imports = Vec::new();
 
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
+        state.open_file(source, tree);
 
         let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
             Self::visit_node(&mut state, child);
@@ -98,7 +37,7 @@ impl RubyExtractor {
         state.node_stack.pop();
 
         crate::parsed_extraction::ParsedExtractionArtifactV1::complete(
-            ExtractionArtifactV1::with_imports(Self::build_result(state, start), imports),
+            ExtractionArtifactV1::with_imports(state.into_result(start), imports),
             scope,
             metrics,
         )
@@ -152,15 +91,8 @@ impl RubyExtractor {
     }
 
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -193,53 +125,17 @@ impl RubyExtractor {
         } else {
             NodeKind::Function
         };
-        let visibility = Visibility::Pub;
         let signature = Self::extract_method_signature(state, node);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = body_complexity!(state, node, Ruby);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_call_sites(state, node, &id);
     }
@@ -252,53 +148,17 @@ impl RubyExtractor {
             .unwrap_or_else(|| "<anonymous>".to_string());
 
         let kind = NodeKind::Method;
-        let visibility = Visibility::Pub;
         let signature = Self::extract_singleton_method_signature(state, node);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = body_complexity!(state, node, Ruby);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_call_sites(state, node, &id);
     }
@@ -311,58 +171,16 @@ impl RubyExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let visibility = Visibility::Pub;
         let docstring = Self::extract_docstring(state, node);
         let signature = Self::extract_class_signature(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Class,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Class,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Class, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_superclass(state, node, &id);
 
@@ -382,20 +200,7 @@ impl RubyExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let visibility = Visibility::Pub;
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Module,
-            &name,
-            node,
-        );
 
         let text = state.node_text(node);
         let signature = text
@@ -405,41 +210,12 @@ impl RubyExtractor {
             .filter(|l| !l.is_empty());
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Module,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Module, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name.clone(), id));
         state.class_depth += 1;
@@ -461,50 +237,13 @@ impl RubyExtractor {
             && left_node.kind() == "constant"
         {
             let name = state.node_text(left_node);
-            let start_line = node.start_position().row as u32;
-            let end_line = node.end_position().row as u32;
-            let start_column = node.start_position().column as u32;
-            let end_column = node.end_position().column as u32;
             let text = state.node_text(node);
-            let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-            let id = local_node_id(&state.file_path, state.source, &NodeKind::Const, name, node);
 
             let graph_node = Node {
-                id: id.clone(),
-                kind: NodeKind::Const,
-                name: name.to_string(),
-                qualified_name,
-                file_path: state.file_path.clone(),
-                start_line,
-                attrs_start_line: start_line,
-                end_line,
-                start_column,
-                end_column,
                 signature: Some(text.trim().to_string()),
-                docstring: None,
-                visibility: Visibility::Pub,
-                is_async: false,
-                branches: 0,
-                loops: 0,
-                returns: 0,
-                max_nesting: 0,
-                unsafe_blocks: 0,
-                unchecked_calls: 0,
-                assertions: 0,
-                complexity_analysis: ComplexityAnalysisV1::Complete,
-                updated_at: state.timestamp,
-                parent_id: None,
+                ..state.declaration(NodeKind::Const, name, node)
             };
-            state.nodes.push(graph_node);
-
-            if let Some(parent_id) = state.parent_node_id() {
-                state.edges.push(Edge {
-                    source: parent_id.to_string(),
-                    target: id,
-                    kind: EdgeKind::Contains,
-                    line: Some(start_line),
-                });
-            }
+            state.push_declaration(graph_node);
         }
     }
 
@@ -519,48 +258,19 @@ impl RubyExtractor {
             // Strip any leading whitespace/symbols from the superclass name
             let base_name = base_name.trim().trim_start_matches('<').trim().to_string();
             if !base_name.is_empty() {
-                let line = superclass_node.start_position().row as u32;
-                let column = superclass_node.start_position().column as u32;
-                state.unresolved_refs.push(UnresolvedRef {
-                    from_node_id: class_id.to_string(),
-                    reference_name: base_name,
-                    reference_kind: EdgeKind::Extends,
-                    line,
-                    column,
-                    file_path: state.file_path.clone(),
-                    unmodeled_import: None,
-                    argument_count: None,
-                });
+                state.push_reference(class_id, base_name, EdgeKind::Extends, superclass_node);
             }
         } else {
             // Try finding a superclass child node by kind
-            let mut cursor = node.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.kind() == "superclass" {
-                        // The superclass node contains "< ConstantName"
-                        // Find the constant child inside superclass
-                        if let Some(const_node) = find_direct_child_by_kind(child, "constant")
-                            .or_else(|| find_direct_child_by_kind(child, "scope_resolution"))
-                        {
-                            let base_name = state.node_text(const_node);
-                            let line = const_node.start_position().row as u32;
-                            let column = const_node.start_position().column as u32;
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: class_id.to_string(),
-                                reference_name: base_name.to_string(),
-                                reference_kind: EdgeKind::Extends,
-                                line,
-                                column,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
+            for child in node.children(&mut node.walk()) {
+                if child.kind() == "superclass" {
+                    // The superclass node contains "< ConstantName"
+                    // Find the constant child inside superclass
+                    if let Some(const_node) = find_direct_child_by_kind(child, "constant")
+                        .or_else(|| find_direct_child_by_kind(child, "scope_resolution"))
+                    {
+                        let base_name = state.node_text(const_node);
+                        state.push_reference(class_id, base_name, EdgeKind::Extends, const_node);
                     }
                 }
             }
@@ -647,65 +357,36 @@ impl RubyExtractor {
 
     /// Recursively find call nodes inside a given node and create unresolved Calls references.
     fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "call" | "method_call" => {
-                        // `x.clamp(lo, hi)` names `x.clamp`, not `clamp`: a bare
-                        // member name would bind the enclosing `clamp` as
-                        // recursion. `self.m` stays `m`, the same object's method.
-                        let receiver = child
-                            .child_by_field_name("receiver")
-                            .filter(|receiver| receiver.kind() != "self");
-                        let callee_name = match (receiver, child.child_by_field_name("method")) {
-                            (Some(receiver), Some(method)) => Some(crate::common::member_call(
-                                state.node_text(receiver),
-                                state.node_text(method),
-                            )),
-                            (None, Some(method)) => Some(state.node_text(method).to_owned()),
-                            (_, None) => {
-                                child.named_child(0).map(|n| state.node_text(n).to_owned())
-                            }
-                        };
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "call" | "method_call" => {
+                    // `x.clamp(lo, hi)` names `x.clamp`, not `clamp`: a bare
+                    // member name would bind the enclosing `clamp` as
+                    // recursion. `self.m` stays `m`, the same object's method.
+                    let receiver = child
+                        .child_by_field_name("receiver")
+                        .filter(|receiver| receiver.kind() != "self");
+                    let callee_name = match (receiver, child.child_by_field_name("method")) {
+                        (Some(receiver), Some(method)) => Some(crate::common::member_call(
+                            state.node_text(receiver),
+                            state.node_text(method),
+                        )),
+                        (None, Some(method)) => Some(state.node_text(method).to_owned()),
+                        (_, None) => child.named_child(0).map(|n| state.node_text(n).to_owned()),
+                    };
 
-                        if let Some(name) = callee_name {
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: name,
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        Self::extract_call_sites(state, child, fn_node_id);
+                    if let Some(name) = callee_name {
+                        state.push_reference(fn_node_id, name, EdgeKind::Calls, child);
                     }
-                    // Skip nested method/singleton_method/class/module definitions to avoid
-                    // polluting call sites with their internal calls.
-                    "method" | "singleton_method" | "class" | "module" => {}
-                    _ => {
-                        Self::extract_call_sites(state, child, fn_node_id);
-                    }
+                    Self::extract_call_sites(state, child, fn_node_id);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                // Skip nested method/singleton_method/class/module definitions to avoid
+                // polluting call sites with their internal calls.
+                "method" | "singleton_method" | "class" | "module" => {}
+                _ => {
+                    Self::extract_call_sites(state, child, fn_node_id);
                 }
             }
-        }
-    }
-
-    /// Build the final `ExtractionResult` from the accumulated state.
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
         }
     }
 }

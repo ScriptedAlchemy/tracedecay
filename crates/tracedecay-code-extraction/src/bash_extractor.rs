@@ -9,9 +9,7 @@ use tree_sitter::{Node as TsNode, Tree};
 use crate::common::{ExtractionState, docstring_from_hash_comments, local_node_id};
 use crate::complexity::body_complexity;
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{Edge, EdgeKind, Node, NodeKind, Visibility};
 
 /// Extracts code graph nodes and edges from Bash source files using tree-sitter.
 pub struct BashExtractor;
@@ -187,49 +185,14 @@ impl BashExtractor {
             && let Some(name_node) = assignment.child_by_field_name("name")
         {
             let name = state.node_text(name_node);
-            let start_line = node.start_position().row as u32;
-            let end_line = node.end_position().row as u32;
-            let start_column = node.start_position().column as u32;
-            let end_column = node.end_position().column as u32;
             let qualified_name = format!("{}::{name}", state.file_path);
-            let id = local_node_id(&state.file_path, state.source, &NodeKind::Const, name, node);
 
             let graph_node = Node {
-                id: id.clone(),
-                kind: NodeKind::Const,
-                name: name.to_string(),
                 qualified_name,
-                file_path: state.file_path.clone(),
-                start_line,
-                attrs_start_line: start_line,
-                end_line,
-                start_column,
-                end_column,
                 signature: Some(text.trim().to_string()),
-                docstring: None,
-                visibility: Visibility::Pub,
-                is_async: false,
-                branches: 0,
-                loops: 0,
-                returns: 0,
-                max_nesting: 0,
-                unsafe_blocks: 0,
-                unchecked_calls: 0,
-                assertions: 0,
-                complexity_analysis: ComplexityAnalysisV1::Complete,
-                updated_at: state.timestamp,
-                parent_id: None,
+                ..state.declaration(NodeKind::Const, name, node)
             };
-            state.nodes.push(graph_node);
-
-            if let Some(parent_id) = state.parent_node_id() {
-                state.edges.push(Edge {
-                    source: parent_id.to_string(),
-                    target: id,
-                    kind: EdgeKind::Contains,
-                    line: Some(start_line),
-                });
-            }
+            state.push_declaration(graph_node);
         }
     }
 
@@ -244,50 +207,15 @@ impl BashExtractor {
         if cmd_name == "source" || cmd_name == "." {
             // Extract the source/dot import path from the first argument.
             if let Some(arg) = Self::find_first_argument(state, node) {
-                let start_line = node.start_position().row as u32;
-                let end_line = node.end_position().row as u32;
-                let start_column = node.start_position().column as u32;
-                let end_column = node.end_position().column as u32;
                 let qualified_name = format!("{}::{arg}", state.file_path);
-                let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &arg, node);
                 let text = state.node_text(node);
 
                 let graph_node = Node {
-                    id: id.clone(),
-                    kind: NodeKind::Use,
-                    name: arg,
                     qualified_name,
-                    file_path: state.file_path.clone(),
-                    start_line,
-                    attrs_start_line: start_line,
-                    end_line,
-                    start_column,
-                    end_column,
                     signature: Some(text.trim().to_string()),
-                    docstring: None,
-                    visibility: Visibility::Pub,
-                    is_async: false,
-                    branches: 0,
-                    loops: 0,
-                    returns: 0,
-                    max_nesting: 0,
-                    unsafe_blocks: 0,
-                    unchecked_calls: 0,
-                    assertions: 0,
-                    complexity_analysis: ComplexityAnalysisV1::Complete,
-                    updated_at: state.timestamp,
-                    parent_id: None,
+                    ..state.declaration(NodeKind::Use, arg, node)
                 };
-                state.nodes.push(graph_node);
-
-                if let Some(parent_id) = state.parent_node_id() {
-                    state.edges.push(Edge {
-                        source: parent_id.to_string(),
-                        target: id,
-                        kind: EdgeKind::Contains,
-                        line: Some(start_line),
-                    });
-                }
+                state.push_declaration(graph_node);
             }
         }
     }
@@ -317,29 +245,13 @@ impl BashExtractor {
             && let Some(name_node) = node.child_by_field_name("name")
         {
             let callee_name = state.node_text(name_node);
-            state.unresolved_refs.push(UnresolvedRef {
-                from_node_id: fn_node_id.to_string(),
-                reference_name: callee_name.to_string(),
-                reference_kind: EdgeKind::Calls,
-                line: node.start_position().row as u32,
-                column: node.start_position().column as u32,
-                file_path: state.file_path.clone(),
-                unmodeled_import: None,
-                argument_count: None,
-            });
+            state.push_reference(fn_node_id, callee_name, EdgeKind::Calls, node);
         }
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    // Skip nested function definitions.
-                    "function_definition" => {}
-                    _ => Self::extract_call_sites(state, child, fn_node_id),
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                // Skip nested function definitions.
+                "function_definition" => {}
+                _ => Self::extract_call_sites(state, child, fn_node_id),
             }
         }
     }

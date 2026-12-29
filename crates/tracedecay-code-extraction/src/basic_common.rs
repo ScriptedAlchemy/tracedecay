@@ -8,9 +8,7 @@ use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, basic_identifier_text, local_node_id};
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, Visibility};
 
 /// Represents a collected line from the BASIC program for subroutine synthesis.
 pub(crate) struct BasicLine<'a> {
@@ -165,19 +163,12 @@ pub(crate) fn collect_selected_lines<'tree>(
 ) -> Vec<BasicLine<'tree>> {
     let mut lines = Vec::new();
     let root = tree.root_node();
-    let mut cursor = root.walk();
-    if cursor.goto_first_child() {
-        loop {
-            let node = cursor.node();
-            if node.kind() == "line"
-                && selected_lines.contains(&(node.start_byte(), node.end_byte()))
-                && let Some(basic_line) = parse_line(state, node)
-            {
-                lines.push(basic_line);
-            }
-            if !cursor.goto_next_sibling() {
-                break;
-            }
+    for node in root.children(&mut root.walk()) {
+        if node.kind() == "line"
+            && selected_lines.contains(&(node.start_byte(), node.end_byte()))
+            && let Some(basic_line) = parse_line(state, node)
+        {
+            lines.push(basic_line);
         }
     }
     lines
@@ -283,28 +274,12 @@ pub(crate) fn walk_for_calls(state: &mut ExtractionState, node: TsNode<'_>, from
         "gosub_statement" | "goto_statement" => {
             if let Some(ln_node) = find_direct_child_by_kind(node, "line_number") {
                 let target = state.node_text(ln_node);
-                state.unresolved_refs.push(UnresolvedRef {
-                    from_node_id: from_node_id.to_string(),
-                    reference_name: target.to_string(),
-                    reference_kind: EdgeKind::Calls,
-                    line: node.start_position().row as u32,
-                    column: node.start_position().column as u32,
-                    file_path: state.file_path.clone(),
-                    unmodeled_import: None,
-                    argument_count: None,
-                });
+                state.push_reference(from_node_id, target, EdgeKind::Calls, node);
             }
         }
         _ => {}
     }
-    let mut cursor = node.walk();
-    if cursor.goto_first_child() {
-        loop {
-            let child = cursor.node();
-            walk_for_calls(state, child, from_node_id);
-            if !cursor.goto_next_sibling() {
-                break;
-            }
-        }
+    for child in node.children(&mut node.walk()) {
+        walk_for_calls(state, child, from_node_id);
     }
 }

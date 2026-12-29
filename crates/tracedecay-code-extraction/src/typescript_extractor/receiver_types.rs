@@ -532,9 +532,9 @@ pub(super) fn register_require<'t>(
     pattern: TsNode<'t>,
     specifier: &str,
 ) -> bool {
-    let mut lookup = std::mem::take(&mut state.receivers);
+    let mut lookup = std::mem::take(&mut state.language.receivers);
     let shadowed = binding_owner(state, declarator, "require", &mut lookup).is_some();
-    state.receivers = lookup;
+    state.language.receivers = lookup;
     if shadowed {
         return false;
     }
@@ -561,7 +561,12 @@ pub(super) fn register_require<'t>(
             module_specifier: specifier.to_owned(),
             imported_name: state.node_text(key).to_owned(),
         };
-        let bindings = state.receivers.local_requires.entry(local).or_default();
+        let bindings = state
+            .language
+            .receivers
+            .local_requires
+            .entry(local)
+            .or_default();
         bindings
             .entry(declarator.id())
             .and_modify(|entry| *entry = None)
@@ -633,16 +638,19 @@ pub(super) fn push_call(
     owner: &str,
     receiver: TypeScriptReceiverV1,
 ) {
-    state.typescript_types.push(ExtractedTypeScriptTypeRowV1 {
-        node_id: owner.to_owned(),
-        row: TypeScriptTypeRowV1::ReceiverCall {
-            span: SourceSpan {
-                start_byte: evidence.start_byte() as u64,
-                end_byte: evidence.end_byte() as u64,
+    state
+        .language
+        .typescript_types
+        .push(ExtractedTypeScriptTypeRowV1 {
+            node_id: owner.to_owned(),
+            row: TypeScriptTypeRowV1::ReceiverCall {
+                span: SourceSpan {
+                    start_byte: evidence.start_byte() as u64,
+                    end_byte: evidence.end_byte() as u64,
+                },
+                receiver,
             },
-            receiver,
-        },
-    });
+        });
 }
 
 pub(super) fn record_callable<'t>(
@@ -659,19 +667,25 @@ pub(super) fn record_callable<'t>(
             .iter()
             .any(|kind| TypeScriptExtractor::has_child_kind(node, kind))
     {
-        state.typescript_types.push(ExtractedTypeScriptTypeRowV1 {
-            node_id: owner.to_owned(),
-            row: TypeScriptTypeRowV1::InstanceMethod,
-        });
+        state
+            .language
+            .typescript_types
+            .push(ExtractedTypeScriptTypeRowV1 {
+                node_id: owner.to_owned(),
+                row: TypeScriptTypeRowV1::InstanceMethod,
+            });
     }
-    let mut lookup = std::mem::take(&mut state.receivers);
+    let mut lookup = std::mem::take(&mut state.language.receivers);
     if let Some((name, promise)) = callable_return(state, node, &mut lookup) {
-        state.typescript_types.push(ExtractedTypeScriptTypeRowV1 {
-            node_id: owner.to_owned(),
-            row: TypeScriptTypeRowV1::CallableReturn { name, promise },
-        });
+        state
+            .language
+            .typescript_types
+            .push(ExtractedTypeScriptTypeRowV1 {
+                node_id: owner.to_owned(),
+                row: TypeScriptTypeRowV1::CallableReturn { name, promise },
+            });
     }
-    state.receivers = lookup;
+    state.language.receivers = lookup;
 }
 
 fn callable_return<'t>(

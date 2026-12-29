@@ -20,7 +20,7 @@ import { identity } from '../../src/schema.ts';
 import {
   conversationSummariesScreen, deleteProjectSummaries, prepareProjectSummary, writeProjectSummary,
 } from '../../src/lcm/projectDefinition.ts';
-import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted, shown } from '../projectSummaryFixture.mjs';
+import { longAnswer, longQuestion, messagesOf, model, projectSummaryHost, scripted, setSummaries, shown } from '../projectSummaryFixture.mjs';
 
 const hostTest = test.skipIf(!process.env.T3_ROOT);
 const options = { timeout: 60_000 };
@@ -92,7 +92,9 @@ hostTest('an earlier turn can be summarized again without changing retired proje
     assert.equal(before.length, 2);
     const app = await projectSummaryHost(t, projectId, { root });
     await app.run(Effect.gen(function* () {
-      assert.deepEqual(ready(yield* app.search('a')).summaries, []);
+      const empty = ready(yield* app.search('a'));
+      assert.deepEqual(empty.summaries, []);
+      assert.deepEqual(empty.generation, { state: 'off' });
       yield* app.on();
       yield* app.summarizeEarlier('a', ready(yield* app.earlier('a')));
       yield* app.settle;
@@ -133,7 +135,7 @@ hostTest('turning summaries on needs a model and starts with new turns only', op
   await app.run(Effect.gen(function* () {
     yield* app.start('a', 'b');
     for (const ordinal of [1, 2, 3]) yield* app.say('a', ordinal);
-    const refused = yield* Effect.exit(app.command(app.project, 'set-project-summaries', { enabled: true, hourlyLimit: 20 }));
+    const refused = yield* Effect.exit(app.command(app.project, 'set-project-summaries', { expectedSavedBy: null, enabled: true, hourlyLimit: 20 }));
     assert.equal(refused._tag, 'Failure');
     assert.equal(ready(yield* app.settings).settings, null);
 
@@ -437,6 +439,44 @@ hostTest('a restart continues a prepared turn once and never repeats a request t
   }));
 });
 
+for (const resave of [false, true]) {
+  hostTest(`a lost request after restart counts only against its original save (resave=${resave})`, options, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-lost-summary-')));
+    t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const sent = Deferred.makeUnsafe<void>();
+    const first = await projectSummaryHost(t, 'lost-summary', { root, answer: request => request.beforeDispatch.pipe(
+      Effect.andThen(Deferred.succeed(sent, undefined)), Effect.andThen(Effect.never)) });
+    await first.run(Effect.gen(function* () {
+      yield* first.start('a');
+      yield* first.on();
+      yield* first.say('a', 1);
+      yield* Effect.forkChild(first.settle);
+      yield* Deferred.await(sent);
+    }));
+
+    let decisionTime: string | undefined;
+    const second = await projectSummaryHost(t, 'lost-summary', { root, settingsLogicalTime: () => decisionTime });
+    await second.run(Effect.gen(function* () {
+      if (resave) {
+        const before = present(ready(yield* second.settings).settings);
+        decisionTime = before.changedAt;
+        yield* setSummaries(second.host, second.project.projectId, { enabled: true, modelSelection: yield* second.choice });
+        const after = present(ready(yield* second.settings).settings);
+        assert.equal(after.changedAt, before.changedAt);
+        assert.equal(after.optIn, before.optIn);
+        assert.notEqual(after.savedBy, before.savedBy);
+      }
+      yield* second.recover;
+      yield* second.settle;
+      assert.equal(second.requests.length, 0);
+      const turn = present(record(second, 'a-1'));
+      assert.deepEqual([turn.status, recordField(turn, 'reason')], ['skipped', 'no-answer']);
+      const usage = second.stored().map(({ value }) => value).find(value => 'failedInRow' in value);
+      assert.equal(usage?.failedInRow, resave ? 0 : 1);
+    }));
+  });
+}
+
 hostTest('two workers never send two requests at once, and each turn is sent once', options, async t => {
   let active = 0;
   let most = 0;
@@ -506,6 +546,9 @@ hostTest('a provider failure or a refusal by T3 stops everything until the user 
     yield* app.say('a', 3);
     yield* app.settle;
     assert.equal(yield* stopReason(app), 'model-use-off');
+    const stopped = ready(yield* app.search('a'));
+    assert.deepEqual(stopped.generation, { state: 'stopped', ...ready(yield* app.settings).settings?.stopped });
+    assert.equal(app.requests.length, 1, 'reading status never starts a model');
     yield* app.modelUse({ enabled: true, dailyCallLimit: 1 });
     yield* app.on();
     yield* app.say('a', 4);
@@ -527,6 +570,9 @@ hostTest('a provider failure or a refusal by T3 stops everything until the user 
     yield* app.say('a', 6);
     yield* app.settle;
     assert.equal(yield* stopReason(app), 'model-missing');
+    const saved = ready(yield* app.search('a'));
+    assert.equal(saved.generation.state, 'stopped');
+    assert.equal(saved.summaries.length, 3, 'previous summaries stay readable during a stop');
     assert.equal(app.requests.length, before);
   }));
 });
@@ -758,6 +804,7 @@ hostTest('agents in any thread search, list, read and expand to the original tex
 
     const all = ready(yield* app.search('b'));
     assert.deepEqual(all.summaries.map(({ threadId, turn }) => [threadId, turn]), [['b', 1], ['a', 1]], 'newest first');
+    assert.deepEqual(all.generation, { state: 'enabled' });
     assert.deepEqual([all.enabled, all.coverage, all.hidden, all.next], [true, 'complete', 0, null]);
     const found = ready(yield* app.search('b', { query: 'LEDGER postgres' }));
     assert.deepEqual(found.summaries.map(({ excerpt }) => excerpt), ['The billing ledger moves to Postgres.']);
@@ -801,6 +848,7 @@ hostTest('agents in any thread search, list, read and expand to the original tex
     app.reads.length = 0;
     assert.equal(ready(yield* app.settings).saved, 2);
     const disabled = ready(yield* app.search('b'));
+    assert.deepEqual(disabled.generation, { state: 'paused' });
     assert.deepEqual([disabled.enabled, disabled.summaries], [false, []]);
     assert.deepEqual(yield* app.read('b', { id, source: 1 }), { state: 'off' });
     assert.deepEqual(yield* app.read('b', { threadId: ThreadId.make('a'), runId: RunId.make('a-1') }), { state: 'off' });

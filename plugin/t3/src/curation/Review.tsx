@@ -87,6 +87,13 @@ export function Review({ report, scope, container, disabled, retracting, openFil
     setNotice('');
   }, [canRead]);
 
+  useEffect(() => {
+    // A retraction holds the inspection. A review that was still loading must not replace it.
+    if (!retracting || !reading.current) return;
+    reading.current.abort();
+    setNotice('');
+  }, [retracting]);
+
   async function read(saved = '') {
     if (!container.current?.open || !canRead || !binding || reading.current || writing.current || assisting || retracting) return;
     const controller = new AbortController();

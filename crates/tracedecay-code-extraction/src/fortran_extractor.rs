@@ -3,36 +3,18 @@
 /// Parses Fortran source files and emits nodes and edges for the code graph.
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{ExtractionState, local_node_id};
+use crate::common::ExtractionState;
 use crate::complexity::body_complexity;
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind};
 
 /// Extracts code graph nodes and edges from Fortran source files using tree-sitter.
 pub struct FortranExtractor;
 
 impl FortranExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -59,18 +41,6 @@ impl FortranExtractor {
     fn visit_module(state: &mut ExtractionState, node: TsNode<'_>) {
         let name = Self::find_module_name(state, node);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Module,
-            &name,
-            node,
-        );
 
         let text = state.node_text(node);
         let signature = text
@@ -80,41 +50,12 @@ impl FortranExtractor {
             .filter(|l| !l.is_empty());
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Module,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Module, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name.clone(), id));
         Self::visit_children(state, node);
@@ -125,18 +66,6 @@ impl FortranExtractor {
     fn visit_program(state: &mut ExtractionState, node: TsNode<'_>) {
         let name = Self::find_program_name(state, node);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            node,
-        );
 
         let text = state.node_text(node);
         let signature = text
@@ -148,41 +77,12 @@ impl FortranExtractor {
         let metrics = body_complexity!(state, node, Fortran);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Function, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name.clone(), id.clone()));
         Self::visit_children(state, node);
@@ -195,58 +95,17 @@ impl FortranExtractor {
     fn visit_procedure(state: &mut ExtractionState, node: TsNode<'_>, statement_kind: &str) {
         let name = Self::find_procedure_name(state, node, statement_kind);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            node,
-        );
 
         let signature = Self::extract_first_line_signature(state, node);
         let metrics = body_complexity!(state, node, Fortran);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Function, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_call_sites(state, node, &id);
     }
@@ -255,18 +114,6 @@ impl FortranExtractor {
     fn visit_derived_type(state: &mut ExtractionState, node: TsNode<'_>) {
         let (name, base_type) = Self::find_derived_type_info(state, node);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Struct,
-            &name,
-            node,
-        );
 
         let text = state.node_text(node);
         let signature = text
@@ -276,54 +123,16 @@ impl FortranExtractor {
             .filter(|l| !l.is_empty());
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Struct,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Struct, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         // Extends edge for base type (type, extends(BaseType) :: DerivedType).
         if let Some(base_name) = base_type {
-            state.unresolved_refs.push(UnresolvedRef {
-                from_node_id: id.clone(),
-                reference_name: base_name,
-                reference_kind: EdgeKind::Extends,
-                line: start_line,
-                column: start_column,
-                file_path: state.file_path.clone(),
-                unmodeled_import: None,
-                argument_count: None,
-            });
+            state.push_reference(&id, base_name, EdgeKind::Extends, node);
         }
 
         state.node_stack.push((name.clone(), id));
@@ -333,16 +142,9 @@ impl FortranExtractor {
 
     /// Visit `variable_declaration` children inside a `derived_type_definition` to extract fields.
     fn visit_derived_type_fields(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "variable_declaration" {
-                    Self::visit_field(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "variable_declaration" {
+                Self::visit_field(state, child);
             }
         }
     }
@@ -355,74 +157,19 @@ impl FortranExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Field,
-            &name,
-            node,
-        );
         let text = state.node_text(node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Field,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Field, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract an interface definition.
     fn visit_interface(state: &mut ExtractionState, node: TsNode<'_>) {
         let name = Self::find_interface_name(state, node);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Interface,
-            &name,
-            node,
-        );
 
         let text = state.node_text(node);
         let signature = text
@@ -432,41 +179,11 @@ impl FortranExtractor {
             .filter(|l| !l.is_empty());
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Interface,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Interface, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a `variable_declaration` at module/program scope.
@@ -489,56 +206,14 @@ impl FortranExtractor {
             );
 
             let docstring = Self::extract_docstring(state, node);
-            let start_line = node.start_position().row as u32;
-            let end_line = node.end_position().row as u32;
-            let start_column = node.start_position().column as u32;
-            let end_column = node.end_position().column as u32;
             let text = state.node_text(node);
-            let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-            let id = local_node_id(
-                &state.file_path,
-                state.source,
-                &NodeKind::Const,
-                &name,
-                node,
-            );
 
             let graph_node = Node {
-                id: id.clone(),
-                kind: NodeKind::Const,
-                name,
-                qualified_name,
-                file_path: state.file_path.clone(),
-                start_line,
-                attrs_start_line: start_line,
-                end_line,
-                start_column,
-                end_column,
                 signature: Some(text.trim().to_string()),
                 docstring,
-                visibility: Visibility::Pub,
-                is_async: false,
-                branches: 0,
-                loops: 0,
-                returns: 0,
-                max_nesting: 0,
-                unsafe_blocks: 0,
-                unchecked_calls: 0,
-                assertions: 0,
-                complexity_analysis: ComplexityAnalysisV1::Complete,
-                updated_at: state.timestamp,
-                parent_id: None,
+                ..state.declaration(NodeKind::Const, name, node)
             };
-            state.nodes.push(graph_node);
-
-            if let Some(parent_id) = state.parent_node_id() {
-                state.edges.push(Edge {
-                    source: parent_id.to_string(),
-                    target: id,
-                    kind: EdgeKind::Contains,
-                    line: Some(start_line),
-                });
-            }
+            state.push_declaration(graph_node);
         }
     }
 
@@ -549,49 +224,8 @@ impl FortranExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &name, node);
-
-        let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let graph_node = state.declaration(NodeKind::Use, name, node);
+        state.push_declaration(graph_node);
     }
 
     /// Find the module name from a module node.
@@ -667,18 +301,11 @@ impl FortranExtractor {
 
     /// Check if a `variable_declaration` has a `parameter` attribute.
     fn has_parameter_attribute(state: &ExtractionState, node: TsNode<'_>) -> bool {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "type_qualifier" {
-                    let text = state.node_text(child);
-                    if text.to_lowercase() == "parameter" {
-                        return true;
-                    }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "type_qualifier" {
+                let text = state.node_text(child);
+                if text.to_lowercase() == "parameter" {
+                    return true;
                 }
             }
         }
@@ -723,55 +350,30 @@ impl FortranExtractor {
 
     /// Recursively find call nodes inside a given node and create unresolved Calls references.
     fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "subroutine_call" => {
-                        // subroutine_call has a `subroutine` field pointing to the identifier.
-                        if let Some(sub_node) = child.child_by_field_name("subroutine") {
-                            let callee_name = state.node_text(sub_node);
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: callee_name.to_string(),
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        Self::extract_call_sites(state, child, fn_node_id);
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "subroutine_call" => {
+                    // subroutine_call has a `subroutine` field pointing to the identifier.
+                    if let Some(sub_node) = child.child_by_field_name("subroutine") {
+                        let callee_name = state.node_text(sub_node);
+                        state.push_reference(fn_node_id, callee_name, EdgeKind::Calls, child);
                     }
-                    "call_expression" => {
-                        // call_expression: first named child is typically the identifier.
-                        if let Some(ident) = child.named_child(0)
-                            && ident.kind() == "identifier"
-                        {
-                            let callee_name = state.node_text(ident);
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: callee_name.to_string(),
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        Self::extract_call_sites(state, child, fn_node_id);
-                    }
-                    // Skip nested subroutine/function definitions.
-                    "subroutine" | "function" | "module" | "program" => {}
-                    _ => {
-                        Self::extract_call_sites(state, child, fn_node_id);
-                    }
+                    Self::extract_call_sites(state, child, fn_node_id);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                "call_expression" => {
+                    // call_expression: first named child is typically the identifier.
+                    if let Some(ident) = child.named_child(0)
+                        && ident.kind() == "identifier"
+                    {
+                        let callee_name = state.node_text(ident);
+                        state.push_reference(fn_node_id, callee_name, EdgeKind::Calls, child);
+                    }
+                    Self::extract_call_sites(state, child, fn_node_id);
+                }
+                // Skip nested subroutine/function definitions.
+                "subroutine" | "function" | "module" | "program" => {}
+                _ => {
+                    Self::extract_call_sites(state, child, fn_node_id);
                 }
             }
         }
@@ -795,8 +397,8 @@ impl crate::LanguageExtractor for FortranExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

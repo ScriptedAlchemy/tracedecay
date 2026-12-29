@@ -75,7 +75,11 @@ export const ProjectSummaryRecord = Schema.Union([
     /** Whole messages between the first and the last that did not fit or may not be sent. The model is told how many. */
     leftOut: Schema.optionalKey(Count),
     /** The task that sent the request. Without an answer, the request is never repeated. */
-    sentBy: Schema.optionalKey(Schema.String) }),
+    sentBy: Schema.optionalKey(Schema.String),
+    /** Recovery must still suppress a sent request when its settings save is unknown. */
+    sentSettings: Schema.optionalKey(Schema.Struct({
+      changedAt: ProjectSummarySettings.fields.changedAt, savedBy: ProjectSummarySettings.fields.savedBy,
+    })) }),
   Schema.Struct({ ...lineage, status: Schema.Literal('published'), statements: SummaryOutput.fields.statements }),
   Schema.Struct({ ...lineage, status: Schema.Literal('skipped'), triedAt, reason: Schema.Literals(['too-slow', 'bad-answer', 'failed', 'no-answer']) }),
   /** Its messages cannot be summarized. It is not offered again under the same choice. */
@@ -98,13 +102,15 @@ export const writeProjectSummary = { ...taskPolicy, localId: 'write-project-summ
 
 const Turn = Schema.Struct({ runId: RunId, completedAt: Schema.String });
 const refused = Schema.Literals(['changed', 'off']);
+const expectedSavedBy = Schema.NullOr(Schema.String);
 export const ProjectSummaryChange = Schema.Union([
-  Schema.Struct({ enabled: Schema.Literal(false) }),
-  Schema.Struct({ enabled: Schema.Literal(true), modelSelection: ProviderChoice, hourlyLimit: HourlyLimit }),
+  Schema.Struct({ expectedSavedBy, enabled: Schema.Literal(false) }),
+  Schema.Struct({ expectedSavedBy, enabled: Schema.Literal(true), modelSelection: ProviderChoice, hourlyLimit: HourlyLimit }),
 ]);
 export const setProjectSummaries = defineFeatureCommand({
-  localId: 'set-project-summaries', version: '1', scope: 'project',
-  input: ProjectSummaryChange, output: Schema.Struct({ enabled: Schema.Boolean }), error: Schema.Never,
+  localId: 'set-project-summaries', version: '2', scope: 'project',
+  input: ProjectSummaryChange, output: Schema.Struct({ enabled: Schema.Boolean }),
+  error: Schema.Struct({ message: Schema.String }),
 });
 
 export const conversationSummariesScreen = {
@@ -115,7 +121,7 @@ export const readConversationSummariesScreen = defineFeatureScreenOperation({
   localId: conversationSummariesScreen.operationId, version: '1', scope: 'project',
 });
 export const saveConversationSummaries = defineFeatureScreenCommand({
-  localId: 'save-conversation-summaries', version: '1', scope: 'project',
+  localId: 'save-conversation-summaries', version: '2', scope: 'project',
 });
 export const deleteProjectSummaries = defineFeatureScreenCommand({
   localId: 'delete-project-summaries', version: '2', scope: 'project',
@@ -187,6 +193,33 @@ const listed = {
   id: SummaryId, threadId: ThreadId, threadTitle: Schema.String, turn: Count, completedAt: Schema.String,
 };
 const SummaryCursor = strictStruct({ offset: Count, revision: Count });
+// Local declarations keep these optional hooks compatible with older published T3 SDKs.
+export const threadReadEvidence = defineFeatureOperation({
+  localId: 'thread-read-evidence', version: '1', scope: 'thread', access: 'read',
+  input: strictStruct({ runIds: Schema.Array(RunId).check(Schema.isBetweenLength(1, 3)) }),
+  output: Schema.Struct({
+    summaries: Schema.Array(Schema.Struct({
+      runId: RunId, text: Schema.String.check(Schema.isBetweenLength(1, 360)),
+      sources: Schema.Array(Schema.Struct({ messageId: MessageId, digest: SummaryId })).check(Schema.isBetweenLength(1, 6)),
+    })).check(Schema.isMaxLength(3)),
+  }),
+  error: Schema.Never,
+});
+
+export const threadSearchEvidence = defineFeatureOperation({
+  localId: 'thread-search-evidence', version: '1', scope: 'project', access: 'read',
+  input: strictStruct({
+    query: Schema.String.check(Schema.isBetweenLength(2, 200)),
+    limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5 })),
+  }),
+  output: Schema.Struct({
+    matches: Schema.Array(Schema.Struct({ threadId: ThreadId, messageId: MessageId, digest: SummaryId })).check(Schema.isMaxLength(5)),
+  }),
+  error: Schema.Never,
+});
+
+export type ThreadSearchSource = typeof threadSearchEvidence.output.Type['matches'][number];
+
 export const searchProjectSummaries = defineFeatureOperation({
   localId: 'project-summaries', version: '2', scope: 'thread', access: 'read',
   input: strictStruct({
@@ -200,6 +233,11 @@ export const searchProjectSummaries = defineFeatureOperation({
     Schema.Struct({ state: Schema.Literal('conflict') }),
     Schema.Struct({
       state: Schema.Literal('ready'), enabled: Schema.Boolean, coverage: Schema.Literals(['complete', 'partial']),
+      /** The project can still read saved summaries when generation has stopped. */
+      generation: Schema.Union([
+        Schema.Struct({ state: Schema.Literals(['off', 'paused', 'enabled']) }),
+        Schema.Struct({ state: Schema.Literal('stopped'), ...stopped.fields }),
+      ]),
       summaries: Schema.Array(Schema.Struct({ ...listed, excerpt: Schema.String, truncated: Schema.Boolean })).check(Schema.isMaxLength(maxListed)),
       /** Matches left out because a message changed or its thread is archived, deleted or cannot be read. */
       hidden: Count, next: Schema.NullOr(SummaryCursor),
@@ -241,7 +279,7 @@ export const readProjectSummary = defineFeatureOperation({
 export const projectSummaryTools = [{
   localId: searchProjectSummaries.localId, access: 'read', operationId: searchProjectSummaries.localId,
   title: 'Search project summaries',
-  description: 'Find saved summaries of completed turns in every thread of this project. Pass {query} with one to three distinctive words, which must all match, or leave it out to list the newest. Add threadId to stay in one thread. Pass next as cursor with the same search, even after an empty page. On conflict, start again without a cursor. Each summary is checked against its messages first. Summaries are written by a model: use project-summary with an id to read the statements and the original messages. This read never starts a model.',
+  description: 'Find saved summaries of completed turns in every thread of this project. Pass {query} with one to three distinctive words, which must all match, or leave it out to list the newest. Add threadId to stay in one thread. Pass next as cursor with the same search, even after an empty page. On conflict, start again without a cursor. Generation reports the project setting or the last stop reason. Check Settings → Plugins → TraceDecay → Conversation summaries for this project and Model use for all projects. Each summary is checked against its messages first. Summaries are written by a model: use project-summary with an id to read the statements and the original messages. This read never starts a model.',
 }, {
   localId: readProjectSummary.localId, access: 'read', operationId: readProjectSummary.localId,
   title: 'Read a project summary and its messages',

@@ -13,76 +13,18 @@ use crate::extraction_artifact::{
 };
 use crate::traversal::find_direct_child_by_kind;
 use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility,
+    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, Visibility,
 };
 
 /// Extracts code graph nodes and edges from Python source files using tree-sitter.
 pub struct PythonExtractor;
 
-/// Internal state used during AST traversal.
-///
-/// Borrows the caller's source for the lifetime of the walk: copying the
-/// whole file here made every `extract_parsed` pass, including incremental
-/// walks of one tiny item, pay a full-file memcpy before visiting a node.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
+type ExtractionState<'s> = crate::common::ExtractionState<'s, PythonState>;
+
+/// What the python walk tracks beyond the shared state.
+#[derive(Default)]
+struct PythonState {
     imports: Vec<ExtractedImportEvidenceV1>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
-    /// Depth of class nesting. > 0 means we are inside a class.
-    class_depth: usize,
-}
-
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            imports: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            class_depth: 0,
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node, borrowed from the source.
-    ///
-    /// The `'s` lifetime is tied to the source, not `&self`, so callers can
-    /// keep the text across mutations of the state. Signature helpers slice
-    /// a small prefix from it and own only that prefix.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
 }
 
 impl PythonExtractor {
@@ -95,12 +37,8 @@ impl PythonExtractor {
         let start = Instant::now();
         let mut state = ExtractionState::new(file_path, source);
 
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state
-            .node_stack
-            .push((file_path.to_string(), file_node_id.clone()));
+        state.open_file(source, tree);
+        let file_node_id = state.nodes[0].id.clone();
 
         let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
             Self::visit_node(&mut state, child);
@@ -110,7 +48,7 @@ impl PythonExtractor {
 
         state.node_stack.pop();
 
-        let imports = std::mem::take(&mut state.imports);
+        let imports = std::mem::take(&mut state.language.imports);
         crate::parsed_extraction::ParsedExtractionArtifactV1::complete(
             ExtractionArtifactV1::with_imports(Self::build_result(state, start), imports),
             scope,
@@ -209,22 +147,15 @@ impl PythonExtractor {
             ImportNamespaceV1::Value,
             evidence,
         ) {
-            Ok(row) => state.imports.push(row),
+            Ok(row) => state.language.imports.push(row),
             Err(error) => state.errors.push(error),
         }
     }
 
     /// Visit all children of a node.
     fn visit_children(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -241,16 +172,9 @@ impl PythonExtractor {
             "import_from_statement" => Self::visit_import_from(state, node),
             "expression_statement" if state.class_depth == 0 => {
                 // Check for module-level assignments that look like constants.
-                let mut cursor = node.walk();
-                if cursor.goto_first_child() {
-                    loop {
-                        let child = cursor.node();
-                        if child.kind() == "assignment" {
-                            Self::visit_assignment(state, child);
-                        }
-                        if !cursor.goto_next_sibling() {
-                            break;
-                        }
+                for child in node.children(&mut node.walk()) {
+                    if child.kind() == "assignment" {
+                        Self::visit_assignment(state, child);
                     }
                 }
             }
@@ -320,50 +244,17 @@ impl PythonExtractor {
         let visibility = Self::python_visibility(&name);
         let signature = Some(Self::extract_function_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = body_complexity!(state, node, Python);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
             is_async,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         // The body, and default values (`timeout=default_timeout()`), which
         // run when the definition does.
@@ -380,55 +271,15 @@ impl PythonExtractor {
         let visibility = Self::python_visibility(&name);
         let docstring = Self::extract_docstring(state, node);
         let signature = Some(Self::extract_class_signature(state, node));
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Class,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Class,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Class, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_base_classes(state, node, &id);
         // `class Rows(Base, metaclass=registry())` calls when it is defined.
@@ -485,68 +336,38 @@ impl PythonExtractor {
             local_node_id(&state.file_path, state.source, &kind, &name, inner)
         });
 
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "decorator" {
-                    let text = state.node_text(child);
-                    let raw = text.trim_start_matches('@');
-                    let name = raw.split('(').next().unwrap_or(raw).trim().to_string();
-                    let start_line = child.start_position().row as u32;
-                    let end_line = child.end_position().row as u32;
-                    let start_column = child.start_position().column as u32;
-                    let end_column = child.end_position().column as u32;
-                    let qualified_name = format!("{}::@{}", state.qualified_prefix(), name);
-                    let dec_id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::Decorator,
-                        &name,
-                        child,
-                    );
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "decorator" {
+                let text = state.node_text(child);
+                let raw = text.trim_start_matches('@');
+                let name = raw.split('(').next().unwrap_or(raw).trim().to_string();
+                let start_line = child.start_position().row as u32;
+                let qualified_name = format!("{}::@{}", state.qualified_prefix(), name);
+                let dec_id = local_node_id(
+                    &state.file_path,
+                    state.source,
+                    &NodeKind::Decorator,
+                    &name,
+                    child,
+                );
 
-                    let graph_node = Node {
-                        id: dec_id.clone(),
-                        kind: NodeKind::Decorator,
-                        name: name.clone(),
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line,
-                        start_column,
-                        end_column,
-                        signature: Some(text.to_string()),
-                        docstring: None,
-                        visibility: Visibility::Private,
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
-                    };
-                    state.nodes.push(graph_node);
+                let graph_node = Node {
+                    qualified_name,
+                    signature: Some(text.to_string()),
+                    visibility: Visibility::Private,
+                    ..state.declaration(NodeKind::Decorator, name.clone(), child)
+                };
+                state.nodes.push(graph_node);
 
-                    if let Some(target_id) = inner_id.clone() {
-                        // `@app.route("/")` is called to wrap the definition.
-                        Self::extract_call_sites(state, child, &target_id);
-                        state.edges.push(Edge {
-                            source: dec_id,
-                            target: target_id,
-                            kind: EdgeKind::Annotates,
-                            line: Some(start_line),
-                        });
-                    }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
+                if let Some(target_id) = inner_id.clone() {
+                    // `@app.route("/")` is called to wrap the definition.
+                    Self::extract_call_sites(state, child, &target_id);
+                    state.edges.push(Edge {
+                        source: dec_id,
+                        target: target_id,
+                        kind: EdgeKind::Annotates,
+                        line: Some(start_line),
+                    });
                 }
             }
         }
@@ -563,23 +384,16 @@ impl PythonExtractor {
     /// Extract an import statement (e.g., `import os`).
     fn visit_import(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
         // import_statement children include dotted_name nodes.
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "dotted_name" || child.kind() == "aliased_import" {
-                    let import_name = if child.kind() == "aliased_import" {
-                        // aliased_import has a dotted_name child
-                        find_direct_child_by_kind(child, "dotted_name")
-                            .map_or_else(|| state.node_text(child), |n| state.node_text(n))
-                    } else {
-                        state.node_text(child)
-                    };
-                    Self::create_use_node(state, import_name, node);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "dotted_name" || child.kind() == "aliased_import" {
+                let import_name = if child.kind() == "aliased_import" {
+                    // aliased_import has a dotted_name child
+                    find_direct_child_by_kind(child, "dotted_name")
+                        .map_or_else(|| state.node_text(child), |n| state.node_text(n))
+                } else {
+                    state.node_text(child)
+                };
+                Self::create_use_node(state, import_name, node);
             }
         }
     }
@@ -602,27 +416,20 @@ impl PythonExtractor {
             return;
         }
 
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "aliased_import" {
-                    // aliased_import has a dotted_name child for the original name
-                    let import_name = find_direct_child_by_kind(child, "dotted_name").map_or_else(
-                        || state.node_text(child).to_string(),
-                        |n| state.node_text(n).to_string(),
-                    );
-                    let full_name = if module_name.is_empty() {
-                        import_name
-                    } else {
-                        format!("{module_name}.{import_name}")
-                    };
-                    Self::create_use_node(state, &full_name, node);
-                    found_names = true;
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "aliased_import" {
+                // aliased_import has a dotted_name child for the original name
+                let import_name = find_direct_child_by_kind(child, "dotted_name").map_or_else(
+                    || state.node_text(child).to_string(),
+                    |n| state.node_text(n).to_string(),
+                );
+                let full_name = if module_name.is_empty() {
+                    import_name
+                } else {
+                    format!("{module_name}.{import_name}")
+                };
+                Self::create_use_node(state, &full_name, node);
+                found_names = true;
             }
         }
 
@@ -684,60 +491,15 @@ impl PythonExtractor {
 
     /// Create a Use node for an import.
     fn create_use_node(state: &mut ExtractionState<'_>, name: &str, node: TsNode<'_>) {
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, name, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, name, node)
         };
-        state.nodes.push(graph_node);
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
-
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id,
-            reference_name: name.to_string(),
-            reference_kind: EdgeKind::Uses,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
+        state.push_reference(&id, name, EdgeKind::Uses, node);
     }
 
     /// Visit an assignment at module level and check if it's a constant (`UPPER_CASE`).
@@ -801,47 +563,18 @@ impl PythonExtractor {
     /// Extract base classes from a class definition's `argument_list`.
     fn extract_base_classes(state: &mut ExtractionState<'_>, node: TsNode<'_>, class_id: &str) {
         if let Some(arg_list) = find_direct_child_by_kind(node, "argument_list") {
-            let mut cursor = arg_list.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    match child.kind() {
-                        "identifier" => {
-                            let base_name = state.node_text(child).to_string();
-                            let line = child.start_position().row as u32;
-                            let column = child.start_position().column as u32;
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: class_id.to_string(),
-                                reference_name: base_name,
-                                reference_kind: EdgeKind::Extends,
-                                line,
-                                column,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        "attribute" => {
-                            // e.g., module.ClassName
-                            let base_name = state.node_text(child).to_string();
-                            let line = child.start_position().row as u32;
-                            let column = child.start_position().column as u32;
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: class_id.to_string(),
-                                reference_name: base_name,
-                                reference_kind: EdgeKind::Extends,
-                                line,
-                                column,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        _ => {}
+            for child in arg_list.children(&mut arg_list.walk()) {
+                match child.kind() {
+                    "identifier" => {
+                        let base_name = state.node_text(child).to_string();
+                        state.push_reference(class_id, base_name, EdgeKind::Extends, child);
                     }
-                    if !cursor.goto_next_sibling() {
-                        break;
+                    "attribute" => {
+                        // e.g., module.ClassName
+                        let base_name = state.node_text(child).to_string();
+                        state.push_reference(class_id, base_name, EdgeKind::Extends, child);
                     }
+                    _ => {}
                 }
             }
         }
@@ -885,25 +618,18 @@ impl PythonExtractor {
     /// Python convention: first `expression_statement` containing a string literal.
     fn extract_docstring(state: &ExtractionState<'_>, node: TsNode<'_>) -> Option<String> {
         let body = find_direct_child_by_kind(node, "block")?;
-        let mut cursor = body.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "expression_statement" {
-                    if let Some(string_node) = find_direct_child_by_kind(child, "string") {
-                        let text = state.node_text(string_node);
-                        return Some(Self::strip_docstring_quotes(text));
-                    }
-                    // If the first expression_statement isn't a string, stop looking.
-                    return None;
+        for child in body.children(&mut body.walk()) {
+            if child.kind() == "expression_statement" {
+                if let Some(string_node) = find_direct_child_by_kind(child, "string") {
+                    let text = state.node_text(string_node);
+                    return Some(Self::strip_docstring_quotes(text));
                 }
-                // Skip comment nodes at the top of the block.
-                if child.kind() != "comment" {
-                    return None;
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                // If the first expression_statement isn't a string, stop looking.
+                return None;
+            }
+            // Skip comment nodes at the top of the block.
+            if child.kind() != "comment" {
+                return None;
             }
         }
         None
@@ -931,20 +657,13 @@ impl PythonExtractor {
 
     /// Check if a `function_definition` (possibly inside `decorated_definition`) has async keyword.
     fn has_async_keyword(node: TsNode<'_>) -> bool {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "async" {
-                    return true;
-                }
-                // Also check inside function_definition for `async` keyword
-                if child.kind() == "function_definition" {
-                    return Self::has_async_keyword(child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "async" {
+                return true;
+            }
+            // Also check inside function_definition for `async` keyword
+            if child.kind() == "function_definition" {
+                return Self::has_async_keyword(child);
             }
         }
         false
@@ -1086,20 +805,12 @@ impl PythonExtractor {
                 inherited.contains(head)
                     && (head == name
                         || state
+                            .language
                             .imports
                             .iter()
                             .any(|import| import.local_name.as_deref() == Some(head)))
             }) {
-                state.unresolved_refs.push(UnresolvedRef {
-                    from_node_id: owner.to_owned(),
-                    reference_name: name,
-                    reference_kind: EdgeKind::Calls,
-                    line: site.start_position().row as u32,
-                    column: site.start_position().column as u32,
-                    file_path: state.file_path.clone(),
-                    unmodeled_import: None,
-                    argument_count: None,
-                });
+                state.push_reference(owner, name, EdgeKind::Calls, site);
             }
         }
         let mut cursor = node.walk();

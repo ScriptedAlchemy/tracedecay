@@ -57,6 +57,17 @@ const cases = [
     'src/defs.ts': 'export default function greet() { return 1; }\n',
     'src/button/index.ts': "export { default as Button } from '../defs';\n", 'src/use.ts': user('Button', './button'),
   } },
+  { name: 'a default export passed on by an index file', files: {
+    'src/defs.ts': 'export default function greet() { return 1; }\n',
+    'src/button/index.ts': "export { default } from '../defs';\n",
+    'src/use.ts': "import anything from './button';\nexport function user() { return anything(); }\n",
+  } },
+  { name: 'a default export of an index file', files: {
+    'src/button/index.ts': 'export default function greet() { return 1; }\n',
+    'src/use.ts': "import anything from './button';\nexport function user() { return anything(); }\n",
+  }, definition: 'src/button/index.ts' },
+  { name: 'a renamed export after an unfinished one in a comment', files: script({
+    'src/one.ts': '// export { unused\n' + rename, 'src/use.ts': user('hello', './one') }) },
   { name: 'renamed exports in a cycle', files: script({
     'src/one.ts': rename + "export { howdy as helloAgain } from './two';\n",
     'src/two.ts': "export { hello as howdy } from './one';\n", 'src/use.ts': user('helloAgain', './one'),

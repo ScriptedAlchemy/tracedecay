@@ -38,7 +38,7 @@ function Details({ scope }: { scope: Scope }) {
   const client = useFeatureClient();
   const { environmentId, projectId, threadId } = scope;
   const [query, setQuery] = useState('');
-  const [answer, setAnswer] = useState<Answer>();
+  const [answer, setAnswer] = useState<Answer & { query: string }>();
   const [draft, setDraft] = useState<Draft>(blank);
   const [forgetting, setForgetting] = useState<Fact>();
   const [pending, setPending] = useState<Change>();
@@ -90,7 +90,7 @@ function Details({ scope }: { scope: Scope }) {
     }
     setStale(false);
     latest.current = next;
-    setAnswer(next);
+    setAnswer({ ...next, query: text });
     if (editing.fact && editing.memoryRevision !== next.memoryRevision) {
       const result = await read({ id: editing.fact.id }, signal);
       if (signal.aborted) return;
@@ -232,7 +232,8 @@ function Details({ scope }: { scope: Scope }) {
             <button type="button" disabled={locked} onClick={() => setForgetting(item)}>Forget</button>
           </p>)}
       </article>)}
-      {answer.next !== null && <button type="button" disabled={locked} onClick={() => void search(shown.current.query, answer.next, draft)}>Next results</button>}
+      {/* A newer search may be loading or have failed. The cursor belongs to the search that found this list. */}
+      {answer.next !== null && <button type="button" disabled={locked} onClick={() => void search(answer.query, answer.next, draft)}>Next results</button>}
       {answer.coverage === 'partial' && <p>Some saved records could not be read, so this list is incomplete.</p>}
     </section>}
     {answer && writable && <>

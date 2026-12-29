@@ -5,71 +5,13 @@ use std::time::Instant;
 
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::local_node_id;
+use crate::common::ExtractionState;
 use crate::complexity::body_complexity;
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind};
 
 /// Extracts code graph nodes and edges from Perl source files using tree-sitter.
 pub struct PerlExtractor;
-
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
-    /// Depth of package nesting. > 0 means we are inside a package.
-    class_depth: usize,
-}
-
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            class_depth: 0,
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-}
 
 impl PerlExtractor {
     fn extract_tree(
@@ -81,10 +23,7 @@ impl PerlExtractor {
         let start = Instant::now();
         let mut state = ExtractionState::new(file_path, source);
 
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
+        state.open_file(source, tree);
 
         let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
             Self::visit_node(&mut state, child);
@@ -93,7 +32,7 @@ impl PerlExtractor {
         state.node_stack.pop();
 
         crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
+            state.into_result(start),
             scope,
             metrics,
         )
@@ -123,54 +62,17 @@ impl PerlExtractor {
         } else {
             NodeKind::Function
         };
-        let visibility = Visibility::Pub;
         let signature = Self::extract_signature(state, node);
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = body_complexity!(state, node, Perl);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(body) = node.child_by_field_name("body") {
             Self::extract_call_sites(state, body, &id);
@@ -206,23 +108,11 @@ impl PerlExtractor {
             state.node_stack.pop();
         }
 
-        let visibility = Visibility::Pub;
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let start_column = node.start_position().column as u32;
 
         // Determine the end line by looking at siblings until next package or EOF.
         let end_line = Self::find_package_end_line(node);
         let end_column = 0u32;
-
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Module,
-            &name,
-            node,
-        );
 
         let text = state.node_text(node);
         let signature = text
@@ -232,42 +122,14 @@ impl PerlExtractor {
             .filter(|l| !l.is_empty());
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Module,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
             end_line,
-            start_column,
             end_column,
             signature,
             docstring,
-            visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Module, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         // Push package onto the stack so subsequent subs become methods.
         state.node_stack.push((name.clone(), id));
@@ -301,51 +163,13 @@ impl PerlExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
         let text = state.node_text(node);
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, name, node)
         };
-        state.nodes.push(graph_node);
-
-        // Contains edge from parent.
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Check if a binary expression is an `our $CAPS_VAR = value` constant declaration.
@@ -374,58 +198,15 @@ impl PerlExtractor {
                         .all(|c| c.is_ascii_uppercase() || c == '_')
                 {
                     let name = bare_name.to_string();
-                    let start_line = node.start_position().row as u32;
-                    let end_line = node.end_position().row as u32;
-                    let start_column = node.start_position().column as u32;
-                    let end_column = node.end_position().column as u32;
                     let text = state.node_text(node);
-                    let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-                    let id = local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::Const,
-                        &name,
-                        node,
-                    );
                     let docstring = Self::extract_docstring(state, node);
 
                     let graph_node = Node {
-                        id: id.clone(),
-                        kind: NodeKind::Const,
-                        name,
-                        qualified_name,
-                        file_path: state.file_path.clone(),
-                        start_line,
-                        attrs_start_line: start_line,
-                        end_line,
-                        start_column,
-                        end_column,
                         signature: Some(text.trim().to_string()),
                         docstring,
-                        visibility: Visibility::Pub,
-                        is_async: false,
-                        branches: 0,
-                        loops: 0,
-                        returns: 0,
-                        max_nesting: 0,
-                        unsafe_blocks: 0,
-                        unchecked_calls: 0,
-                        assertions: 0,
-                        complexity_analysis: ComplexityAnalysisV1::Complete,
-                        updated_at: state.timestamp,
-                        parent_id: None,
+                        ..state.declaration(NodeKind::Const, name, node)
                     };
-                    state.nodes.push(graph_node);
-
-                    // Contains edge from parent.
-                    if let Some(parent_id) = state.parent_node_id() {
-                        state.edges.push(Edge {
-                            source: parent_id.to_string(),
-                            target: id,
-                            kind: EdgeKind::Contains,
-                            line: Some(start_line),
-                        });
-                    }
+                    state.push_declaration(graph_node);
                 }
             }
         }
@@ -474,104 +255,60 @@ impl PerlExtractor {
 
     /// Recursively find call nodes inside a given node and create unresolved Calls references.
     fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "call_expression_with_spaced_args"
-                    | "call_expression_with_args_with_brackets" => {
-                        // These contain a call_expression_with_bareword child
-                        // with a function_name field.
-                        let callee_name =
-                            find_direct_child_by_kind(child, "call_expression_with_bareword")
-                                .and_then(|ceb| ceb.child_by_field_name("function_name"))
-                                .map(|n| state.node_text(n));
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "call_expression_with_spaced_args" | "call_expression_with_args_with_brackets" => {
+                    // These contain a call_expression_with_bareword child
+                    // with a function_name field.
+                    let callee_name =
+                        find_direct_child_by_kind(child, "call_expression_with_bareword")
+                            .and_then(|ceb| ceb.child_by_field_name("function_name"))
+                            .map(|n| state.node_text(n));
 
-                        if let Some(name) = callee_name {
-                            // Skip Perl built-in keywords that aren't real calls.
-                            if !Self::is_perl_builtin(name) {
-                                state.unresolved_refs.push(UnresolvedRef {
-                                    from_node_id: fn_node_id.to_string(),
-                                    reference_name: name.to_string(),
-                                    reference_kind: EdgeKind::Calls,
-                                    line: child.start_position().row as u32,
-                                    column: child.start_position().column as u32,
-                                    file_path: state.file_path.clone(),
-                                    unmodeled_import: None,
-                                    argument_count: None,
-                                });
-                            }
+                    if let Some(name) = callee_name {
+                        // Skip Perl built-in keywords that aren't real calls.
+                        if !Self::is_perl_builtin(name) {
+                            state.push_reference(fn_node_id, name, EdgeKind::Calls, child);
                         }
-                        // Also check for qualified calls (e.g., main::log_message)
-                        if let Some(ceb) =
-                            find_direct_child_by_kind(child, "call_expression_with_bareword")
-                            && let Some(pkg) = ceb.child_by_field_name("package_name")
-                        {
-                            let pkg_name = state.node_text(pkg);
-                            if let Some(fn_name) = ceb.child_by_field_name("function_name") {
-                                let fn_text = state.node_text(fn_name);
-                                let qualified = format!("{pkg_name}::{fn_text}");
-                                state.unresolved_refs.push(UnresolvedRef {
-                                    from_node_id: fn_node_id.to_string(),
-                                    reference_name: qualified,
-                                    reference_kind: EdgeKind::Calls,
-                                    line: child.start_position().row as u32,
-                                    column: child.start_position().column as u32,
-                                    file_path: state.file_path.clone(),
-                                    unmodeled_import: None,
-                                    argument_count: None,
-                                });
-                            }
+                    }
+                    // Also check for qualified calls (e.g., main::log_message)
+                    if let Some(ceb) =
+                        find_direct_child_by_kind(child, "call_expression_with_bareword")
+                        && let Some(pkg) = ceb.child_by_field_name("package_name")
+                    {
+                        let pkg_name = state.node_text(pkg);
+                        if let Some(fn_name) = ceb.child_by_field_name("function_name") {
+                            let fn_text = state.node_text(fn_name);
+                            let qualified = format!("{pkg_name}::{fn_text}");
+                            state.push_reference(fn_node_id, qualified, EdgeKind::Calls, child);
                         }
-                        // Recurse into the call for nested calls.
-                        Self::extract_call_sites(state, child, fn_node_id);
                     }
-                    "method_invocation" => {
-                        // Method calls: Connection->new(...), $conn->connect()
-                        if let Some(fn_name) = child.child_by_field_name("function_name") {
-                            let name = state.node_text(fn_name);
-                            // Try to get the object/package name for qualified reference.
-                            let obj_name = child
-                                .child_by_field_name("package_name")
-                                .or_else(|| child.child_by_field_name("object_return_value"))
-                                .map(|n| state.node_text(n));
-
-                            if let Some(obj) = obj_name {
-                                let qualified = format!("{obj}->{name}");
-                                state.unresolved_refs.push(UnresolvedRef {
-                                    from_node_id: fn_node_id.to_string(),
-                                    reference_name: qualified,
-                                    reference_kind: EdgeKind::Calls,
-                                    line: child.start_position().row as u32,
-                                    column: child.start_position().column as u32,
-                                    file_path: state.file_path.clone(),
-                                    unmodeled_import: None,
-                                    argument_count: None,
-                                });
-                            } else {
-                                state.unresolved_refs.push(UnresolvedRef {
-                                    from_node_id: fn_node_id.to_string(),
-                                    reference_name: name.to_string(),
-                                    reference_kind: EdgeKind::Calls,
-                                    line: child.start_position().row as u32,
-                                    column: child.start_position().column as u32,
-                                    file_path: state.file_path.clone(),
-                                    unmodeled_import: None,
-                                    argument_count: None,
-                                });
-                            }
-                        }
-                        Self::extract_call_sites(state, child, fn_node_id);
-                    }
-                    // Skip nested function definitions.
-                    "function_definition" => {}
-                    _ => {
-                        Self::extract_call_sites(state, child, fn_node_id);
-                    }
+                    // Recurse into the call for nested calls.
+                    Self::extract_call_sites(state, child, fn_node_id);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                "method_invocation" => {
+                    // Method calls: Connection->new(...), $conn->connect()
+                    if let Some(fn_name) = child.child_by_field_name("function_name") {
+                        let name = state.node_text(fn_name);
+                        // Try to get the object/package name for qualified reference.
+                        let obj_name = child
+                            .child_by_field_name("package_name")
+                            .or_else(|| child.child_by_field_name("object_return_value"))
+                            .map(|n| state.node_text(n));
+
+                        if let Some(obj) = obj_name {
+                            let qualified = format!("{obj}->{name}");
+                            state.push_reference(fn_node_id, qualified, EdgeKind::Calls, child);
+                        } else {
+                            state.push_reference(fn_node_id, name, EdgeKind::Calls, child);
+                        }
+                    }
+                    Self::extract_call_sites(state, child, fn_node_id);
+                }
+                // Skip nested function definitions.
+                "function_definition" => {}
+                _ => {
+                    Self::extract_call_sites(state, child, fn_node_id);
                 }
             }
         }
@@ -630,17 +367,6 @@ impl PerlExtractor {
                 | "ref"
                 | "bless"
         )
-    }
-
-    /// Build the final `ExtractionResult` from the accumulated state.
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
-        }
     }
 }
 

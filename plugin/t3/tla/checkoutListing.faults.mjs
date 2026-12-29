@@ -7,10 +7,24 @@ export default [
     breaks: 'aListedPathStillNamesAFileOrLink',
   },
   {
-    name: 'a rule deleted during the listing leaves it cacheable',
+    name: 'info/exclude exists only while Git reads the checkout',
     file: 'checkoutListing.tla.ts',
-    find: 'pending.stamp.folder === folder && pending.stamp.exclude === exclude',
-    replace: 'pending.stamp.folder === folder',
+    find: ' && before.info === info',
+    replace: '',
+    breaks: 'noTransientRuleInCache',
+  },
+  {
+    name: 'the outside stamp is ignored on a cache hit',
+    file: 'checkoutListing.tla.ts',
+    find: ' && kept.stamp.exclude === exclude && kept.stamp.info === info',
+    replace: '',
     breaks: 'theOutsideRuleMatchesTheAnswer',
+  },
+  {
+    name: 'a stable listing is discarded',
+    file: 'checkoutListing.tla.ts',
+    find: 'kept = { names: pending, stamp: stamp() };',
+    replace: 'kept = null;',
+    breaks: 'stableReadsAreReusable',
   },
 ];

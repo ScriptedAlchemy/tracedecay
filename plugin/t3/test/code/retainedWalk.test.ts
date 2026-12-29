@@ -101,6 +101,16 @@ test('status reports a deleted focus in a checkout that fits in one sample', asy
   assert.equal((await query({ operation: 'freshness' })).index.state, 'unindexed');
 });
 
+test('a deleted caller in a single sample is absent without a read failure', async t => {
+  const { query, remove, write } = await checkout(t, pair);
+  await remove('b.ts');
+  const answer = await query(callers);
+  assert.equal(answer.coverage.filesFailed, 0);
+  assert.ok(!answer.nodes.some(node => node.name === 'use'));
+  await write('b.ts', pair['b.ts']);
+  assert.ok((await query(callers)).nodes.some(node => node.name === 'use'));
+});
+
 test('a deleted caller is not counted as omitted and other mentions are still searched', async t => {
   const { query, remove } = await checkout(t, {
     ...pair, ...pads, 'c.ts': caller('./a', 'greet', 'keep'), 'notes.md': 'Remember to call greet from scripts.\n',

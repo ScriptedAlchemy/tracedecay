@@ -19,6 +19,9 @@ const boundary = (db: DatabaseSync, statement: string) => Effect.try({
   catch: error => isHistoryBusy(error) ? new FileLocked() : new AutomationError({ reason: 'unavailable' }),
 });
 
+/** About half a second, for a file lock that another connection holds while it commits. */
+const lockWait = { times: 20, schedule: Schedule.spaced(25) };
+
 /**
  * Runs `work` in one immediate transaction on `db`. Fibers sharing the
  * connection take turns, so one never begins inside another's transaction.
@@ -46,7 +49,7 @@ export function transactions(db: DatabaseSync) {
       return exit.value;
     });
     return Effect.uninterruptible(lock.withPermit(attempt.pipe(
-      Effect.retry({ while: error => error._tag === 'FileLocked', times: 20, schedule: Schedule.spaced(25) }),
+      Effect.retry({ while: error => error._tag === 'FileLocked', ...lockWait }),
       Effect.catchTag('FileLocked', () => Effect.fail(new AutomationError({ reason: 'busy' }))),
     )));
   };
@@ -167,7 +170,7 @@ export const openAutomationStore = Effect.fn('TraceDecay.openAutomationStore')(f
   }).pipe(Effect.filterOrFail((n): n is number => n !== undefined, () => new AutomationError({ reason: 'invalid-record' })));
   // A read of an initialized store never takes a writer lock. Recheck under
   // the write lock before adding tables to a new or interrupted installation.
-  const count = yield* inspect;
+  const count = yield* inspect.pipe(Effect.retry({ while: error => error.reason === 'busy', ...lockWait }));
   if (readOnly) return db;
   if (count !== owned.size) {
     yield* transactions(db)(inspect.pipe(Effect.andThen(sql(() => db.exec(schema)))));

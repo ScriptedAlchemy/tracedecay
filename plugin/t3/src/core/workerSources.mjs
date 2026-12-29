@@ -489,11 +489,11 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       const read = yield* readSources(root, [{ path: name, budget, cached: cachedSource(name) }], { raw: !!placeExtensions });
       result = read.get(name);
     }
-    const missing = allowMissing && missingSource(result?.failure);
+    const missing = missingSource(result?.failure);
     if (result?._tag === 'Failure' && !missing) failed++;
     const file = result?.success;
     if (!file || file.size > budget) {
-      if ((name === path || name === other) && !compare && !missing) return null;
+      if ((name === path || name === other) && !compare && !(allowMissing && missing)) return null;
       if (relevant && priority) omit(name, tier);
       continue;
     }
@@ -514,8 +514,8 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       const batch = wanted.slice(at, at + 32);
       const reads = yield* readSources(root, batch.map(path => ({ path, budget, cached: cachedSource(path) })));
       // Reads finish in any order. Which files fit must not depend on it.
-      for (const { _tag, success: file } of batch.map(path => reads.get(path))) {
-        if (_tag === 'Failure') failed++;
+      for (const { _tag, success: file, failure } of batch.map(path => reads.get(path))) {
+        if (_tag === 'Failure' && !missingSource(failure)) failed++;
         if (!file || size + file.size > sample.relevant.bytes) continue;
         size += file.size;
         files.push(file);

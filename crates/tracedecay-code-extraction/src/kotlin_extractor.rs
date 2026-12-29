@@ -3,24 +3,14 @@
 /// Parses Kotlin source files and emits nodes and edges for the code graph.
 /// Supports Kotlin constructs including classes, data classes, sealed classes,
 /// objects, companion objects, interfaces, enums, extension functions, and annotations.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{declaration_start, local_node_id};
+use crate::common::declaration_start;
 use crate::traversal::{
     CallOwner, EnclosingMembers, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind,
 };
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility,
-};
-use crate::{
-    annotations::{
-        AnnotationEmitterState, emit_annotation_usage, scan_children_for_annotation_kinds,
-    },
-    complexity::body_complexity,
-};
+use crate::types::{EdgeKind, Node, NodeKind, UnresolvedRef, Visibility};
+use crate::{annotations::scan_children_for_annotation_kinds, complexity::body_complexity};
 
 /// Annotation nodes a Kotlin declaration's `modifiers` may lead with.
 const KOTLIN_ANNOTATION_KINDS: &[&str] = &["annotation"];
@@ -28,143 +18,21 @@ const KOTLIN_ANNOTATION_KINDS: &[&str] = &["annotation"];
 /// Extracts code graph nodes and edges from Kotlin source files using tree-sitter.
 pub struct KotlinExtractor;
 
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
-    /// Track nesting depth to distinguish methods from top-level functions.
-    class_depth: usize,
+type ExtractionState<'s> = crate::common::ExtractionState<'s, KotlinState>;
+
+/// What the kotlin walk tracks beyond the shared state.
+#[derive(Default)]
+struct KotlinState {
     /// Track whether we are inside an interface (for abstract method detection).
     inside_trait: bool,
     /// Members of the types around the owners visited so far.
     enclosing_members: EnclosingMembers,
 }
 
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            class_depth: 0,
-            inside_trait: false,
-            enclosing_members: EnclosingMembers::default(),
-        }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-}
-
-impl<'s> AnnotationEmitterState for ExtractionState<'s> {
-    fn extract_annotation_name(&self, annotation_node: TsNode<'_>) -> String {
-        KotlinExtractor::extract_annotation_name(self, annotation_node)
-    }
-
-    fn file_path(&self) -> &str {
-        &self.file_path
-    }
-
-    fn source(&self) -> &[u8] {
-        self.source
-    }
-
-    fn qualified_prefix(&self) -> String {
-        ExtractionState::qualified_prefix(self)
-    }
-
-    fn node_str(&self, node: TsNode<'_>) -> &str {
-        self.node_text(node)
-    }
-
-    fn timestamp(&self) -> u64 {
-        self.timestamp
-    }
-
-    fn push_node(&mut self, node: Node) {
-        self.nodes.push(node);
-    }
-
-    fn push_edge(&mut self, edge: Edge) {
-        self.edges.push(edge);
-    }
-
-    fn push_unresolved_ref(&mut self, unresolved_ref: UnresolvedRef) {
-        self.unresolved_refs.push(unresolved_ref);
-    }
-}
-
 impl KotlinExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-        start: Instant,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
-        });
-
-        state.node_stack.pop();
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
-            scope,
-            metrics,
-        )
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -192,30 +60,7 @@ impl KotlinExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::KotlinPackage,
-            &name,
-            node,
-        );
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::KotlinPackage,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(
                 state
                     .node_text(node)
@@ -224,44 +69,16 @@ impl KotlinExtractor {
                     .unwrap_or("")
                     .to_string(),
             ),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::KotlinPackage, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract imports from an `import_list` node.
     fn visit_import_list(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "import_header" {
-                    Self::visit_import(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "import_header" {
+                Self::visit_import(state, child);
             }
         }
     }
@@ -280,60 +97,15 @@ impl KotlinExtractor {
             |n| state.node_text(n).to_string(),
         );
 
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), path);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &path, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name: path.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, path.clone(), node)
         };
-        state.nodes.push(graph_node);
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
-
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id,
-            reference_name: path,
-            reference_kind: EdgeKind::Uses,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
+        state.push_reference(&id, path, EdgeKind::Uses, node);
     }
 
     /// Dispatch a `class_declaration` based on its modifiers and leading keywords.
@@ -365,9 +137,6 @@ impl KotlinExtractor {
         let docstring = Self::extract_kdoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
 
         let kind = if state.class_depth > 0 {
             NodeKind::InnerClass
@@ -375,44 +144,16 @@ impl KotlinExtractor {
             NodeKind::Class
         };
 
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
-
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
         Self::extract_delegation_specifiers(state, node, &id);
@@ -433,53 +174,17 @@ impl KotlinExtractor {
         let docstring = Self::extract_kdoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::DataClass,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::DataClass,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::DataClass, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
         Self::extract_delegation_specifiers(state, node, &id);
@@ -500,53 +205,17 @@ impl KotlinExtractor {
         let docstring = Self::extract_kdoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::SealedClass,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::SealedClass,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::SealedClass, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
 
@@ -566,58 +235,22 @@ impl KotlinExtractor {
         let docstring = Self::extract_kdoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Trait,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Trait,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Trait, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
 
-        let prev_inside_trait = state.inside_trait;
-        state.inside_trait = true;
+        let prev_inside_trait = state.language.inside_trait;
+        state.language.inside_trait = true;
         state.node_stack.push((name, id));
         state.class_depth += 1;
         if let Some(body) = find_direct_child_by_kind(node, "class_body") {
@@ -625,7 +258,7 @@ impl KotlinExtractor {
         }
         state.class_depth -= 1;
         state.node_stack.pop();
-        state.inside_trait = prev_inside_trait;
+        state.language.inside_trait = prev_inside_trait;
     }
 
     /// Extract an enum class.
@@ -635,47 +268,17 @@ impl KotlinExtractor {
         let docstring = Self::extract_kdoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Enum, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Enum,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Enum, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
 
@@ -690,19 +293,12 @@ impl KotlinExtractor {
 
     /// Visit an enum body to extract individual entries.
     fn visit_enum_body(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "enum_entry" {
-                    Self::visit_enum_entry(state, child);
-                } else {
-                    // Other members (functions, etc.) inside the enum body
-                    Self::visit_node(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "enum_entry" {
+                Self::visit_enum_entry(state, child);
+            } else {
+                // Other members (functions, etc.) inside the enum body
+                Self::visit_node(state, child);
             }
         }
     }
@@ -715,53 +311,14 @@ impl KotlinExtractor {
         );
 
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::EnumVariant,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::EnumVariant,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature: Some(state.node_text(node).trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::EnumVariant, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract an object declaration (Kotlin singleton).
@@ -774,53 +331,17 @@ impl KotlinExtractor {
         let docstring = Self::extract_kdoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::KotlinObject,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::KotlinObject,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::KotlinObject, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_delegation_specifiers(state, node, &id);
 
@@ -841,28 +362,10 @@ impl KotlinExtractor {
             |n| state.node_text(n).to_string(),
         );
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::CompanionObject,
-            &name,
-            node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::CompanionObject,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature: Some(
                 state
                     .node_text(node)
@@ -872,30 +375,10 @@ impl KotlinExtractor {
                     .trim()
                     .to_string(),
             ),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::CompanionObject, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name, id));
         state.class_depth += 1;
@@ -920,9 +403,6 @@ impl KotlinExtractor {
         let docstring = Self::extract_kdoc(state, node);
         let signature = Some(Self::extract_declaration_signature(state, node));
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
 
         // Check for suspend modifier.
         let is_async = Self::has_modifier_keyword(node, state, "suspend");
@@ -930,7 +410,7 @@ impl KotlinExtractor {
         // Determine if this is a function without a body (abstract) inside an interface.
         let has_body = find_direct_child_by_kind(node, "function_body").is_some();
 
-        let kind = if state.inside_trait && !has_body {
+        let kind = if state.language.inside_trait && !has_body {
             NodeKind::AbstractMethod
         } else if state.class_depth > 0 {
             NodeKind::Method
@@ -938,7 +418,6 @@ impl KotlinExtractor {
             NodeKind::Function
         };
 
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = body_complexity!(state, node, Kotlin);
 
         // For extension functions, build a richer signature including the receiver type.
@@ -949,41 +428,16 @@ impl KotlinExtractor {
         };
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature: final_signature,
             docstring,
             visibility,
             is_async,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         Self::extract_annotations_from_modifiers(state, node, &id);
 
@@ -993,7 +447,7 @@ impl KotlinExtractor {
             let mut bindings = OwnerBindings::default();
             Self::collect_bindings(state, node, &mut bindings);
             bindings.record_enclosing_members(
-                &state.enclosing_members,
+                &state.language.enclosing_members,
                 node,
                 |ancestor, members| {
                     Self::record_members(state, ancestor, members);
@@ -1015,12 +469,8 @@ impl KotlinExtractor {
 
         let visibility = Self::extract_visibility(node, state);
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
 
         let kind = NodeKind::Property;
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
 
         let sig_text = state.node_text(node);
         let sig = if is_var {
@@ -1044,70 +494,25 @@ impl KotlinExtractor {
         let sig = sig.split('=').next().unwrap_or(&sig).trim().to_string();
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature: Some(sig),
             docstring: Self::extract_kdoc(state, node),
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a secondary constructor.
     fn visit_secondary_constructor(state: &mut ExtractionState, node: TsNode<'_>) {
         let (start_line, start_column) = declaration_start(node, KOTLIN_ANNOTATION_KINDS);
-        let end_line = node.end_position().row as u32;
-        let end_column = node.end_position().column as u32;
         let name = "constructor".to_string();
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Constructor,
-            &name,
-            node,
-        );
         let metrics = body_complexity!(state, node, Kotlin);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Constructor,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
             start_line,
-            attrs_start_line: node.start_position().row as u32,
-            end_line,
             start_column,
-            end_column,
             signature: Some(
                 state
                     .node_text(node)
@@ -1119,28 +524,9 @@ impl KotlinExtractor {
             ),
             docstring: Self::extract_kdoc(state, node),
             visibility: Self::extract_visibility(node, state),
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(NodeKind::Constructor, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract the class name from a `class_declaration` node.
@@ -1170,22 +556,15 @@ impl KotlinExtractor {
     /// Extension functions have a `user_type` child followed by a "." token before the name.
     fn is_extension_function(node: TsNode<'_>) -> bool {
         let mut found_user_type = false;
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "user_type" && !found_user_type {
-                    found_user_type = true;
-                } else if !child.is_named() && child.kind() == "." && found_user_type {
-                    return true;
-                } else if child.kind() == "simple_identifier" {
-                    // If we hit the name without finding a dot after user_type,
-                    // this is not an extension function.
-                    break;
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "user_type" && !found_user_type {
+                found_user_type = true;
+            } else if !child.is_named() && child.kind() == "." && found_user_type {
+                return true;
+            } else if child.kind() == "simple_identifier" {
+                // If we hit the name without finding a dot after user_type,
+                // this is not an extension function.
+                break;
             }
         }
         false
@@ -1206,33 +585,19 @@ impl KotlinExtractor {
 
     /// Extract Kotlin visibility from modifier list.
     fn extract_visibility(node: TsNode<'_>, state: &ExtractionState) -> Visibility {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "modifiers" {
-                    let mut inner = child.walk();
-                    if inner.goto_first_child() {
-                        loop {
-                            let inner_child = inner.node();
-                            if inner_child.kind() == "visibility_modifier" {
-                                let text = state.node_text(inner_child);
-                                match text.trim() {
-                                    "private" => return Visibility::Private,
-                                    "internal" => return Visibility::PubCrate,
-                                    "protected" => return Visibility::PubSuper,
-                                    "public" => return Visibility::Pub,
-                                    _ => {}
-                                }
-                            }
-                            if !inner.goto_next_sibling() {
-                                break;
-                            }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "modifiers" {
+                for inner_child in child.children(&mut child.walk()) {
+                    if inner_child.kind() == "visibility_modifier" {
+                        let text = state.node_text(inner_child);
+                        match text.trim() {
+                            "private" => return Visibility::Private,
+                            "internal" => return Visibility::PubCrate,
+                            "protected" => return Visibility::PubSuper,
+                            "public" => return Visibility::Pub,
+                            _ => {}
                         }
                     }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
                 }
             }
         }
@@ -1242,45 +607,24 @@ impl KotlinExtractor {
 
     /// Check if a node has a specific modifier keyword (e.g. "data", "sealed", "suspend").
     fn has_modifier_keyword(node: TsNode<'_>, state: &ExtractionState, keyword: &str) -> bool {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "modifiers" {
-                    let mut inner = child.walk();
-                    if inner.goto_first_child() {
-                        loop {
-                            let inner_child = inner.node();
-                            let text = state.node_text(inner_child);
-                            if text.trim() == keyword {
-                                return true;
-                            }
-                            // Check inside modifier children (e.g., class_modifier > data)
-                            let mut deep = inner_child.walk();
-                            if deep.goto_first_child() {
-                                loop {
-                                    let deep_child = deep.node();
-                                    if !deep_child.is_named() && deep_child.kind() == keyword {
-                                        return true;
-                                    }
-                                    if !deep.goto_next_sibling() {
-                                        break;
-                                    }
-                                }
-                            }
-                            if !inner.goto_next_sibling() {
-                                break;
-                            }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "modifiers" {
+                for inner_child in child.children(&mut child.walk()) {
+                    let text = state.node_text(inner_child);
+                    if text.trim() == keyword {
+                        return true;
+                    }
+                    // Check inside modifier children (e.g., class_modifier > data)
+                    for deep_child in inner_child.children(&mut inner_child.walk()) {
+                        if !deep_child.is_named() && deep_child.kind() == keyword {
+                            return true;
                         }
                     }
                 }
-                // Also check direct keyword children (e.g. "enum" appears as unnamed child).
-                if !child.is_named() && child.kind() == keyword {
-                    return true;
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+            }
+            // Also check direct keyword children (e.g. "enum" appears as unnamed child).
+            if !child.is_named() && child.kind() == keyword {
+                return true;
             }
         }
         false
@@ -1288,16 +632,9 @@ impl KotlinExtractor {
 
     /// Check if a node has a specific unnamed keyword child.
     fn has_keyword_child(node: TsNode<'_>, keyword: &str) -> bool {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if !child.is_named() && child.kind() == keyword {
-                    return true;
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if !child.is_named() && child.kind() == keyword {
+                return true;
             }
         }
         false
@@ -1368,16 +705,9 @@ impl KotlinExtractor {
         node: TsNode<'_>,
         owner_id: &str,
     ) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "delegation_specifier" {
-                    Self::extract_single_delegation(state, child, owner_id);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "delegation_specifier" {
+                Self::extract_single_delegation(state, child, owner_id);
             }
         }
     }
@@ -1401,16 +731,7 @@ impl KotlinExtractor {
             .to_string();
 
         if !base_name.is_empty() {
-            state.unresolved_refs.push(UnresolvedRef {
-                from_node_id: owner_id.to_string(),
-                reference_name: base_name,
-                reference_kind: EdgeKind::Extends,
-                line: node.start_position().row as u32,
-                column: node.start_position().column as u32,
-                file_path: state.file_path.clone(),
-                unmodeled_import: None,
-                argument_count: None,
-            });
+            state.push_reference(owner_id, base_name, EdgeKind::Extends, node);
         }
     }
 
@@ -1422,7 +743,9 @@ impl KotlinExtractor {
         target_id: &str,
     ) {
         scan_children_for_annotation_kinds(node, KOTLIN_ANNOTATION_KINDS, |child| {
-            emit_annotation_usage(state, child, target_id, child.start_position().row as u32);
+            let name = Self::extract_annotation_name(state, child);
+            let signature = state.node_text(child).trim().to_string();
+            state.push_annotation(name, signature, child, target_id);
         });
     }
 
@@ -1513,16 +836,7 @@ impl KotlinExtractor {
         if node.kind() == "type_identifier" {
             let type_name = state.node_text(node);
             if !builtins.contains(&type_name) {
-                state.unresolved_refs.push(UnresolvedRef {
-                    from_node_id: fn_node_id.to_string(),
-                    reference_name: type_name.to_string(),
-                    reference_kind: EdgeKind::Uses,
-                    line: node.start_position().row as u32,
-                    column: node.start_position().column as u32,
-                    file_path: state.file_path.clone(),
-                    unmodeled_import: None,
-                    argument_count: None,
-                });
+                state.push_reference(fn_node_id, type_name, EdgeKind::Uses, node);
             }
             return;
         }
@@ -1617,44 +931,37 @@ impl KotlinExtractor {
     /// extension functions stay out: a bare name there may be a member of a
     /// type this file does not show.
     fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, owner: CallOwner<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "call_expression" => {
-                        let callee_name = Self::extract_call_name(state, child);
-                        if !owner.hides(&callee_name) {
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: owner.id.to_string(),
-                                reference_name: callee_name,
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        Self::extract_call_sites(state, child, owner);
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "call_expression" => {
+                    let callee_name = Self::extract_call_name(state, child);
+                    if !owner.hides(&callee_name) {
+                        state.unresolved_refs.push(UnresolvedRef {
+                            from_node_id: owner.id.to_string(),
+                            reference_name: callee_name,
+                            reference_kind: EdgeKind::Calls,
+                            line: child.start_position().row as u32,
+                            column: child.start_position().column as u32,
+                            file_path: state.file_path.clone(),
+                            unmodeled_import: None,
+                            argument_count: None,
+                        });
                     }
-                    "function_declaration"
-                        if node.kind() == "statements"
-                            && child.child_by_field_name("receiver").is_none()
-                            && !Self::is_extension_function(child) =>
-                    {
-                        Self::extract_call_sites(state, child, owner.local_function());
-                    }
-                    "function_declaration"
-                    | "class_declaration"
-                    | "object_declaration"
-                    | "companion_object" => {}
-                    _ => {
-                        Self::extract_call_sites(state, child, owner);
-                    }
+                    Self::extract_call_sites(state, child, owner);
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
+                "function_declaration"
+                    if node.kind() == "statements"
+                        && child.child_by_field_name("receiver").is_none()
+                        && !Self::is_extension_function(child) =>
+                {
+                    Self::extract_call_sites(state, child, owner.local_function());
+                }
+                "function_declaration"
+                | "class_declaration"
+                | "object_declaration"
+                | "companion_object" => {}
+                _ => {
+                    Self::extract_call_sites(state, child, owner);
                 }
             }
         }
@@ -1670,17 +977,6 @@ impl KotlinExtractor {
         }
         let text = state.node_text(node);
         text.split('(').next().unwrap_or(text).trim().to_string()
-    }
-
-    /// Build the final `ExtractionResult` from the accumulated state.
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
-        }
     }
 }
 
@@ -1702,7 +998,7 @@ impl crate::LanguageExtractor for KotlinExtractor {
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
-            KotlinExtractor::extract_tree(file_path, source, tree, scope, Instant::now()),
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
         )
     }
 }

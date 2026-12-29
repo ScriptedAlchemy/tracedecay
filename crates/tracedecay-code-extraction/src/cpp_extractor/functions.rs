@@ -2,10 +2,9 @@ use tree_sitter::Node as TsNode;
 
 use super::{CppExtractor, ExtractionState};
 use crate::{
-    common::local_node_id,
     complexity::body_complexity,
     traversal::{find_descendant_by_kind, find_direct_child_by_kind, has_direct_child_kind},
-    types::{ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, Visibility},
+    types::{Node, NodeKind, Visibility},
 };
 
 impl CppExtractor {
@@ -29,7 +28,7 @@ impl CppExtractor {
         let is_static = Self::has_storage_class(state, node, "static");
         let is_pure_virtual = Self::is_pure_virtual(state, node);
         let visibility = if in_class {
-            state.access_specifier.clone()
+            state.language.access_specifier.clone()
         } else if is_static {
             Visibility::Private
         } else {
@@ -38,11 +37,6 @@ impl CppExtractor {
         let name = extracted_name.unwrap_or_else(|| "<anonymous>".to_owned());
         let signature = Some(Self::extract_function_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
         let kind = if in_class {
             if is_pure_virtual {
                 NodeKind::AbstractMethod
@@ -52,43 +46,15 @@ impl CppExtractor {
         } else {
             NodeKind::Function
         };
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = body_complexity!(state, node, Cpp);
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
         Self::extract_annotations(state, node, &id);
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
             Self::extract_call_sites(state, body, &id);
@@ -122,54 +88,15 @@ impl CppExtractor {
         let name = name.unwrap_or("<anonymous>").to_string();
         let signature = Some(Self::extract_function_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Constructor,
-            &name,
-            node,
-        );
         let metrics = body_complexity!(state, node, Cpp);
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Constructor,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: state.access_specifier.clone(),
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            visibility: state.language.access_specifier.clone(),
+            ..state.measured_declaration(NodeKind::Constructor, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
             Self::extract_call_sites(state, body, &id);
         }
@@ -186,54 +113,15 @@ impl CppExtractor {
         );
         let signature = Some(Self::extract_function_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Method,
-            &name,
-            node,
-        );
         let metrics = body_complexity!(state, node, Cpp);
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Method,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: state.access_specifier.clone(),
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            visibility: state.language.access_specifier.clone(),
+            ..state.measured_declaration(NodeKind::Method, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
             Self::extract_call_sites(state, body, &id);
         }
@@ -241,7 +129,7 @@ impl CppExtractor {
 
     pub(super) fn extract_destructor_name(state: &ExtractionState, node: TsNode<'_>) -> String {
         if let Some(dtor) = find_descendant_by_kind(node, "destructor_name") {
-            return state.node_str(dtor).to_string();
+            return state.node_text(dtor).to_string();
         }
         if let Some((class_name, _)) = state.node_stack.last() {
             return format!("~{class_name}");
@@ -255,29 +143,29 @@ impl CppExtractor {
     ) -> Option<&'a str> {
         if let Some(declarator) = find_descendant_by_kind(node, "function_declarator") {
             if let Some(operator) = find_direct_child_by_kind(declarator, "operator_name") {
-                return Some(state.node_str(operator));
+                return Some(state.node_text(operator));
             }
             if let Some(dtor) = find_direct_child_by_kind(declarator, "destructor_name") {
-                return Some(state.node_str(dtor));
+                return Some(state.node_text(dtor));
             }
             if let Some(ident) = find_direct_child_by_kind(declarator, "identifier") {
-                return Some(state.node_str(ident));
+                return Some(state.node_text(ident));
             }
             if let Some(ident) = find_direct_child_by_kind(declarator, "field_identifier") {
-                return Some(state.node_str(ident));
+                return Some(state.node_text(ident));
             }
             if let Some(qi) = find_direct_child_by_kind(declarator, "qualified_identifier")
                 && let Some(ident) = find_direct_child_by_kind(qi, "identifier")
             {
-                return Some(state.node_str(ident));
+                return Some(state.node_text(ident));
             }
             if let Some(ident) = find_direct_child_by_kind(declarator, "parenthesized_declarator")
                 && let Some(inner_ident) = find_descendant_by_kind(ident, "identifier")
             {
-                return Some(state.node_str(inner_ident));
+                return Some(state.node_text(inner_ident));
             }
             if let Some(ident) = find_direct_child_by_kind(declarator, "type_identifier") {
-                return Some(state.node_str(ident));
+                return Some(state.node_text(ident));
             }
         }
         None
@@ -325,105 +213,32 @@ impl CppExtractor {
         {
             let signature = Some(Self::extract_function_signature(state, node));
             let docstring = Self::extract_docstring(state, node);
-            let start_line = node.start_position().row as u32;
-            let end_line = node.end_position().row as u32;
-            let start_column = node.start_position().column as u32;
-            let end_column = node.end_position().column as u32;
-            let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-            let id = local_node_id(
-                &state.file_path,
-                state.source,
-                &NodeKind::Constructor,
-                &name,
-                node,
-            );
             let metrics = body_complexity!(state, node, Cpp);
             let graph_node = Node {
-                id: id.clone(),
-                kind: NodeKind::Constructor,
-                name,
-                qualified_name,
-                file_path: state.file_path.clone(),
-                start_line,
-                attrs_start_line: start_line,
-                end_line,
-                start_column,
-                end_column,
                 signature,
                 docstring,
-                visibility: state.access_specifier.clone(),
-                is_async: false,
-                branches: metrics.branches,
-                loops: metrics.loops,
-                returns: metrics.returns,
-                max_nesting: metrics.max_nesting,
-                unsafe_blocks: metrics.unsafe_blocks,
-                unchecked_calls: metrics.unchecked_calls,
-                assertions: metrics.assertions,
-                complexity_analysis: metrics.analysis,
-                updated_at: state.timestamp,
-                parent_id: None,
+                visibility: state.language.access_specifier.clone(),
+                ..state.measured_declaration(NodeKind::Constructor, name, node, metrics)
             };
-            state.nodes.push(graph_node);
-            if let Some(parent_id) = state.parent_node_id() {
-                state.edges.push(Edge {
-                    source: parent_id.to_string(),
-                    target: id,
-                    kind: EdgeKind::Contains,
-                    line: Some(start_line),
-                });
-            }
+            state.push_declaration(graph_node);
             return;
         }
         let signature = Some(Self::extract_function_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
         let kind = if is_pure_virtual {
             NodeKind::AbstractMethod
         } else {
             NodeKind::Method
         };
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
         let metrics = body_complexity!(state, node, Cpp);
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
-            visibility: state.access_specifier.clone(),
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            visibility: state.language.access_specifier.clone(),
+            ..state.measured_declaration(kind, name, node, metrics)
         };
-        state.nodes.push(graph_node);
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
         Self::extract_annotations(state, node, &id);
     }
 
@@ -435,54 +250,13 @@ impl CppExtractor {
             return;
         };
         let name = name.to_string();
-        let text = state.node_str(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Field,
-            &name,
-            node,
-        );
+        let text = state.node_text(node);
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Field,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().trim_end_matches(';').trim().to_string()),
-            docstring: None,
-            visibility: state.access_specifier.clone(),
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            visibility: state.language.access_specifier.clone(),
+            ..state.declaration(NodeKind::Field, name, node)
         };
-        state.nodes.push(graph_node);
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     pub(super) fn visit_function_prototype(state: &mut ExtractionState, node: TsNode<'_>) {
@@ -497,53 +271,14 @@ impl CppExtractor {
             .to_string();
         let signature = Some(Self::extract_function_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &name,
-            node,
-        );
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Function, name, node)
         };
-        state.nodes.push(graph_node);
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
         Self::extract_annotations(state, node, &id);
     }
 
@@ -558,55 +293,14 @@ impl CppExtractor {
             return;
         };
         let name = name.to_string();
-        let text = state.node_str(node);
+        let text = state.node_text(node);
         let signature = Some(text.trim().trim_end_matches(';').trim().to_string());
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Static,
-            &name,
-            node,
-        );
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Static,
-            name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature,
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Static, name, node)
         };
-        state.nodes.push(graph_node);
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     pub(super) fn extract_variable_name<'a>(
@@ -615,21 +309,21 @@ impl CppExtractor {
     ) -> Option<&'a str> {
         if let Some(init_decl) = find_direct_child_by_kind(node, "init_declarator") {
             if let Some(ident) = find_direct_child_by_kind(init_decl, "identifier") {
-                return Some(state.node_str(ident));
+                return Some(state.node_text(ident));
             }
             if let Some(ptr_decl) = find_direct_child_by_kind(init_decl, "pointer_declarator")
                 && let Some(ident) = find_direct_child_by_kind(ptr_decl, "identifier")
             {
-                return Some(state.node_str(ident));
+                return Some(state.node_text(ident));
             }
         }
         if let Some(ident) = find_direct_child_by_kind(node, "identifier") {
-            return Some(state.node_str(ident));
+            return Some(state.node_text(ident));
         }
         if let Some(ptr_decl) = find_direct_child_by_kind(node, "pointer_declarator")
             && let Some(ident) = find_direct_child_by_kind(ptr_decl, "identifier")
         {
-            return Some(state.node_str(ident));
+            return Some(state.node_text(ident));
         }
         None
     }

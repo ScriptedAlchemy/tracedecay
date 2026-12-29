@@ -4,120 +4,39 @@
 /// for the code graph. Supports programs, units, classes, records, interfaces,
 /// functions, procedures, constructors, destructors, properties, constants,
 /// variables, uses clauses, and visibility sections.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::{docstring_from_preceding_comments, local_node_id};
+use crate::common::docstring_from_preceding_comments;
 use crate::complexity::body_complexity;
 use crate::traversal::find_direct_child_by_kind;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility,
-};
+use crate::types::{EdgeKind, Node, NodeKind, Visibility};
 
 /// Extracts code graph nodes and edges from Pascal source files using tree-sitter.
 pub struct PascalExtractor;
 
-/// Internal state used during AST traversal.
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    /// Stack of `(name, node_id)` for building qualified names and parent edges.
-    node_stack: Vec<(String, String)>,
-    file_path: String,
-    source: &'s [u8],
-    timestamp: u64,
-    /// Track nesting depth for classes.
-    class_depth: usize,
+type ExtractionState<'s> = crate::common::ExtractionState<'s, PascalState>;
+
+/// What the pascal walk tracks beyond the shared state.
+struct PascalState {
     /// Current visibility context (from declSection nodes).
     current_visibility: Visibility,
     /// Whether we are in the implementation section (items default to Private).
     in_implementation: bool,
 }
 
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
+impl Default for PascalState {
+    fn default() -> Self {
         Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            node_stack: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp,
-            class_depth: 0,
             current_visibility: Visibility::Pub,
             in_implementation: false,
         }
     }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// Returns the current parent node ID, or None if at file root level.
-    fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
-    }
-
-    /// Gets the text of a tree-sitter node from the source.
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
 }
 
 impl PascalExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
-        });
-
-        state.node_stack.pop();
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
-            scope,
-            metrics,
-        )
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -140,49 +59,14 @@ impl PascalExtractor {
     /// heads the signature.
     fn visit_module(state: &mut ExtractionState, node: TsNode<'_>, kind: NodeKind, keyword: &str) {
         let name = Self::find_module_name(state, node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(format!("{keyword} {name}")),
             docstring: Self::extract_docstring(state, node),
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name, id));
         Self::visit_children(state, node);
@@ -191,30 +75,23 @@ impl PascalExtractor {
 
     /// Visit the interface section of a unit.
     fn visit_interface_section(state: &mut ExtractionState, node: TsNode<'_>) {
-        state.in_implementation = false;
-        state.current_visibility = Visibility::Pub;
+        state.language.in_implementation = false;
+        state.language.current_visibility = Visibility::Pub;
         Self::visit_children(state, node);
     }
 
     /// Visit the implementation section of a unit.
     fn visit_implementation_section(state: &mut ExtractionState, node: TsNode<'_>) {
-        state.in_implementation = true;
-        state.current_visibility = Visibility::Private;
+        state.language.in_implementation = true;
+        state.language.current_visibility = Visibility::Private;
         Self::visit_children(state, node);
     }
 
     /// Extract a uses clause (e.g., `uses SysUtils, Classes;`).
     fn visit_uses_clause(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "moduleName" {
-                    Self::visit_single_use(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "moduleName" {
+                Self::visit_single_use(state, child);
             }
         }
     }
@@ -225,74 +102,23 @@ impl PascalExtractor {
             || state.node_text(node).to_string(),
             |n| state.node_text(n).to_string(),
         );
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &NodeKind::Use, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Use,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(format!("uses {name}")),
-            docstring: None,
             visibility: Visibility::Private,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Use, name.clone(), node)
         };
-        state.nodes.push(graph_node);
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
-
-        state.unresolved_refs.push(UnresolvedRef {
-            from_node_id: id,
-            reference_name: name,
-            reference_kind: EdgeKind::Uses,
-            line: start_line,
-            column: start_column,
-            file_path: state.file_path.clone(),
-            unmodeled_import: None,
-            argument_count: None,
-        });
+        state.push_reference(&id, name, EdgeKind::Uses, node);
     }
 
     /// Visit a type section (declTypes), processing each type declaration.
     fn visit_type_section(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "declType" {
-                    Self::visit_type_decl(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "declType" {
+                Self::visit_type_decl(state, child);
             }
         }
     }
@@ -342,24 +168,12 @@ impl PascalExtractor {
         class_node: TsNode<'_>,
         decl_node: TsNode<'_>,
     ) {
-        let visibility = if state.in_implementation {
+        let visibility = if state.language.in_implementation {
             Visibility::Private
         } else {
             Visibility::Pub
         };
         let docstring = Self::extract_docstring(state, decl_node);
-        let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Class,
-            name,
-            decl_node,
-        );
 
         let mut sig = format!("{name} = class");
         if let Some(parent_ref) = find_direct_child_by_kind(class_node, "typeref") {
@@ -368,64 +182,27 @@ impl PascalExtractor {
         }
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Class,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(sig),
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Class, name, decl_node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         if let Some(parent_ref) = find_direct_child_by_kind(class_node, "typeref") {
             let parent_name = state.node_text(parent_ref);
-            state.unresolved_refs.push(UnresolvedRef {
-                from_node_id: id.clone(),
-                reference_name: parent_name.to_string(),
-                reference_kind: EdgeKind::Extends,
-                line: parent_ref.start_position().row as u32,
-                column: parent_ref.start_position().column as u32,
-                file_path: state.file_path.clone(),
-                unmodeled_import: None,
-                argument_count: None,
-            });
+            state.push_reference(&id, parent_name, EdgeKind::Extends, parent_ref);
         }
 
         state.class_depth += 1;
-        let saved_visibility = state.current_visibility.clone();
+        let saved_visibility = state.language.current_visibility.clone();
         // Default visibility inside a class is Pub (for undeclared section).
-        state.current_visibility = Visibility::Pub;
+        state.language.current_visibility = Visibility::Pub;
         state.node_stack.push((name.to_string(), id));
         Self::visit_class_body(state, class_node);
         state.node_stack.pop();
-        state.current_visibility = saved_visibility;
+        state.language.current_visibility = saved_visibility;
         state.class_depth -= 1;
     }
 
@@ -440,55 +217,21 @@ impl PascalExtractor {
         keyword: &str,
         visit_body: fn(&mut ExtractionState, TsNode<'_>),
     ) {
-        let visibility = if state.in_implementation {
+        let visibility = if state.language.in_implementation {
             Visibility::Private
         } else {
             Visibility::Pub
         };
         let docstring = Self::extract_docstring(state, decl_node);
-        let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, name, decl_node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(format!("{name} = {keyword}")),
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name, decl_node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
         state.node_stack.push((name.to_string(), id));
         visit_body(state, body_node);
@@ -497,134 +240,65 @@ impl PascalExtractor {
 
     /// Extract a type alias declaration.
     fn visit_type_alias(state: &mut ExtractionState, name: &str, decl_node: TsNode<'_>) {
-        let visibility = if state.in_implementation {
+        let visibility = if state.language.in_implementation {
             Visibility::Private
         } else {
             Visibility::Pub
         };
         let docstring = Self::extract_docstring(state, decl_node);
         let text = state.node_text(decl_node);
-        let start_line = decl_node.start_position().row as u32;
-        let end_line = decl_node.end_position().row as u32;
-        let start_column = decl_node.start_position().column as u32;
-        let end_column = decl_node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::TypeAlias,
-            name,
-            decl_node,
-        );
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::TypeAlias,
-            name: name.to_string(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().trim_end_matches(';').trim().to_string()),
             docstring,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::TypeAlias, name, decl_node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Visit children of a class body, handling visibility sections, fields, etc.
     fn visit_class_body(state: &mut ExtractionState, class_node: TsNode<'_>) {
-        let mut cursor = class_node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "declSection" => Self::visit_visibility_section(state, child),
-                    "declField" => Self::visit_member(state, child, NodeKind::Field),
-                    "declProc" => Self::visit_class_method_decl(state, child),
-                    "declProp" => Self::visit_member(state, child, NodeKind::Property),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in class_node.children(&mut class_node.walk()) {
+            match child.kind() {
+                "declSection" => Self::visit_visibility_section(state, child),
+                "declField" => Self::visit_member(state, child, NodeKind::Field),
+                "declProc" => Self::visit_class_method_decl(state, child),
+                "declProp" => Self::visit_member(state, child, NodeKind::Property),
+                _ => {}
             }
         }
     }
 
     /// Visit children of a record body (fields only).
     fn visit_record_body(state: &mut ExtractionState, class_node: TsNode<'_>) {
-        let mut cursor = class_node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "declField" {
-                    Self::visit_member(state, child, NodeKind::Field);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in class_node.children(&mut class_node.walk()) {
+            if child.kind() == "declField" {
+                Self::visit_member(state, child, NodeKind::Field);
             }
         }
     }
 
     /// Visit children of an interface body (method declarations).
     fn visit_interface_body(state: &mut ExtractionState, intf_node: TsNode<'_>) {
-        let mut cursor = intf_node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "declProc" {
-                    Self::visit_interface_method_decl(state, child);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in intf_node.children(&mut intf_node.walk()) {
+            if child.kind() == "declProc" {
+                Self::visit_interface_method_decl(state, child);
             }
         }
     }
 
     /// Visit a visibility section (public, private, protected) and update `current_visibility`.
     fn visit_visibility_section(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "kPublic" => state.current_visibility = Visibility::Pub,
-                    "kPrivate" => state.current_visibility = Visibility::Private,
-                    "kProtected" => state.current_visibility = Visibility::PubSuper,
-                    "declField" => Self::visit_member(state, child, NodeKind::Field),
-                    "declProc" => Self::visit_class_method_decl(state, child),
-                    "declProp" => Self::visit_member(state, child, NodeKind::Property),
-                    _ => {}
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            match child.kind() {
+                "kPublic" => state.language.current_visibility = Visibility::Pub,
+                "kPrivate" => state.language.current_visibility = Visibility::Private,
+                "kProtected" => state.language.current_visibility = Visibility::PubSuper,
+                "declField" => Self::visit_member(state, child, NodeKind::Field),
+                "declProc" => Self::visit_class_method_decl(state, child),
+                "declProp" => Self::visit_member(state, child, NodeKind::Property),
+                _ => {}
             }
         }
     }
@@ -636,49 +310,13 @@ impl PascalExtractor {
             |n| state.node_text(n).to_string(),
         );
         let text = state.node_text(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().trim_end_matches(';').trim().to_string()),
-            docstring: None,
-            visibility: state.current_visibility.clone(),
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            visibility: state.language.current_visibility.clone(),
+            ..state.declaration(kind, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a method declaration inside a class.
@@ -686,50 +324,14 @@ impl PascalExtractor {
         let (_kind_str, node_kind) = Self::determine_proc_kind(node);
         let name = Self::find_proc_name(state, node);
         let text = state.node_text(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &node_kind, &name, node);
         let metrics = body_complexity!(state, node, Pascal);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: node_kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().trim_end_matches(';').trim().to_string()),
-            docstring: None,
-            visibility: state.current_visibility.clone(),
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            visibility: state.language.current_visibility.clone(),
+            ..state.measured_declaration(node_kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Extract a method declaration inside an interface type.
@@ -737,50 +339,13 @@ impl PascalExtractor {
         let (_, node_kind) = Self::determine_proc_kind(node);
         let name = Self::find_proc_name(state, node);
         let text = state.node_text(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &node_kind, &name, node);
         let metrics = body_complexity!(state, node, Pascal);
 
         let graph_node = Node {
-            id: id.clone(),
-            kind: node_kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().trim_end_matches(';').trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.measured_declaration(node_kind, name.clone(), node, metrics)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Visit a const (declConsts) or var (declVars) section, emitting each
@@ -791,16 +356,9 @@ impl PascalExtractor {
         item_kind: &str,
         kind: NodeKind,
     ) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == item_kind {
-                    Self::visit_decl(state, child, kind.clone());
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == item_kind {
+                Self::visit_decl(state, child, kind.clone());
             }
         }
     }
@@ -812,55 +370,19 @@ impl PascalExtractor {
             |n| state.node_text(n).to_string(),
         );
         let text = state.node_text(node);
-        let start_line = node.start_position().row as u32;
-        let end_line = node.end_position().row as u32;
-        let start_column = node.start_position().column as u32;
-        let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
-        let id = local_node_id(&state.file_path, state.source, &kind, &name, node);
 
-        let visibility = if state.in_implementation {
+        let visibility = if state.language.in_implementation {
             Visibility::Private
         } else {
             Visibility::Pub
         };
 
         let graph_node = Node {
-            id: id.clone(),
-            kind,
-            name: name.clone(),
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line,
-            start_column,
-            end_column,
             signature: Some(text.trim().trim_end_matches(';').trim().to_string()),
-            docstring: None,
             visibility,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(kind, name.clone(), node)
         };
-        state.nodes.push(graph_node);
-
-        if let Some(parent_id) = state.parent_node_id() {
-            state.edges.push(Edge {
-                source: parent_id.to_string(),
-                target: id,
-                kind: EdgeKind::Contains,
-                line: Some(start_line),
-            });
-        }
+        state.push_declaration(graph_node);
     }
 
     /// Visit a function/procedure definition (defProc), which has a declProc and block.
@@ -873,10 +395,6 @@ impl PascalExtractor {
             let name = Self::find_proc_name(state, decl_node);
             let decl_text = state.node_text(decl_node);
             let docstring = Self::extract_docstring(state, node);
-            let start_line = node.start_position().row as u32;
-            let end_line = node.end_position().row as u32;
-            let start_column = node.start_position().column as u32;
-            let end_column = node.end_position().column as u32;
 
             // For method implementations like TMyClass.DoSomething, use the full name
             // but detect if it's a class method.
@@ -897,16 +415,7 @@ impl PascalExtractor {
                 node_kind.clone()
             };
 
-            let qualified_name = format!("{}::{}", state.qualified_prefix(), display_name);
-            let id = local_node_id(
-                &state.file_path,
-                state.source,
-                &actual_kind,
-                &display_name,
-                node,
-            );
-
-            let visibility = if state.in_implementation {
+            let visibility = if state.language.in_implementation {
                 Visibility::Private
             } else {
                 Visibility::Pub
@@ -914,54 +423,17 @@ impl PascalExtractor {
 
             let metrics = body_complexity!(state, node, Pascal);
             let graph_node = Node {
-                id: id.clone(),
-                kind: actual_kind,
-                name: display_name,
-                qualified_name,
-                file_path: state.file_path.clone(),
-                start_line,
-                attrs_start_line: start_line,
-                end_line,
-                start_column,
-                end_column,
                 signature: Some(decl_text.trim().trim_end_matches(';').trim().to_string()),
                 docstring,
                 visibility,
-                is_async: false,
-                branches: metrics.branches,
-                loops: metrics.loops,
-                returns: metrics.returns,
-                max_nesting: metrics.max_nesting,
-                unsafe_blocks: metrics.unsafe_blocks,
-                unchecked_calls: metrics.unchecked_calls,
-                assertions: metrics.assertions,
-                complexity_analysis: metrics.analysis,
-                updated_at: state.timestamp,
-                parent_id: None,
+                ..state.measured_declaration(actual_kind, display_name, node, metrics)
             };
-            state.nodes.push(graph_node);
-
-            if let Some(parent_id) = state.parent_node_id() {
-                state.edges.push(Edge {
-                    source: parent_id.to_string(),
-                    target: id.clone(),
-                    kind: EdgeKind::Contains,
-                    line: Some(start_line),
-                });
-            }
+            let id = graph_node.id.clone();
+            state.push_declaration(graph_node);
 
             // If this is a method implementation, create a Receives edge to the class.
             if is_method && !class_name.is_empty() {
-                state.unresolved_refs.push(UnresolvedRef {
-                    from_node_id: id.clone(),
-                    reference_name: class_name,
-                    reference_kind: EdgeKind::Receives,
-                    line: start_line,
-                    column: start_column,
-                    file_path: state.file_path.clone(),
-                    unmodeled_import: None,
-                    argument_count: None,
-                });
+                state.push_reference(&id, class_name, EdgeKind::Receives, node);
             }
 
             if let Some(block_node) = block {
@@ -1016,16 +488,9 @@ impl PascalExtractor {
         if let Some(dot_node) = find_direct_child_by_kind(decl_node, "genericDot") {
             // genericDot has identifiers separated by kDot.
             let mut identifiers = Vec::new();
-            let mut cursor = dot_node.walk();
-            if cursor.goto_first_child() {
-                loop {
-                    let child = cursor.node();
-                    if child.kind() == "identifier" {
-                        identifiers.push(state.node_text(child).to_string());
-                    }
-                    if !cursor.goto_next_sibling() {
-                        break;
-                    }
+            for child in dot_node.children(&mut dot_node.walk()) {
+                if child.kind() == "identifier" {
+                    identifiers.push(state.node_text(child).to_string());
                 }
             }
             if identifiers.len() >= 2 {
@@ -1048,16 +513,7 @@ impl PascalExtractor {
                         // The callee is the first child (identifier or expression).
                         if let Some(callee) = child.named_child(0) {
                             let callee_name = state.node_text(callee);
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: callee_name.to_string(),
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
+                            state.push_reference(fn_node_id, callee_name, EdgeKind::Calls, child);
                         }
                         Self::extract_call_sites(state, child, fn_node_id);
                     }
@@ -1079,16 +535,12 @@ impl PascalExtractor {
                                     callee_name,
                                     "inherited" | "break" | "continue" | "exit"
                                 ) {
-                                    state.unresolved_refs.push(UnresolvedRef {
-                                        from_node_id: fn_node_id.to_string(),
-                                        reference_name: callee_name.to_string(),
-                                        reference_kind: EdgeKind::Calls,
-                                        line: fc.start_position().row as u32,
-                                        column: fc.start_position().column as u32,
-                                        file_path: state.file_path.clone(),
-                                        unmodeled_import: None,
-                                        argument_count: None,
-                                    });
+                                    state.push_reference(
+                                        fn_node_id,
+                                        callee_name,
+                                        EdgeKind::Calls,
+                                        fc,
+                                    );
                                 }
                             }
                         }
@@ -1131,17 +583,6 @@ impl PascalExtractor {
             trimmed.to_string()
         }
     }
-
-    /// Build the final `ExtractionResult` from the accumulated state.
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
-        }
-    }
 }
 
 impl crate::LanguageExtractor for PascalExtractor {
@@ -1162,7 +603,7 @@ impl crate::LanguageExtractor for PascalExtractor {
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
-            PascalExtractor::extract_tree(file_path, source, tree, scope),
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
         )
     }
 }

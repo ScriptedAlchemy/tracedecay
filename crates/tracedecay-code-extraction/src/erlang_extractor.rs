@@ -1,85 +1,14 @@
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::local_node_id;
-use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility, generate_node_id,
-};
+use crate::common::ExtractionState;
+use crate::types::{EdgeKind, Node, NodeKind, UnresolvedRef};
 
 pub struct ErlangExtractor;
 
-struct ExtractionState<'s> {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    unresolved_refs: Vec<UnresolvedRef>,
-    errors: Vec<String>,
-    file_path: String,
-    source: &'s [u8],
-    file_node_id: String,
-    timestamp: u64,
-}
-
-impl<'s> ExtractionState<'s> {
-    fn new(file_path: &str, source: &'s str) -> Self {
-        let timestamp = crate::common::unix_timestamp_secs();
-        let file_node_id = generate_node_id(file_path, &NodeKind::File, file_path, 0);
-        Self {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: Vec::new(),
-            errors: Vec::new(),
-            file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            file_node_id,
-            timestamp,
-        }
-    }
-
-    fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
-}
-
 impl ErlangExtractor {
-    fn extract_tree(
-        file_path: &str,
-        source: &str,
-        tree: &Tree,
-        scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = crate::common::file_node_with_id_and_end_line(
-            file_path,
-            state.file_node_id.clone(),
-            crate::common::file_end_line(source, tree),
-            state.timestamp,
-        );
-        state.nodes.push(file_node);
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
-        });
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            Self::build_result(state, start),
-            scope,
-            metrics,
-        )
-    }
-
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                Self::visit_node(state, cursor.node());
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        for child in node.children(&mut node.walk()) {
+            Self::visit_node(state, child);
         }
     }
 
@@ -106,64 +35,20 @@ impl ErlangExtractor {
             .unwrap_or_else(|| "<anonymous>".to_string());
 
         let sig = Self::first_line(state, node);
-        let start_line = node.start_position().row as u32;
         let arity = Self::count_arity(first_clause);
         let full_name = format!("{name}/{arity}");
-        let qualified_name = format!("{}::{}", state.file_path, full_name);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Function,
-            &full_name,
-            node,
-        );
-
         let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Function,
-            name: full_name,
-            qualified_name,
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: sig,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
+            ..state.declaration(NodeKind::Function, full_name, node)
         };
-        state.nodes.push(graph_node);
-        state.edges.push(Edge {
-            source: state.file_node_id.clone(),
-            target: id.clone(),
-            kind: EdgeKind::Contains,
-            line: Some(start_line),
-        });
+        let id = graph_node.id.clone();
+        state.push_declaration(graph_node);
 
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "function_clause"
-                    && let Some(body) = child.child_by_field_name("body")
-                {
-                    Self::extract_calls(state, body, &id);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "function_clause"
+                && let Some(body) = child.child_by_field_name("body")
+            {
+                Self::extract_calls(state, body, &id);
             }
         }
     }
@@ -175,104 +60,31 @@ impl ErlangExtractor {
             return;
         }
         let name = Self::extract_attr_value(state, node).unwrap_or_else(|| "?".to_string());
-        let start_line = node.start_position().row as u32;
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Module,
-            &name,
-            node,
-        );
-
-        let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Module,
-            name,
+        state.push_declaration(Node {
             qualified_name: format!("{}::module", state.file_path),
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: Some(text.trim().to_string()),
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
-        state.nodes.push(graph_node);
-        state.edges.push(Edge {
-            source: state.file_node_id.clone(),
-            target: id,
-            kind: EdgeKind::Contains,
-            line: Some(start_line),
+            ..state.declaration(NodeKind::Module, name, node)
         });
     }
 
     fn visit_type(state: &mut ExtractionState, node: TsNode<'_>) {
         let name = Self::extract_attr_value(state, node).unwrap_or_else(|| "?".to_string());
-        let start_line = node.start_position().row as u32;
         let sig = Self::first_line(state, node);
-        let id = local_node_id(
-            &state.file_path,
-            state.source,
-            &NodeKind::Class,
-            &name,
-            node,
-        );
-
-        let graph_node = Node {
-            id: id.clone(),
-            kind: NodeKind::Class,
-            name,
+        state.push_declaration(Node {
             qualified_name: format!("{}::type", state.file_path),
-            file_path: state.file_path.clone(),
-            start_line,
-            attrs_start_line: start_line,
-            end_line: node.end_position().row as u32,
-            start_column: node.start_position().column as u32,
-            end_column: node.end_position().column as u32,
             signature: sig,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
-        state.nodes.push(graph_node);
-        state.edges.push(Edge {
-            source: state.file_node_id.clone(),
-            target: id,
-            kind: EdgeKind::Contains,
-            line: Some(start_line),
+            ..state.declaration(NodeKind::Class, name, node)
         });
     }
 
     fn visit_spec(state: &mut ExtractionState, node: TsNode<'_>) {
         // -spec name(Type) -> Type.  Track as an unresolved ref to the function.
-        let text = state.node_text(node);
         let start_line = node.start_position().row as u32;
-        if let Some(name) = Self::extract_attr_value(state, node) {
+        if let Some(name) = Self::extract_attr_value(state, node)
+            && let Some(file_id) = state.parent_node_id().map(str::to_owned)
+        {
             state.unresolved_refs.push(UnresolvedRef {
-                from_node_id: state.file_node_id.clone(),
+                from_node_id: file_id,
                 reference_name: name,
                 reference_kind: EdgeKind::Calls,
                 line: start_line,
@@ -282,7 +94,6 @@ impl ErlangExtractor {
                 argument_count: None,
             });
         }
-        let _ = text;
     }
 
     /// Extracts the atom (function name) from the first child of a `function_clause`.
@@ -291,16 +102,9 @@ impl ErlangExtractor {
             return Some(state.node_text(n).to_string());
         }
         // Fall back to first atom child.
-        let mut cursor = clause.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "atom" {
-                    return Some(state.node_text(child).to_string());
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in clause.children(&mut clause.walk()) {
+            if child.kind() == "atom" {
+                return Some(state.node_text(child).to_string());
             }
         }
         None
@@ -312,19 +116,12 @@ impl ErlangExtractor {
             return args.named_child_count();
         }
         // Find a `clause_args` or `argument_list` child.
-        let mut cursor = clause.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if matches!(
-                    child.kind(),
-                    "clause_args" | "argument_list" | "pat_argument_list"
-                ) {
-                    return child.named_child_count();
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in clause.children(&mut clause.walk()) {
+            if matches!(
+                child.kind(),
+                "clause_args" | "argument_list" | "pat_argument_list"
+            ) {
+                return child.named_child_count();
             }
         }
         0
@@ -332,19 +129,12 @@ impl ErlangExtractor {
 
     /// Extracts the value from an attribute like `-module(foo)` → "foo".
     fn extract_attr_value(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "atom" {
-                    let text = state.node_text(child);
-                    // Skip keywords like "module", "type", "spec".
-                    if !matches!(text, "module" | "type" | "opaque" | "spec" | "callback") {
-                        return Some(text.to_string());
-                    }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "atom" {
+                let text = state.node_text(child);
+                // Skip keywords like "module", "type", "spec".
+                if !matches!(text, "module" | "type" | "opaque" | "spec" | "callback") {
+                    return Some(text.to_string());
                 }
             }
         }
@@ -352,48 +142,20 @@ impl ErlangExtractor {
     }
 
     fn extract_calls(state: &mut ExtractionState, node: TsNode<'_>, fn_id: &str) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                if child.kind() == "call" {
-                    if let Some(callee) = child.child_by_field_name("function") {
-                        let name = state.node_text(callee);
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_id.to_string(),
-                            reference_name: name.to_string(),
-                            reference_kind: EdgeKind::Calls,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                    }
-                    Self::extract_calls(state, child, fn_id);
-                } else {
-                    Self::extract_calls(state, child, fn_id);
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "call"
+                && let Some(callee) = child.child_by_field_name("function")
+            {
+                let name = state.node_text(callee);
+                state.push_reference(fn_id, name, EdgeKind::Calls, child);
             }
+            Self::extract_calls(state, child, fn_id);
         }
     }
 
     fn first_line(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
         let text = state.node_text(node);
         text.lines().next().map(|l| l.trim().to_string())
-    }
-
-    fn build_result(state: ExtractionState, start: Instant) -> ExtractionResult {
-        ExtractionResult {
-            nodes: state.nodes,
-            edges: state.edges,
-            unresolved_refs: state.unresolved_refs,
-            errors: state.errors,
-            duration_ms: start.elapsed().as_millis() as u64,
-        }
     }
 }
 
@@ -414,8 +176,8 @@ impl crate::LanguageExtractor for ErlangExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
-        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(Self::extract_tree(
-            file_path, source, tree, scope,
-        ))
+        crate::parsed_extraction::ParsedExtractionArtifactV1::from_parsed(
+            crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node),
+        )
     }
 }

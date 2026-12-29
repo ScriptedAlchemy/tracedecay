@@ -88,20 +88,6 @@ export type JourneyEventKind =
   | 'pull_request'
   | 'test_run';
 
-export const JOURNEY_EVENT_KINDS: readonly JourneyEventKind[] = [
-  'session_start',
-  'session_end',
-  'message_user',
-  'message_assistant',
-  'message_other',
-  'tool_call',
-  'spawn',
-  'commit',
-  'file_edit',
-  'pull_request',
-  'test_run',
-];
-
 /** One drawable record on a lane. */
 export interface JourneyEvent {
   /** Stable across reloads: derived from the source record's own identity. */

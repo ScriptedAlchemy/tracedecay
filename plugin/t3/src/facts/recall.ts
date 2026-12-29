@@ -2,7 +2,7 @@ import { FeatureContextInvocation, type FeatureContextItem } from '@t3tools/plug
 import * as Effect from 'effect/Effect';
 import { planMemory } from '../recall/memory.ts';
 import { isCjk, terms, wordTerms } from '../recall/rank.ts';
-import { excerpt, factSourceId, loadFacts, type Fact } from './host.ts';
+import { canRecall, excerpt, factSourceId, loadFacts, type Fact } from './host.ts';
 
 /** The whole contribution, T3's own label for each item aside. */
 export const recallBudgetBytes = 3_000;
@@ -28,7 +28,7 @@ export function relevantFacts(message: string, facts: readonly Fact[]) {
   const query = words(text);
   const queryRuns = new Set(longRuns(text));
   if (!query.size) return [];
-  const usable = facts.filter(fact => !fact.supersededBy && fact.feedback.unhelpful <= fact.feedback.helpful);
+  const usable = facts.filter(canRecall);
   const texts = usable.map(fact => [fact.statement, ...fact.tags].join(' '));
   const documents = texts.map(words);
   const found = new Map<string, number>();

@@ -23,15 +23,18 @@ const reuses = ['darwin', 'linux'].includes(process.platform);
 
 /** Counts the times that Git looks through a whole checkout. */
 const walks = new Map<string, number>();
-const afterListing = new Map<string, { command: string; run: () => void }>();
+const afterListing = new Map<string, { command: string; before?: () => void; run: () => void }>();
 const { execFile } = childProcess;
 childProcess.execFile = new Proxy(execFile, {
   apply(target, self, call) {
     const [, args, options]: [unknown, string[], { cwd: string }] = call as [unknown, string[], { cwd: string }];
     if (args.includes('--others') && !args.includes('--literal-pathspecs')) walks.set(options.cwd, (walks.get(options.cwd) ?? 0) + 1);
-    const child = Reflect.apply(target, self, call);
+
     const after = afterListing.get(options.cwd);
-    if (after && args.includes(after.command)) {
+    const intercept = after && args.includes(after.command);
+    if (intercept) after.before?.();
+    const child = Reflect.apply(target, self, call);
+    if (intercept) {
       afterListing.delete(options.cwd);
       child.prependOnceListener('close', after.run);
     }
@@ -87,14 +90,17 @@ for (const hosted of [false, true]) {
     assert.deepEqual(await listed(root, hosted), truth(root));
   });
 
-  test(`an exclude file deleted during a listing is noticed on the next read ${mode}`, async t => {
+  for (const temporary of [false, true]) test(`a ${temporary ? 'temporary' : 'deleted'} exclude file is noticed on the next read ${mode}`, async t => {
     const root = await checkout(t, { 'src/a.ts': '' });
     const exclude = '.git/info/exclude';
-    put(root, exclude, 'local.ts\n');
+    const create = () => put(root, exclude, 'local.ts\n');
+    if (temporary) mkdirSync(join(root, '.git/info'), { recursive: true });
+    else create();
     put(root, 'src/local.ts', '');
     await settle();
     afterListing.set(root, {
       command: hosted ? 'check-ignore' : '--others',
+      ...(temporary && { before: create }),
       run: () => rmSync(join(root, exclude)),
     });
     t.onTestFinished(() => { afterListing.delete(root); });
