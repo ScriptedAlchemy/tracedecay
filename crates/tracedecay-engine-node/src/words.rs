@@ -434,7 +434,7 @@ impl Reader<'_> {
         } = lane;
         for path in paths {
             let key = self.keys.hash_one(path);
-            let Some((row, source)) = self.source(path, key, blobs) else {
+            let Some((row, source)) = self.source(path, key, blobs)? else {
                 continue;
             };
             let words = source
@@ -500,7 +500,7 @@ impl Reader<'_> {
         path: &str,
         key: u64,
         blobs: &mut Option<Blobs>,
-    ) -> Option<(FileRow, Option<String>)> {
+    ) -> Result<Option<(FileRow, Option<String>)>> {
         let mut row = FileRow {
             stamp: Stamp::default(),
             settled: false,
@@ -511,20 +511,20 @@ impl Reader<'_> {
         };
         if let Some(&text) = self.buffers.get(path) {
             row.stamp.size = text.len() as u64;
-            return Some((row, Some(text.to_owned())));
+            return Ok(Some((row, Some(text.to_owned()))));
         }
         if let Some(hosted) = self.hosted {
             let Some(input) = hosted.get(path) else {
-                return Some((row, None));
+                return Ok(Some((row, None)));
             };
             if let Some(version) = &input.version
                 && self.known.get(&key).and_then(|row| row.version.as_ref()) == Some(version)
             {
-                return None;
+                return Ok(None);
             }
             row.version.clone_from(&input.version);
             row.stamp.size = u64::from(input.size);
-            return Some(match &input.bytes {
+            return Ok(Some(match &input.bytes {
                 Some(bytes) => match decode(bytes.to_vec()) {
                     Contents::Text(text) => (row, Some(text)),
                     Contents::Data(_) => {
@@ -535,7 +535,7 @@ impl Reader<'_> {
                 },
                 None if input.missing => (row, Some(String::new())),
                 None => (row, None),
-            });
+            }));
         }
         let file = self.root.join(path);
         let metadata = std::fs::symlink_metadata(&file).ok();
@@ -549,7 +549,7 @@ impl Reader<'_> {
             .get(&key)
             .is_some_and(|row| row.settled && row.stamp == stamp)
         {
-            return None;
+            return Ok(None);
         }
         row.stamp = stamp;
         row.settled = changed.is_some_and(|changed| {
@@ -561,23 +561,25 @@ impl Reader<'_> {
             if metadata.is_some() {
                 row.kind = Kind::Link;
             }
-            return Some((row, Some(String::new())));
+            return Ok(Some((row, Some(String::new()))));
         }
         if stamp.size > MAX_FILE_BYTES {
-            return Some((row, None));
+            return Ok(Some((row, None)));
         }
         let known = blobs
             .as_mut()
             .zip(metadata.as_ref())
-            .and_then(|(blobs, metadata)| blobs.read(path, metadata));
-        Some(match known.map_or_else(|| read(&file), decode) {
+            .map(|(blobs, metadata)| blobs.read(path, metadata))
+            .transpose()?
+            .flatten();
+        Ok(Some(match known.map_or_else(|| read(&file), decode) {
             Contents::Text(text) => (row, Some(text)),
             Contents::Data(_) => {
                 row.kind = Kind::Data;
                 (row, Some(String::new()))
             }
             Contents::Unreadable => (row, None),
-        })
+        }))
     }
 }
 
@@ -705,6 +707,15 @@ impl Words {
     /// Replaces each thread's own word numbers by the shared ones.
     #[allow(clippy::type_complexity)]
     fn number(&self, batches: Vec<Batch>) -> Result<Vec<(u64, FileRow, Option<Vec<u32>>)>> {
+        unsafe extern "C" {
+            fn td_translate_words(
+                numbers: *const u32,
+                number_len: usize,
+                words: *mut u32,
+                word_len: usize,
+                no_room: u32,
+            ) -> u32;
+        }
         let mut vocabulary = self.vocabulary.lock().map_err(native_error)?;
         let numbered = batches
             .into_iter()
@@ -728,14 +739,21 @@ impl Words {
                     let mut files = files.lock().map_err(native_error)?;
                     for (_, _, list) in files.iter_mut() {
                         let Some(words) = list else { continue };
-                        for word in words.iter_mut() {
-                            let number = numbers.get((*word >> 3) as usize).copied();
-                            *word = number.unwrap_or(NO_ROOM) << 3 | (*word & 7);
-                        }
-                        words.sort_unstable();
                         // Part of a file's words would hide a name without a trace.
-                        if words.last().is_some_and(|word| word >> 3 == NO_ROOM) {
-                            *list = None;
+                        // SAFETY: The shared map and exclusive word row are disjoint and live through translation.
+                        let translated = blood::checked(unsafe {
+                            td_translate_words(
+                                numbers.as_ptr(),
+                                numbers.len(),
+                                words.as_mut_ptr(),
+                                words.len(),
+                                NO_ROOM,
+                            )
+                        })?;
+                        match translated {
+                            1 => {}
+                            2 => *list = None,
+                            _ => return Err(native_error("invalid word translation")),
                         }
                     }
                 }

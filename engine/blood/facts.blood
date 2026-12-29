@@ -17,6 +17,29 @@ priv struct FileCost {
     file: u64
 }
 
+priv fn workspace_bytes(count: u64) -> u64 {
+    if count == 0 { return 0 }
+    let stride = std.mem.size_of<FactInput>() + 1
+    if count > std.i64.MAX.to_u64() / stride { return 0 }
+    count * stride
+}
+
+// One zeroed allocation holds the FactInput rows followed by one flag byte
+// per file. The Rust bridge borrows the two regions separately.
+@export("td_fact_workspace")
+pub fn fact_workspace(count: u64) -> u64 {
+    let bytes = workspace_bytes(count)
+    if bytes == 0 { return 0 }
+    provide { IndexMemory } { IndexMemory.zeroed(1, bytes) }
+}
+
+@export("td_release_fact_workspace")
+pub fn release_fact_workspace(address: u64) {
+    if address != 0 {
+        provide { IndexMemory } { IndexMemory.release(address) }
+    }
+}
+
 // Smaller files go first. Canonical file order breaks ties. A rejected
 // file must never contribute half a symbol census to name resolution.
 priv fn fit_files(costs: [u64], budget: u64, mut fits: [u8])
@@ -70,6 +93,23 @@ pub fn fact_transfer(files: [FactInput], pairs: [u64], anchors: [Anchor], mut fi
             plan_facts(files, pairs, anchors, mut fits, { => Graph.check(check, context) })
         }
     }
+}
+
+test "fact workspace charges one input and flag per file and rejects overflow" {
+    let stride = std.mem.size_of<FactInput>() + 1
+    assert workspace_bytes(0) == 0
+    assert workspace_bytes(1) == stride
+    assert workspace_bytes(7) == 7 * stride
+    let limit = std.i64.MAX.to_u64() / stride
+    assert workspace_bytes(limit) == limit * stride
+    assert workspace_bytes(limit + 1) == 0
+    assert workspace_bytes(std.u64.MAX) == 0
+    assert fact_workspace(0) == 0
+    assert fact_workspace(limit + 1) == 0
+    let address = fact_workspace(2)
+    assert address != 0
+    release_fact_workspace(address)
+    release_fact_workspace(0)
 }
 
 test "each admitted file fits after every cheaper file and earlier tie" {

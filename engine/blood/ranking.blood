@@ -11,6 +11,19 @@ extern service RankControl {
     @indirect priv fn check(callback: u64, context: u64) -> u32;
 }
 
+// Ranking admission keeps one process-wide counter in a Blood allocation.
+// The host supplies narrow atomic load/CAS callbacks because Atomic cannot
+// cross the C ABI.
+extern service RankingMemory {
+    priv fn zeroed(count: u64, size: u64) -> u64 = "calloc";
+    priv fn release(address: u64) = "free";
+}
+
+extern service RankingAtomics {
+    @indirect priv fn load(callback: u64, address: u64) -> u64;
+    @indirect priv fn cas(callback: u64, address: u64, expected: u64, desired: u64) -> u32;
+}
+
 priv const DIMENSIONS: u64 = 2048
 priv const ROLE_CONTENT: str = "__hrr_role_content__"
 priv const ROLE_ENTITY: str = "__hrr_role_entity__"
@@ -48,6 +61,73 @@ pub struct RankCandidate {
 
 @derive(Copy)
 priv enum RankError { InvalidInput, Interrupted }
+
+// A permit covers a full batch until Node settles the promise. The host
+// retries this decision if another worker wins the compare-exchange.
+priv fn permit(outstanding: u64, candidates: u32) -> u32
+ensures { status => status != 1 || (outstanding < 2 && candidates <= 32) }
+{
+    if candidates > 32 { return 3 }
+    if outstanding >= 2 { return 2 }
+    1
+}
+
+priv fn acquire_with(candidates: u32, load: () -> u64, cas: (u64, u64) -> u32) -> u32 {
+    let current = load()
+    loop {
+        match permit(current, candidates) {
+            1 => {
+                if cas(current, current + 1) == 1 { return 1 }
+                current = load()
+            },
+            2 => return 2,
+            3 => return 3,
+            _ => return 0,
+        }
+    }
+}
+
+priv fn release_with(load: () -> u64, cas: (u64, u64) -> u32) -> u32 {
+    let current = load()
+    loop {
+        if current == 0 { return 0 }
+        if cas(current, current - 1) == 1 { return 1 }
+        current = load()
+    }
+}
+
+@export("td_rank_open")
+pub fn open_admission() -> u64 {
+    provide { RankingMemory } { RankingMemory.zeroed(1, 8) }
+}
+
+@export("td_rank_close")
+pub fn close_admission(address: u64) {
+    if address == 0 { return }
+    provide { RankingMemory } { RankingMemory.release(address) }
+}
+
+@export("td_rank_acquire")
+pub fn acquire_admission(address: u64, candidates: u32, load: u64, cas: u64) -> u32 {
+    if address == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { RankingAtomics } {
+            acquire_with(candidates, { => RankingAtomics.load(load, address) },
+                { expected, desired => RankingAtomics.cas(cas, address, expected, desired) })
+        }
+    }
+}
+
+@export("td_rank_release")
+pub fn release_admission(address: u64, load: u64, cas: u64) -> u32 {
+    if address == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { RankingAtomics } {
+            release_with({ => RankingAtomics.load(load, address) },
+                { expected, desired => RankingAtomics.cas(cas, address, expected, desired) })
+        }
+    }
+}
 
 priv fn deterministic_coefficients(label: str, check: () -> u32) -> Vec<f64>
 needs { Math } fails { RankError } {
@@ -501,4 +581,109 @@ test "ranking stops on interruption and refuses malformed spans" {
         let no_query: Vec<RankQuery> = []
         assert rank_batch(blob, spans, no_query, candidates, 1.0, 0, 0, mut outputs, mut millionths) == 3
     }
+}
+
+// The production acquire/release loops run against a real atomic cell. The
+// bounded model explores every outstanding count through valid, oversized,
+// saturated and lost-CAS retries.
+priv fn admit_cell(cell: Atomic<u64>, candidates: u32) -> u32 {
+    acquire_with(candidates, { => cell.load(.Relaxed) }, { expected, desired =>
+        let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
+        if won { 1 } else { 0 }
+    })
+}
+
+priv fn release_cell(cell: Atomic<u64>) -> u32 {
+    release_with({ => cell.load(.Relaxed) }, { expected, desired =>
+        let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
+        if won { 1 } else { 0 }
+    })
+}
+
+priv fn contended_admit(cell: Atomic<u64>, candidates: u32) -> u32 {
+    let lost = false
+    acquire_with(candidates, { => cell.load(.Relaxed) }, { expected, desired =>
+        if !lost {
+            lost = true
+            let (_, _) = cell.compare_exchange(expected, expected + 1, .Relaxed, .Relaxed)
+            0
+        } else {
+            let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
+            if won { 1 } else { 0 }
+        }
+    })
+}
+
+priv fn contended_release(cell: Atomic<u64>) -> u32 {
+    let lost = false
+    release_with({ => cell.load(.Relaxed) }, { expected, desired =>
+        if !lost {
+            lost = true
+            if expected != 0 {
+                let (_, _) = cell.compare_exchange(expected, expected - 1, .Relaxed, .Relaxed)
+            }
+            0
+        } else {
+            let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
+            if won { 1 } else { 0 }
+        }
+    })
+}
+
+@derive(Copy)
+priv struct AdmissionTransitions {}
+
+impl verify.Model<u64, u64> for AdmissionTransitions {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, _state: u64, mut out: Vec<u64>) {
+        for action in 0..6 { out.push(action) }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
+        let cell = Atomic.new(state)
+        match action {
+            0 => { admit_cell(cell, 0); },
+            1 => { admit_cell(cell, 32); },
+            2 => { admit_cell(cell, 33); },
+            3 => { release_cell(cell); },
+            4 => { contended_admit(cell, 32); },
+            5 => { contended_release(cell); },
+            _ => return .None,
+        }
+        .Some(cell.load(.Relaxed))
+    }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state > 2 {
+            broken.push(verify.FailureId.invariant("admission", .Custom("capacity exceeded")))
+            return
+        }
+        let expected_small = if state < 2 { 1 } else { 2 }
+        let expected_release = if state == 0 { 0 } else { 1 }
+        let expected_contended_admit = if state == 0 { 1 } else { 2 }
+        let expected_contended_release = if state == 2 { 1 } else { 0 }
+        let small = [admit_cell(Atomic.new(state), 0), admit_cell(Atomic.new(state), 32)]
+        let large = admit_cell(Atomic.new(state), 33)
+        let released = release_cell(Atomic.new(state))
+        let contended_admit_code = contended_admit(Atomic.new(state), 32)
+        let contended_release_code = contended_release(Atomic.new(state))
+        let after_admit = Atomic.new(state)
+        admit_cell(after_admit, 32)
+        let admitted_count = after_admit.load(.Relaxed)
+        let after_release = Atomic.new(state)
+        release_cell(after_release)
+        let released_count = after_release.load(.Relaxed)
+        let expected_admitted = if state < 2 { state + 1 } else { state }
+        let expected_released = if state == 0 { 0 } else { state - 1 }
+        if small[0] != expected_small || small[1] != expected_small ||
+            large != 3 || released != expected_release ||
+            contended_admit_code != expected_contended_admit ||
+            contended_release_code != expected_contended_release ||
+            admitted_count != expected_admitted || released_count != expected_released {
+            broken.push(verify.FailureId.invariant("admission", .Custom("wrong admission transition")))
+        }
+    }
+}
+
+test "bounded ranking admission transitions preserve capacity and codes" {
+    let space = verify.spec<AdmissionTransitions, u64, u64>(AdmissionTransitions {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 3
 }

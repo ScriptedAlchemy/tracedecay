@@ -70,7 +70,6 @@ unsafe extern "C" {
         destroy: u64,
     ) -> u32;
     pub(crate) fn td_settle(flags: u32) -> u32;
-    pub(crate) fn td_permit(outstanding: u64, candidates: u32) -> u32;
     fn td_control_open() -> usize;
     fn td_control_close(address: usize);
     fn td_control_cancel(address: usize, load: usize, cas: usize) -> u32;

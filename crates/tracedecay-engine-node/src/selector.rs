@@ -22,10 +22,18 @@ use crate::declarations::{
 };
 use crate::facts::{self, File, Reference, Relation, Symbol};
 use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, GraphScope, Node, Routes, Rows};
-use crate::{Control, blood::OrdinalSet, native_error, production_error};
+use crate::{
+    Control,
+    blood::{self, OrdinalSet},
+    native_error, production_error,
+};
 
 const VISIT_LIMIT: usize = 2000;
 const MEMBER_CALL_LIMIT: usize = 200;
+
+unsafe extern "C" {
+    fn td_reference_budget(limit: u64, decisions: *mut u64, len: usize) -> u32;
+}
 
 mod dependencies;
 mod dispatch;
@@ -1103,25 +1111,30 @@ impl<'a> Render<'a> {
             }
         }
         rows.sort_by(|a, b| (&a.0, a.1, a.2, a.3).cmp(&(&b.0, b.1, b.2, b.3)));
-        let (mut related_rows, mut supplemental) = (0, 0);
-        let mut incomplete = HashSet::new();
-        for (_, _, _, source, related, row) in rows {
-            let count = if related {
-                &mut related_rows
-            } else {
-                &mut supplemental
-            };
-            if *count < self.limit {
-                *count += 1;
-                self.result.unresolved.push(facts::reference(row));
-            } else if related {
-                self.result.unresolved_truncated = true;
-            } else if incomplete.insert(source)
-                && let Some(calls) = &mut self.result.member_calls
-            {
-                calls
-                    .incomplete_sources
-                    .push(row.from_occurrence.to_string());
+        let mut decisions = rows
+            .iter()
+            .map(|(_, _, _, source, related, _)| ((*source as u64) << 1) | u64::from(*related))
+            .collect::<Vec<_>>();
+        // SAFETY: the packed decisions are exclusively lent and rewritten in place.
+        let status = blood::checked(unsafe {
+            td_reference_budget(self.limit as u64, decisions.as_mut_ptr(), decisions.len())
+        })?;
+        if status != 1 {
+            return Err(native_error("invalid Blood reference budget outcome"));
+        }
+        for ((_, _, _, _, _, row), decision) in rows.into_iter().zip(decisions) {
+            match decision {
+                1 => self.result.unresolved.push(facts::reference(row)),
+                2 => self.result.unresolved_truncated = true,
+                3 => {
+                    if let Some(calls) = &mut self.result.member_calls {
+                        calls
+                            .incomplete_sources
+                            .push(row.from_occurrence.to_string());
+                    }
+                }
+                4 => {}
+                _ => return Err(native_error("invalid Blood reference budget decision")),
             }
         }
         Ok(())

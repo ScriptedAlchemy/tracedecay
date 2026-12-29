@@ -1,0 +1,51 @@
+namespace engine
+
+@derive(Copy, Eq)
+priv enum ImpactSelection { EmptyFile, File, Missing, Unique, Ambiguous }
+
+// Only a nonempty unnamed file selection and a unique named selection may
+// walk incoming calls. Every matching occurrence still counts toward the
+// named selection.
+priv fn decide_impact(named: bool, count: u64) -> ImpactSelection
+ensures { result => (result == .Unique) == (named && count == 1) }
+ensures { result => (result == .Ambiguous) == (named && count > 1) }
+{
+    if !named {
+        if count == 0 { return .EmptyFile }
+        return .File
+    }
+    if count == 0 { return .Missing }
+    if count == 1 { return .Unique }
+    .Ambiguous
+}
+
+@export("td_impact_plan")
+pub fn impact_plan(named: bool, count: u64) -> u32 {
+    match decide_impact(named, count) {
+        .EmptyFile => 1,
+        .File => 2,
+        .Missing => 3,
+        .Unique => 4,
+        .Ambiguous => 5,
+    }
+}
+
+test "impact selection covers both named states and boundary counts" {
+    for count in [0u64, 1, 2, std.u64.MAX] {
+        let unnamed = decide_impact(false, count)
+        assert unnamed == if count == 0 { ImpactSelection.EmptyFile } else { ImpactSelection.File }
+        let named = decide_impact(true, count)
+        assert named == if count == 0 { ImpactSelection.Missing }
+            else if count == 1 { ImpactSelection.Unique }
+            else { ImpactSelection.Ambiguous }
+    }
+}
+
+test "impact plan codes preserve selection order for both named states" {
+    for count in [0u64, 1, 2, std.u64.MAX] {
+        assert impact_plan(false, count) == if count == 0 { 1 } else { 2 }
+        assert impact_plan(true, count) == if count == 0 { 3 }
+            else if count == 1 { 4 }
+            else { 5 }
+    }
+}

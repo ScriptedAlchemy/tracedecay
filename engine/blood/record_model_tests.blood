@@ -1,0 +1,84 @@
+namespace engine
+
+// A successful prefix can grow by one table. Allocation failure and partial
+// fill are terminal. Callbacks report the exact initialized prefix. This
+// models the caller's stop rule, not Rust destructors or allocator behavior.
+@derive(Copy)
+priv struct RecordSeals {}
+
+impl verify.Model<u64, u64> for RecordSeals {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state < 9 && state % 3 == 0 {
+            for action in 1..4 { out.push(action) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state + action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct_record_sequence(state) {
+            broken.push(verify.FailureId.invariant("records", .Custom("unexpected publication or prefix cleanup")))
+        }
+    }
+}
+
+priv fn correct_record_sequence(state: u64) -> bool {
+    let published = state / 3
+    let failure = state % 3
+    let slots = [0u64; 3]
+    for i in 0..3 {
+        if i == published && failure == 0 { break }
+        let action = if i < published { 0 } else { failure }
+        let handle = (i + 1) * 100
+        let count = i + 2
+        let stride = (i + 1) * 8
+        let slot = [0u64; 1]
+        let bytes = 0u64
+        let fills = 0u64
+        let destroyed = 0u64
+        let freed = 0u64
+        let filled_address = 0u64
+        let destroyed_address = 0u64
+        let freed_address = 0u64
+        let result = seal_records(count, stride, mut slot,
+            { size =>
+                bytes += size
+                if action == 1 { 0 } else { handle }
+            },
+            { address, rows =>
+                fills += 1
+                if rows == count { filled_address = address }
+                if action == 2 { rows - 1 } else { rows }
+            },
+            { address, rows =>
+                if rows == count - 1 { destroyed_address = address }
+                destroyed += 1
+            },
+            { address =>
+                freed_address = address
+                freed += 1
+            })
+        if fills != 0 && filled_address != handle { return false }
+        if destroyed != 0 && destroyed_address != handle { return false }
+        if freed != 0 && freed_address != handle { return false }
+        if bytes != count * stride { return false }
+        slots[i] = slot[0]
+        if action == 0 {
+            if result != .Ready || fills != 1 || destroyed != 0 || freed != 0 { return false }
+        } else if action == 1 {
+            if result != .Allocation || fills != 0 || destroyed != 0 || freed != 0 { return false }
+            break
+        } else {
+            if result != .Incomplete || fills != 1 || destroyed != 1 || freed != 1 { return false }
+            break
+        }
+    }
+    for i in 0..3 {
+        if slots[i] != (if i < published { (i + 1) * 100 } else { 0 }) { return false }
+    }
+    true
+}
+
+test "three table seals publish only complete prefixes" {
+    let space = verify.spec<RecordSeals, u64, u64>(RecordSeals {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 10
+}

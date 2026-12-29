@@ -1,0 +1,46 @@
+namespace engine
+
+// Traversal seeds are packed keys owned by Blood for the duration of one walk.
+// The host writes every key before calling td_walk and releases the buffer
+// after the synchronous call returns, including cancellation and errors.
+priv fn seed_bytes(count: u64) -> u64 {
+    if count == 0 || count > std.i64.MAX.to_u64() / 8 { return 0 }
+    count * 8
+}
+
+priv fn seed_storage(count: u64, allocate: u64 -> u64) -> u64 {
+    let bytes = seed_bytes(count)
+    if bytes == 0 { return 0 }
+    allocate(bytes)
+}
+
+@export("td_seed_buffer")
+pub fn seed_buffer(count: u64) -> u64 {
+    provide { IndexMemory } { seed_storage(count, { size => IndexMemory.zeroed(1, size) }) }
+}
+
+@export("td_free_seeds")
+pub fn free_seeds(address: u64) {
+    if address == 0 { return }
+    provide { IndexMemory } { IndexMemory.release(address) }
+}
+
+test "seed storage refuses empty and oversized counts before allocating" {
+    let calls = 0u64
+    assert seed_storage(0, { size =>
+        calls += 1
+        size
+    }) == 0 && calls == 0
+    assert seed_storage(std.i64.MAX.to_u64() / 8 + 1, { size =>
+        calls += 1
+        size
+    }) == 0 && calls == 0
+    assert seed_storage(3, { size =>
+        calls += 1
+        size + 1
+    }) == 25 && calls == 1
+    assert seed_storage(std.i64.MAX.to_u64() / 8, { size =>
+        calls += 1
+        size + 1
+    }) == std.i64.MAX.to_u64() - 6 && calls == 2
+}

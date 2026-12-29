@@ -2,6 +2,7 @@
 //! Byte spans refer exclusively to the file digest returned with them.
 
 use std::collections::HashMap;
+use std::slice;
 use std::time::{Duration, Instant};
 
 use napi::Result;
@@ -298,6 +299,8 @@ struct FactInput {
 }
 
 unsafe extern "C" {
+    fn td_fact_workspace(count: u64) -> usize;
+    fn td_release_fact_workspace(address: usize);
     fn td_plan_facts(
         files: *const FactInput,
         count: usize,
@@ -312,6 +315,55 @@ unsafe extern "C" {
     ) -> bool;
 }
 
+struct FactWorkspace {
+    address: usize,
+    count: usize,
+}
+
+impl FactWorkspace {
+    fn new(count: usize) -> Result<Self> {
+        if count == 0 {
+            return Ok(Self {
+                address: 0,
+                count: 0,
+            });
+        }
+        let requested = u64::try_from(count).map_err(native_error)?;
+        // SAFETY: Blood allocates one zeroed block sized for these counts.
+        let address = blood::checked(unsafe { td_fact_workspace(requested) })?;
+        if address == 0 {
+            return Err(native_error("cannot allocate generation fact workspace"));
+        }
+        Ok(Self { address, count })
+    }
+
+    fn parts(&mut self) -> (&mut [FactInput], &mut [u8]) {
+        if self.count == 0 {
+            return (&mut [], &mut []);
+        }
+        let costs = self.address as *mut FactInput;
+        // SAFETY: Blood sized the zeroed block as count FactInput rows followed
+        // by count flag bytes. The two regions are disjoint and tied to self.
+        let flags = unsafe { costs.add(self.count) }.cast::<u8>();
+        // SAFETY: both regions are initialized zeroed storage owned by self.
+        unsafe {
+            (
+                slice::from_raw_parts_mut(costs, self.count),
+                slice::from_raw_parts_mut(flags, self.count),
+            )
+        }
+    }
+}
+
+impl Drop for FactWorkspace {
+    fn drop(&mut self) {
+        if self.address != 0 {
+            // SAFETY: Blood owns the allocation and this workspace releases it once.
+            unsafe { td_release_fact_workspace(self.address) }
+        }
+    }
+}
+
 // Admit or leave out each file as a unit. Truncating its census would silently
 // turn ambiguous names into hits, so every file left out is named in the result.
 pub(crate) fn read(
@@ -323,15 +375,16 @@ pub(crate) fn read(
     let sealed = &index.sealed;
     let snapshot = &sealed.snapshot().files;
     let mut paths = HashMap::with_capacity(snapshot.len());
-    let mut costs = Vec::with_capacity(snapshot.len());
+    let mut workspace = FactWorkspace::new(snapshot.len())?;
+    let (costs, flags) = workspace.parts();
     for (file, row) in snapshot.iter().enumerate() {
         control.checkpoint()?;
         paths.insert(row.logical_path.as_str(), file);
-        costs.push(FactInput {
+        costs[file] = FactInput {
             text: row.logical_path.len(),
             admitted: index.admitted_file(file),
             ..FactInput::default()
-        });
+        };
     }
     for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
         control.checkpoint()?;
@@ -372,7 +425,6 @@ pub(crate) fn read(
     }
 
     let (pairs, _, anchors) = index.graph_inputs();
-    let mut flags = vec![0u8; costs.len()];
     // SAFETY: Blood borrows the immutable generation and fills one byte per file.
     let valid = blood::checked(unsafe {
         td_plan_facts(

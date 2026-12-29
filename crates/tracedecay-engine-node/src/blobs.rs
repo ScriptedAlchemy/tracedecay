@@ -13,6 +13,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use napi_derive::napi;
 
+use crate::blood;
 use crate::words::MAX_FILE_BYTES;
 
 /// What Git knows about a checkout, and how to ask it for contents.
@@ -297,11 +298,17 @@ impl<'a> Blobs<'a> {
     }
 
     /// The bytes that this file has on disk, if Git proves them.
-    pub(crate) fn read(&mut self, path: &str, metadata: &Metadata) -> Option<Vec<u8>> {
+    pub(crate) fn read(
+        &mut self,
+        path: &str,
+        metadata: &Metadata,
+    ) -> napi::Result<Option<Vec<u8>>> {
         if self.failed {
-            return None;
+            return Ok(None);
         }
-        let entry = self.files.entry(self.root, path, metadata)?;
+        let Some(entry) = self.files.entry(self.root, path, metadata) else {
+            return Ok(None);
+        };
         if self.batch.is_none() {
             self.batch = Batch::start(self.files.git, self.root);
         }
@@ -309,28 +316,44 @@ impl<'a> Blobs<'a> {
         let Some(Ok(blob)) = blob else {
             self.failed = true;
             self.batch = None;
-            return None;
+            return Ok(None);
         };
-        let bytes = checked_out(blob?, metadata.len())?;
+        let Some(blob) = blob else { return Ok(None) };
+        let Some(bytes) = checked_out(blob, metadata.len())? else {
+            return Ok(None);
+        };
         self.taken += 1;
-        Some(bytes)
+        Ok(Some(bytes))
     }
+}
+
+unsafe extern "C" {
+    fn td_checkout_bytes(
+        input: *const u8,
+        input_len: usize,
+        output: *mut u8,
+        output_len: usize,
+    ) -> u32;
 }
 
 /// The blob as a checkout of `size` bytes has it. Git can only have added carriage
 /// returns, so the size tells whether it added none or one to every bare line feed.
-fn checked_out(blob: Vec<u8>, size: u64) -> Option<Vec<u8>> {
+fn checked_out(blob: Vec<u8>, size: u64) -> napi::Result<Option<Vec<u8>>> {
     if blob.len() as u64 == size {
-        return Some(blob);
+        return Ok(Some(blob));
     }
-    let mut text = Vec::with_capacity(usize::try_from(size).ok()?);
-    let mut before = 0;
-    for byte in blob {
-        if byte == b'\n' && before != b'\r' {
-            text.push(b'\r');
-        }
-        text.push(byte);
-        before = byte;
+    let input = blob.len() as u64;
+    if size < input || size > input.saturating_mul(2) {
+        return Ok(None);
     }
-    (text.len() as u64 == size).then_some(text)
+    let mut text = vec![0; usize::try_from(size).map_err(crate::native_error)?];
+    // SAFETY: both disjoint buffers remain live for the synchronous call.
+    let status = blood::checked(unsafe {
+        td_checkout_bytes(blob.as_ptr(), blob.len(), text.as_mut_ptr(), text.len())
+    })?;
+    match status {
+        0 => Ok(None),
+        1 => Ok(Some(text)),
+        _ => Err(crate::native_error("invalid checkout byte conversion")),
+    }
 }

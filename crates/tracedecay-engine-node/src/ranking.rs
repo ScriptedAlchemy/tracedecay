@@ -1,7 +1,7 @@
 //! Bounded, stateless project-memory ranking on the Node worker pool.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::blood;
 use crate::{Control, invalid_input};
@@ -55,47 +55,98 @@ unsafe extern "C" {
         millionths: *mut u32,
         millionths_len: usize,
     ) -> u32;
+    fn td_rank_open() -> usize;
+    fn td_rank_close(address: usize);
+    fn td_rank_acquire(address: usize, candidates: u32, load: usize, cas: usize) -> u32;
+    fn td_rank_release(address: usize, load: usize, cas: usize) -> u32;
 }
 
 const MAX_ENTITIES: u32 = 64;
 const MAX_TEXT_BYTES: usize = 16_384;
 const MAX_BATCH_BYTES: usize = 131_072;
-static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+static ADMISSION: OnceLock<AdmissionCell> = OnceLock::new();
 
-struct Admission;
+// The process-wide counter lives in a Blood allocation until process exit.
+// The cell address is immutable after initialization, so workers share it
+// without Rust owning the counter or its acquire/release loops.
+struct AdmissionCell(usize);
+
+impl Drop for AdmissionCell {
+    fn drop(&mut self) {
+        // SAFETY: only unpublished allocations can drop. The winning cell
+        // remains in the process-wide OnceLock across Node workers.
+        unsafe { td_rank_close(self.0) }
+    }
+}
+
+fn admission() -> Result<usize> {
+    if let Some(cell) = ADMISSION.get() {
+        return Ok(cell.0);
+    }
+    // SAFETY: returns a new zeroed counter, or zero on allocation failure.
+    let address = blood::checked(unsafe { td_rank_open() })?;
+    if address == 0 {
+        return Err(crate::native_error(
+            "cannot allocate Blood ranking admission",
+        ));
+    }
+    let candidate = AdmissionCell(address);
+    Ok(ADMISSION.get_or_init(move || candidate).0)
+}
+
+// Blood lends the initialized counter for exactly one atomic operation. Its
+// allocation stays live for the process lifetime, including across workers.
+unsafe extern "C" fn load_admission(address: usize) -> u64 {
+    // SAFETY: the cell is allocated by td_rank_open and only accessed atomically.
+    let cell = unsafe { AtomicU64::from_ptr(address as *mut u64) };
+    cell.load(Ordering::Relaxed)
+}
+
+unsafe extern "C" fn cas_admission(address: usize, expected: u64, desired: u64) -> u32 {
+    // SAFETY: same lifetime and alignment as load_admission.
+    let cell = unsafe { AtomicU64::from_ptr(address as *mut u64) };
+    u32::from(
+        cell.compare_exchange(expected, desired, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok(),
+    )
+}
+
+struct Admission(usize);
 
 impl Admission {
     fn acquire(candidates: u32) -> Result<Self> {
-        let mut current = IN_FLIGHT.load(Ordering::Relaxed);
-        loop {
-            // SAFETY: scalar counts only. CAS ties admission to this exact observation.
-            match blood::checked(unsafe { blood::td_permit(current as u64, candidates) })? {
-                1 => (),
-                2 => {
-                    return Err(Error::new(
-                        Status::QueueFull,
-                        "memory ranking capacity reached",
-                    ));
-                }
-                3 => return Err(invalid_input("invalid memory ranking batch")),
-                _ => return Err(crate::native_error("invalid Blood ranking admission")),
-            }
-            match IN_FLIGHT.compare_exchange(
-                current,
-                current + 1,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return Ok(Self),
-                Err(observed) => current = observed,
-            }
+        let address = admission()?;
+        // SAFETY: scalar counts only; Blood owns the retry and capacity decision.
+        match blood::checked(unsafe {
+            td_rank_acquire(
+                address,
+                candidates,
+                load_admission as *const () as usize,
+                cas_admission as *const () as usize,
+            )
+        })? {
+            1 => Ok(Self(address)),
+            2 => Err(Error::new(
+                Status::QueueFull,
+                "memory ranking capacity reached",
+            )),
+            3 => Err(invalid_input("invalid memory ranking batch")),
+            _ => Err(crate::native_error("invalid Blood ranking admission")),
         }
     }
 }
 
 impl Drop for Admission {
     fn drop(&mut self) {
-        IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
+        // SAFETY: this permit's release runs once, synchronously, while the
+        // process-wide Blood allocation remains live.
+        let _ = unsafe {
+            td_rank_release(
+                self.0,
+                load_admission as *const () as usize,
+                cas_admission as *const () as usize,
+            )
+        };
     }
 }
 

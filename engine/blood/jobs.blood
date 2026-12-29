@@ -7,14 +7,3 @@ namespace engine
 pub fn resolve(flags: u32) -> u32 {
     settle(flags & 1 != 0, flags & 2 != 0, flags & 4 != 0)
 }
-
-// A permit covers a full batch until Node settles the promise. The host
-// retries this decision if another worker wins the compare-exchange.
-@export("td_permit")
-pub fn permit(outstanding: u64, candidates: u32) -> u32
-ensures { status => status != 1 || (outstanding < 2 && candidates <= 32) }
-{
-    if candidates > 32 { return 3 }
-    if outstanding >= 2 { return 2 }
-    1
-}

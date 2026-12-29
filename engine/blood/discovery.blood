@@ -1,0 +1,80 @@
+namespace engine
+
+// Names are measured in UTF-8 bytes plus one owned Rust string per name.
+// Counts are per discovered file in input order. A file stops at its first
+// name that does not fit, but the remaining budget carries to later files.
+priv fn apply_discovery_limits(lengths: [u64], mut counts: [u64],
+                               budget: u64, overhead: u64) -> bool {
+    let total = 0u64
+    for i in 0..counts.len() {
+        let count = counts[i]
+        if count > lengths.len() - total { return false }
+        total += count
+    }
+    if total != lengths.len() { return false }
+    let remaining = budget
+    let at = 0u64
+    for i in 0..counts.len() {
+        let limit = counts[i]
+        let accepted = 0u64
+        while accepted < limit {
+            let length = lengths[at + accepted]
+            if overhead > remaining || length > remaining - overhead { break }
+            remaining -= length + overhead
+            accepted += 1
+        }
+        at += limit
+        counts[i] = accepted
+    }
+    true
+}
+
+@export("td_discovery_limits")
+pub fn discovery_limits(lengths: [u64], mut counts: [u64],
+                        budget: u64, overhead: u64) -> u32 {
+    if apply_discovery_limits(lengths, mut counts, budget, overhead) { 1 } else { 0 }
+}
+
+test "overflow skips the rest of a file and keeps budget for later files" {
+    let lengths = [3u64, 5, 1]
+    let counts = [2u64, 1]
+    assert discovery_limits(lengths, mut counts, 7, 1) == 1
+    assert counts[0] == 1 && counts[1] == 1
+}
+
+test "a short name after an overflow in the same file is skipped" {
+    let lengths = [5u64, 1]
+    let counts = [2u64]
+    assert discovery_limits(lengths, mut counts, 3, 1) == 1
+    assert counts[0] == 0
+}
+
+test "files with no names consume no budget" {
+    let lengths = Vec.new<u64>()
+    let counts = [0u64, 0]
+    assert discovery_limits(lengths, mut counts, 0, 8) == 1
+    assert counts[0] == 0 && counts[1] == 0
+    let no_files = Vec.new<u64>()
+    let no_counts = Vec.new<u64>()
+    assert discovery_limits(no_files, mut no_counts, 10, 8) == 1
+}
+
+test "malformed name totals are rejected" {
+    let lengths = [1u64]
+    let counts = [2u64]
+    assert discovery_limits(lengths, mut counts, 10, 0) == 0
+    let empty = Vec.new<u64>()
+    let extra = [1u64]
+    assert discovery_limits(empty, mut extra, 10, 0) == 0
+    let huge = [std.u64.MAX, 1]
+    let overflow = Vec.new<u64>()
+    assert discovery_limits(overflow, mut huge, 10, 0) == 0
+    assert huge[0] == std.u64.MAX && huge[1] == 1
+}
+
+test "name cost arithmetic never wraps" {
+    let lengths = [std.u64.MAX, 1]
+    let counts = [2u64]
+    assert discovery_limits(lengths, mut counts, std.u64.MAX, 1) == 1
+    assert counts[0] == 0
+}

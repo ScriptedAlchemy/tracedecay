@@ -22,7 +22,11 @@ use crate::capture::{Capture, Roster, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
 use crate::selector::{Query, Reached, Selection, Summary};
 use crate::traversal::{Direction, Follow, Graph, GraphScope, Node, Routes};
-use crate::{Control, Scope, native_error, production_error};
+use crate::{Control, Scope, blood, native_error, production_error};
+
+unsafe extern "C" {
+    fn td_impact_plan(named: bool, count: u64) -> u32;
+}
 
 const RESULT_LIMIT: usize = 256;
 
@@ -515,14 +519,18 @@ impl Generation {
             targets.push(node);
         }
         result.symbols = entries(selected);
-        result.selection = match (name, targets.len()) {
-            (None, _) => "file",
-            (Some(_), 0) => "symbol_not_found",
-            (Some(_), 1) => "symbol",
-            (Some(_), _) => "symbol_ambiguous",
-        }
-        .to_owned();
-        if targets.is_empty() || (name.is_some() && targets.len() > 1) {
+        // SAFETY: Only scalar values cross the ABI.
+        let plan = blood::checked(unsafe { td_impact_plan(name.is_some(), targets.len() as u64) })?;
+        let (selection, walk) = match plan {
+            1 => ("file", false),
+            2 => ("file", true),
+            3 => ("symbol_not_found", false),
+            4 => ("symbol", true),
+            5 => ("symbol_ambiguous", false),
+            _ => return Err(native_error("invalid Blood impact plan")),
+        };
+        result.selection = selection.to_owned();
+        if !walk {
             return Ok(result);
         }
         let calls = Graph::collect(

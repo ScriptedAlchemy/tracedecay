@@ -16,7 +16,7 @@ use tracedecay_domain::{
 };
 
 use crate::generation::NotRead;
-use crate::{Control, invalid_input, native_error, production_error};
+use crate::{Control, blood, invalid_input, native_error, production_error};
 
 mod roster;
 pub(crate) use roster::Roster;
@@ -55,6 +55,17 @@ pub struct DiscoveryFile {
     pub partial: bool,
 }
 
+unsafe extern "C" {
+    fn td_discovery_limits(
+        lengths: *const u64,
+        lengths_len: usize,
+        counts: *mut u64,
+        counts_len: usize,
+        budget: u64,
+        overhead: u64,
+    ) -> u32;
+}
+
 pub(crate) fn discover(files: Vec<SourceFile>, control: &Control) -> Result<Vec<DiscoveryFile>> {
     let inputs = files
         .iter()
@@ -66,10 +77,31 @@ pub(crate) fn discover(files: Vec<SourceFile>, control: &Control) -> Result<Vec<
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut discovered = discover_declarations(&inputs, control)
-        .map_err(production_error)?
-        .into_iter();
-    let mut remaining = MAX_SOURCE_BYTES;
+    let discovered = discover_declarations(&inputs, control).map_err(production_error)?;
+    let lengths = discovered
+        .iter()
+        .filter_map(|result| result.as_ref())
+        .flat_map(|hints| hints.names.iter().map(|name| name.len() as u64))
+        .collect::<Vec<_>>();
+    let mut counts = discovered
+        .iter()
+        .map(|result| result.as_ref().map_or(0, |hints| hints.names.len() as u64))
+        .collect::<Vec<_>>();
+    // SAFETY: Lengths and counts are disjoint and live for the synchronous call.
+    let status = blood::checked(unsafe {
+        td_discovery_limits(
+            lengths.as_ptr(),
+            lengths.len(),
+            counts.as_mut_ptr(),
+            counts.len(),
+            MAX_SOURCE_BYTES as u64,
+            size_of::<String>() as u64,
+        )
+    })?;
+    if status != 1 {
+        return Err(native_error("invalid discovery name totals"));
+    }
+    let mut discovered = counts.into_iter().zip(discovered);
     let mut rows = Vec::with_capacity(files.len());
     for file in files {
         control.checkpoint()?;
@@ -83,20 +115,14 @@ pub(crate) fn discover(files: Vec<SourceFile>, control: &Control) -> Result<Vec<
             rows.push(row);
             continue;
         }
-        if let Some(hints) = discovered
+        let (accepted, hints) = discovered
             .next()
-            .ok_or_else(|| native_error("missing discovery result"))?
-        {
+            .ok_or_else(|| native_error("missing discovery result"))?;
+        if let Some(hints) = hints {
+            let accepted = accepted as usize;
             row.language = Some(hints.language);
-            row.partial = hints.partial;
-            for name in hints.names {
-                let Some(next) = remaining.checked_sub(name.len() + size_of::<String>()) else {
-                    row.partial = true;
-                    break;
-                };
-                remaining = next;
-                row.names.push(name);
-            }
+            row.partial = hints.partial || accepted < hints.names.len();
+            row.names = hints.names.into_iter().take(accepted).collect();
         }
         rows.push(row);
     }

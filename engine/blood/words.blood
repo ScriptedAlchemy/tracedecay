@@ -112,6 +112,55 @@ pub fn lookup_words(words: [u32], ids: [u32], mut hits: [u8]) -> u32 {
     1
 }
 
+priv fn sift_words(mut words: [u32], root: u64, end: u64) {
+    let i = root
+    while i * 2 + 1 < end {
+        let child = i * 2 + 1
+        let swap = child
+        if child + 1 < end && words[child] < words[child + 1] { swap = child + 1 }
+        if words[i] < words[swap] {
+            let temp = words[i]
+            words[i] = words[swap]
+            words[swap] = temp
+            i = swap
+        } else { return }
+    }
+}
+
+priv fn sort_words(mut words: [u32]) {
+    let len = words.len()
+    if len < 2 { return }
+    let start = len / 2
+    while start > 0 {
+        start -= 1
+        sift_words(mut words, start, len)
+    }
+    let end = len
+    while end > 1 {
+        end -= 1
+        let temp = words[0]
+        words[0] = words[end]
+        words[end] = temp
+        sift_words(mut words, 0u64, end)
+    }
+}
+
+// A missing vocabulary id hides a whole row. The low three evidence bits stay
+// attached to the remapped id, and duplicate entries remain in the row.
+@export("td_translate_words")
+pub fn translate_words(numbers: [u32], mut words: [u32], no_room: u32) -> u32 {
+    for i in 0..words.len() {
+        let word = words[i]
+        let id = (word >> 3).to_u64()
+        if id >= numbers.len() { return 2 }
+        let number = numbers[id]
+        if number == no_room { return 2 }
+        words[i] = number << 3 | (word & 7)
+    }
+    sort_words(mut words)
+    1
+}
+
 @derive(Copy)
 priv struct WordCases {}
 
@@ -150,4 +199,27 @@ test "word budget and unavailable vocabulary refuse incomplete rows" {
     assert !word_capacity(WORD_LIMIT, 1) && !word_capacity(std.u64.MAX, 2)
     assert part_mask(0) == 1 && part_mask(9) == 255
     assert rank_words([8u32], [WordMark { score: 1, parts: 1 }], 1, false) is .None
+}
+
+test "word translation preserves flags and keeps duplicate entries sorted" {
+    let numbers = [7u32, 2u32, 0u32]
+    let words = [1u32 << 3 | 5, 2 << 3 | 3, 0 << 3 | 7, 2 << 3 | 1, 1 << 3 | 5]
+    assert translate_words(numbers, mut words, 99u32) == 1
+    assert words[0] == 1 && words[1] == 3 && words[2] == 21 && words[3] == 21 && words[4] == 63
+}
+
+test "word translation discards rows with bad or unmapped identifiers" {
+    let numbers = [4u32, 99u32]
+    let bad = [0u32 << 3 | 1, 2 << 3 | 3]
+    assert translate_words(numbers, mut bad, 99u32) == 2
+    let missing = [0u32 << 3 | 1, 1 << 3 | 3]
+    assert translate_words(numbers, mut missing, 99u32) == 2
+    let unknown = [9u32 << 3 | 6]
+    assert translate_words([1u32], mut unknown, 99u32) == 2
+}
+
+test "word translation accepts an empty row" {
+    let empty = Vec.new<u32>()
+    assert translate_words(Vec.new<u32>(), mut empty, 99u32) == 1
+    assert empty.len() == 0
 }

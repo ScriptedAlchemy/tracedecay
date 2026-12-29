@@ -32,6 +32,8 @@ unsafe extern "C" {
         result: *mut usize,
         result_len: usize,
     ) -> u32;
+    fn td_seed_buffer(count: u64) -> u64;
+    fn td_free_seeds(address: u64);
     fn td_release_projection(table: *mut u32);
     fn td_join_imports(
         rows: *mut ImportFact,
@@ -458,15 +460,19 @@ impl Rows<'_, '_> {
 
     /// Visit nodes breadth first. A predecessor is kept only for the first
     /// visit, so routes are shortest within the visit budget.
-    pub(crate) fn walk(
+    pub(crate) fn walk<I>(
         &mut self,
-        seeds: impl IntoIterator<Item = Node>,
+        seeds: I,
         depth: u32,
         budget: usize,
         routes: Routes<'_>,
         control: &Control,
-    ) -> Result<Walk> {
-        let seeds = seeds.into_iter().map(Node::key).collect::<Vec<_>>();
+    ) -> Result<Walk>
+    where
+        I: IntoIterator<Item = Node>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let seeds = SeedBuffer::pack(seeds.into_iter())?;
         let tests = match routes {
             Routes::Tests(bits) => bits,
             _ => &[],
@@ -494,8 +500,8 @@ impl Rows<'_, '_> {
         // the cursor borrows the disjoint ID storage during the call.
         let state = blood::checked(unsafe {
             td_walk(
-                seeds.as_ptr(),
-                seeds.len(),
+                seeds.pointer,
+                seeds.len,
                 mode,
                 total,
                 depth,
@@ -526,6 +532,61 @@ impl Rows<'_, '_> {
             _ => return Err(native_error("Blood graph callback failed")),
         };
         Ok(cursor.walk)
+    }
+}
+
+/// One Blood-owned packed seed buffer. Keys are written through raw pointers;
+/// no Rust reference is formed over uninitialized storage.
+struct SeedBuffer {
+    address: u64,
+    pointer: *mut u64,
+    len: usize,
+}
+
+impl SeedBuffer {
+    fn pack(mut seeds: impl ExactSizeIterator<Item = Node>) -> Result<Self> {
+        let len = seeds.len();
+        if len == 0 {
+            return Ok(Self {
+                address: 0,
+                pointer: std::ptr::NonNull::<u64>::dangling().as_ptr(),
+                len: 0,
+            });
+        }
+        let count =
+            u64::try_from(len).map_err(|_| native_error("too many Blood traversal seeds"))?;
+        // SAFETY: the count is the exact remaining length of the iterator.
+        let address = blood::checked(unsafe { td_seed_buffer(count) })?;
+        if address == 0 {
+            return Err(native_error("cannot allocate Blood seed buffer"));
+        }
+        let buffer = Self {
+            address,
+            pointer: address as *mut u64,
+            len,
+        };
+        // ExactSizeIterator is safe to implement, so its length cannot prove memory safety.
+        for position in 0..len {
+            let node = seeds
+                .next()
+                .ok_or_else(|| native_error("missing traversal seed"))?;
+            // SAFETY: Blood allocated len slots and each position is written once.
+            unsafe { buffer.pointer.add(position).write(node.key()) };
+        }
+        if seeds.next().is_some() {
+            return Err(native_error("unexpected traversal seed"));
+        }
+        Ok(buffer)
+    }
+}
+
+impl Drop for SeedBuffer {
+    fn drop(&mut self) {
+        if self.address == 0 {
+            return;
+        }
+        // SAFETY: the buffer still owns the live allocation until this call.
+        unsafe { td_free_seeds(self.address) }
     }
 }
 
