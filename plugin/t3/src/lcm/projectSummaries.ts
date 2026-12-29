@@ -218,20 +218,19 @@ const writeTurn = defineFeatureTask({
       /** Nothing was sent. The turn waits until this thread completes another one or the user starts it. */
       const wait = plan(held(state, id));
       let sentAt = 0;
-      let settingsChangedAt = settings.changedAt;
-      let settingsSavedBy = settings.savedBy;
+      let requestSettings: Pick<Settings, 'changedAt' | 'savedBy'> | undefined = settings;
       let halt: Stop | undefined;
       const now = yield* Clock.currentTimeMillis;
       const took = (usage: Usage, at: number) => sentAt ? [...usage.took, at - sentAt].slice(-keptDurations) : usage.took;
       const currentChoice = (choice: Settings | undefined) =>
-        choice?.optIn === optIn && choice.changedAt === settingsChangedAt && choice.savedBy === settingsSavedBy;
+        choice?.optIn === optIn && choice.changedAt === requestSettings?.changedAt && choice.savedBy === requestSettings.savedBy;
       const halted = (rows: Rows, reason: Stop | undefined, at: number) => reason && currentChoice(rows.settings) && runs(rows.settings)
         ? { settings: { ...rows.settings, stopped: { reason, at: DateTime.formatIso(DateTime.makeUnsafe(at)) } } } : {};
       const stop = Effect.fnUntraced(function* (reason: Stop) {
         const at = yield* Clock.currentTimeMillis;
         yield* commit(id, mutation('stop-'), rows => {
           // This task's own mark goes with the request that T3 refused, so the turn can still be sent later.
-          const { sentBy, ...unsent } = rows.record?.status === 'prepared' ? rows.record : { sentBy: undefined };
+          const { sentBy, sentSettings: _settings, ...unsent } = rows.record?.status === 'prepared' ? rows.record : { sentBy: undefined };
           return { ...(sentBy === claim.taskId && 'status' in unsent && { record: unsent }), usage: { ...rows.usage, took: took(rows.usage, at) }, ...halted(rows, reason, at) };
         });
         return wait;
@@ -241,7 +240,7 @@ const writeTurn = defineFeatureTask({
         const at = yield* Clock.currentTimeMillis;
         yield* commit(id, mutation('skip-'), rows => {
           if (rows.record?.status !== 'prepared') return undefined;
-          const { sentBy: _sent, halved: _halved, leftOut: _leftOut, ...record } = rows.record;
+          const { sentBy: _sent, sentSettings: _settings, halved: _halved, leftOut: _leftOut, ...record } = rows.record;
           const inRow = currentChoice(rows.settings) ? options.inRow : undefined;
           const failedInRow = rows.usage.failedInRow + Number(inRow !== undefined);
           halt = options.stop ?? (failedInRow >= maxFailuresInRow ? inRow : undefined);
@@ -261,7 +260,10 @@ const writeTurn = defineFeatureTask({
       const record = Option.getOrUndefined(decodeSummary((yield* storage.read(collectionId, summaryKey(id))).record?.value));
       if (record?.status !== 'prepared' || record.optIn !== optIn) return plan(done);
       // An earlier attempt sent this request and its answer never arrived. It may have been charged.
-      if (record.sentBy !== undefined) return yield* skip('no-answer', { inRow: 'model-failed' });
+      if (record.sentBy !== undefined) {
+        requestSettings = record.sentSettings;
+        return yield* skip('no-answer', { inRow: 'model-failed' });
+      }
       if (sentLastHour(yield* readProjectUsage(), now) >= settings.hourlyLimit) return wait;
 
       const workspace = yield* workspaceFor(claim.scope);
@@ -288,19 +290,16 @@ const writeTurn = defineFeatureTask({
         Effect.mapError(() => new FeatureGenerationError({ code: 'stale', retryable: false })));
       const reserve = Effect.gen(function* () {
         const at = yield* Clock.currentTimeMillis;
-        let changedAt = settings.changedAt;
-        let savedBy = settings.savedBy;
+        let sentSettings: Pick<Settings, 'changedAt' | 'savedBy'> | undefined;
         const reserved = yield* commit(id, mutation('send-'), ({ record: saved, usage, settings: current }) => {
           if (saved?.status !== 'prepared' || saved.sentBy !== undefined || !runs(current) || current.optIn !== optIn ||
             sentLastHour(usage, at) >= current.hourlyLimit) return undefined;
-          changedAt = current.changedAt;
-          savedBy = current.savedBy;
-          return { record: { ...saved, sentBy: claim.taskId }, usage: { ...usage, sent: [...usage.sent.filter(time => time > at - hourMs), at] } };
+          sentSettings = { changedAt: current.changedAt, ...(current.savedBy !== undefined && { savedBy: current.savedBy }) };
+          return { record: { ...saved, sentBy: claim.taskId, sentSettings }, usage: { ...usage, sent: [...usage.sent.filter(time => time > at - hourMs), at] } };
         });
         if (reserved) {
           sentAt = at;
-          settingsChangedAt = changedAt;
-          settingsSavedBy = savedBy;
+          requestSettings = sentSettings;
         }
         return reserved;
       });
@@ -308,7 +307,7 @@ const writeTurn = defineFeatureTask({
         const at = yield* Clock.currentTimeMillis;
         yield* commit(id, mutation('publish-'), ({ record: saved, usage }) => {
           if (saved?.status !== 'prepared' || saved.sentBy !== claim.taskId) return undefined;
-          const { sentBy: _sent, halved: _halved, leftOut: _leftOut, ...rest } = saved;
+          const { sentBy: _sent, sentSettings: _settings, halved: _halved, leftOut: _leftOut, ...rest } = saved;
           return { record: { ...rest, status: 'published', statements }, usage: { ...usage, took: took(usage, at), failedInRow: 0 } };
         });
       });
@@ -345,7 +344,7 @@ const writeTurn = defineFeatureTask({
         const at = yield* Clock.currentTimeMillis;
         yield* commit(id, mutation('halve-'), ({ record: saved, usage }) => {
           if (saved?.status !== 'prepared' || !first) return undefined;
-          const { sentBy: _sent, ...rest } = saved;
+          const { sentBy: _sent, sentSettings: _settings, ...rest } = saved;
           return retry === 'retry' ? { record: rest } : { record: { ...rest, halved: true, ...(leftOut && { leftOut }), sources: [first, ...others] }, usage: { ...usage, took: took(usage, at) } };
         });
         return once(retry === 'retry' || undefined);
@@ -357,7 +356,7 @@ const writeTurn = defineFeatureTask({
       // Nothing was sent. Remove this task's mark if it got that far.
       yield* commit(id, mutation('unsend-'), ({ record: saved }) => {
         if (saved?.status !== 'prepared' || saved.sentBy !== claim.taskId) return undefined;
-        const { sentBy: _sent, ...rest } = saved;
+        const { sentBy: _sent, sentSettings: _settings, ...rest } = saved;
         return { record: rest };
       });
       if (outcome.state === 'refused') {
