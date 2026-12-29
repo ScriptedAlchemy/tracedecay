@@ -1,12 +1,10 @@
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use napi::bindgen_prelude::{Array, JsObjectValue, Object};
 use napi::{JsString, Result};
 use tracedecay_code_index::chunks::content_digest;
-use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, import_statements};
+use tracedecay_code_index::extract::import_statements;
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::production::{CodeIndexCapturedFileV1, discover_declarations};
 use tracedecay_domain::{
@@ -18,11 +16,12 @@ use tracedecay_domain::{
 use crate::generation::NotRead;
 use crate::{Control, blood, invalid_input, native_error, production_error};
 
+mod admission;
 mod roster;
+pub(crate) use admission::source_files;
 pub(crate) use roster::Roster;
 
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
-const MAX_FILES: u32 = 512;
 const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) struct SourceFile {
@@ -178,57 +177,6 @@ pub(crate) fn validate_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn source_files(
-    files: Array<'_>,
-    retained: Option<Array<'_>>,
-) -> Result<Vec<SourceFile>> {
-    let count = files
-        .len()
-        .saturating_add(retained.as_ref().map_or(0, Array::len));
-    if count > MAX_FILES {
-        return Err(invalid_input("source roster exceeds 512 files"));
-    }
-    let mut total = 0;
-    let mut paths = BTreeSet::new();
-    let mut source = Vec::with_capacity(count as usize);
-    for (files, reuse) in [(Some(files), false), (retained, true)] {
-        let Some(files) = files else { continue };
-        for index in 0..files.len() {
-            let row = files
-                .get::<Object<'_>>(index)?
-                .ok_or_else(|| invalid_input("source roster contains a missing row"))?;
-            let path = owned_string(row.get_named_property("path")?, MAX_PATH_BYTES)?;
-            validate_path(&path)?;
-            if !paths.insert(path.clone()) {
-                return Err(invalid_input("source roster contains a duplicate path"));
-            }
-            let input = if reuse {
-                let digest = owned_string(row.get_named_property("digest")?, 71)?;
-                SourceInput::Retained(ContentDigest::new(digest).map_err(invalid_input)?)
-            } else {
-                let text = row.get_named_property::<JsString<'_>>("source")?;
-                let bytes = text.utf8_len()?;
-                if bytes > MAX_EXTRACTION_SOURCE_BYTES {
-                    SourceInput::TooLarge
-                } else {
-                    total += bytes;
-                    if total > MAX_SOURCE_BYTES {
-                        return Err(invalid_input("source exceeds the 8 MiB roster limit"));
-                    }
-                    SourceInput::Read(text.into_utf8()?.into_owned()?)
-                }
-            };
-            source.push(SourceFile {
-                path,
-                input,
-                path_rank: row.get_named_property("pathRank")?,
-            });
-        }
-    }
-    source.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    Ok(source)
-}
-
 pub(crate) fn capture(
     files: Vec<SourceFile>,
     previous: Option<&Roster>,
@@ -246,55 +194,12 @@ pub(crate) fn capture(
         )
         .map_err(native_error)?,
     );
-    let registry = StaticLanguageRegistry::new();
-    let mut not_read = Vec::new();
-    let mut roster = Vec::with_capacity(files.len());
-    let mut prepared = Roster::new(files.len())?;
-    for (
-        index,
-        SourceFile {
-            path,
-            input,
-            path_rank,
-        },
-    ) in files.into_iter().enumerate()
-    {
-        control.checkpoint()?;
-        let rank = path_rank.unwrap_or(index as u32);
-        let prior = previous.and_then(|files| files.get(&path));
-        let row = match input {
-            SourceInput::TooLarge => {
-                not_read.push(NotRead {
-                    path,
-                    reason: "source exceeds the 1 MiB file limit".to_owned(),
-                });
-                continue;
-            }
-            SourceInput::Read(source) => {
-                let Some(row) =
-                    prepare(&path, source, rank, &repository, &registry, &mut not_read)?
-                else {
-                    continue;
-                };
-                row
-            }
-            SourceInput::Retained(digest) => PreparedFile {
-                rank,
-                ..prior
-                    .filter(|file| file.digest == digest)
-                    .cloned()
-                    .ok_or_else(|| {
-                        invalid_input("retained path and digest do not match the active generation")
-                    })?
-            },
-        };
-        let identical = prior.is_some_and(|old| old.file == row.file);
-        roster.push(row.file.clone());
-        prepared.push(row, identical)?;
-    }
-    if not_read.is_empty() && !prepared.readable() {
-        return Err(invalid_input("the source roster has no admissible files"));
-    }
+    let (prepared, not_read) = admission::prepare_sources(files, previous, &repository, control)?;
+    let roster = prepared
+        .rows()
+        .iter()
+        .map(|row| row.file.clone())
+        .collect::<Vec<_>>();
     let identity = canonical_sha256(&("node.source-roster.v2", &roster)).map_err(native_error)?;
     Ok(Capture {
         not_read,

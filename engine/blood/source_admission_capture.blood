@@ -1,0 +1,105 @@
+namespace engine
+
+// Capture walks the admitted roster in its canonical order. The previous
+// generation used the same order, so one cursor finds every prior file.
+@repr(C) @derive(Copy)
+pub struct SourceInput {
+    kind: u32
+    rank: u32
+    ranked: bool
+}
+
+extern service CaptureProvider {
+    @indirect priv fn check(callback: u64, context: u64) -> u32;
+    @indirect priv fn compare(callback: u64, context: u64, field: u32, file: u64, prior: u64) -> u32;
+    @indirect priv fn materialize(callback: u64, context: u64, kind: u32, file: u64, prior: u64, rank: u32) -> u32;
+    @indirect priv fn commit(callback: u64, context: u64, identical: bool) -> u32;
+}
+
+// Logical paths have an order. A digest or a snapshot record is only equal
+// or different, reported as FIELD_EQUAL or FIELD_BEFORE.
+priv const PATH_FIELD: u32 = 1
+priv const DIGEST_FIELD: u32 = 2
+priv const RECORD_FIELD: u32 = 3
+
+priv const FIELD_BEFORE: u32 = 1
+priv const FIELD_EQUAL: u32 = 2
+priv const FIELD_AFTER: u32 = 3
+
+// A materialized record waits in the provider until its commit. An unread file
+// has already been reported there and occupies no prepared slot.
+priv const SOURCE_READY: u32 = 1
+priv const SOURCE_UNREAD: u32 = 2
+
+@derive(Copy, Eq)
+priv enum CaptureResult { Complete, Refused, Stale, Empty }
+
+// Commit returns 2 once the prepared roster holds a readable file, 1 before
+// that and 0 on refusal. The roster remains the authority for that count.
+priv fn capture_sources(inputs: [SourceInput], prior: u64, check: () -> bool,
+                        compare: (u32, u64, u64) -> u32,
+                        materialize: (u32, u64, u64, u32) -> u32,
+                        commit: bool -> u32) -> CaptureResult {
+    let cursor = 0u64
+    let unread = false
+    let readable = false
+    for file in 0..inputs.len() {
+        if !check() { return .Refused }
+        let input = inputs[file]
+        if input.kind < SOURCE_NEW || input.kind > SOURCE_RETAINED { return .Refused }
+        let rank = if input.ranked { input.rank } else { file.to_u32() }
+        let matched = false
+        while cursor < prior && !matched {
+            let side = compare(PATH_FIELD, file, cursor)
+            if side == FIELD_BEFORE { break }
+            if side == FIELD_EQUAL { matched = true }
+            else if side == FIELD_AFTER { cursor += 1 }
+            else { return .Refused }
+        }
+        if input.kind == SOURCE_RETAINED {
+            if !matched { return .Stale }
+            let digest = compare(DIGEST_FIELD, file, cursor)
+            if digest == FIELD_BEFORE { return .Stale }
+            if digest != FIELD_EQUAL { return .Refused }
+        }
+        let status = materialize(input.kind, file, cursor, rank)
+        if status == SOURCE_UNREAD && input.kind != SOURCE_RETAINED {
+            unread = true
+            continue
+        }
+        if status != SOURCE_READY || input.kind == SOURCE_OVERSIZED { return .Refused }
+        // A retained record is a copy of its prior file and needs no comparison.
+        let identical = input.kind == SOURCE_RETAINED
+        if !identical && matched {
+            let record = compare(RECORD_FIELD, file, cursor)
+            if record != FIELD_BEFORE && record != FIELD_EQUAL { return .Refused }
+            identical = record == FIELD_EQUAL
+        }
+        let total = commit(identical)
+        if total != 1 && total != 2 { return .Refused }
+        readable = total == 2
+    }
+    if !unread && !readable { return .Empty }
+    .Complete
+}
+
+@export("td_capture_sources")
+pub fn source_capture(inputs: [SourceInput], prior: u64, context: u64, check: u64,
+                      compare: u64, materialize: u64, commit: u64) -> u32 {
+    if context == 0 || inputs.len() > SOURCE_FILES { return 0 }
+    provide { std.Unsafe } {
+        provide { CaptureProvider } {
+            let result = capture_sources(inputs, prior,
+                { => CaptureProvider.check(check, context) == 1 },
+                { field, file, at => CaptureProvider.compare(compare, context, field, file, at) },
+                { kind, file, at, rank => CaptureProvider.materialize(materialize, context, kind, file, at, rank) },
+                { identical => CaptureProvider.commit(commit, context, identical) })
+            match result {
+                .Refused => 0,
+                .Complete => 1,
+                .Stale => 2,
+                .Empty => 3,
+            }
+        }
+    }
+}

@@ -1,0 +1,129 @@
+namespace engine
+
+// The host lends one validated path and one measured source at a time. Blood
+// keeps a single ordered index of accepted paths. It rejects duplicates before
+// any associated source is read and gives the roster its canonical byte order.
+@derive(Copy)
+priv struct SourcePath {
+    address: u64
+    length: u64
+    input: u64
+}
+
+@derive(Copy)
+priv struct SourceLimits {
+    files: u64
+    file: u64
+    roster: u64
+}
+
+priv const SOURCE_FILES: u64 = 512
+
+// The host stores a kind with each accepted file and lends it back at capture.
+priv const SOURCE_NEW: u32 = 1
+priv const SOURCE_OVERSIZED: u32 = 2
+priv const SOURCE_RETAINED: u32 = 3
+
+@derive(Copy, Eq)
+priv enum SourceAdmission { Complete, Refused, FileLimit, Duplicate, RosterLimit }
+
+extern service SourceProvider {
+    @indirect priv fn load(callback: u64, context: u64, retained: bool, index: u64, mut path: [u64]) -> u32;
+    @indirect priv fn measure(callback: u64, context: u64) -> u64;
+    @indirect priv fn accept(callback: u64, context: u64, kind: u32) -> u32;
+    @indirect priv fn place(callback: u64, context: u64, input: u64) -> u32;
+}
+
+priv fn path_order(a: SourcePath, b: SourcePath) -> Ordering needs { std.Unsafe } {
+    let left = std.ffi.Ptr.from_raw<u8>(a.address)
+    let right = std.ffi.Ptr.from_raw<u8>(b.address)
+    for i in 0..std.num.min(a.length, b.length) {
+        let x = left.read_at(i)
+        let y = right.read_at(i)
+        if x != y { return x.cmp(y) }
+    }
+    a.length.cmp(b.length)
+}
+
+// An oversized file is listed without its bytes and leaves the budget alone.
+// None means the file fits by itself but not in what remains of the roster.
+priv fn charge_source(remaining: u64, bytes: u64, limit: u64) -> Option<u64>
+ensures { left => (left ?? 0) <= remaining }
+{
+    if bytes > limit { return .Some(remaining) }
+    if bytes > remaining { return .None }
+    .Some(remaining - bytes)
+}
+
+// The first accepted path that does not sort before this one. Blood 0.0.25
+// cannot forward a callback through std.slice.partition_point's predicate.
+priv fn path_slot(ordered: [SourcePath], path: SourcePath, order: (SourcePath, SourcePath) -> Ordering) -> u64
+ensures { at => at <= ordered.len() }
+{
+    let low = 0u64
+    let high = ordered.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if order(ordered[middle], path) == .Less { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+// Every accepted input keeps its arrival ordinal until the whole roster is
+// valid. Any refusal stops the walk, so a later row is never read.
+priv fn admit_sources(fresh: u64, retained: u64, limits: SourceLimits,
+                      load: (bool, u64, mut [u64]) -> bool, measure: () -> u64,
+                      accept: u32 -> bool, order: (SourcePath, SourcePath) -> Ordering,
+                      place: u64 -> bool) -> SourceAdmission {
+    if fresh > limits.files || retained > limits.files - fresh { return .FileLimit }
+    let ordered = Vec.new<SourcePath>()
+    let remaining = limits.roster
+    let span = [0u64; 2]
+    for input in 0..(fresh + retained) {
+        let reuse = input >= fresh
+        let index = if reuse { input - fresh } else { input }
+        if !load(reuse, index, mut span) { return .Refused }
+        let path = SourcePath { address: span[0], length: span[1], input }
+        if path.address == 0 || path.length == 0 { return .Refused }
+        let at = path_slot(ordered, path, order)
+        if at < ordered.len() && order(ordered[at], path) == .Equal { return .Duplicate }
+        let kind = SOURCE_RETAINED
+        if !reuse {
+            let bytes = measure()
+            if bytes == std.u64.MAX { return .Refused }
+            let .Some(left) = charge_source(remaining, bytes, limits.file) else { return .RosterLimit }
+            remaining = left
+            kind = if bytes > limits.file { SOURCE_OVERSIZED } else { SOURCE_NEW }
+        }
+        if !accept(kind) { return .Refused }
+        if (try ordered.insert_copy(at, path)).is_err() { return .Refused }
+    }
+    for row in ordered {
+        if !place(row.input) { return .Refused }
+    }
+    .Complete
+}
+
+@export("td_admit_sources")
+pub fn source_roster(fresh: u64, retained: u64, file_limit: u64, roster_limit: u64, context: u64,
+                     load: u64, measure: u64, accept: u64, place: u64) -> u32 {
+    if context == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { SourceProvider } {
+            let limits = SourceLimits { files: SOURCE_FILES, file: file_limit, roster: roster_limit }
+            let result = admit_sources(fresh, retained, limits,
+                { reuse, index, mut path => SourceProvider.load(load, context, reuse, index, mut path) == 1 },
+                { => SourceProvider.measure(measure, context) },
+                { kind => SourceProvider.accept(accept, context, kind) == 1 },
+                { a, b => path_order(a, b) },
+                { input => SourceProvider.place(place, context, input) == 1 })
+            match result {
+                .Refused => 0,
+                .Complete => 1,
+                .FileLimit => 2,
+                .Duplicate => 3,
+                .RosterLimit => 4,
+            }
+        }
+    }
+}

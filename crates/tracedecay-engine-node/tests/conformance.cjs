@@ -881,6 +881,22 @@ test('retained TypeScript bindings refer to their own parser statement after tar
   assert.ok(second.targetSymbol);
 });
 
+test('source admission rejects duplicate paths before reading their payload', t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'src/duplicate.ts';
+  const first = { path, source: 'export function first() {}' };
+  let reads = 0;
+  const duplicate = {
+    path,
+    get source() { reads++; return first.source; },
+    get digest() { reads++; return digest(first.source); },
+  };
+  assert.throws(() => engine.index([first, duplicate]), /duplicate path/);
+  assert.throws(() => engine.indexRetained([first], [duplicate]), /duplicate path/);
+  assert.equal(reads, 0);
+});
+
 test('retained indexing matches a full rebuild and rejects an invalid or cancelled replacement', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   const other = new CodeEngine('fixture.project', 'other.worktree');
