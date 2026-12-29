@@ -295,6 +295,9 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   }
   const scan = (candidates, enough, phase) => parse =>
     discover(root, candidates, retained?.declarations, editorDocuments, parse, parse && unfinished, enough, phase, own);
+  // In a large checkout a walk only has to find where it starts. One sample of a small one is all it sees, so that
+  // sample needs the manifests and the files that use the declaration under another name too.
+  const only = terms?.only || (terms?.walks && paths.size > sample.context.files);
   let words, searched = false, waiting;
   if (terms?.literals?.length && !visiblePaths && paths.size > sample.context.files) {
     // A question that T3 cancels loses what it read. One that ends by itself keeps it.
@@ -440,7 +443,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   // Once the sample has a file that seems to declare the name, files that do not hold it add nothing.
   let declared = false;
   const noteDeclaration = Effect.fn(function* (path) {
-    if (declared || !terms?.only || !hints.declarations?.has(path)) return;
+    if (declared || !only || !hints.declarations?.has(path)) return;
     // A file that belongs to another checkout is dropped below.
     declared = !own || (yield* own([{ path }])).length > 0;
   });
@@ -454,7 +457,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     ? undefined : retained?.sourceStamps?.get(name);
   let prefetched = new Map(), holding = -1;
   // Files that do not hold the name are only read when no other declares it.
-  const filler = terms?.only ? candidates.findIndex(row => row.priority === 4) : -1;
+  const filler = only ? candidates.findIndex(row => row.priority === 4) : -1;
   for (const [at, { name, priority, tier }] of candidates.entries()) {
     if (editorDocuments?.has(name)) { yield* noteDeclaration(name); continue; }
     const relevant = priority < 4;
@@ -498,7 +501,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   }
   // The resolver places an import of another package or an alias by these files. They come
   // after the sources, so they displace none. A search or a map would show their keys as declarations.
-  if (!placeExtensions && !visiblePaths && !terms?.search && !terms?.only) {
+  if (!placeExtensions && !visiblePaths && !terms?.search && !only) {
     const sampled = [...files.map(file => file.path), ...[...editorDocuments?.keys() ?? []].filter(name => paths.has(name))];
     const found = [...new Set(sampled.flatMap(name => manifestsFor(name, listed)))].filter(name => !paths.has(name) && logicalPath(name));
     for (const name of found) paths.add(name);

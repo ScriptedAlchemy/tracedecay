@@ -31,3 +31,5 @@ plugin/t3/test/code/hostedSearch.test.ts
 plugin/t3/test/code/largeCheckout.test.ts
 plugin/t3/test/code/usesNamed.test.ts
 plugin/t3/test/memory/citedFiles.test.ts
+plugin/t3/test/code/nativeSelector.test.ts
+plugin/t3/test/code/projectCode.test.ts
