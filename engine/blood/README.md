@@ -21,6 +21,23 @@ the MSVC toolchain and Windows SDK. Linux with LLVM can cross-build the
 archive with `bazel build //engine/blood:windows_archive`. Only a Windows
 build can verify the final link and run the Node tests on that platform.
 
+## Comparing generation builds
+
+After building the addon, run this command once per revision with the same
+Bazel configuration, machine and Node version.
+
+```sh
+TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
+  node crates/tracedecay-engine-node/tests/support/generation-benchmark.cjs
+```
+
+Each fresh engine indexes 96 TypeScript files, resolves imports and finds
+the callers of the first function. Compare the output hashes first. Only the
+generation ID is normalized. Timings are in milliseconds for the three calls
+together, with one warmup and three measured iterations. Peak RSS includes
+Node, the warmup and JSON serialization. Small differences between runs can
+reflect machine load or allocator behavior.
+
 ## Ownership
 
 The [Node bridge](../../crates/tracedecay-engine-node/src/blood.rs) holds
