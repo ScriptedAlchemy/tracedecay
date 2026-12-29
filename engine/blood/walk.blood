@@ -1,7 +1,8 @@
 namespace engine
 
-@repr(C) @derive(Copy)
-pub struct WalkRequest {
+// The planned walk. Only traversal planning derives one from host input.
+@derive(Copy)
+priv struct WalkRequest {
     mode: u32
     depth: u32
     budget: u64
@@ -71,41 +72,24 @@ priv fn report_walk(kind: Report, q: WalkRequest, seen: Map<u64, Discovery>, tru
 }
 
 @export("td_walk")
-pub fn walk(q: WalkRequest, seeds: [u64], tests: [u64], base: u64, offsets: [u64], mut ids: [u64],
+pub fn walk(input: WalkInput, graph: GraphState, tests: [u64], base: u64, offsets: [u64], mut ids: [u64],
             pairs: [u64], selected: [u32], imports: [ImportLink], anchors: [Anchor],
-            context: u64, compare: u64, check: u64, finish: u64) -> u32 {
-    let kind: Report = match q.mode {
-        0 => .Edges,
-        1 => .Reach,
-        2 => .Names,
-        3 => .Tests,
-        4 => .Path,
-        5 => .Impact,
-        6 => .Dependencies,
-        _ => return 0,
-    }
-    if (kind == .Dependencies || kind == .Tests) && seeds.len() != 1 { return 0 }
+            context: u64, fill: u64, describe: u64, compare: u64, check: u64, finish: u64) -> u32 {
+    let .Some(kind) = report_kind(input.report) else { return 0 }
+    let .Some(q) = plan_walk(kind, input, graph) else { return 0 }
     provide { std.Unsafe } {
         provide { Graph } {
+            let seeds = Vec.filled(input.seeds, 0u64)
+            if input.seeds != 0 && Graph.seeds(fill, context, mut seeds) != 1 { return 0 }
             let edges = Vec.new<u64>()
             let links = Vec.new<Dependency>()
             let seen = Map.new<u64, Discovery>()
             let state = traverse(seeds, q.depth, q.budget, q.stop, base, offsets, mut ids,
                 { mut row =>
-                    if Graph.check(check, context) == 0 { return 0 }
-                    let valid = true
-                    row.sort_by { left, right =>
-                        match Graph.compare(compare, context, left, right) {
-                            1 => .Less,
-                            2 => .Equal,
-                            3 => .Greater,
-                            _ => {
-                                valid = false
-                                .Equal
-                            },
-                        }
-                    }
-                    if valid { 1 } else { 0 }
+                    order_row(mut row, pairs, selected, imports, anchors,
+                        { mut batch => Graph.describe(describe, context, mut batch) },
+                        { left, right => Graph.compare(compare, context, left, right) },
+                        { => Graph.check(check, context) })
                 },
                 { id, mut evidence =>
                     if Graph.check(check, context) == 0 { return 0 }
@@ -124,16 +108,13 @@ pub fn walk(q: WalkRequest, seeds: [u64], tests: [u64], base: u64, offsets: [u64
                 kept = dependency_order(seeds[0], links, anchors, mut edges, { => Graph.check(check, context) })
                 if kept > edges.len() { return 0 }
             }
-            let first = 0u64
-            let last = 0u64
-            if kind == .Tests && seeds[0] >= base && offsets.len() > 0 && seeds[0] - base < offsets.len() - 1 {
-                first = offsets[seeds[0] - base]
-                last = offsets[seeds[0] - base + 1]
-            }
-            report_walk(kind, q, seen, state == 2 || q.total > q.budget, tests, edges[0..kept], ids[first..last],
+            // The first row of a test walk doubles as the direct callers.
+            let direct = RowSpan { start: 0, end: 0 }
+            if kind == .Tests { direct = row_span(seeds[0], base, offsets) ?? direct }
+            report_walk(kind, q, seen, state == 2 || q.total > q.budget, tests, edges[0..kept], ids[direct.start..direct.end],
                 { => Graph.check(check, context) },
-                { cut, count, visits, followed, routes, steps, direct =>
-                    Graph.finish(finish, context, cut, count, visits, followed, routes, steps, direct)
+                { cut, count, visits, followed, routes, steps, callers =>
+                    Graph.finish(finish, context, cut, count, visits, followed, routes, steps, callers)
                 })
         }
     }

@@ -1,0 +1,200 @@
+namespace engine
+
+// Two edges share one endpoint. Six bits per edge vary its class, file rank,
+// evidence offset, declaration offset, declaration name and authority. The
+// file with the lower ordinal has the higher rank, so path order alone fails.
+@derive(Copy)
+priv struct EdgeOrders {}
+
+impl verify.Model<u64, u64> for EdgeOrders {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..12 {
+            if !present(state, bit) { out.push(1u64 << bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state | action) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        for incoming in [false, true] {
+            if !correct_edge_order(state, incoming) {
+                broken.push(verify.FailureId.invariant("edge order", .Custom("row differs from packed source order")))
+            }
+        }
+    }
+}
+
+priv fn edge_bit(state: u64, edge: u64, bit: u64) -> u64 { (state >> (edge * 6 + bit)) & 1 }
+
+// Pack the documented precedence into one integer. An importing file has no
+// declaration, and an import has no authority.
+priv fn packed_edge(state: u64, edge: u64, incoming: bool) -> u64 {
+    let imported = edge_bit(state, edge, 0)
+    let rank = edge_bit(state, edge, 1)
+    let site = edge_bit(state, edge, 2)
+    let named = !incoming || imported == 0
+    let offset = if named { edge_bit(state, edge, 3) } else { 0u64 }
+    let name = if named { edge_bit(state, edge, 4) } else { 0u64 }
+    let authority = if imported == 0 { edge_bit(state, edge, 5) } else { 0u64 }
+    if incoming {
+        return imported * 32 + rank * 16 + site * 8 + offset * 4 + name * 2 + authority
+    }
+    imported * 32 + site * 16 + authority * 8 + rank * 4 + offset * 2 + name
+}
+
+priv fn sample_rank(node: u64, anchors: [Anchor]) -> u32 {
+    if file_key(node, anchors) == 1 { 1 } else { 0 }
+}
+
+priv fn correct_edge_order(state: u64, incoming: bool) -> bool {
+    // Symbols 0 and 1 vary. Symbol 2 and its file are the shared endpoint.
+    let anchors = [empty_anchor(); 3]
+    let pairs = [0u64; 2]
+    for i in 0..2 {
+        anchors[i].file_slot = if edge_bit(state, i, 1) == 1 { 1 } else { 2 }
+        anchors[i].start = edge_bit(state, i, 3).to_u32()
+        anchors[i].end = 9
+        pairs[i] = if incoming { (i + 1) | (3u64 << 32) } else { 3u64 | ((i + 1) << 32) }
+    }
+    anchors[2].file_slot = 3
+    let selected = Vec.new<u32>()
+    let imports = Vec.new<ImportLink>()
+    let owners = Vec.new<u64>()
+    for i in 0..2 {
+        if edge_bit(state, i, 0) == 0 {
+            selected.push(i.to_u32())
+            owners.push(i)
+        }
+    }
+    for i in 0..2 {
+        if edge_bit(state, i, 0) == 1 {
+            let file = if edge_bit(state, i, 1) == 1 { 1u64 } else { 3u64 }
+            imports.push(ImportLink { source: if incoming { file } else { 5 }, target: if incoming { 4 } else { i * 2 },
+                ordinal: i, start: 0, forwards: false, named: true })
+            owners.push(i)
+        }
+    }
+    let first = if packed_edge(state, owners[0], incoming) <= packed_edge(state, owners[1], incoming) { 0u64 } else { 1u64 }
+    for flipped in 0..2 {
+        let ids = [flipped, 1 - flipped]
+        let status = order_row(mut ids, pairs, selected, imports, anchors,
+            { mut rows =>
+                for i in 0..rows.len() {
+                    let edge = rows[i].ordinal
+                    rows[i].start = edge_bit(state, edge, 2)
+                    rows[i].end = rows[i].start
+                    rows[i].source_rank = sample_rank(rows[i].source, anchors)
+                    rows[i].target_rank = sample_rank(rows[i].target, anchors)
+                    if !rows[i].imported { rows[i].authority = edge_bit(state, edge, 5).to_u32() }
+                }
+                1
+            },
+            { left, right =>
+                if left > 1 || right > 1 { return 0 }
+                compare_value(edge_bit(state, left, 4), edge_bit(state, right, 4))
+            }, { => 1 })
+        if status != 1 || ids[0] != first || ids[1] != 1 - first { return false }
+    }
+    true
+}
+
+test "evidence order matches packed precedence for every pair of edges" {
+    let space = verify.spec<EdgeOrders, u64, u64>(EdgeOrders {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 4096
+}
+
+// Equal ranks fall back to the sealed path order. A symbol without an anchor
+// precedes every file, as published impact graphs can contain one.
+test "places order missing anchors, ranks and then file ordinals" {
+    let anchors = [empty_anchor(); 3]
+    anchors[1].file_slot = 2
+    anchors[2].file_slot = 1
+    assert compare_place(0, 9, 2, 0, anchors) == 1
+    assert compare_place(2, 0, 0, 9, anchors) == 3
+    assert compare_place(2, 5, 4, 5, anchors) == 3
+    assert compare_place(2, 4, 4, 5, anchors) == 1
+    assert compare_place(3, 5, 2, 5, anchors) == 2
+    assert compare_declaration(3, 2, anchors) == 1
+    assert compare_declaration(2, 3, anchors) == 3
+}
+
+// Stop at each provider call. A partial order must never reach the row that
+// later walks share.
+test "a refused or interrupted order leaves the shared row untouched" {
+    let anchors = [empty_anchor(); 3]
+    for i in 0..3 { anchors[i].file_slot = 1 }
+    let pairs = [0x300000002u64, 0x300000001]
+    let imports = Vec.new<ImportLink>()
+    for failure in 0..5 {
+        let checks = 0u64
+        let ids = [0u64, 1]
+        let status = order_row(mut ids, pairs, [0u32, 1], imports, anchors,
+            { mut _rows => if failure == 3 { 0 } else { 1 } },
+            { left, right => if failure == 4 { 0 } else { compare_value(left, right) } },
+            { =>
+                checks += 1
+                if checks == failure { 0 } else { 1 }
+            })
+        let complete = failure == 0
+        assert status == (if complete { 1 } else { 0 })
+        assert ids[0] == (if complete { 1u64 } else { 0u64 })
+        assert ids[1] == (if complete { 0u64 } else { 1u64 })
+    }
+    let broken = [0u64, 7]
+    assert order_row(mut broken, pairs, [0u32, 1], imports, anchors,
+        { mut _rows => 1 }, { _, _ => 2 }, { => 1 }) == 0
+    assert broken[0] == 0 && broken[1] == 7
+}
+
+priv fn closed_state() -> GraphState {
+    GraphState { selected: 0, selected_count: 0, imports: 0, import_count: 0,
+        member_source: 0, member_target: 0, incoming: false, dependencies: false }
+}
+
+test "walk planning separates seed totals, path targets and single seed reports" {
+    let graph = closed_state()
+    graph.incoming = true
+    graph.dependencies = true
+    for code in 0..8 {
+        for seeds in 0..3 {
+            let input = WalkInput { report: code.to_u32(), depth: 2, budget: 5, seeds, argument: 7 }
+            let .Some(kind) = report_kind(input.report) else {
+                assert code == 7
+                continue
+            }
+            let single = code == 3 || code == 6
+            let .Some(q) = plan_walk(kind, input, graph) else {
+                assert single && seeds != 1
+                continue
+            }
+            assert !single || seeds == 1
+            assert q.total == (if code == 1 || code == 2 { 7u64 } else { 0u64 })
+            assert q.stop == (if code == 4 { 7u64 } else { std.u64.MAX })
+            assert q.depth == 2 && q.budget == 5 && q.incoming && q.follow_imports
+        }
+    }
+    let oversized = WalkInput { report: 0, depth: 1, budget: 1, seeds: std.u64.MAX, argument: 0 }
+    assert plan_walk(.Edges, oversized, graph) is .None
+}
+
+// An empty generation never reaches a host callback.
+test "graph state records membership, refuses a second table and closes twice" {
+    let pairs = Vec.new<u64>()
+    let classes = Vec.new<u8>()
+    let anchors = [empty_anchor(); 2]
+    anchors[1].file_slot = 3
+    let view = GraphView { near: 0, reference: 2, kind: 3, incoming: true, anchored: true }
+    let graph = closed_state()
+    assert open_graph(view, pairs, classes, anchors, 0, 0, mut graph) == 1
+    assert graph.selected == 0 && graph.selected_count == 0
+    assert graph.member_source == 5 && graph.member_target == 2
+    assert graph.incoming && graph.dependencies
+    close_graph(mut graph)
+    close_graph(mut graph)
+    assert graph.selected == 0 && graph.imports == 0
+    let occupied = closed_state()
+    occupied.imports = 8
+    assert open_graph(view, pairs, classes, anchors, 0, 0, mut occupied) == 0
+    assert attach_imports(mut occupied, 0, 0, 0, anchors, false, 0, 0) == 3
+    assert occupied.imports == 8 && occupied.member_source == 0
+}

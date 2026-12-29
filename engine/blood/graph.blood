@@ -2,6 +2,8 @@ namespace engine
 
 extern service Graph {
     @indirect priv fn query(callback: u64, context: u64, base: u64, offsets: [u64], mut ids: [u64]) -> u32;
+    @indirect priv fn seeds(callback: u64, context: u64, mut keys: [u64]) -> u32;
+    @indirect priv fn describe(callback: u64, context: u64, mut rows: [EdgeKey]) -> u32;
     @indirect priv fn check(callback: u64, context: u64) -> u32;
     @indirect priv fn compare(callback: u64, context: u64, left: u64, right: u64) -> u32;
     @indirect priv fn finish(callback: u64, context: u64, truncated: bool, count: u64,
@@ -70,22 +72,26 @@ priv fn build_rows(count: u64, supply: (mut [u64]) -> u32, check: () -> u32) -> 
     .Some(Adjacency { base, offsets: move offsets, ids: move ids })
 }
 
+@derive(Copy)
+priv struct RowSpan { start: u64, end: u64 }
+
+// A node outside the directory has no evidence.
+priv fn row_span(node: u64, base: u64, offsets: [u64]) -> Option<RowSpan> {
+    if offsets.len() == 0 || node < base || node - base >= offsets.len() - 1 { return .None }
+    .Some(RowSpan { start: offsets[node - base], end: offsets[node - base + 1] })
+}
+
 @export("td_graph_query")
-pub fn graph_query(pairs: [u64], selected: [u32], incoming: bool, imports: [ImportLink], context: u64, check: u64, query: u64) -> u32 {
+pub fn graph_query(graph: GraphState, pairs: [u64], selected: [u32], imports: [ImportLink],
+                   context: u64, check: u64, query: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph } {
-            let count = selected.len() + imports.len()
-            let .Some(rows) = build_rows(count,
+            let .Some(rows) = build_rows(selected.len() + imports.len(),
                 { mut keys =>
-                    for i in 0..selected.len() {
+                    for i in 0..keys.len() {
                         if i % 1024 == 0 && Graph.check(check, context) == 0 { return 0 }
-                        let pair = pairs[selected[i].to_u64()]
-                        let slot = if incoming { pair >> 32 } else { pair & 0xffffffffu64 }
-                        keys[i] = (slot - 1) << 1
-                    }
-                    for i in 0..imports.len() {
-                        if i % 1024 == 0 && Graph.check(check, context) == 0 { return 0 }
-                        keys[selected.len() + i] = if incoming { imports[i].target } else { imports[i].source }
+                        let .Some(link) = evidence_link(i, pairs, selected, imports) else { return 0 }
+                        keys[i] = if graph.incoming { link.target } else { link.source }
                     }
                     1
                 },
@@ -136,13 +142,12 @@ ensures { r => r <= 2 }
         if start == end { break }
         for i in start..end {
             let near = seen.keys_view()[i]
-            if offsets.len() == 0 || near < base || near - base >= offsets.len() - 1 {
+            let .Some(row) = row_span(near, base, offsets) else {
                 if check() == 0 { return 0 }
                 continue
             }
-            let row = near - base
-            let first = offsets[row]
-            let last = offsets[row + 1]
+            let first = row.start
+            let last = row.end
             if first > last || last > ids.len() || order(mut ids[first..last]) == 0 { return 0 }
             for position in first..last {
                 let state = edge(ids[position], mut evidence)

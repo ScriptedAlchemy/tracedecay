@@ -1,0 +1,114 @@
+namespace engine
+
+// One graph view over a sealed generation. The bridge stores this record
+// between calls. Blood fills it, extends it with imports and releases both
+// tables. Membership holds node keys, and a zero source means none. File
+// keys are odd, so zero can never name a file.
+@repr(C) @derive(Copy)
+pub struct GraphState {
+    selected: u64
+    selected_count: u64
+    imports: u64
+    import_count: u64
+    member_source: u64
+    member_target: u64
+    incoming: bool
+    dependencies: bool
+}
+
+@export("td_open_graph")
+pub fn open_graph(view: GraphView, pairs: [u64], classes: [u8], anchors: [Anchor],
+                  context: u64, check: u64, mut graph: GraphState) -> u32 {
+    if graph.selected != 0 || graph.imports != 0 { return 0 }
+    let table = [0u64; 4]
+    let status = provide { std.Unsafe } {
+        provide { Graph, ProjectionMemory } {
+            project([view], pairs, classes, anchors, context, check, mut table)
+        }
+    }
+    if status != 1 { return status }
+    graph.selected = table[0]
+    graph.selected_count = table[1]
+    graph.dependencies = table[2] == 1
+    graph.incoming = view.incoming
+    if table[3] != 0 {
+        graph.member_source = (table[3] - 1) * 2 + 1
+        graph.member_target = (view.reference - 1) * 2
+    }
+    1
+}
+
+// A graph adopts at most one import table, and only a complete one.
+@export("td_attach_imports")
+pub fn attach_imports(mut graph: GraphState, length: u64, provider: u64, fill: u64, anchors: [Anchor],
+                      modules: bool, context: u64, check: u64) -> u32 {
+    if graph.imports != 0 { return 3 }
+    let table = [0u64; 2]
+    let status = provide { std.Unsafe } {
+        provide { Graph, ImportMemory, ImportProvider } {
+            import_projection(length, provider, fill, anchors, modules, context, check, mut table)
+        }
+    }
+    if status == 1 {
+        graph.imports = table[0]
+        graph.import_count = table[1]
+    }
+    status
+}
+
+// Detach before releasing so that a repeated close finds no table.
+@export("td_close_graph")
+pub fn close_graph(mut graph: GraphState) {
+    let selected = graph.selected
+    let imports = graph.imports
+    graph.selected = 0
+    graph.selected_count = 0
+    graph.imports = 0
+    graph.import_count = 0
+    provide { std.Unsafe } {
+        provide { ImportMemory, ProjectionMemory } {
+            if imports != 0 { ImportMemory.release(std.ffi.MutPtr.from_raw<ImportLink>(imports)) }
+            if selected != 0 { ProjectionMemory.release(std.ffi.MutPtr.from_raw<u32>(selected)) }
+        }
+    }
+}
+
+// The argument is the seed total for a reach report and the target key for
+// a path. Every other report ignores it.
+@repr(C) @derive(Copy)
+pub struct WalkInput {
+    report: u32
+    depth: u32
+    budget: u64
+    seeds: u64
+    argument: u64
+}
+
+priv fn report_kind(code: u32) -> Option<Report> {
+    match code {
+        0 => .Some(.Edges),
+        1 => .Some(.Reach),
+        2 => .Some(.Names),
+        3 => .Some(.Tests),
+        4 => .Some(.Path),
+        5 => .Some(.Impact),
+        6 => .Some(.Dependencies),
+        _ => .None,
+    }
+}
+
+// Routes to tests and dependency order are defined from a single declaration.
+// Only a path may stop early. Only reach can start from a shortened seed list.
+priv fn plan_walk(kind: Report, input: WalkInput, graph: GraphState) -> Option<WalkRequest> {
+    if input.seeds > std.i64.MAX.to_u64() / 8 { return .None }
+    if (kind == .Dependencies || kind == .Tests) && input.seeds != 1 { return .None }
+    .Some(WalkRequest {
+        mode: input.report,
+        depth: input.depth,
+        budget: input.budget,
+        total: if kind == .Reach || kind == .Names { input.argument } else { 0 },
+        stop: if kind == .Path { input.argument } else { std.u64.MAX },
+        incoming: graph.incoming,
+        follow_imports: graph.dependencies,
+    })
+}
