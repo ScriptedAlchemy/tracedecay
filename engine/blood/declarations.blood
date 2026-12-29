@@ -23,8 +23,9 @@ extern service DeclarationMemory {
 }
 
 extern service Declarations {
+    @indirect priv fn visit(callback: u64, context: u64, phase: u32, id: u32) -> u32;
     @indirect priv fn names(callback: u64, context: u64, mut ids: [u32]) -> u32;
-    @indirect priv fn emit(callback: u64, context: u64, ids: [u32], total: u64) -> u32;
+    @indirect priv fn emit(callback: u64, context: u64, mut ids: [u32], total: u64) -> u32;
 }
 
 priv fn order_declarations(mut rows: [Positioned]) {
@@ -137,7 +138,36 @@ pub fn candidates(rows: [Declaration], query: QueryWindow, ranges: [Lines],
             let .Some(found) = select_declarations(rows, query, ranges, { mut ids =>
                 Declarations.names(names, context, mut ids)
             }) else { return 0 }
-            Declarations.emit(emit, context, found.ids, found.total)
+            Declarations.emit(emit, context, mut found.ids, found.total)
+        }
+    }
+}
+
+// Reuse the declaration prefix as a stable list of admitted groups. Keep
+// module context last so it cannot consume the direct caller budget.
+priv fn render_groups(mut ids: [u32], visit: (u32, u32) -> u32) -> bool {
+    let kept = 0u64
+    for i in 0..ids.len() {
+        let id = ids[i]
+        match visit(1, id) {
+            1 => { ids[kept] = id; kept += 1 },
+            2 => continue,
+            _ => return false,
+        }
+    }
+    for phase in 2..4 {
+        for i in 0..kept {
+            if visit(phase.to_u32(), ids[i]) != 1 { return false }
+        }
+    }
+    true
+}
+
+@export("td_groups")
+pub fn groups(mut ids: [u32], context: u64, visit: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { Declarations } {
+            render_groups(mut ids, { phase, id => Declarations.visit(visit, context, phase, id) })
         }
     }
 }

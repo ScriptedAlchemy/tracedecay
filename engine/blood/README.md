@@ -240,6 +240,10 @@ lends no confirmed roots to route selection.
   lines and ranges in that order and count matches beyond the display limit.
   The extraction provider compares names in batches and checks cancellation.
   File impact uses all matches, even when its display rows are truncated.
+  Blood lends the ordered prefix directly to each consumer. For affected
+  symbols it compacts admitted ordinals in place and visits every caller
+  group before adding import context. The group model checks each subset
+  of four ordinals and interrupts delivery at every provider call.
 - [Parsing](parser.blood) calls the grammar and Tree-sitter C APIs directly.
   Blood creates and destroys each parser, installs the grammar and included
   range, resumes admitted quanta and discards rejected trees. Rust supplies

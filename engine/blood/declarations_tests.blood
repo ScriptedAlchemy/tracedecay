@@ -57,3 +57,55 @@ test "an empty range filter matches nothing and a late interruption discards the
     }) is .None
     assert calls == 2
 }
+
+// Check every subset and every provider failure position, including
+// failures during admission, direct reporting and import context.
+@derive(Copy)
+priv struct GroupReports {}
+
+impl verify.Model<u64, u64> for GroupReports {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..4 {
+            if !present(state, bit) { out.push(1u64 << bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !group_report_matches(state) {
+            broken.push(verify.FailureId.invariant("groups", .Custom("incorrect group order or continued after failure")))
+        }
+    }
+}
+
+priv fn group_report_matches(mask: u64) -> bool {
+    let original = [3u32, 0, 2, 1]
+    let expected = Vec.new<u64>()
+    for phase in 1..4 {
+        for id in original {
+            if phase == 1 || present(mask, id.to_u64()) { expected.push(phase * 4 + id.to_u64()) }
+        }
+    }
+    for stop in 0..(expected.len() + 1) {
+        let ids = original
+        let calls = 0u64
+        let ordered = true
+        let ok = render_groups(mut ids, { phase, id =>
+            let at = calls
+            calls += 1
+            if at >= expected.len() || expected[at] != phase.to_u64() * 4 + id.to_u64() {
+                ordered = false
+                return 0
+            }
+            if at == stop { return 0 }
+            if phase == 1 && !present(mask, id.to_u64()) { 2 } else { 1 }
+        })
+        if !ordered || ok != (stop == expected.len()) || calls != std.num.min(stop + 1, expected.len()) { return false }
+    }
+    true
+}
+
+test "caller groups precede import context and stop at every provider failure" {
+    let space = verify.spec<GroupReports, u64, u64>(GroupReports {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 16
+}

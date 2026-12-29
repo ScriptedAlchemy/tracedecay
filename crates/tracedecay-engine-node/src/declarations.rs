@@ -1,5 +1,6 @@
 //! The sealed declaration directory is allocated, ordered and queried by Blood.
 //! Source bytes and chunk spans are borrowed during sealing. Queries borrow names by ordinal.
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 use std::sync::Arc;
 
@@ -224,6 +225,7 @@ unsafe extern "C" {
         len: usize,
     ) -> u32;
     fn td_release_declarations(table: *mut Declaration);
+    fn td_groups(ids: *mut u32, len: usize, context: usize, visit: usize) -> bool;
     fn td_candidates(
         rows: *const Declaration,
         count: usize,
@@ -268,20 +270,22 @@ impl Directory {
         self.count * size_of::<Declaration>()
     }
 
-    pub(crate) fn select(
+    pub(crate) fn select<T, F: FnOnce(&mut [u32], usize) -> Result<T>>(
         &self,
         symbols: &[Arc<LineageSymbolRecordV1>],
         name: Option<&str>,
         window: QueryWindow,
         ranges: &[LineRange],
         control: &Control,
-    ) -> Result<(Vec<usize>, usize)> {
+        consume: F,
+    ) -> Result<T> {
         control.checkpoint()?;
-        let mut search = Search {
+        let mut search = Search::<T, F> {
             symbols,
             name,
             control,
             error: None,
+            consume: Some(consume),
             result: None,
         };
         // SAFETY: the generation owns the immutable table and all callbacks
@@ -294,8 +298,8 @@ impl Directory {
                 ranges.as_ptr(),
                 ranges.len(),
                 std::ptr::from_mut(&mut search) as usize,
-                names as *const () as usize,
-                emit as *const () as usize,
+                names::<T, F> as *const () as usize,
+                emit::<T, F> as *const () as usize,
             )
         })?;
         if let Some(error) = search.error {
@@ -317,17 +321,74 @@ impl Drop for Directory {
     }
 }
 
-struct Search<'a> {
+pub(crate) enum GroupAction {
+    Admit,
+    Callers,
+    Imports,
+}
+
+pub(crate) fn groups(
+    ids: &mut [u32],
+    mut visit: impl FnMut(GroupAction, usize) -> Result<bool>,
+) -> Result<()> {
+    struct Context<'a> {
+        visit: &'a mut dyn FnMut(GroupAction, usize) -> Result<bool>,
+        error: Option<napi::Error>,
+    }
+    unsafe extern "C" fn dispatch(context: usize, phase: u32, id: u32) -> u32 {
+        // SAFETY: the group driver calls synchronously with its borrowed context.
+        let ctx = unsafe { &mut *(context as *mut Context<'_>) };
+        let action = match phase {
+            1 => GroupAction::Admit,
+            2 => GroupAction::Callers,
+            3 => GroupAction::Imports,
+            _ => return 0,
+        };
+        match catch_unwind(AssertUnwindSafe(|| (ctx.visit)(action, id as usize)))
+            .unwrap_or_else(|_| Err(native_error("group provider panicked")))
+        {
+            Ok(true) => 1,
+            Ok(false) => 2,
+            Err(error) => {
+                ctx.error = Some(error);
+                0
+            }
+        }
+    }
+    let mut ctx = Context {
+        visit: &mut visit,
+        error: None,
+    };
+    // SAFETY: only Blood mutates the candidate slice during dispatch.
+    let ok = blood::checked(unsafe {
+        td_groups(
+            ids.as_mut_ptr(),
+            ids.len(),
+            std::ptr::from_mut(&mut ctx) as usize,
+            dispatch as *const () as usize,
+        )
+    })?;
+    if ok {
+        Ok(())
+    } else {
+        Err(ctx
+            .error
+            .unwrap_or_else(|| native_error("invalid group selection")))
+    }
+}
+
+struct Search<'a, T, F> {
     symbols: &'a [Arc<LineageSymbolRecordV1>],
     name: Option<&'a str>,
     control: &'a Control,
     error: Option<napi::Error>,
-    result: Option<(Vec<usize>, usize)>,
+    consume: Option<F>,
+    result: Option<T>,
 }
 
-unsafe extern "C" fn names(context: usize, ids: *mut u32, len: usize) -> u32 {
+unsafe extern "C" fn names<T, F>(context: usize, ids: *mut u32, len: usize) -> u32 {
     // SAFETY: the synchronous callback has exclusive access to this search.
-    let search = unsafe { &mut *(context as *mut Search<'_>) };
+    let search = unsafe { &mut *(context as *mut Search<'_, T, F>) };
     if let Err(error) = search.control.checkpoint() {
         search.error = Some(error);
         return 0;
@@ -352,23 +413,41 @@ unsafe extern "C" fn names(context: usize, ids: *mut u32, len: usize) -> u32 {
     1
 }
 
-unsafe extern "C" fn emit(context: usize, ids: *const u32, len: usize, total: usize) -> u32 {
+unsafe extern "C" fn emit<T, F: FnOnce(&mut [u32], usize) -> Result<T>>(
+    context: usize,
+    ids: *mut u32,
+    len: usize,
+    total: usize,
+) -> u32 {
     // SAFETY: Blood lends the final prefix only for the duration of this call.
-    let search = unsafe { &mut *(context as *mut Search<'_>) };
+    let search = unsafe { &mut *(context as *mut Search<'_, T, F>) };
     if len > total || total > search.symbols.len() || (len != 0 && ids.is_null()) {
         return 0;
     }
     let ids = if len == 0 {
-        &[]
+        &mut []
     } else {
-        // SAFETY: all len entries have been initialized by select_declarations.
-        unsafe { slice::from_raw_parts(ids, len) }
+        // SAFETY: the final prefix is exclusively borrowed until emit returns.
+        unsafe { slice::from_raw_parts_mut(ids, len) }
     };
     if ids.iter().any(|&id| id as usize >= search.symbols.len()) {
         return 0;
     }
-    search.result = Some((ids.iter().map(|&id| id as usize).collect(), total));
-    1
+    let Some(consume) = search.consume.take() else {
+        return 0;
+    };
+    match catch_unwind(AssertUnwindSafe(|| consume(ids, total)))
+        .unwrap_or_else(|_| Err(native_error("declaration consumer panicked")))
+    {
+        Ok(value) => {
+            search.result = Some(value);
+            1
+        }
+        Err(error) => {
+            search.error = Some(error);
+            0
+        }
+    }
 }
 
 #[repr(C)]

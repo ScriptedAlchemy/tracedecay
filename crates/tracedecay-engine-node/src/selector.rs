@@ -18,7 +18,8 @@ use tracedecay_domain::{
 
 use crate::capture::Roster;
 use crate::declarations::{
-    Anchor, Chunk, Directory, EvidenceTable, Layout, QueryWindow, RelationInput, Site, SymbolInfo,
+    Anchor, Chunk, Directory, EvidenceTable, GroupAction, Layout, QueryWindow, RelationInput, Site,
+    SymbolInfo, groups,
 };
 use crate::facts::{self, File, Reference, Relation, Symbol};
 use crate::traversal::{
@@ -554,34 +555,40 @@ impl GenerationIndex {
     ) -> Result<T> {
         // A route is searched from its end, where few declarations lead.
         let selector = query.to.as_ref().unwrap_or(&query.selector);
-        let (seeds, seeds_total) =
-            self.candidates(selector, query.ranges.as_deref(), VISIT_LIMIT, control)?;
-        let follow = if query.operation == Operation::Impact {
-            Follow::Dependencies
-        } else {
-            Follow::Calls
-        };
-        let graph = Graph::collect(
-            self,
-            Direction::Incoming,
-            follow,
-            None,
-            GraphScope::Anchored,
+        self.with_candidates(
+            selector,
+            query.ranges.as_deref(),
+            VISIT_LIMIT,
             control,
-        )?;
-        graph.with_rows(control, |rows| {
-            rows.with_walk(
-                seeds.into_iter().map(Node::Symbol),
-                query.depth,
-                VISIT_LIMIT,
-                Report::Reached {
-                    accounting,
-                    total: seeds_total,
-                },
-                control,
-                consume,
-            )
-        })
+            |seeds, seeds_total| {
+                let follow = if query.operation == Operation::Impact {
+                    Follow::Dependencies
+                } else {
+                    Follow::Calls
+                };
+                let graph = Graph::collect(
+                    self,
+                    Direction::Incoming,
+                    follow,
+                    None,
+                    GraphScope::Anchored,
+                    control,
+                )?;
+                graph.with_rows(control, |rows| {
+                    rows.with_walk(
+                        seeds.iter().map(|&id| Node::Symbol(id as usize)),
+                        query.depth,
+                        VISIT_LIMIT,
+                        Report::Reached {
+                            accounting,
+                            total: seeds_total,
+                        },
+                        control,
+                        consume,
+                    )
+                })
+            },
+        )
     }
 
     pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
@@ -608,36 +615,19 @@ impl GenerationIndex {
     }
 
     /// The first `limit` matching declarations in source order, and the total.
-    fn candidates(
+    pub(crate) fn with_candidates<T>(
         &self,
         selector: &Selector,
         ranges: Option<&[LineRange]>,
         limit: usize,
         control: &Control,
-    ) -> Result<(Vec<usize>, usize)> {
-        self.declaration_matches(
-            selector.path.as_deref(),
-            selector.name.as_deref(),
-            selector.line,
-            ranges,
-            limit,
-            control,
-        )
-    }
-
-    pub(crate) fn declaration_matches(
-        &self,
-        path: Option<&str>,
-        name: Option<&str>,
-        line: Option<u32>,
-        ranges: Option<&[LineRange]>,
-        limit: usize,
-        control: &Control,
-    ) -> Result<(Vec<usize>, usize)> {
+        consume: impl FnOnce(&mut [u32], usize) -> Result<T>,
+    ) -> Result<T> {
+        let path = selector.path.as_deref();
         let file = match path {
             Some(path) => {
                 let Some(file) = self.file(path) else {
-                    return Ok((Vec::new(), 0));
+                    return consume(&mut [], 0);
                 };
                 u32::try_from(file).map_err(native_error)?
             }
@@ -645,15 +635,16 @@ impl GenerationIndex {
         };
         self.declarations.select(
             &self.sealed.symbols().symbols,
-            name,
+            selector.name.as_deref(),
             QueryWindow {
                 file,
-                line: line.unwrap_or(0),
+                line: selector.line.unwrap_or(0),
                 limit,
                 restricted: ranges.is_some(),
             },
             ranges.unwrap_or_default(),
             control,
+            consume,
         )
     }
 }
@@ -843,49 +834,53 @@ impl<'a> Render<'a, '_> {
 
     fn symbols(&mut self) -> Result<bool> {
         let selector = &self.query.selector;
-        let (ids, total) = self
-            .index
-            .candidates(selector, None, self.limit, self.control)?;
-        self.result.truncated = total > self.limit;
-        if let Some(file) = selector
-            .path
-            .as_ref()
-            .and_then(|path| self.index.file(path))
-        {
-            self.add_file(file)?;
-        }
-        for id in ids {
-            self.add(Node::Symbol(id))?;
-        }
-        Ok(true)
+        self.index
+            .with_candidates(selector, None, self.limit, self.control, |ids, total| {
+                self.result.truncated = total > self.limit;
+                if let Some(file) = selector
+                    .path
+                    .as_ref()
+                    .and_then(|path| self.index.file(path))
+                {
+                    self.add_file(file)?;
+                }
+                for &raw in ids.iter() {
+                    let id = raw as usize;
+                    self.add(Node::Symbol(id))?;
+                }
+                Ok(true)
+            })
     }
 
     // Keep the uncapped count separate from the visible prefix. Withhold
     // unrenderable candidates so they cannot create a false unique match.
     fn resolve(&mut self, selector: &Selector, reply: &mut [usize; 2]) -> Result<bool> {
-        let (ids, total) = self
-            .index
-            .candidates(selector, None, self.limit, self.control)?;
-        self.result.truncated |= total > self.limit;
-        if !ids
-            .iter()
-            .all(|&id| self.index.selectable(id).is_some_and(Anchor::renderable))
-        {
-            return Ok(false);
-        }
-        self.result.candidates.clear();
-        for &id in &ids {
-            self.cite(id)?;
-            let candidate = self.identifier(Node::Symbol(id));
-            self.result.candidates.push(candidate);
-        }
-        reply[0] = total;
-        if total != 0 {
-            reply[1] = *ids
-                .first()
-                .ok_or_else(|| native_error("missing declaration prefix"))?;
-        }
-        Ok(true)
+        self.index
+            .with_candidates(selector, None, self.limit, self.control, |ids, total| {
+                self.result.truncated |= total > self.limit;
+                if !ids.iter().all(|&id| {
+                    self.index
+                        .selectable(id as usize)
+                        .is_some_and(Anchor::renderable)
+                }) {
+                    return Ok(false);
+                }
+                self.result.candidates.clear();
+                for &raw in ids.iter() {
+                    let id = raw as usize;
+                    self.cite(id)?;
+                    let candidate = self.identifier(Node::Symbol(id));
+                    self.result.candidates.push(candidate);
+                }
+                reply[0] = total;
+                if total != 0 {
+                    reply[1] = *ids
+                        .first()
+                        .ok_or_else(|| native_error("missing declaration prefix"))?
+                        as usize;
+                }
+                Ok(true)
+            })
     }
 
     fn collect(
@@ -1006,39 +1001,42 @@ impl<'a> Render<'a, '_> {
     fn affected(&mut self, group_limit: usize) -> Result<bool> {
         let selector = &self.query.selector;
         let limit = self.limit.min(group_limit);
-        let (ids, total) =
-            self.index
-                .candidates(selector, self.query.ranges.as_deref(), limit, self.control)?;
-        self.result.truncated = total > limit;
-        if let Some(file) = selector
-            .path
-            .as_ref()
-            .and_then(|path| self.index.file(path))
-        {
-            self.add_file(file)?;
-        }
-        let mut selected = Vec::with_capacity(ids.len());
-        for id in ids {
-            if self.add(Node::Symbol(id))? {
-                selected.push(id);
-            }
-        }
-        let mut graph = self.collect(Direction::Incoming, Follow::Calls, None)?;
-        self.add_imports(&mut graph, false)?;
-        graph.with_rows(self.control, |rows| {
-            for &id in &selected {
-                self.group(rows, id, true)?;
-            }
-            // Keep import context separate from the direct caller and test lists.
-            for id in selected {
-                for edge in rows.at(Node::Symbol(id)) {
-                    if matches!(graph.edge(edge).evidence, Evidence::Import { .. }) {
-                        self.connect(&graph, edge)?;
-                    }
+        self.index.with_candidates(
+            selector,
+            self.query.ranges.as_deref(),
+            limit,
+            self.control,
+            |ids, total| {
+                self.result.truncated = total > limit;
+                if let Some(file) = selector
+                    .path
+                    .as_ref()
+                    .and_then(|path| self.index.file(path))
+                {
+                    self.add_file(file)?;
                 }
-            }
-            Ok(true)
-        })
+                let mut graph = self.collect(Direction::Incoming, Follow::Calls, None)?;
+                self.add_imports(&mut graph, false)?;
+                graph.with_rows(self.control, |rows| {
+                    groups(ids, |action, id| {
+                        match action {
+                            GroupAction::Admit => return self.add(Node::Symbol(id)),
+                            GroupAction::Callers => self.group(rows, id, true)?,
+                            GroupAction::Imports => {
+                                for edge in rows.at(Node::Symbol(id)) {
+                                    if matches!(graph.edge(edge).evidence, Evidence::Import { .. })
+                                    {
+                                        self.connect(&graph, edge)?;
+                                    }
+                                }
+                            }
+                        }
+                        Ok(true)
+                    })?;
+                    Ok(true)
+                })
+            },
+        )
     }
 
     fn path(&mut self, from: usize, to: usize) -> Result<bool> {

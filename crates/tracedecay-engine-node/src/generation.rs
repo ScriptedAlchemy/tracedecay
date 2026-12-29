@@ -20,7 +20,7 @@ use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 use crate::accounts::{Account, account};
 use crate::capture::{Capture, Roster, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
-use crate::selector::{GenerationIndex, Query, Reached, Selection, Summary};
+use crate::selector::{GenerationIndex, Query, Reached, Selection, Selector, Summary};
 use crate::traversal::{Direction, Follow, Graph, GraphScope, Node, Report};
 use crate::{Control, Scope, blood, native_error, production_error};
 
@@ -490,56 +490,62 @@ impl Generation {
         result.source_digest = Some(file.content_digest.to_string());
 
         // The display cap never restricts ambiguity checks or traversal seeds.
-        let (ids, _) =
-            index.declaration_matches(Some(path), name, None, None, usize::MAX, control)?;
-        let targets = ids.iter().copied().map(Node::Symbol);
-        let limited = &mut result.coverage.result_limit_reached;
-        result.symbols = entries(index, targets.clone(), control, limited)?;
-        // SAFETY: Only scalar values cross the ABI.
-        let plan = blood::checked(unsafe { td_impact_plan(name.is_some(), targets.len() as u64) })?;
-        let (selection, walk) = match plan {
-            1 => ("file", false),
-            2 => ("file", true),
-            3 => ("symbol_not_found", false),
-            4 => ("symbol", true),
-            5 => ("symbol_ambiguous", false),
-            _ => return Err(native_error("invalid Blood impact plan")),
+        let selector = Selector {
+            path: Some(path.to_owned()),
+            name: name.map(str::to_owned),
+            line: None,
         };
-        result.selection = selection.to_owned();
-        if !walk {
-            return Ok(result);
-        }
-        let calls = Graph::collect(
-            index,
-            Direction::Incoming,
-            Follow::Calls,
-            None,
-            GraphScope::Published,
-            control,
-        )?;
-        calls.with_rows(control, |rows| {
-            result.tests = rows.with_walk(
-                targets.clone(),
-                u32::MAX,
-                usize::MAX,
-                Report::Impact(index.tests.routes()),
+        index.with_candidates(&selector, None, usize::MAX, control, |ids, _| {
+            let targets = ids.iter().map(|&id| Node::Symbol(id as usize));
+            let limited = &mut result.coverage.result_limit_reached;
+            result.symbols = entries(index, targets.clone(), control, limited)?;
+            // SAFETY: Only scalar values cross the ABI.
+            let plan =
+                blood::checked(unsafe { td_impact_plan(name.is_some(), targets.len() as u64) })?;
+            let (selection, walk) = match plan {
+                1 => ("file", false),
+                2 => ("file", true),
+                3 => ("symbol_not_found", false),
+                4 => ("symbol", true),
+                5 => ("symbol_ambiguous", false),
+                _ => return Err(native_error("invalid Blood impact plan")),
+            };
+            result.selection = selection.to_owned();
+            if !walk {
+                return Ok(result);
+            }
+            let calls = Graph::collect(
+                index,
+                Direction::Incoming,
+                Follow::Calls,
+                None,
+                GraphScope::Published,
                 control,
-                |walk| {
-                    entries(
-                        index,
-                        walk.visited().map(|(node, _)| node),
-                        control,
-                        limited,
-                    )
-                },
             )?;
-            let callers = targets
-                .flat_map(|target| rows.at(target))
-                .map(|edge| calls.edge(edge).source);
-            result.callers = entries(index, callers, control, limited)?;
-            Ok(())
-        })?;
-        Ok(result)
+            calls.with_rows(control, |rows| {
+                result.tests = rows.with_walk(
+                    targets.clone(),
+                    u32::MAX,
+                    usize::MAX,
+                    Report::Impact(index.tests.routes()),
+                    control,
+                    |walk| {
+                        entries(
+                            index,
+                            walk.visited().map(|(node, _)| node),
+                            control,
+                            limited,
+                        )
+                    },
+                )?;
+                let callers = targets
+                    .flat_map(|target| rows.at(target))
+                    .map(|edge| calls.edge(edge).source);
+                result.callers = entries(index, callers, control, limited)?;
+                Ok(())
+            })?;
+            Ok(result)
+        })
     }
 }
 
