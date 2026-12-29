@@ -20,11 +20,18 @@ use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 use crate::accounts::{Account, account};
 use crate::capture::{Capture, Roster, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
-use crate::selector::{Query, Reached, Selection, Summary};
+use crate::selector::{GenerationIndex, Query, Reached, Selection, Summary};
 use crate::traversal::{Direction, Follow, Graph, GraphScope, Node, Routes};
 use crate::{Control, Scope, blood, native_error, production_error};
 
 unsafe extern "C" {
+    fn td_impact_rows(
+        rows: *mut usize,
+        limit: usize,
+        context: usize,
+        reader: usize,
+        compare: usize,
+    ) -> usize;
     fn td_impact_plan(named: bool, count: u64) -> u32;
 }
 
@@ -472,7 +479,6 @@ impl Generation {
         let Some(index) = self.sealed.as_ref().map(Sealed::index) else {
             return Ok(result);
         };
-        let sealed = &index.sealed;
         let Some(file) = self
             .prepared
             .get(path)
@@ -483,42 +489,12 @@ impl Generation {
         };
         result.source_digest = Some(file.content_digest.to_string());
 
-        let symbols = &sealed.symbols().symbols;
-        let entry = |ordinal: usize| {
-            let (path, _) = index.location(ordinal)?;
-            let row = &symbols[ordinal];
-            Some((
-                path,
-                row.simple_name.as_str(),
-                row.start_line.saturating_add(1),
-            ))
-        };
-        let related = |node: Node| match node {
-            Node::Symbol(ordinal) => entry(ordinal).ok_or_else(|| {
-                native_error("sealed relation references an unavailable symbol anchor")
-            }),
-            Node::File(_) => Err(native_error("a call names a file instead of a symbol")),
-        };
-        // Only bound the display rows. All matching occurrences still participate
-        // in ambiguity checks, incoming calls and test attribution.
-        let mut keep = |rows: &mut BTreeSet<_>, row| {
-            rows.insert(row);
-            if rows.len() > RESULT_LIMIT {
-                rows.pop_last();
-                result.coverage.result_limit_reached = true;
-            }
-        };
-        let mut selected = BTreeSet::new();
+        // The display cap never restricts ambiguity checks or traversal seeds.
         let (ids, _) =
             index.declaration_matches(Some(path), name, None, None, usize::MAX, control)?;
-        let mut targets = Vec::with_capacity(ids.len());
-        for ordinal in ids {
-            control.checkpoint()?;
-            let node = Node::Symbol(ordinal);
-            keep(&mut selected, related(node)?);
-            targets.push(node);
-        }
-        result.symbols = entries(selected);
+        let targets = ids.iter().copied().map(Node::Symbol);
+        let limited = &mut result.coverage.result_limit_reached;
+        result.symbols = entries(index, targets.clone(), control, limited)?;
         // SAFETY: Only scalar values cross the ABI.
         let plan = blood::checked(unsafe { td_impact_plan(name.is_some(), targets.len() as u64) })?;
         let (selection, walk) = match plan {
@@ -541,40 +517,130 @@ impl Generation {
             GraphScope::Published,
             control,
         )?;
-        let mut callers = BTreeSet::new();
         let walk = calls.with_rows(control, |rows| {
-            let walk = rows.walk(
-                targets.iter().copied(),
-                u32::MAX,
-                usize::MAX,
-                Routes::None,
-                control,
-            )?;
-            for &target in &targets {
-                for edge in rows.at(target) {
-                    keep(&mut callers, related(calls.edge(edge).source)?);
-                }
-            }
+            let walk = rows.walk(targets.clone(), u32::MAX, usize::MAX, Routes::None, control)?;
+            let callers = targets
+                .flat_map(|target| rows.at(target))
+                .map(|edge| calls.edge(edge).source);
+            result.callers = entries(index, callers, control, limited)?;
             Ok(walk)
         })?;
-        result.callers = entries(callers);
-        let mut tests = BTreeSet::new();
-        for &(node, _) in &walk.visited {
-            if matches!(node, Node::Symbol(ordinal) if index.tests.confirmed(ordinal)) {
-                keep(&mut tests, related(node)?);
-            }
-        }
-        result.tests = entries(tests);
+        let tests = walk.visited.iter().filter_map(|&(node, _)| match node {
+            Node::Symbol(id) if index.tests.confirmed(id) => Some(node),
+            _ => None,
+        });
+        result.tests = entries(index, tests, control, limited)?;
         Ok(result)
     }
 }
 
-fn entries(rows: BTreeSet<(&str, &str, u32)>) -> Vec<Entry> {
+struct Display<'a> {
+    index: &'a GenerationIndex,
+    nodes: &'a mut dyn Iterator<Item = Node>,
+    control: &'a Control,
+    error: Option<napi::Error>,
+}
+
+impl Display<'_> {
+    fn key(&self, id: usize) -> Option<(&str, &str, u32)> {
+        let ordinal = id.checked_sub(1)?;
+        let (path, _) = self.index.location(ordinal)?;
+        let row = self.index.sealed.symbols().symbols.get(ordinal)?;
+        Some((
+            path,
+            row.simple_name.as_str(),
+            row.start_line.saturating_add(1),
+        ))
+    }
+
+    fn next(&mut self) -> Result<usize> {
+        let Some(node) = self.nodes.next() else {
+            return Ok(0);
+        };
+        self.control.checkpoint()?;
+        let Node::Symbol(ordinal) = node else {
+            return Err(native_error("a call names a file instead of a symbol"));
+        };
+        let id = ordinal
+            .checked_add(1)
+            .ok_or_else(|| native_error("invalid symbol ordinal"))?;
+        if self.key(id).is_none() {
+            return Err(native_error(
+                "sealed relation references an unavailable symbol anchor",
+            ));
+        }
+        Ok(id)
+    }
+}
+
+unsafe extern "C" fn read_display(context: usize) -> usize {
+    // SAFETY: the provider is exclusive for this synchronous call.
+    let display = unsafe { &mut *(context as *mut Display<'_>) };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| display.next())) {
+        Ok(Ok(id)) => id,
+        Ok(Err(error)) => {
+            display.error = Some(error);
+            usize::MAX
+        }
+        Err(_) => usize::MAX,
+    }
+}
+
+unsafe extern "C" fn compare_display(context: usize, a: usize, b: usize) -> u32 {
+    // SAFETY: no iterator callback is active during comparison.
+    let display = unsafe { &*(context as *const Display<'_>) };
+    let (Some(left), Some(right)) = (display.key(a), display.key(b)) else {
+        return 0;
+    };
+    match left.cmp(&right) {
+        std::cmp::Ordering::Less => 1,
+        std::cmp::Ordering::Equal => 2,
+        std::cmp::Ordering::Greater => 3,
+    }
+}
+
+fn entries(
+    index: &GenerationIndex,
+    mut nodes: impl Iterator<Item = Node>,
+    control: &Control,
+    limited: &mut bool,
+) -> Result<Vec<Entry>> {
+    let mut display = Display {
+        index,
+        nodes: &mut nodes,
+        control,
+        error: None,
+    };
+    let mut rows = [0; RESULT_LIMIT];
+    // SAFETY: Blood lends only one-based IDs back to the provider and retains
+    // neither the output slice nor the iterator after returning.
+    let count = blood::checked(unsafe {
+        td_impact_rows(
+            rows.as_mut_ptr(),
+            rows.len(),
+            &mut display as *mut Display<'_> as usize,
+            read_display as *const () as usize,
+            compare_display as *const () as usize,
+        )
+    })?;
+    if let Some(error) = display.error {
+        return Err(error);
+    }
+    if count > RESULT_LIMIT + 1 {
+        return Err(native_error("invalid Blood impact rows"));
+    }
+    *limited |= count > RESULT_LIMIT;
     rows.into_iter()
-        .map(|(path, name, line)| Entry {
-            path: path.to_owned(),
-            name: name.to_owned(),
-            line,
+        .take(count)
+        .map(|id| {
+            let (path, name, line) = display
+                .key(id)
+                .ok_or_else(|| native_error("invalid Blood impact ordinal"))?;
+            Ok(Entry {
+                path: path.to_owned(),
+                name: name.to_owned(),
+                line,
+            })
         })
         .collect()
 }

@@ -207,6 +207,12 @@ lends no confirmed roots to route selection.
   from the retained graph and admits complete files in increasing byte order.
   Canonical file order breaks ties. Rust measures provider strings and emits
   only relations whose endpoints both survived admission.
+- [Impact selection](impact.blood) decides whether to walk incoming calls.
+  It streams symbol, caller and test ordinals into separate bounded outputs,
+  keeping the first 256 distinct display keys without limiting traversal
+  seeds. The bridge lends the output slice and compares path, name and line.
+  The small membership oracle checks all four-row streams over three keys
+  with two slots. Node covers duplicate calls at capacity and late insertions.
 - [Query dispatch](query.blood) validates bounded selectors and filters, checks
   generation availability, resolves path endpoints in order and selects the
   traversal view. Ambiguous or missing endpoints stop the search. A withheld
