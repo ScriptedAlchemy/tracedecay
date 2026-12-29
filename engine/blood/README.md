@@ -375,8 +375,13 @@ The tests also enumerate three-file invalidation decisions and exercise
 sample restoration and floating-point boundaries.
 
 Ranking admission has a finite queue model. Numerical scores and Unicode
-tokenization have fixture tests. Reader scheduling, ticket replacement and
-resource cleanup across the native boundary lack an end-to-end model.
+tokenization have fixture tests. The ticket model replays 1,555 serialized histories against the actual
+directory, checking both tickets after each registration and retirement.
+It assumes the host lock and distinct live cell addresses. The inheritance
+model checks every non-self base graph and owner subset on three types.
+The discovery model checks 2,160 two-file cases against maximal feasible
+prefixes. Resource cleanup across the native boundary lacks an end-to-end
+model.
 
 The models do not prove the Rust memory model, C pointer lifetimes,
 unbounded graphs, parser correctness or scheduling fairness. The addon

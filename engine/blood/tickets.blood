@@ -28,41 +28,51 @@ needs { std.Unsafe } {
 
 @export("td_register_refresh")
 pub fn register_refresh(mut directory: RefreshDirectory, ticket: u64, cell: u64) -> bool {
-    if cell == 0 { return false }
     provide { std.Unsafe, CancellationMemory } {
-        let at = directory.head
-        while at != 0 {
-            let row = std.ffi.Ptr.from_raw<RefreshEntry>(at).read()
-            if row.ticket == ticket {
-                std.ffi.MutPtr.from_raw<RefreshEntry>(at).write(RefreshEntry { next: row.next, ticket: ticket, cell: cell })
-                return true
-            }
-            at = row.next
-        }
-        let entry = CancellationMemory.zeroed(1, std.mem.size_of<RefreshEntry>())
-        if entry == 0 { return false }
-        std.ffi.MutPtr.from_raw<RefreshEntry>(entry).write(RefreshEntry { next: directory.head, ticket: ticket, cell: cell })
-        directory.head = entry
-        true
+        register_ticket(mut directory, ticket, cell)
     }
+}
+
+priv fn register_ticket(mut directory: RefreshDirectory, ticket: u64, cell: u64) -> bool
+needs { std.Unsafe, CancellationMemory } {
+    if cell == 0 { return false }
+    let at = directory.head
+    while at != 0 {
+        let row = std.ffi.Ptr.from_raw<RefreshEntry>(at).read()
+        if row.ticket == ticket {
+            std.ffi.MutPtr.from_raw<RefreshEntry>(at).write(RefreshEntry { next: row.next, ticket: ticket, cell: cell })
+            return true
+        }
+        at = row.next
+    }
+    let entry = CancellationMemory.zeroed(1, std.mem.size_of<RefreshEntry>())
+    if entry == 0 { return false }
+    std.ffi.MutPtr.from_raw<RefreshEntry>(entry).write(RefreshEntry { next: directory.head, ticket: ticket, cell: cell })
+    directory.head = entry
+    true
 }
 
 @export("td_retire_refresh")
 pub fn retire_refresh(mut directory: RefreshDirectory, cell: u64) {
     provide { std.Unsafe, CancellationMemory } {
-        let previous = 0u64
-        let at = directory.head
-        while at != 0 {
-            let row = std.ffi.Ptr.from_raw<RefreshEntry>(at).read()
-            if row.cell == cell {
-                if previous == 0 { directory.head = row.next }
-                else { std.ffi.MutPtr.from_raw<u64>(previous).write(row.next) }
-                CancellationMemory.release(at)
-                return
-            }
-            previous = at
-            at = row.next
+        retire_ticket(mut directory, cell)
+    }
+}
+
+priv fn retire_ticket(mut directory: RefreshDirectory, cell: u64)
+needs { std.Unsafe, CancellationMemory } {
+    let previous = 0u64
+    let at = directory.head
+    while at != 0 {
+        let row = std.ffi.Ptr.from_raw<RefreshEntry>(at).read()
+        if row.cell == cell {
+            if previous == 0 { directory.head = row.next }
+            else { std.ffi.MutPtr.from_raw<u64>(previous).write(row.next) }
+            CancellationMemory.release(at)
+            return
         }
+        previous = at
+        at = row.next
     }
 }
 

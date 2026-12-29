@@ -1,0 +1,90 @@
+namespace engine
+
+// Six non-self directed base links across three types plus three owner bits.
+// Adding one bit at a time gives verify a path to every graph and owner subset.
+@derive(Copy)
+priv struct InheritanceGraphs {}
+
+impl verify.Model<u64, u64> for InheritanceGraphs {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for i in 0..9 {
+            let bit = 1u64 << i
+            if state & bit == 0 { out.push(bit) }
+        }
+    }
+    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct_inheritance(state) {
+            broken.push(verify.FailureId.invariant("inheritance", .Custom("incorrect inherited target order or count")))
+        }
+    }
+}
+
+priv fn edge_index(owner: u64, target: u64) -> u64 {
+    owner * 2 + (if target < owner { target } else { target - 1 })
+}
+
+priv fn link_on(state: u64, owner: u64, target: u64) -> bool {
+    if owner == target { return false }
+    present(state, edge_index(owner, target))
+}
+
+priv fn seeded(state: u64, owner: u64) -> bool { present(state, 6 + owner) }
+
+// An independent oracle. A reachable type is a seed owner, a direct base of a
+// seed, or a base through one intermediate. Cycles stay finite this way.
+priv fn oracle_reachable(state: u64, owner: u64) -> bool {
+    if seeded(state, owner) { return true }
+    for seed in 0..3 {
+        if !seeded(state, seed) { continue }
+        if link_on(state, seed, owner) { return true }
+    }
+    for seed in 0..3 {
+        if !seeded(state, seed) { continue }
+        for mid in 0..3 {
+            if mid == seed || mid == owner { continue }
+            if link_on(state, seed, mid) && link_on(state, mid, owner) { return true }
+        }
+    }
+    false
+}
+
+priv fn correct_inheritance(state: u64) -> bool {
+    let bases = Vec.new<TypeLink>()
+    for owner in 0..3 {
+        for target in 0..3 {
+            if owner != target && link_on(state, owner, target) {
+                bases.push(TypeLink { owner: owner, target: target })
+            }
+        }
+    }
+    let owners = Vec.new<u64>()
+    for owner in 0..3 {
+        if seeded(state, owner) { owners.push(owner); owners.push(owner) }
+    }
+    // Unsorted, repeated candidate owners with distinct target ids.
+    let candidates = [
+        TypeLink { owner: 2, target: 10 },
+        TypeLink { owner: 0, target: 11 },
+        TypeLink { owner: 2, target: 12 },
+        TypeLink { owner: 1, target: 13 },
+        TypeLink { owner: 0, target: 14 },
+        TypeLink { owner: 1, target: 15 }
+    ]
+    let .Some(ids) = inherited_members(owners, bases, candidates, { => 1u32 }) else { return false }
+    let at = 0u64
+    for candidate in candidates {
+        if oracle_reachable(state, candidate.owner) {
+            if at >= ids.len() || ids[at] != candidate.target { return false }
+            at += 1
+        }
+    }
+    at == ids.len()
+}
+
+test "all six non-self base links and owner bits preserve inherited target order and count" {
+    let space = verify.spec<InheritanceGraphs, u64, u64>(InheritanceGraphs {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 512
+}

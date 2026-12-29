@@ -1,0 +1,52 @@
+namespace engine
+
+// Three name lengths (0..2), four split points into two files (0..3),
+// overhead (0..1), and budget (0..9). Each dimension advances by one.
+@derive(Copy)
+priv struct DiscoveryPrefixes {}
+
+impl verify.Model<u64, u64> for DiscoveryPrefixes {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        let digits = [3u64, 3, 3, 4, 2, 10]
+        let strides = [1u64, 3, 9, 27, 108, 216]
+        for i in 0..6 {
+            let digit = (state / strides[i]) % digits[i]
+            if digit + 1 < digits[i] { out.push(strides[i]) }
+        }
+    }
+    fn step(_m: Self, state: u64, stride: u64) -> Option<u64> { .Some(state + stride) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        let lengths = [state % 3, (state / 3) % 3, (state / 9) % 3]
+        let split = (state / 27) % 4
+        let overhead = (state / 108) % 2
+        let budget = (state / 216) % 10
+        let counts = [split, 3 - split]
+        if !apply_discovery_limits(lengths, mut counts, budget, overhead) {
+            broken.push(verify.FailureId.invariant("discovery", .Custom("valid split was rejected")))
+            return
+        }
+        let second = 3 - split
+        let best_first = 0u64
+        let best_second = 0u64
+        for first in 0..(split + 1) {
+            for tail in 0..(second + 1) {
+                let cost = 0u64
+                for j in 0..first { cost += lengths[j] + overhead }
+                for j in 0..tail { cost += lengths[split + j] + overhead }
+                if cost <= budget {
+                    best_first = first
+                    best_second = tail
+                }
+            }
+        }
+        if counts[0] != best_first || counts[1] != best_second {
+            broken.push(verify.FailureId.invariant("discovery", .Custom("prefixes are not lexicographically maximal")))
+        }
+    }
+}
+
+test "discovery limits match lexicographically maximal feasible prefixes" {
+    let space = verify.spec<DiscoveryPrefixes, u64, u64>(DiscoveryPrefixes {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 2160
+}
