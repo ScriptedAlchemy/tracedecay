@@ -8,7 +8,7 @@ type Client = {
   availability: (identity: unknown, operation: Operation) => { available: boolean };
   commandAvailability: (identity: unknown, domain: string, command: Operation) => { available: boolean };
   invoke: (identity: unknown, operation: Operation, input: { path: string }, options: { signal?: AbortSignal }) => Promise<unknown>;
-  command: (identity: unknown, domain: string, command: Operation) => Promise<unknown>;
+  command: (identity: unknown, domain: string, command: Operation, input: unknown, options: { commandId: string }) => Promise<unknown>;
 };
 type JumpRefusal = { status: 'refused'; reason: 'permission-denied' };
 declare const window: Window & {
@@ -20,7 +20,7 @@ declare const window: Window & {
   replies: {
     review: { signal: AbortSignal | undefined; resolve: (reply: unknown) => void }[];
     jumps: { path: string; resolve: (reply: JumpRefusal) => void }[];
-    commands: { id: string; resolve: (reply: unknown) => void }[];
+    commands: { id: string; commandId: string; resolve: (reply: unknown) => void }[];
     curation?: (reply: unknown) => void;
   };
 };
@@ -55,7 +55,8 @@ async function mount(t: TestContext, { verdict = 'unhelpful', deferCuration = fa
           return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
         return { ok: false, code: 'unavailable', retryable: false };
       },
-      command: (_identity, _domain, command) => new Promise(resolve => replies.commands.push({ id: command.localId, resolve })),
+      command: (_identity, _domain, command, _input, { commandId }) =>
+        new Promise(resolve => replies.commands.push({ id: command.localId, commandId, resolve })),
     }, {
       scope, activity: { subscribe: () => () => {} },
       actions: { openSource: ({ path }) => new Promise(resolve => replies.jumps.push({ path, resolve })) },
@@ -129,19 +130,27 @@ hosted('a retraction holds the inspection until its own reply arrives', async t 
   await inspect('b.ts');
 }, 60000);
 
-hosted('a retraction reply cannot invalidate a replacement inspection', async t => {
-  const { page, path, inspect } = await mount(t, { deferCuration: true });
+hosted('a review that was still loading cannot end an outstanding retraction', async t => {
+  const { page, path } = await mount(t, { deferCuration: true });
   await page.getByRole('button', { name: 'Review decisions', exact: true }).click();
   await page.getByText('Loading decision review…', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Retract decision 1' }).click();
   await page.getByRole('button', { name: 'Confirm retraction' }).click();
-  await page.getByRole('button', { name: 'Retry same retraction' }).waitFor();
+  const retry = page.getByRole('button', { name: 'Retry same retraction' });
+  await retry.waitFor();
 
+  // The retraction itself can make the review stale.
   await page.evaluate(() => window.replies.curation?.({ ok: true, value: { state: 'stale' } }));
-  await page.getByText('The review is out of date. Inspect the file again to review its decisions.').waitFor();
-  assert.equal(await path.isDisabled(), false, 'the retired inspection no longer owns the form');
-  await inspect('b.ts');
-  await page.evaluate(() => window.replies.commands[0]?.resolve({ ok: true, value: { projectRevision: 2 } }));
   await page.evaluate(afterReply);
-  assert.equal(await page.getByText('Decision for b.ts', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('Loading decision review…', { exact: true }).count(), 0);
+  assert.equal(await path.isDisabled(), true, 'the retraction still owns the inspection');
+  await page.evaluate(() => window.replies.commands[0]?.resolve({ ok: false, code: 'deadline', uncertain: true }));
+  await page.getByText(/Retraction status unknown/).waitFor();
+  await retry.click();
+  await page.waitForFunction(() => window.replies.commands.length === 2);
+  const ids = await page.evaluate(() => window.replies.commands.map(command => command.commandId));
+  assert.equal(ids[0], ids[1], 'the retry can recover the first receipt');
+  await page.evaluate(() => window.replies.commands[1]?.resolve({ ok: true, value: { projectRevision: 2 } }));
+  await page.getByText('Decision retracted. Inspect again for the current history.').waitFor();
+  assert.equal(await path.isDisabled(), false);
 }, 60000);
