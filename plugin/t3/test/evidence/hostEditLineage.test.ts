@@ -65,7 +65,7 @@ for (const [label, type, provider] of transitions) test.skipIf(!process.env.T3_R
       const sink = yield* host.Sink.EventSinkV2;
       yield* sink.write({ events: [thread, ...observed('old')] });
       const evidence = (yield* host.Evidence.FeatureEvidenceHost).bindProject({
-        projectId, workerId: 'checkout-history', version: worker.evidence.version, isCurrent: Effect.succeed(true),
+        projectId, workerId: 'checkout-history', version: worker.evidence.version, latestCompaction: true, isCurrent: Effect.succeed(true),
       });
       const before = (yield* readThread(yield* evidence.thread(threadId), ThreadId.make(threadId))).actors[0];
       assert.ok(before?.checkout && before.files && before.tools);
@@ -130,7 +130,7 @@ test.skipIf(!process.env.T3_ROOT)('a project worker can trace an edit through co
       yield* sink.write({ events: [parent, child, node('turn', null, 'root_turn'), node('tool', 'turn', 'tool_call'),
         edit('owned', 'tool', 1), edit('unknown', null, 2)] });
       const evidence = (yield* host.Evidence.FeatureEvidenceHost).bindProject({
-        projectId, workerId: 'edit-test', version: worker.evidence.version, isCurrent: Effect.succeed(true),
+        projectId, workerId: 'edit-test', version: worker.evidence.version, latestCompaction: true, isCurrent: Effect.succeed(true),
       });
       const source = yield* evidence.thread(threadId);
       const { revision } = yield* source.readWorkspace;

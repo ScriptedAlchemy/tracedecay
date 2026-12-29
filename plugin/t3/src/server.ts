@@ -110,7 +110,7 @@ type Progress = {
 };
 const workers = new Map<string, Progress>();
 
-// Older hosts ignore the checkout hint and still return the same thread IDs.
+// Only membership matters here, so T3 need not read each thread's checkout.
 function rosterPage(afterThreadId?: ThreadId) {
   return { limit: 64, checkouts: false as const, ...(afterThreadId && { afterThreadId }) };
 }

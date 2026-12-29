@@ -146,7 +146,6 @@ without a child thread remains visible. T3 still owns any pending request.
 
 Use the explicit PR link for forge observations. The final workspace read
 checks the local PR revision, which stays stable across ordinary messages.
-On older hosts any change to the workspace revision invalidates the result.
 Preserve each part's observation time, missing fields and truncation.
 Verify both Git revisions independently before attributing a patch or check
 to a particular change.
@@ -245,18 +244,16 @@ Response bytes are the UTF-8 size of the JSON values at the host API boundary.
 Record bytes count the UTF-8 bodies returned by `readRecord` and `readRecords`. The test
 records process CPU time and elapsed time through publication and the first
 successful roster read. The test fails if the host leaves the record revision
-out of any finished tool header. Set `TD_HOSTED_EVIDENCE_LEGACY=1` to suppress
-the revisions before the worker sees them, which measures the reads a host
-without them would need.
+out of any finished tool header.
 
 A message append can advance the thread revision while leaving finished
 tools intact. The test also changes tool exit codes without changing their
-record IDs, run IDs, or lengths. Older hosts return identical finished-tool
-headers for different bodies. The project change page names the thread and event
+record IDs, run IDs, or lengths, so the record revision alone tells the
+bodies apart. The project change page names the thread and event
 type, without identifying the affected record. A coalesced invalidation
 can cover more than one kind of change.
 
-A revision-capable T3 host includes an opaque record revision in filtered
+T3 includes an opaque record revision in filtered
 file and tool headers and their body chunks. The worker queries the headers
 at the current thread revision. It reuses decoded history only for the same
 authorized scope, checkout, item, run, and record revision. A changed record

@@ -91,10 +91,8 @@ function receiptFor(
 const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
   source: FeatureEvidence['Service'], revision: string, gaps: Set<string>,
 ) {
-  if (!source.readLatestCompaction) {
-    gaps.add('Compaction status is unavailable from this host.');
-    return;
-  }
+  // The release declares this capability, so T3 always binds it.
+  if (!source.readLatestCompaction) return yield* new FeatureEvidenceError({ reason: 'undeclared' });
   const result = yield* source.readLatestCompaction({ revision });
   if (result.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
   switch (result._tag) {
@@ -187,8 +185,6 @@ const scanMessages = Effect.fn('TraceDecay.scanMessages')(function* (
       kind: 'message', messageMetadata: true, revision, limit: messagePageLimit,
       ...(cursor === null ? {} : { cursor }),
     }).pipe(Effect.result);
-    if (Result.isFailure(result) && (result.failure.reason === 'invalid-input' || result.failure.reason === 'undeclared'))
-      return stop('Message receipts are unavailable from this host.');
     if (Result.isFailure(result) && result.failure.reason !== 'stale') return yield* result.failure;
     if (Result.isFailure(result) || result.success.revision !== revision)
       return stop(interruptedScanGap, false);
@@ -271,8 +267,8 @@ export type ThreadHistory = {
   holdScan?: boolean;
 };
 
-// Older hosts can return only the public record header. Such a header is
-// insufficient to establish that two bodies are equal.
+// T3 versions turn items alone. Without a version, a header cannot establish
+// that two bodies are equal.
 function recordRevision(record: object) {
   return 'recordRevision' in record && typeof record.recordRevision === 'string' && record.recordRevision
     ? record.recordRevision : undefined;
@@ -402,7 +398,6 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   });
   const readHistory = Effect.fn('TraceDecay.readHistory')(function* <Item extends FileItem | ToolItem>(
     filter: 'file-changes' | 'finished-tools', label: 'file' | 'tool',
-    selects: (type: string | undefined) => boolean,
     decode: (json: string) => Result.Result<Item, unknown>,
     previousRecords: ReadonlyMap<string, HistoryRecord<Item>> | undefined,
     nextRecords: Map<string, HistoryRecord<Item>>,
@@ -422,17 +417,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     let characters = historyCharacters;
     do {
       const limit = Math.min(100, remaining);
-      const result: Result.Result<FeatureEvidencePage, FeatureEvidenceError> = yield* source.query({
+      const page: FeatureEvidencePage = yield* source.query({
         kind: 'turn-item', turnItemFilter: filter, revision, limit,
         ...(cursor === null ? {} : { cursor }),
-      }).pipe(Effect.result);
-      if (Result.isFailure(result)) {
-        if (result.failure.reason !== 'undeclared' && result.failure.reason !== 'invalid-input')
-          return yield* result.failure;
-        historyGap(`The host did not provide a filtered ${label} history.`);
-        return [...records.values()];
-      }
-      const page: FeatureEvidencePage = result.success;
+      });
       if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (page.items.length > limit || (page.completeness === 'complete') !== (page.nextCursor === null) ||
           (page.nextCursor !== null && (cursors.has(page.nextCursor) || page.items.length === 0))) {
@@ -472,8 +460,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         const body = yield* jsonFor(reader, row.id, chunk => {
           const header = Math.min(itemHeaderCharacters, chunk.characters);
           characters -= header;
-          if (chunk.characters !== row.characters || !selects(turnItemType(chunk.json))) {
-            historyGap(`Some ${label} history records were unavailable from the host filter.`);
+          if (chunk.characters !== row.characters) {
+            historyGap(`Some ${label} history records did not match their source identity.`);
             return false;
           }
           const rest = chunk.characters - header;
@@ -524,8 +512,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   }
   const providers = yield* read('provider-thread', OrchestrationV2ProviderThreadJson, true);
   const items = pending.length === 0 ? [] : yield* read('turn-item', itemInfo, false);
-  const files = yield* readHistory('file-changes', 'file',
-    type => type === 'file_change' || type === 'checkpoint', decodeFileItem, previousHistory?.files, nextHistory.files);
+  const files = yield* readHistory('file-changes', 'file', decodeFileItem, previousHistory?.files, nextHistory.files);
   const root = threadKey(threadId);
   const byNode = new Map(nodes.map((node) => [node.id, node]));
   const byChild = new Map(children.map((child) => [child.id, child]));
@@ -626,7 +613,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const lastRun = thread && current.length === 0 && pending.length === 0 ? yield* readLastRun(source, threadId, runReader) : undefined;
   const checkout = threadCheckout(workspace);
   const binding = yield* Effect.cached(checkout ? checkoutHistory(source, workspace).pipe(
-    Effect.catch(error => ['undeclared', 'invalid-input', 'unavailable'].includes(error.reason)
+    Effect.catch(error => ['invalid-input', 'unavailable'].includes(error.reason)
       ? Effect.succeed(undefined) : Effect.fail(error)),
   ) : Effect.succeed(undefined));
   const observationCheckout = Effect.fn('TraceDecay.observationCheckout')(function* (
@@ -658,7 +645,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const proven = <A>(evidence: Effect.Effect<A, FeatureEvidenceError>) => evidence.pipe(
     // A busy thread can change between these reads.
     Effect.retry({ times: 2, while: error => error.reason === 'stale' }),
-    Effect.catch(error => ['not-found', 'invalid-scope', 'undeclared'].includes(error.reason)
+    Effect.catch(error => ['not-found', 'invalid-scope'].includes(error.reason)
       ? Effect.succeed(null) : Effect.fail(error)),
   );
   // The delegation that created a thread, or null if the parent's own record cannot confirm it.
@@ -719,7 +706,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     return run.providerInstanceId === thread?.providerInstanceId ? undefined : run.providerInstanceId;
   });
   const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
-  const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem, previousHistory?.tools, nextHistory.tools);
+  const tools = yield* readHistory('finished-tools', 'tool', decodeToolItem, previousHistory?.tools, nextHistory.tools);
   runReader.want([...files, ...tools].flatMap(({ runId }) => runId === null ? [] : [runId]));
   const omittedEdits: number[] = [];
   const filesByActor = new Map<string, FileObservation[]>();
@@ -792,7 +779,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const identity = checkout && source.readCheckoutIdentity
     ? yield* source.readCheckoutIdentity(revision).pipe(
       Effect.map(Option.some),
-      Effect.catch(error => error.reason === 'unavailable' || error.reason === 'undeclared'
+      Effect.catch(error => error.reason === 'unavailable'
         ? Effect.succeed(Option.none()) : Effect.fail(error)),
     )
     : Option.none();

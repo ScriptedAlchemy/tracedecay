@@ -121,14 +121,6 @@ test.skipIf(!process.env.T3_ROOT)('the hosted roster tracks canonical compaction
       assert.ok(stale instanceof FeatureEvidenceError);
       assert.equal(stale.reason, 'stale');
 
-      // The binding without the capability represents the older host contract. It still
-      // has historical headers, which must not be used even though they contain statuses.
-      const older = evidenceHost.bind(binding);
-      assert.equal(older.readLatestCompaction, undefined);
-      const withoutCapability = yield* readThread(older, ThreadId.make(threadId));
-      assert.equal(withoutCapability.compaction, undefined);
-      assert.ok(withoutCapability.gaps.includes('Compaction status is unavailable from this host.'));
-
       yield* sink.write({ events: [{ ...compactionEvent(threadId, 'running', runningAt), id: 'late-start' }] });
 
       // The native summary exists in T3 even though neither plugin result contains it.

@@ -304,7 +304,6 @@ test.skipIf(!tarball)('the packed standalone CLI queries real code and reopens h
   assert.deepEqual(decisions('retract', { operation: 'retract', path: 'lib.rs', revision: 1 }),
     { path: 'lib.rs', revision: 1, retracted: true });
   assert.deepEqual(read<Impact>('retracted', 'lib.rs', 'target', '--history', history).decisions, []);
-  assert.deepEqual(read('adopt','--history', history, flag('adopt-history')), { moved: 0, projectRevision: 1 });
 
   const catalog: { events: { identity: string; support: string; request: { session_id: string; turn_id: string } }[] } = JSON.parse(await readFile(new URL('../../../../tests/fixtures/packaged_host_events/codex.json', import.meta.url), 'utf8'));
   const stop = catalog.events.find(event => event.identity === 'stop' && event.support === 'native')?.request;

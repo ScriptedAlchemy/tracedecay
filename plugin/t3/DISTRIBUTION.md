@@ -736,11 +736,11 @@ CI archives omit the `public/` tree. Unpack one, then use
 `distribution.mjs install` with its pin and point `TD_PREVIOUS_DISTRIBUTION` at
 the installed directory.
 
-No companion has been published, so CI has no earlier release to test against.
+Companions are published on npm as `@tracedecay/t3-companion-<target>`.
 On 2026-12-21 every case in the package test passed on macOS arm64, over two
 runs, upgrading from a retained CI build of `tracedecay-v36` (`2ed44e4b96`, pin
-`1247470409b6`) to `tracedecay-v40` and back. That artifact expires on 2027-01-02. To replace it, the first published
-release must keep these available:
+`1247470409b6`) to `tracedecay-v40` and back. That artifact expires on 2027-01-02. To replace it, use a published
+release that keeps these available:
 
 - its manifest and inventory files, unchanged, for each target
 - its manifest SHA-256, recorded apart from the files
