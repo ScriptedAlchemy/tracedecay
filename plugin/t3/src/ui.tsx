@@ -10,7 +10,7 @@ declare const __TRACEDECAY_IDENTITY__: typeof identity;
 const world = lazyContributions(() => import('./client.tsx'));
 const fileRelationships = lazyContributions(() => import('./FileRelationships.tsx'));
 
-// Newer hosts keep this page across projects and give it the next one in a single update. Older hosts ignore the flag.
+// T3 keeps this page across projects and gives it the next one in a single update.
 const projectPage = {
   kind: 'navigation.page', localId: 'squad', Component: world(module => module.ProjectPage), retainAcrossProjects: true,
 } as const;

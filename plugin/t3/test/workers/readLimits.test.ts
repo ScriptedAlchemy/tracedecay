@@ -56,7 +56,7 @@ async function fixture(t: TestContext) {
           exports.release = resolve;
           exports.started();
         });
-        return {};
+        return { coverage: {} };
       }
       indexRetained() { return this.index(); }
       async impact() { return { sourceDigest: 'fixture', symbols: [], callers: [], tests: [] }; }

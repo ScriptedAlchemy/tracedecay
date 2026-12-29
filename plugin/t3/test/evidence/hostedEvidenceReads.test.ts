@@ -24,7 +24,6 @@ const stamp = (index: number) => DateTime.makeUnsafe(Date.UTC(2026, 11, 10, 12, 
 const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const dataset = process.env.TD_HOSTED_EVIDENCE_SIZE ?? 'long';
 const mode = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE ? 'installed' : 'source';
-const legacy = process.env.TD_HOSTED_EVIDENCE_LEGACY === '1';
 const peerActivity = process.env.TD_HOSTED_EVIDENCE_PEER_ACTIVITY === '1';
 const withoutRevision = <Value extends object>({ recordRevision: _revision, ...value }: Value & { recordRevision?: unknown }) => value;
 const recordIds = (rows: Sample[]) =>
@@ -121,16 +120,13 @@ function observeWorker(samples: Sample[], state: State) {
               }).pipe(Effect.map(thread => ({
                 ...thread,
                 readWorkspace: observe('workspace', null, thread.readWorkspace, threadId),
-                readRecord: (query: Parameters<typeof thread.readRecord>[0]) => observe('record', query, thread.readRecord(query).pipe(
-                  Effect.map(result => legacy ? withoutRevision(result) : result)), threadId,
+                readRecord: (query: Parameters<typeof thread.readRecord>[0]) => observe('record', query, thread.readRecord(query), threadId,
                   record => ({ bodies: [query.id], decodedBytes: Buffer.byteLength(record.json) })),
                 // T3 hosts before ScriptedAlchemy/t3code#682 have no batches.
-                ...(thread.readRecords && { readRecords: (query: Parameters<NonNullable<typeof thread.readRecords>>[0]) => observe('records', query, (thread.readRecords as NonNullable<typeof thread.readRecords>)(query).pipe(
-                  Effect.map(batch => legacy ? { ...batch, records: batch.records.map(withoutRevision) } : batch)), threadId,
+                ...(thread.readRecords && { readRecords: (query: Parameters<NonNullable<typeof thread.readRecords>>[0]) => observe('records', query, (thread.readRecords as NonNullable<typeof thread.readRecords>)(query), threadId,
                   ({ records }) => ({ bodies: records.map(({ id }) => id),
                     decodedBytes: records.reduce((sum, { json }) => sum + Buffer.byteLength(json), 0) })) }),
-                query: (query: Parameters<typeof thread.query>[0]) => observe('query', query, thread.query(query).pipe(Effect.map(page => legacy
-                  ? { ...page, items: page.items.map(withoutRevision) } : page)), threadId,
+                query: (query: Parameters<typeof thread.query>[0]) => observe('query', query, thread.query(query), threadId,
                 page => ({ records: page.items.length })),
                 readChanges: (query: Parameters<typeof thread.readChanges>[0]) => observe('threadChanges', query, thread.readChanges(query), threadId),
                 readCheckoutIdentity: (revision: string) => observe('checkout', revision, (thread.readCheckoutIdentity as NonNullable<typeof thread.readCheckoutIdentity>)(revision), threadId),
@@ -294,7 +290,7 @@ test.skipIf(!process.env.T3_ROOT)('the hosted worker bounds thread reads to chan
       }));
       const busyRow = (roster: Roster) => found(roster.threads.find(row => row.threadId === busy));
       const report = (name: string, rows: Sample[], timing: object = {}) => console.log('hosted evidence ' + JSON.stringify({
-        name, dataset, mode, legacy, peerActivity, ...totals(rows), ...timing,
+        name, dataset, mode, peerActivity, ...totals(rows), ...timing,
       }));
       const finishedHeaders = () => Effect.gen(function* () {
         const { revision } = yield* evidence.readWorkspace;
@@ -339,7 +335,7 @@ test.skipIf(!process.env.T3_ROOT)('the hosted worker bounds thread reads to chan
       assert.deepEqual(busyRow(yield* roster()).deliveries.map(row => row.messageId), ['a-append']);
       assert.ok(!append.rows.some(row => row.bodies && (row.request as Query).kind === 'message'));
 
-      assert.equal(recordIds(append.rows).length, legacy ? tools : 0);
+      assert.equal(recordIds(append.rows).length, 0);
 
       const burstEvents = Array.from({ length: burst }, (_, index) => timeline.tool(index, 500 + index, 1)).flat();
       const updated = yield* stage('tool burst', withPeerActivity(burstEvents, 'peer-burst'));
@@ -350,7 +346,7 @@ test.skipIf(!process.env.T3_ROOT)('the hosted worker bounds thread reads to chan
       const afterTools = yield* finishedHeaders();
       assert.notEqual(afterTools.revision, beforeTools.revision);
       assert.deepEqual(afterTools.items, beforeTools.items, 'Changed tool bodies can have identical public headers');
-      assert.equal(recordIds(updated.rows).length, legacy ? tools : burst);
+      assert.equal(recordIds(updated.rows).length, burst);
       assert.equal(afterTools.tokens.filter((token, index) => token !== beforeTools.tokens[index]).length, burst);
       const members = updated.rows.flatMap(row => row.members ?? []);
       assert.ok(members.some(row => row.threadId === busy && row.eventType === 'turn-item.updated'));
@@ -413,7 +409,7 @@ test.skipIf(!process.env.T3_ROOT)('the hosted worker bounds thread reads to chan
       assert.deepEqual(latest, yield* readBusy());
       const race = samples.slice(raceOffset).filter(row => row.projectId === project);
       assert.deepEqual(totals(race).publications, [['thread/' + busy], ['thread/' + busy]]);
-      assert.equal(recordIds(race).length, legacy ? tools * 2 : 1);
+      assert.equal(recordIds(race).length, 1);
       report('write during publication', race);
 
       const original = thread(project, busy);
@@ -430,7 +426,7 @@ test.skipIf(!process.env.T3_ROOT)('the hosted worker bounds thread reads to chan
       assert.deepEqual(busyRow(yield* roster()), yield* readBusy());
 
       const overflow = yield* stage('record over source budget', timeline.tool(0, 950, 9, { output: 'x'.repeat(131072) }));
-      assert.equal(recordIds(overflow.rows).length, legacy ? tools - 1 : 0);
+      assert.equal(recordIds(overflow.rows).length, 0);
       const partial = busyRow(yield* roster());
       assert.equal(partial.actors[0]?.tools.length, tools - 1);
       assert.equal(partial.actors[0]?.historyIncomplete, true);
@@ -444,7 +440,7 @@ test.skipIf(!process.env.T3_ROOT)('the hosted worker bounds thread reads to chan
       assert.deepEqual(pages[0]?.members, []);
       assert.deepEqual(pages[1]?.members, pages[2]?.members);
       assert.deepEqual(totals(replayedWindow.rows).publications, [['thread/' + busy]]);
-      assert.equal(recordIds(replayedWindow.rows).length, legacy ? tools - 1 : 0);
+      assert.equal(recordIds(replayedWindow.rows).length, 0);
       assert.deepEqual(busyRow(yield* roster()), yield* readBusy());
     }));
   });

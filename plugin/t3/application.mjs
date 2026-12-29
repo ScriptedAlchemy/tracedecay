@@ -267,7 +267,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
 });
 
 // Git lists the main checkout first, including when called from a detached worktree.
-// Older versions keyed shared histories solely by this path.
+// Without a history file, this path alone names the project.
 const projectRoot = Effect.fn('TraceDecay.projectRoot')(function* (workspaceRoot) {
   const stdout = yield* worktreeList(workspaceRoot).pipe(Effect.mapError(unavailable));
   const paths = stdout.split('\0').filter(line => line.startsWith('worktree ')).map(line => resolve(line.slice(9)));
@@ -292,57 +292,6 @@ const asPromise = program => async options => {
   throw Cause.squash(exit.cause);
 };
 
-// Explicit adoption is separate from an inspection. A checkout's old revision is
-// preserved alongside the new shared sequence, even when both started at one.
-const adopt = Effect.fn('TraceDecay.adoptHistory')(function* ({ root, history, signal }) {
-  if (!history || history === ':memory:') return yield* invalidInput();
-  const { root: workspaceRoot, projectId: project, checkoutId } = yield* historyCheckout(root);
-  const primary = yield* projectRoot(workspaceRoot);
-  const checkout = identity(workspaceRoot);
-  const shared = primary === workspaceRoot;
-  const { db, verifyIdentity } = yield* decisionFile(history, { create: false, write: true });
-  yield* beginDecisionWrite(db);
-  signal?.throwIfAborted();
-  const result = yield* historyOperation(() => {
-    const { latest } = db.prepare(`SELECT coalesce(max(revision), 0) AS latest
-      FROM tracedecay_decisions WHERE project=?`).get(project);
-    if (!shared && db.prepare('SELECT 1 FROM tracedecay_decisions WHERE project=? LIMIT 1').get(identity(primary)))
-      throw new StandaloneError({ reason: 'incompatible' });
-    const old = db.prepare(`SELECT revision, path, record FROM tracedecay_decisions
-      WHERE project=? ORDER BY revision`);
-    let count = 0;
-    for (const row of old.iterate(checkout)) {
-      signal?.throwIfAborted();
-      let decision;
-      try {
-        decision = parseDecision(JSON.parse(row.record), strict);
-      } catch {
-        throw invalidRecord();
-      }
-      count++;
-      if (decision.threadId !== null || decision.path !== row.path || decision.revision !== row.revision ||
-          (!shared && (decision.worktree !== checkout || decision.checkoutRevision !== undefined)) ||
-          row.revision !== count || !Number.isSafeInteger(latest + count)) throw invalidRecord();
-    }
-    signal?.throwIfAborted();
-    if (shared && count && latest) throw conflict();
-    // The main sequence may already include linked decisions and adoption revisions.
-    const moved = shared ? db.prepare('UPDATE tracedecay_decisions SET project=? WHERE project=?')
-      .run(project, checkout) : db.prepare(`UPDATE tracedecay_decisions
-      SET project=?, revision=revision+?,
-          record=json_set(record, '$.checkoutRevision', revision, '$.revision', revision+?)
-      WHERE project=?`).run(project, latest, latest, checkout);
-    if (moved.changes !== count) throw invalidRecord();
-    return { moved: count, projectRevision: latest + count };
-  });
-  if ((yield* historyCheckout(workspaceRoot)).checkoutId !== checkoutId) return yield* unavailable();
-  yield* verifyIdentity.pipe(Effect.mapError(decisionHistoryError));
-  yield* historyOperation(() => db.exec('COMMIT'));
-  return result;
-});
-
-export const adoptHistory = asPromise(adopt);
-
 const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, history, path, symbol, note, signal, analysis, expected }) {
   const request = yield* Schema.decodeUnknownEffect(ImpactQuery)({
     path, ...(symbol !== undefined && { symbol }),
@@ -362,7 +311,7 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
     if (history && db.prepare(
       'SELECT 1 FROM tracedecay_decisions WHERE project IN (?, ?) LIMIT 1',
     ).get(identity(primary), identity(workspaceRoot))) {
-      // Path-only rows cannot prove which repository created them. Require explicit adoption.
+      // Path-only rows cannot prove which repository created them.
       throw new StandaloneError({ reason: 'incompatible' });
     }
     // The collection revision and the path's records must come from the same SQLite snapshot.
@@ -628,9 +577,9 @@ async function main() {
     });
     return runCli(Effect.scoped(program), streams);
   }
-  if (operation.name === 'conversation' || operation.name === 'adopt-history') {
+  if (operation.name === 'conversation') {
     if (!history) return usage('tracedecay ' + operation.usage);
-    const program = operation.name === 'adopt-history' ? adopt({ root, history }) : Effect.gen(function* () {
+    const program = Effect.gen(function* () {
       const frame = yield* Effect.tryPromise({ try: conversationInput, catch: invalidInput });
       const request = yield* decodeHistoryFrame(frame);
       const result = yield* conversation({ root, history, request });

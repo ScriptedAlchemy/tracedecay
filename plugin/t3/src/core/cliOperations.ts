@@ -86,12 +86,6 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
-    name: 'adopt-history', flag: '--adopt-history', usage: '<checkout> --history <file> --adopt-history',
-    input: null, inputFrom: 'none',
-    summary: 'Adopt decisions from an older path-keyed history into this repository\'s shared decision sequence.',
-    replaces: [],
-  },
-  {
     name: 'automation', flag: '--automation',
     usage: '[<checkout> --history <file>] --automation <json> --automation-store <file> --automation-config <file> --automation-output <directory>',
     input: AutomationRequest, inputFrom: 'argument',
@@ -146,7 +140,7 @@ export const options: readonly Option[] = [
     summary: 'Directory for generated job files.',
   },
   {
-    name: 'history', flag: '--history', appliesTo: ['file-impact', 'decisions', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard'],
+    name: 'history', flag: '--history', appliesTo: ['file-impact', 'decisions', 'conversation', 'hook', 'automation', 'mcp', 'dashboard'],
     value: Schema.String.check(Schema.isNonEmpty()),
     summary: 'SQLite file, outside the checkout, that holds saved decisions, conversations and a copy of the dashboard map.',
   },
