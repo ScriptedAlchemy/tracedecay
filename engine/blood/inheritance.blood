@@ -17,10 +17,9 @@ priv fn inherited_members(owners: [u64], bases: [TypeLink], candidates: [TypeLin
         1
     }, check) else { return .None }
     let seen = Map.new<u64, Discovery>()
-    let status = traverse(owners, std.u32.MAX, std.u64.MAX, std.u64.MAX, rows.base, rows.offsets,
-        { _, _ => 1 },
-        { position, mut edge =>
-            let id = rows.ids[position]
+    let status = traverse(owners, std.u32.MAX, std.u64.MAX, std.u64.MAX, rows.base, rows.offsets, mut rows.ids,
+        { mut _row => 1 },
+        { id, mut edge =>
             edge[0] = bases[id].target
             edge[1] = id
             3

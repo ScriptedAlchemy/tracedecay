@@ -163,8 +163,35 @@ pub(crate) fn account(
     hosted: Option<&[CheckoutSource]>,
     control: &Control,
 ) -> Result<Account> {
-    let walk = index.reached_walk(query, control, true)?;
-    let truncated = walk.truncated;
+    let symbols = &index.sealed.symbols().symbols;
+    let (truncated, wanted) = index.with_reached(query, control, true, |walk| {
+        let mut wanted = BTreeMap::<String, Wanted>::new();
+        for (node, _) in walk.visited() {
+            control.checkpoint()?;
+            let Node::Symbol(id) = node else {
+                return Err(native_error("unexpected accounting file node"));
+            };
+            let Some(file) = index.file_of(id) else {
+                continue;
+            };
+            let record = &symbols[id];
+            if is_test_framework_callback(record) || !is_name(&record.simple_name) {
+                continue;
+            }
+            let entry = wanted
+                .entry(record.simple_name.clone())
+                .or_insert_with(|| Wanted {
+                    callable: true,
+                    ids: HashSet::new(),
+                    homes: HashSet::new(),
+                });
+            entry.callable &= record.kind.contains("function") || record.kind.contains("method");
+            entry.ids.insert(id);
+            entry.homes.insert(file);
+        }
+
+        Ok((walk.truncated, wanted))
+    })?;
     let mut account = Account {
         truncated,
         ..Account::default()
@@ -173,37 +200,11 @@ pub(crate) fn account(
     if truncated {
         return Ok(account);
     }
-    let symbols = &index.sealed.symbols().symbols;
     let parsers = ParserRegistry::new();
     let texts = sources
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect::<HashMap<_, _>>();
-    let mut wanted = BTreeMap::<String, Wanted>::new();
-    for (node, _) in walk.visited {
-        control.checkpoint()?;
-        let Node::Symbol(id) = node else {
-            return Err(native_error("unexpected accounting file node"));
-        };
-        let Some(file) = index.file_of(id) else {
-            continue;
-        };
-        let record = &symbols[id];
-        if is_test_framework_callback(record) || !is_name(&record.simple_name) {
-            continue;
-        }
-        let entry = wanted
-            .entry(record.simple_name.clone())
-            .or_insert_with(|| Wanted {
-                callable: true,
-                ids: HashSet::new(),
-                homes: HashSet::new(),
-            });
-        entry.callable &= record.kind.contains("function") || record.kind.contains("method");
-        entry.ids.insert(id);
-        entry.homes.insert(file);
-    }
-
     let names = wanted.keys().map(String::as_str).collect::<BTreeSet<_>>();
     let files = sources
         .iter()

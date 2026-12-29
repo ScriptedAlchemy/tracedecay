@@ -189,14 +189,3 @@ ensures { n => n == std.u64.MAX || n <= rows.len() }
     }
     count
 }
-
-@export("td_dependency_order")
-pub fn order_dependencies(seed: u64, rows: [Dependency], anchors: [Anchor], mut ids: [u64],
-                          context: u64, check: u64) -> u64 {
-    if ids.len() != rows.len() { return std.u64.MAX }
-    provide { std.Unsafe } {
-        provide { Graph } {
-            dependency_order(seed, rows, anchors, mut ids, { => Graph.check(check, context) })
-        }
-    }
-}

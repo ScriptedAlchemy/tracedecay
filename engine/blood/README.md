@@ -274,11 +274,11 @@ lends no confirmed roots to route selection.
 - [Graph construction and traversal](graph.blood) allocate compressed rows
   in Blood for the duration of a query. The key scratch buffer is released
   before traversal. Grouped walks share the rows and each gets a fresh
-  breadth-first queue. Rust borrows the rows for source ordering and direct
-  reads, and supplies typed evidence for each edge. Blood keeps the first
-  predecessor and hop count, reconstructs requested routes in seed order
-  and emits only complete routes. The bridge retains followed evidence and
-  result rows without duplicating the predecessor map.
+  breadth-first queue. [Walk reporting](walk.blood) sorts each row using
+  the bridge's typed source comparator, selects endpoints from packed pairs
+  and import links, and stores requested visits, evidence and routes in Blood.
+  Routes share a contiguous step buffer. The bridge borrows the completed
+  report for synchronous rendering and can read adjacency rows directly.
 - [Reach and accounting](accounting.blood) distinguish the public walk from
   the names whose uses still need explaining. Both count the full traversal
   against the budget. Accounting withholds truncated walks and omits names
@@ -319,7 +319,10 @@ The archive action runs the native Blood tests before linking. The graph
 model explores all directed three-node graphs including loops, every seed
 subset and depths zero through three. Its oracle enumerates paths in order
 of length, seed and neighbor. It checks the production graph constructor,
-traversal and every hop of each reconstructed route.
+traversal, first predecessor, visited count and every hop in the packed
+report for all attributed non-seeds. It checks for duplicate destinations,
+gaps and trailing steps. This uses ordered input and a modeled edge reader.
+It does not verify the host comparator or the FFI transfer.
 Separate examples exercise interruption, truncation and early termination.
 The declaration property compares the ordered prefix and total against
 a line-by-line scan on generated cases. This is sampled evidence.
@@ -368,6 +371,10 @@ assumption must produce a liveness counterexample. Separate tests cover allocati
 The verifier requires exhaustive exploration of these finite models.
 The tests also enumerate three-file invalidation decisions and exercise
 sample restoration and floating-point boundaries.
+
+Ranking admission has a finite queue model. Numerical scores and Unicode
+tokenization have fixture tests. Reader scheduling, ticket replacement and
+resource cleanup across the native boundary lack an end-to-end model.
 
 The models do not prove the Rust memory model, C pointer lifetimes,
 unbounded graphs, parser correctness or scheduling fairness. The addon

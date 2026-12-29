@@ -1,0 +1,140 @@
+namespace engine
+
+@repr(C) @derive(Copy)
+pub struct WalkRequest {
+    mode: u32
+    depth: u32
+    budget: u64
+    total: u64
+    stop: u64
+    incoming: bool
+    follow_imports: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct WalkVisit { key: u64, hops: u64 }
+
+@repr(C) @derive(Copy)
+pub struct WalkRoute { key: u64, start: u64, end: u64 }
+
+@derive(Copy, Eq)
+priv enum Report { Edges, Reach, Names, Tests, Path, Impact, Dependencies }
+
+priv fn evidence_link(id: u64, pairs: [u64], selected: [u32], imports: [ImportLink]) -> Option<Dependency> {
+    if id < selected.len() {
+        let index = selected[id].to_u64()
+        if index >= pairs.len() { return .None }
+        let pair = pairs[index]
+        let a = pair & 0xffffffffu64
+        let b = pair >> 32
+        if a == 0 || b == 0 { return .None }
+        return .Some(Dependency { source: (a - 1) * 2, target: (b - 1) * 2, module: false, forwards: false })
+    }
+    if id - selected.len() >= imports.len() { return .None }
+    let link = imports[id - selected.len()]
+    .Some(Dependency { source: link.source, target: link.target, module: link.target & 1 != 0, forwards: link.forwards })
+}
+
+// Route descriptors share one packed step array. An empty path is still a
+// successful route to the seed. No partial result reaches the provider.
+priv fn report_walk(kind: Report, q: WalkRequest, seen: Map<u64, Discovery>, truncated: bool,
+                    tests: [u64], edges: [u64], direct: [u64], check: () -> u32,
+                    finish: (bool, u64, [WalkVisit], [u64], [WalkRoute], [u64], [u64]) -> u32) -> u32 {
+    let visits = Vec.new<WalkVisit>()
+    let paths = Vec.new<WalkRoute>()
+    let steps = Vec.new<u64>()
+    let withheld = kind == .Names && truncated
+    if !withheld && kind != .Edges && kind != .Dependencies {
+        let count = 0u64
+        for node in seen.keys_view() {
+            if count % 256 == 0 && check() == 0 { return 0 }
+            count += 1
+            let .Some(step) = seen.lookup(node) else { return 0 }
+            let include = match kind {
+                .Reach => emit_node(.Reached, node, step.hops, q.depth),
+                .Names => emit_node(.Account, node, step.hops, q.depth),
+                .Impact => attributed(tests, node),
+                _ => false,
+            }
+            if include { visits.push(WalkVisit { key: node, hops: step.hops.to_u64() }) }
+            if (kind == .Path && node == q.stop) || (kind == .Tests && test_route(tests, node, step.hops)) {
+                let start = steps.len()
+                for _ in 0..step.hops.to_u64() { steps.push(0) }
+                let end = steps.len()
+                if !route(seen, node, mut steps[start..end]) { return 0 }
+                paths.push(WalkRoute { key: node, start: start, end: end })
+            }
+        }
+    }
+    if check() == 0 { return 0 }
+    finish(truncated, seen.len(), visits, edges, paths, steps, direct)
+}
+
+@export("td_walk")
+pub fn walk(q: WalkRequest, seeds: [u64], tests: [u64], base: u64, offsets: [u64], mut ids: [u64],
+            pairs: [u64], selected: [u32], imports: [ImportLink], anchors: [Anchor],
+            context: u64, compare: u64, check: u64, finish: u64) -> u32 {
+    let kind: Report = match q.mode {
+        0 => .Edges,
+        1 => .Reach,
+        2 => .Names,
+        3 => .Tests,
+        4 => .Path,
+        5 => .Impact,
+        6 => .Dependencies,
+        _ => return 0,
+    }
+    if (kind == .Dependencies || kind == .Tests) && seeds.len() != 1 { return 0 }
+    provide { std.Unsafe } {
+        provide { Graph } {
+            let edges = Vec.new<u64>()
+            let links = Vec.new<Dependency>()
+            let seen = Map.new<u64, Discovery>()
+            let state = traverse(seeds, q.depth, q.budget, q.stop, base, offsets, mut ids,
+                { mut row =>
+                    if Graph.check(check, context) == 0 { return 0 }
+                    let valid = true
+                    row.sort_by { left, right =>
+                        match Graph.compare(compare, context, left, right) {
+                            1 => .Less,
+                            2 => .Equal,
+                            3 => .Greater,
+                            _ => {
+                                valid = false
+                                .Equal
+                            },
+                        }
+                    }
+                    if valid { 1 } else { 0 }
+                },
+                { id, mut evidence =>
+                    if Graph.check(check, context) == 0 { return 0 }
+                    if id >= selected.len() && !q.follow_imports { return 2 }
+                    let .Some(link) = evidence_link(id, pairs, selected, imports) else { return 0 }
+                    if kind == .Edges || kind == .Dependencies { edges.push(id) }
+                    if kind == .Dependencies { links.push(link) }
+                    evidence[0] = if q.incoming { link.source } else { link.target }
+                    evidence[1] = id
+                    3
+                },
+                { => Graph.check(check, context) }, mut seen)
+            if state == 0 { return 0 }
+            let kept = edges.len()
+            if kind == .Dependencies {
+                kept = dependency_order(seeds[0], links, anchors, mut edges, { => Graph.check(check, context) })
+                if kept > edges.len() { return 0 }
+            }
+            let first = 0u64
+            let last = 0u64
+            if kind == .Tests && seeds[0] >= base && offsets.len() > 0 && seeds[0] - base < offsets.len() - 1 {
+                first = offsets[seeds[0] - base]
+                last = offsets[seeds[0] - base + 1]
+            }
+            report_walk(kind, q, seen, state == 2 || q.total > q.budget, tests, edges[0..kept], ids[first..last],
+                { => Graph.check(check, context) },
+                { cut, count, visits, followed, routes, steps, direct =>
+                    Graph.finish(finish, context, cut, count, visits, followed, routes, steps, direct)
+                })
+        }
+    }
+}

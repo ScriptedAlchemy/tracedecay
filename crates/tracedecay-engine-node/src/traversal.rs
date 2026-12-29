@@ -60,24 +60,28 @@ unsafe extern "C" {
         query: u64,
     ) -> u32;
     fn td_walk(
+        request: *const WalkRequest,
         seeds: *const u64,
         seeds_len: usize,
-        mode: u32,
-        total: usize,
-        depth: u32,
-        budget: u64,
-        stop: u64,
         tests: *const u64,
         tests_len: usize,
         base: u64,
         offsets: *const usize,
         offsets_len: usize,
+        ids: *mut usize,
+        ids_len: usize,
+        pairs: *const u64,
+        pairs_len: usize,
+        selected: *const u32,
+        selected_len: usize,
+        imports: *const ImportLink,
+        imports_len: usize,
+        anchors: *const Anchor,
+        anchors_len: usize,
         context: u64,
-        prepare: u64,
-        inspect: u64,
+        compare: u64,
         check: u64,
-        emit: u64,
-        path: u64,
+        finish: u64,
     ) -> u32;
 }
 
@@ -124,9 +128,6 @@ pub(crate) enum Evidence<'a> {
         start: u64,
         name: Option<&'a str>,
         module: bool,
-        /// The file only passes the name on, as `export { name } from` does, or
-        /// takes no more than its type.
-        forwards: bool,
     },
     Membership,
 }
@@ -193,30 +194,63 @@ struct Query<'g, 'a, F, T> {
     result: Option<Result<T>>,
 }
 
-impl Direction {
-    fn far(self, edge: Edge<'_>) -> Node {
-        match self {
-            Self::Incoming => edge.source,
-            Self::Outgoing => edge.target,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
-pub(crate) enum Routes<'a> {
-    None,
+pub(crate) enum Report<'a> {
+    Edges,
+    Dependencies,
     To(Node),
     Reached { accounting: bool, total: usize },
     Tests(&'a [u64]),
+    Impact(&'a [u64]),
 }
 
-pub(crate) struct Walk {
-    /// Every visited node in discovery order, starting with the seeds.
-    pub visited: Vec<(Node, u32)>,
-    /// Every followed edge, including edges back into visited nodes.
-    pub edges: Vec<usize>,
+#[repr(C)]
+struct WalkRequest {
+    mode: u32,
+    depth: u32,
+    budget: usize,
+    total: usize,
+    stop: u64,
+    incoming: bool,
+    follow_imports: bool,
+}
+
+#[repr(C)]
+struct Visit {
+    key: u64,
+    hops: u64,
+}
+
+#[repr(C)]
+struct Route {
+    key: u64,
+    start: usize,
+    end: usize,
+}
+
+/// Slices are valid only inside the synchronous Blood completion callback.
+pub(crate) struct Walk<'w> {
     pub truncated: bool,
-    pub routes: Vec<(Node, Vec<usize>)>,
+    pub count: usize,
+    pub edges: &'w [usize],
+    pub direct: &'w [usize],
+    visits: &'w [Visit],
+    routes: &'w [Route],
+    steps: &'w [usize],
+}
+
+impl Walk<'_> {
+    pub(crate) fn visited(&self) -> impl ExactSizeIterator<Item = (Node, u32)> + '_ {
+        self.visits
+            .iter()
+            .map(|row| (Node::from_key(row.key), row.hops as u32))
+    }
+
+    pub(crate) fn routes(&self) -> impl Iterator<Item = (Node, &[usize])> {
+        self.routes
+            .iter()
+            .map(|path| (Node::from_key(path.key), &self.steps[path.start..path.end]))
+    }
 }
 
 impl<'a> Graph<'a> {
@@ -380,7 +414,6 @@ impl<'a> Graph<'a> {
                         row.imported_name.as_deref()
                     },
                     module,
-                    forwards: link.forwards,
                 },
             };
         }
@@ -460,78 +493,96 @@ impl Rows<'_, '_> {
 
     /// Visit nodes breadth first. A predecessor is kept only for the first
     /// visit, so routes are shortest within the visit budget.
-    pub(crate) fn walk<I>(
+    pub(crate) fn with_walk<I, T>(
         &mut self,
         seeds: I,
         depth: u32,
         budget: usize,
-        routes: Routes<'_>,
+        report: Report<'_>,
         control: &Control,
-    ) -> Result<Walk>
+        run: impl FnOnce(Walk<'_>) -> Result<T>,
+    ) -> Result<T>
     where
         I: IntoIterator<Item = Node>,
         I::IntoIter: ExactSizeIterator,
     {
         let seeds = SeedBuffer::pack(seeds.into_iter())?;
-        let tests = match routes {
-            Routes::Tests(bits) => bits,
+        let graph = self.graph;
+        let (mode, total) = match report {
+            Report::Edges => (0, 0),
+            Report::Reached { accounting, total } => (if accounting { 2 } else { 1 }, total),
+            Report::Tests(_) => (3, 0),
+            Report::To(_) => (4, 0),
+            Report::Impact(_) => (5, 0),
+            Report::Dependencies => (6, 0),
+        };
+        let request = WalkRequest {
+            mode,
+            depth,
+            budget,
+            total,
+            stop: match report {
+                Report::To(node) => node.key(),
+                _ => u64::MAX,
+            },
+            incoming: graph.direction == Direction::Incoming,
+            follow_imports: graph.follow_imports,
+        };
+        let tests = match report {
+            Report::Tests(bits) | Report::Impact(bits) => bits,
             _ => &[],
         };
-        let (mode, total) = match routes {
-            Routes::Reached { accounting, total } => (if accounting { 2 } else { 1 }, total),
-            _ => (0, 0),
-        };
+        let mut result = None;
+        let mut run = Some(run);
         let mut cursor = Cursor {
-            collect_edges: mode == 0,
-            graph: self.graph,
-            ids: self.ids,
+            graph,
             checkpoint: Checkpoint {
                 control,
                 error: None,
             },
-            walk: Walk {
-                visited: Vec::new(),
-                edges: Vec::new(),
-                truncated: false,
-                routes: Vec::new(),
+            complete: &mut |walk| {
+                let consume = run
+                    .take()
+                    .ok_or_else(|| native_error("duplicate graph completion"))?;
+                result = Some(consume(walk)?);
+                Ok(())
             },
         };
-        // SAFETY: Blood borrows the offsets and calls synchronously. Only
-        // the cursor borrows the disjoint ID storage during the call.
+        let (_, _, anchors) = graph.index.graph_inputs();
+        // SAFETY: the ID permutation is disjoint from the immutable evidence.
+        // Only the synchronous completion callback borrows the walk output.
         let state = blood::checked(unsafe {
             td_walk(
+                &request,
                 seeds.pointer,
                 seeds.len,
-                mode,
-                total,
-                depth,
-                budget as u64,
-                match routes {
-                    Routes::To(node) => node.key(),
-                    _ => u64::MAX,
-                },
                 tests.as_ptr(),
                 tests.len(),
                 self.base,
                 self.offsets.as_ptr(),
                 self.offsets.len(),
+                self.ids.as_mut_ptr(),
+                self.ids.len(),
+                graph.pairs.as_ptr(),
+                graph.pairs.len(),
+                graph.selected().as_ptr(),
+                graph.count,
+                graph.imports().as_ptr(),
+                graph.imports_len,
+                anchors.as_ptr(),
+                anchors.len(),
                 std::ptr::from_mut(&mut cursor) as u64,
-                prepare as *const () as u64,
-                inspect as *const () as u64,
+                compare as *const () as u64,
                 check_walk as *const () as u64,
-                visit as *const () as u64,
-                path as *const () as u64,
+                finish as *const () as u64,
             )
         })?;
         if let Some(error) = cursor.checkpoint.error {
             return Err(error);
         }
-        cursor.walk.truncated = match state {
-            1 => false,
-            2 => true,
-            _ => return Err(native_error("Blood graph callback failed")),
-        };
-        Ok(cursor.walk)
+        result
+            .filter(|_| state == 1)
+            .ok_or_else(|| native_error("Blood graph walk failed"))
     }
 }
 
@@ -652,11 +703,9 @@ impl Checkpoint<'_> {
 }
 
 struct Cursor<'g, 'a> {
-    collect_edges: bool,
     graph: &'g Graph<'a>,
-    ids: &'g mut [usize],
     checkpoint: Checkpoint<'g>,
-    walk: Walk,
+    complete: &'g mut dyn FnMut(Walk<'_>) -> Result<()>,
 }
 
 unsafe extern "C" fn check_build<F, T>(context: u64) -> u32 {
@@ -714,67 +763,75 @@ unsafe extern "C" fn check_walk(context: u64) -> u32 {
     u32::from(cursor.checkpoint.check())
 }
 
-unsafe extern "C" fn prepare(context: u64, start: u64, end: u64) -> u32 {
-    // SAFETY: The walk returns its caller's live cursor.
-    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
-    if !cursor.checkpoint.check() {
+unsafe extern "C" fn compare(context: u64, left: usize, right: usize) -> u32 {
+    // SAFETY: Blood lends back the cursor during the active walk only.
+    let graph = unsafe { &*(context as *const Cursor<'_, '_>) }.graph;
+    if left >= graph.len() || right >= graph.len() {
         return 0;
     }
-    let Some(ids) = cursor.ids.get_mut(start as usize..end as usize) else {
-        return 0;
-    };
-    ids.sort_by_key(|&id| order(cursor.graph.index, cursor.graph.edge(id)));
-    1
+    let key = |id| order(graph.index, graph.edge(id));
+    match key(left).cmp(&key(right)) {
+        std::cmp::Ordering::Less => 1,
+        std::cmp::Ordering::Equal => 2,
+        std::cmp::Ordering::Greater => 3,
+    }
 }
 
-unsafe extern "C" fn inspect(context: u64, position: u64, out: *mut u64, len: usize) -> u32 {
-    // SAFETY: The walk returns its caller's live cursor and a disjoint
-    // two-word output slice.
-    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
-    if !cursor.checkpoint.check() || len != 2 || out.is_null() {
-        return 0;
-    }
-    let Some(&id) = cursor.ids.get(position as usize) else {
-        return 0;
-    };
-    if id >= cursor.graph.count && !cursor.graph.follow_imports {
-        return 2;
-    }
-    let edge = cursor.graph.edge(id);
-    if cursor.collect_edges {
-        cursor.walk.edges.push(id);
-    }
-    // SAFETY: The output has two words as checked above.
-    unsafe {
-        out.cast::<[u64; 2]>()
-            .write([cursor.graph.direction.far(edge).key(), id as u64]);
-    }
-    3
-}
-
-unsafe extern "C" fn visit(context: u64, key: u64, hops: u32) -> u32 {
-    // SAFETY: td_walk invokes this callback only on its caller's stack.
-    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
-    let node = Node::from_key(key);
-    cursor.walk.visited.push((node, hops));
-    1
-}
-
-unsafe extern "C" fn path(context: u64, key: u64, ids: *const usize, len: usize) -> u32 {
-    // SAFETY: Blood lends one complete route during this synchronous callback.
-    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
-    let route = if len == 0 {
-        Vec::new()
-    } else {
-        if ids.is_null() {
-            return 0;
+unsafe extern "C" fn finish(
+    context: u64,
+    truncated: bool,
+    count: usize,
+    visits: *const Visit,
+    visit_count: usize,
+    edges: *const usize,
+    edge_count: usize,
+    routes: *const Route,
+    route_count: usize,
+    steps: *const usize,
+    step_count: usize,
+    direct: *const usize,
+    direct_count: usize,
+) -> u32 {
+    // SAFETY: the walk lends its initialized slices until this function returns.
+    // Empty Blood vectors may use null pointers.
+    unsafe fn borrow<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T]> {
+        if len == 0 {
+            return Ok(&[]);
         }
-        // SAFETY: Blood initialized all len words before delivery.
-        unsafe { slice::from_raw_parts(ids, len) }.to_vec()
-    };
-    if route.iter().any(|&id| id >= cursor.graph.len()) {
-        return 0;
+        if ptr.is_null() || len > isize::MAX as usize / size_of::<T>() {
+            return Err(native_error("invalid Blood walk storage"));
+        }
+        Ok(unsafe { slice::from_raw_parts(ptr, len) })
     }
-    cursor.walk.routes.push((Node::from_key(key), route));
-    1
+    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let walk = unsafe {
+            Walk {
+                truncated,
+                count,
+                visits: borrow(visits, visit_count)?,
+                edges: borrow(edges, edge_count)?,
+                routes: borrow(routes, route_count)?,
+                steps: borrow(steps, step_count)?,
+                direct: borrow(direct, direct_count)?,
+            }
+        };
+        if walk
+            .routes
+            .iter()
+            .any(|r| r.start > r.end || r.end > step_count)
+            || walk.steps.iter().any(|&id| id >= cursor.graph.len())
+        {
+            return Err(native_error("invalid Blood route"));
+        }
+        (cursor.complete)(walk)
+    }))
+    .unwrap_or_else(|_| Err(native_error("graph result provider panicked")));
+    match outcome {
+        Ok(()) => 1,
+        Err(error) => {
+            cursor.checkpoint.error = Some(error);
+            0
+        }
+    }
 }

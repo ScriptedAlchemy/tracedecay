@@ -3,10 +3,10 @@ namespace engine
 extern service Graph {
     @indirect priv fn query(callback: u64, context: u64, base: u64, offsets: [u64], mut ids: [u64]) -> u32;
     @indirect priv fn check(callback: u64, context: u64) -> u32;
-    @indirect priv fn order(callback: u64, context: u64, start: u64, end: u64) -> u32;
-    @indirect priv fn edge(callback: u64, context: u64, position: u64, mut evidence: [u64]) -> u32;
-    @indirect priv fn visit(callback: u64, context: u64, node: u64, hops: u32) -> u32;
-    @indirect priv fn route(callback: u64, context: u64, node: u64, ids: [u64]) -> u32;
+    @indirect priv fn compare(callback: u64, context: u64, left: u64, right: u64) -> u32;
+    @indirect priv fn finish(callback: u64, context: u64, truncated: bool, count: u64,
+                             visits: [WalkVisit], edges: [u64], routes: [WalkRoute],
+                             steps: [u64], direct: [u64]) -> u32;
 }
 
 // Each key's position is its evidence ID. Scatter backwards to preserve
@@ -118,7 +118,7 @@ priv fn route(seen: Map<u64, Discovery>, target: u64, mut ids: [u64]) -> bool {
 }
 
 priv fn traverse(seeds: [u64], depth: u32, budget: u64, stop: u64,
-                 base: u64, offsets: [u64], order: (u64, u64) -> u32,
+                 base: u64, offsets: [u64], mut ids: [u64], order: (mut [u64]) -> u32,
                  edge: (u64, mut [u64]) -> u32, check: () -> u32,
                  mut seen: Map<u64, Discovery>) -> u32
 requires seen.len() == 0
@@ -143,9 +143,9 @@ ensures { r => r <= 2 }
             let row = near - base
             let first = offsets[row]
             let last = offsets[row + 1]
-            if order(first, last) == 0 { return 0 }
+            if first > last || last > ids.len() || order(mut ids[first..last]) == 0 { return 0 }
             for position in first..last {
-                let state = edge(position, mut evidence)
+                let state = edge(ids[position], mut evidence)
                 if state == 2 { continue }
                 if state != 3 { return 0 }
                 let node = evidence[0]
@@ -159,43 +159,6 @@ ensures { r => r <= 2 }
         start = end
     }
     1
-}
-
-@export("td_walk")
-pub fn walk(seeds: [u64], mode: u32, total: u64, depth: u32, budget: u64, stop: u64,
-            tests: [u64], base: u64, offsets: [u64], context: u64, prepare: u64, inspect: u64,
-            check: u64, emit: u64, path: u64) -> u32 {
-    let output: WalkOutput = match mode {
-        0 => .All,
-        1 => .Reached,
-        2 => .Account,
-        _ => return 0,
-    }
-    provide { std.Unsafe } {
-        provide { Graph } {
-            let seen = Map.new<u64, Discovery>()
-            let state = traverse(seeds, depth, budget, stop, base, offsets,
-                { start, end => Graph.order(prepare, context, start, end) },
-                { position, mut evidence => Graph.edge(inspect, context, position, mut evidence) },
-                { => Graph.check(check, context) }, mut seen)
-            if state == 0 { return 0 }
-            let truncated = state == 2 || total > budget
-            if output == .Account && truncated { return 2 }
-            let count = 0u64
-            for node in seen.keys_view() {
-                if count % 256 == 0 && Graph.check(check, context) == 0 { return 0 }
-                count += 1
-                let .Some(step) = seen.lookup(node) else { return 0 }
-                if !emit_node(output, node, step.hops, depth) { continue }
-                if Graph.visit(emit, context, node, step.hops) != 1 { return 0 }
-                if node != stop && !test_route(tests, node, step.hops) { continue }
-                let ids = Vec.filled(step.hops.to_u64(), 0u64)
-                if !route(seen, node, mut ids) { return 0 }
-                if Graph.route(path, context, node, ids) != 1 { return 0 }
-            }
-            if truncated { 2 } else { 1 }
-        }
-    }
 }
 
 // Each graph view admits a subset of verified relation classes. A zero

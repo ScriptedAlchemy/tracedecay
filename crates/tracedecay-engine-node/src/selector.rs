@@ -21,7 +21,9 @@ use crate::declarations::{
     Anchor, Chunk, Directory, EvidenceTable, Layout, QueryWindow, RelationInput, Site, SymbolInfo,
 };
 use crate::facts::{self, File, Reference, Relation, Symbol};
-use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, GraphScope, Node, Routes, Rows};
+use crate::traversal::{
+    Direction, Edge, Evidence, Follow, Graph, GraphScope, Node, Report, Rows, Walk,
+};
 use crate::{
     Control,
     blood::{self, OrdinalSet},
@@ -209,7 +211,7 @@ impl TestRoots {
         }
     }
 
-    fn routes(&self) -> &[u64] {
+    pub(crate) fn routes(&self) -> &[u64] {
         match self {
             Self::Current(bits) => bits.words(),
             Self::Limited(_) => &[],
@@ -538,18 +540,19 @@ impl GenerationIndex {
         self.sealed
             .snapshot()
             .files
-            .iter()
-            .position(|row| row.logical_path == path)
+            .binary_search_by(|row| row.logical_path.as_str().cmp(path))
+            .ok()
     }
 
     // Accounting needs only ordinals inside the frontier. The public query
     // also returns boundary declarations, independently of the display limit.
-    pub(crate) fn reached_walk(
+    pub(crate) fn with_reached<T>(
         &self,
         query: &Query,
         control: &Control,
         accounting: bool,
-    ) -> Result<crate::traversal::Walk> {
+        consume: impl FnOnce(Walk<'_>) -> Result<T>,
+    ) -> Result<T> {
         // A route is searched from its end, where few declarations lead.
         let selector = query.to.as_ref().unwrap_or(&query.selector);
         let (seeds, seeds_total) =
@@ -568,39 +571,41 @@ impl GenerationIndex {
             control,
         )?;
         graph.with_rows(control, |rows| {
-            rows.walk(
+            rows.with_walk(
                 seeds.into_iter().map(Node::Symbol),
                 query.depth,
                 VISIT_LIMIT,
-                Routes::Reached {
+                Report::Reached {
                     accounting,
                     total: seeds_total,
                 },
                 control,
+                consume,
             )
         })
     }
 
     pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
-        let walk = self.reached_walk(query, control, false)?;
-        let mut rows = Vec::with_capacity(walk.visited.len());
-        for &(node, hop) in &walk.visited {
-            control.checkpoint()?;
-            let Node::Symbol(id) = node else { continue };
-            let Some((path, _)) = self.location(id) else {
-                continue;
-            };
-            let row = &self.sealed.symbols().symbols[id];
-            rows.push(Reached {
-                path: path.to_owned(),
-                name: row.simple_name.clone(),
-                qualified_name: row.qualified_name.clone(),
-                kind: row.kind.clone(),
-                visibility: row.visibility.clone(),
-                hop,
-            });
-        }
-        Ok(rows)
+        self.with_reached(query, control, false, |walk| {
+            let mut rows = Vec::with_capacity(walk.visited().len());
+            for (node, hop) in walk.visited() {
+                control.checkpoint()?;
+                let Node::Symbol(id) = node else { continue };
+                let Some((path, _)) = self.location(id) else {
+                    continue;
+                };
+                let row = &self.sealed.symbols().symbols[id];
+                rows.push(Reached {
+                    path: path.to_owned(),
+                    name: row.simple_name.clone(),
+                    qualified_name: row.qualified_name.clone(),
+                    kind: row.kind.clone(),
+                    visibility: row.visibility.clone(),
+                    hop,
+                });
+            }
+            Ok(rows)
+        })
     }
 
     /// The first `limit` matching declarations in source order, and the total.
@@ -918,24 +923,27 @@ impl<'a> Render<'a, '_> {
         if mode == 9 {
             graph.with_rows(self.control, |rows| self.group(rows, id, false))?;
         } else {
-            let walk = graph.with_rows(self.control, |rows| {
-                rows.walk(
+            let report = if follow == Follow::Dependencies {
+                Report::Dependencies
+            } else {
+                Report::Edges
+            };
+            graph.with_rows(self.control, |rows| {
+                rows.with_walk(
                     [Node::Symbol(id)],
                     depth,
                     VISIT_LIMIT,
-                    Routes::None,
+                    report,
                     self.control,
+                    |walk| {
+                        self.result.truncated |= walk.truncated;
+                        for &edge in walk.edges {
+                            self.connect(&graph, edge)?;
+                        }
+                        Ok(())
+                    },
                 )
             })?;
-            self.result.truncated |= walk.truncated;
-            let edges = if follow == Follow::Dependencies {
-                self.dependency_order(&graph, id, walk.edges)?
-            } else {
-                walk.edges
-            };
-            for edge in edges {
-                self.connect(&graph, edge)?;
-            }
             if let Some(edge) = graph.membership() {
                 self.connect(&graph, edge)?;
             }
@@ -946,52 +954,54 @@ impl<'a> Render<'a, '_> {
     fn group(&mut self, rows: &mut Rows<'_, 'a>, id: usize, direct: bool) -> Result<()> {
         let seed = Node::Symbol(id);
         let graph = rows.graph;
-        let walk = rows.walk(
+        rows.with_walk(
             [seed],
             self.query.depth,
             VISIT_LIMIT,
-            Routes::Tests(self.index.tests.routes()),
+            Report::Tests(self.index.tests.routes()),
             self.control,
-        )?;
-        self.result.truncated |= walk.truncated;
-        let mut group = SymbolGroup {
-            symbol: self.identifier(seed),
-            callers: Vec::new(),
-            tests: Vec::new(),
-        };
-        if direct {
-            if self.decide(Admission::BeginGroup, 0, 0, 0, 0)? != 1 {
-                return Err(native_error("invalid Blood caller group"));
-            }
-            for edge in rows.at(seed) {
-                let Edge {
-                    source, evidence, ..
-                } = graph.edge(edge);
-                if matches!(evidence, Evidence::Relation(_))
-                    && self.connect(graph, edge)?
-                    && self.first(Admission::Caller, source.key())?
-                {
-                    group.callers.push(self.identifier(source));
+            |walk| {
+                self.result.truncated |= walk.truncated;
+                let mut group = SymbolGroup {
+                    symbol: self.identifier(seed),
+                    callers: Vec::new(),
+                    tests: Vec::new(),
+                };
+                if direct {
+                    if self.decide(Admission::BeginGroup, 0, 0, 0, 0)? != 1 {
+                        return Err(native_error("invalid Blood caller group"));
+                    }
+                    for &edge in walk.direct {
+                        let Edge {
+                            source, evidence, ..
+                        } = graph.edge(edge);
+                        if matches!(evidence, Evidence::Relation(_))
+                            && self.connect(graph, edge)?
+                            && self.first(Admission::Caller, source.key())?
+                        {
+                            group.callers.push(self.identifier(source));
+                        }
+                    }
                 }
-            }
-        }
-        for (node, route) in walk.routes {
-            let mut complete = true;
-            for edge in route {
-                complete = self.connect(graph, edge)?;
-                if !complete {
-                    break;
+                for (node, route) in walk.routes() {
+                    let mut complete = true;
+                    for &edge in route {
+                        complete = self.connect(graph, edge)?;
+                        if !complete {
+                            break;
+                        }
+                    }
+                    if complete {
+                        group.tests.push(self.identifier(node));
+                    }
                 }
-            }
-            if complete {
-                group.tests.push(self.identifier(node));
-            }
-        }
-        self.result
-            .symbol_groups
-            .get_or_insert_with(Vec::new)
-            .push(group);
-        Ok(())
+                self.result
+                    .symbol_groups
+                    .get_or_insert_with(Vec::new)
+                    .push(group);
+                Ok(())
+            },
+        )
     }
 
     fn affected(&mut self, group_limit: usize) -> Result<bool> {
@@ -1041,32 +1051,34 @@ impl<'a> Render<'a, '_> {
             .collect();
         let (seed, stop) = (Node::Symbol(from), Node::Symbol(to));
         let graph = self.collect(Direction::Outgoing, Follow::Calls, None)?;
-        let walk = graph.with_rows(self.control, |rows| {
-            rows.walk(
+        graph.with_rows(self.control, |rows| {
+            rows.with_walk(
                 [seed],
                 self.query.depth,
                 VISIT_LIMIT,
-                Routes::To(stop),
+                Report::To(stop),
                 self.control,
+                |walk| {
+                    search.visited_symbols = u32::try_from(walk.count).map_err(native_error)?;
+                    search.walk_truncated = walk.truncated;
+                    self.result.truncated |= walk.truncated;
+                    if let Some((_, route)) = walk.routes().next() {
+                        // Never split a route to fit the requested bounds.
+                        if !self.add(seed)? {
+                            return Ok(false);
+                        }
+                        for &edge in route {
+                            if !self.connect(&graph, edge)? {
+                                return Ok(false);
+                            }
+                        }
+                        search.found = true;
+                    }
+                    self.result.path_search = Some(search);
+                    Ok(true)
+                },
             )
-        })?;
-        search.visited_symbols = u32::try_from(walk.visited.len()).map_err(native_error)?;
-        search.walk_truncated = walk.truncated;
-        self.result.truncated |= walk.truncated;
-        if let Some((_, route)) = walk.routes.into_iter().next() {
-            // Never split a route to fit the requested bounds.
-            if !self.add(seed)? {
-                return Ok(false);
-            }
-            for edge in route {
-                if !self.connect(&graph, edge)? {
-                    return Ok(false);
-                }
-            }
-            search.found = true;
-        }
-        self.result.path_search = Some(search);
-        Ok(true)
+        })
     }
 
     fn member_calls(&mut self, id: usize, members: bool) -> Result<()> {

@@ -57,7 +57,11 @@ pub fn release_ordinals(bits: std.ffi.MutPtr<u64>) {
 }
 
 priv fn test_route(bits: [u64], node: u64, hops: u32) -> bool {
-    if hops == 0 || node & 1 != 0 { return false }
+    hops != 0 && attributed(bits, node)
+}
+
+priv fn attributed(bits: [u64], node: u64) -> bool {
+    if node & 1 != 0 { return false }
     let id = node >> 1
     id / 64 < bits.len() && bits[id / 64] & (1u64 << (id % 64)) != 0
 }

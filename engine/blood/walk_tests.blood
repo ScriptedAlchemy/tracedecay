@@ -1,0 +1,63 @@
+namespace engine
+
+// The graph contains three symbols in a chain and a file at the same
+// ordinal as the first symbol. Vary all attribution subsets and cut states.
+priv fn report_case(kind: Report, bits: u64, cut: bool) -> bool {
+    let seen = Map.new<u64, Discovery>()
+    seen.insert(0, Discovery { parent: 0, edge: std.u64.MAX, hops: 0 })
+    seen.insert(1, Discovery { parent: 0, edge: 17, hops: 1 })
+    seen.insert(2, Discovery { parent: 0, edge: 23, hops: 1 })
+    seen.insert(4, Discovery { parent: 2, edge: 29, hops: 2 })
+    let q = WalkRequest { mode: 0, depth: 2, budget: 4, total: 1, stop: 0, incoming: true, follow_imports: false }
+    let empty = Vec.new<u64>()
+    let answer = report_walk(kind, q, seen, cut, [bits], empty, empty, { => 1 },
+        { truncated, count, visits, edges, paths, steps, direct =>
+            if truncated != cut || count != 4 || edges.len() != 0 || direct.len() != 0 { return 0 }
+            let v = 0u64
+            let p = 0u64
+            let s = 0u64
+            for id in 0..3 {
+                let marked = bits & (1u64 << id) != 0
+                if kind == .Reach || (kind == .Names && !cut && id < 2) || (kind == .Impact && marked) {
+                    if v >= visits.len() || visits[v].key != id * 2 || visits[v].hops != id { return 0 }
+                    v += 1
+                }
+                if (kind == .Path && id == 0) || (kind == .Tests && marked && id > 0) {
+                    if p >= paths.len() || paths[p].key != id * 2 || paths[p].start != s || paths[p].end != s + id { return 0 }
+                    if id > 0 && steps[s] != 23 { return 0 }
+                    if id == 2 && steps[s + 1] != 29 { return 0 }
+                    s += id
+                    p += 1
+                }
+            }
+            if visits.len() == v && paths.len() == p && steps.len() == s { 1 } else { 0 }
+        })
+    answer == 1
+}
+
+test "walk reports separate accounting, impact, public reach and complete routes" {
+    for bits in 0..8 {
+        for cut in [false, true] {
+            for kind in [Report.Reach, Report.Names, Report.Impact, Report.Tests, Report.Path] {
+                assert report_case(kind, bits, cut)
+            }
+        }
+    }
+}
+
+test "cancellation and broken predecessor chains withhold the entire report" {
+    let seen = Map.new<u64, Discovery>()
+    seen.insert(2, Discovery { parent: 0, edge: 13, hops: 1 })
+    let q = WalkRequest { mode: 4, depth: 1, budget: 2, total: 1, stop: 2, incoming: false, follow_imports: false }
+    let empty = Vec.new<u64>()
+    for cancel in [false, true] {
+        let called = false
+        let status = report_walk(if cancel { Report.Edges } else { Report.Path }, q, seen, false, empty, empty, empty,
+            { => if cancel { 0 } else { 1 } },
+            { _, _, _, _, _, _, _ =>
+                called = true
+                1
+            })
+        assert status == 0 && !called
+    }
+}

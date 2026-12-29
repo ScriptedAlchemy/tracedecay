@@ -21,7 +21,7 @@ use crate::accounts::{Account, account};
 use crate::capture::{Capture, Roster, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
 use crate::selector::{GenerationIndex, Query, Reached, Selection, Summary};
-use crate::traversal::{Direction, Follow, Graph, GraphScope, Node, Routes};
+use crate::traversal::{Direction, Follow, Graph, GraphScope, Node, Report};
 use crate::{Control, Scope, blood, native_error, production_error};
 
 unsafe extern "C" {
@@ -517,19 +517,28 @@ impl Generation {
             GraphScope::Published,
             control,
         )?;
-        let walk = calls.with_rows(control, |rows| {
-            let walk = rows.walk(targets.clone(), u32::MAX, usize::MAX, Routes::None, control)?;
+        calls.with_rows(control, |rows| {
+            result.tests = rows.with_walk(
+                targets.clone(),
+                u32::MAX,
+                usize::MAX,
+                Report::Impact(index.tests.routes()),
+                control,
+                |walk| {
+                    entries(
+                        index,
+                        walk.visited().map(|(node, _)| node),
+                        control,
+                        limited,
+                    )
+                },
+            )?;
             let callers = targets
                 .flat_map(|target| rows.at(target))
                 .map(|edge| calls.edge(edge).source);
             result.callers = entries(index, callers, control, limited)?;
-            Ok(walk)
+            Ok(())
         })?;
-        let tests = walk.visited.iter().filter_map(|&(node, _)| match node {
-            Node::Symbol(id) if index.tests.confirmed(id) => Some(node),
-            _ => None,
-        });
-        result.tests = entries(index, tests, control, limited)?;
         Ok(result)
     }
 }
