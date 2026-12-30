@@ -4,10 +4,10 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use thiserror::Error;
-use tracedecay_domain::{
+use crate::graph::{
     Edge, EdgeKind, Node, NodeKind, SourceSpan, UnmodeledImportShapeV1, UnresolvedRef, Visibility,
 };
+use thiserror::Error;
 
 use crate::extraction_artifact::*;
 
@@ -82,7 +82,6 @@ pub(crate) fn read(
     source: &str,
     job: usize,
 ) -> Result<Document, String> {
-    let _span = tracedecay_domain::telemetry::span("code_extraction.traverse_file");
     let mut sink = Sink {
         file_path: path,
         document: Document {

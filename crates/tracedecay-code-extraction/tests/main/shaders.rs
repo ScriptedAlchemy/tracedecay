@@ -1,4 +1,4 @@
-use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind};
+use tracedecay_code_extraction::graph::{EdgeKind, ExtractionResult, NodeKind};
 
 include!("support/calls.rs");
 include!("support/edges.rs");

@@ -1,8 +1,8 @@
 //! TypeScript documents.
 
 mod value_use_tests {
+    use crate::graph::EdgeKind;
     use crate::{ExtractionArtifactV1, TypeScriptExtractor};
-    use tracedecay_domain::EdgeKind;
 
     #[test]
     fn unfinished_namespace_keeps_existing_owners_and_reference_order() {

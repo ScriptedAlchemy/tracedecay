@@ -172,9 +172,8 @@ def argument_values(arguments: object) -> str:
 def visible_text(content: object) -> str | None:
     """The served text of a stored tool_result fact's content.
 
-    Same rule as `tool_result_visible_text` in tracedecay-domain, the text
-    the ingest `token_count` is counted over, so a result's bytes and tokens
-    describe one string. Null means the host stored no output (Codex and
+    The text the ingest `token_count` is counted over, so a result's bytes and
+    tokens describe one string. Null means the host stored no output (Codex and
     Cursor Composer redact it); that is unknown text, never the word `null`.
     """
     if content is None:

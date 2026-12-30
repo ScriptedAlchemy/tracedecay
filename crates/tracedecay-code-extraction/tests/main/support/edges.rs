@@ -3,8 +3,8 @@
 
 /// Edges of `kind` as `(source name, target name)` pairs in emission order.
 pub fn edge_pairs(
-    result: &tracedecay_domain::ExtractionResult,
-    kind: tracedecay_domain::EdgeKind,
+    result: &tracedecay_code_extraction::graph::ExtractionResult,
+    kind: tracedecay_code_extraction::graph::EdgeKind,
 ) -> Vec<(&str, &str)> {
     let name_of = |id: &str| {
         result.nodes.iter().find(|n| n.id == id).map_or_else(

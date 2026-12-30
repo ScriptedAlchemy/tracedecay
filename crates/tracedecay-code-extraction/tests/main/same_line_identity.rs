@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tracedecay_code_extraction::TypeScriptExtractor;
-use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind, generate_node_id};
+use tracedecay_code_extraction::graph::{EdgeKind, ExtractionResult, NodeKind, generate_node_id};
 
 const SAME_LINE_RUST: &str = "struct A; struct B; fn alpha() {} fn beta() {} impl A { fn run() { alpha(); } } impl B { fn run() { beta(); } }\n";
 

@@ -136,7 +136,8 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapC
         account_files(inputs.files, roster.files.view_linear(), others, hosted, request.has_hosted)
     }) else { return no_account(QUERY_FAULT) }
     let root = copy_report_span(request.root)
-    let given = AccountInputs { files, sources: inputs.files, root, available: std.num.max(grant.workers.to_u64(), 1) }
+    let given = AccountInputs { files, sources: inputs.files, root, available: std.num.max(grant.workers.to_u64(), 1),
+                                telemetry: grant.telemetry }
     with_sealed<AccountResult>(source.sealed, { view => answer_account(query, view, given, grant.control) }) ?? no_account(QUERY_FAULT)
 }
 

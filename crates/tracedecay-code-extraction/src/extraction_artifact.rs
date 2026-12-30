@@ -1,6 +1,6 @@
 //! Parser-backed evidence emitted alongside the extraction graph.
 
-use tracedecay_domain::{ExtractionResult, SourceSpan};
+use crate::graph::{ExtractionResult, SourceSpan};
 
 /// Semantic namespace occupied by one imported binding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]

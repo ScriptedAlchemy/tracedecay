@@ -48,14 +48,13 @@ test "a handle carries samples and totals between calls" {
     let handle = [0u64]
     assert telemetry_open(std.bytes.of_str("1"), mut handle) == 1 && handle[0] != 0
     let id = handle[0]
-    assert telemetry_sample(id) == 1 && telemetry_sample(id) == 2
+    assert sample_telemetry(id) == 1 && sample_telemetry(id) == 2
 
     assert record_span(id, "parse", 900).is_some()
     assert record_span(id, "parse", 100) == .Some(SpanTotals { closed: 2, busy: 1000, longest: 900 })
-    assert telemetry_close(id, [255u8], 1, false) == 0
-    assert telemetry_close(id, [], 1, false) == 0
+    assert record_span(id, "", 1).is_none()
     Shared.release_mutex<Telemetry>(std.hot.box_into_inner<Shared<Mutex<Telemetry>>>(id))
-    assert telemetry_sample(id) == 0 && record_span(id, "parse", 1).is_none()
+    assert sample_telemetry(id) == 0 && record_span(id, "parse", 1).is_none()
 }
 
 @derive(Copy)
@@ -122,10 +121,4 @@ test "events name their level and source" {
     assert event_text(true, "code_index.publish", "disk full") == "ERROR code_index.publish: disk full"
     assert event_text(false, "code_index_rebuild_state", "value=\"increment\"") ==
         "TRACE code_index_rebuild_state: value=\"increment\""
-    assert telemetry_event(true, [], std.bytes.of_str("unnamed")) == 0
-}
-
-test "the span clock never runs backwards" {
-    let started = telemetry_now()
-    assert telemetry_now() >= started
 }

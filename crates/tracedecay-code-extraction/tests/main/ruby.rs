@@ -1,6 +1,6 @@
 #[cfg(feature = "lang-ruby")]
 mod ruby_tests {
-    use tracedecay_domain::*;
+    use tracedecay_code_extraction::graph::*;
 
     #[test]
     fn test_ruby_top_level_method() {

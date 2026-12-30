@@ -68,3 +68,8 @@ test "a registry holds the languages of readable files once" {
     assert registry.languages[0].language == "python" && registry.languages[1].language == "rust"
     assert roster_registry([99]).is_none()
 }
+
+test "a refused charge states what the build held and asked for" {
+    assert refused_charge(100, 160, .Ceiling { used: 900, requested: 60, limit: 950 }) ==
+        "prior_charged_bytes=100 attempted_bytes=160 additional_bytes=60 error=resident-memory admission denied: used=900 requested=60 limit=950"
+}

@@ -17,8 +17,8 @@ use std::cell::Cell;
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
+use tracedecay_code_extraction::graph::{EdgeKind, ExtractionResult, NodeKind};
 use tracedecay_code_extraction::{ExtractionArtifactV1, LanguageRegistry};
-use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind};
 
 /// Counts bytes handed out by the Rust allocator on the current thread.
 /// Thread-local so parallel tests in this binary do not cross-count.

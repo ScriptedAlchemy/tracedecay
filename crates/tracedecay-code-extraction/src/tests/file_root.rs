@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::LanguageRegistry;
-use tracedecay_domain::{NodeKind, Visibility, generate_node_id};
+use crate::graph::{NodeKind, Visibility, generate_node_id};
 
 /// Sources on which a raw newline count and `str::lines` disagree: empty,
 /// terminated, unterminated, blank-only, repeated trailing blank lines,
@@ -93,7 +93,7 @@ fn document_walk_preserves_file_ownership_and_containment() {
         assert_eq!(node.qualified_name, format!("root.cpp::{}", node.name));
         assert!(result.edges.iter().any(|edge| edge.source == file.id
             && edge.target == node.id
-            && edge.kind == tracedecay_domain::EdgeKind::Contains));
+            && edge.kind == crate::graph::EdgeKind::Contains));
     }
 }
 

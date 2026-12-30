@@ -65,14 +65,15 @@ priv fn wanted_names(words: [u8], ends: [u64]) -> Map<str, u64> {
 }
 
 // `.None` means that the job stopped.
-priv fn read_name_sites(path: str, source: [u8], words: [u8], ends: [u64], job: u64) -> Option<SiteReading>
-needs { std.Unsafe, GrammarTable, TreeSitter, JobCell, SyntaxWalkTree, SiteParser } {
+priv fn read_name_sites(path: str, source: [u8], words: [u8], ends: [u64], job: u64,
+                        telemetry: u64) -> Option<SiteReading>
+needs { std.Unsafe, GrammarTable, TreeSitter, JobCell, SyntaxWalkTree, SiteParser, std.sys.Stdio } {
     let .Some(language) = language_for_path(path) else { return .Some(.Unparsed) }
     if !language_sites(language.name) { return .Some(.Unparsed) }
     let key = parser_grammar(language.name, path)
-    let entry = grammar_entry(key)
+    let entry = timed(telemetry, "code_extraction.language", { => grammar_entry(key) })
     if entry == 0 { return .Some(.Unparsed) }
-    let tree = site_tree(key, entry, source, job) catch {
+    let tree = timed(telemetry, "code_extraction.parse_file", { => site_tree(key, entry, source, job)? }) catch {
         refusal => return if refusal.status == PARSE_TIMED_OUT { .None } else { .Some(.Unparsed) },
     }
     defer close_tree(move tree)

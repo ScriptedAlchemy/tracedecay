@@ -4,7 +4,7 @@
 //! only `lang-metal` enabled must extract real Metal Shading Language through
 //! both its own parse and the one that indexing makes.
 
-use tracedecay_domain::*;
+use tracedecay_code_extraction::graph::*;
 
 include!("support/names.rs");
 

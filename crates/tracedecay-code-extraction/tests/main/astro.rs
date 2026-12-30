@@ -1,5 +1,5 @@
 use tracedecay_code_extraction::AstroExtractor;
-use tracedecay_domain::*;
+use tracedecay_code_extraction::graph::*;
 
 #[test]
 fn test_astro_file_node() {

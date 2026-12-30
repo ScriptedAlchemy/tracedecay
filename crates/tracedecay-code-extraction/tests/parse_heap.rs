@@ -8,7 +8,7 @@
 
 use std::alloc::Layout;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicUsize, Ordering};
 
 use tracedecay_code_extraction::LanguageRegistry;
 
@@ -22,8 +22,9 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 static CANCEL_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-/// A job's control cell: its state, where 1 is cancelled, and its start time.
-static JOB: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// The running job's control cell. Its first byte is the state, where 1 is
+/// cancelled.
+static JOB: AtomicPtr<AtomicU8> = AtomicPtr::new(std::ptr::null_mut());
 
 type Allocate = unsafe extern "C" fn(usize) -> *mut c_void;
 type AllocateZeroed = unsafe extern "C" fn(usize, usize) -> *mut c_void;
@@ -32,27 +33,39 @@ type Free = unsafe extern "C" fn(*mut c_void);
 
 unsafe extern "C" {
     fn ts_set_allocator(malloc: Allocate, calloc: AllocateZeroed, realloc: Reallocate, free: Free);
-    fn td_telemetry_now() -> u64;
+    fn td_control_open() -> usize;
+    fn td_control_close(job: usize);
+}
+
+fn cancel() {
+    // SAFETY: allocations are counted only while `cancelled_at` keeps the cell open.
+    unsafe { (*JOB.load(Ordering::SeqCst)).store(1, Ordering::SeqCst) };
 }
 
 fn grew(size: usize) {
     let live = LIVE.fetch_add(size, Ordering::SeqCst) + size;
     PEAK.fetch_max(live, Ordering::SeqCst);
     if ALLOCATIONS.fetch_add(1, Ordering::SeqCst) + 1 == CANCEL_AT.load(Ordering::SeqCst) {
-        JOB[0].store(1, Ordering::SeqCst);
+        cancel();
     }
 }
 
 /// Runs `work` under a fresh job that is cancelled at the given allocation, or
 /// before the start for zero, and counts the allocations it made.
 fn cancelled_at<T>(allocation: usize, work: impl FnOnce(usize) -> T) -> (T, usize) {
-    JOB[0].store(u64::from(allocation == 0), Ordering::SeqCst);
-    // SAFETY: the call only reads the clock.
-    JOB[1].store(unsafe { td_telemetry_now() }, Ordering::SeqCst);
+    // SAFETY: Blood allocates the cell with the C allocator, which is not counted.
+    let job = unsafe { td_control_open() };
+    assert_ne!(job, 0, "a job cell");
+    JOB.store(job as *mut AtomicU8, Ordering::SeqCst);
+    if allocation == 0 {
+        cancel();
+    }
     ALLOCATIONS.store(0, Ordering::SeqCst);
     CANCEL_AT.store(allocation, Ordering::SeqCst);
-    let value = work(JOB.as_ptr() as usize);
+    let value = work(job);
     CANCEL_AT.store(usize::MAX, Ordering::SeqCst);
+    // SAFETY: the parse has returned, so nothing reads the cell any more.
+    unsafe { td_control_close(job) };
     (value, ALLOCATIONS.load(Ordering::SeqCst))
 }
 

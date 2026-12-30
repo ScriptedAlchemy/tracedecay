@@ -1,5 +1,5 @@
 use crate::TypeScriptExtractor;
-use tracedecay_domain::{EdgeKind, ExtractionResult};
+use crate::graph::{EdgeKind, ExtractionResult};
 
 fn call_names_for_owner(result: &ExtractionResult, owner_name: &str) -> Vec<String> {
     let owner = result

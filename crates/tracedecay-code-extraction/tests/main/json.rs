@@ -1,4 +1,4 @@
-use tracedecay_domain::NodeKind;
+use tracedecay_code_extraction::graph::NodeKind;
 
 const FIXTURE_ROOT: &str = "fixtures/typescript-monorepo";
 

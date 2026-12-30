@@ -104,6 +104,12 @@ fails { BuildStop } {
     }
 }
 
+// What a build held when it asked for `bytes`. Only growth can be refused.
+priv fn refused_charge(prior: u64, bytes: u64, refusal: MemoryRefusal) -> str {
+    let additional = std.u64.saturating_sub(bytes, prior)
+    "prior_charged_bytes=$prior attempted_bytes=$bytes additional_bytes=$additional error=${memory_refusal_text(refusal)}"
+}
+
 // Build under one construction charge, which is gone when this returns. A
 // denied charge and a stopped job both end the build at a checkpoint, so the
 // cause is read afterwards.
@@ -115,15 +121,24 @@ needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, s
         .Err(refusal) => return .Err(.Refused(memory_stop(refusal))),
     }
     let denied: Option<MemoryRefusal> = .None
+    let charged = 0u64
     let sources = roster.files.view_linear()
     let built = try build_generation_files(id, sources, parent, run.workers,
-        { fresh => read_window(sources, parsers, scope.repository, fresh, run, operation) },
+        { fresh =>
+            timed(run.telemetry, "code_index.workers.install", { =>
+                read_window(sources, parsers, scope.repository, fresh, run, operation)
+            })
+        },
         { bytes =>
             if !job_running(run.job) { return false }
             if bytes == 0 { return true }
             match resize_reservation(mut reservation, bytes) {
-                .Ok(_) => true,
+                .Ok(_) => {
+                    charged = bytes
+                    true
+                },
                 .Err(refusal) => {
+                    log_state(run.telemetry, "code_index.construction_refused", refused_charge(charged, bytes, refusal))
                     denied = .Some(refusal)
                     false
                 },
@@ -140,11 +155,9 @@ needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, s
     }
 }
 
-// One sealed and charged generation from a captured roster that has readable
-// files. `parent` and `parent_id` are empty for a first build. The parent stays
-// as it is, and a failure keeps nothing.
-priv fn make_generation(scope: BuildScope, run: BuildRun, roster: SourceRoster, catalog: LanguageCatalog,
-                        parent: [Shared<StoredFile>], parent_id: [u8]) -> Result<SealedGeneration, BuildStop>
+// The files, symbols and relations of a new generation, without its index.
+priv fn build_generation(scope: BuildScope, run: BuildRun, roster: SourceRoster, catalog: LanguageCatalog,
+                         parent: [Shared<StoredFile>], parent_id: [u8]) -> Result<StoredGeneration, BuildStop>
 needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
     log_state(run.telemetry, "code_index_generation_state", if parent_id.len() == 0 { "value=\"initial\"" } else { "value=\"resume\"" })
     let parsers = roster_parsers(roster, catalog)
@@ -165,6 +178,16 @@ needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, s
         charged_build(id, scope, run, roster, parsers, parent, operation)
     })
     end_operation(move memory)
+    built
+}
+
+// One sealed and charged generation from a captured roster that has readable
+// files. `parent` and `parent_id` are empty for a first build. The parent stays
+// as it is, and a failure keeps nothing.
+priv fn make_generation(scope: BuildScope, run: BuildRun, roster: SourceRoster, catalog: LanguageCatalog,
+                        parent: [Shared<StoredFile>], parent_id: [u8]) -> Result<SealedGeneration, BuildStop>
+needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    let built = timed(run.telemetry, "code_index.build", { => build_generation(scope, run, roster, catalog, parent, parent_id) })
     match move built {
         .Ok(generation) => index_generation(move generation, run, roster),
         .Err(stop) => .Err(move stop),
@@ -183,7 +206,8 @@ needs { std.Unsafe, JobCell, std.sys.Stdio } {
         },
     }
     let bytes = add_charge(add_charge(generation_bytes(generation), index_bytes(index)), roster.bytes)
-    match move retain_memory(run.ledger, bytes) {
+    let retained = timed(run.telemetry, "runtime_core.resident.reserve", { => retain_memory(run.ledger, bytes) })
+    match move retained {
         .Ok(lease) => .Ok(SealedGeneration {
             rows: Shared.new(SealedRows { generation: move generation, index: move index }), lease: move lease,
         }),

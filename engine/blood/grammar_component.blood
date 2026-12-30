@@ -12,13 +12,16 @@ priv fn component_mark(source: [u8], start: u64, end: u64, open: bool, svelte: b
     token_starts(source, from, end, "<script") && std.bytes.find_byte(source, from, end, '>') < end
 }
 
+// Files whose script is masked before it is parsed.
+priv fn component_language(language: str) -> bool { language == "Svelte" || language == "Astro" }
+
 // The text to parse for a component: only its script, in the positions of its
 // source. An Astro fence opens on the first line or not at all, and an unclosed
 // script runs to the end of the file. `.None` means that the source is parsed
 // as it is. `language` is the parser's name.
 priv fn component_text(language: str, source: [u8]) -> Option<Vec<u8>> {
+    if !component_language(language) { return .None }
     let svelte = language == "Svelte"
-    if !svelte && language != "Astro" { return .None }
     let output = source.to_vec()
     let start: u64 = 0
     let open = false

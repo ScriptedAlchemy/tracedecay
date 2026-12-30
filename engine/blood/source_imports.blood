@@ -24,9 +24,9 @@ priv fn import_statements(tree: SyntaxTree) -> Vec<ModuleSpan> needs { std.Unsaf
 }
 
 // The reason of a file that cannot be read is the parser's.
-priv fn read_import_statements(language: str, path: [u8], source: [u8]) -> Result<Vec<ModuleSpan>, str>
-needs { std.Unsafe, GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree } {
-    let parsed = parse_file(language, path, source, 0) catch {
+priv fn read_import_statements(language: str, path: [u8], source: [u8], telemetry: u64) -> Result<Vec<ModuleSpan>, str>
+needs { std.Unsafe, HostTree } {
+    let parsed = parse_file(language, path, source, 0, telemetry) catch {
         refusal => return .Err(refusal_text(language, refusal)),
     }
     defer close_file(move parsed)

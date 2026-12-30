@@ -259,20 +259,20 @@ trapped unit still held. A published generation has a charge of its own.
 through the C host. [Charges](footprint.blood) saturate, so one that cannot be
 stated is refused.
 
-[Telemetry](telemetry.blood) serves every native crate through the
-[domain host](../../crates/tracedecay-domain/src/telemetry.rs). Set
+[Telemetry](telemetry.blood) logs what the engine's steps cost. Set
 `TRACEDECAY_SPAN_TIMINGS=1` to log each span close and state event to stderr.
 A close line carries its own time plus the count, total and longest close for
 that name. With any other value Blood allocates no state and only errors are
 logged. Blood reads the monotonic clock, measures one in 32 hot-loop passes
 and writes each line whole. The sampling count is shared by every hot loop.
-Rust reads the setting once. Blood locks its shared mutex only to update
+The [C host](../node/engine.c) reads the setting once, when the addon loads, and
+every job carries the process handle that it opened. Blood locks its shared mutex only to update
 totals or the sampling count. Lines from concurrent spans can therefore appear
 out of order. Names must be source literals. Blood refuses new names after 128
-and logs the refusal as an error. Steps written in Blood run inside `timed`, or
-`timed_sample` in a hot loop, with the same process handle. It is zero when
-timings are off, and it may cross an export into parallel work. No lock is held
-while a step runs, so a trap in it only loses its own close line.
+and logs the refusal as an error. A step runs inside `timed`, or `timed_sample`
+in a hot loop. The handle is zero when timings are off, and it may cross an
+export into parallel work. No lock is held while a step runs, so a trap in it
+only loses its own close line.
 
 [Generation planning](generation_planning.blood) identifies the languages
 present in a snapshot, checks the repository prefix and sequence number of

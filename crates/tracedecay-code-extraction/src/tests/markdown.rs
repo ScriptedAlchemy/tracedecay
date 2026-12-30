@@ -1,5 +1,5 @@
 use crate::MarkdownExtractor;
-use tracedecay_domain::{EdgeKind, ExtractionResult, Node, NodeKind, generate_node_id};
+use crate::graph::{EdgeKind, ExtractionResult, Node, NodeKind, generate_node_id};
 
 fn extract(source: &str) -> ExtractionResult {
     MarkdownExtractor

@@ -1,8 +1,8 @@
-use tracedecay_domain::{EdgeKind, NodeKind};
+use tracedecay_code_extraction::graph::{EdgeKind, NodeKind};
 
 include!("support/edges.rs");
 
-fn extract(source: &str) -> tracedecay_domain::ExtractionResult {
+fn extract(source: &str) -> tracedecay_code_extraction::graph::ExtractionResult {
     crate::extract("test.scala", source).result
 }
 
@@ -213,7 +213,7 @@ fn test_scala_visibility_private() {
     assert_eq!(methods.len(), 1);
     assert_eq!(
         methods[0].visibility,
-        tracedecay_domain::Visibility::Private
+        tracedecay_code_extraction::graph::Visibility::Private
     );
 }
 
@@ -226,7 +226,10 @@ fn test_scala_visibility_default_is_public() {
         .filter(|n| n.kind == NodeKind::Method)
         .collect();
     assert_eq!(methods.len(), 1);
-    assert_eq!(methods[0].visibility, tracedecay_domain::Visibility::Pub);
+    assert_eq!(
+        methods[0].visibility,
+        tracedecay_code_extraction::graph::Visibility::Pub
+    );
 }
 
 #[test]

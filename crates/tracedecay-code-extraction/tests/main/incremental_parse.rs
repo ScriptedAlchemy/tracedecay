@@ -1,9 +1,9 @@
 use crate::syntax_read::{SyntaxRead, read_syntax};
+use tracedecay_code_extraction::graph::NodeKind;
 use tracedecay_code_extraction::{
     ExtractionArtifactV1, ImportNamespaceV1, TypeScriptExtractor, TypeScriptReceiverV1,
     TypeScriptTypeRowV1,
 };
-use tracedecay_domain::NodeKind;
 
 /// The rows of a Rust file and what its parse lost.
 fn parse(source: &str) -> (ExtractionArtifactV1, Option<String>) {
@@ -220,7 +220,8 @@ fn markdown_keeps_reference_order_and_resolves_definitions() {
             .map(|e| (e.line, e.target))
             .collect::<Vec<_>>()
     };
-    let file = |path| tracedecay_domain::generate_node_id(path, &NodeKind::File, path, 0);
+    let file =
+        |path| tracedecay_code_extraction::graph::generate_node_id(path, &NodeKind::File, path, 0);
     assert_eq!(
         read(source),
         [(Some(0), file("a.rs")), (Some(2), file("b.rs"))]

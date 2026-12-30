@@ -73,7 +73,7 @@ needs { std.Unsafe, HostTree } fails { JobStop } {
         fail .Failed("missing supplied sources")
     }
     capture_with(move inputs, previous, repository, catalog,
-        { language, path, text => read_import_statements(language, path, text) },
+        { language, path, text => read_import_statements(language, path, text, job.run.telemetry) },
         { => job_running(job.run.job) }) catch {
         CaptureRefusal.Stopped => fail .Stopped,
         refusal => fail .Invalid(capture_refusal_text(refusal)),
@@ -290,10 +290,9 @@ shareable extern service JobWork {
 pub fn td_run_index(job: SourceJob, mut answer: u64) -> bool {
     provide { std.Unsafe } {
         provide {
-            HostTree, FileUnits, TrapCode, MemoryHost, std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemStdio
+            HostTree, FileUnits, TrapCode, MemoryHost, std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.SystemFs
         } {
-            let made = timed(job.run.telemetry, "code_index.build", { => run_index(job) })
-            answer_unit<Result<IndexedGeneration, JobStop>>(move made, mut answer)
+            answer_unit<Result<IndexedGeneration, JobStop>>(run_index(job), mut answer)
         }
     }
 }
@@ -301,7 +300,7 @@ pub fn td_run_index(job: SourceJob, mut answer: u64) -> bool {
 @export("td_run_outline")
 pub fn td_run_outline(job: SourceJob, mut answer: u64) -> bool {
     provide { std.Unsafe } {
-        provide { HostTree, FileUnits, TrapCode, std.tasks.PoolTasks, std.sys.SystemStdio } {
+        provide { HostTree, FileUnits, TrapCode, std.tasks.PoolTasks } {
             answer_unit<Result<u64, JobStop>>(run_outline(job), mut answer)
         }
     }

@@ -1,5 +1,5 @@
+use tracedecay_code_extraction::graph::*;
 use tracedecay_code_extraction::{ImportModuleKindV1, ImportReexportScopeV1};
-use tracedecay_domain::*;
 
 include!("support/edges.rs");
 include!("support/calls.rs");

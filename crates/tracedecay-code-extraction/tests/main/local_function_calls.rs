@@ -2,7 +2,7 @@
 //! that encloses it. A name bound by that symbol, or by a type around it, is
 //! withheld, because the file may declare an unrelated function of that name.
 
-use tracedecay_domain::EdgeKind;
+use tracedecay_code_extraction::graph::EdgeKind;
 
 fn calls(path: &str, source: &str, owner: &str) -> Vec<String> {
     let result = crate::extract(path, source).result;

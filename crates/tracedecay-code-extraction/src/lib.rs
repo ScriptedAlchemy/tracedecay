@@ -1,13 +1,13 @@
-//! Tree-sitter language extraction leaf for TraceDecay code indexing.
+//! The harness of the extraction tests. Nothing in the addon depends on it.
 //!
-//! Blood parses and reads every document. This crate holds the row types that
-//! `tracedecay-code-index` still uses, and the harness of the extraction tests:
-//! `Language` reads a file and copies Blood's facts into comparable rows.
+//! Blood parses and reads every document. `Language` reads a file and copies
+//! Blood's facts into comparable rows.
 
 use std::sync::LazyLock;
 
 mod extraction_artifact;
 mod facts;
+pub mod graph;
 #[cfg(test)]
 mod tests;
 

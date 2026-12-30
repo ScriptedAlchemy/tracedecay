@@ -7,7 +7,7 @@
 //! markdown rules never see the YAML.
 use std::time::{Duration, Instant};
 use tracedecay_code_extraction::MarkdownExtractor;
-use tracedecay_domain::{Edge, EdgeKind, NodeKind, generate_node_id};
+use tracedecay_code_extraction::graph::{Edge, EdgeKind, NodeKind, generate_node_id};
 
 fn timed_extract(source: String, timeout: Duration) -> Option<(f64, Vec<(NodeKind, String)>)> {
     let (tx, rx) = std::sync::mpsc::channel();

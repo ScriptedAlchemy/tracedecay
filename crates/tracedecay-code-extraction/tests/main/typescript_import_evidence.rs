@@ -1,8 +1,8 @@
+use tracedecay_code_extraction::graph::{NodeKind, SourceSpan};
 use tracedecay_code_extraction::{
     AstroExtractor, ImportModuleKindV1, ImportNamespaceV1, SvelteExtractor, TypeScriptExtractor,
     TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
-use tracedecay_domain::{NodeKind, SourceSpan};
 
 #[test]
 fn parser_import_rows_do_not_collapse_grouped_multiline_type_bindings() {
