@@ -16,9 +16,9 @@ priv fn ruby_require(source: [u8], site: TSNode) -> Option<str> needs { SyntaxWa
 }
 
 priv fn ruby_imports(s: ItemSink, source: [u8], root: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let anchor = root
-    ItemOutput.reset(s.cursor, move anchor)
+    SyntaxWalkTree.reset(s.cursor, move anchor)
     loop {
         let site = SyntaxWalkTree.current_node(s.cursor)
         let named = site
@@ -36,7 +36,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ruby_call(s: ItemSink, source: [u8], site: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let method = cpp_field(site, "method")
     if method.id == 0 {
         let first = cpp_named(site, 0)
@@ -49,7 +49,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ruby_singleton_name(s: ItemSink, source: [u8], node: TSNode) -> str
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = "<anonymous>"
     for child in item_children(s, node) {
         match complexity_child_kind(child) {
@@ -62,7 +62,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ruby_superclass(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let base = cpp_field(node, "superclass")
     if base.id != 0 {
         let end = cpp_end(base)
@@ -89,11 +89,11 @@ priv enum RubyStep {
 }
 
 priv fn ruby_children(s: ItemSink, node: TSNode, member: bool, mut pending: Vec<RubyStep>)
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if node.id == 0 { return }
     let first = pending.len()
     let root = node
-    ItemOutput.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, move root)
     if !SyntaxWalkTree.first_child(s.cursor) { return }
     loop {
         let child = SyntaxWalkTree.current_node(s.cursor)
@@ -115,7 +115,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ruby_visit(s: ItemSink, source: [u8], node: TSNode, member: bool, mut pending: Vec<RubyStep>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let tag = complexity_child_kind(node)
     let kind = match tag {
         "method" => if member { IT_METHOD } else { IT_FUNCTION },
@@ -156,7 +156,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_ruby(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let pending = Vec.new<RubyStep>()
     if !ruby_visit(s, source, node, false, mut pending) { return false }
     while !pending.is_empty() {

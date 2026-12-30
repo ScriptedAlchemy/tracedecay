@@ -43,7 +43,7 @@ needs { SyntaxWalkTree } {
 }
 
 priv fn lua_calls(s: ItemSink, source: [u8], root: TSNode, body: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if body.id == 0 { return true }
     let bindings = item_bindings()
     let collected = item_walk(s, root, [], { _site, kind =>
@@ -72,7 +72,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn lua_function(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let ident = cpp_field(node, "name")
     if ident.id == 0 { return true }
     let flags: u32 = 0
@@ -114,7 +114,7 @@ priv fn lua_unquote(text: str) -> str {
 }
 
 priv fn lua_variable(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let assignment = item_child(node, "assignment_statement")
     let ident = item_child(lua_field_or_child(assignment, "variable_list"), "identifier")
     if ident.id == 0 { return true }
@@ -141,7 +141,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_lua(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "function_declaration" => lua_function(s, source, node),
         "variable_declaration" => lua_variable(s, source, node),

@@ -1,17 +1,13 @@
 namespace engine
 
 priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: str, signature: str, extra: str,
-                   suffix: str, tokens: [u32]) -> u32 needs { ItemHost, SyntaxWalkTree } {
+                   suffix: str, tokens: [u32]) -> str needs { SyntaxWalkTree } {
     let e = received
     if e.count > 2 || !item_owns(g, e.site) || !item_owns(g, e.span) { return FAULT_SITE }
     let kind = e.kind
-    if kind == IT_RS_DISCARD {
-        if g.dialect != 46 || e.count != 1 || !g.embedded.remove(e.site.tree) { return FAULT_MACRO_BODY }
-        return 0
-    }
     let typescript = g.dialect == 47 || g.dialect == 48
     let foreign = item_foreign(g.dialect, kind, e.flags)
-    if foreign != 0 { return foreign }
+    if !foreign.is_empty() { return foreign }
     if kind == IT_GO_TYPE_LIMIT { return FAULT_GO_TYPE_LIMIT }
     if kind >= IT_GO_FIELD && kind <= IT_GO_EMBEDS {
         return item_go_row(mut g, e, tokens, name, signature, extra)
@@ -39,15 +35,16 @@ priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: st
             let line = at.row.to_u64() + 1
             let column = at.column.to_u64() + 1
             item_error(mut g.facts, "TypeScript import literal at $line:$column: $name")
+            ""
         },
-        IT_RS_INCOMPLETE => incomplete_rust_call(mut g.facts),
+        IT_RS_INCOMPLETE => { incomplete_rust_call(mut g.facts); "" },
         IT_TS_INSTANCE | IT_TS_RETURN | IT_TS_NAMED | IT_TS_FACTORY | IT_TS_MODULE => {
             if g.latest == 0 { return FAULT_CALL_OWNER }
             g.facts.types.push(TypeFact {
                 owner: g.latest, kind, flag: e.flags, start: cpp_start(e.site).to_u32(), end: cpp_end(e.site).to_u32(),
                 name: fact_text(mut g.facts.text, name), imported: fact_text(mut g.facts.text, signature),
             })
-            0
+            ""
         },
         IT_IMPORT_NAMED | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT | IT_IMPORT_NAMESPACE =>
             fact_import(mut g.facts, g.dialect, e, name, signature, extra, suffix),
@@ -62,9 +59,9 @@ priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: st
                 }
             } else { name.clone() }
             item_enter(mut g, owner, scope)
-            0
+            ""
         },
-        IT_CLOSE => if item_leave(mut g) { 0 } else { FAULT_FILE_SCOPE },
+        IT_CLOSE => if item_leave(mut g) { "" } else { FAULT_FILE_SCOPE },
         IT_FILE_USE | IT_STAGE_USE | IT_EXTERNAL_USE => item_use(mut g, e, source, name, signature),
         IT_ANNOTATION | IT_ATTRIBUTE | IT_LOOSE_ATTRIBUTE | IT_DECORATOR | IT_LOOSE_DECORATOR | IT_RS_ANNOTATION =>
             item_annotation(mut g, e, source, name, signature, suffix),
@@ -83,7 +80,7 @@ priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: st
 }
 
 // Zero when this dialect may send the event.
-priv fn item_foreign(dialect: u32, kind: u32, flags: u32) -> u32 {
+priv fn item_foreign(dialect: u32, kind: u32, flags: u32) -> str {
     let typescript = dialect == 47 || dialect == 48
     if !typescript && kind >= IT_ARROW_FUNCTION && kind <= IT_TS_LITERAL_ERROR { return FAULT_TYPESCRIPT }
     if dialect != 46 {
@@ -92,7 +89,7 @@ priv fn item_foreign(dialect: u32, kind: u32, flags: u32) -> u32 {
         if kind != IT_GO_MANIFEST && flags & (IT_RS_ATTRS | IT_BLOCK_GLOB | IT_MODULE_GLOB) != 0 { return FAULT_RUST }
     }
     if dialect != 45 && kind >= IT_GO_PACKAGE && kind <= IT_GO_TYPE_LIMIT { return FAULT_GO }
-    0
+    ""
 }
 
 priv fn item_names_owner(kind: u32) -> bool {
@@ -113,7 +110,7 @@ priv fn item_detail(e: ItemEvent) -> bool needs { SyntaxWalkTree } {
     }
 }
 
-priv fn item_callable_arity(mut g: ItemGraph, e: ItemEvent) -> u32 needs { ItemHost, SyntaxWalkTree } {
+priv fn item_callable_arity(mut g: ItemGraph, e: ItemEvent) -> str needs { SyntaxWalkTree } {
     if g.latest == 0 { return FAULT_ARITY_OWNER }
     let callable = match g.facts.declarations[g.latest.to_u64()].kind {
         IT_FUNCTION | IT_STRUCT | IT_METHOD | IT_ABSTRACT_METHOD | IT_CONSTRUCTOR => true,
@@ -121,13 +118,13 @@ priv fn item_callable_arity(mut g: ItemGraph, e: ItemEvent) -> u32 needs { ItemH
     }
     if !callable || (e.flags != 0 && e.flags != IT_VARIADIC) { return FAULT_ARITY }
     g.facts.arities.push(ArityFact { owner: g.latest, parameters: e.detail, variadic: item_flag(e.flags == IT_VARIADIC) })
-    0
+    ""
 }
 
 // A receiver row belongs to the method just declared. Every other row belongs
 // to the type whose scope is open directly under the file.
-priv fn item_go_row(mut g: ItemGraph, e: ItemEvent, tokens: [u32], name: str, signature: str, extra: str) -> u32
-needs { ItemHost, SyntaxWalkTree } {
+priv fn item_go_row(mut g: ItemGraph, e: ItemEvent, tokens: [u32], name: str, signature: str, extra: str) -> str
+needs { SyntaxWalkTree } {
     let receiver = e.kind == IT_GO_RECEIVER
     if !receiver && g.scopes.len() != 2 { return FAULT_GO_TYPE_OWNER }
     if e.kind >= IT_GO_RECEIVER {
@@ -142,11 +139,11 @@ needs { ItemHost, SyntaxWalkTree } {
         name: fact_text(mut g.facts.text, name), receiver: fact_text(mut g.facts.text, signature),
         text: fact_text(mut g.facts.text, extra),
     })
-    0
+    ""
 }
 
-priv fn item_go_manifest(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str, signature: str) -> u32
-needs { ItemHost, SyntaxWalkTree } {
+priv fn item_go_manifest(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str, signature: str) -> str
+needs { SyntaxWalkTree } {
     let line = e.flags
     let node = item_node(source, e.site, IT_MODULE)
     node.id_line = line
@@ -158,7 +155,8 @@ needs { ItemHost, SyntaxWalkTree } {
     node.end_column = e.detail
     node.signed = true
     let qualified = item_qualify(g, name)
-    let .Some(ordinal) = item_add(mut g, node, name, qualified, signature) else { return FAULT_HOST }
+    let ordinal = item_add(mut g, node, name, qualified, signature)
     let parent = item_parent(g)
     item_edge(mut g, IT_CONTAINS, parent, line, item_known(ordinal), "")
+    ""
 }

@@ -28,7 +28,7 @@ priv struct RsUseScope {
     shape: u32
 }
 
-priv fn rs_glob_exempt(head: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn rs_glob_exempt(head: str) -> bool needs { SyntaxWalkTree } {
     match head {
         "crate" | "self" | "super" | "Self" | "std" | "core" | "alloc" | "Some" | "None" |
         "Ok" | "Err" | "Box" | "Vec" | "String" | "Option" | "Result" | "Default" | "drop" |
@@ -39,7 +39,7 @@ priv fn rs_glob_exempt(head: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_external_path(ctx: RsContext, tree: u64, path: str, depth: u64) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let normalized = path.clone()
     if depth != 0 {
         if path == "self" || path.starts_with("self::") { return .None }
@@ -66,7 +66,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn rs_use_scope(s: ItemSink, source: [u8], ctx: RsContext, container: TSNode,
                      depth: u64, shape: u32, mut scopes: Vec<RsUseScope>)
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let paths = Map.new<str, Option<str>>()
     let globs = Vec.new<str>()
     for child in item_children(s, container) {
@@ -96,7 +96,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_scoped_ref(s: ItemSink, ctx: RsContext, scan: RsCallScan, scopes: Vec<RsUseScope>,
-                      depth: u64, reference: RsCallRef) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                      depth: u64, reference: RsCallRef) -> bool needs { SyntaxWalkTree } {
     let at = cpp_start(reference.site)
     let call = reference.kind == IT_CALL
     let name = reference.name.clone()
@@ -142,7 +142,7 @@ priv fn rs_scoped_ref(s: ItemSink, ctx: RsContext, scan: RsCallScan, scopes: Vec
 
 priv fn rs_shadow(s: ItemSink, source: [u8], root: TSNode, node: TSNode, parent: TSNode,
                   kind: str, mut shadows: Map<str, Vec<RsShadow>>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let scope = node
     let start: u64 = 0
     let field = match kind {
@@ -175,7 +175,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     }
     let pattern = cpp_field(node, field)
     if pattern.id == 0 { return true }
-    ItemOutput.reset(s.cursor, move pattern)
+    SyntaxWalkTree.reset(s.cursor, move pattern)
     let names = Set.new<str>()
     if !item_binding_pattern(s.cursor, source, mut names) { return false }
     for name in names.items_view() {
@@ -191,7 +191,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_argument_count(s: ItemSink, call: TSNode) -> Option<u32>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let args = cpp_field(call, "arguments")
     if args.id == 0 || cpp_damaged(args) { return .None }
     let count: u32 = 0
@@ -211,7 +211,7 @@ priv struct RsCallee {
 }
 
 priv fn rs_callee_path(source: [u8], callee: TSNode, self_ty: str) -> Option<RsCallee>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let pending = Vec.new<TSNode>()
     let current = callee
     let path = ""
@@ -240,7 +240,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_expression(s: ItemSink, source: [u8], call: TSNode, self_ty: str, receivers: RsReceivers,
-                      nested: bool, mut refs: Vec<RsCallRef>) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                      nested: bool, mut refs: Vec<RsCallRef>) -> bool needs { SyntaxWalkTree } {
     let callee = cpp_field(call, "function")
     if callee.id == 0 || cpp_damaged(callee) || cpp_missing(callee) {
         return rs_incomplete_call(s, call)
@@ -275,7 +275,7 @@ priv fn rs_expression(s: ItemSink, source: [u8], call: TSNode, self_ty: str, rec
 }
 
 priv fn rs_token_callee(source: [u8], children: Vec<TSNode>, index: u64) -> RsCallee
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let first = index
     while first >= 2 && recovery_kind(children[first - 1], "::") {
         match complexity_child_kind(children[first - 2]) {
@@ -303,7 +303,7 @@ priv enum RsCallStep {
 }
 
 priv fn rs_scan_calls(s: ItemSink, source: [u8], root: TSNode, self_ty: str, receivers: RsReceivers,
-                      function: bool) -> Option<RsCallScan> needs { SyntaxWalkTree, ItemOutput } {
+                      function: bool) -> Option<RsCallScan> needs { SyntaxWalkTree } {
     if root.id == 0 { return .None }
     let scan = RsCallScan {
         refs: Vec.new<RsCallRef>(), shadows: Map.new<str, Vec<RsShadow>>(),
@@ -375,7 +375,7 @@ priv fn rs_scan_calls(s: ItemSink, source: [u8], root: TSNode, self_ty: str, rec
     .Some(move scan)
 }
 
-priv fn rs_unscoped_refs(s: ItemSink, scan: RsCallScan) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn rs_unscoped_refs(s: ItemSink, scan: RsCallScan) -> bool needs { SyntaxWalkTree } {
     for reference in scan.refs {
         if !rs_ref(s, reference.site, reference.kind, reference.name, reference.count, 0) { return false }
     }
@@ -383,13 +383,13 @@ priv fn rs_unscoped_refs(s: ItemSink, scan: RsCallScan) -> bool needs { SyntaxWa
 }
 
 priv fn rs_token_calls(s: ItemSink, source: [u8], body: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let .Some(scan) = rs_scan_calls(s, source, body, "", rs_empty_receivers(), false) else { return false }
     rs_unscoped_refs(s, scan)
 }
 
 priv fn rs_calls(s: ItemSink, source: [u8], node: TSNode, ctx: RsContext, frame: RsFrame,
-                 function: bool) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                 function: bool) -> bool needs { SyntaxWalkTree } {
     let receivers = if function { rs_receivers(s, source, node, frame.self_ty) } else { rs_empty_receivers() }
     let .Some(scan) = rs_scan_calls(s, source, node, frame.self_ty, receivers, function) else { return false }
     if !function || scan.refs.is_empty() { return rs_unscoped_refs(s, scan) }

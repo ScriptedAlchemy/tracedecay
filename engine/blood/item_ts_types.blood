@@ -28,7 +28,7 @@ priv struct TsLookup {
     local_requires: Map<str, Map<u64, Option<TsRequiredExport>>>
 }
 
-priv fn ts_lookup(root: TSNode) -> TsLookup needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_lookup(root: TSNode) -> TsLookup needs { SyntaxWalkTree } {
     TsLookup {
         root, indexed: false, visits: 0,
         bindings: Map.new<TsScopedName, TsResolution>(),
@@ -38,7 +38,7 @@ priv fn ts_lookup(root: TSNode) -> TsLookup needs { SyntaxWalkTree, ItemOutput }
     }
 }
 
-priv fn ts_function_scope(kind: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_function_scope(kind: str) -> bool needs { SyntaxWalkTree } {
     match kind {
         "function_declaration" | "generator_function_declaration" | "function_expression" |
         "generator_function" | "arrow_function" | "method_definition" => true,
@@ -46,7 +46,7 @@ priv fn ts_function_scope(kind: str) -> bool needs { SyntaxWalkTree, ItemOutput 
     }
 }
 
-priv fn ts_receiver_scope(kind: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_receiver_scope(kind: str) -> bool needs { SyntaxWalkTree } {
     match kind {
         "program" | "statement_block" | "catch_clause" | "for_statement" | "for_in_statement" |
         "class" | "class_body" | "switch_body" => true,
@@ -55,7 +55,7 @@ priv fn ts_receiver_scope(kind: str) -> bool needs { SyntaxWalkTree, ItemOutput 
 }
 
 priv fn ts_resolve(site: TSNode, name: str, type_site: bool, lookup: TsLookup) -> TsResolution
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let scope = lookup.root
     let result: TsResolution = .Missing
     while scope.id != 0 && scope.id != site.id {
@@ -85,7 +85,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_pattern_names(s: ItemSink, source: [u8], pattern: TSNode, mut visits: u64) -> Set<str>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let names = Set.new<str>()
     let pending = Vec.new<TSNode>()
     pending.push(pattern)
@@ -111,7 +111,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_bind_pattern(s: ItemSink, source: [u8], scope: u64, pattern: TSNode, declaration: TSNode,
-                        mut lookup: TsLookup, mut locals: Vec<TsScopedName>) needs { SyntaxWalkTree, ItemOutput } {
+                        mut lookup: TsLookup, mut locals: Vec<TsScopedName>) needs { SyntaxWalkTree } {
     if pattern.id == 0 { return }
     let names = ts_pattern_names(s, source, pattern, mut lookup.visits)
     let damaged = cpp_damaged(declaration)
@@ -133,7 +133,7 @@ priv struct TsWrites {
 }
 
 priv fn ts_record_write(s: ItemSink, source: [u8], target: TSNode, mut visits: u64, mut writes: TsWrites)
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if target.id == 0 || recovery_kind(target, "member_expression") ||
        recovery_kind(target, "subscript_expression") { return }
     let names = ts_pattern_names(s, source, target, mut visits)
@@ -144,7 +144,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 // Scope exit sees even later declarations. Each shadow consumes only writes since its entry.
-priv fn ts_take_writes(name: str, start: u64, mut writes: TsWrites) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_take_writes(name: str, start: u64, mut writes: TsWrites) -> bool needs { SyntaxWalkTree } {
     let last = writes.latest.lookup_str(name) ?? 0
     if last <= start { return false }
     while last > start { last = writes.previous[last - 1] }
@@ -167,7 +167,7 @@ priv enum TsScopeStep {
     LeaveBody(u64, u64),
 }
 
-priv fn ts_index(s: ItemSink, source: [u8], mut lookup: TsLookup) needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_index(s: ItemSink, source: [u8], mut lookup: TsLookup) needs { SyntaxWalkTree } {
     if lookup.indexed || lookup.root.id == 0 { return }
     let pending = Vec.new<TsScopeStep>()
     let writes = TsWrites { latest: Map.new<str, u64>(), previous: Vec.new<u64>() }
@@ -280,7 +280,7 @@ priv fn ts_index(s: ItemSink, source: [u8], mut lookup: TsLookup) needs { Syntax
 }
 
 priv fn ts_module_type(source: [u8], site: TSNode, lookup: TsLookup) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let node = site
     let suffix = Vec.new<TSNode>()
     while node.id != 0 {
@@ -316,14 +316,14 @@ needs { SyntaxWalkTree, ItemOutput } {
     .None
 }
 
-priv fn ts_unwrap_expression(expression: TSNode) -> TSNode needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_unwrap_expression(expression: TSNode) -> TSNode needs { SyntaxWalkTree } {
     let node = expression
     while recovery_kind(node, "parenthesized_expression") { node = cpp_named(node, 0) }
     node
 }
 
 priv fn ts_member_proof(s: ItemSink, source: [u8], callee: TSNode, owner: u32, evidence: TSNode,
-                        receiver: TSNode, lookup: TsLookup) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                        receiver: TSNode, lookup: TsLookup) -> bool needs { SyntaxWalkTree } {
     let site = callee
     let object = ts_unwrap_expression(receiver)
     while recovery_kind(object, "identifier") {
@@ -365,7 +365,7 @@ priv fn ts_member_proof(s: ItemSink, source: [u8], callee: TSNode, owner: u32, e
 }
 
 priv fn ts_register_require(s: ItemSink, source: [u8], node: TSNode, pattern: TSNode,
-                            specifier: str, mut lookup: TsLookup) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                            specifier: str, mut lookup: TsLookup) -> bool needs { SyntaxWalkTree } {
     if node.id == 0 || pattern.id == 0 { return false }
     ts_index(s, source, mut lookup)
     let .Missing = ts_resolve(node, "require", false, lookup) else { return false }
@@ -397,7 +397,7 @@ priv fn ts_register_require(s: ItemSink, source: [u8], node: TSNode, pattern: TS
 }
 
 priv fn ts_receiver(s: ItemSink, source: [u8], node: TSNode, owner: u32, mut lookup: TsLookup) -> u32
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !lookup.local_requires.is_empty() && recovery_kind(node, "identifier") {
         let name = cpp_text(source, node)
         let .Some(declarations) = lookup.local_requires.get_view_str(name) else { return 1 }
@@ -420,7 +420,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_callable(s: ItemSink, source: [u8], node: TSNode, owner: u32, instance: bool,
-                    mut lookup: TsLookup) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                    mut lookup: TsLookup) -> bool needs { SyntaxWalkTree } {
     if node.id == 0 || cpp_damaged(node) { return true }
     if instance && !ts_has(s, node, "static") && !ts_has(s, node, "get") && !ts_has(s, node, "set") {
         if !ts_proof(s, node, owner, IT_TS_INSTANCE, "", "", false) { return false }
