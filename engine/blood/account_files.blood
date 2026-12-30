@@ -1,0 +1,127 @@
+namespace engine
+
+// A source of the index that comes with the query. A zero slot is a path the
+// index does not hold.
+@repr(C) @derive(Copy)
+pub struct AccountSource {
+    path: ReportText
+    text: ReportText
+    slot: u64
+}
+
+// Bytes the host read. Without an address it could not or would not read them.
+@repr(C) @derive(Copy)
+pub struct HostedSource {
+    path: ReportText
+    bytes: ReportText
+}
+
+priv const ORIGIN_DISK: u32 = 0
+priv const ORIGIN_WITHHELD: u32 = 1
+priv const ORIGIN_SOURCE: u32 = 2
+priv const ORIGIN_HOSTED: u32 = 3
+
+// Where a file's text comes from. Only the last two lend any bytes.
+@repr(C) @derive(Copy)
+pub struct TextOrigin {
+    kind: u32
+    bytes: ReportText
+}
+
+priv fn no_text(kind: u32) -> TextOrigin { TextOrigin { kind, bytes: absent_text() } }
+
+// One file in reading order. A zero slot is text outside the index, which has
+// no evidence and declares nothing.
+priv struct AccountFile {
+    path: str
+    slot: u64
+    origin: TextOrigin
+}
+
+priv fn lent_bytes(text: ReportText) -> std.bytes.Bytes needs { std.Unsafe } {
+    std.bytes.Bytes.from_vec(copy_report_span(text))
+}
+
+priv fn lent_text(text: ReportText) -> str needs { std.Unsafe } {
+    std.bytes.Bytes.into_str_lossy(lent_bytes(text))
+}
+
+// The sources come before the others. Text supplied with the query wins over
+// the same path in the checkout, and the last row of a path wins over earlier
+// ones. A host that read the checkout answers for all of it, so nothing here
+// opens a file. A path beside the sources stands outside the index even when
+// the index holds it.
+priv fn account_files(sources: [AccountSource], others: [ReportText], hosted: [HostedSource],
+                      supplied: bool) -> Vec<AccountFile> needs { std.Unsafe } {
+    let origins = Map.new<str, TextOrigin>()
+    for row in hosted {
+        origins.insert(lent_text(row.path), if row.bytes.address == 0 { no_text(ORIGIN_WITHHELD) }
+            else { TextOrigin { kind: ORIGIN_HOSTED, bytes: row.bytes } })
+    }
+    for row in sources { origins.insert(lent_text(row.path), TextOrigin { kind: ORIGIN_SOURCE, bytes: row.text }) }
+    let otherwise = no_text(if supplied { ORIGIN_WITHHELD } else { ORIGIN_DISK })
+    let files = Vec.with_capacity<AccountFile>(sources.len() + others.len())
+    for row in sources {
+        let path = lent_text(row.path)
+        let origin = origins.lookup(path) ?? otherwise
+        files.push(AccountFile { path, slot: row.slot, origin })
+    }
+    for row in others {
+        let path = lent_text(row)
+        let origin = origins.lookup(path) ?? otherwise
+        files.push(AccountFile { path, slot: 0, origin })
+    }
+    files
+}
+
+// `.None` is a file that is there and cannot be read.
+priv fn origin_text(origin: TextOrigin, root: str, path: str) -> Option<CheckoutText>
+needs { std.Unsafe, std.sys.Fs } {
+    match origin.kind {
+        ORIGIN_SOURCE => .Some(CheckoutText { text: lent_text(origin.bytes), data: false }),
+        ORIGIN_HOSTED => .Some(checkout_text(lent_bytes(origin.bytes))),
+        ORIGIN_DISK => {
+            let .Some(bytes) = read_checkout_file(root, path) else { return .None }
+            .Some(checkout_text(move bytes))
+        },
+        _ => .None,
+    }
+}
+
+priv struct Mentions {
+    text: CheckoutText
+    syntax: SiteReading
+}
+
+// A silent file holds none of the names.
+priv enum FileReading { Silent, Unreadable, Mentioned(Mentions) }
+
+// `.None` means that the job stopped.
+priv fn read_account_file(origin: TextOrigin, root: str, path: str, words: [u8], ends: [u64],
+                          job: u64) -> Option<FileReading>
+needs { std.Unsafe, std.sys.Fs, GrammarTable, TreeSitter, JobCell, SyntaxWalkTree, SiteParser } {
+    if !job_running(job) { return .None }
+    let .Some(text) = origin_text(origin, root, path) else { return .Some(.Unreadable) }
+    if !names_any(text.text, words, ends) { return .Some(.Silent) }
+    if !worth_parsing(text.text, text.data) { return .Some(.Mentioned(Mentions { text, syntax: .Unparsed })) }
+    let .Some(syntax) = read_name_sites(path, text.text, words, ends, job) else { return .None }
+    .Some(.Mentioned(Mentions { text, syntax }))
+}
+
+shareable extern service AccountUnits {
+    priv fn read(origin: TextOrigin, root: [u8], path: [u8], words: [u8], ends: [u64], job: u64,
+                 mut answer: u64) -> bool = "td_read_mentions";
+}
+
+// One file on a pool lane. False means that the job stopped, or a trap.
+@export("td_read_mentions")
+pub fn read_mentions(origin: TextOrigin, root: [u8], path: [u8], words: [u8], ends: [u64], job: u64,
+                     mut answer: u64) -> bool {
+    provide { std.Unsafe, std.sys.Host } {
+        provide { GrammarTable, TreeSitter, JobCell, SyntaxWalkTree, SiteParser } {
+            let .Some(reading) = read_account_file(origin, std.text.from_utf8_lossy(root), std.text.from_utf8_lossy(path),
+                words, ends, job) else { return false }
+            answer_unit<FileReading>(move reading, mut answer)
+        }
+    }
+}

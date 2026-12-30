@@ -164,10 +164,12 @@ pub fn answer_query(plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], l
 priv const VACANT_FACTS: u32 = 1
 priv const VACANT_CENSUS: u32 = 2
 priv const VACANT_SELECTION: u32 = 3
+priv const VACANT_ACCOUNT: u32 = 5
 
 // The answer of a generation that indexed no file. Only a census is complete
 // without one.
 priv fn vacant_tape(what: u32) -> Tape needs { std.Unsafe } {
+    if what == VACANT_ACCOUNT { return withheld_account() }
     let tape = new_tape()
     let none = list_cell(mut tape, new_list())
     let root = Vec.new<u64>()

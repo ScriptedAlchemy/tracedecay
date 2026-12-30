@@ -3,7 +3,7 @@ const { createHook } = require('node:async_hooks');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { getEventListeners, once } = require('node:events');
-const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
@@ -2191,6 +2191,181 @@ test('later accounting batches can displace earlier names without losing omissio
   assert.deepEqual(result.places.map(row => row.name), [...Array(18).fill('zebra'), 'alpha', 'alpha']);
   assert.deepEqual(result.places.map(row => row.line), Array.from({ length: 20 }, (_, i) => i + 1));
   assert.equal(result.morePlaces, 298);
+});
+
+// The places that syntax leaves open in one file beside the index, for names that `home` declares.
+async function openPlaces(t, home, path, source, { operation = 'references', name, filter } = {}) {
+  const engine = new CodeEngine('fixture.name-sites', 'checkout');
+  t.after(() => engine.close());
+  await engine.index([home]);
+  const bytes = Buffer.from(source);
+  const hosted = [{ path, bytes, size: bytes.length, missing: false }];
+  const { places, truncated, morePlaces, unreadable } = await engine.account(operation, 1, [], 'unused', [path],
+    home.path, name, filter, hosted);
+  assert.deepEqual({ truncated, morePlaces, unreadable }, { truncated: false, morePlaces: 0, unreadable: [] });
+  assert.ok(places.every(place => place.path === path));
+  return places;
+}
+
+const FORMS = {
+  import: 'an import that was not resolved', value: 'a use that is no resolved call', member: 'a member of something',
+  export: 'an export', type: 'a type', comment: 'a comment', string: 'a string or comment', text: 'text',
+  broken: 'in code that did not parse', default: 'a default export',
+};
+const homeTs = { path: 'home.ts', source: 'export function it() {}\n' };
+const homeRs = { path: 'home.rs', source: 'pub fn it() {}\n' };
+
+async function expectForms(t, home, path, lines, expected) {
+  const places = await openPlaces(t, home, path, lines.join('\n') + '\n', { name: 'it' });
+  assert.deepEqual(places.map(({ line, form }) => `${line}:${form}`),
+    expected.map(entry => entry.replace(/\w+$/, form => FORMS[form])), `${path}\n${lines.join('\n')}`);
+}
+
+test('TypeScript names keep locals, closing tags, members and values apart', async t => {
+  // The parameter of line 3, the inner declaration of line 9 and its use are locals.
+  await expectForms(t, homeTs, 'a.tsx', [
+    "import { it, that as x } from './a';",
+    'it(); [it]; const y = { it };',
+    'function f(it: number) { return it; }',
+    'a.it(); const key = { it: 1 }; a.b.it;',
+    'const { it: z } = a;',
+    '// it',
+    "const text = 'it' + `it ${it}`;",
+    'export { it };',
+    'function g(q = it) { { const it = 1; it; } it; }',
+    'const w = <it.X></it.X>;',
+    'let v: typeof it;',
+  ], ['1:import', '2:value', '2:value', '2:value', '4:member', '4:member', '4:member', '5:member', '6:comment',
+    '7:string', '7:string', '7:value', '8:export', '9:value', '9:value', '10:value', '10:value', '11:type']);
+  await expectForms(t, homeTs, 'a.tsx', ['const w = <it></it>;'], ['1:value']);
+});
+
+test('a name that leaves or enters a file differently is followed or disclosed', async t => {
+  await expectForms(t, homeTs, 'a.ts', ["import { it as other } from './a';", 'other(); [other];', 'export { other };'],
+    ['1:import', '1:import', '2:value', '2:value', '3:export']);
+  await expectForms(t, homeTs, 'a.ts', ["export { it as that } from './a';"], ['1:export']);
+  await expectForms(t, homeTs, 'a.ts', ['export default function it() {}'], []);
+  await expectForms(t, homeTs, 'a.ts', ["const { it } = await import('./a');", 'it();'], ['1:member', '2:value']);
+  await expectForms(t, homeRs, 'a.rs', ['pub use a::it as that;', 'use b::it as those;', 'fn f() { those(); }'],
+    ['1:export', '2:import', '2:import', '3:value']);
+});
+
+test('Rust names are seen through macros, attributes and nested scopes', async t => {
+  // Lines 1 and 3 declare the name. In g and h it is a local, except for the call that initializes it.
+  await expectForms(t, homeRs, 'a.rs', [
+    'pub fn it() {}',
+    '#[serde(default = "it")]',
+    'struct S { it: u8 }',
+    'fn f(s: S) { s.it; vec![it(1), s.it, S { it: 1 }]; map(it); }',
+    'fn g() { let it = it(); it; }',
+    'fn h() { it(); fn it() {} }',
+    'mod tests { use super::it; }',
+  ], ['2:value', '4:member', '4:value', '4:member', '4:member', '4:value', '5:value', '7:import']);
+  await expectForms(t, homeRs, 'a.rs', ['#[error("no it here")]', '#[with("a::it")]', 'use it::{a, b};', 'use a::it::b;'],
+    ['1:comment', '2:comment', '3:import', '4:import']);
+  await expectForms(t, homeRs, 'a.rs', ['#[serde(default = "util::it")]', 'struct S;'], ['1:comment']);
+});
+
+test('requested aliases keep their name and other aliases follow the import', async t => {
+  const home = { path: 'home.ts', source: ['alpha', 'beta', 'first'].map(name => `export function ${name}() {}\n`).join('') };
+  const source = "import { alpha as first, beta as second } from './lib';\nfirst(); second();\n";
+  const places = await openPlaces(t, home, 'a.ts', source,
+    { operation: 'affected', filter: { ranges: [{ start: 1, end: 3 }] } });
+  assert.deepEqual(places.map(({ line, name, form }) => [line, name, form]), [
+    [1, 'alpha', FORMS.import], [1, 'first', FORMS.import], [1, 'beta', FORMS.import], [1, 'beta', FORMS.import],
+    [2, 'first', FORMS.value], [2, 'beta', FORMS.value],
+  ]);
+});
+
+test('shadowing one alias leaves another alias of the same name visible', async t => {
+  await expectForms(t, homeTs, 'a.ts', ["import { it as left } from './a';", "import { it as right } from './b';",
+    'function f(left: number) { right(); left(); }'], ['1:import', '1:import', '2:import', '2:import', '3:value']);
+});
+
+test('markup, data and unknown languages are read by their words alone', async t => {
+  for (const path of ['a.svelte', 'a.astro', 'a.md', 'a.json', 'a.toml', 'a.unknown', 'a.TS', 'Dockerfile.it']) {
+    await expectForms(t, homeTs, path, ['it it'], ['1:text', '1:text']);
+  }
+  // A path without a dot is its own extension.
+  await expectForms(t, homeTs, 'ts', ['it();'], ['1:value']);
+  await expectForms(t, homeTs, 'a.ts', ['it(;'], ['1:broken']);
+  // Past 1 MiB, or with lines of more than 400 bytes on average, a file is not worth a parse.
+  await expectForms(t, homeTs, 'a.ts', ['it();', ' '.repeat(1024 * 1024)], ['1:text']);
+  await expectForms(t, homeTs, 'a.ts', ['it();' + ' '.repeat(5000)], ['1:text']);
+});
+
+test('accounting reads the checkout itself when no host did', async t => {
+  const engine = new CodeEngine('fixture.disk', 'checkout');
+  const root = mkdtempSync(join(tmpdir(), 'tracedecay-account-'));
+  t.after(() => {
+    engine.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await engine.index([homeTs]);
+  const wide = text => Buffer.from('\ufeff' + text, 'utf16le');
+  const files = {
+    'deep/a b.txt': 'one\nit\n',
+    'little.txt': wide('é\nit\n'),
+    'big.txt': wide('é\nit\n').swap16(),
+    'latin.txt': Buffer.from('caf\xe9 it\n', 'latin1'),
+    'data.bin': Buffer.from('\n\0it\0\n'),
+    'unmarked.txt': wide('\nit\n').subarray(2),
+    'long.txt': 'x'.repeat(3 * 1024 * 1024) + '\nit\n',
+    'code.ts': 'it();\n',
+    'silent.txt': 'other\n',
+    'empty.txt': '',
+  };
+  mkdirSync(join(root, 'deep'));
+  mkdirSync(join(root, 'folder'));
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+  const withheld = ['folder'];
+  if (process.platform !== 'win32') {
+    symlinkSync('code.ts', join(root, 'link.ts'));
+    symlinkSync('nowhere', join(root, 'dangling.ts'));
+    withheld.push('link.ts', 'dangling.ts', 'code.ts/below.ts');
+    if (process.getuid() !== 0) {
+      writeFileSync(join(root, 'locked.ts'), 'it();\n', { mode: 0 });
+      withheld.push('locked.ts');
+    }
+    // Nobody writes to it, so waiting for it would never end.
+    execFileSync('mkfifo', [join(root, 'pipe')]);
+  }
+  const others = [...Object.keys(files), 'gone.ts', 'gone/deeper.ts', 'pipe', join(root, 'code.ts'), ...withheld];
+  const read = (sources, supplied) => engine.account('references', 1, sources, root, others, 'home.ts', 'it', undefined, supplied);
+  const account = await read([]);
+  assert.deepEqual(account.unreadable, withheld);
+  assert.deepEqual(account.places.map(({ path, line, form }) => [path, line, form]), [
+    ['deep/a b.txt', 2, FORMS.text], ['little.txt', 2, FORMS.text], ['big.txt', 2, FORMS.text], ['latin.txt', 1, FORMS.text],
+    ['data.bin', 0, FORMS.text], ['unmarked.txt', 0, FORMS.text], ['long.txt', 2, FORMS.text],
+    ['code.ts', 1, FORMS.value], [join(root, 'code.ts'), 1, FORMS.value],
+  ]);
+  // Supplied text wins over the same path on disk, and is never decoded.
+  const edited = await read([{ path: 'code.ts', source: '\n\nit();\n\0' }]);
+  assert.deepEqual(edited.places.filter(({ path }) => path === 'code.ts').map(({ line }) => line), [3, 3]);
+  // A host that read the checkout answers for all of it.
+  const hosted = await read([], [
+    { path: 'code.ts', bytes: Buffer.from('it();\n'), size: 6, missing: false },
+    { path: 'code.ts', bytes: Buffer.from('\nit();\n'), size: 7, missing: false },
+  ]);
+  assert.deepEqual(hosted.places.map(({ path, line }) => [path, line]), [['code.ts', 2]]);
+  assert.deepEqual(hosted.unreadable, others.filter(path => path !== 'code.ts'));
+});
+
+test('cancelling an account withholds every place and leaves the engine usable', async t => {
+  const engine = new CodeEngine('fixture.account.cancel', 'checkout');
+  t.after(() => engine.close());
+  await engine.index([homeTs]);
+  const bytes = Buffer.from('it();\n'.repeat(170_000));
+  const hosted = Array.from({ length: 96 }, (_, i) => ({ path: `f${i}.ts`, bytes, size: bytes.length, missing: false }));
+  const read = files => engine.account('references', 1, [], 'unused', files.map(({ path }) => path), 'home.ts', 'it', undefined, files);
+  for (const wait of [0, 30]) {
+    const running = read(hosted);
+    if (wait) await delay(wait);
+    assert.equal(engine.cancel(), true);
+    await assert.rejects(running, { code: 'Cancelled', message: 'code engine job was cancelled' });
+  }
+  const { places, morePlaces } = await read([{ path: 'a.ts', bytes: Buffer.from('it();\n'), size: 6, missing: false }]);
+  assert.deepEqual([places.length, morePlaces], [1, 0]);
 });
 
 test('accounting distinguishes type references from calls without hiding unresolved values', async t => {

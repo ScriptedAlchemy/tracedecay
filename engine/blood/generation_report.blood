@@ -6,12 +6,11 @@ priv fn valid_report_span(span: ReportText) -> bool {
 }
 
 priv fn copy_report_span(span: ReportText) -> Vec<u8> needs { std.Unsafe } {
-    let bytes = Vec.new<u8>()
+    let bytes = Vec.filled(span.length, 0u8)
     if span.length == 0 { return bytes }
     let source = std.ffi.Ptr.from_raw<u8>(span.address)
-    for i in 0..span.length {
-        bytes.push(source.read_at(i))
-    }
+    let out = bytes.items.slice_mut(0, span.length)
+    for i in 0..span.length { out[i] = source.read_at(i) }
     bytes
 }
 

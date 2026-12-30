@@ -1,0 +1,167 @@
+namespace engine
+
+// Readings held in memory at a time.
+priv const ACCOUNT_WINDOW: u64 = 64
+
+// The rows of one answer. `more` counts the places left out of crowded files.
+priv struct AccountRows {
+    tape: Tape
+    places: TapeList
+    unreadable: TapeList
+    more: u32
+}
+
+priv fn account_rows() -> AccountRows {
+    AccountRows { tape: new_tape(), places: new_list(), unreadable: new_list(), more: 0 }
+}
+
+priv fn account_tape(move rows: AccountRows, truncated: bool) -> Tape {
+    let AccountRows { tape, places, unreadable, more } = move rows
+    let cells = [flag_cell(truncated), list_cell(mut tape, move places), number_cell(more), list_cell(mut tape, move unreadable)]
+    push_record(mut tape.root, SHAPE_ACCOUNT, cells)
+    tape
+}
+
+// A walk that was cut, or no index to walk. Nothing about any place is known.
+priv fn withheld_account() -> Tape { account_tape(account_rows(), true) }
+
+priv fn put_places(mut rows: AccountRows, path: str, places: [OpenSite], words: [u8], ends: [u64]) -> bool {
+    if places.is_empty() { return true }
+    let file = word_cell(mut rows.tape, path)
+    for place in places {
+        if place.name >= ends.len() { return false }
+        let start = if place.name == 0 { 0u64 } else { ends[place.name - 1] }
+        let name = std.text.from_utf8_slice(words[start..ends[place.name]]) catch { std.Malformed { .. } => return false }
+        let .Some(form) = place_form(place.form) else { return false }
+        let cells = [file, number_cell(place.line), word_cell(mut rows.tape, name), word_cell(mut rows.tape, form)]
+        put_record(mut rows.places, SHAPE_PLACE, cells)
+    }
+    true
+}
+
+// The relations and imports of the whole generation, in the order of files.
+priv struct AccountEvidence {
+    rows: Vec<AccountEdge>
+    locals: Vec<ReportText>
+}
+
+priv fn observe_account(file: AccountFile, move seen: Mentions, calls: bool, table: AccountNames,
+                        evidence: AccountEvidence, job: u64, mut rows: AccountRows) -> bool
+needs { JobCell, std.Unsafe } {
+    let Mentions { text, syntax } = move seen
+    let broken = syntax is .Broken
+    let parsed = syntax is .Found(_)
+    let found = match move syntax {
+        .Found(output) => output,
+        _ => site_output(),
+    }
+    let mode = SourceMode { calls, data: text.data, broken, indexed: file.slot != 0,
+        open_import: found.open_import, parsed }
+    account_file(evidence.rows, file.slot, { edges, imports =>
+        let complete = scan_source(text.text, file.path, table.words, table.ends, table.names, found.sites,
+            found.modules, mode, edges, imports,
+            { => if job_running(job) { 1 } else { 0 } },
+            { binding, group, slot, damaged =>
+                same_local(binding, group, slot, damaged, evidence.locals, table.words, table.ends, text.text, found.sites)
+            },
+            { places, omitted =>
+                rows.more += std.num.min(omitted, std.u32.MAX - rows.more)
+                if put_places(mut rows, file.path, places, table.words, table.ends) { 1 } else { 0 }
+            })
+        if complete { 1 } else { 0 }
+    })
+}
+
+// How an account ended. A trap is one in the reading of a file.
+@derive(Copy, Eq)
+priv enum AccountEnd { Complete, Stopped, Trapped(i32) }
+
+// Files are read in parallel and explained in order, one window at a time.
+priv fn explain_files(files: [AccountFile], root: [u8], calls: bool, available: u64, mut table: AccountNames,
+                      evidence: AccountEvidence, job: u64, mut rows: AccountRows) -> AccountEnd
+needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapCode } {
+    let lanes = width(files.len(), available, 1)
+    let start = 0u64
+    while start < files.len() {
+        let end = std.num.min(files.len(), start + ACCOUNT_WINDOW)
+        let window = files[start..end]
+        let words = table.words.view_of()
+        let ends = table.ends.view_of()
+        let readings = index_units<Result<FileReading, i32>>(lanes, window.len(), { at =>
+            let file = window[at]
+            contain<FileReading>({ mut answer =>
+                AccountUnits.read(file.origin, root, file.path, words, ends, job, mut answer)
+            })
+        })
+        let at = 0u64
+        for result in move readings {
+            let file = window[at]
+            at += 1
+            let reading = match move result {
+                .Ok(value) => value,
+                .Err(code) => return if code == 0 { .Stopped } else { .Trapped(code) },
+            }
+            match move reading {
+                .Silent => {},
+                .Unreadable => {
+                    let path = word_cell(mut rows.tape, file.path)
+                    put_cell(mut rows.unreadable, path)
+                },
+                .Mentioned(seen) => {
+                    set_account_homes(mut table.names, table.homes, file.slot, true)
+                    if !observe_account(file, move seen, calls, table, evidence, job, mut rows) { return .Stopped }
+                    set_account_homes(mut table.names, table.homes, file.slot, false)
+                },
+            }
+        }
+        start = end
+    }
+    .Complete
+}
+
+priv fn account_evidence(table: AccountNames, anchors: [Anchor], labels: [SymbolLabel], pairs: [u64], classes: [u8],
+                         host: AccountHost, job: u64) -> Option<AccountEvidence>
+needs { std.Unsafe, AccountProvider, JobCell } {
+    let inherited = Set.new<u64>()
+    if !account_targets(labels.len(), pairs, classes, { id =>
+        let name = labels[id].simple
+        if !valid_report_span(name) { return std.u64.MAX }
+        account_group(table.words, table.ends, name)
+    }, { => if job_running(job) { 1 } else { 0 } }, table.groups, mut inherited) { return .None }
+    let rows = Vec.new<AccountEdge>()
+    let locals = Vec.new<ReportText>()
+    if !index_accounts(mut rows, mut locals, pairs, anchors, table.groups, inherited,
+        { first, mut batch => AccountProvider.spans(host.spans, host.context, first, mut batch) },
+        { mut batch => AccountProvider.imports(host.imports, host.context, mut batch) }) { return .None }
+    .Some(AccountEvidence { rows, locals })
+}
+
+// Where else the names of a walk about uses stand. `reached` holds the ordinals
+// that the walk arrived at and is scratch. One leaves a tape in `answer` and
+// zero is a stop whose cause the host knows. A negative answer is the code of a
+// trap in a reader.
+@export("td_account")
+pub fn account(truncated: bool, calls: bool, mut reached: [u64], anchors: [Anchor], labels: [SymbolLabel],
+               pairs: [u64], classes: [u8], sources: [AccountSource], others: [ReportText], hosted: [HostedSource],
+               supplied: bool, root: [u8], available: u64, host: AccountHost, mut answer: u64) -> i32 {
+    if available == 0 || host.job == 0 { return 0 }
+    let job = host.job
+    provide { std.Unsafe, std.sys.Host, std.tasks.PoolTasks } {
+        provide { AccountProvider, AccountUnits, JobCell, TrapCode } {
+            let rows = account_rows()
+            let ended: AccountEnd = .Stopped
+            let status = run_account(truncated, mut reached, anchors, labels,
+                { => if job_running(job) { 1 } else { 0 } },
+                { mut table =>
+                    let .Some(evidence) = account_evidence(table, anchors, labels, pairs, classes, host, job) else { return false }
+                    let files = account_files(sources, others, hosted, supplied)
+                    ended = explain_files(files, root, calls, available, mut table, evidence, job, mut rows)
+                    ended == .Complete
+                })
+            if ended is .Trapped(code) { return -code }
+            if status == ACCOUNT_FAILED { return 0 }
+            answer = publish_tape(account_tape(move rows, status == ACCOUNT_TRUNCATED))
+        }
+    }
+    if answer == 0 { 0 } else { 1 }
+}

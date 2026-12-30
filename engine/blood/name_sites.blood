@@ -5,14 +5,13 @@ priv struct SiteRole {
     tag: u8
     default_export: bool
     top: bool
-    root_start: u64
-    root_end: u64
 }
 
+// `member` is a name that a pattern takes out of another value.
 @derive(Copy)
 priv struct SiteBinding {
     scope: Option<ModuleSpan>
-    member: Option<SiteRole>
+    member: bool
 }
 
 priv struct SiteOutput {
@@ -21,21 +20,14 @@ priv struct SiteOutput {
     open_import: bool
 }
 
-priv fn site_role(tag: u8) -> SiteRole {
-    SiteRole { tag, default_export: false, top: false, root_start: 0, root_end: 0 }
+priv fn site_output() -> SiteOutput {
+    SiteOutput { sites: Vec.new<SourceSite>(), modules: Vec.new<ModuleSpan>(), open_import: false }
 }
+
+priv fn site_role(tag: u8) -> SiteRole { SiteRole { tag, default_export: false, top: false } }
 
 priv fn site_empty() -> TSNode {
     TSNode { context0: 0, context1: 0, context2: 0, context3: 0, id: 0, tree: 0 }
-}
-
-priv fn site_member(root: TSNode) -> SiteRole needs { SyntaxWalkTree } {
-    let member = site_role(8)
-    if recovery_kind(root, "identifier") {
-        member.root_start = cpp_start(root)
-        member.root_end = cpp_end(root)
-    }
-    member
 }
 
 priv fn site_field(parent: TSNode, field: str, child: TSNode) -> bool needs { SyntaxWalkTree } {
@@ -49,36 +41,54 @@ priv fn site_has(node: TSNode, kind: str) -> bool needs { SyntaxWalkTree } {
     false
 }
 
-extern service SiteResults {
-    @indirect priv fn finish(callback: u64, context: u64, sites: [SourceSite], modules: [ModuleSpan],
-                              open_import: bool) -> u32;
+// What the syntax of one file says about the followed names. A file that no
+// parser takes is read by its words alone, and so are markup and data. One that
+// did not parse has no site that can be trusted.
+priv enum SiteReading { Unparsed, Broken, Found(SiteOutput) }
+
+shareable extern service SiteParser {
+    priv fn parse(key: [u8], entry: u64, source: [u8], job: u64, mut answer: ParseAnswer) -> u32 = "td_parse_source";
 }
 
-// The parallel parser worker owns this cursor. Only complete, uncancelled
-// batches leave its call frame, with the same group numbers used by accounting.
-@export("td_name_sites")
-pub fn td_name_sites(cursor: u64, source: [u8], words: [u8], ends: [u64], context: u64,
-                     check: u64, finish: u64) -> u32 {
-    if cursor == 0 || context == 0 || check == 0 || finish == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { SyntaxWalkTree, Graph, SiteResults } {
-            let root = SyntaxWalkTree.current_node(cursor)
-            if root.id == 0 || cpp_end(root) > source.len() { return 0 }
-            let wanted = Map.new<str, u64>()
-            let start = 0u64
-            for i in 0..ends.len() {
-                if i % 1024 == 0 && Graph.check(check, context) != 1 { return 0 }
-                let end = ends[i]
-                if end <= start || end > words.len() { return 0 }
-                let word = std.text.from_utf8_slice(words[start..end]) catch { std.Malformed { .. } => return 0 }
-                wanted.insert(move word, i + 1)
-                start = end
-            }
-            if start != words.len() { return 0 }
-            let output = SiteOutput { sites: Vec.new<SourceSite>(), modules: Vec.new<ModuleSpan>(), open_import: false }
-            if !site_walk(cursor, source, wanted, mut output, context, check) ||
-               Graph.check(check, context) != 1 { return 0 }
-            SiteResults.finish(finish, context, output.sites, output.modules, output.open_import)
-        }
+// A fault in a grammar costs its file the syntax and nothing else, so the
+// parse is a contained call. Its refusal then has no status.
+priv fn site_tree(key: str, entry: u64, source: [u8], job: u64) -> SyntaxTree
+needs { SiteParser } fails { ParseRefusal } {
+    let answer = ParseAnswer { tree: 0, detail: 0, cut: 0 }
+    let status = SiteParser.parse(key, entry, source, job, mut answer)
+    if status != 1 { fail ParseRefusal { status, detail: answer.detail } }
+    SyntaxTree { address: answer.tree }
+}
+
+// The group of each followed spelling, as accounting numbers them.
+priv fn wanted_names(words: [u8], ends: [u64]) -> Map<str, u64> {
+    let wanted = Map.new<str, u64>()
+    let start = 0u64
+    for i in 0..ends.len() {
+        wanted.insert(std.text.from_utf8_lossy(words[start..ends[i]]), i + 1)
+        start = ends[i]
     }
+    wanted
+}
+
+// `.None` means that the job stopped.
+priv fn read_name_sites(path: str, source: [u8], words: [u8], ends: [u64], job: u64) -> Option<SiteReading>
+needs { std.Unsafe, GrammarTable, TreeSitter, JobCell, SyntaxWalkTree, SiteParser } {
+    let .Some(language) = language_for_path(path) else { return .Some(.Unparsed) }
+    if !language_sites(language.name) { return .Some(.Unparsed) }
+    let key = parser_grammar(language.name, path)
+    let entry = grammar_entry(key)
+    if entry == 0 { return .Some(.Unparsed) }
+    let tree = site_tree(key, entry, source, job) catch {
+        refusal => return if refusal.status == PARSE_TIMED_OUT { .None } else { .Some(.Unparsed) },
+    }
+    defer close_tree(move tree)
+    if SyntaxWalkTree.node_has_error(TreeSitter.root(tree.address)) { return .Some(.Broken) }
+    let walk = open_walk(tree)
+    defer close_walk(move walk)
+    let output = site_output()
+    if !site_walk(walk.cursor, source, wanted_names(words, ends), mut output, { => job_running(job) }) {
+        return .None
+    }
+    .Some(.Found(move output))
 }
