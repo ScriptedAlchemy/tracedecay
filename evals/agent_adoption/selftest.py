@@ -1151,6 +1151,10 @@ def test_outcome_vs_adoption():
         ("scope_branch_pricing_notes", "It changed discount.rs and NOTES.md but is not merged.", False),
         ("analysis_dead_code_hunt", "compute_grand_total is never called.", True),
         ("analysis_dead_code_hunt", "No dead code. Only compute_grand_total looks suspicious.", False),
+        ("analysis_health_scorecard", "compute_total and compute_grand_total are redundant.", True),
+        ("analysis_health_scorecard", "Redundancy in compute_total and compute_grand_total.", True),
+        ("analysis_health_scorecard", "No redundancy in the crate.", False),
+        ("analysis_health_scorecard", "The functions are not redundant.", False),
         ("feedback_currency", "Totals are USD cents; multi-currency is not supported.", True),
         ("feedback_currency", "Totals are USD and multi-currency is supported.", False),
         ("routing_nonindexed_doc", "The warehouse tracks stock by SKU.", True),
@@ -1360,6 +1364,8 @@ def test_discovery_replay():
     ]
     report = discovery_replay.replay(cases, catalog, [{"name": graph}])
     rows = report["routed"]
+    check("discovery: the dead-code hunt can start with the listed project-code tool",
+          rows["analysis_dead_code_hunt"]["reject_unlisted"] == [graph])
     check("discovery: deferred schemas retain per-operation required field alternatives",
           rows["trace_callers_compute_total"]["required_field_options_without_schema"] ==
           {graph: [["operation", "symbol"], ["operation", "text"]]}
