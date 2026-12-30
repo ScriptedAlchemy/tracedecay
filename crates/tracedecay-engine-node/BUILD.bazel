@@ -39,7 +39,7 @@ genrule(
     srcs = [":addon_library"],
     outs = ["tracedecay_engine_node.node"],
     cmd = "cp $< $@",
-    cmd_ps = "Copy-Item -Path '$<' -Destination '$@'",
+    cmd_bat = 'copy /Y /B "$<" "$@"',
 )
 
 cargo_build_script(

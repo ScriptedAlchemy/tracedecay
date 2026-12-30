@@ -1369,7 +1369,7 @@ def main():
                 '    srcs = [":addon_library"],',
                 f'    outs = ["{lib_t["name"].replace("-", "_")}.node"],',
                 '    cmd = "cp $< $@",',
-                "    cmd_ps = \"Copy-Item -Path '$<' -Destination '$@'\",",
+                '    cmd_bat = \'copy /Y /B "$<" "$@"\',',
                 ")\n",
             ]
         if lib_t and lib_t.get("test", True):
