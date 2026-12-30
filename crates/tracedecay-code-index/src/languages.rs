@@ -1,17 +1,11 @@
-//! Blood supplies the compiled descriptors. Explicit generation snapshots
-//! use the same validation, lookup and canonical digest as the live catalog.
+//! Typed access to Blood's language registry for the callers still in Rust.
 
-use std::collections::{BTreeSet, HashMap};
+use serde::Deserialize;
 use thiserror::Error;
 use tracedecay_code_extraction::ENABLED_LANGUAGES;
 pub(crate) use tracedecay_code_extraction::canonical_language_id;
-use tracedecay_domain::{
-    DomainError, LanguageDescriptorV1, LanguageId, LanguageRegistryRevision, canonical_sha256,
-};
+use tracedecay_domain::{LanguageDescriptorV1, LanguageId, LanguageRegistryRevision};
 
-/// The versioned language registry contract. Grammar, aliases, extensions,
-/// expando behavior, and extractor revision are selected through this one
-/// registry (Plan 25).
 pub trait LanguageRegistry {
     /// The revision of the whole registry, recorded on every generation.
     fn registry_revision(&self) -> LanguageRegistryRevision;
@@ -26,20 +20,17 @@ pub trait LanguageRegistry {
     fn descriptors(&self) -> Vec<&LanguageDescriptorV1>;
 }
 
-/// A compiled registry is usable only after every parser descriptor is accepted.
 #[derive(Debug, Error)]
 pub enum LanguageRegistryError {
     #[error("Blood language registry trapped ({0})")]
     Trap(i32),
     #[error("Blood refused the compiled language registry")]
     Refused,
-    #[error(transparent)]
-    Domain(#[from] DomainError),
 }
 
 unsafe extern "C" {
-    fn td_compiled_languages(
-        enabled: *const u32,
+    fn td_language_catalog(
+        ordinals: *const u32,
         count: usize,
         context: usize,
         receive: unsafe extern "C" fn(usize, *const u8, usize) -> u32,
@@ -47,28 +38,26 @@ unsafe extern "C" {
     fn blood_last_trap_code() -> i32;
 }
 
-unsafe extern "C" fn receive_descriptors(context: usize, json: *const u8, len: usize) -> u32 {
+unsafe extern "C" fn receive_catalog(context: usize, json: *const u8, len: usize) -> u32 {
     if context == 0 || json.is_null() || len > isize::MAX as usize {
         return 0;
     }
     // SAFETY: Blood lends its JSON and the exclusive destination for this call only.
-    let descriptors = unsafe { &mut *(context as *mut Vec<LanguageDescriptorV1>) };
-    let bytes = unsafe { std::slice::from_raw_parts(json, len) };
-    let Ok(rows) = serde_json::from_slice(bytes) else {
-        return 0;
+    let (catalog, bytes) = unsafe {
+        (
+            &mut *(context as *mut Option<StaticLanguageRegistry>),
+            std::slice::from_raw_parts(json, len),
+        )
     };
-    *descriptors = rows;
-    1
+    *catalog = serde_json::from_slice(bytes).ok();
+    u32::from(catalog.is_some())
 }
 
-/// Blood plans descriptors for the compiled parsers. The domain validates
-/// their keys and owns the canonical registry digest.
+/// Blood's catalog of some compiled languages, in order of their identities.
+#[derive(Deserialize)]
 pub struct StaticLanguageRegistry {
     revision: LanguageRegistryRevision,
-    /// Descriptors in canonical language-identity order.
-    descriptors: Vec<LanguageDescriptorV1>,
-    by_language: HashMap<String, usize>,
-    by_extension: HashMap<String, usize>,
+    languages: Vec<LanguageDescriptorV1>,
 }
 
 impl StaticLanguageRegistry {
@@ -79,73 +68,28 @@ impl StaticLanguageRegistry {
                 0 => LanguageRegistryError::Refused,
                 trap => LanguageRegistryError::Trap(trap),
             })?;
-        Self::from_ordinals(ENABLED_LANGUAGES)
+        Self::of(ENABLED_LANGUAGES)
     }
 
-    fn from_ordinals(enabled: &[u32]) -> Result<Self, LanguageRegistryError> {
-        let mut descriptors = Vec::new();
+    /// The registry of these compiled languages alone.
+    pub(crate) fn of(ordinals: &[u32]) -> Result<Self, LanguageRegistryError> {
+        let mut catalog = None;
         // SAFETY: Blood borrows the ordinals and calls the receiver synchronously.
         let (status, trap) = unsafe {
-            let status = td_compiled_languages(
-                enabled.as_ptr(),
-                enabled.len(),
-                std::ptr::from_mut(&mut descriptors) as usize,
-                receive_descriptors,
+            let status = td_language_catalog(
+                ordinals.as_ptr(),
+                ordinals.len(),
+                std::ptr::from_mut(&mut catalog) as usize,
+                receive_catalog,
             );
             (status, blood_last_trap_code())
         };
-        if trap != 0 {
-            return Err(LanguageRegistryError::Trap(trap));
+        match (status, trap, catalog) {
+            (1, 0, Some(catalog)) => Ok(catalog),
+            (_, 0, _) => Err(LanguageRegistryError::Refused),
+            (_, trap, _) => Err(LanguageRegistryError::Trap(trap)),
         }
-        if status != 1 || descriptors.len() != enabled.len() {
-            return Err(LanguageRegistryError::Refused);
-        }
-        Self::try_from_descriptors(descriptors).map_err(LanguageRegistryError::from)
     }
-
-    /// Try to build a registry from explicit canonical descriptors.
-    pub fn try_from_descriptors(
-        mut descriptors: Vec<LanguageDescriptorV1>,
-    ) -> Result<Self, DomainError> {
-        descriptors.sort_by(|left, right| {
-            left.language.as_str().cmp(right.language.as_str()).then(
-                left.descriptor_revision
-                    .as_str()
-                    .cmp(right.descriptor_revision.as_str()),
-            )
-        });
-        validate_descriptors(&descriptors)?;
-
-        let mut by_language = HashMap::new();
-        let mut by_extension = HashMap::new();
-        for (index, descriptor) in descriptors.iter().enumerate() {
-            by_language.insert(descriptor.language.as_str().to_owned(), index);
-            for extension in &descriptor.extensions {
-                by_extension.insert(extension.clone(), index);
-            }
-        }
-
-        let revision = descriptor_revision(&descriptors)?;
-        Ok(Self {
-            revision,
-            descriptors,
-            by_language,
-            by_extension,
-        })
-    }
-}
-
-pub(crate) fn descriptor_revision<T: serde::Serialize>(
-    descriptors: &[T],
-) -> Result<LanguageRegistryRevision, DomainError> {
-    let digest = canonical_sha256(&("tracedecay.language-registry.v1", descriptors))?;
-    let short: String = digest
-        .as_str()
-        .trim_start_matches("sha256:")
-        .chars()
-        .take(16)
-        .collect();
-    LanguageRegistryRevision::new(format!("registry.v1.{short}"))
 }
 
 impl LanguageRegistry for StaticLanguageRegistry {
@@ -154,283 +98,38 @@ impl LanguageRegistry for StaticLanguageRegistry {
     }
 
     fn descriptor(&self, language: &LanguageId) -> Option<&LanguageDescriptorV1> {
-        self.by_language
-            .get(language.as_str())
-            .map(|index| &self.descriptors[*index])
+        self.languages.iter().find(|row| &row.language == language)
     }
 
     fn descriptor_for_extension(&self, extension: &str) -> Option<&LanguageDescriptorV1> {
-        self.by_extension
-            .get(extension)
-            .map(|index| &self.descriptors[*index])
+        self.languages
+            .iter()
+            .find(|row| row.extensions.iter().any(|claimed| claimed == extension))
     }
 
     fn descriptors(&self) -> Vec<&LanguageDescriptorV1> {
-        self.descriptors.iter().collect()
+        self.languages.iter().collect()
     }
-}
-
-/// Validate a full descriptor set, including every cross-descriptor lookup
-/// key, before constructing maps that would otherwise silently overwrite.
-pub(crate) fn validate_descriptors(
-    descriptors: &[LanguageDescriptorV1],
-) -> Result<(), DomainError> {
-    let mut languages = BTreeSet::new();
-    for descriptor in descriptors {
-        descriptor.validate()?;
-        let normalized = descriptor.language.as_str().to_lowercase();
-        if normalized != descriptor.language.as_str() {
-            return Err(DomainError::NonCanonical {
-                field: "language registry language identity",
-            });
-        }
-        if !languages.insert(normalized) {
-            return Err(DomainError::DuplicateId {
-                field: "language registry language",
-            });
-        }
-    }
-
-    let mut aliases = BTreeSet::new();
-    let mut extensions = BTreeSet::new();
-    for descriptor in descriptors {
-        for alias in &descriptor.aliases {
-            let normalized = alias.to_lowercase();
-            if !aliases.insert(normalized.clone())
-                || (languages.contains(&normalized) && normalized != descriptor.language.as_str())
-            {
-                return Err(DomainError::DuplicateId {
-                    field: "language registry alias",
-                });
-            }
-        }
-        for extension in &descriptor.extensions {
-            if !extensions.insert(extension.clone()) {
-                return Err(DomainError::DuplicateId {
-                    field: "language registry extension",
-                });
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn language(value: &str) -> LanguageId {
-        LanguageId::new(value).expect("valid language id")
-    }
-
-    #[test]
-    fn an_unknown_ordinal_cannot_publish_a_partial_registry() {
-        assert!(matches!(
-            StaticLanguageRegistry::from_ordinals(&[1, u32::MAX]),
-            Err(LanguageRegistryError::Refused)
-        ));
-    }
-
-    #[test]
-    fn descriptor_lookups_are_canonical_and_deterministic() {
-        let registry = StaticLanguageRegistry::try_new().unwrap();
-
-        let rust = registry
-            .descriptor(&language("rust"))
-            .expect("rust descriptor");
-        assert_eq!(rust.extensions, vec!["rs".to_owned()]);
-        assert!(rust.stable_member_spans);
-        assert!(rust.capabilities.extraction);
-        assert_eq!(rust.root_markers, vec!["Cargo.toml".to_owned()]);
-        assert_eq!(rust.extractor_revision.as_str(), "extractor.rust.v24");
-
-        assert_eq!(
-            registry
-                .descriptor_for_extension("rs")
-                .map(|d| d.language.as_str()),
-            Some("rust")
-        );
-        assert!(registry.descriptor(&language("cobol-nope")).is_none());
-        assert!(registry.descriptor_for_extension("nope").is_none());
-        assert_eq!(
-            registry
-                .descriptor(&language("rust"))
-                .map(|descriptor| descriptor.descriptor_revision.as_str()),
-            Some("descriptor.rust.v1")
-        );
-
-        // Canonical language-identity order.
-        let ids: Vec<&str> = registry
-            .descriptors()
-            .iter()
-            .map(|d| d.language.as_str())
-            .collect();
-        let mut sorted = ids.clone();
-        sorted.sort_unstable();
-        assert_eq!(ids, sorted);
-    }
-
-    #[test]
-    fn compiled_descriptors_preserve_parser_aliases_and_sorted_roots() {
-        let registry = StaticLanguageRegistry::try_new().unwrap();
-        let ts = registry.descriptor_for_extension("js").unwrap();
-        assert_eq!(ts.aliases, ["javascript", "typescript"]);
-        assert_eq!(ts.root_markers, ["package.json", "tsconfig.json"]);
-        assert_eq!(ts.extractor_revision.as_str(), "extractor.typescript.v22");
-        let cpp = registry.descriptor_for_extension("hpp").unwrap();
-        assert_eq!(cpp.aliases, ["c++", "cpp"]);
-        assert_eq!(cpp.extensions, ["cc", "cpp", "cxx", "hh", "hpp", "hxx"]);
-        let java = registry.descriptor_for_extension("java").unwrap();
-        assert_eq!(java.root_markers, ["build.gradle", "pom.xml"]);
-        let scala = registry.descriptor_for_extension("scala").unwrap();
-        assert_eq!(
-            scala.grammar_revision.as_str(),
-            "grammar.tree-sitter.scala.v2"
-        );
-        #[cfg(feature = "full")]
-        {
-            let r = registry.descriptor_for_extension("r").unwrap();
-            assert_eq!(r.extensions, ["r"]);
-            let basic = registry.descriptor_for_extension("bas").unwrap();
-            assert_eq!(basic.aliases, ["ms basic 2.0", "msbasic2"]);
-            assert!(!basic.stable_member_spans);
-        }
-    }
-
+    /// The expected revision comes from the serializer that Blood's digest replaced.
     #[test]
     #[cfg(feature = "full")]
-    fn full_tier_registers_every_compiled_extractor_language() {
+    fn the_full_registry_keeps_its_revision_across_the_boundary() {
         let registry = StaticLanguageRegistry::try_new().unwrap();
         assert_eq!(
             registry.registry_revision().as_str(),
             "registry.v1.3c6943c306c35227"
         );
-        let ids: Vec<&str> = registry
-            .descriptors()
-            .iter()
-            .map(|d| d.language.as_str())
-            .collect();
-        assert_eq!(
-            ids,
-            [
-                "astro",
-                "bash",
-                "batch",
-                "c",
-                "clojure",
-                "cobol",
-                "cpp",
-                "csharp",
-                "dart",
-                "dockerfile",
-                "elixir",
-                "erlang",
-                "fortran",
-                "fsharp",
-                "glsl",
-                "go",
-                "gwbasic",
-                "haskell",
-                "hlsl",
-                "java",
-                "json",
-                "julia",
-                "kotlin",
-                "lean",
-                "lua",
-                "markdown",
-                "metal",
-                "msbasic2",
-                "nix",
-                "objc",
-                "ocaml",
-                "pascal",
-                "perl",
-                "php",
-                "powershell",
-                "protobuf",
-                "python",
-                "qbasic",
-                "quickbasic",
-                "quint",
-                "r",
-                "ruby",
-                "rust",
-                "scala",
-                "sql",
-                "svelte",
-                "swift",
-                "toml",
-                "typescript",
-                "vbnet",
-                "wgsl",
-                "zig",
-            ]
-        );
-    }
-
-    #[test]
-    fn descriptor_set_rejects_duplicate_languages_aliases_and_extensions() {
-        let rust = StaticLanguageRegistry::try_new()
-            .unwrap()
-            .descriptor(&language("rust"))
-            .expect("rust")
-            .clone();
-
-        assert!(
-            StaticLanguageRegistry::try_from_descriptors(vec![rust.clone(), rust.clone()]).is_err(),
-            "duplicate language identities cannot be silently deduplicated"
-        );
-
-        let mut duplicate_alias = rust.clone();
-        duplicate_alias.language = language("alternaterust");
-        duplicate_alias.aliases = vec!["RUST".to_owned()];
-        duplicate_alias.extensions = vec!["alternate".to_owned()];
-        duplicate_alias
-            .validate()
-            .expect("individually canonical descriptor");
-        assert!(
-            StaticLanguageRegistry::try_from_descriptors(vec![rust.clone(), duplicate_alias])
-                .is_err(),
-            "aliases must resolve to exactly one descriptor"
-        );
-
-        let mut duplicate_extension = rust.clone();
-        duplicate_extension.language = language("alternaterustextension");
-        duplicate_extension.aliases = vec!["alternaterustextension".to_owned()];
-        duplicate_extension.extensions = vec!["rs".to_owned()];
-        duplicate_extension
-            .validate()
-            .expect("individually canonical descriptor");
-        assert!(
-            StaticLanguageRegistry::try_from_descriptors(vec![rust, duplicate_extension]).is_err(),
-            "extensions must resolve to exactly one descriptor"
-        );
-    }
-
-    #[test]
-    fn descriptor_set_rejects_language_case_collisions_in_either_order() {
-        let rust = StaticLanguageRegistry::try_new()
-            .unwrap()
-            .descriptor(&language("rust"))
-            .expect("rust")
-            .clone();
-        let mut uppercase = rust.clone();
-        uppercase.language = language("Rust");
-        uppercase.aliases = vec!["rust-uppercase".to_owned()];
-        uppercase.extensions = vec!["rust-uppercase".to_owned()];
-        uppercase
-            .validate()
-            .expect("mixed-case identity is individually well-formed");
-
-        assert!(
-            StaticLanguageRegistry::try_from_descriptors(vec![rust.clone(), uppercase.clone()])
-                .is_err()
-        );
-        assert!(
-            StaticLanguageRegistry::try_from_descriptors(vec![uppercase, rust]).is_err(),
-            "case-collision rejection must not depend on input order"
-        );
+        assert_eq!(registry.descriptors().len(), 52);
+        assert!(matches!(
+            StaticLanguageRegistry::of(&[1, u32::MAX]),
+            Err(LanguageRegistryError::Refused)
+        ));
     }
 
     #[test]
@@ -469,57 +168,6 @@ mod tests {
         assert_eq!(
             package_name.signature.as_deref(),
             Some("name = \"declared-crate\"")
-        );
-    }
-
-    /// Full builds retain the niche extensions alongside the complete
-    /// descriptor set checked by `full_tier_registers_every_compiled_extractor_language`.
-    #[test]
-    #[cfg(feature = "full")]
-    fn full_tier_admits_niche_extensions() {
-        let registry = StaticLanguageRegistry::try_new().unwrap();
-        for (extension, language) in [
-            ("cob", "cobol"),
-            ("f90", "fortran"),
-            ("qnt", "quint"),
-            ("lean", "lean"),
-            ("gw", "gwbasic"),
-            ("bas", "msbasic2"),
-            ("qb", "qbasic"),
-        ] {
-            let descriptor = registry
-                .descriptor_for_extension(extension)
-                .unwrap_or_else(|| panic!("{extension} must be admitted under the extras profile"));
-            assert_eq!(descriptor.language.as_str(), language);
-            assert!(descriptor.capabilities.extraction);
-        }
-    }
-
-    #[test]
-    #[cfg(feature = "lang-markdown")]
-    fn markdown_is_admitted_with_stable_section_spans() {
-        let registry = StaticLanguageRegistry::try_new().unwrap();
-        let markdown = registry
-            .descriptor(&language("markdown"))
-            .expect("markdown is a lite-tier language");
-        assert!(markdown.stable_member_spans);
-        assert!(markdown.capabilities.extraction);
-        assert!(markdown.capabilities.outline);
-        assert_eq!(
-            markdown.extensions,
-            vec!["markdown".to_owned(), "md".to_owned()]
-        );
-        assert_eq!(
-            registry
-                .descriptor_for_extension("md")
-                .map(|descriptor| descriptor.language.as_str()),
-            Some("markdown")
-        );
-        assert_eq!(
-            registry
-                .descriptor_for_extension("markdown")
-                .map(|descriptor| descriptor.language.as_str()),
-            Some("markdown")
         );
     }
 }

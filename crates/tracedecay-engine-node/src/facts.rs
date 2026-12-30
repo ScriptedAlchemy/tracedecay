@@ -3,80 +3,28 @@
 
 use std::ffi::c_void;
 
-use napi::Result;
-use napi::bindgen_prelude::Uint32Array;
-use napi_derive::napi;
 use tracedecay_code_index::chunks::CodeIndexImportEvidenceV1;
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_domain::{CodeSnapshotFileV1, SourceSpan, SymbolOccurrenceId};
 
 use crate::capture::{PreparedFile, Roster};
-use crate::selector::{Answer, GenerationIndex};
-use crate::{Control, blood, native_error, production_error};
+use crate::selector::GenerationIndex;
+use crate::tape::{ABSENT, Answer, Rows, Shape, Tape, flag, number, record};
+use crate::{Control, Result, blood, native_error, production_error};
 
-#[napi(object, object_from_js = false)]
-pub struct Language {
-    pub name: String,
-    pub extensions: Vec<String>,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct Catalog {
-    pub revision: String,
-    pub languages: Vec<Language>,
-}
-
-#[napi]
-pub fn catalog() -> Result<Catalog> {
+pub(crate) fn catalog() -> Result<Answer> {
     let registry = StaticLanguageRegistry::try_new().map_err(native_error)?;
-    Ok(Catalog {
-        revision: registry.registry_revision().to_string(),
-        languages: registry
-            .descriptors()
-            .into_iter()
-            .map(|descriptor| Language {
-                name: descriptor.language.to_string(),
-                extensions: descriptor.extensions.clone(),
-            })
-            .collect(),
-    })
-}
-
-#[napi(object, object_from_js = false)]
-pub struct File {
-    pub path: String,
-    pub digest: String,
-    pub language: String,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct Symbol {
-    pub id: String,
-    pub identity: String,
-    pub name: String,
-    pub qualified_name: String,
-    pub kind: String,
-    pub path: String,
-    pub start_line: u32,
-    pub end_line: u32,
-    pub start_byte: u32,
-    pub end_byte: u32,
-    pub signature: Option<String>,
-    pub visibility: String,
-    pub test: bool,
-}
-
-/// The parsed tree of one indexed file. `nodes` holds five numbers per node in
-/// preorder: `kind * 2 + named`, field, start byte, end byte and the row after
-/// the subtree. Kinds and fields index `names`. A state other than `rows`
-/// carries no nodes.
-#[napi(object, object_from_js = false)]
-pub struct Syntax {
-    pub state: String,
-    pub digest: Option<String>,
-    pub names: Vec<String>,
-    pub nodes: Uint32Array,
+    let mut tape = Tape::default();
+    let mut languages = Rows::default();
+    for descriptor in registry.descriptors() {
+        let name = tape.text(descriptor.language.as_str());
+        let extensions = tape.texts(&descriptor.extensions);
+        languages.push(&record(Shape::Language, &[name, extensions]));
+    }
+    let revision = tape.text(registry.registry_revision().as_str());
+    let languages = tape.list(&languages);
+    tape.publish(&record(Shape::Catalog, &[revision, languages]))
 }
 
 type FinishSyntax = unsafe extern "C" fn(
@@ -166,7 +114,11 @@ unsafe extern "C" fn finish_syntax(
     1
 }
 
-pub(crate) fn syntax(prepared: Option<&PreparedFile>, control: &Control) -> Result<Syntax> {
+/// The parsed tree of one indexed file. `nodes` holds five numbers per node in
+/// preorder: `kind * 2 + named`, field, start byte, end byte and the row after
+/// the subtree. Kinds and fields index `names`. A state other than `rows`
+/// carries no nodes.
+pub(crate) fn syntax(prepared: Option<&PreparedFile>, control: &Control) -> Result<Answer> {
     let indexed =
         prepared.and_then(|row| Some((row, row.captured.as_ref()?, row.file.language.as_ref()?)));
     let file = match indexed {
@@ -202,48 +154,54 @@ pub(crate) fn syntax(prepared: Option<&PreparedFile>, control: &Control) -> Resu
     }
     let digest = indexed
         .filter(|_| !rows.nodes.is_empty())
-        .map(|(row, ..)| row.file.content_digest.to_string());
-    Ok(Syntax {
-        state: rows.text,
-        digest,
-        names: rows.names,
-        nodes: Uint32Array::new(rows.nodes),
-    })
+        .map(|(row, ..)| row.file.content_digest.as_str());
+    let mut tape = Tape::default();
+    let cells = [
+        tape.text(&rows.text),
+        tape.texts(&rows.names),
+        tape.words(rows.nodes),
+        tape.optional(digest),
+    ];
+    tape.publish(&record(Shape::Syntax, &cells))
 }
 
-pub(crate) fn file(row: &CodeSnapshotFileV1) -> Result<File> {
+pub(crate) fn file(tape: &mut Tape, row: &CodeSnapshotFileV1) -> Result<Vec<u64>> {
     let language = row
         .language
         .as_ref()
         .ok_or_else(|| native_error("missing file language"))?;
-    Ok(File {
-        path: row.logical_path.clone(),
-        digest: row.content_digest.to_string(),
-        language: language.to_string(),
-    })
+    let cells = [
+        tape.text(&row.logical_path),
+        tape.text(row.content_digest.as_str()),
+        tape.text(language.as_str()),
+    ];
+    Ok(record(Shape::File, &cells))
 }
 
 pub(crate) fn symbol(
+    tape: &mut Tape,
     row: &LineageSymbolRecordV1,
     path: &str,
     span: SourceSpan,
     test: bool,
-) -> Symbol {
-    Symbol {
-        id: row.occurrence.to_string(),
-        identity: row.identity.to_string(),
-        name: row.simple_name.clone(),
-        qualified_name: row.qualified_name.clone(),
-        kind: row.kind.clone(),
-        path: path.to_owned(),
-        start_line: row.start_line + 1,
-        end_line: row.start_line + row.line_span,
-        start_byte: span.start_byte as u32,
-        end_byte: span.end_byte as u32,
-        signature: row.signature.clone(),
-        visibility: row.visibility.clone(),
-        test,
-    }
+) -> Vec<u64> {
+    let cells = [
+        tape.text(row.occurrence.as_str()),
+        tape.text(row.identity.as_str()),
+        tape.text(&row.simple_name),
+        tape.text(&row.qualified_name),
+        tape.text(&row.kind),
+        tape.text(path),
+        number(row.start_line + 1),
+        number(row.start_line + row.line_span),
+        number(span.start_byte as u32),
+        number(span.end_byte as u32),
+        tape.text(&row.visibility),
+        flag(test),
+        tape.optional(row.signature.as_deref()),
+        ABSENT,
+    ];
+    record(Shape::Symbol, &cells)
 }
 
 pub(crate) struct ImportRow<'a> {

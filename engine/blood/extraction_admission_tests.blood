@@ -1,61 +1,210 @@
 namespace engine
 
-test "file admission includes every fixed charge once" {
-    let allowance = 4u64 * 1024 * 1024
-    let text = allowance - 256 - 2 * 256 - 3 * 512 - 4 * 256
-    assert admit_file_facts(text, 1, 2, 3, 4) == 1
-    assert admit_file_facts(text + 1, 1, 2, 3, 4) == 2
+priv const FACTS_LIMIT: u64 = 4 * 1024 * 1024
+
+// A file whose path is empty, so every byte in a budget is spelled in a row.
+priv fn budget_node(mut f: FileFacts, id: str, line: u32, signature: u64) {
+    let shown = fact_text(mut f.text, repeated("s", signature))
+    f.declarations.push(DeclarationFact {
+        id: fact_text(mut f.text, id), name: fact_text(mut f.text, "n"), qualified: FactText { at: 0, len: 0 },
+        signature: shown, kind: IT_FUNCTION, parent: ITEM_ABSENT, line, column: 0, end: line, end_column: 0,
+        visibility: 0, async_fn: 0, signed: 1, attrs: line,
+    })
 }
 
-test "a missing caller spends nothing and tied call sites keep their input order" {
-    let nodes = [ExtractionSite { line: 1, column: 0, source: 0, text: 0 }]
-    let calls = [
-        ExtractionSite { line: 4, column: 1, source: 0, text: 0 },
-        ExtractionSite { line: 1, column: 0, source: std.u64.MAX, text: 1000 },
-        ExtractionSite { line: 2, column: 5, source: 0, text: 0 },
-        ExtractionSite { line: 2, column: 5, source: 0, text: 0 },
-        ExtractionSite { line: 2, column: 2, source: 0, text: 1 },
-    ]
-    // One declaration with containment, one import and exactly two calls.
-    let imports = [4u64 * 1024 * 1024 - 512 - 512 - 513]
-    let symbols = [9u8]
-    let links = Vec.new<u8>()
-    let names = [9u8]
-    let refs = [9u8; 5]
-    assert select_file_facts(nodes, [], imports, calls, mut symbols, mut links, mut names, mut refs, { => 1 }) == 2
-    assert symbols[0] == 1 && names[0] == 1
-    assert refs == [0u8, 0, 1, 0, 1]
+priv fn budget_edge(mut f: FileFacts, owner: u32, target: u32, kind: u32, line: u32) {
+    f.edges.push(EdgeFact { external: FactText { at: 0, len: 0 }, owner, target, kind, line })
 }
 
-test "a declaration cannot borrow an unknown identity slot" {
-    let nodes = [ExtractionSite { line: 1, column: 0, source: 1, text: 0 }]
-    let symbols = [9u8]
-    let links = Vec.new<u8>()
-    let names = Vec.new<u8>()
-    let refs = Vec.new<u8>()
-    assert select_file_facts(nodes, [], [], [], mut symbols, mut links, mut names, mut refs, { => 1 }) == 0
-    assert symbols[0] == 9
+priv fn budget_call(mut f: FileFacts, owner: u32, name: str, line: u32, column: u32) {
+    let external = if owner == ITEM_ABSENT { fact_text(mut f.text, "function:elsewhere") } else { FactText { at: 0, len: 0 } }
+    f.references.push(ReferenceFact { external, name: fact_text(mut f.text, name), owner, kind: IT_CALL, line, column,
+                                      glob: 0, counted: 0, arguments: 0 })
 }
 
-test "a stopped selection leaves every decision unwritten" {
-    let nodes = Vec.with_capacity<ExtractionSite>(4096)
-    for i in 0..4096 {
-        nodes.push(ExtractionSite { line: (4096 - i).to_u32(), column: 0, source: i, text: 0 })
+priv fn budget_import(mut f: FileFacts, module: u64, start: u32) {
+    let none = FactText { at: 0, len: 0 }
+    f.imports.push(ItemImportFact {
+        module: fact_text(mut f.text, repeated("m", module)), imported: none, local: none, scope: none, start,
+        end: start + 1, line: 0, column: 0, namespace_id: 0, relative: 0, public: 0, restriction: 0, glob: 0,
+    })
+}
+
+priv fn call_names(f: FileFacts) -> str {
+    let names = ""
+    for row in f.references { names.push(std.text.from_utf8_lossy(fact_bytes(f.text, row.name))) }
+    names
+}
+
+priv fn kept_ids(f: FileFacts) -> str {
+    let ids = ""
+    for ordinal in f.order {
+        ids.push(std.text.from_utf8_lossy(fact_bytes(f.text, f.declarations[ordinal.to_u64()].id)))
+        ids.push(" ")
     }
-    let imports: Vec<u64> = []
-    // Four scan polls, at least three from the sort, then one before selection.
-    for allowed in [0u64, 3, 5, 7] {
-        let symbols = Vec.filled(nodes.len(), 9u8)
-        let links = Vec.new<u8>()
-        let names = Vec.new<u8>()
-        let refs = Vec.new<u8>()
+    ids
+}
+
+test "the workspace is zero up to four MiB and then bounded by the kept IDs" {
+    let text = FACTS_LIMIT - 256 - 2 * 256 - 3 * 512 - 4 * 256
+    assert facts_workspace(text, 1, 2, 3, 4) == 0
+    assert facts_workspace(text + 1, 1, 2, 3, 4) == KEPT_ID_BYTES
+    assert facts_workspace(FACTS_LIMIT, 1_000_000, 0, 0, 0) == 8192 * KEPT_ID_BYTES
+}
+
+test "facts at the limit are complete and one byte more leaves out the last call" {
+    // One declaration, one import and one call besides the import's module.
+    let module = FACTS_LIMIT - 256 - 1 - 512 - 256 - 1
+    for extra in 0u64..2 {
+        let f = file_facts()
+        budget_node(mut f, "function:a", 0, 0)
+        budget_import(mut f, module + extra, 0)
+        budget_call(mut f, 0, "x", 0, 0)
+        order_facts(mut f, true)
+        let .Some(whole) = admit_facts(move f, 0, 10, 10, .None, { _ => true }) else { assert false; return }
+        if extra == 0 {
+            assert whole.outcome == FILE_COMPLETE && whole.reason == "" && whole.facts.references.len() == 1
+        } else {
+            assert whole.outcome == FILE_PARTIAL
+            assert whole.reason == "1 extraction error(s); first: extracted facts exceed the per-file budget"
+            assert whole.facts.order.len() == 1 && whole.facts.imports.len() == 1 && whole.facts.references.is_empty()
+        }
+    }
+}
+
+test "a missing caller spends nothing and tied call sites keep their order" {
+    let f = file_facts()
+    budget_node(mut f, "function:a", 1, 0)
+    // The declaration with its containment, the import and exactly two calls.
+    budget_import(mut f, FACTS_LIMIT - 512 - 1 - 512 - 513, 0)
+    budget_call(mut f, 0, "e", 4, 1)
+    budget_call(mut f, ITEM_ABSENT, "z", 1, 0)
+    budget_call(mut f, 0, "c", 2, 5)
+    budget_call(mut f, 0, "d", 2, 5)
+    budget_call(mut f, 0, "", 2, 2)
+    order_facts(mut f, true)
+    let .Some(cut) = admit_facts(move f, 0, 10, 10, .None, { _ => true }) else { assert false; return }
+    assert cut.facts.imports.len() == 1 && cut.facts.references.len() == 2
+    assert call_names(cut.facts) == "c"
+}
+
+test "a declaration that does not fit ends the budget for every later row" {
+    let f = file_facts()
+    budget_node(mut f, "function:c", 1, 0)
+    budget_node(mut f, "function:a", 2, 100)
+    budget_node(mut f, "function:b", 3, FACTS_LIMIT)
+    budget_node(mut f, "function:d", 4, 0)
+    budget_edge(mut f, 0, 1, IT_CONTAINS, 1)
+    budget_edge(mut f, 1, 0, IT_CALL, 2)
+    budget_edge(mut f, 2, 1, IT_CONTAINS, 3)
+    budget_import(mut f, 1, 0)
+    budget_call(mut f, 0, "x", 1, 0)
+    for owner in 0u32..4 { f.arities.push(ArityFact { owner, parameters: 0, variadic: 0 }) }
+    order_facts(mut f, true)
+    let .Some(cut) = admit_facts(move f, 0, 10, 10, .None, { _ => true }) else { assert false; return }
+    assert kept_ids(cut.facts) == "function:c function:a "
+    // Containment was paid for with the declaration.
+    assert cut.facts.edges.len() == 1 && cut.facts.edges[0].kind == IT_CONTAINS && cut.facts.edges[0].target == 1
+    assert cut.facts.imports.is_empty() && cut.facts.references.is_empty() && cut.facts.arities.len() == 2
+    assert cut.facts.declarations.len() == 4
+}
+
+test "a kept ID keeps every declaration that repeats it" {
+    let f = file_facts()
+    budget_node(mut f, "oversized", 2, FACTS_LIMIT)
+    budget_node(mut f, "function:one", 3, 0)
+    budget_node(mut f, "function:one", 1, 0)
+    budget_edge(mut f, 2, 2, IT_CONTAINS, 0)
+    f.arities.push(ArityFact { owner: 2, parameters: 0, variadic: 0 })
+    f.arities.push(ArityFact { owner: 0, parameters: 0, variadic: 0 })
+    order_facts(mut f, true)
+    let .Some(cut) = admit_facts(move f, 0, 10, 10, .None, { _ => true }) else { assert false; return }
+    assert kept_ids(cut.facts) == "function:one function:one "
+    assert cut.facts.edges.len() == 1
+    assert cut.facts.arities.len() == 1 && cut.facts.arities[0].owner == 2
+}
+
+test "the path, a shown signature and an imported name are charged" {
+    let f = file_facts()
+    budget_node(mut f, "function:a", 0, 10)
+    budget_node(mut f, "function:b", 1, 10)
+    f.declarations[1].signed = 0
+    budget_import(mut f, 5, 0)
+    f.imports[0].imported = fact_text(mut f.text, "abc")
+    budget_import(mut f, 5, 9)
+    f.imports[1].imported = fact_text(mut f.text, "*")
+    f.imports[1].namespace_id = 2
+    order_facts(mut f, true)
+    assert facts_text(f, 7) == (7 + 1 + 10) + (7 + 1) + (7 + 5 + 3) + (7 + 5)
+}
+
+test "a selection reserves its workspace first and stops at any poll" {
+    for allowed in 0u64..12 {
+        let f = file_facts()
+        for i in 0u32..3000 { budget_node(mut f, "function:$i", i, 1000) }
+        for i in 0u32..3000 { budget_call(mut f, i, "x", i, 0) }
+        order_facts(mut f, true)
         let polls = 0u64
-        let status = select_file_facts(nodes, [], imports, [], mut symbols, mut links, mut names, mut refs,
-            { =>
-                polls += 1
-                if polls > allowed { 0 } else { 1 }
-            })
-        assert status == 3 && polls == allowed + 1
-        for symbol in symbols { assert symbol == 9 }
+        let held = 0u64
+        let cut = admit_facts(move f, 0, 10, 10, .None, { bytes =>
+            polls += 1
+            if bytes > 0 { held = bytes }
+            polls <= allowed
+        })
+        if allowed >= 8 {
+            // The entry, the workspace and one poll for each 1,024 of the 6,000 rows.
+            assert cut.is_some() && polls == 8 && held == 3000 * KEPT_ID_BYTES
+        } else {
+            assert cut.is_none() && polls == allowed + 1
+        }
     }
+}
+
+test "a source is parsed up to one MiB of whole characters" {
+    assert source_prefix(b"") == 0 && source_prefix(b"abc") == 3
+    let limit = 1048576u64
+    assert source_prefix(repeated("x", limit)) == limit
+    assert source_prefix(repeated("x", limit + 1)) == limit
+    let split = repeated("x", limit - 1)
+    split.append_copy(std.bytes.of_str("é tail"))
+    assert source_prefix(split) == limit - 1
+    let wide = repeated("x", limit - 3)
+    wide.append_copy(std.bytes.of_str("😀"))
+    assert source_prefix(wide) == limit - 3
+}
+
+priv fn stated(cut: bool, errors: u64, first: str, parsed: u64, source: u64, outcome: u32, reason: str) -> bool {
+    let (tag, text) = facts_outcome(cut, errors, first, parsed, source)
+    tag == outcome && text == reason
+}
+
+test "an outcome states the first error and the extent of the parse" {
+    assert stated(false, 0, "", 15, 15, FILE_COMPLETE, "")
+    assert stated(false, 0, "", 0, 0, FILE_COMPLETE, "")
+    assert stated(false, 0, "", 1048576, 1048580, FILE_PARTIAL, "source byte cap 1048576 reached; remaining bytes unsupported")
+    assert stated(false, 1, "lost", 9, 9, FILE_PARTIAL, "1 extraction error(s); first: lost")
+    assert stated(false, 3, "lost", 9, 10, FILE_PARTIAL,
+        "3 extraction error(s); first: lost; source byte cap 1048576 reached; remaining bytes unsupported")
+    assert stated(true, 0, "", 9, 9, FILE_PARTIAL, "1 extraction error(s); first: extracted facts exceed the per-file budget")
+    assert stated(true, 2, "lost", 9, 9, FILE_PARTIAL, "3 extraction error(s); first: extracted facts exceed the per-file budget")
+}
+
+test "only a partial file cuts its first error, after 200 characters" {
+    let exact = std.text.from_utf8_lossy(repeated("é", 200))
+    let longer = std.text.from_utf8_lossy(repeated("é", 201))
+    assert stated(false, 1, exact, 9, 9, FILE_PARTIAL, "1 extraction error(s); first: $exact")
+    assert stated(false, 1, longer, 9, 9, FILE_PARTIAL, "1 extraction error(s); first: $exact")
+    assert stated(false, 1, longer, 0, 9, FILE_OMITTED, longer)
+    let unread = unread_facts("parser work limit exceeded")
+    assert unread.outcome == FILE_OMITTED && unread.reason == "parser work limit exceeded" && unread.parsed == 0
+    assert unread.facts.order.is_empty()
+}
+
+test "an incomplete parse is the last error and a cut the first" {
+    let f = file_facts()
+    let _ = item_error(mut f, "visitor")
+    let .Some(partial) = admit_facts(move f, 0, 9, 9, .Some("retained parse incomplete: [SyntaxErrors]"), { _ => true }) else { assert false; return }
+    assert partial.reason == "2 extraction error(s); first: visitor"
+    let .Some(alone) = admit_facts(file_facts(), 0, 9, 9, .Some("retained parse incomplete: [SyntaxErrors]"), { _ => true }) else { assert false; return }
+    assert alone.reason == "1 extraction error(s); first: retained parse incomplete: [SyntaxErrors]"
 }

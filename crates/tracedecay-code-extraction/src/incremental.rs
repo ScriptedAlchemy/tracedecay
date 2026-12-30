@@ -14,11 +14,6 @@ use crate::{ExtractionArtifactV1, LanguageExtractor, ts_provider};
 pub(crate) mod native;
 pub(crate) use native::Grammar as ParseGrammar;
 
-/// Stack for a thread that extracts. At Blood's nesting limit the Rust extractor
-/// uses close to 3 MiB, more than a default worker has. Only the pages a thread
-/// touches are ever backed by memory.
-pub const EXTRACTION_STACK_BYTES: usize = 16 * 1024 * 1024;
-
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum ParseError {
     #[error("no bundled Tree-sitter grammar is available for language {language_id}")]

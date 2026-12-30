@@ -1,56 +1,68 @@
-//! The one canonical-text predicate shared by every bounded identity, label,
-//! and free-text value in the domain and store contracts.
-//!
-//! A canonical string is non-empty, already trimmed, and free of control
-//! characters. Callers add their own byte bound and, more importantly, their
-//! own rejection mapping: some contracts distinguish an empty value from a
-//! merely non-canonical one, others collapse both into a single rejection.
-//! Only the predicate is shared, never the error, so no contract's
-//! accept/reject reporting changes by reusing it.
+//! Identity newtypes. Blood decides which texts they accept.
 
 use crate::research::DomainError;
 
-/// Byte bound shared by canonical identities and labels across the contracts.
-pub const CANONICAL_TEXT_MAX_BYTES: usize = 512;
-
-/// Non-empty, already trimmed, and free of control characters.
-///
-/// Unbounded on purpose: contracts that carry a byte bound state it through
-/// [`is_canonical_text_within`] so the bound stays visible at the call site.
-#[must_use]
-pub fn is_canonical_text(value: &str) -> bool {
-    !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
+#[repr(u32)]
+enum TextRule {
+    Id = 1,
+    Digest,
+    Path,
 }
 
-/// [`is_canonical_text`] plus an explicit byte bound.
-#[must_use]
-pub fn is_canonical_text_within(value: &str, max_bytes: usize) -> bool {
-    value.len() <= max_bytes && is_canonical_text(value)
+unsafe extern "C" {
+    fn td_text_rule(rule: u32, text: *const u8, text_len: usize) -> u32;
+    fn blood_last_trap_code() -> i32;
 }
 
-/// Exactly `length` characters of lowercase hex.
-///
-/// The digest encodings in these contracts are always lowercase; an uppercase
-/// or mixed-case digest is not a different spelling of the same value, it is a
-/// rejected one.
-#[must_use]
-pub fn is_lowercase_hex(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+/// A trapped rule accepts nothing.
+fn judge(rule: TextRule, text: &str, field: &'static str) -> Result<(), DomainError> {
+    // SAFETY: Blood reads the text only during the call.
+    let (verdict, trap) = unsafe {
+        let verdict = td_text_rule(rule as u32, text.as_ptr(), text.len());
+        (verdict, blood_last_trap_code())
+    };
+    match (verdict, trap) {
+        (1, 0) => Ok(()),
+        (2, 0) => Err(DomainError::Empty { field }),
+        _ => Err(DomainError::NonCanonical { field }),
+    }
 }
 
-/// Lowercase hex encoding of `bytes`, the inverse of [`is_lowercase_hex`].
-#[must_use]
-pub fn encode_lowercase_hex(bytes: &[u8]) -> String {
-    encode_tagged_lowercase_hex("", bytes)
+/// Trimmed text of at most 512 bytes without control characters.
+pub(crate) fn validate_canonical_string(
+    value: &str,
+    field: &'static str,
+) -> Result<(), DomainError> {
+    judge(TextRule::Id, value, field)
+}
+
+/// [`validate_canonical_string`] for the families that report an empty value
+/// as non-canonical.
+pub(crate) fn validate_canonical_identity(
+    value: &str,
+    field: &'static str,
+) -> Result<(), DomainError> {
+    judge(TextRule::Id, value, field).map_err(|_| DomainError::NonCanonical { field })
+}
+
+/// `sha256:` or `blake3:` over 64 lowercase hex digits, `sha512:` over 128.
+pub(crate) fn validate_integrity_digest(
+    value: &str,
+    field: &'static str,
+) -> Result<(), DomainError> {
+    judge(TextRule::Digest, value, field)
+}
+
+/// Validate the canonical repository-relative logical-path grammar shared by
+/// snapshot files and production admission evidence.
+pub fn validate_code_logical_path(logical_path: &str) -> Result<(), DomainError> {
+    judge(TextRule::Path, logical_path, "snapshot logical path")
 }
 
 /// `tag` followed by the lowercase hex encoding of `bytes`. The tag must
 /// include its separator, e.g. `"sha256:"`.
 #[must_use]
-pub fn encode_tagged_lowercase_hex(tag: &str, bytes: &[u8]) -> String {
+pub(crate) fn encode_tagged_lowercase_hex(tag: &str, bytes: &[u8]) -> String {
     const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
     let mut encoded = String::with_capacity(tag.len() + bytes.len().saturating_mul(2));
@@ -62,67 +74,22 @@ pub fn encode_tagged_lowercase_hex(tag: &str, bytes: &[u8]) -> String {
     encoded
 }
 
-/// Canonical bounded string that reports an empty value distinctly from a
-/// non-canonical one.
+/// Declare `#[serde(transparent)]` string newtypes that hold only what
+/// `$validate` accepts. A refusal names the type.
 ///
-/// This is the shared body behind the identically-specified per-module
-/// validators (canonical identities, configuration labels, feedback labels).
-pub(crate) fn validate_canonical_string(
-    value: &str,
-    field: &'static str,
-) -> Result<(), DomainError> {
-    if value.is_empty() {
-        return Err(DomainError::Empty { field });
-    }
-    if !is_canonical_text_within(value, CANONICAL_TEXT_MAX_BYTES) {
-        return Err(DomainError::NonCanonical { field });
-    }
-    Ok(())
-}
+/// The expansion expects `Serialize`, `Deserialize`, `Deserializer` and `fmt`
+/// in scope at the invocation site.
+macro_rules! text_newtype {
+    ($validate:path; $($name:ident),+ $(,)?) => {$(
+        #[doc = concat!("Strongly typed canonical text: `", stringify!($name), "`.")]
+        #[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[serde(transparent)]
+        pub struct $name(String);
 
-/// Hex body of a `sha256:`-tagged digest, if the algorithm tag is present.
-///
-/// This only strips the tag. It does not validate hex length or case, callers
-/// that already hold a [`crate::ManifestDigest`] still need it, because that
-/// type also accepts `blake3:` and `sha512:`.
-#[must_use]
-pub fn sha256_hex_suffix(value: &str) -> Option<&str> {
-    value.strip_prefix("sha256:")
-}
-
-/// Canonical bounded string that reports every rejection, empty included, as
-/// non-canonical.
-pub(crate) fn validate_canonical_identity(
-    value: &str,
-    field: &'static str,
-) -> Result<(), DomainError> {
-    if is_canonical_text_within(value, CANONICAL_TEXT_MAX_BYTES) {
-        Ok(())
-    } else {
-        Err(DomainError::NonCanonical { field })
-    }
-}
-
-/// Declare `#[serde(transparent)]` string-identity newtypes that share one
-/// surface: `new`, `as_str`, `validate`, validating `Deserialize`,
-/// `TryFrom<String>`, and `Display`.
-///
-/// Every identity family in this crate emitted exactly this code and differed
-/// only in three axes, so those are the parameters: whether the type carries a
-/// JSON schema, which error the family rejects with, and which validator it
-/// runs. The rejection `field` is the type name unless the family spells out a
-/// label with `=>`; both forms exist because both are already on the wire in
-/// error messages.
-///
-/// The expansion expects `Serialize`, `Deserialize`, `Deserializer`, `fmt`,
-/// and (for `schema`) `JsonSchema` in scope at the invocation site, matching
-/// the per-module macros this replaces.
-macro_rules! validated_string_newtype {
-    (@body $name:ident, $error:ty, $validate:path, $field:expr) => {
         impl $name {
-            pub fn new(value: impl Into<String>) -> Result<Self, $error> {
+            pub fn new(value: impl Into<String>) -> Result<Self, $crate::DomainError> {
                 let value = value.into();
-                $validate(&value, $field)?;
+                $validate(&value, stringify!($name))?;
                 Ok(Self(value))
             }
 
@@ -130,8 +97,8 @@ macro_rules! validated_string_newtype {
                 &self.0
             }
 
-            pub fn validate(&self) -> Result<(), $error> {
-                $validate(&self.0, $field)
+            pub fn validate(&self) -> Result<(), $crate::DomainError> {
+                $validate(&self.0, stringify!($name))
             }
         }
 
@@ -145,7 +112,7 @@ macro_rules! validated_string_newtype {
         }
 
         impl TryFrom<String> for $name {
-            type Error = $error;
+            type Error = $crate::DomainError;
 
             fn try_from(value: String) -> Result<Self, Self::Error> {
                 Self::new(value)
@@ -157,159 +124,7 @@ macro_rules! validated_string_newtype {
                 formatter.write_str(&self.0)
             }
         }
-    };
-
-    (schema, $error:ty, $validate:path; $($name:ident => $field:literal),+ $(,)?) => {$(
-        #[doc = concat!("Strongly typed canonical identity: `", stringify!($name), "`.")]
-        #[derive(Clone, Debug, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[serde(transparent)]
-        pub struct $name(String);
-
-        $crate::canonical_text::validated_string_newtype!(@body $name, $error, $validate, $field);
-    )+};
-
-    (plain, $error:ty, $validate:path; $($name:ident => $field:literal),+ $(,)?) => {$(
-        #[doc = concat!("Strongly typed canonical identity: `", stringify!($name), "`.")]
-        #[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[serde(transparent)]
-        pub struct $name(String);
-
-        $crate::canonical_text::validated_string_newtype!(@body $name, $error, $validate, $field);
-    )+};
-
-    (schema, $error:ty, $validate:path; $($name:ident),+ $(,)?) => {$(
-        #[doc = concat!("Strongly typed canonical identity: `", stringify!($name), "`.")]
-        #[derive(Clone, Debug, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[serde(transparent)]
-        pub struct $name(String);
-
-        $crate::canonical_text::validated_string_newtype!(@body $name, $error, $validate, stringify!($name));
-    )+};
-
-    (plain, $error:ty, $validate:path; $($name:ident),+ $(,)?) => {$(
-        #[doc = concat!("Strongly typed canonical identity: `", stringify!($name), "`.")]
-        #[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[serde(transparent)]
-        pub struct $name(String);
-
-        $crate::canonical_text::validated_string_newtype!(@body $name, $error, $validate, stringify!($name));
     )+};
 }
 
-pub(crate) use validated_string_newtype;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The predicate is the exact conjunction the per-module copies spelled
-    /// out inline, so replacing them cannot move any accept/reject boundary.
-    #[test]
-    fn predicate_matches_the_inlined_conjunction() {
-        for value in [
-            "",
-            " ",
-            "ok",
-            " lead",
-            "trail ",
-            "in\tner",
-            "in\nner",
-            "\u{7f}",
-            "unicode-é",
-            &"x".repeat(512),
-            &"x".repeat(513),
-        ] {
-            let inlined = !(value.is_empty()
-                || value.trim() != value
-                || value.len() > CANONICAL_TEXT_MAX_BYTES
-                || value.chars().any(char::is_control));
-            assert_eq!(
-                is_canonical_text_within(value, CANONICAL_TEXT_MAX_BYTES),
-                inlined,
-                "canonical predicate diverged for {value:?}"
-            );
-        }
-    }
-
-    /// The hex predicate is the exact conjunction the per-module copies
-    /// spelled out, including the lowercase-only byte range.
-    #[test]
-    fn hex_predicate_matches_the_inlined_conjunction() {
-        let hex64 = "a".repeat(64);
-        for value in [
-            "",
-            hex64.as_str(),
-            &"A".repeat(64),
-            &"f".repeat(64),
-            &"g".repeat(64),
-            &"0".repeat(64),
-            &"a".repeat(63),
-            &"a".repeat(65),
-        ] {
-            let inlined = value.len() == 64
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-            assert_eq!(
-                is_lowercase_hex(value, 64),
-                inlined,
-                "hex predicate diverged for {value:?}"
-            );
-        }
-    }
-
-    /// The shared encoder is the exact loop the per-module copies spelled out,
-    /// over every byte value and over a full-width digest. The four call sites
-    /// this replaced fed it unchanged digest material, so byte-identical
-    /// encoding here is byte-identical derived identities there.
-    #[test]
-    fn encoder_matches_the_inlined_loop() {
-        fn inlined(tag: &str, bytes: &[u8]) -> String {
-            use std::fmt::Write as _;
-
-            let mut encoded = String::with_capacity(tag.len() + bytes.len() * 2);
-            encoded.push_str(tag);
-            for byte in bytes {
-                write!(&mut encoded, "{byte:02x}").expect("writing to a String cannot fail");
-            }
-            encoded
-        }
-
-        let every_byte: Vec<u8> = (0..=u8::MAX).collect();
-        for bytes in [&[][..], &[0][..], &[0xff][..], &every_byte[..]] {
-            for tag in ["", "sha256:", "blake3:"] {
-                assert_eq!(
-                    encode_tagged_lowercase_hex(tag, bytes),
-                    inlined(tag, bytes),
-                    "encoder diverged for tag {tag:?}"
-                );
-            }
-            assert_eq!(encode_lowercase_hex(bytes), inlined("", bytes));
-        }
-    }
-
-    #[test]
-    fn empty_is_reported_distinctly_only_where_specified() {
-        assert_eq!(
-            validate_canonical_string("", "field"),
-            Err(DomainError::Empty { field: "field" })
-        );
-        assert_eq!(
-            validate_canonical_identity("", "field"),
-            Err(DomainError::NonCanonical { field: "field" })
-        );
-    }
-
-    #[test]
-    fn sha256_hex_suffix_strips_only_the_sha256_tag() {
-        let hex = "a".repeat(64);
-        let tagged = format!("sha256:{hex}");
-        assert_eq!(sha256_hex_suffix(&tagged), Some(hex.as_str()));
-        assert_eq!(sha256_hex_suffix(&hex), None);
-        assert_eq!(sha256_hex_suffix(&format!("blake3:{hex}")), None);
-        assert_eq!(
-            sha256_hex_suffix(&format!("sha512:{}", "b".repeat(128))),
-            None
-        );
-    }
-}
+pub(crate) use text_newtype;

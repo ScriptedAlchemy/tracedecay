@@ -2,7 +2,7 @@
 
 mod budget;
 
-use budget::fit_file_budget;
+use budget::{fit_file_budget, parse_outcome};
 
 use tracedecay_code_extraction::{ExtractionArtifactV1, TypeScriptExtractor};
 use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1, LanguageId, SourceSpan};
@@ -61,9 +61,25 @@ pub struct ExtractedCodeFileV1 {
     pub(crate) parsed_len: usize,
 }
 
-/// Pinned maximum source prefix parsed by one extraction operation. Bytes
-/// beyond the cap remain explicit unsupported evidence in the batch.
+/// The largest source that is parsed whole. Blood cuts a longer one.
 pub const MAX_EXTRACTION_SOURCE_BYTES: usize = 1024 * 1024;
+
+unsafe extern "C" {
+    fn td_source_prefix(source: *const u8, len: usize) -> usize;
+    fn blood_last_trap_code() -> i32;
+}
+
+/// The part of `source` that is parsed.
+pub(crate) fn source_prefix(source: &str) -> Result<&str, CodeIndexProductionErrorV1> {
+    // SAFETY: Blood borrows the source for this call.
+    let (end, trap) = unsafe {
+        let end = td_source_prefix(source.as_ptr(), source.len());
+        (end, blood_last_trap_code())
+    };
+    source.get(..end).filter(|_| trap == 0).ok_or_else(|| {
+        CodeIndexProductionErrorV1::Contract(format!("invalid source prefix {end} (trap {trap})"))
+    })
+}
 
 /// Parser registry shared by declaration discovery and indexed extraction.
 pub struct TreeSitterExtractor {
@@ -172,44 +188,9 @@ pub(crate) fn fit_extraction(
 ) -> Result<ExtractedCodeFileV1, CodeIndexProductionErrorV1> {
     let _span = tracedecay_domain::telemetry::span("code_index.extract.fit");
     checkpoint(control)?;
-    let source_was_capped = parsed_len < source_len;
-    if fit_file_budget(&mut artifact, operation, control)? {
-        artifact
-            .result
-            .errors
-            .insert(0, "extracted facts exceed the per-file budget".to_owned());
-    }
-    artifact.result.sanitize();
+    let cut = fit_file_budget(&mut artifact, operation, control)?;
     checkpoint(control)?;
-
-    let result = &artifact.result;
-    let parse_outcome = match (source_was_capped, result.errors.first()) {
-        (_, Some(reason)) if parsed_len == 0 => ParseOutcomeV1::NotRead {
-            reason: reason.clone(),
-        },
-        (false, None) => ParseOutcomeV1::Complete,
-        (true, None) => ParseOutcomeV1::Partial {
-            reason: format!(
-                "source byte cap {MAX_EXTRACTION_SOURCE_BYTES} reached; remaining bytes unsupported"
-            ),
-        },
-        (was_capped, Some(first)) => {
-            let first: String = first.chars().take(200).collect();
-            let cap_reason = if was_capped {
-                format!(
-                    "; source byte cap {MAX_EXTRACTION_SOURCE_BYTES} reached; remaining bytes unsupported"
-                )
-            } else {
-                String::new()
-            };
-            ParseOutcomeV1::Partial {
-                reason: format!(
-                    "{} extraction error(s); first: {first}{cap_reason}",
-                    result.errors.len()
-                ),
-            }
-        }
-    };
+    let parse_outcome = parse_outcome(cut, &artifact.result.errors, parsed_len, source_len)?;
     Ok(ExtractedCodeFileV1 {
         artifact,
         parse_outcome,

@@ -5,6 +5,8 @@
 //! Rust reads lengths, capacities and type layouts from its typed records.
 //! Blood totals them in batches and owns the hash table and tree policies.
 
+use std::sync::Arc;
+
 use tracedecay_code_extraction::{
     GoMethodSetRowV1, GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1, ImportReexportScopeV1,
     TypeScriptReceiverV1, TypeScriptTypeRowV1,
@@ -20,6 +22,7 @@ use crate::chunks::{
 };
 use crate::extract::ParseOutcomeV1;
 use crate::lineage::{GenerationSymbolV1, LineageSymbolRecordV1};
+use crate::stored::{CrossEdge, FileRow, StoredEdge, StoredFile, StoredGeneration};
 
 /// An `Arc` allocation: two reference counts before the value.
 const ARC_HEADER_BYTES: usize = 2 * size_of::<usize>();
@@ -338,10 +341,51 @@ pub(super) fn snapshot_heap_bytes(value: &CodeSnapshotV1) -> usize {
     measure(|footprint| snapshot(footprint, value))
 }
 
+/// The sealed symbol order, which waits for the relations.
+pub(super) fn order_bytes(symbols: usize) -> usize {
+    measure(|footprint| footprint.block(symbols, size_of::<FileRow>()))
+}
+
+/// Ordering holds a sort key and two rows for each symbol.
+pub(super) fn ordering_bytes(symbols: usize) -> usize {
+    const KEY_BYTES: usize = size_of::<u64>() + size_of::<FileRow>();
+    measure(|footprint| footprint.block(symbols, KEY_BYTES + 2 * size_of::<FileRow>()))
+}
+
+/// What sealing holds beside the files and the symbol order: the resolved
+/// relations, a table that finds their ends, and the sealed tables with the
+/// ordinals Blood sorts and translates them by.
+pub(super) fn sealing_bytes(
+    files: &[Arc<IndexedFileV1>],
+    resolved: &Vec<CanonicalRelationEdgeV1>,
+) -> Result<usize, CodeIndexProductionErrorV1> {
+    let count = |rows: fn(&IndexedFileV1) -> usize| files.iter().map(|file| rows(file)).sum();
+    let symbols = count(|file| file.symbols.len());
+    let edges = count(|file| file.edges.len()) + resolved.len();
+    let ends = if resolved.is_empty() { 0 } else { symbols };
+    let ends = hash_table_bytes::<(&SymbolOccurrenceId, FileRow)>(hash_table_capacity::<(
+        &SymbolOccurrenceId,
+        FileRow,
+    )>(ends)?);
+    Ok(measure(|footprint| {
+        footprint.list(resolved, |footprint, edge| {
+            footprint.bytes([edge_heap_bytes(edge)]);
+        });
+        footprint.bytes([ends]);
+        footprint.block(resolved.len(), size_of::<CrossEdge>());
+        footprint.block(symbols, size_of::<FileRow>() + size_of::<u32>());
+        footprint.block(edges, size_of::<StoredEdge>() + size_of::<u32>());
+        footprint.block(count(|file| file.imports.len()), 2 * size_of::<FileRow>());
+        footprint.block(3 * files.len(), size_of::<u64>());
+    }))
+}
+
 /// One file page, excluding the symbol records it shares with the
 /// generation-wide index.
 fn file_page(footprint: &mut Footprint, file: &IndexedFileV1) {
     footprint.shared::<IndexedFileV1>();
+    footprint.shared::<StoredFile>();
+    footprint.bytes([file.stored.bytes()]);
     footprint.bytes([
         file.logical_path.capacity(),
         file.file_occurrence_id.as_str().len(),
@@ -389,6 +433,8 @@ impl CodeIndexPublishedGenerationV1 {
                 self.generation_id.as_str().len(),
                 self.project_id.as_str().len(),
             ]);
+            footprint.shared::<StoredGeneration>();
+            footprint.bytes([self.stored.bytes()]);
             footprint.table::<GenerationSymbolV1>(self.symbols.symbols.len());
             for row in self.symbols.symbols.iter() {
                 symbol(footprint, row);

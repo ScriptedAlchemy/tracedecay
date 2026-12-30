@@ -73,6 +73,16 @@ priv fn canonical_number(mut c: Canonical, value: u64) {
     c.text.push_u64(value)
 }
 
+priv fn canonical_flag(mut c: Canonical, value: bool) {
+    canonical_next(mut c)
+    if value { canonical_bytes(mut c, b"true") } else { canonical_bytes(mut c, b"false") }
+}
+
+// An absent text is empty, and no text that can be absent is ever empty.
+priv fn canonical_optional(mut c: Canonical, text: [u8]) {
+    if text.len() == 0 { canonical_null(mut c) } else { canonical_text(mut c, text) }
+}
+
 priv fn canonical_array(mut c: Canonical) {
     canonical_next(mut c)
     canonical_bytes(mut c, b"[")
@@ -196,6 +206,92 @@ priv fn symbol_occurrence_id(mut c: Canonical, file_occurrence: [u8], symbol: [u
     id
 }
 
+// The repository that a hosted project is indexed as.
+priv fn repository_identity(mut c: Canonical, project: [u8]) -> [u8; 71] {
+    canonical_array(mut c)
+    canonical_text(mut c, b"node.project.v1")
+    canonical_text(mut c, project)
+    canonical_array_end(mut c)
+    canonical_digest(mut c)
+}
+
+@export("td_scope_repository")
+pub fn td_scope_repository(project: [u8], mut digest: [u8]) -> bool {
+    if digest.len() != 71 { return false }
+    let c = canonical()
+    let repository = repository_identity(mut c, project)
+    for i in 0..71 { digest[i] = repository[i] }
+    true
+}
+
+// A generation ID commits to one digest of its snapshot. Open it, add every
+// file in path order, then close it with the checkout.
+priv fn snapshot_open(mut c: Canonical, captured_at: u64, content: [u8]) {
+    canonical_array(mut c)
+    canonical_text(mut c, b"tracedecay.code-index-intake.v1")
+    canonical_object(mut c)
+    canonical_key(mut c, "captured_at")
+    canonical_number(mut c, captured_at)
+    canonical_key(mut c, "content_identity")
+    canonical_text(mut c, content)
+    canonical_key(mut c, "files")
+    canonical_array(mut c)
+}
+
+// A file without a language is listed as unsupported.
+priv fn snapshot_file(mut c: Canonical, path: [u8], occurrence: [u8], digest: [u8], language: [u8]) {
+    canonical_object(mut c)
+    canonical_key(mut c, "content_digest")
+    canonical_text(mut c, digest)
+    canonical_key(mut c, "disposition")
+    if language.len() == 0 { canonical_text(mut c, b"unsupported_language") } else { canonical_text(mut c, b"present") }
+    canonical_key(mut c, "file_occurrence_id")
+    canonical_text(mut c, occurrence)
+    canonical_key(mut c, "language")
+    canonical_optional(mut c, language)
+    canonical_key(mut c, "logical_path")
+    canonical_text(mut c, path)
+    canonical_object_end(mut c)
+}
+
+// The digest keeps two fields that no capture fills.
+priv fn snapshot_digest(mut c: Canonical, repository: [u8], worktree: [u8], commit: [u8]) -> [u8; 71] {
+    canonical_array_end(mut c)
+    canonical_key(mut c, "omitted_sources")
+    canonical_array(mut c)
+    canonical_array_end(mut c)
+    canonical_key(mut c, "reference")
+    canonical_null(mut c)
+    canonical_key(mut c, "repository")
+    canonical_text(mut c, repository)
+    canonical_key(mut c, "source_revision")
+    canonical_optional(mut c, commit)
+    canonical_key(mut c, "worktree")
+    canonical_optional(mut c, worktree)
+    canonical_object_end(mut c)
+    canonical_array_end(mut c)
+    canonical_digest(mut c)
+}
+
+// A generation in which no file could be read is named by its omissions.
+priv fn unread_generation_id(mut c: Canonical, content: [u8], paths: [Vec<u8>], reasons: [Vec<u8>]) -> [u8; 71]
+requires paths.len() == reasons.len()
+{
+    canonical_array(mut c)
+    canonical_text(mut c, b"node.unread-generation.v1")
+    canonical_text(mut c, content)
+    canonical_array(mut c)
+    for i in 0..paths.len() {
+        canonical_array(mut c)
+        canonical_text(mut c, paths[i])
+        canonical_text(mut c, reasons[i])
+        canonical_array_end(mut c)
+    }
+    canonical_array_end(mut c)
+    canonical_array_end(mut c)
+    canonical_digest(mut c)
+}
+
 // Whether the host accepts a text. It reports an empty one in its own words.
 @derive(Copy, Eq)
 priv enum TextRule { Canonical, Empty, NonCanonical }
@@ -252,4 +348,21 @@ priv fn path_rule(path: [u8]) -> TextRule {
         start = i + 1
     }
     .Canonical
+}
+
+// The host's typed IDs ask here. 1 accepts the text, 2 calls it empty and 3
+// not canonical.
+@export("td_text_rule")
+pub fn td_text_rule(rule: u32, text: [u8]) -> u32 {
+    let verdict = match rule {
+        1 => id_rule(text),
+        2 => digest_rule(text),
+        3 => path_rule(text),
+        _ => return 0,
+    }
+    match verdict {
+        .Canonical => 1,
+        .Empty => 2,
+        .NonCanonical => 3,
+    }
 }

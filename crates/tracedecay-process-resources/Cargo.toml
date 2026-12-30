@@ -5,7 +5,7 @@ publish = false
 edition.workspace = true
 license = "MIT"
 repository = "https://github.com/ScriptedAlchemy/tracedecay"
-description = "Process-wide resident memory and background CPU admission for TraceDecay"
+description = "Process-wide resident memory admission for TraceDecay"
 
 [dependencies]
 sysinfo.workspace = true

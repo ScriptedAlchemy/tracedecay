@@ -6,9 +6,7 @@ use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1};
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint};
-use crate::extract::{
-    ExtractedCodeFileV1, MAX_EXTRACTION_SOURCE_BYTES, TreeSitterExtractor, fit_extraction,
-};
+use crate::extract::{ExtractedCodeFileV1, TreeSitterExtractor, fit_extraction, source_prefix};
 
 pub(crate) fn parse_for_indexing(
     extractor: &TreeSitterExtractor,
@@ -24,7 +22,7 @@ pub(crate) fn parse_for_indexing(
         .resolve_parser(file, descriptor)
         .map_err(CodeIndexProductionErrorV1::Extraction)?;
     let language = descriptor.language.as_str();
-    let prefix = &source[..source.floor_char_boundary(MAX_EXTRACTION_SOURCE_BYTES)];
+    let prefix = source_prefix(source)?;
     let parsed = parse_and_extract(parser, language, &file.logical_path, prefix, control.job());
     let (artifact, parsed_len) = match parsed {
         Err(error @ (ParseError::WorkLimit | ParseError::ParseFailed)) => {

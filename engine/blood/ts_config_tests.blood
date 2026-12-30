@@ -2,13 +2,8 @@ namespace engine
 
 test "TypeScript wildcard aliases substitute the matching segment and claim only matching imports" {
     let modules = ts_modules()
-    ts_add_config(mut modules, "", [
-        TsSetting { kind: 7, key: "@app/*", value: "missing/*" },
-        TsSetting { kind: 0, key: "", value: "apps/web/src/*" },
-        TsSetting { kind: 0, key: "", value: "backup/*" },
-        TsSetting { kind: 7, key: "ui/*.js", value: "ui/*/view-*" },
-        TsSetting { kind: 7, key: "literal", value: "star*" },
-    ])
+    declare_manifest(mut modules, "", false, [r#""compilerOptions": { "paths": {
+        "@app/*": ["missing/*", "apps/web/src/*", "backup/*"], "ui/*.js": ["ui/*/view-*"], "literal": "star*" } }"#])
     modules.sources.insert("apps/web/src/lib/x.ts", 0)
     modules.sources.insert("ui/é/view-é.ts", 1)
     modules.sources.insert("star.ts", 2)
@@ -26,17 +21,13 @@ test "TypeScript wildcard aliases substitute the matching segment and claim only
 
 test "TypeScript merges sibling configs with file-local alias bases and the first bare import base" {
     let modules = ts_modules()
-    ts_add_config(mut modules, "app", [
-        TsSetting { kind: 6, key: "", value: "src" },
-        TsSetting { kind: 7, key: "local", value: "first" },
+    declare_manifest(mut modules, "app", false, [
+        r#""compilerOptions": { "baseUrl": "src", "paths": { "local": ["first"] } }"#,
     ])
-    ts_add_config(mut modules, "app", [
-        TsSetting { kind: 7, key: "local", value: "second" },
-        TsSetting { kind: 7, key: "shared", value: "absent" },
-        TsSetting { kind: 0, key: "", value: "second" },
-        TsSetting { kind: 6, key: "", value: "../lib" },
+    declare_manifest(mut modules, "app", false, [
+        r#""compilerOptions": { "paths": { "local": ["second"], "shared": ["absent", "second"] }, "baseUrl": "../lib" }"#,
     ])
-    ts_add_config(mut modules, "app", [TsSetting { kind: 7, key: "entry", value: "main" }])
+    declare_manifest(mut modules, "app", false, [r#""compilerOptions": { "paths": { "entry": ["main"] } }"#])
     modules.sources.insert("app/src/first.ts", 0)
     modules.sources.insert("lib/second.ts", 1)
     modules.sources.insert("app/main.ts", 2)
@@ -46,28 +37,24 @@ test "TypeScript merges sibling configs with file-local alias bases and the firs
     assert ts_resolve_path(modules, "app/deep/main.ts", "entry") == 2
     assert ts_resolve_path(modules, "app/deep/main.ts", "first") == 0
     assert ts_resolve_path(modules, "app/deep/main.ts", "second") == TS_EXTERNAL
-    ts_add_config(mut modules, "app/deep", [])
+    declare_manifest(mut modules, "app/deep", false, [])
     assert ts_resolve_path(modules, "app/deep/main.ts", "local") == TS_EXTERNAL
 }
 
 test "TypeScript follows relative extends depth first and terminates cycles for both lookups" {
     let modules = ts_modules()
-    ts_add_config(mut modules, "app", [
-        TsSetting { kind: 5, key: "", value: "pkg/tsconfig.json" },
-        TsSetting { kind: 5, key: "", value: "../left/tsconfig" },
-        TsSetting { kind: 5, key: "", value: "../right/tsconfig.json" },
+    declare_manifest(mut modules, "app", false, [
+        r#""extends": ["pkg/tsconfig.json", "../left/tsconfig", "../right/tsconfig.json"]"#,
     ])
-    ts_add_config(mut modules, "left", [TsSetting { kind: 5, key: "", value: "../tsconfig.json" }])
-    ts_add_config(mut modules, "", [
-        TsSetting { kind: 5, key: "", value: "./app/tsconfig.json" },
-        TsSetting { kind: 6, key: "", value: "common" },
-        TsSetting { kind: 7, key: "alias", value: "./api" },
+    declare_manifest(mut modules, "left", false, [r#""extends": "../tsconfig.json""#])
+    declare_manifest(mut modules, "", false, [
+        r#""extends": "./app/tsconfig.json""#,
+        r#""compilerOptions": { "baseUrl": "common", "paths": { "alias": ["./api"] } }"#,
     ])
-    ts_add_config(mut modules, "right", [
-        TsSetting { kind: 6, key: "", value: "." },
-        TsSetting { kind: 7, key: "alias", value: "api" },
+    declare_manifest(mut modules, "right", false, [
+        r#""compilerOptions": { "baseUrl": ".", "paths": { "alias": ["api"] } }"#,
     ])
-    ts_add_config(mut modules, "app/pkg", [TsSetting { kind: 6, key: "", value: "." }])
+    declare_manifest(mut modules, "app/pkg", false, [r#""compilerOptions": { "baseUrl": "." }"#])
     modules.sources.insert("common/api.ts", 0)
     modules.sources.insert("right/api.ts", 1)
     modules.sources.insert("right/other.ts", 2)
@@ -81,17 +68,16 @@ test "TypeScript follows relative extends depth first and terminates cycles for 
 test "TypeScript only rewrites output paths for a single config that emits JavaScript" {
     let modules = ts_modules()
     modules.sources.insert("app/src/file.ts", 0)
-    let source = TsSetting { kind: 8, key: "", value: "src" }
-    let output = TsSetting { kind: 9, key: "", value: "dist" }
-    ts_add_config(mut modules, "app", [source.clone()])
-    ts_add_config(mut modules, "app", [output.clone()])
+    declare_manifest(mut modules, "app", false, [r#""compilerOptions": { "rootDir": "src" }"#])
+    declare_manifest(mut modules, "app", false, [r#""compilerOptions": { "outDir": "dist" }"#])
     assert ts_resolve_path(modules, "app/main.ts", "./dist/file.js") == TS_UNRESOLVED
-    for flag in [10u64, 11u64] {
-        ts_add_config(mut modules, "app", [
-            source.clone(), output.clone(), TsSetting { kind: flag, key: "", value: "" },
-        ])
+    for flag in ["noEmit", "emitDeclarationOnly"] {
+        let options = "\"compilerOptions\": { \"rootDir\": \"src\", \"outDir\": \"dist\", \"$flag\": true }"
+        declare_manifest(mut modules, "app", false, [options])
         assert ts_resolve_path(modules, "app/main.ts", "./dist/file.js") == TS_UNRESOLVED
     }
-    ts_add_config(mut modules, "app", [source.clone(), output.clone()])
+    declare_manifest(mut modules, "app", false, [
+        r#""compilerOptions": { "rootDir": "src", "outDir": "dist", "noEmit": "true", "emitDeclarationOnly": false }"#,
+    ])
     assert ts_resolve_path(modules, "app/main.ts", "./dist/file.js") == 0
 }

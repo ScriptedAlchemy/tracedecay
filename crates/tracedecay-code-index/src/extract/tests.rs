@@ -3,9 +3,8 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tracedecay_code_extraction::{CallableArityV1, ExtractedCallableArityV1};
 use tracedecay_domain::test_fixtures::id;
-use tracedecay_domain::{ContentDigest, Edge, EdgeKind, SnapshotFileDispositionV1};
+use tracedecay_domain::{ContentDigest, SnapshotFileDispositionV1};
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use super::*;
@@ -133,49 +132,6 @@ fn a_file_over_its_facts_budget_keeps_a_consistent_prefix() {
         small.result.unresolved_refs.len(),
         before.result.unresolved_refs.len()
     );
-}
-
-#[test]
-fn budget_keeps_every_occurrence_of_a_selected_declaration_id() {
-    let parsers = tracedecay_code_extraction::LanguageRegistry::new();
-    let parser = parsers.extractor_for_file("a.ts").expect("TypeScript");
-    let mut artifact = parser.extract_artifact("a.ts", "export function one() { two(); }");
-    let first = artifact
-        .result
-        .nodes
-        .iter()
-        .find(|n| n.name == "one")
-        .unwrap()
-        .clone();
-    let mut duplicate = first.clone();
-    duplicate.start_line = 3;
-    let mut oversized = first.clone();
-    oversized.id = "oversized".into();
-    oversized.start_line = 2;
-    oversized.signature = Some("a".repeat(4 * 1024 * 1024));
-    artifact.callable_arities = [&first, &oversized]
-        .map(|node| ExtractedCallableArityV1 {
-            node_id: node.id.clone(),
-            arity: CallableArityV1 {
-                parameters: 0,
-                variadic: false,
-            },
-        })
-        .into();
-    artifact.result.nodes = vec![oversized, duplicate, first.clone()];
-    artifact.result.edges = vec![Edge {
-        source: first.id.clone(),
-        target: first.id.clone(),
-        kind: EdgeKind::Contains,
-        line: None,
-    }];
-
-    assert!(fit_unbounded(&mut artifact));
-    assert_eq!(artifact.result.nodes.len(), 2);
-    assert!(artifact.result.nodes.iter().all(|node| node.id == first.id));
-    assert_eq!(artifact.result.edges.len(), 1);
-    assert_eq!(artifact.callable_arities.len(), 1);
-    assert_eq!(artifact.callable_arities[0].node_id, first.id);
 }
 
 fn snapshot_file(path: &str, language: &str) -> CodeSnapshotFileV1 {

@@ -1,6 +1,6 @@
 //! Capture binding, relation tables and cross-file resolution.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use tracedecay_domain::{
@@ -21,6 +21,7 @@ use super::{
 use crate::chunks::{
     CodeIndexEdgeAbstentionV1, IndexedFileV1, content_digest, is_typescript_family,
 };
+use crate::stored::{CrossEdge, FileRow, StoredEdge};
 
 /// Bind each capture to its admitted file. An interrupted build stops before
 /// hashing the next one.
@@ -79,23 +80,67 @@ pub(super) struct RelationTables {
     pub(super) abstentions: Arc<Records<CodeIndexEdgeAbstentionV1>>,
 }
 
+/// Name the ends of each cross-file relation by their row in a file.
+pub(super) fn cross_edges(
+    files: &[Arc<IndexedFileV1>],
+    edges: &[CanonicalRelationEdgeV1],
+) -> Result<Vec<CrossEdge>, CodeIndexProductionErrorV1> {
+    if edges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let count = files.iter().map(|file| file.symbols.len()).sum();
+    let mut rows = HashMap::with_capacity(count);
+    for (index, file) in files.iter().enumerate() {
+        for (row, symbol) in file.symbols.iter().enumerate() {
+            rows.insert(&symbol.occurrence, FileRow::new(index, row));
+        }
+    }
+    let ends = |edge: &CanonicalRelationEdgeV1| {
+        let from = rows.get(&edge.from_occurrence)?;
+        let to = rows.get(&edge.to_occurrence)?;
+        Some(CrossEdge::new(
+            *from,
+            *to,
+            edge.kind,
+            edge.authority,
+            edge.evidence_span,
+        ))
+    };
+    edges
+        .iter()
+        .map(ends)
+        .collect::<Option<_>>()
+        .ok_or_else(|| {
+            CodeIndexProductionErrorV1::Contract("a relation names an unknown symbol".to_owned())
+        })
+}
+
+/// The relation tables in the order Blood sealed.
 pub(super) fn edge_evidence(
     files: &[Arc<IndexedFileV1>],
-    cross_file: Vec<CanonicalRelationEdgeV1>,
+    order: &[FileRow],
+    sealed: &[StoredEdge],
 ) -> Result<RelationTables, CodeIndexProductionErrorV1> {
-    let edge_count = files
-        .iter()
-        .fold(cross_file.len(), |n, f| n.saturating_add(f.edges.len()));
     let abstention_count = files
         .iter()
         .fold(0usize, |n, f| n.saturating_add(f.edge_abstentions.len()));
+    let occurrence = |symbol: usize| {
+        let at = order[symbol];
+        files[at.file()].symbols[at.row()].occurrence.clone()
+    };
     let edges = Records::seal(
-        edge_count,
-        files
-            .iter()
-            .flat_map(|file| file.edges.iter().cloned())
-            .chain(cross_file),
-        |rows| rows.sort_by(edge_order),
+        sealed.len(),
+        sealed.iter().map(|edge| {
+            let [from_occurrence, to_occurrence] = edge.ends().map(occurrence);
+            CanonicalRelationEdgeV1 {
+                from_occurrence,
+                to_occurrence,
+                kind: edge.kind(),
+                authority: edge.authority(),
+                evidence_span: edge.span(),
+            }
+        }),
+        |_| {},
     )?;
     let abstentions = Records::seal(
         abstention_count,

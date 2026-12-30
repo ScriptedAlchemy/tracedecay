@@ -50,8 +50,7 @@ reflect machine load or allocator behavior.
 
 [Engine admission](lifecycle.blood) allocates a lifecycle handle and a
 separate engine block. The [Node bridge](../../crates/tracedecay-engine-node/src/blood.rs)
-initializes the aligned provider payload with the project scope and worker
-runtime. Only the owning JavaScript thread admits work, samples, signals,
+initializes the aligned provider payload with the project scope. Only the owning JavaScript thread admits work, samples, signals,
 finalizes or retires a job. The [Node-API queue](../node/node_api.c) lends the
 worker exclusive access to the engine and a separate atomic cancellation
 cell. Rust supplies the typed operation and converts its result on the
@@ -71,8 +70,7 @@ native engine or serve as snapshot identities.
 A sample holds navigation aside. Cancellation and failed builds leave both
 live generations unchanged. Ending a sample restores navigation before
 releasing the sample. Rust owns the canonical extraction records inside
-each generation and supplies the destructors for those records and the
-worker runtime.
+each generation and supplies the destructors for those records.
 
 Explicit close blocks admission and signals an active worker. Garbage
 collection also closes admission but lets a pending promise finish even
@@ -114,42 +112,60 @@ and releases only initialized values if a producer stops early. An unchanged
 file shares its records with its parent. Changed files are parsed from their
 new bytes. No parse tree is stored in a published generation.
 
-[Extraction budgets](extraction_budget.blood) admit up to four MiB of
-facts per file. Only oversized files need a selection table. Blood computes
-[admission costs and source order](extraction_admission.blood) from borrowed
-declarations and calls. Blood reserves a
-containment edge for each admitted declaration, then fits other edges,
-imports and calls in order. Missing endpoints cost nothing. The host reserves
-the selection workspace before allocating it, and Blood checks for
-cancellation while scanning and sorting. Rust applies the selections to the
-typed records and marks incomplete evidence partial.
+[Fact admission](extraction_admission.blood) parses at most the first MiB of a
+source and admits up to four MiB of facts per file. Only an oversized file
+needs a selection. Declarations come first in source order, each with the edge
+that contains it, then other edges, imports and calls. The first row that does
+not fit ends the budget, and rows without a kept declaration cost nothing. The
+selection holds only the kept IDs. It reserves that workspace before allocating
+it and checks for cancellation every 1,024 rows. Blood states the outcome and
+its reason from the errors, the cut and the extent of the parse. Rust still
+lends the rows of its artifact and applies the decisions.
+
+The [language registry](language_registry.blood) derives a descriptor for each
+compiled parser and hashes the whole set into the revision that generations
+record. Tests check every row of the table for canonical and unambiguous names,
+so a registry is only refused for an unknown or repeated ordinal.
+[Snapshot intake](snapshot_intake.blood) refuses repeated, unordered and
+noncanonical files, then present files without a registered language.
 
 [File facts](file_facts.blood) collects declarations, calls, edges, imports,
 arities, Go method sets and TypeScript evidence in one record. Blood
 [orders and deduplicates the rows](file_facts_order.blood) before Rust reads them.
-The [declaration planner](symbol_plan.blood) orders symbols by source span,
+[Storing a file](file_store_facts.blood) turns the facts of one file into the
+[record](file_store.blood) that generations share, or refuses them with the
+[first rule they break](file_refusal.blood). Names and IDs stay views into the
+text of the facts until the record copies what it keeps.
+[Declared symbols](file_symbols.blood) are in the order of source span,
 qualified name and kind. Equal spans share the earliest enclosing row.
-It counts occurrences of each qualified name and kind, then uses the
+Blood counts the repeats of each qualified name and kind, then uses the
 [canonical writer](identity.blood) to bind each logical identity to the file
-and each physical occurrence to the source bytes. The [generation index](symbol_order.blood)
-sorts records by occurrence and rejects duplicate occurrences.
+and each physical occurrence to the source bytes. The record lists symbols by
+occurrence, and every other table names them by ordinal in that list.
 
-[Same-file resolution](file_resolution.blood) indexes declarations and
-import scopes once per file. [Graph construction](file_graph.blood) uses
-that index for syntax endpoints, callable arities, Go method sets and
-TypeScript type evidence. A missing or ambiguous endpoint takes precedence
-over an unsupported relation. The last extracted arity applies before
-candidate selection. Rust impl aliases yield to inherent methods.
-Eligible Rust cfg variants bind together only when they share a qualified
-name and symbol kind.
+A generation [orders the symbols of all files](generation_seal.blood) by
+occurrence, rejects a repeated one, and orders imports by path. Rust still
+hands over parser rows and reads typed records, so a [bridge](file_bridge.blood)
+takes each file's facts, lends its record back,
+[seals the generation](generation_store.blood) with relations that name symbols
+by ordinal, and lends the sealed order. A generation is charged for both
+copies.
 
-[Reference filtering](reference_sites.blood) suppresses a cross-file
-candidate only when a resolved reference has the same caller occurrence,
-relation kind, and exact byte span. A fallback declaration span cannot
-prove a call. Blood keeps a TypeScript receiver row only if an unresolved
-call remains at that caller and span. Blood applies the same [relation masks](relation_mask.blood) to
-local, imported and cross-file targets. Syntax-exact edges bypass the masks.
-The host validates ordinals and binds the canonical identities.
+[Same-file resolution](file_resolution.blood) indexes the spellings of
+[declarations](file_candidates.blood) and the file's imports once. An ID that
+several symbols share, or none has, binds nothing. That takes precedence over
+an unsupported relation. The last extracted arity applies before
+[candidate selection](local_targets.blood). Rust impl aliases yield to inherent
+methods. Eligible Rust cfg variants bind together only when they share a
+qualified name and symbol kind.
+
+A reference that finds no target [stays open](file_retention.blood) for the
+generation if another file could declare it. A resolved reference suppresses an
+open one only at the same caller, relation kind and exact byte span. A fallback
+declaration span cannot prove a call. A TypeScript receiver row survives only
+if an open call remains at that caller and span. The same
+[relation masks](relation_mask.blood) apply to local, imported and cross-file
+targets. Syntax-exact edges bypass the masks.
 
 [Cross-file selection](cross_selection.blood) follows explicit Rust imports,
 enclosing globs and qualified paths. It handles cfg variants and shares
@@ -161,9 +177,11 @@ evidence for Python, Java, Go and Ruby.
 package index per batch of distinct importer and specifier pairs. Blood
 checks relative paths, inherited compiler aliases, workspace packages
 and base URLs. Declared TypeScript and Babel output directories map back
-to source in longest-prefix order. The host decodes JSON, supplies the
-sealed file ordinals and preserves the distinction between an external
-dependency and a missing project target.
+to source in longest-prefix order. An external dependency stays distinct
+from a missing project target. [Manifest pairs](manifest_pairs.blood)
+decodes the few `package.json`, compiler configuration and `Cargo.toml` pairs
+that resolution reads, from the source text that their symbols keep. A
+malformed or shortened pair contributes nothing.
 
 [TypeScript binding](ts_bindings.blood) assigns dense scopes to the
 TypeScript sources while preserving their original file ordinals. The
@@ -188,13 +206,18 @@ and span.
 or overlapping UTF-8 windows. Blood [folds blank gaps](symbol_fold.blood) into
 adjacent pieces that fit the byte limit. Only the resulting span survives.
 
-[Index tasks](index_tasks.blood) start a joined root thread with the
-extractor's stack allowance. Blood's shared task pool claims file ordinals
-and joins all lanes before returning borrowed rows. Each active unit holds
-a [CPU permit](cpu_permits.blood) from its owner's semaphore. Nested work
-yields its unit while joining. A settled generation keeps its admission
-budget and no dedicated indexing thread. File results are consumed in input
-order, including contained parser failures.
+[Index tasks](index_tasks.blood) run a whole job on one joined thread with the
+stack that extraction needs. Its units, one per file, run on at most the
+[admitted width](parallelism.blood) of lanes on Blood's task pool, and their
+rows come back in input order. An engine runs one job at a time, so the pool
+is the only CPU budget of the process. It has one runnable token per CPU and
+hands a joining thread's token on. A job at width 1 never starts the pool.
+
+A trap in a plain Blood closure ends the job that started it. Each unit
+therefore calls one exported function through `contain`, which logs the trap
+and returns its code as that unit's failure. The other units still finish.
+A trapped call runs no cleanup. It loses the buffers of its own file but
+nothing that its caller owns.
 
 [Resident memory](resident_memory.blood) sets the pressure thresholds.
 The [ledger](memory_ledger.blood) tracks reservations and keyed generation charges.
@@ -212,7 +235,10 @@ and writes each line whole. The sampling count is shared by every hot loop.
 Rust reads the setting once. Blood locks its shared mutex only to update
 totals or the sampling count. Lines from concurrent spans can therefore appear
 out of order. Names must be source literals. Blood refuses new names after 128
-and Rust reports the refusal.
+and logs the refusal as an error. Steps written in Blood run inside `timed`, or
+`timed_sample` in a hot loop, with the same process handle. It is zero when
+timings are off, and it may cross an export into parallel work. No lock is held
+while a step runs, so a trap in it only loses its own close line.
 
 [Generation planning](generation_planning.blood) identifies the languages
 present in a snapshot, checks the repository prefix and sequence number of
