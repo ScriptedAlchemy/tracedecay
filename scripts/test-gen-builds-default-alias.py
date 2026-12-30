@@ -46,7 +46,7 @@ def production_rows(root="/workspace"):
 def write_workspace(root):
     (root / "Cargo.toml").write_text("[profile.dev]\n")
     (root / "Cargo.lock").write_text("package = []\n")
-    for name in (".bazelrc", "MODULE.bazel", "BUILD.bazel", "scripts/BUILD.bazel"):
+    for name in (".bazelrc", "BUILD.bazel", "scripts/BUILD.bazel"):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# handwritten\n")
@@ -472,7 +472,6 @@ class BuildScriptFeatureTests(unittest.TestCase):
 
             query.run.side_effect = cargo_output
             with mock.patch.object(gen.CargoQuery, "from_bazel", return_value=query), \
-                    mock.patch.object(gen, "target_feature_annotations", return_value=None), \
                     mock.patch.object(gen, "TEST_DATA", {}), \
                     mock.patch.object(sys, "argv", [str(SCRIPT)]), \
                     redirect_stdout(io.StringIO()):
@@ -763,7 +762,6 @@ class SharedPackageOwnershipTests(unittest.TestCase):
 
             query.run.side_effect = cargo_output
             with mock.patch.object(gen.CargoQuery, "from_bazel", return_value=query), \
-                    mock.patch.object(gen, "target_feature_annotations", return_value=None), \
                     mock.patch.object(gen, "TEST_DATA", {}), redirect_stdout(io.StringIO()):
                 for arguments in ([], ["--check"]):
                     with self.subTest(arguments=arguments), \

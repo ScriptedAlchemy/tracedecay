@@ -100,20 +100,24 @@ DROP FUNCTION app.user_count();\n";
     );
     assert!(changes.iter().all(|(_, _, _, _, text)| !text.is_empty()));
 
-    let unsupported_routines = SqlExtractor.extract_artifact(
+    let routines = SqlExtractor.extract_artifact(
         "migrations/routines.sql",
         "ALTER FUNCTION app.user_count() RENAME TO count_users;\n\
 CREATE PROCEDURE app.refresh() LANGUAGE SQL AS 'SELECT 1';",
     );
-    let unsupported_routines = unsupported_routines
-        .schema_evidence
-        .expect("partial schema evidence");
-    assert!(unsupported_routines.facts.is_empty());
-    assert_eq!(unsupported_routines.status, SchemaEvidenceStatusV1::Partial);
-    assert_eq!(
-        unsupported_routines.issues,
-        vec![SchemaEvidenceIssueV1::ParseError]
-    );
+    let routines = routines.schema_evidence.expect("partial schema evidence");
+    assert_eq!(routines.status, SchemaEvidenceStatusV1::Partial);
+    assert_eq!(routines.issues, vec![SchemaEvidenceIssueV1::ParseError]);
+    assert!(matches!(
+        routines.facts.as_slice(),
+        [ExtractedSchemaFactV1::SqlObjectChange {
+            statement_order: 0,
+            action: SqlSchemaActionV1::Create,
+            object_kind: SqlSchemaObjectKindV1::Procedure,
+            qualified_name,
+            ..
+        }] if qualified_name == "app.refresh"
+    ));
 
     let unmodeled = SqlExtractor.extract_artifact(
         "migrations/index.sql",
@@ -143,6 +147,39 @@ CREATE PROCEDURE app.refresh() LANGUAGE SQL AS 'SELECT 1';",
         vec![
             SchemaEvidenceIssueV1::ParseError,
             SchemaEvidenceIssueV1::UnsupportedSyntax,
+        ]
+    );
+}
+
+#[test]
+fn procedure_changes_retain_their_qualified_names_and_source_spans() {
+    let create = "CREATE PROCEDURE app.refresh() LANGUAGE SQL AS 'SELECT 1'";
+    let drop = "DROP PROCEDURE app.refresh";
+    let source = format!("{create};\n{drop};");
+    let evidence = SqlExtractor
+        .extract_artifact("migrations/refresh.sql", &source)
+        .schema_evidence
+        .expect("SQL schema evidence");
+    assert_eq!(evidence.status, SchemaEvidenceStatusV1::Complete);
+    assert!(evidence.issues.is_empty());
+    let change = |statement_order, action, statement: &str| {
+        let start_byte = source.find(statement).unwrap() as u64;
+        ExtractedSchemaFactV1::SqlObjectChange {
+            statement_order,
+            action,
+            object_kind: SqlSchemaObjectKindV1::Procedure,
+            qualified_name: "app.refresh".into(),
+            span: tracedecay_domain::SourceSpan {
+                start_byte,
+                end_byte: start_byte + statement.len() as u64,
+            },
+        }
+    };
+    assert_eq!(
+        evidence.facts,
+        [
+            change(0, SqlSchemaActionV1::Create, create),
+            change(1, SqlSchemaActionV1::Drop, drop),
         ]
     );
 }

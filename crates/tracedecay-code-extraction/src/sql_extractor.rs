@@ -141,14 +141,14 @@ impl SqlExtractor {
                 SqlSchemaObjectKindV1::View,
                 NodeKind::Class,
             ),
-            "create_function" => Self::emit_schema_change(
+            "create_function" | "create_procedure" => Self::emit_schema_change(
                 state,
                 node,
                 SqlSchemaActionV1::Create,
                 Self::routine_kind(node),
                 NodeKind::Function,
             ),
-            "drop_function" => Self::emit_schema_change(
+            "drop_function" | "drop_procedure" => Self::emit_schema_change(
                 state,
                 node,
                 SqlSchemaActionV1::Drop,
@@ -220,7 +220,7 @@ impl SqlExtractor {
     }
 
     fn routine_kind(node: TsNode<'_>) -> SqlSchemaObjectKindV1 {
-        if contains_kind(node, "keyword_procedure") {
+        if matches!(node.kind(), "create_procedure" | "drop_procedure") {
             SqlSchemaObjectKindV1::Procedure
         } else {
             SqlSchemaObjectKindV1::Function
@@ -356,16 +356,9 @@ fn is_unmodeled_schema_statement(kind: &str) -> bool {
                 | "drop_view"
                 | "create_function"
                 | "drop_function"
+                | "create_procedure"
+                | "drop_procedure"
         )
-}
-
-fn contains_kind(node: TsNode<'_>, kind: &str) -> bool {
-    if node.kind() == kind {
-        return true;
-    }
-    let mut cursor = node.walk();
-    node.children(&mut cursor)
-        .any(|child| contains_kind(child, kind))
 }
 
 impl crate::LanguageExtractor for SqlExtractor {
