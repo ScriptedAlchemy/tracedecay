@@ -641,13 +641,52 @@ test.skipIf(Boolean(skip))('the cited file’s button keeps focus while its sour
     assert.equal(button.getAttribute('aria-disabled'), 'false');
   }, 30000);
 
-test.skipIf(Boolean(skip))('the project page returns from a request to the walk that the user left', async t => {
+async function observeVillage(t: TestContext, walkOnFirst = false) {
     const { dom } = await load();
     class Observer { observe() {} disconnect() {} }
     const browser = { WebGL2RenderingContext: class {}, IntersectionObserver: Observer, ResizeObserver: Observer };
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true, ...browser });
     Object.assign(dom.window, { matchMedia: () => Object.assign(new dom.window.EventTarget(), { matches: true }) });
     t.onTestFinished(() => { for (const key of ['__TRACEDECAY_HAS_ENGINE__', ...Object.keys(browser)]) Reflect.deleteProperty(globalThis, key); });
+    // Without a renderer the village gives up soon after its first render. Only the map offers to start a walk.
+    const views: string[] = [];
+    const watch = new MutationObserver(records => {
+      for (const node of records.flatMap(record => [...record.addedNodes])) {
+        const town = node instanceof Element && (node.matches('.td-town') ? node : node.querySelector('.td-town'));
+        if (!town) continue;
+        const start = town.querySelector<HTMLButtonElement>('button[aria-label="Walk Bramblewick"]');
+        views.push(start ? 'map' : 'walk');
+        if (walkOnFirst && views.length === 1) start?.click();
+      }
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    t.onTestFinished(() => watch.disconnect());
+    return views;
+}
+
+test.skipIf(Boolean(skip))('only the project being opened via Visit starts on foot without a shared scene', async t => {
+    const views = await observeVillage(t);
+    const opening = Promise.withResolvers<WorkspaceActionResult>();
+    const host = destinations(projects, () => opening.promise);
+    const source = await mount(t, 'workspace.panel', { scope: origin, projectNavigation: host.navigation });
+    await source.select('beta');
+    await source.click();
+    await source.unmount();
+    const read = async () => ({ ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } });
+    const page = (projectId: string) => mount(t, 'navigation.page', {
+      scope: { environmentId: origin.environmentId, projectId }, projectNavigation: destinations().navigation,
+    }, read);
+    const other = await page('alpha');
+    await other.unmount();
+    const destination = await page('beta');
+    await destination.unmount();
+    await source.act(async () => opening.resolve({ status: 'completed' }));
+    await page('beta');
+    assert.deepEqual(views, ['map', 'walk', 'map']);
+  }, 30000);
+
+test.skipIf(Boolean(skip))('the project page returns from a request to the walk that the user left', async t => {
+    const views = await observeVillage(t, true);
     const scope = { environmentId: 'env', projectId: 'alpha' };
     const lead = { name: 'Lead', id: JSON.stringify(['thread', 'lead']), provider: 'codex', parentId: null,
       link: 'root', status: 'waiting', startedAt: null, endedAt: null };
@@ -664,19 +703,6 @@ test.skipIf(Boolean(skip))('the project page returns from a request to the walk 
       assert.ok(found, label);
       found.click();
     };
-    // Without a renderer the village gives up soon after its first render. Only the map offers to start a walk.
-    const views: string[] = [];
-    const watch = new MutationObserver(records => {
-      for (const node of records.flatMap(record => [...record.addedNodes])) {
-        const town = node instanceof Element && (node.matches('.td-town') ? node : node.querySelector('.td-town'));
-        if (!town) continue;
-        const start = town.querySelector<HTMLButtonElement>('button[aria-label="Walk Bramblewick"]');
-        views.push(start ? 'map' : 'walk');
-        if (views.length === 1) start?.click();
-      }
-    });
-    watch.observe(document.body, { childList: true, subtree: true });
-    t.onTestFinished(() => watch.disconnect());
     const first = await visit();
     assert.deepEqual(views, ['map']);
     await first.act(() => press(first.container, 'Requests'));
