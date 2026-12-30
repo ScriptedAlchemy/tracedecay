@@ -6,46 +6,23 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use tracedecay_domain::{
-    CodeSourceOmissionReasonV1, RelationEdgeKindV1, SnapshotFileDispositionV1,
-};
+use tracedecay_domain::{CodeSourceOmissionReasonV1, SnapshotFileDispositionV1};
 
 use super::{
     CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error,
     CodeIndexPublishedGenerationV1, checkpoint,
 };
-use crate::blood::{RowStream, Text};
-use crate::is_test_file;
-
-/// How many symbols the tests of one generation may reach, summed over the
-/// tests. The largest of 107 samples from three repositories reached 12,801.
-const MAX_TEST_REACH: usize = 128 * 1024;
-
-#[repr(C)]
-struct RootSymbol {
-    occurrence: Text,
-    kind: Text,
-    name: Text,
-    test_file: bool,
-}
-
-#[repr(C)]
-struct RootEdge {
-    source: Text,
-    target: Text,
-    annotates: bool,
-}
 
 unsafe extern "C" {
     fn td_test_roots(
+        generation: u64,
         limit: usize,
-        symbols: &RowStream<'_>,
-        edges: &RowStream<'_>,
         context: usize,
-        check: usize,
-        bits: *mut u64,
-        words: usize,
+        check: unsafe extern "C" fn(usize) -> u32,
+        words: *mut u64,
+        words_len: usize,
     ) -> u32;
+    fn td_incomplete_generation(generation: u64) -> bool;
     fn blood_last_trap_code() -> i32;
 }
 
@@ -85,47 +62,30 @@ impl CodeIndexPublishedGenerationV1 {
         if let Some(roots) = self.test_roots.get() {
             return Ok(roots.clone());
         }
-        let roots = PublishedTestRootsV1(self.select_test_roots(MAX_TEST_REACH, control)?);
+        let roots = PublishedTestRootsV1(self.select_test_roots(usize::MAX, control)?);
         Ok(self.test_roots.get_or_init(|| roots).clone())
     }
 
+    /// `limit` can only tighten how many symbols Blood lets the tests reach.
     pub(super) fn select_test_roots(
         &self,
         limit: usize,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Arc<[u64]>, Error> {
         let _span = tracedecay_domain::telemetry::span("code_index.test_roots");
-        let test_files = self
-            .files
-            .iter()
-            .map(|file| is_test_file(&file.logical_path))
-            .collect::<Vec<_>>();
-        let symbols = &self.symbols.symbols;
-        let mut symbol_rows = symbols.iter().map(|row| RootSymbol {
-            occurrence: row.occurrence.as_str().into(),
-            kind: row.kind.as_str().into(),
-            name: row.simple_name.as_str().into(),
-            test_file: test_files[row.file],
-        });
-        let mut edge_rows = self.edges.iter().map(|edge| RootEdge {
-            source: edge.from_occurrence.as_str().into(),
-            target: edge.to_occurrence.as_str().into(),
-            annotates: edge.kind == RelationEdgeKindV1::Annotates,
-        });
-        let mut bits = vec![0; symbols.len().div_ceil(64).max(1)];
+        let mut bits = vec![0; self.symbols.symbols.len().div_ceil(64).max(1)];
         let mut host = Host {
             control,
             failure: None,
         };
-        // SAFETY: both streams and the host outlive this synchronous call, the
-        // borrowed texts belong to this generation, and Blood retains neither.
+        // SAFETY: the host and the words outlive this synchronous call, and
+        // the generation owns its handle.
         let (status, trap) = unsafe {
             let status = td_test_roots(
+                self.stored(),
                 limit,
-                &RowStream::new(&mut symbol_rows),
-                &RowStream::new(&mut edge_rows),
                 std::ptr::from_mut(&mut host) as usize,
-                check as *const () as usize,
+                check,
                 bits.as_mut_ptr(),
                 bits.len(),
             );
@@ -159,10 +119,8 @@ impl CodeIndexPublishedGenerationV1 {
             .omitted_sources
             .iter()
             .any(|source| source.reason == CodeSourceOmissionReasonV1::UnrepresentablePath);
-        if unread
-            || !self.edge_abstentions.is_empty()
-            || self.files.iter().any(|file| file.is_incomplete())
-        {
+        // SAFETY: this generation keeps its handle live for the call.
+        if unread || unsafe { td_incomplete_generation(self.stored()) } {
             "partial"
         } else {
             "supported_completed_complete"

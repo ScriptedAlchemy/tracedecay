@@ -11,15 +11,23 @@ priv struct GoExpansionFrame {
 
 priv fn go_expansion_frame(world: GoWorld, index: u64) -> GoExpansionFrame {
     let methods = Set.new<u64>()
-    if !world.interfaces[index].generic {
-        for method in world.interfaces[index].methods { methods.insert(method) }
-    }
+    for method in world.interfaces[index].methods { methods.insert(method) }
     GoExpansionFrame { index, next: 0, methods: move methods }
 }
 
-priv fn go_expand(world: GoWorld) -> Vec<GoExpansion> {
+// A name with several declarations does not say which interface it embeds.
+priv fn go_embedded_interface(world: GoWorld, embed: GoEmbed) -> Option<u64> {
+    let .Owner(owner) = embed else { return .None }
+    if world.owners[owner].interfaces.len() != 1 { return .None }
+    .Some(world.owners[owner].interfaces[0])
+}
+
+// All methods of each interface. An interface that is generic, empty or embeds
+// a type outside the project stays undecided. It gets no methods here, so it
+// never gains an implementor.
+priv fn go_expand(world: GoWorld) -> Vec<Vec<u64>> {
     let count = world.interfaces.len()
-    let expanded = Vec.filled(count, GoExpansion { methods: [], undecided: false })
+    let expanded = Vec.filled<Vec<u64>>(count, [])
     let state = Vec.filled<GoExpansionState>(count, .Unseen)
     let stack = Vec.new<GoExpansionFrame>()
     for root in 0..count {
@@ -30,37 +38,22 @@ priv fn go_expand(world: GoWorld) -> Vec<GoExpansion> {
             let top = stack.len() - 1
             let index = stack[top].index
             let next = stack[top].next
-            if world.interfaces[index].generic {
-                expanded[index].undecided = true
-            } else if next < world.interfaces[index].embeds.len() {
-                let owner = world.interfaces[index].embeds[next].owner
-                if owner == std.u64.MAX || world.owners[owner].interfaces.len() != 1 {
-                    expanded[index].undecided = true
-                } else {
-                    let target = world.owners[owner].interfaces[0]
+            if !world.interfaces[index].generic {
+                if next == world.interfaces[index].embeds.len() {
+                    expanded[index] = std.slice.to_vec(stack[top].methods.items_view())
+                } else if go_embedded_interface(world, world.interfaces[index].embeds[next]) is .Some(target) {
                     if state[target] == .Unseen {
                         stack.push(go_expansion_frame(world, target))
                         state[target] = .Visiting
                         continue
                     }
                     // A back edge contributes no methods, even if its target has direct methods.
-                    if state[target] == .Visiting {
+                    if state[target] == .Visiting || !expanded[target].is_empty() {
+                        for method in expanded[target] { stack[top].methods.insert(method) }
                         stack[top].next += 1
                         continue
                     }
-                    if !expanded[target].undecided {
-                        for method in expanded[target].methods { stack[top].methods.insert(method) }
-                        stack[top].next += 1
-                        continue
-                    }
-                    expanded[index].undecided = true
                 }
-            } else if stack[top].methods.len() == 0 {
-                expanded[index].undecided = true
-            } else {
-                let methods = Vec.with_capacity<u64>(stack[top].methods.len())
-                for method in stack[top].methods.items_view() { methods.push(method) }
-                expanded[index].methods = move methods
             }
             state[index] = .Done
             stack.truncate(top)

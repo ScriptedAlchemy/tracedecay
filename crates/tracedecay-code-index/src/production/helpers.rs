@@ -230,8 +230,12 @@ pub(super) fn resolve_cross_file_references_charged(
                 })?)
             })
         };
-        let satisfaction =
-            super::go_satisfaction::go_satisfaction_charged(files, &modules.modules, &mut charge)?;
+        let satisfaction = super::go_satisfaction::go_satisfaction_charged(
+            files,
+            &modules.modules,
+            &mut charge,
+            control,
+        )?;
         reserve_resolution_vec(&mut edges, satisfaction.len(), &mut charge)?;
         edges.extend(satisfaction);
     }

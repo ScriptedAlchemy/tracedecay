@@ -10,7 +10,7 @@ priv struct GoImplementors {
     holders: Vec<Vec<u64>>
 }
 
-priv fn go_implementors(world: GoWorld, expansions: [GoExpansion]) -> GoImplementors {
+priv fn go_implementors(world: GoWorld, expansions: [Vec<u64>]) -> GoImplementors {
     let index = GoImplementors {
         candidates: Vec.new<GoCandidate>(),
         holders: Vec.with_capacity<Vec<u64>>(world.selectors.len()),
@@ -33,24 +33,69 @@ priv fn go_covers(methods: Set<u64>, required: [u64]) -> bool {
     true
 }
 
-priv fn go_satisfy(world: GoWorld, expansions: [GoExpansion], sink: GoSink) -> bool
-needs { GoSeal } {
-    if expansions.len() == 0 { return true }
+// Every type that carries all methods of an interface implements it.
+priv fn go_satisfy(world: GoWorld, expansions: [Vec<u64>], held: u64, admit: u64 -> bool) -> Option<Vec<StoredEdge>> {
+    let edges = Vec.new<StoredEdge>()
+    if expansions.is_empty() { return .Some(move edges) }
     let index = go_implementors(world, expansions)
+    let room = 0u64
     for i in 0..expansions.len() {
-        if expansions[i].methods.is_empty() { continue }
-        let row = world.interfaces[i].row
-        let rarest = expansions[i].methods[0]
-        for method in expansions[i].methods {
+        if i % 64 == 0 && !admit(0) { return .None }
+        if expansions[i].is_empty() { continue }
+        let rarest = expansions[i][0]
+        for method in expansions[i] {
             if index.holders[method].len() < index.holders[rarest].len() { rarest = method }
         }
         for slot in index.holders[rarest] {
-            if !go_covers(index.candidates[slot].methods, expansions[i].methods) { continue }
-            let owner = index.candidates[slot].owner
-            for site in world.owners[owner].sites {
-                if GoSeal.emit(sink.callback, sink.context, row, site) != 1 { return false }
+            if !go_covers(index.candidates[slot].methods, expansions[i]) { continue }
+            for site in world.owners[index.candidates[slot].owner].sites {
+                if edges.len() == room {
+                    // The rows being replaced live until the wider ones are filled.
+                    let wider = std.num.max(4u64, room * 2)
+                    if !admit(held + (room + wider) * std.mem.size_of<StoredEdge>()) { return .None }
+                    edges.reserve(wider - room)
+                    room = wider
+                }
+                edges.push(StoredEdge { from: site.symbol, to: world.interfaces[i].symbol, kind: RELATION_IMPLEMENTS,
+                                        authority: 2, start: site.start, end: site.end })
             }
         }
     }
-    true
+    .Some(move edges)
+}
+
+// A file import and one file of the project directory that it names.
+@repr(C) @derive(Copy)
+pub struct GoProjectImport { import: FileRow, source: u32 }
+
+extern service GoEdges {
+    @indirect priv fn admit(callback: u64, context: u64, bytes: u64) -> u32;
+    @indirect priv fn publish(callback: u64, context: u64, edges: [StoredEdge]) -> u32;
+}
+
+// `first` holds the number that the first symbol of each file gets.
+@export("td_go_satisfaction")
+pub fn td_go_satisfaction(files: [u64], first: [u32], imports: [GoProjectImport],
+                          context: u64, admit: u64, publish: u64) -> u32 {
+    if context == 0 || admit == 0 || publish == 0 || first.len() != files.len() { return 0 }
+    provide { std.Unsafe } {
+        provide { GoEdges } {
+            with_files(files, { shared =>
+                let dirs = Map.new<str, str>()
+                for row in imports {
+                    let specifier = Shared.with(shared[row.import.file.to_u64()], { file =>
+                        std.text.from_utf8_lossy(fact_bytes(file.text, file.imports[row.import.row.to_u64()].specifier))
+                    })
+                    let path = Shared.with(shared[row.source.to_u64()], { file => std.text.from_utf8_lossy(fact_bytes(file.text, file.path)) })
+                    dirs.insert(move specifier, module_parent(path))
+                }
+                let edges = go_satisfaction(shared, { file, row => first[file] + row }, { path => dirs.get_cloned_str(path) },
+                                            { bytes => GoEdges.admit(admit, context, bytes) == 1 })
+                match edges {
+                    .Some(rows) => GoEdges.publish(publish, context, rows),
+                    .None => 0,
+                }
+            }) ?? 0
+        }
+    }
 }

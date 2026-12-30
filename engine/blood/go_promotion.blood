@@ -1,16 +1,19 @@
 namespace engine
 
 @derive(Copy)
-priv enum GoReached { Named(u64), Interface(u64), Error, Unknown }
+priv enum GoReached { Named(u64), Interface(u64), Error, Nothing, Unknown }
 
-priv fn go_reach(world: GoWorld, expansions: [GoExpansion], embed: GoEmbed) -> GoReached {
-    if embed.builtin { return .Error }
-    if embed.owner == std.u64.MAX { return .Unknown }
-    let target = embed.owner
+priv fn go_reach(world: GoWorld, expansions: [Vec<u64>], embed: GoEmbed) -> GoReached {
+    let target = match embed {
+        .Owner(id) => id,
+        .Error => return .Error,
+        .Predeclared => return .Nothing,
+        .Unknown => return .Unknown,
+    }
     if world.owners[target].sites.len() == 1 && world.owners[target].interfaces.is_empty() { return .Named(target) }
     if world.owners[target].sites.is_empty() && world.owners[target].interfaces.len() == 1 {
         let index = world.owners[target].interfaces[0]
-        if !expansions[index].undecided { return .Interface(index) }
+        if !expansions[index].is_empty() { return .Interface(index) }
     }
     .Unknown
 }
@@ -28,7 +31,7 @@ priv fn go_offer(world: GoWorld, mut found: Map<u64, GoSelection>, method: u64, 
     found.insert(selector, selection)
 }
 
-priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> Set<u64> {
+priv fn go_effective(world: GoWorld, expansions: [Vec<u64>], owner: u64) -> Set<u64> {
     let methods = Set.new<u64>()
     let unknown = false
     let decided = Set.new<u64>()
@@ -58,6 +61,7 @@ priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> S
                         interfaces.insert(index, multiple)
                     },
                     .Error => go_offer(world, mut promoted, world.error_method, false, path.multiple),
+                    .Nothing => {},
                     .Unknown => { unknown = true },
                 }
             }
@@ -68,7 +72,7 @@ priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> S
         }
         // Walk a shared interface once per depth, preserving ambiguity across paths.
         interfaces.for_each { index, multiple =>
-            for method in expansions[index].methods {
+            for method in expansions[index] {
                 go_offer(world, mut promoted, method, false, multiple)
             }
         }
@@ -80,11 +84,6 @@ priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> S
         found = move promoted
         level.clear()
         next.for_each { inner, multiple => level.push(GoPath { owner: inner, multiple }) }
-        level.sort_by { a, b =>
-            if a.owner == b.owner { .Equal }
-            else if go_owner_before(world, a.owner, b.owner) { .Less }
-            else { .Greater }
-        }
     }
     methods
 }
