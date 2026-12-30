@@ -14,16 +14,16 @@ where
     });
     Records::seal(
         count,
-        ordered_imports(files.iter().map(AsRef::as_ref)).cloned(),
+        ordered_imports(files.iter().map(AsRef::as_ref)).map(|(_, _, row)| row.clone()),
         |_| {},
     )
 }
 
-fn ordered_imports<'a>(
+pub(super) fn ordered_imports<'a>(
     files: impl Iterator<Item = &'a FileGenerationArtifactsV1>,
-) -> impl Iterator<Item = &'a CodeIndexImportEvidenceV1> {
-    let mut files = files.collect::<Vec<_>>();
-    files.sort_by(|left, right| {
+) -> impl Iterator<Item = (usize, usize, &'a CodeIndexImportEvidenceV1)> {
+    let mut files = files.enumerate().collect::<Vec<_>>();
+    files.sort_by(|(_, left), (_, right)| {
         (
             &left.authority.logical_path,
             &left.artifacts.chunks.document.file_occurrence_id,
@@ -33,9 +33,13 @@ fn ordered_imports<'a>(
                 &right.artifacts.chunks.document.file_occurrence_id,
             ))
     });
-    files
-        .into_iter()
-        .flat_map(|file| file.artifacts.imports.iter())
+    files.into_iter().flat_map(|(file_index, file)| {
+        file.artifacts
+            .imports
+            .iter()
+            .enumerate()
+            .map(move |(ordinal, row)| (file_index, ordinal, row))
+    })
 }
 
 pub(super) fn validate_import_evidence(
@@ -57,7 +61,10 @@ pub(super) fn validate_import_evidence(
             ));
         }
     }
-    if !ordered_imports(files.iter().copied()).eq(imports) {
+    if !ordered_imports(files.iter().copied())
+        .map(|(_, _, row)| row)
+        .eq(imports)
+    {
         return Err(CodeIndexProductionErrorV1::Contract(
             "published import aggregate does not match file artifacts".to_owned(),
         ));

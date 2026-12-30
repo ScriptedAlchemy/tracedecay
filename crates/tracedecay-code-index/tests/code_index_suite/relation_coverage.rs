@@ -496,6 +496,77 @@ export function parameterScope(value = shared.execute()) { var shared = new Othe
 }
 
 #[test]
+fn typescript_awaited_factories_resolve_return_types_in_the_factory_module() {
+    let graph = sealed_graph_of(&[
+        ("worker.ts", "export class Worker { execute() {} }\n"),
+        ("custom.ts", "export type Promise<T> = { value: T };\n"),
+        (
+            "factory.ts",
+            "import { Worker } from './worker';\n\
+             export async function make(): Promise<Worker> { return new Worker(); }\n",
+        ),
+        (
+            "shadow.ts",
+            "import { Worker } from './worker';\n\
+             import type { Promise } from './custom';\n\
+             export function make(): Promise<Worker> { return { value: new Worker() }; }\n",
+        ),
+        (
+            "consumer.ts",
+            "import { make as load } from './factory';\n\
+             import { make as wrap } from './shadow';\n\
+             class Worker { execute() {} }\n\
+             export async function run() { const worker = await load(); worker.execute(); }\n\
+             export async function check() { const worker = await wrap(); worker.execute(); }\n",
+        ),
+    ]);
+    assert_eq!(graph.callers("factory.ts::make"), ["consumer.ts::run"]);
+    assert_eq!(graph.callers("shadow.ts::make"), ["consumer.ts::check"]);
+    assert_eq!(
+        graph.callers("worker.ts::Worker::execute"),
+        ["consumer.ts::run"]
+    );
+    assert!(graph.callers("consumer.ts::Worker::execute").is_empty());
+    assert!(!graph.callees_partial("consumer.ts::run"));
+    let check = graph.symbol("consumer.ts::check");
+    let gaps = graph
+        .generation
+        .unresolved_calls()
+        .iter()
+        .filter(|gap| gap.from_occurrence == check && gap.kind == RelationEdgeKindV1::Calls)
+        .map(|gap| gap.reference_name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(gaps, ["worker.execute"]);
+}
+
+#[test]
+fn typescript_namespace_aliases_follow_local_imports_and_reexports() {
+    let graph = sealed_graph_of(&[
+        ("tools.ts", "export function sharpen() {}\n"),
+        (
+            "alias.ts",
+            "import * as tools from './tools';\nexport { tools as kit };\n",
+        ),
+        ("barrel.ts", "export { kit as api } from './alias';\n"),
+        ("decoy.ts", "export function missing() {}\n"),
+        (
+            "consumer.ts",
+            "import { api as local } from './barrel';\n\
+             import * as all from './barrel';\n\
+             export function run() { local.sharpen(); all.api.sharpen(); }\n\
+             export function check() { local.missing(); }\n",
+        ),
+    ]);
+    assert_eq!(
+        graph.callers("tools.ts::sharpen"),
+        ["consumer.ts::run", "consumer.ts::run"]
+    );
+    assert!(!graph.callees_partial("consumer.ts::run"));
+    assert!(graph.callers("decoy.ts::missing").is_empty());
+    assert!(graph.callees_partial("consumer.ts::check"));
+}
+
+#[test]
 fn imported_receiver_types_and_factories_do_not_guess_nested_declarations() {
     let graph = sealed_graph_of(&[
         (

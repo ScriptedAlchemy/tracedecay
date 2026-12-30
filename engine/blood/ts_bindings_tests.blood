@@ -1,0 +1,19 @@
+namespace engine
+
+test "a sparse source ordinal survives direct import and definition lookup" {
+    let facts = [
+        TsFact { tag: 0, a: 1, b: 1, c: 1, d: 1, x: 2, y: 0, z: 0 },
+        TsFact { tag: 2, a: 2, b: 3, c: 3, d: 3, x: 0, y: 19, z: 0 },
+        TsFact { tag: 9, a: 4, b: 5, c: 5, d: 5, x: 1, y: 2, z: 0 },
+        TsFact { tag: 0, a: 6, b: 6, c: 6, d: 6, x: 90000, y: 0, z: 0 },
+        TsFact { tag: 1, a: 7, b: 8, c: 12, d: 20, x: 3, y: 0, z: 0 },
+    ]
+    let words = "axfcxbofb::ffunction"
+    let answers = Vec.filled(2, TsAnswer { status: 99, target: 0, file: 0, symbol: 0 })
+    let paths = [90000u64]
+    assert ts_bind(mut paths, words, facts, mut answers, { _ => true }) == 1
+    assert answers[0].target == 90000 && answers[1].target == TS_UNRESOLVED
+    for answer in answers { assert answer.status == 1 && answer.file == 90000 && answer.symbol == 0 }
+    paths[0] = 3
+    assert ts_bind(mut paths, words, facts, mut answers, { _ => true }) == 0
+}

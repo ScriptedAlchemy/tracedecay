@@ -64,16 +64,14 @@ mod materialization;
 mod module_resolution;
 mod records;
 mod resolution_view;
+mod typescript_facts;
 mod typescript_modules;
-mod typescript_receivers;
-mod typescript_resolution;
 pub use helpers::generation_language_revisions_are_current;
 use helpers::*;
 use materialization::Materialization;
 pub(crate) use records::Records;
 use resolution_view::ResolutionFileV1;
-use typescript_modules::{ModuleTargetV1, TypeScriptModuleIndexV1};
-use typescript_resolution::ImportBindingOutcomeV1;
+use typescript_modules::TypeScriptModuleIndexV1;
 mod ignored_sources;
 use ignored_sources::IgnoredSourceRosterV1;
 pub use ignored_sources::{
@@ -924,75 +922,57 @@ impl CodeIndexPublishedGenerationV1 {
         CodeIndexProductionErrorV1,
     > {
         checkpoint(control)?;
-        let modules = TypeScriptModuleIndexV1::new_charged(&self.files, &mut |_| Ok(()), control)?;
-        let names = resolution_view::FileSymbolsByNameV1::new(&self.files)?;
-        let files = self
-            .files
-            .iter()
-            .enumerate()
-            .map(|(index, file)| (file.logical_path(), (index, file.language())))
-            .collect::<HashMap<_, _>>();
-        let language = |row: &CodeIndexImportEvidenceV1| {
-            files.get(row.logical_path.as_str()).map(|(_, name)| *name)
+        let modules = TypeScriptModuleIndexV1::imports(&self.files, control)?;
+        let has_imports = |language: &str| {
+            self.files
+                .iter()
+                .any(|file| file.language() == language && !file.artifacts.imports.is_empty())
         };
-        let rust = self
-            .imports
-            .iter()
-            .any(|row| language(row) == Some("rust"))
-            .then(|| RustFileIndexV1::new(&self.files))
+        let rust = has_imports("rust")
+            .then(|| {
+                Ok::<_, CodeIndexProductionErrorV1>((
+                    RustFileIndexV1::new(&self.files)?,
+                    resolution_view::FileSymbolsByNameV1::new(&self.files)?,
+                ))
+            })
             .transpose()?;
-        let python = self
-            .imports
-            .iter()
-            .any(|row| language(row) == Some("python"))
+        let python = has_imports("python")
             .then(|| module_resolution::ModuleImportIndexV1::new(&self.files))
             .transpose()?;
-        Ok(self.imports.iter().map(move |binding| {
-            checkpoint(control)?;
-            let importer = files.get(binding.logical_path.as_str());
-            if let Some(rust) = &rust
-                && let Some(&(index, "rust")) = importer
-            {
-                // Most Rust imports name other crates, which are not indexed. Say
-                // nothing about those.
-                let target = rust_import_target(&self.files, rust, &names, index, binding)?;
-                return Ok(target.map(|(index, symbol)| ResolvedImport {
-                    path: Some(self.files[index].authority.logical_path.as_str()),
-                    symbol: Some(symbol),
-                }));
-            }
-            if let Some(index) = &python
-                && matches!(importer, Some((_, "python")))
-            {
-                return index.python_import_target(binding).map(Some);
-            }
-            if !importer.is_some_and(|(_, language)| crate::chunks::is_typescript_family(language))
-            {
-                return Ok(None);
-            }
-            let ModuleTargetV1::File(index) =
-                modules.resolve_specifier(&binding.logical_path, &binding.module_specifier)?
-            else {
-                return Ok(Some(ResolvedImport {
-                    path: None,
-                    symbol: None,
-                }));
-            };
-            let path = self.files[index].authority.logical_path.as_str();
-            let symbol = match modules.resolve_import_binding(
-                &self.files,
-                &names,
-                binding,
-                RelationEdgeKindV1::Uses,
-            )? {
-                ImportBindingOutcomeV1::Bound(_, row) => Some(row.occurrence.clone()),
-                _ => None,
-            };
-            Ok(Some(ResolvedImport {
-                path: Some(path),
-                symbol,
-            }))
-        }))
+        Ok(
+            import_evidence::ordered_imports(self.files.iter().map(AsRef::as_ref)).map(
+                move |(index, ordinal, binding)| {
+                    checkpoint(control)?;
+                    let language = self.files[index].language();
+                    if let Some((rust, names)) = &rust
+                        && language == "rust"
+                    {
+                        // Most Rust imports name other crates, which are not indexed. Say
+                        // nothing about those.
+                        let target = rust_import_target(&self.files, rust, names, index, binding)?;
+                        return Ok(target.map(|(index, symbol)| ResolvedImport {
+                            path: Some(self.files[index].authority.logical_path.as_str()),
+                            symbol: Some(symbol),
+                        }));
+                    }
+                    if let Some(index) = &python
+                        && language == "python"
+                    {
+                        return index.python_import_target(binding).map(Some);
+                    }
+                    if !crate::chunks::is_typescript_family(language) {
+                        return Ok(None);
+                    }
+                    let answer = modules.answer(index, ordinal)?;
+                    let path = self
+                        .files
+                        .get(answer.target as usize)
+                        .map(|file| file.logical_path());
+                    let symbol = answer.occurrence(&self.files)?;
+                    Ok(Some(ResolvedImport { path, symbol }))
+                },
+            ),
+        )
     }
 
     pub fn schema_evidence(&self) -> impl Iterator<Item = &ExtractedSchemaEvidenceV1> {

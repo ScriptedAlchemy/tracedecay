@@ -1,0 +1,171 @@
+//! TypeScript binding evidence in file order. Each string ends at an exclusive
+//! byte offset in `words`, including empty fields and unused trailing fields.
+
+use tracedecay_code_extraction::{ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1};
+
+use super::resolution_view::{ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_vec};
+use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error, checkpoint};
+use crate::chunks::{
+    is_module_constant, is_typescript_family, relation_target_mask, typescript_member_call_path,
+};
+
+pub(super) type Charge<'a> = dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), Error> + 'a;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TsRequest {
+    Imports,
+    References,
+}
+
+pub(super) fn checkpoint_at(
+    index: usize,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<(), Error> {
+    if index.is_multiple_of(64) {
+        checkpoint(control)?;
+    }
+    Ok(())
+}
+
+#[repr(C)]
+pub(super) struct TsFact {
+    pub(super) tag: u64,
+    pub(super) a: u64,
+    pub(super) b: u64,
+    pub(super) c: u64,
+    pub(super) d: u64,
+    pub(super) x: u64,
+    pub(super) y: u64,
+    pub(super) z: u64,
+}
+
+pub(super) fn pack_facts<T: ResolutionFileV1>(
+    files: &[T],
+    request: TsRequest,
+    keys: &[(&str, &str)],
+    words: &mut Vec<u8>,
+    facts: &mut Vec<TsFact>,
+    charge: &mut Charge<'_>,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<(), Error> {
+    let query = |path: &str, specifier: &str| {
+        keys.binary_search(&(path, specifier))
+            .map(|index| index as u64)
+            .map_err(|_| {
+                Error::Contract(format!(
+                    "missing TypeScript module query for {path:?}, {specifier:?}"
+                ))
+            })
+    };
+    let mut push = |tag, fields: [&str; 4], [x, y, z]: [u64; 3]| -> Result<(), Error> {
+        checkpoint_at(facts.len(), control)?;
+        reserve_resolution_vec(facts, 1, charge)?;
+        let mut ends = [0; 4];
+        for (end, field) in ends.iter_mut().zip(fields) {
+            reserve_resolution_vec(words, field.len(), charge)?;
+            words.extend_from_slice(field.as_bytes());
+            *end = words.len() as u64;
+        }
+        let [a, b, c, d] = ends;
+        facts.push(TsFact {
+            tag,
+            a,
+            b,
+            c,
+            d,
+            x,
+            y,
+            z,
+        });
+        Ok(())
+    };
+    for (index, file) in files.iter().enumerate() {
+        checkpoint_at(index, control)?;
+        if !is_typescript_family(file.language()) {
+            continue;
+        }
+        let path = file.logical_path();
+        let rows = file.binding()?;
+        push(0, [path, "", "", ""], [index as u64, 0, 0])?;
+        for symbol in rows.symbols() {
+            push(
+                1,
+                [
+                    symbol.occurrence.as_str(),
+                    &symbol.simple_name,
+                    &symbol.qualified_name,
+                    &symbol.kind,
+                ],
+                [
+                    relation_target_mask(&symbol.kind),
+                    u64::from(is_module_constant(&symbol.kind, &symbol.qualified_name)),
+                    u64::from(symbol.is_async),
+                ],
+            )?;
+        }
+        for binding in rows.imports() {
+            let local = binding.local_name.as_deref();
+            let imported = binding.imported_name.as_deref();
+            let flags = u64::from(local.is_some())
+                | (u64::from(imported.is_some()) << 1)
+                | (u64::from(binding.is_public) << 2)
+                | (u64::from(binding.is_glob) << 3)
+                // The reference pass needs the import table but no per-import answers.
+                | (u64::from(request == TsRequest::Imports) << 4);
+            let space = match binding.namespace {
+                ImportNamespaceV1::Value => 0,
+                ImportNamespaceV1::Type => 1,
+                ImportNamespaceV1::SideEffect => 2,
+            };
+            let query_index = query(&binding.logical_path, &binding.module_specifier)?;
+            push(
+                2,
+                [local.unwrap_or(""), imported.unwrap_or(""), "", ""],
+                [query_index, flags, space],
+            )?;
+        }
+        if request == TsRequest::Imports {
+            continue;
+        }
+        for row in rows.typescript_types() {
+            let occurrence = row.occurrence.as_str();
+            match &row.row {
+                TypeScriptTypeRowV1::ReceiverCall { span, receiver } => {
+                    let (tag, name, query_index) = match receiver {
+                        TypeScriptReceiverV1::Named { name, constructor } => {
+                            (if *constructor { 3 } else { 4 }, name, 0)
+                        }
+                        TypeScriptReceiverV1::AwaitedFactory { name } => (5, name, 0),
+                        TypeScriptReceiverV1::ModuleExport {
+                            module_specifier,
+                            imported_name,
+                        } => (6, imported_name, query(path, module_specifier)?),
+                    };
+                    push(
+                        tag,
+                        [occurrence, name, "", ""],
+                        [span.start_byte, span.end_byte, query_index],
+                    )?;
+                }
+                TypeScriptTypeRowV1::CallableReturn { name, promise } => {
+                    push(7, [occurrence, name, "", ""], [u64::from(*promise), 0, 0])?;
+                }
+                TypeScriptTypeRowV1::InstanceMethod => {
+                    push(8, [occurrence, "", "", ""], [0; 3])?;
+                }
+            }
+        }
+        for reference in rows.unresolved_references() {
+            let name = reference.reference_name.as_str();
+            let member = typescript_member_call_path(name).is_some();
+            let kind = reference.kind as u64 | (u64::from(member) << 8);
+            let span = reference.evidence_span;
+            push(
+                9,
+                [reference.from_occurrence.as_str(), name, "", ""],
+                [span.start_byte, span.end_byte, kind],
+            )?;
+        }
+    }
+    Ok(())
+}

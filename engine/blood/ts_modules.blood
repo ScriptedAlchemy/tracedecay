@@ -115,7 +115,7 @@ priv fn ts_bytes(count: u64, width: u64) -> u64 {
 // and baseUrl in every alias, even when the input encodes them only once.
 priv fn ts_workspace_bytes(text: [u8], files: [TsUnit], values: [TsValue], queries: [TsQuery],
                            admit: u64 -> bool) -> u64 {
-    let bytes = std.mem.size_of<TsModules>()
+    let bytes = add_charge(std.mem.size_of<TsModules>(), ts_bytes(queries.len(), 8))
     let at = 0u64
     let first = 0u64
     let stars = 0u64
@@ -209,16 +209,4 @@ priv fn ts_module_batch(text: [u8], files: [TsUnit], values: [TsValue], queries:
         answers[i] = ts_resolve_path(modules, path, specifier)
     }
     if at == text.len() { 1 } else { 0 }
-}
-
-@export("td_ts_modules")
-pub fn td_ts_modules(text: [u8], files: [TsUnit], values: [TsValue], queries: [TsQuery],
-                     mut answers: [u64], context: u64, check: u64) -> u32 {
-    if context == 0 || check == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { Materializer } {
-            ts_module_batch(text, files, values, queries, mut answers,
-                            { bytes => Materializer.charge(check, context, bytes) == 1 })
-        }
-    }
 }

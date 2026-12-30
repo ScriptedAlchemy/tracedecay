@@ -1770,14 +1770,43 @@ pub(crate) fn is_module_constant(kind: &str, qualified_name: &str) -> bool {
     kind == NodeKind::Const.as_str() && qualified_name.matches("::").count() == 1
 }
 
-/// Target shapes accepted by both file resolution and generation sealing.
+/// Blood indexes the compatibility mask by the relation discriminant.
+pub(crate) fn relation_target_mask(target_kind: &str) -> u64 {
+    const KINDS: [RelationEdgeKindV1; 9] = [
+        RelationEdgeKindV1::Calls,
+        RelationEdgeKindV1::Uses,
+        RelationEdgeKindV1::TypeOf,
+        RelationEdgeKindV1::Contains,
+        RelationEdgeKindV1::Implements,
+        RelationEdgeKindV1::Extends,
+        RelationEdgeKindV1::Annotates,
+        RelationEdgeKindV1::Returns,
+        RelationEdgeKindV1::Receives,
+    ];
+    const {
+        let mut i = 0;
+        while i < KINDS.len() {
+            assert!(KINDS[i] as usize == i);
+            i += 1;
+        }
+    }
+    let Some(target) = NodeKind::from_str(target_kind) else {
+        return 0;
+    };
+    KINDS.into_iter().fold(0, |bits, kind| {
+        bits | (u64::from(relation_accepts(kind, &target)) << kind as u64)
+    })
+}
+
 pub(crate) fn relation_target_kind_is_compatible(
     kind: RelationEdgeKindV1,
     target_kind: &str,
 ) -> bool {
-    let Some(target_kind) = NodeKind::from_str(target_kind) else {
-        return false;
-    };
+    NodeKind::from_str(target_kind).is_some_and(|target| relation_accepts(kind, &target))
+}
+
+/// Target shapes accepted by both file resolution and generation sealing.
+fn relation_accepts(kind: RelationEdgeKindV1, target_kind: &NodeKind) -> bool {
     match kind {
         RelationEdgeKindV1::Implements | RelationEdgeKindV1::Extends => matches!(
             target_kind,

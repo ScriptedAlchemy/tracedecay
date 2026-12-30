@@ -33,10 +33,16 @@ use super::resolution_view::{
     ResolutionFileFactsV1, ResolutionFileV1, reserve_resolution_map, reserve_resolution_set,
     reserve_resolution_vec,
 };
-use super::typescript_resolution::ImportBindingOutcomeV1;
 use crate::chunks::relation_target_kind_is_compatible;
 use crate::chunks::{CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1};
 use crate::lineage::LineageSymbolRecordV1;
+
+pub(super) enum ImportBindingOutcomeV1 {
+    Bound(usize, Arc<LineageSymbolRecordV1>),
+    External,
+    Unresolved,
+    ValueMember,
+}
 
 /// Deepest re-export chain (`__init__.py` imports, globs) followed before a
 /// cycle or an unusually deep forwarding tree is treated as unresolved.

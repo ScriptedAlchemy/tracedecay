@@ -5,15 +5,14 @@ use tracedecay_code_extraction::{
     ExtractedImportEvidenceV1, ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, ELIDED_CALL_TEXT, EdgeAuthorityV1, NodeKind,
-    RelationEdgeKindV1 as Kind, SourceSpan, UnresolvedRef,
+    CanonicalRelationEdgeV1, ELIDED_CALL_TEXT, EdgeAuthorityV1, NodeKind, SourceSpan, UnresolvedRef,
 };
 
 use super::{
     ChunkingFailureV1, CodeIndexTypeScriptTypeRowV1, CodeIndexUnresolvedReferenceV1, SymbolRow,
     TYPESCRIPT_COMPUTED_RECEIVER, canonical_relation_kind,
     cross_file_reference_name_is_blocklisted, is_module_constant, is_typescript_family,
-    module_import_language_path, nominal_rust_impl_owner, relation_target_kind_is_compatible,
+    module_import_language_path, nominal_rust_impl_owner, relation_target_mask,
     rust_type_path_alias_for_trait_impl_method, typescript_expression_member,
     typescript_family_path, typescript_member_call_path,
 };
@@ -110,25 +109,6 @@ unsafe extern "C" {
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
-
-const KINDS: [Kind; 9] = [
-    Kind::Calls,
-    Kind::Uses,
-    Kind::TypeOf,
-    Kind::Contains,
-    Kind::Implements,
-    Kind::Extends,
-    Kind::Annotates,
-    Kind::Returns,
-    Kind::Receives,
-];
-const _: () = {
-    let mut i = 0;
-    while i < KINDS.len() {
-        assert!(KINDS[i] as usize == i);
-        i += 1;
-    }
-};
 
 type Relations = (
     Vec<CanonicalRelationEdgeV1>,
@@ -281,11 +261,9 @@ pub(super) fn resolve_file_references(
             } else {
                 String::new()
             };
-            let compatible = *shapes.entry(s.kind.as_str()).or_insert_with(|| {
-                KINDS.into_iter().fold(0u64, |bits, k| {
-                    bits | (u64::from(relation_target_kind_is_compatible(k, &s.kind)) << k as u64)
-                })
-            });
+            let compatible = *shapes
+                .entry(s.kind.as_str())
+                .or_insert_with(|| relation_target_mask(&s.kind));
             BindingSymbol {
                 node: word(&s.node_id),
                 occurrence: word(s.occurrence.as_str()),

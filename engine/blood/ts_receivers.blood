@@ -1,0 +1,66 @@
+namespace engine
+
+priv const TS_RECEIVER_TYPE_OF: u64 = 2
+
+priv fn ts_receiver_candidate(scope: TsScope, file: u64, parent: str, name: str,
+                              accepts: TsSymbol -> bool) -> TsOutcome {
+    let .Some(candidates) = scope.names.get_view_str(name) else { return .Missing }
+    let qualified = "${parent}::$name"
+    let result: TsOutcome = .Missing
+    for ordinal in candidates {
+        if scope.symbols[ordinal].qualified != qualified || !accepts(scope.symbols[ordinal]) { continue }
+        if result is .Bound(_, _) { return .Missing }
+        result = .Bound(file, ordinal)
+    }
+    result
+}
+
+priv fn ts_receiver_shadowed(scope: TsScope, name: str) -> bool {
+    for binding in scope.imports {
+        if !binding.forwarded && binding.local is .Some(local) && local == name { return true }
+    }
+    false
+}
+
+priv fn ts_receiver_declaration(world: [TsScope], file: u64, name: str, kind: u64,
+                                admit: u64 -> bool) -> TsOutcome {
+    let dot = std.bytes.find(name, 0, name.len(), ".")
+    if ts_local(world[file], name[0..dot], kind) is .Some(slot) {
+        let members: Option<str> = .None
+        if dot < name.len() { members = .Some(name[dot + 1..name.len()].clone()) }
+        let result = ts_resolve_import(world, world[file].imports[slot], members, kind, admit)
+        let .Bound(home, ordinal) = result else { return result }
+        let symbol = world[home].symbols[ordinal]
+        if symbol.qualified != "${world[home].path}::${symbol.name}" { return .Missing }
+        return result
+    }
+    if dot != name.len() || ts_receiver_shadowed(world[file], name) { return .Missing }
+    ts_receiver_candidate(world[file], file, world[file].path, name, { symbol => ts_accept(symbol, kind) })
+}
+
+priv fn ts_resolve_receiver(world: [TsScope], file: u64, receiver: TsReceiver, reference: str,
+                            admit: u64 -> bool) -> TsOutcome {
+    if receiver.kind == 6 { return ts_resolve_export(world, receiver.target, receiver.name, REFERENCE_CALL, admit) }
+    let kind = if receiver.kind == 4 { TS_RECEIVER_TYPE_OF } else { REFERENCE_CALL }
+    let owner = ts_receiver_declaration(world, file, receiver.name, kind, admit)
+    if receiver.kind == 5 {
+        let .Bound(home, index) = owner else { return owner }
+        let factory = world[home].symbols[index]
+        if factory.kind != "function" && factory.kind != "arrow_function" { return .Missing }
+        let .Some(row) = world[home].returns.get_view_str(factory.occurrence) else { return .Missing }
+        let .Some(declared) = row else { return .Missing }
+        if (factory.asynchronous && !declared.promise) ||
+           (declared.promise && ts_receiver_shadowed(world[home], "Promise")) { return .Missing }
+        owner = ts_receiver_declaration(world, home, declared.name, TS_RECEIVER_TYPE_OF, admit)
+    }
+    if owner is .Interrupted { return .Interrupted }
+    let start = reference.len()
+    while start > 0 && reference.byte(start - 1) != '.' { start -= 1 }
+    if start == 0 { return .Missing }
+    let .Bound(home, ordinal) = owner else { return owner }
+    let declaration = world[home].symbols[ordinal]
+    if declaration.kind != "class" && declaration.kind != "interface" { return .Missing }
+    ts_receiver_candidate(world[home], home, declaration.qualified, reference[start..reference.len()], {
+        symbol => world[home].methods.contains(symbol.occurrence)
+    })
+}

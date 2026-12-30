@@ -12,6 +12,7 @@ use tracedecay_domain::{EdgeAuthorityV1, RelationEdgeKindV1, SymbolOccurrenceId}
 
 use crate::{
     cross_file_import_calls::publish_fixture_tree,
+    production_orchestration::ActiveControl,
     support::{file_dependents, unbound_calls_naming},
 };
 
@@ -119,6 +120,91 @@ fn workspace_package_alias_dotted_and_barrel_imports_bind_every_call_site() {
             "{decoy} binds nothing"
         );
     }
+}
+
+#[test]
+fn cyclic_barrels_distinguish_diamond_exports_from_conflicts_and_shadows() {
+    let root = tempfile::tempdir().expect("barrel fixture");
+    for (path, source) in [
+        (
+            "leaf.ts",
+            "export function shared() {}\nexport function chosen() {}\nexport function local() {}\n",
+        ),
+        (
+            "left.ts",
+            "export * from './barrel';\nexport * from './leaf';\nexport function clash() {}\n",
+        ),
+        (
+            "right.ts",
+            "export * from './leaf';\nexport function clash() {}\n",
+        ),
+        (
+            "barrel.ts",
+            "export * from './left';\nexport * from './right';\n\
+             export function local() {}\nfunction chosen() {}\n\
+             export { shared as chosen } from './leaf';\n",
+        ),
+        (
+            "consumer.ts",
+            "import { shared, clash, chosen, local, absent } from './barrel';\n\
+             export function run() { shared(); clash(); chosen(); local(); absent(); }\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(path), source).expect("fixture source");
+    }
+    let generation = publish_fixture_tree(root.path(), "cyclic-barrels");
+    let shared = symbol(&generation, "leaf.ts::shared");
+    let local = symbol(&generation, "barrel.ts::local");
+    let targets = generation
+        .import_targets(&ActiveControl)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(targets.len(), generation.imports().len());
+    let imports = generation
+        .imports()
+        .iter()
+        .zip(targets)
+        .filter(|(binding, _)| binding.logical_path == "consumer.ts")
+        .map(|(binding, target)| {
+            let target = target.expect("TypeScript import");
+            assert_eq!(target.path, Some("barrel.ts"));
+            (binding.local_name.as_deref().unwrap(), target.symbol)
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        imports,
+        BTreeMap::from([
+            ("shared", Some(shared.clone())),
+            ("clash", None),
+            ("chosen", Some(shared.clone())),
+            ("local", Some(local.clone())),
+            ("absent", None),
+        ])
+    );
+    for (target, count) in [(shared, 2), (local, 1)] {
+        assert_eq!(
+            resolved_callers(&generation, &target),
+            BTreeMap::from([("consumer.ts::run".to_owned(), count)])
+        );
+    }
+    for decoy in [
+        "left.ts::clash",
+        "right.ts::clash",
+        "barrel.ts::chosen",
+        "leaf.ts::chosen",
+        "leaf.ts::local",
+    ] {
+        assert!(resolved_callers(&generation, &symbol(&generation, decoy)).is_empty());
+    }
+    let mut gaps = generation
+        .unresolved_import_calls()
+        .unwrap()
+        .into_iter()
+        .map(|gap| gap.reference_name)
+        .collect::<Vec<_>>();
+    gaps.sort();
+    assert_eq!(gaps, ["absent", "clash"]);
 }
 
 /// `hops.ts` forwards its own bindings through a same-module export clause:

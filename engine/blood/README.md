@@ -176,6 +176,15 @@ to source in longest-prefix order. The host decodes JSON, supplies the
 sealed file ordinals and preserves the distinction between an external
 dependency and a missing project target.
 
+[TypeScript binding](ts_bindings.blood) assigns dense scopes to the
+TypeScript sources while preserving their original file ordinals. The
+[export walk](ts_exports.blood) visits each module and name once per
+lookup. Named exports shadow declarations and wildcard exports. Multiple
+paths to one occurrence bind, while distinct occurrences remain ambiguous.
+[Receiver resolution](ts_receivers.blood) uses exact caller spans and
+looks up an awaited return type in the factory's defining module. Import
+queries keep the direct file and the defining symbol separate.
+
 [Go interface satisfaction](go_seal.blood) runs over the generation's
 bound method sets. Blood qualifies type tokens by package, expands interface
 embeddings and walks promoted selectors by depth. Multiple paths to a shared

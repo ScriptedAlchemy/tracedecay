@@ -1,0 +1,168 @@
+namespace engine
+
+priv const TS_REEXPORT_DEPTH: u64 = 16
+priv const TS_EXPORT_USES: u64 = 1
+
+@derive(Copy)
+priv enum TsExportMatch { Missing, Found(u64, u64), Ambiguous, Namespace(u64) }
+
+@derive(Copy, Eq, Hash)
+priv struct TsExportVisit { file: u64, name: u64 }
+
+@derive(Copy)
+priv enum TsExportError { Interrupted }
+
+priv struct TsExportWalk {
+    visited: Set<TsExportVisit>
+    names: Map<str, u64>
+    steps: u64
+    kind: u64
+    result: TsExportMatch
+}
+
+priv fn ts_export_step(mut walk: TsExportWalk, admit: u64 -> bool) fails { TsExportError } {
+    walk.steps += 1
+    if walk.steps % 64 == 0 && !admit(0) { fail .Interrupted }
+}
+
+priv fn ts_export_complete(result: TsExportMatch) -> bool {
+    if result is .Namespace(target) { return target < TS_UNRESOLVED }
+    result is .Ambiguous
+}
+
+priv fn ts_declarations(world: [TsScope], file: u64, name: str, mut walk: TsExportWalk,
+                        admit: u64 -> bool) -> bool fails { TsExportError } {
+    let .Some(rows) = world[file].names.get_view_str(name) else { return false }
+    let defined = false
+    for row in rows {
+        ts_export_step(mut walk, admit)?
+        if !ts_accept(world[file].symbols[row], walk.kind) &&
+           !(walk.kind == REFERENCE_CALL && world[file].symbols[row].constant) { continue }
+        defined = true
+        if walk.result is .Namespace(_) { return true }
+        if walk.result is .Found(previous, symbol) {
+            if world[previous].symbols[symbol].occurrence != world[file].symbols[row].occurrence {
+                walk.result = .Ambiguous
+                return true
+            }
+            if previous <= file { continue }
+        }
+        walk.result = .Found(file, row)
+    }
+    defined
+}
+
+priv fn ts_follow_export(world: [TsScope], target: u64, name: str, star: bool,
+                         depth: u64, mut walk: TsExportWalk, admit: u64 -> bool) fails { TsExportError } {
+    if target == TS_UNRESOLVED { return }
+    if target == TS_EXTERNAL || star {
+        if walk.result is .Namespace(_) { walk.result = .Namespace(target) }
+        return
+    }
+    ts_walk_exports(world, target, name, depth, mut walk, admit)?
+}
+
+priv fn ts_forward_export(world: [TsScope], file: u64, binding: TsImport, name: str,
+                          depth: u64, mut walk: TsExportWalk, admit: u64 -> bool) fails { TsExportError } {
+    let star = !binding.glob && name == "*"
+    if binding.target != file || star {
+        ts_follow_export(world, binding.target, name, star, depth, mut walk, admit)?
+        return
+    }
+
+    // A same-file clause exports a local binding without re-entering the export list.
+    if !(walk.result is .Namespace(_)) && ts_declarations(world, file, name, mut walk, admit)? { return }
+    let .Some(row) = ts_local(world[file], name, walk.kind) else { return }
+    if world[file].imports[row].imported is .Some(imported) {
+        ts_follow_export(world, world[file].imports[row].target, imported, imported == "*", depth, mut walk, admit)?
+    }
+}
+
+priv fn ts_walk_exports(world: [TsScope], file: u64, name: str, depth: u64,
+                        mut walk: TsExportWalk, admit: u64 -> bool) fails { TsExportError } {
+    if depth > TS_REEXPORT_DEPTH { return }
+    let rank = occurrence_rank(mut walk.names, name)
+    if !walk.visited.insert(TsExportVisit { file, name: rank }) { return }
+    let explicit = false
+    for binding in world[file].imports {
+        ts_export_step(mut walk, admit)?
+        if !binding.forwarded || binding.glob { continue }
+        if binding.local is .Some(local) && local == name {
+            explicit = true
+            if binding.imported is .Some(imported) {
+                ts_forward_export(world, file, binding, imported, depth + 1, mut walk, admit)?
+                if ts_export_complete(walk.result) { return }
+            }
+        }
+    }
+    if explicit || ts_declarations(world, file, name, mut walk, admit)? || name == "default" { return }
+    for binding in world[file].imports {
+        ts_export_step(mut walk, admit)?
+        if binding.forwarded && binding.glob {
+            ts_forward_export(world, file, binding, name, depth + 1, mut walk, admit)?
+            if ts_export_complete(walk.result) { return }
+        }
+    }
+}
+
+priv fn ts_resolve_export(world: [TsScope], target: u64, name: str, kind: u64,
+                          admit: u64 -> bool) -> TsOutcome {
+    ts_export_value(world, target, name, kind, 0, admit)
+}
+
+priv fn ts_export_value(world: [TsScope], target: u64, name: str, kind: u64,
+                        steps: u64, admit: u64 -> bool) -> TsOutcome {
+    if target == TS_EXTERNAL { return .External }
+    if target == TS_UNRESOLVED { return .Missing }
+    let walk = TsExportWalk { visited: Set.new(), names: Map.new(), steps, kind, result: .Missing }
+    ts_walk_exports(world, target, name, 0, mut walk, admit) catch {
+        TsExportError.Interrupted => return .Interrupted,
+    }
+    if walk.result is .Found(file, symbol) { return .Bound(file, symbol) }
+    .Missing
+}
+
+priv fn ts_member_scope(world: [TsScope], file: u64, name: str,
+                        mut steps: u64, admit: u64 -> bool) -> Result<u64, TsOutcome> {
+    let walk = TsExportWalk { visited: Set.new(), names: Map.new(), steps, kind: TS_EXPORT_USES,
+                              result: .Namespace(TS_UNRESOLVED) }
+    ts_walk_exports(world, file, name, 0, mut walk, admit) catch {
+        TsExportError.Interrupted => return .Err(.Interrupted),
+    }
+    steps = walk.steps
+    if walk.result is .Namespace(target) {
+        if target == TS_EXTERNAL { return .Err(.External) }
+        if target != TS_UNRESOLVED { return .Ok(target) }
+    }
+    let value = ts_export_value(world, file, name, TS_EXPORT_USES, steps, admit)
+    if value is .Bound(_, _) { return .Err(.ValueMember) }
+    .Err(value)
+}
+
+priv fn ts_resolve_import(world: [TsScope], binding: TsImport, members: Option<str>, kind: u64,
+                          admit: u64 -> bool) -> TsOutcome {
+    let .Some(imported) = binding.imported else { return .Missing }
+    let file = binding.target
+    let .Some(path) = members else { return ts_resolve_export(world, file, imported, kind, admit) }
+    if file == TS_EXTERNAL { return .External }
+    if file == TS_UNRESOLVED { return .Missing }
+    let steps = 0u64
+    if imported != "*" {
+        match ts_member_scope(world, file, imported, mut steps, admit) {
+            .Ok(next) => file = next,
+            .Err(outcome) => return outcome,
+        }
+    }
+    let start = 0u64
+    loop {
+        let end = std.bytes.find(path, start, path.len(), ".")
+        if end == path.len() { return ts_export_value(world, file, path[start..end].clone(), kind, steps, admit) }
+        if end > start {
+            match ts_member_scope(world, file, path[start..end].clone(), mut steps, admit) {
+                .Ok(next) => file = next,
+                .Err(outcome) => return outcome,
+            }
+        }
+        start = end + 1
+    }
+}

@@ -1,0 +1,72 @@
+namespace engine
+
+priv fn ts_export_glob(target: u64) -> TsImport {
+    TsImport { local: .None, imported: .None, target, forwarded: true, glob: true, space: 0 }
+}
+
+priv fn ts_export_constant(mut scope: TsScope, name: str, occurrence: str) {
+    ts_declare(mut scope, TsSymbol { occurrence: occurrence.clone(), name: name.clone(),
+                                    qualified: "lib.ts::$name", kind: "constant", compatible: 2,
+                                    constant: true, asynchronous: false })
+}
+
+test "TypeScript follows sixteen forwarding steps and keeps the first visit across branches" {
+    let world = Vec.filled(18, ts_scope())
+    for file in 0..17 { world[file].imports.push(ts_export_glob(file + 1)) }
+    ts_export_constant(mut world[17], "run", "leaf")
+    assert ts_resolve_export(world, 1, "run", REFERENCE_CALL, { _ => true }) is .Bound(17, 0)
+    assert ts_resolve_export(world, 0, "run", REFERENCE_CALL, { _ => true }) is .Missing
+    world[0].imports.push(ts_export_glob(16))
+    assert ts_resolve_export(world, 0, "run", REFERENCE_CALL, { _ => true }) is .Missing
+    world[0].imports.push(ts_export_glob(17))
+    assert ts_resolve_export(world, 0, "run", REFERENCE_CALL, { _ => true }) is .Bound(17, 0)
+}
+
+test "TypeScript globs exclude default and bind only one distinct occurrence" {
+    let world = Vec.filled(2, ts_scope())
+    world[0].imports.push(ts_export_glob(1))
+    ts_export_constant(mut world[1], "default", "primary")
+    ts_export_constant(mut world[1], "run", "one")
+    ts_export_constant(mut world[1], "run", "one")
+    assert ts_resolve_export(world, 1, "default", REFERENCE_CALL, { _ => true }) is .Bound(1, 0)
+    assert ts_resolve_export(world, 0, "default", REFERENCE_CALL, { _ => true }) is .Missing
+    assert ts_resolve_export(world, 0, "run", REFERENCE_CALL, { _ => true }) is .Bound(1, 1)
+    ts_export_constant(mut world[1], "run", "two")
+    assert ts_resolve_export(world, 0, "run", REFERENCE_CALL, { _ => true }) is .Missing
+}
+
+test "TypeScript namespace paths prefer project modules and stop at a shadowing value" {
+    let world = Vec.filled(3, ts_scope())
+    let binding = TsImport { local: .Some("api"), imported: .Some("*"), target: 0,
+                             forwarded: false, glob: false, space: 0 }
+    world[0].imports.push(ts_export_glob(TS_EXTERNAL))
+    world[0].imports.push(ts_export_glob(1))
+    ts_export_constant(mut world[2], "run", "leaf")
+    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .External
+    world[1].imports.push(TsImport { local: .Some("tools"), imported: .Some("*"), target: 2,
+                                     forwarded: true, glob: false, space: 0 })
+    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .Bound(2, 0)
+    ts_export_constant(mut world[0], "tools", "object")
+    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .ValueMember
+    world[0].imports.push(TsImport { local: .Some("tools"), imported: .Some("missing"),
+                                     target: TS_UNRESOLVED, forwarded: true, glob: false, space: 0 })
+    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .Missing
+}
+
+test "TypeScript propagates cancellation through a wide namespace export to the receiver" {
+    let world = Vec.filled(3, ts_scope())
+    world[0].imports.push(TsImport { local: .Some("api"), imported: .Some("*"), target: 1,
+                                     forwarded: false, glob: false, space: 0 })
+    for _ in 0..64 { world[1].imports.push(ts_export_glob(TS_EXTERNAL)) }
+    world[1].imports.push(TsImport { local: .Some("tools"), imported: .Some("*"), target: 2,
+                                     forwarded: true, glob: false, space: 0 })
+    world[2].path = "lib.ts"
+    ts_declare(mut world[2], TsSymbol { occurrence: "owner", name: "Tool", qualified: "lib.ts::Tool",
+                                        kind: "class", compatible: 1, constant: false, asynchronous: false })
+    ts_declare(mut world[2], TsSymbol { occurrence: "method", name: "run", qualified: "lib.ts::Tool::run",
+                                        kind: "method", compatible: 1, constant: false, asynchronous: false })
+    world[2].methods.insert("method")
+    let receiver = TsReceiver { kind: 3, name: "api.tools.Tool", target: TS_UNRESOLVED }
+    assert ts_resolve_receiver(world, 0, receiver, "instance.run", { _ => true }) is .Bound(2, 1)
+    assert ts_resolve_receiver(world, 0, receiver, "instance.run", { _ => false }) is .Interrupted
+}

@@ -13,7 +13,7 @@ use crate::chunks::{
 };
 
 use super::resolution_view::{FileSymbolsByNameV1, ResolutionFileV1, ResolutionMemoryChangeV1};
-use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1};
+use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint};
 
 const CALL_REFERENCE_CALL: u64 = 1;
 const CALL_REFERENCE_CANDIDATE: u64 = 2;
@@ -359,9 +359,19 @@ pub(super) fn unresolved_calls_for_edges_charged<T: ResolutionFileV1>(
     let by_name = FileSymbolsByNameV1::new_charged(files, &mut charge)?;
     let mut modules =
         super::helpers::ResolutionModulesV1::new_charged(files, &mut charge, control)?;
+    let mut rows = 0_usize;
+    let mut check_row = || -> Result<(), CodeIndexProductionErrorV1> {
+        if rows.is_multiple_of(64) {
+            checkpoint(control)?;
+        }
+        rows += 1;
+        Ok(())
+    };
     let mut owners = HashMap::new();
     for (index, file) in files.iter().enumerate() {
+        check_row()?;
         for symbol in file.binding()?.symbols() {
+            check_row()?;
             super::resolution_view::reserve_resolution_map(&mut owners, &mut charge)?;
             owners.insert(&symbol.occurrence, index);
         }
@@ -373,12 +383,14 @@ pub(super) fn unresolved_calls_for_edges_charged<T: ResolutionFileV1>(
     ))?;
     let mut routed = (0..files.len()).map(|_| Vec::new()).collect::<Vec<_>>();
     for edge in edges {
+        check_row()?;
         if let Some(index) = owners.get(&edge.from_occurrence) {
             super::resolution_view::reserve_resolution_vec(&mut routed[*index], 1, &mut charge)?;
             routed[*index].push(edge);
         }
     }
     for (index, file) in files.iter().enumerate() {
+        check_row()?;
         let facts = file.binding()?;
         let base = index_bytes.saturating_add(call_heaps).saturating_add(
             calls
@@ -386,7 +398,7 @@ pub(super) fn unresolved_calls_for_edges_charged<T: ResolutionFileV1>(
                 .saturating_mul(size_of::<CodeIndexUnresolvedReferenceV1>()),
         );
         let selected_bytes = facts.unresolved_references().len().saturating_mul(
-            size_of::<(usize, &CodeIndexUnresolvedReferenceV1)>()
+            size_of::<(usize, usize, &CodeIndexUnresolvedReferenceV1)>()
                 + size_of::<(&str, &CodeIndexUnresolvedReferenceV1)>()
                 + size_of::<usize>(),
         );

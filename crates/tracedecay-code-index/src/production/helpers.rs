@@ -13,19 +13,17 @@ use crate::chunks::{
     CROSS_FILE_REFERENCE_BLOCKLIST, cross_file_reference_name_is_blocklisted, is_typescript_family,
     nominal_rust_impl_owner, relation_target_kind_is_compatible,
     rust_qualified_name_is_ufcs_trait_impl, rust_type_path_alias_for_trait_impl_method,
-    rust_ufcs_impl_type_name, typescript_member_call_path,
+    rust_ufcs_impl_type_name,
 };
 use crate::lineage::LineageSymbolRecordV1;
 use crate::production::module_resolution::{
-    ModuleImportIndexV1, caller_scope, is_module_import_language,
+    ImportBindingOutcomeV1, ModuleImportIndexV1, caller_scope, is_module_import_language,
 };
 use crate::production::resolution_view::{
     FileSymbolsByNameV1, ResolutionFileFactsV1, ResolutionFileV1, SymbolsByNameV1,
     reserve_resolution_map, reserve_resolution_vec,
 };
 use crate::production::typescript_modules::TypeScriptModuleIndexV1;
-use crate::production::typescript_receivers::resolve_receiver_call;
-use crate::production::typescript_resolution::{ImportBindingOutcomeV1, unique_local_import};
 
 /// Pin one descriptor registry to the languages this generation can actually
 /// index. The same registry instance shape is used by intake, generation
@@ -456,12 +454,11 @@ pub(crate) struct CrossFileResolutionV1 {
     pub(crate) ambiguous_name_drops: u64,
 }
 
-/// `selection`'s references, or every retained reference, as `(file index,
-/// reference)` in file and reference order.
-pub(crate) fn selected_references<'f, T>(
+/// Preserve original file and reference ordinals across sparse selections.
+fn selected_references<'f, T>(
     files: &'f [T],
     selection: Option<&ReferenceSelectionV1>,
-) -> Result<Vec<(usize, &'f CodeIndexUnresolvedReferenceV1)>, CodeIndexProductionErrorV1>
+) -> Result<Vec<(usize, usize, &'f CodeIndexUnresolvedReferenceV1)>, CodeIndexProductionErrorV1>
 where
     T: ResolutionFileV1,
 {
@@ -473,14 +470,15 @@ where
                     file.binding()?
                         .unresolved_references()
                         .iter()
-                        .map(|reference| (index, reference)),
+                        .enumerate()
+                        .map(|(ordinal, reference)| (index, ordinal, reference)),
                 );
             }
         }
         Some(selection) => {
             for (index, picks) in selection {
                 let references = files[*index].binding()?.unresolved_references();
-                selected.extend(picks.iter().map(|&pick| (*index, &references[pick])));
+                selected.extend(picks.iter().map(|&pick| (*index, pick, &references[pick])));
             }
         }
     }
@@ -622,103 +620,42 @@ pub(super) fn unresolved_import_calls_with_modules<T: ResolutionFileV1>(
     let selected = selected_references(files, selection)?;
     let mut unresolved = if selected
         .iter()
-        .any(|(index, _)| is_module_import_language(files[*index].language()))
+        .any(|(index, _, _)| is_module_import_language(files[*index].language()))
     {
         modules
             .modules()?
-            .call_gaps_charged(selected.iter().copied(), charge)?
+            .call_gaps_charged(selected.iter().map(|&(file, _, row)| (file, row)), charge)?
     } else {
         Vec::new()
     };
     let mut receiver_gaps = HashSet::new();
-    for (index, reference) in selected {
+    for (index, ordinal, reference) in selected {
         if !is_typescript_family(files[index].language())
             || reference.kind != RelationEdgeKindV1::Calls
             || reference.reference_name.contains("::")
         {
             continue;
         }
-        let file = files[index].binding()?;
-        let outcome = match resolve_receiver_call(
-            files,
-            by_simple_name,
-            modules.typescript()?,
-            index,
-            reference,
-        )? {
-            Some(ImportBindingOutcomeV1::Bound(..) | ImportBindingOutcomeV1::External) => continue,
-            // A lexical receiver shadows any import with the same spelling.
-            Some(_) => None,
-            None => typescript_import_call_outcome(
-                files,
-                by_simple_name,
-                modules.typescript()?,
-                file,
-                reference,
-            )?,
+        let answer = modules.typescript()?.answer(index, ordinal)?;
+        // A missing import is always a gap. An unproven receiver is disclosed
+        // once per caller and member when the project contains that name.
+        let missing = if answer.possible_receiver_gap()
+            && let Some((_, member)) = reference.reference_name.rsplit_once('.')
+            && by_simple_name.get(member)?.is_some()
+        {
+            receiver_gaps.insert((&reference.from_occurrence, member))
+        } else {
+            answer.missing_import()
         };
-        match outcome {
-            Some(ImportBindingOutcomeV1::Unresolved) => {
-                reserve_resolution_vec(&mut unresolved, 1, charge)?;
-                charge(ResolutionMemoryChangeV1::Retain(
-                    super::resident_bytes::unresolved_heap_bytes(reference),
-                ))?;
-                unresolved.push(reference.clone());
-            }
-            // A member call no import names is a receiver call nothing binds.
-            // It can only be a missing edge to a project symbol of that name,
-            // and one site per caller and name is the whole disclosure.
-            None => {
-                if let Some((_, member)) = reference.reference_name.rsplit_once('.')
-                    && by_simple_name.get(member)?.is_some()
-                    && receiver_gaps.insert((&reference.from_occurrence, member))
-                {
-                    reserve_resolution_vec(&mut unresolved, 1, charge)?;
-                    charge(ResolutionMemoryChangeV1::Retain(
-                        super::resident_bytes::unresolved_heap_bytes(reference),
-                    ))?;
-                    unresolved.push(reference.clone());
-                }
-            }
-            Some(_) => {}
+        if missing {
+            reserve_resolution_vec(&mut unresolved, 1, charge)?;
+            charge(ResolutionMemoryChangeV1::Retain(
+                super::resident_bytes::unresolved_heap_bytes(reference),
+            ))?;
+            unresolved.push(reference.clone());
         }
     }
     Ok(unresolved)
-}
-
-/// How a TypeScript-family call binds through the file's import of its
-/// callee: a bare imported name, or a member path read from an imported
-/// module namespace. `None` when no unique local import names the callee.
-fn typescript_import_call_outcome<T>(
-    files: &[T],
-    by_simple_name: &dyn SymbolsByNameV1,
-    typescript_modules: &TypeScriptModuleIndexV1,
-    file: &dyn ResolutionFileFactsV1,
-    reference: &CodeIndexUnresolvedReferenceV1,
-) -> Result<Option<ImportBindingOutcomeV1>, CodeIndexProductionErrorV1>
-where
-    T: ResolutionFileV1,
-{
-    if !reference.reference_name.contains('.') {
-        let Some(binding) = unique_import(file, &reference.reference_name, reference.kind) else {
-            return Ok(None);
-        };
-        return typescript_modules
-            .resolve_import_binding(files, by_simple_name, binding, reference.kind)
-            .map(Some);
-    }
-    if reference.kind != RelationEdgeKindV1::Calls {
-        return Ok(None);
-    }
-    let Some((head, members)) = typescript_member_call_path(&reference.reference_name) else {
-        return Ok(None);
-    };
-    let Some(binding) = unique_import(file, head, reference.kind) else {
-        return Ok(None);
-    };
-    typescript_modules
-        .resolve_member_call(files, by_simple_name, binding, members, reference.kind)
-        .map(Some)
 }
 
 /// Resolve one file's retained unresolved references against the whole staged
@@ -755,9 +692,12 @@ where
     let mut gaps = Vec::new();
     let mut ambiguous_name_drops = 0_u64;
     let references = files[index].binding()?.unresolved_references();
-    let every = picks.is_none().then(|| references.iter());
-    let picked = picks.into_iter().flatten().map(|&pick| &references[pick]);
-    for reference in every.into_iter().flatten().chain(picked) {
+    let every = picks.is_none().then(|| references.iter().enumerate());
+    let picked = picks
+        .into_iter()
+        .flatten()
+        .map(|&pick| (pick, &references[pick]));
+    for (ordinal, reference) in every.into_iter().flatten().chain(picked) {
         let cache_key = (
             index,
             reference.reference_name.as_str(),
@@ -765,9 +705,22 @@ where
             reference.argument_count,
             reference.ambiguous_local,
             caller_scope(files[index].language(), reference),
-            is_typescript_family(files[index].language()).then_some(reference.evidence_span),
         );
-        let (resolved, ambiguous) = if let Some(resolved) = resolved_references.get(&cache_key) {
+        let ts = if is_typescript_family(files[index].language()) && !reference.ambiguous_local {
+            Some(modules.typescript()?.answer(index, ordinal)?)
+        } else {
+            None
+        };
+        let (resolved, ambiguous) = if let Some(answer) = ts
+            && (answer.is_receiver() || !reference.reference_name.contains("::"))
+        {
+            let target = answer.file as usize;
+            let bound = answer
+                .occurrence(files)?
+                .filter(|_| answer.is_receiver() || target != index)
+                .map(|id| ReferenceResolutionV1::Bound(target, vec![id]));
+            (bound, false)
+        } else if let Some(resolved) = resolved_references.get(&cache_key) {
             resolved.clone()
         } else {
             let resolved = {
@@ -856,7 +809,6 @@ type ResolvedReferenceCacheV1<'a> = HashMap<
         Option<u32>,
         bool,
         Option<&'a SymbolOccurrenceId>,
-        Option<tracedecay_domain::SourceSpan>,
     ),
     (Option<ReferenceResolutionV1>, bool),
 >;
@@ -930,46 +882,7 @@ where
         return Ok(None);
     }
     let file = source.binding()?;
-    if is_typescript_family(source.language())
-        && let Some(outcome) = resolve_receiver_call(
-            files,
-            by_simple_name,
-            modules.typescript()?,
-            index,
-            reference,
-        )?
-    {
-        return Ok(match outcome {
-            ImportBindingOutcomeV1::Bound(target_index, symbol) => Some(
-                ReferenceResolutionV1::Bound(target_index, vec![symbol.occurrence.clone()]),
-            ),
-            _ => None,
-        });
-    }
     let qualified = reference.reference_name.contains("::");
-    // A TypeScript-family import binds one exact module and one exact name,
-    // so it resolves through module resolution rather than name matching;
-    // the ubiquity blocklist guards only name-only binding.
-    if !qualified
-        && is_typescript_family(file.language())
-        && let Some(outcome) = typescript_import_call_outcome(
-            files,
-            by_simple_name,
-            modules.typescript()?,
-            file,
-            reference,
-        )?
-    {
-        return Ok(match outcome {
-            ImportBindingOutcomeV1::Bound(target_index, symbol) if target_index != index => Some(
-                ReferenceResolutionV1::Bound(target_index, vec![symbol.occurrence.clone()]),
-            ),
-            ImportBindingOutcomeV1::Bound(..)
-            | ImportBindingOutcomeV1::External
-            | ImportBindingOutcomeV1::Unresolved
-            | ImportBindingOutcomeV1::ValueMember => None,
-        });
-    }
     let import = (!qualified)
         .then(|| unique_import(file, &reference.reference_name, reference.kind))
         .flatten();
@@ -1185,11 +1098,6 @@ fn unique_import<'a>(
     local_name: &str,
     relation: RelationEdgeKindV1,
 ) -> Option<&'a CodeIndexImportEvidenceV1> {
-    if is_typescript_family(file.language()) {
-        // `export { x } from` forwards without binding `x` locally; Rust's
-        // `pub use` does both, so only TypeScript filters forwarding rows.
-        return unique_local_import(file, local_name, relation);
-    }
     let mut matches = file.imports().iter().filter(|binding| {
         binding.local_name.as_deref() == Some(local_name)
             && match relation {

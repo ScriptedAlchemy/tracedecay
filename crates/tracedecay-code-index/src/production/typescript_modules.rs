@@ -1,18 +1,16 @@
-//! Pack sealed TypeScript imports and JSON manifest facts for one Blood call.
-//! Only the targets for distinct (importer, raw specifier) pairs survive it.
+//! Resolve sealed TypeScript imports and references in one Blood call.
+//! File and row ordinals address the same buffer Blood fills.
 
-use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use serde_json::Value;
 use tracedecay_code_extraction::{TypeScriptReceiverV1, TypeScriptTypeRowV1};
-use tracedecay_domain::blank_json_comments;
+use tracedecay_domain::{SymbolOccurrenceId, blank_json_comments};
 
 use super::module_resolution::split_parent;
-use super::resolution_view::{
-    ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_map, reserve_resolution_vec,
-};
+use super::resolution_view::{ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_vec};
+use super::typescript_facts::{Charge, TsFact, TsRequest, checkpoint_at, pack_facts};
 use super::{
     CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error,
     UninterruptibleCodeIndexControlV1, checkpoint,
@@ -20,18 +18,8 @@ use super::{
 use crate::chunks::is_typescript_family;
 use crate::lineage::LineageSymbolRecordV1;
 
-/// Where a specifier lands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ModuleTargetV1 {
-    File(usize),
-    External,
-    Unresolved,
-}
-
-type Charge<'a> = dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), Error> + 'a;
-
 // Exclusive ends. Each path precedes its key/value pairs in text, followed
-// after the last file by the queries in answer order.
+// after the last file by the sorted, distinct module queries.
 #[repr(C)]
 struct TsUnit {
     index: u64,
@@ -53,8 +41,46 @@ struct TsQuery {
     specifier: u64,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TsAnswer {
+    status: u64,
+    pub(super) target: u64,
+    pub(super) file: u64,
+    symbol: u64,
+}
+
+impl TsAnswer {
+    pub(super) fn occurrence<T: ResolutionFileV1>(
+        &self,
+        files: &[T],
+    ) -> Result<Option<SymbolOccurrenceId>, Error> {
+        // The complete table is validated against this immutable file set before publication.
+        if !matches!(self.status, 1 | 5) {
+            return Ok(None);
+        }
+        Ok(Some(
+            files[self.file as usize].binding()?.symbols()[self.symbol as usize]
+                .occurrence
+                .clone(),
+        ))
+    }
+
+    pub(super) fn is_receiver(&self) -> bool {
+        self.status >= 5
+    }
+
+    pub(super) fn missing_import(&self) -> bool {
+        self.status == 3
+    }
+
+    pub(super) fn possible_receiver_gap(&self) -> bool {
+        matches!(self.status, 0 | 7 | 8)
+    }
+}
+
 unsafe extern "C" {
-    fn td_ts_modules(
+    fn td_ts_bindings(
         text: *const u8,
         text_len: usize,
         files: *const TsUnit,
@@ -63,7 +89,11 @@ unsafe extern "C" {
         values_len: usize,
         queries: *const TsQuery,
         queries_len: usize,
-        answers: *mut u64,
+        words: *const u8,
+        words_len: usize,
+        facts: *const TsFact,
+        facts_len: usize,
+        answers: *mut TsAnswer,
         answers_len: usize,
         context: usize,
         check: unsafe extern "C" fn(usize, u64) -> u32,
@@ -73,11 +103,17 @@ unsafe extern "C" {
 
 const EXTERNAL: u64 = u64::MAX;
 const UNRESOLVED: u64 = u64::MAX - 1;
-const UNWRITTEN: u64 = u64::MAX - 2;
+const UNWRITTEN: TsAnswer = TsAnswer {
+    status: u64::MAX,
+    target: u64::MAX,
+    file: u64::MAX,
+    symbol: u64::MAX,
+};
 
 struct ResolutionContext<'a> {
     charge: &'a mut Charge<'a>,
     control: &'a dyn CodeIndexExecutionControlV1,
+    peak_bytes: usize,
     failure: Option<Error>,
 }
 
@@ -88,11 +124,15 @@ unsafe extern "C" fn check(context: usize, bytes: u64) -> u32 {
         return 0;
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
+        let bytes = bytes as usize;
         if bytes == 0 {
-            checkpoint(context.control)
-        } else {
-            (context.charge)(ResolutionMemoryChangeV1::Retain(bytes as usize))
+            return checkpoint(context.control);
         }
+        if bytes > context.peak_bytes {
+            (context.charge)(ResolutionMemoryChangeV1::Retain(bytes - context.peak_bytes))?;
+            context.peak_bytes = bytes;
+        }
+        Ok(())
     }));
     context.failure = match result {
         Ok(result) => result.err(),
@@ -101,13 +141,6 @@ unsafe extern "C" fn check(context: usize, bytes: u64) -> u32 {
         )),
     };
     u32::from(context.failure.is_none())
-}
-
-fn checkpoint_at(index: usize, control: &dyn CodeIndexExecutionControlV1) -> Result<(), Error> {
-    if index.is_multiple_of(64) {
-        checkpoint(control)?;
-    }
-    Ok(())
 }
 
 #[derive(Default)]
@@ -314,7 +347,9 @@ impl Input {
 
     fn resolve(
         &self,
-        answers: &mut [u64],
+        words: &[u8],
+        facts: &[TsFact],
+        answers: &mut [TsAnswer],
         charge: &mut Charge<'_>,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<(), Error> {
@@ -322,12 +357,13 @@ impl Input {
         let mut context = ResolutionContext {
             charge,
             control,
+            peak_bytes: 0,
             failure: None,
         };
         // SAFETY: Blood borrows the repr(C) tables and callback context
-        // synchronously and writes one slot per query in the disjoint answers.
+        // synchronously and writes only to the disjoint answer slice.
         let (status, trap) = unsafe {
-            let status = td_ts_modules(
+            let status = td_ts_bindings(
                 self.text.as_ptr(),
                 self.text.len(),
                 self.files.as_ptr(),
@@ -336,6 +372,10 @@ impl Input {
                 self.values.len(),
                 self.queries.as_ptr(),
                 self.queries.len(),
+                words.as_ptr(),
+                words.len(),
+                facts.as_ptr(),
+                facts.len(),
                 answers.as_mut_ptr(),
                 answers.len(),
                 std::ptr::from_mut(&mut context) as usize,
@@ -348,18 +388,22 @@ impl Input {
         }
         if status != 1 || trap != 0 {
             return Err(Error::Contract(format!(
-                "TypeScript module resolution failed (status {status}, trap {trap})"
+                "TypeScript binding resolution failed (status {status}, trap {trap})"
             )));
         }
         Ok(())
     }
 }
 
-type QueryKeys<'a> = Vec<(&'a str, &'a str)>;
-type SpecifierTargets = Vec<(Box<str>, ModuleTargetV1)>;
+struct FileAnswers {
+    file: usize,
+    start: usize,
+    end: usize,
+}
 
 pub(super) struct TypeScriptModuleIndexV1 {
-    targets: HashMap<Box<str>, SpecifierTargets>,
+    offsets: Vec<FileAnswers>,
+    answers: Vec<TsAnswer>,
 }
 
 impl TypeScriptModuleIndexV1 {
@@ -372,75 +416,141 @@ impl TypeScriptModuleIndexV1 {
         charge: &mut Charge<'_>,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, Error> {
+        Self::resolve(files, TsRequest::References, charge, control)
+    }
+
+    pub(super) fn imports<T: ResolutionFileV1>(
+        files: &[T],
+        control: &dyn CodeIndexExecutionControlV1,
+    ) -> Result<Self, Error> {
+        Self::resolve(files, TsRequest::Imports, &mut |_| Ok(()), control)
+    }
+
+    fn resolve<T: ResolutionFileV1>(
+        files: &[T],
+        request: TsRequest,
+        charge: &mut Charge<'_>,
+        control: &dyn CodeIndexExecutionControlV1,
+    ) -> Result<Self, Error> {
+        let mut offsets = Vec::new();
+        let mut count = 0_usize;
+        for (index, file) in files.iter().enumerate() {
+            checkpoint_at(index, control)?;
+            if !is_typescript_family(file.language()) {
+                continue;
+            }
+            let facts = file.binding()?;
+            let length = match request {
+                TsRequest::Imports => facts.imports().len(),
+                TsRequest::References => facts.unresolved_references().len(),
+            };
+            if length == 0 {
+                continue;
+            }
+            let end = count
+                .checked_add(length)
+                .ok_or_else(|| Error::Contract("TypeScript answer count overflowed".into()))?;
+            reserve_resolution_vec(&mut offsets, 1, charge)?;
+            offsets.push(FileAnswers {
+                file: index,
+                start: count,
+                end,
+            });
+            count = end;
+        }
+        let mut answers = Vec::new();
+        if count == 0 {
+            return Ok(Self { offsets, answers });
+        }
+        reserve_resolution_vec(&mut answers, count, charge)?;
+        answers.resize(count, UNWRITTEN);
         let mut temporary = 0;
-        let queries = resolve_queries(
+        let result = resolve_bindings(
             files,
+            request,
+            &mut answers,
             &mut |change| change.apply_with(&mut temporary, |_| charge(change)),
             control,
         );
-        let result = queries.and_then(|(keys, answers)| {
-            let mut targets = HashMap::new();
-            let mut answers = answers.into_iter();
-            for group in keys.chunk_by(|a, b| a.0 == b.0) {
-                let path = group[0].0;
-                let mut rows = Vec::new();
-                reserve_resolution_vec(&mut rows, group.len(), charge)?;
-                for (index, &(_, specifier)) in group.iter().enumerate() {
-                    checkpoint_at(index, control)?;
-                    let target = match answers.next() {
-                        Some(EXTERNAL) => ModuleTargetV1::External,
-                        Some(UNRESOLVED) => ModuleTargetV1::Unresolved,
-                        Some(id) if files.get(id as usize).is_some_and(|file| {
-                            is_typescript_family(file.language())
-                        }) => ModuleTargetV1::File(id as usize),
-                        invalid => return Err(Error::Contract(format!(
-                            "invalid TypeScript module answer {invalid:?} for {path:?}, {specifier:?}"
-                        ))),
-                    };
-                    charge(ResolutionMemoryChangeV1::Retain(specifier.len()))?;
-                    rows.push((Box::from(specifier), target));
-                }
-                reserve_resolution_map(&mut targets, charge)?;
-                charge(ResolutionMemoryChangeV1::Retain(path.len()))?;
-                targets.insert(Box::from(path), rows);
-            }
-            Ok(Self { targets })
-        });
         let released = if temporary == 0 {
             Ok(())
         } else {
             charge(ResolutionMemoryChangeV1::Release(temporary))
         };
-        let index = result?;
+        result?;
         released?;
+        let index = Self { offsets, answers };
+        index.validate(files, request, control)?;
         Ok(index)
     }
 
-    pub(super) fn resolve_specifier(
+    fn validate<T: ResolutionFileV1>(
         &self,
-        from_path: &str,
-        specifier: &str,
-    ) -> Result<ModuleTargetV1, Error> {
-        self.targets
-            .get(from_path)
-            .and_then(|rows| {
-                rows.binary_search_by(|(key, _)| key.as_ref().cmp(specifier))
-                    .ok()
-                    .map(|index| rows[index].1)
+        files: &[T],
+        request: TsRequest,
+        control: &dyn CodeIndexExecutionControlV1,
+    ) -> Result<(), Error> {
+        let ts_file = |id: u64| {
+            files
+                .get(id as usize)
+                .filter(|file| is_typescript_family(file.language()))
+        };
+        for rows in &self.offsets {
+            let file = rows.file;
+            for (ordinal, answer) in self.answers[rows.start..rows.end].iter().enumerate() {
+                let index = rows.start + ordinal;
+                checkpoint_at(index, control)?;
+                let valid_target = if request == TsRequest::Imports {
+                    match answer.target {
+                        EXTERNAL => matches!(answer.status, 2 | 3),
+                        UNRESOLVED => answer.status == 3,
+                        target => matches!(answer.status, 1 | 3) && ts_file(target).is_some(),
+                    }
+                } else {
+                    answer.status <= 8 && answer.target == UNRESOLVED
+                };
+                let valid_symbol = if matches!(answer.status, 1 | 5) {
+                    match ts_file(answer.file) {
+                        Some(file) => (answer.symbol as usize) < file.binding()?.symbols().len(),
+                        None => false,
+                    }
+                } else {
+                    answer.file == u64::MAX && answer.symbol == u64::MAX
+                };
+                if !valid_target || !valid_symbol {
+                    return Err(Error::Contract(format!(
+                        "invalid TypeScript answer {answer:?} at slot {index} for file {file}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn answer(&self, file: usize, ordinal: usize) -> Result<TsAnswer, Error> {
+        self.offsets
+            .binary_search_by_key(&file, |rows| rows.file)
+            .ok()
+            .and_then(|i| {
+                let rows = &self.offsets[i];
+                self.answers[rows.start..rows.end].get(ordinal)
             })
+            .copied()
             .ok_or_else(|| {
                 Error::Contract(format!(
-                    "missing TypeScript module query for {from_path:?}, {specifier:?}"
+                    "missing TypeScript answer {ordinal} for file {file}"
                 ))
             })
     }
 }
 
-fn resolve_queries<'a, T: ResolutionFileV1>(
-    files: &'a [T],
+fn resolve_bindings<T: ResolutionFileV1>(
+    files: &[T],
+    request: TsRequest,
+    answers: &mut [TsAnswer],
     charge: &mut Charge<'_>,
     control: &dyn CodeIndexExecutionControlV1,
-) -> Result<(QueryKeys<'a>, Vec<u64>), Error> {
+) -> Result<(), Error> {
     let mut keys = Vec::new();
     for (index, file) in files.iter().enumerate() {
         checkpoint_at(index, control)?;
@@ -455,6 +565,9 @@ fn resolve_queries<'a, T: ResolutionFileV1>(
                 binding.logical_path.as_str(),
                 binding.module_specifier.as_str(),
             ));
+        }
+        if request == TsRequest::Imports {
+            continue;
         }
         for (index, row) in facts.typescript_types().iter().enumerate() {
             checkpoint_at(index, control)?;
@@ -471,24 +584,60 @@ fn resolve_queries<'a, T: ResolutionFileV1>(
             }
         }
     }
-    if keys.is_empty() {
-        return Ok((keys, Vec::new()));
-    }
     checkpoint(control)?;
     keys.sort_unstable();
     keys.dedup();
     checkpoint(control)?;
-    let mut answers = Vec::new();
-    reserve_resolution_vec(&mut answers, keys.len(), charge)?;
-    answers.resize(keys.len(), UNWRITTEN);
-    let mut packed_bytes = 0;
-    let mut charge_packed =
-        |change: ResolutionMemoryChangeV1| change.apply_with(&mut packed_bytes, |_| charge(change));
-    let input = Input::pack(files, &keys, &mut charge_packed, control)?;
-    let result = input.resolve(&mut answers, &mut charge_packed, control);
-    drop(input);
-    let released = charge(ResolutionMemoryChangeV1::Release(packed_bytes));
-    result?;
-    released?;
-    Ok((keys, answers))
+    let input = if keys.is_empty() {
+        Input::default()
+    } else {
+        Input::pack(files, &keys, charge, control)?
+    };
+    let mut words = Vec::new();
+    let mut facts = Vec::new();
+    pack_facts(
+        files, request, &keys, &mut words, &mut facts, charge, control,
+    )?;
+    input.resolve(&words, &facts, answers, charge, control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Error, ResolutionContext, ResolutionMemoryChangeV1, UninterruptibleCodeIndexControlV1,
+        check,
+    };
+
+    #[test]
+    fn sequential_stages_share_the_peak_budget_and_preserve_refusal() {
+        let mut live = 0;
+        let mut charge = |change: ResolutionMemoryChangeV1| {
+            change.apply_with(&mut live, |next| {
+                if next > 128 {
+                    return Err(Error::ResidentMemoryRefused("stage budget".into()));
+                }
+                Ok(())
+            })
+        };
+        let mut context = ResolutionContext {
+            charge: &mut charge,
+            control: &UninterruptibleCodeIndexControlV1,
+            peak_bytes: 0,
+            failure: None,
+        };
+        let address = std::ptr::from_mut(&mut context) as usize;
+        // SAFETY: The callbacks use this live context serially.
+        unsafe {
+            for bytes in [8, 96, 64, 0, 128, 128] {
+                assert_eq!(check(address, bytes), 1);
+            }
+            assert_eq!(check(address, 129), 0);
+            assert_eq!(check(address, 0), 0);
+        }
+        assert!(matches!(
+            context.failure,
+            Some(Error::ResidentMemoryRefused(_))
+        ));
+        assert_eq!(live, 128);
+    }
 }
