@@ -20,11 +20,11 @@ priv fn cpp_orphan_branch(text: [u8]) -> bool {
 priv fn cpp_collect(source: [u8], node: TSNode, mut edits: Vec<CppEdit>)
 needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
-        "#if" | "#elif" => cpp_headers(source, node, mut edits),
+        "#if" | "#elif" => cpp_header_arguments(source, cpp_end(node), mut edits),
         "preproc_call" => {
             let directive = cpp_child(node, 0)
             if recovery_kind(directive, "preproc_directive") && cpp_orphan_branch(cpp_text(source, directive)) {
-                cpp_headers(source, directive, mut edits)
+                cpp_header_arguments(source, cpp_end(directive), mut edits)
             }
         },
         "using_declaration" => cpp_using(source, node, mut edits),

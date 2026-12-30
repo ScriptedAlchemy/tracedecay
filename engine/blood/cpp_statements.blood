@@ -52,7 +52,6 @@ needs { SyntaxWalkTree } {
 
     let start = cpp_start(node)
     let end = cpp_end(node)
-    if start > end || end > source.len() { return }
     let line_end = grammar_line_end(source, start)
     if end > line_end || !cpp_whitespace(source, recovery_line_start(source, start), start) ||
        !cpp_whitespace(source, end, line_end) { return }

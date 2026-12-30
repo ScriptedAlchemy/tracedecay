@@ -129,18 +129,10 @@ needs { std.Unsafe, SyntaxWalkTree, JobCell } {
 
             let kind_spelling = if cpp_missing(node) { c"MISSING" } else { kind_cstr }
             let .Some(kind) = syntax_name(mut table, kind_spelling) else { return .Failed }
-            let field = if field_id == 0 {
-                0u32
-            } else {
-                match SyntaxWalkTree.current_field_name(cursor) {
-                    .Some(field_spelling) => {
-                        let .Some(id) = syntax_name(mut table, field_spelling) else {
-                            return .Failed
-                        }
-                        id
-                    }
-                    .None => 0u32,
-                }
+            let field = 0u32
+            if field_id != 0 && SyntaxWalkTree.current_field_name(cursor) is .Some(spelling) {
+                let .Some(id) = syntax_name(mut table, spelling) else { return .Failed }
+                field = id
             }
             table.words.push(kind * 2 + item_flag(named))
             table.words.push(field)

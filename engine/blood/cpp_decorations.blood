@@ -1,24 +1,12 @@
 namespace engine
 
-priv fn cpp_function_wrappers(source: [u8], mut output: [u8], item: TSNode, following: TSNode) -> bool
-needs { SyntaxWalkTree } {
-    // Both repairs can apply to the same function.
-    let decorated = cpp_decoration(source, mut output, item)
-    let paired = cpp_exception_pair(source, mut output, item, following)
-    decorated || paired
-}
-
 // The annotation occupied the return type slot. The entire error must
 // belong to a single, intact qualified type.
 priv fn cpp_decoration(source: [u8], mut output: [u8], item: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let api = cpp_child(item, 0)
     if !recovery_kind(api, "type_identifier") { return false }
-    let name = cpp_text(source, api)
-    let suffix = "_API"
-    if !name.ends_with(suffix) || !cpp_macro_name(name[0..name.len() - suffix.len()]) {
-        return false
-    }
+    if cpp_macro_prefix(cpp_text(source, api), "_API").is_none() { return false }
     let second = cpp_child(item, 1)
     let displaced = if recovery_kind(second, "type_qualifier") { cpp_child(item, 2) } else { second }
     if !recovery_kind(displaced, "ERROR") { return false }
@@ -63,11 +51,7 @@ needs { SyntaxWalkTree } {
     if !recovery_kind(literal, "compound_literal_expression") { return false }
     let attempt = cpp_child(literal, 0)
     if !recovery_kind(attempt, "type_identifier") { return false }
-    let name = cpp_text(source, attempt)
-    let suffix = "_TRY"
-    if !name.ends_with(suffix) { return false }
-    let prefix = name[0..name.len() - suffix.len()]
-    if !cpp_macro_name(prefix) { return false }
+    let .Some(prefix) = cpp_macro_prefix(cpp_text(source, attempt), "_TRY") else { return false }
     let initializer = cpp_child(literal, 1)
     if !recovery_kind(initializer, "initializer_list") { return false }
     let count = cpp_count(initializer)
