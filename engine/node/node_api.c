@@ -151,9 +151,13 @@ static void load(void) {
   td_open_telemetry();
 }
 #ifdef _WIN32
+// A terminated worker can drop the last reference to the addon while a pool
+// thread still runs its job, so keep it loaded, as nodelete does on Linux.
 static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID parameter, PVOID *context) {
   (void)once, (void)parameter, (void)context;
-  load();
+  HMODULE self;
+  DWORD flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN;
+  if (GetModuleHandleExA(flags, (LPCSTR)&loaded_functions, &self)) load();
   return TRUE;
 }
 #endif
