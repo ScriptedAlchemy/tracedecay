@@ -195,8 +195,8 @@ importers:
         specifier: 1.66.1
         version: 1.66.1
       '@rstest/core':
-        specifier: 1.0.0
-        version: 1.0.0(jsdom@31.3.0)
+        specifier: 1.0.1
+        version: 1.0.1(jsdom@31.3.0)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -907,8 +907,8 @@ packages:
       '@rspack/core':
         optional: true
 
-  '@rstest/core@1.0.0':
-    resolution: {integrity: sha512-XsTVOyENK1PWZ+SyMk7zCAQx/2PlN6rx8hKT5skwIUiaMqIJsO7lxvY8RrXfvJUDhFvy4irT2TLY4P8WPQj9Gg==}
+  '@rstest/core@1.0.1':
+    resolution: {integrity: sha512-Tj9856yj07lRt+be2xcgVwigAnvCjoszLT0MDsQ3st5L1yZVZfsnZVwuRJzgQLAOadoUgIZWzeY4+CTJgU+pAQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
@@ -2246,7 +2246,7 @@ snapshots:
     optionalDependencies:
       '@rspack/core': 2.3.7(@swc/helpers@0.5.24)
 
-  '@rstest/core@1.0.0(jsdom@31.3.0)':
+  '@rstest/core@1.0.1(jsdom@31.3.0)':
     dependencies:
       '@rsbuild/core': 2.4.0-rc.0
       '@types/chai': 5.2.3
