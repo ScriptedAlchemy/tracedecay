@@ -22,8 +22,6 @@ priv fn symbol_anchor(file: u32, start: u64, end: u64, length: u64) -> Option<An
     .Some(Anchor { file, start: start.to_u32(), end: end.to_u32(), site_slot: 0, after_last: 0 })
 }
 
-priv fn whitespace(byte: u8) -> bool { byte == 32 || (byte >= 9 && byte <= 13) }
-
 priv fn line_starts(source: [u8]) -> Vec<u32> {
     let lines: Vec<u32> = [0]
     for i in 0..source.len() {
@@ -45,10 +43,10 @@ priv fn locate(source: [u8], lines: [u32], line: u32, span: u32, anchor: Anchor)
     let start = std.num.max(lines[first], anchor.start)
     let end = anchor.end
     if after < lines.len() { end = std.num.min(end, lines[after]) }
-    while start < end && whitespace(source[start.to_u64()]) { start += 1 }
+    while start < end && std.bytes.is_space(source[start.to_u64()]) { start += 1 }
     // A line-oriented parser can place its exclusive end at column zero.
     if end != lines[after - 1] {
-        while end > start && whitespace(source[end.to_u64() - 1]) { end -= 1 }
+        while end > start && std.bytes.is_space(source[end.to_u64() - 1]) { end -= 1 }
     }
     if start >= end || end < lines[after - 1] { return anchor }
     if first + 1 < lines.len() && start >= lines[first + 1] { return anchor }

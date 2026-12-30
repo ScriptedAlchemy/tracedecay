@@ -1,29 +1,19 @@
 namespace engine
 
-priv const FOLLOW_CALLS: u32 = 1
-priv const FOLLOW_DEPENDENCIES: u32 = 2
-priv const FOLLOW_REFERENCES: u32 = 3
+// The low bits of `edge_class` that a view admits. A relation without any is
+// heuristic, observed, an annotation or unsupported, and no view follows it.
+priv const FOLLOW_CALLS: u8 = 1
+priv const FOLLOW_DEPENDENCIES: u8 = 3
+priv const FOLLOW_REFERENCES: u8 = 7
 
 @derive(Copy)
 priv struct GraphPlan {
-    follow: u32
+    follow: u8
     incoming: bool
     // Keep to the seed's own edges.
     near: bool
     imports: bool
     modules: bool
-}
-
-// Each view admits a subset of the verified relation classes. A zero class
-// covers heuristics, observations, annotations and unsupported links.
-// Bit 0 is a call, bit 1 a dependency, bit 2 containment.
-priv fn relations(follow: u32) -> u8 {
-    match follow {
-        1 => 1,
-        2 => 3,
-        3 => 7,
-        _ => 0,
-    }
 }
 
 // The relations that a view may follow, in sealed order. `member` is the file
@@ -36,14 +26,13 @@ priv struct Projection {
 
 priv fn select_relations(plan: GraphPlan, seed: u64, edges: [StoredEdge], anchors: [Anchor],
                          check: () -> bool) -> Option<Projection> {
-    let mask = relations(plan.follow)
     let ids = Vec.new<u32>()
     let contained = false
     for i in 0..edges.len() {
         if i % 1024 == 0 && !check() { return .None }
         let edge = edges[i]
         let class = edge_class(edge)
-        if class & mask == 0 { continue }
+        if class & plan.follow == 0 { continue }
         let start = if plan.incoming { edge.to } else { edge.from }
         if plan.near && start != seed { continue }
         if class & 4 != 0 && edge.to == seed { contained = true }

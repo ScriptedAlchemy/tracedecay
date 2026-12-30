@@ -86,9 +86,7 @@ priv fn select_declarations(view: SealedView, query: QueryWindow, ranges: [Lines
         if i % 256 == 0 && !check() { return .None }
         let row = view.declarations[i]
         if !includes(row, query, ranges) { continue }
-        if query.name is .Some(name) {
-            if !named(view, row.id.to_u64(), name) { continue }
-        }
+        if query.name is .Some(name) && !named(view, row.id.to_u64(), name) { continue }
         if total < limit { ids.push(row.id) }
         total += 1
     }

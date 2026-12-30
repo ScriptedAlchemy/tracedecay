@@ -5,28 +5,17 @@ namespace engine
 // read whole or named as left out.
 priv const FACT_BUDGET: u64 = 8 * 1024 * 1024
 
-@derive(Copy)
-priv struct FileCost {
-    bytes: u64
-    file: u64
-}
-
 // Smaller files go first. Canonical file order breaks ties. A file that costs
 // nothing is one that no answer may show.
 priv fn fit_files(costs: [u64], budget: u64) -> Vec<bool> {
     let fits = Vec.filled(costs.len(), false)
-    let order = Vec.new<FileCost>()
-    for i in 0..costs.len() {
-        if costs[i] > 0 { order.push(FileCost { bytes: costs[i], file: i }) }
-    }
-    order.sort_by { a, b =>
-        if a.bytes != b.bytes { a.bytes.cmp(b.bytes) } else { a.file.cmp(b.file) }
-    }
+    let order = [i for i in 0..costs.len() if costs[i] > 0]
+    order.sort_by { a, b => costs[a].cmp(costs[b]) }
     let left = budget
-    for row in order {
-        if row.bytes > left { break }
-        left -= row.bytes
-        fits[row.file] = true
+    for file in order {
+        if costs[file] > left { break }
+        left -= costs[file]
+        fits[file] = true
     }
     fits
 }

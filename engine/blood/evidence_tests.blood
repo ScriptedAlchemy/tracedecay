@@ -1,21 +1,11 @@
 namespace engine
 
-@derive(Copy)
-priv struct Bindings {}
-
-impl verify.Model<u64, u64> for Bindings {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        for i in 0..6 {
-            if !present(state, i) { out.push(1u64 << i) }
-        }
-    }
-    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !correct_binding(state) {
-            broken.push(verify.FailureId.invariant("binding", .Custom("site identity or endpoint lost")))
-        }
-    }
+// The first of `states` numbers that breaks a rule, or `states` when none does.
+// A failed assertion prints it.
+priv fn first_broken(states: u64, holds: u64 -> bool) -> u64 {
+    for state in 0..states {
+        if !holds(state) { return state }
+    } else { states }
 }
 
 // Each variant changes one key field. Two targets can explain the same
@@ -43,8 +33,7 @@ priv fn correct_binding(state: u64) -> bool {
 }
 
 test "all subsets of six sites preserve identity" {
-    let space = verify.spec<Bindings, u64, u64>(Bindings {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 64
+    assert first_broken(64, { state => correct_binding(state) }) == 64
 }
 
 test "relation kinds and authority decide which walks a relation may join" {

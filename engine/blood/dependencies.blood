@@ -21,7 +21,7 @@ priv struct FileUse { file: u64, target: u64 }
 
 // One import edge between node keys, with the ordinal of its sealed row. A
 // module edge starts at the statement, which can precede its bindings.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct ImportLink {
     source: u64
     target: u64
@@ -118,10 +118,7 @@ requires ids.len() == rows.len()
             count += 1
         }
     }
-    for id in later {
-        ids[count] = id
-        count += 1
-    }
     ids.truncate(count)
+    for id in later { ids.push(id) }
     true
 }

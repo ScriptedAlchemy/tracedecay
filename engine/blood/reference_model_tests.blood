@@ -1,76 +1,8 @@
 namespace engine
 
-// Four packed reference rows drawn from sources 0..3 under independent
-// related and supplemental budgets 0..2. Each state is one exhaustive case.
-@derive(Copy)
-priv struct ReferenceStreams {}
-
-impl verify.Model<u64, u64> for ReferenceStreams {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 {
-            for next in 1..768 { out.push(next) }
-        }
-    }
-    fn step(_m: Self, _state: u64, next: u64) -> Option<u64> { .Some(next) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !correct_reference_stream(state) {
-            broken.push(verify.FailureId.invariant("references", .Custom("wrong budget order, action or callback stop")))
-        }
-    }
-}
-
-priv fn correct_reference_stream(state: u64) -> bool {
-    let limit = state / 256
-    let code = state % 256
-    let sources = [0u64; 4]
-    let rest = code
-    for i in 0..4 {
-        sources[i] = rest % 4
-        rest = rest / 4
-    }
-    let rows = Vec.new<ReferenceCandidate>()
-    for i in 0..4 {
-        rows.push(ReferenceCandidate { ordinal: i, source: sources[i] >> 1, related: sources[i] & 1 != 0, file: 0, rank: 0, start: 0, end: 0 })
-    }
-    let expected = [0u64; 4]
-    for i in 0..4 {
-        let value = sources[i]
-        let parity = value & 1
-        let source = value >> 1
-        let rank = 0u64
-        for j in 0..i {
-            if sources[j] & 1 == parity { rank += 1 }
-        }
-        let action: u64 = if rank < limit {
-            1
-        } else if parity != 0 {
-            2
-        } else {
-            let earlier = false
-            for j in 0..i {
-                if sources[j] & 1 != 0 || sources[j] >> 1 != source { continue }
-                let prior = 0u64
-                for k in 0..j {
-                    if sources[k] & 1 == 0 { prior += 1 }
-                }
-                if prior >= limit { earlier = true }
-            }
-            if earlier { 4 } else { 3 }
-        }
-        expected[i] = action
-    }
-    let accepted = 0u64
-    let order = true
-    budget_references(limit, rows, { row, action =>
-        if accepted >= 4 || row.ordinal != accepted || action.to_u64() != expected[accepted] { order = false }
-        accepted += 1
-    })
-    order && accepted == 4
-}
-
 test "all four-row reference streams preserve order and budget decisions" {
-    let space = verify.spec<ReferenceStreams, u64, u64>(ReferenceStreams {}).explore(.{})
-    assert space.is_exhausted()
-    assert space.states_len() == 768
+    // Three limits, then two bits for each row.
+    assert first_broken(768, { state =>
+        budget_matches(state / 256, [state & 3, (state >> 2) & 3, (state >> 4) & 3, (state >> 6) & 3])
+    }) == 768
 }

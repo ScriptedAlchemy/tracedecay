@@ -13,31 +13,22 @@ ensures { role => role <= 5 }
     0
 }
 
-// Only exact syntax, name resolution and compiler resolution authorize a walk.
-// An annotation binds sites but is not a use.
-priv fn relation_class(authority: u32, role: u32) -> u8
-ensures { c => c == 0 || c == 1 || c == 2 || c == 4 }
-{
-    if authority < 1 || authority > 3 { return 0 }
-    match role {
-        1 => 1,
-        2 => 4,
-        3 => 0,
-        4 => 2,
-        5 => 2,
-        _ => 0,
-    }
-}
-
-// Low bits authorize public graph views. Accounting also needs the
-// structural kind independently of authority.
+// Low bits authorize public graph views: a call, a dependency and containment.
+// Accounting also needs the structural kind independently of authority.
 priv const MEMBER_LINK: u8 = 8
 priv const BASE_LINK: u8 = 16
 
+// Only exact syntax, name resolution and compiler resolution authorize a walk.
+// An annotation binds sites but is not a use.
 priv fn edge_class(edge: StoredEdge) -> u8 {
-    let role = relation_role(edge.kind)
-    let walks = relation_class(edge.authority, role)
-    if role == 2 { walks | MEMBER_LINK } else if role == 5 { walks | BASE_LINK } else { walks }
+    let walks = if edge.authority >= 1 && edge.authority <= 3 { 7u8 } else { 0 }
+    match relation_role(edge.kind) {
+        1 => walks & 1,
+        2 => walks & 4 | MEMBER_LINK,
+        4 => walks & 2,
+        5 => walks & 2 | BASE_LINK,
+        _ => 0,
+    }
 }
 
 // Where a relation or a reference stands within its source symbol.
