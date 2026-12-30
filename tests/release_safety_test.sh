@@ -16,20 +16,6 @@ if manifest.get(".") != version:
     raise SystemExit(f"version.txt says {version}, .release-please-manifest.json says {manifest.get('.')}")
 PY
 
-# No Cargo package may be published.
-python3 - <<'PY'
-import tomllib
-from pathlib import Path
-
-root = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
-if "package" in root:
-    raise SystemExit("repository root must remain a virtual workspace manifest")
-for member in root["workspace"]["members"]:
-    manifest = Path(member, "Cargo.toml")
-    if tomllib.loads(manifest.read_text(encoding="utf-8"))["package"].get("publish") is not False:
-        raise SystemExit(f"workspace package is publishable: {manifest}")
-PY
-
 python3 - <<'PY'
 import json
 from pathlib import Path

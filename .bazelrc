@@ -26,15 +26,6 @@ build --workspace_status_command=scripts/bazel/workspace_status.sh
 # Bazel runs the status command through cmd.exe, which reads a forward slash
 # as a switch (`scripts /bazel/...`), so the Windows path uses backslashes.
 build:windows --workspace_status_command=scripts\\bazel\\workspace_status.bat
-# .cargo/config.toml compiles vendored C deps with NDEBUG. Keep parity for
-# cc crates built inside cargo_build_script actions (tree-sitter grammars).
-# rules_rust replaces a build script's CFLAGS/CXXFLAGS with the C toolchain's
-# own arguments, so the flags travel as HOST_ and TARGET_ variants, which
-# cc-rs appends to them; it reads HOST_ for native builds, TARGET_ for cross.
-build --action_env=HOST_CFLAGS=-DNDEBUG
-build --action_env=TARGET_CFLAGS=-DNDEBUG
-build --action_env=HOST_CXXFLAGS=-DNDEBUG
-build --action_env=TARGET_CXXFLAGS=-DNDEBUG
 # Bazel passes --start-lib when gold or lld is installed, even where
 # BAZEL_LINKOPTS selects bfd, which rejects it. Link archives instead.
 build:linux --nostart_end_lib
@@ -43,13 +34,6 @@ build:linux "--@rules_rust//rust/settings:extra_rustc_flag=-Csplit-debuginfo=unp
 # configs never ran LTO, so the bitcode was paid compile cost with no
 # optimization benefit.
 build "--@rules_rust//rust/settings:extra_rustc_flag=-Cembed-bitcode=no"
-# MSVC encodes narrow string literals in the host ANSI code page unless told
-# otherwise, so tree-sitter grammars that spell symbol names as universal
-# character names become invalid UTF-8 (see .cargo/config.toml).
-build:windows "--action_env=HOST_CFLAGS=-DNDEBUG /utf-8"
-build:windows "--action_env=TARGET_CFLAGS=-DNDEBUG /utf-8"
-build:windows "--action_env=HOST_CXXFLAGS=-DNDEBUG /utf-8"
-build:windows "--action_env=TARGET_CXXFLAGS=-DNDEBUG /utf-8"
 # Genrules run Git Bash under a stripped PATH that holds no Python; hand
 # actions the runner's PATH, as Linux and macOS find python3 in /usr/bin.
 build:windows --action_env=PATH

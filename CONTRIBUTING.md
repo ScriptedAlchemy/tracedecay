@@ -36,8 +36,7 @@ without writing. The generator uses Bazel-declared Cargo and rustc matching
 and crate_universe. The generator passes it through Cargo's `--config`, which
 takes precedence over environment configuration. crate_universe copies it
 into its isolated splice, where environment configuration can override it.
-The splice receives only this acquisition file. The generator also discovers
-the checkout's `.cargo/config.toml` normally. Ordinary validation leaves
+The splice receives only this acquisition file. Ordinary validation leaves
 `CARGO_BAZEL_REPIN` and `REPIN` unset. Investigate unexpected lockfile changes
 before repinning.
 

@@ -184,11 +184,6 @@ archive and MCPB with different members, and `node_modules` the manifest does
 not declare. A source-tree inventory or a release-PR path policy is not
 acceptance.
 
-Rust workspace crates remain unpublished. There is no packaged-crate
-reconstruction or downstream Cargo consumer acceptance path. Bazel builds
-and tests the supported feature graph directly; source-package publication
-requires a separate product decision with a real consumer.
-
 Archive and MCPB verification stays attached to the exact release assets;
 SDK conformance stays attached to the npm tarball.
 
