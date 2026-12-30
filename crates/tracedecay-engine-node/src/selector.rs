@@ -191,10 +191,6 @@ impl GenerationIndex {
         self.store.labels()
     }
 
-    pub(crate) fn admitted(&self, path: &str) -> bool {
-        self.file(path).is_some_and(|file| self.admitted_file(file))
-    }
-
     pub(crate) fn admitted_file(&self, file: usize) -> bool {
         self.store.admitted(file)
     }

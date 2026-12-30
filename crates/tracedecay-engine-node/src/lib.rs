@@ -29,9 +29,7 @@ mod selector;
 
 use accounts::Account;
 use blood::Job;
-use capture::{
-    DiscoveryFile, MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path,
-};
+use capture::{DiscoveryFile, MAX_PATH_BYTES, owned_string, source_files, validate_path};
 use facts::Syntax;
 use generation::{Generation, Impact, Indexed, Outline, build_generation, outline};
 use pending::Pending;
@@ -420,10 +418,7 @@ impl CodeEngine {
     ) -> Result<Pending<Account>> {
         let query = project_query(operation, 1, depth, path, name, filter)?;
         let job = self.start()?;
-        let sources = source_files(sources, None)?
-            .into_iter()
-            .filter_map(SourceFile::into_text)
-            .collect();
+        let sources = source_files(sources, None)?.into_texts()?;
         Ok(Pending::new(job, move |job| {
             job.read(move |generation, control| {
                 generation.account(&query, sources, &root, &others, hosted.as_deref(), control)

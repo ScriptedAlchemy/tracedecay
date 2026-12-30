@@ -202,10 +202,8 @@ impl Generation {
         let Some(file) = index.file(path).filter(|&id| index.admitted_file(id)) else {
             return Ok(result);
         };
-        let Some(row) = self.prepared.get(path) else {
-            return Ok(result);
-        };
-        result.source_digest = Some(row.file.content_digest.to_string());
+        let listed = &index.sealed.snapshot().files[file];
+        result.source_digest = Some(listed.content_digest.to_string());
         let window = QueryWindow::new(u32::try_from(file).map_err(native_error)?, 0, name, false);
         answer(index, &window, control, &mut result)?;
         Ok(result)

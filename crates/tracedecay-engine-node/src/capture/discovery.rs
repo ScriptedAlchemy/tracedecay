@@ -2,7 +2,7 @@
 use napi::Result;
 use tracedecay_code_index::production::discover_declarations;
 
-use super::{MAX_SOURCE_BYTES, OVERSIZED, SourceFile};
+use super::Inputs;
 use crate::{Control, blood, native_error, production_error};
 
 #[napi_derive::napi(object, object_from_js = false)]
@@ -12,6 +12,9 @@ pub struct DiscoveryFile {
     pub names: Vec<String>,
     pub partial: bool,
 }
+
+/// Room for the names of one call, as Blood charges them.
+const MAX_NAME_BYTES: u64 = 8 * 1024 * 1024;
 
 unsafe extern "C" {
     fn td_name_prefix(
@@ -23,16 +26,17 @@ unsafe extern "C" {
     ) -> usize;
 }
 
-pub(crate) fn discover(files: Vec<SourceFile>, control: &Control) -> Result<Vec<DiscoveryFile>> {
+pub(crate) fn discover(inputs: Inputs, control: &Control) -> Result<Vec<DiscoveryFile>> {
+    let files = inputs.rows()?;
     let readable = files
         .iter()
-        .filter(|file| file.kind != OVERSIZED)
+        .filter(|file| !file.oversized)
         .map(|file| Ok((file.path.text()?, file.text.text()?)))
         .collect::<Result<Vec<_>>>()?;
     let mut parsed = discover_declarations(&readable, control)
         .map_err(production_error)?
         .into_iter();
-    let mut remaining = MAX_SOURCE_BYTES as u64;
+    let mut remaining = MAX_NAME_BYTES;
     let mut rows = Vec::with_capacity(files.len());
     for file in &files {
         control.checkpoint()?;
@@ -40,7 +44,7 @@ pub(crate) fn discover(files: Vec<SourceFile>, control: &Control) -> Result<Vec<
             path: file.path.text()?.to_owned(),
             language: None,
             names: Vec::new(),
-            partial: file.kind == OVERSIZED,
+            partial: file.oversized,
         };
         if !row.partial
             && let Some(found) = parsed
