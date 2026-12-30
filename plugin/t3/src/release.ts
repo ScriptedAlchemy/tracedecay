@@ -2,6 +2,7 @@ import { defineFeatureSkillPack } from '@t3tools/plugin-api/feature-skill-pack';
 import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
+import { agentReads } from './agentReads.ts';
 import { decisionReviewDomain, decisionReviewReceiptCollection, readModelReview } from './curation/assistDefinition.ts';
 import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuration } from './curation/definition.ts';
 import { factsCollection, factsDomain, factTools, searchMemory } from './facts/definition.ts';
@@ -13,6 +14,7 @@ import { linkedWorkEvidence } from './linkedWorkDefinition.ts';
 import { landCollection } from './land.ts';
 import { mapCollection } from './savedMaps.ts';
 import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
+import { readCodeSource } from './codeSourceDefinition.ts';
 import { readCode, readRepositories } from './codeQueryDefinition.ts';
 import { readCodeLineage } from './lineage/definition.ts';
 import { discoverDelegationTool, readDelegationDiscovery } from './delegation/discover.ts';
@@ -65,9 +67,13 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       title: 'Query project code',
       description: 'Search symbols, references, callers, dependencies and tests in this thread’s checkout. For unused private functions and private Java methods use operation dead-code and filePath. Dynamic entrypoints can still be live, and an answer without users does not show that a symbol is unused. Use repository-relative paths. Pass repository or worktreeId from code-repositories. A thread branch alone does not select a checkout. Compare checkoutPath, index.headCommit and index.indexedCommit. Check coverage and freshness before relying on static candidates. Requires filesystem read access.',
     }, {
+      localId: readCodeSource.localId, access: 'read', operationId: readCodeSource.localId,
+      title: 'Read project source',
+      description: 'Read saved source in this thread’s checkout with {symbol: {name, filePath?, line?}} or {path, startLine, endLine} (inclusive, up to 2000 lines). Use repository-relative paths. Optional repository from code-repositories and maxBytes up to 65536. Check digest and truncation. Reduce maxBytes if the JSON reply exceeds the frame limit. Requires filesystem read access.',
+    }, {
       localId: readRepositories.localId, access: 'read', operationId: readRepositories.localId, descendantRead: true,
       title: 'List code repositories',
-      description: 'Use {} for registered folders and pass the id as repository to code-query or code-lineage. For linked checkouts use {worktrees:true}, follow nextOffset with offset, and pass the id as worktreeId to code-query. List again if unavailable.',
+      description: 'Use {} for registered folders. Pass the id as repository to code-query, code-source or code-lineage. For linked checkouts use {worktrees:true}, follow nextOffset with offset, and pass the id as worktreeId to code-query. IDs are scoped to this thread and checkout. List again if unavailable.',
     }, {
       localId: readCodeLineage.localId, access: 'read', operationId: readCodeLineage.localId, descendantRead: true,
       title: 'Trace recorded edits to current symbols',
@@ -80,11 +86,11 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       localId: readDecisions.localId, access: 'read', operationId: readDecisions.localId,
       title: 'Search project decisions',
       description: 'List saved decisions for this project, optionally filtered by repository-relative path. Supply a query for ranked matches with score and decay. Ranking requires filesystem read access. Use code impact to verify citations.',
-    }, discoverDelegationTool, threadActivityTool, comparePeerActivityTool, ...factTools, ...projectSummaryTools],
+    }, discoverDelegationTool, threadActivityTool, comparePeerActivityTool, ...factTools, ...projectSummaryTools, ...agentReads],
     skillPack: skills.skillPack,
     operations: [
       skills.operation,
-      projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
+      projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readCodeSource, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readDecisionCuration, readModelReview, generationModels,
       searchMemory, threadSearchEvidence, threadReadEvidence, linkedWorkEvidence,
       readSquadScreen, readSymbolSearchScreen, readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,

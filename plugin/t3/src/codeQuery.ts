@@ -8,6 +8,8 @@ import * as Schema from 'effect/Schema';
 import { queryResultBytes } from './core/queryFrame.ts';
 import { HostedEngineCodeResult } from './core/projectCode.ts';
 import { activeWorkspace, registeredWorkspace, repositoryChoice, repositoryRoot } from './workspaceScope.ts';
+import { readCodeSource } from './codeSourceDefinition.ts';
+import { HostedSourceResult, matchesSource } from './core/hostedSource.ts';
 import { readCode, readRepositories } from './codeQueryDefinition.ts';
 
 export { readCode, readRepositories };
@@ -68,4 +70,30 @@ export const codeRepositories = implementFeatureOperation(readRepositories, Effe
     repositories: workspace.repositories.map(repositoryChoice),
     partial: false,
   };
+}));
+
+const decodeSource = Schema.decodeUnknownEffect(HostedSourceResult, { onExcessProperty: 'error' });
+
+export const codeSource = implementFeatureOperation(readCodeSource, Effect.fn('TraceDecay.codeSource')(function* ({ repository, ...source }) {
+  const { queryProjectWorker, scope, checkout: grant } = yield* FeatureInvocation;
+  if (!queryProjectWorker || !grant) return yield* unavailable();
+  const workspace = registeredWorkspace(yield* FeatureEvidence);
+  const before = yield* workspace;
+  if (!activeWorkspace(before, scope) || !isAbsolute(before.cwd) || !before.repositories ||
+      grant.workspaceRoot !== before.workspaceRoot || grant.worktreePath !== before.worktreePath)
+    return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+  const selected = repository ?? before.repositories.find(row => row.root === before.cwd)?.id;
+  if (!selected) return yield* unavailable();
+  const checkout = repositoryRoot(before, selected);
+  if (!checkout || !isAbsolute(checkout)) return yield* unavailable();
+  const value = yield* queryProjectWorker('project', 'engine', { codeSource: source }, selected)
+    .pipe(Effect.mapError(unavailable));
+  const after = yield* workspace;
+  if (!activeWorkspace(after, scope, before) || before.revision !== after.revision ||
+      repositoryRoot(after, selected) !== checkout)
+    return yield* new FeatureEvidenceError({ reason: 'stale' });
+  if (isQueryFailure(value)) return yield* Effect.fail(value);
+  const result = yield* decodeSource(value).pipe(Effect.mapError(unavailable));
+  if (result.checkoutPath !== resolve(checkout) || !matchesSource(source, result)) return yield* unavailable();
+  return result;
 }));

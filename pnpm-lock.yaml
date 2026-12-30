@@ -195,14 +195,14 @@ importers:
         specifier: 1.66.1
         version: 1.66.1
       '@rstest/core':
-        specifier: 1.0.0
-        version: 1.0.0(jsdom@31.3.0)
+        specifier: 1.0.1
+        version: 1.0.1(jsdom@31.3.0)
       effect:
         specifier: 4.2.2
         version: 4.2.2
       tla:
-        specifier: 0.0.35
-        version: 0.0.35
+        specifier: 0.0.37
+        version: 0.0.37
 
   dashboard:
     dependencies:
@@ -907,8 +907,8 @@ packages:
       '@rspack/core':
         optional: true
 
-  '@rstest/core@1.0.0':
-    resolution: {integrity: sha512-XsTVOyENK1PWZ+SyMk7zCAQx/2PlN6rx8hKT5skwIUiaMqIJsO7lxvY8RrXfvJUDhFvy4irT2TLY4P8WPQj9Gg==}
+  '@rstest/core@1.0.1':
+    resolution: {integrity: sha512-Tj9856yj07lRt+be2xcgVwigAnvCjoszLT0MDsQ3st5L1yZVZfsnZVwuRJzgQLAOadoUgIZWzeY4+CTJgU+pAQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
@@ -1599,8 +1599,8 @@ packages:
     resolution: {integrity: sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==}
     engines: {node: '>=12.0.0'}
 
-  tla@0.0.35:
-    resolution: {integrity: sha512-/ReA8+kY0sYaiHAk3Z2EdSwiCs3ngsqPEoA9j/cPte9PBstFdpOQpcj9Tx7QYau3Ol9z7+vXbYpP3i4VttwtcQ==}
+  tla@0.0.37:
+    resolution: {integrity: sha512-Ed354Og8l7xPbQamiVqwdWOgoVhNfmEl2q3WmCKi3qjgMHh0gtIEzSSHa1vp/xZH2GrMRW0KNXesQTKHoxF6dQ==}
     hasBin: true
 
   tldts-core@7.4.18:
@@ -2246,7 +2246,7 @@ snapshots:
     optionalDependencies:
       '@rspack/core': 2.3.7(@swc/helpers@0.5.24)
 
-  '@rstest/core@1.0.0(jsdom@31.3.0)':
+  '@rstest/core@1.0.1(jsdom@31.3.0)':
     dependencies:
       '@rsbuild/core': 2.4.0-rc.0
       '@types/chai': 5.2.3
@@ -2825,7 +2825,7 @@ snapshots:
       fdir: 6.5.0(picomatch@4.0.7)
       picomatch: 4.0.7
 
-  tla@0.0.35:
+  tla@0.0.37:
     dependencies:
       '@typescript/typescript6': 6.0.2
 

@@ -22,7 +22,7 @@ import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
 import type { FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
-import { codeQuery, codeRepositories } from './codeQuery.ts';
+import { codeQuery, codeSource, codeRepositories } from './codeQuery.ts';
 import { codeLineage } from './lineage/host.ts';
 import { delegationDiscovery } from './delegation/discover.ts';
 import { expandDelegation } from './delegation/expand.ts';
@@ -1204,7 +1204,7 @@ export const featurePlugin = {
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }, { declaration: landWorker, run: announceLand }],
   activate: Effect.succeed([read, projectSquadScreen, projectSymbolSearchScreen, impact, orchard, harborReader, listWorktrees, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
-    codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity,
+    codeQuery, codeSource, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity,
     decisionCurationReader, modelReviewReader, modelChoices, memorySearch,
     threadSearch, threadSummaries, linkedWork, projectSummaryScreen, projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns, skillReader]),
 } satisfies ServerFeaturePlugin;
