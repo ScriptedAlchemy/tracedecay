@@ -83,8 +83,31 @@ test "text longer than a batch hashes the same as one document" {
     assert is_text(canonical_digest(mut c), "sha256:cd64c51e5726758bbce99a50faf2a8681a1261b725cc60e33b05b3c1c91001fc")
 }
 
+test "text that ends at any side of a batch hashes the same as one document" {
+    let c = canonical()
+    for length in CANONICAL_BATCH - 4..CANONICAL_BATCH + 4 {
+        let text = repeated("x", length).to_str() ?? ""
+        canonical_text(mut c, text)
+        assert std.bytes.eq(canonical_digest(mut c), content_digest("\"$text\""))
+        canonical_array(mut c)
+        canonical_text(mut c, "$text\n")
+        canonical_number(mut c, 7)
+        canonical_array_end(mut c)
+        assert std.bytes.eq(canonical_digest(mut c), content_digest("[\"$text\\n\",7]"))
+    }
+}
+
+test "ID families hash as plain strings" {
+    let c = canonical()
+    canonical_array(mut c)
+    for id in ["entity-1", "gen-1", "profile-1"] { canonical_text(mut c, id) }
+    canonical_array_end(mut c)
+    assert is_text(canonical_digest(mut c), "sha256:ce15bad543e467611bf917557ef0834cdc4a43f27a7192b44d016652632ee0b2")
+}
+
 test "content digests cover the exact bytes" {
     assert is_text(content_digest(b""), "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert is_text(content_digest(b"tracedecay"), "sha256:2d9273d4038f6fb8310e342aee294267d0ba54b30789d748b257bbc814d25e40")
     assert is_text(content_digest(b"abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     assert is_text(content_digest("雪😀é\n"), "sha256:6c6e6bf5705e2f48d2f1feb3220ba20d05c85263bae3723c351a9e3b6cbc18f1")
     assert is_text(content_digest(repeated("x", 1048576)), "sha256:8f990ba0b577b51cf009ea049368c16bbda1b21e1b93be07a824758bb253c39b")
