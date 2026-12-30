@@ -184,6 +184,22 @@ test "a path has the language of its file name's extension" {
     assert path_language(core, b"a.go").is_none()
 }
 
+test "a path's parser and its snapshot language are the same language" {
+    let .Some(catalog) = language_catalog(all_ordinals()) else { assert false; return }
+    for ordinal in all_ordinals() {
+        let .Some(parser) = parser_language(ordinal) else { assert false; return }
+        for extension in parser.extensions {
+            let spelling = extension.to_str() ?? ""
+            for path in ["src/a.$spelling", "A.${std.text.upper(spelling)}"] {
+                let .Some(row) = path_language(catalog, path) else { assert false; return }
+                assert catalog.languages[row].ordinal == ordinal
+            }
+            let .Some(taken) = language_for_path("src/a.$spelling") else { assert false; return }
+            assert taken.id == parser.id
+        }
+    }
+}
+
 priv fn grammar_named(language: str, path: str, expected: str) -> bool {
     parser_grammar(language, std.bytes.of_str(path)) == expected
 }

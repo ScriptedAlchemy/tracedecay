@@ -12,10 +12,11 @@ use tracedecay_code_extraction::{
     TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, ContentDigest, EdgeAuthorityV1, EdgeKind, FileOccurrenceId,
-    LanguageId, RelationEdgeKindV1, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
-    UnmodeledImportShapeV1,
+    CanonicalRelationEdgeV1, CodeSnapshotFileV1, ContentDigest, EdgeAuthorityV1, EdgeKind,
+    FileOccurrenceId, LanguageDescriptorV1, LanguageId, RelationEdgeKindV1, RepositoryId,
+    SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId, UnmodeledImportShapeV1, telemetry,
 };
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use crate::chunks::{
     ChunkingFailureV1, CodeIndexCallableArityV1, CodeIndexEdgeAbstentionReasonV1,
@@ -24,22 +25,30 @@ use crate::chunks::{
 };
 use crate::extract::ParseOutcomeV1;
 use crate::lineage::{LineageSymbolRecordV1, SymbolOrderErrorV1};
-use crate::production::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint};
+use crate::production::{
+    CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, ConstructionMemoryV1, checkpoint,
+};
 
 unsafe extern "C" {
     fn td_index_file(
-        text: *const u8,
-        text_len: usize,
-        words: *const u64,
-        words_len: usize,
+        repository: *const u8,
+        repository_len: usize,
+        path: *const u8,
+        path_len: usize,
+        occurrence: *const u8,
+        occurrence_len: usize,
+        digest: *const u8,
+        digest_len: usize,
         source: *const u8,
         source_len: usize,
+        language: u32,
+        job: usize,
         context: usize,
-        check: usize,
+        admit: usize,
         answer: *mut u64,
         answer_len: usize,
-        rule: *mut u8,
-        rule_len: usize,
+        message: *mut u8,
+        message_len: usize,
     ) -> u32;
     fn td_read_file(handle: u64, context: usize, read: usize) -> u32;
     fn td_release_file(handle: u64);
@@ -526,51 +535,72 @@ pub struct StoredFile {
 }
 
 impl StoredFile {
-    /// Index one file from the words that `chunks::facts` writes. `source` is
-    /// what the parser read.
+    /// Read, extract and index one file of a snapshot.
     pub(crate) fn index(
-        text: &[u8],
-        words: &[u64],
+        repository: &RepositoryId,
+        file: &CodeSnapshotFileV1,
         source: &str,
+        descriptor: &LanguageDescriptorV1,
+        operation: &ResidentMemoryOperationV1,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Arc<Self>, CodeIndexProductionErrorV1> {
-        let mut checking = Checking {
+        let _span = telemetry::span("code_index.file.index");
+        let mut indexing = Indexing {
             control,
+            memory: ConstructionMemoryV1::new(operation.clone())?,
             failure: None,
         };
+        let repository = repository.as_str();
+        let occurrence = file.file_occurrence_id.as_str();
+        let digest = file.content_digest.as_str();
         let mut answer = [0; 2];
-        let mut rule = [0; 64];
-        // SAFETY: Blood borrows every slice and the checking context for this
-        // synchronous call alone, and the outputs are disjoint.
+        let mut message = [0; 512];
+        // SAFETY: Blood borrows every text and the indexing context for this
+        // synchronous call alone, and the outputs are disjoint. The control
+        // keeps the job's cell alive.
         let (status, trap) = unsafe {
             let status = td_index_file(
-                text.as_ptr(),
-                text.len(),
-                words.as_ptr(),
-                words.len(),
+                repository.as_ptr(),
+                repository.len(),
+                file.logical_path.as_ptr(),
+                file.logical_path.len(),
+                occurrence.as_ptr(),
+                occurrence.len(),
+                digest.as_ptr(),
+                digest.len(),
                 source.as_ptr(),
                 source.len(),
-                std::ptr::from_mut(&mut checking) as usize,
-                check as *const () as usize,
+                descriptor.ordinal,
+                control.job(),
+                std::ptr::from_mut(&mut indexing) as usize,
+                admit as *const () as usize,
                 answer.as_mut_ptr(),
                 answer.len(),
-                rule.as_mut_ptr(),
-                rule.len(),
+                message.as_mut_ptr(),
+                message.len(),
             );
             (status, blood_last_trap_code())
         };
         let [handle, bytes] = answer;
-        match (status, trap, checking.failure) {
+        let message = || {
+            let message = &message[..message.len().min(handle as usize)];
+            String::from_utf8_lossy(message).into_owned()
+        };
+        match (status, trap, indexing.failure) {
             (_, _, Some(failure)) => Err(failure),
             (1, 0, None) => Ok(Arc::new(Self {
                 handle,
                 bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
             })),
-            (3, 0, None) => {
-                let rule = &rule[..rule.len().min(handle as usize)];
-                let rule = String::from_utf8_lossy(rule).into_owned();
-                Err(ChunkingFailureV1::Refused(rule).into())
+            (2, 0, None) => {
+                // The parser saw the job stop before this host was asked.
+                checkpoint(control)?;
+                Err(CodeIndexProductionErrorV1::Parse(
+                    "Tree-sitter parsing was stopped".to_owned(),
+                ))
             }
+            (3, 0, None) => Err(ChunkingFailureV1::Refused(message()).into()),
+            (4, 0, None) => Err(CodeIndexProductionErrorV1::Parse(message())),
             _ => Err(ChunkingFailureV1::Contract(format!(
                 "Blood could not index a file (status {status}, trap {trap})"
             ))
@@ -616,18 +646,24 @@ impl StoredFile {
     }
 }
 
-struct Checking<'a> {
+struct Indexing<'a> {
     control: &'a dyn CodeIndexExecutionControlV1,
+    memory: ConstructionMemoryV1,
     failure: Option<CodeIndexProductionErrorV1>,
 }
 
-unsafe extern "C" fn check(context: usize) -> u32 {
+/// Zero bytes ask whether to go on. Others are the workspace that Blood holds.
+unsafe extern "C" fn admit(context: usize, bytes: u64) -> u32 {
     // SAFETY: Blood serializes these calls over the exclusively lent context.
-    let checking = unsafe { &mut *(context as *mut Checking<'_>) };
-    checking.failure = catch_unwind(AssertUnwindSafe(|| checkpoint(checking.control)))
+    let indexing = unsafe { &mut *(context as *mut Indexing<'_>) };
+    let admitted = catch_unwind(AssertUnwindSafe(|| match bytes {
+        0 => checkpoint(indexing.control),
+        bytes => indexing.memory.resize(bytes),
+    }));
+    indexing.failure = admitted
         .unwrap_or_else(|_| Err(ChunkingFailureV1::Contract("file check panicked".into()).into()))
         .err();
-    u32::from(checking.failure.is_none())
+    u32::from(indexing.failure.is_none())
 }
 
 /// The file handles for a step that runs before the generation is sealed.

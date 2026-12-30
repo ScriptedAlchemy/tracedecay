@@ -4,21 +4,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tracedecay_domain::test_fixtures::id;
 use tracedecay_domain::{
-    EdgeAuthorityV1, EdgeKind, LanguageId, RelationEdgeKindV1, SnapshotFileDispositionV1,
-    SymbolOccurrenceId,
+    CodeSnapshotFileV1, EdgeAuthorityV1, EdgeKind, LanguageId, RelationEdgeKindV1,
+    SnapshotFileDispositionV1, SymbolOccurrenceId,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
 };
 
 use super::*;
-use crate::extract::{ParseOutcomeV1, TreeSitterExtractor};
+use crate::extract::ParseOutcomeV1;
 use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
 use crate::production::{
-    CodeIndexInterruptionV1, UninterruptibleCodeIndexControlV1, parse_for_indexing,
+    CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
+    UninterruptibleCodeIndexControlV1,
 };
+use crate::stored::StoredFile;
 
-fn index_with(
+pub(crate) fn index_with(
+    memory: &Arc<ProcessResidentMemoryV1>,
     path: &str,
     language: &str,
     source: &str,
@@ -35,29 +38,32 @@ fn index_with(
         content_digest: content_digest(source.as_bytes()),
         disposition: SnapshotFileDispositionV1::Present,
     };
-    let memory = Arc::new(ProcessResidentMemoryV1::new(
-        detected_process_resident_memory_limit_v1(),
-    ));
-    let extraction = parse_for_indexing(
-        &TreeSitterExtractor::new(),
+    StoredFile::index(
+        &id("repo.fixture"),
         &file,
         source,
         descriptor,
         &memory.begin_operation(),
-        &UninterruptibleCodeIndexControlV1,
-    )?;
-    index_file(
-        &id("repo.fixture"),
-        &file,
-        source,
-        extraction,
-        descriptor,
         control,
-    )
+    )?
+    .rows()
+}
+
+fn process_memory() -> Arc<ProcessResidentMemoryV1> {
+    Arc::new(ProcessResidentMemoryV1::new(
+        detected_process_resident_memory_limit_v1(),
+    ))
 }
 
 pub(crate) fn index_source(path: &str, language: &str, source: &str) -> IndexedFileV1 {
-    index_with(path, language, source, &UninterruptibleCodeIndexControlV1).expect("indexed file")
+    index_with(
+        &process_memory(),
+        path,
+        language,
+        source,
+        &UninterruptibleCodeIndexControlV1,
+    )
+    .expect("indexed file")
 }
 
 fn index_rust(path: &str, source: &str) -> IndexedFileV1 {
@@ -180,7 +186,7 @@ fn files_without_declarations_have_no_symbols() {
 }
 
 /// Answers `false` this many times, then `true`.
-struct StopAfter(AtomicUsize);
+pub(crate) struct StopAfter(pub(crate) AtomicUsize);
 
 impl CodeIndexExecutionControlV1 for StopAfter {
     fn is_cancelled(&self) -> bool {
@@ -201,7 +207,7 @@ fn a_long_file_asks_whether_to_stop_as_it_goes() {
     let source = "fn a() {}\n".repeat(3_200);
     let polls = |limit: usize| {
         let control = StopAfter(AtomicUsize::new(limit));
-        let result = index_with("src/long.rs", "rust", &source, &control);
+        let result = index_with(&process_memory(), "src/long.rs", "rust", &source, &control);
         (
             result.map(|_| ()),
             limit - control.0.load(Ordering::Relaxed),
