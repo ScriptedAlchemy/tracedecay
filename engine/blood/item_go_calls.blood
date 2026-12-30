@@ -19,8 +19,7 @@ needs { SyntaxWalkTree } {
     let pending = Vec.new<GoBindingScope>()
     let has_switch_alias = false
     pending.push(GoBindingScope { node: root, end: cpp_end(root), bare: true })
-    while !pending.is_empty() {
-        let scope = pending.pop() catch { std.NotFound { .. } => return false, }
+    while pending.try_pop() is .Some(scope) {
         let node = scope.node
         let kind = complexity_child_kind(node)
         let binds_bare = scope.bare && kind != "function_type"
@@ -32,8 +31,7 @@ needs { SyntaxWalkTree } {
             "type_switch_statement" => "alias",
             _ => "",
         }
-        let anchor = node
-        SyntaxWalkTree.reset(s.cursor, move anchor)
+        SyntaxWalkTree.reset(s.cursor, node)
         if !field.is_empty() {
             let names = Set.new<str>()
             if !item_record_field(s.cursor, source, field, mut names) { return false }
@@ -61,8 +59,7 @@ needs { SyntaxWalkTree } {
         // Pushing siblings in source order visits declarations in descending end-byte order.
         loop {
             let child = SyntaxWalkTree.current_node(s.cursor)
-            let named = child
-            if SyntaxWalkTree.node_named(move named) && cpp_count(child) != 0 {
+            if SyntaxWalkTree.node_named(child) && cpp_count(child) != 0 {
                 pending.push(GoBindingScope { node: child, end, bare: binds_bare })
             }
             if !SyntaxWalkTree.next_sibling(s.cursor) { break }

@@ -12,11 +12,7 @@ priv fn item_bindings() -> ItemBindings {
 // A local function has no graph symbol. Its calls belong to the enclosing
 // declaration, but a closer value or member can shadow a file-level target.
 priv fn item_hides_member(bindings: ItemBindings, members: Vec<Set<str>>, name: str) -> bool {
-    if bindings.definitions.len() == 0 { return false }
-    for i in 0..members.len() {
-        if members[i].contains(name) { return true }
-    }
-    false
+    !bindings.definitions.is_empty() && members.any({ scope => scope.contains(name) })
 }
 
 priv fn item_hides(bindings: ItemBindings, members: Vec<Set<str>>, name: str, nested: bool) -> bool {

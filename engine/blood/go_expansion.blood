@@ -40,7 +40,7 @@ priv fn go_expand(world: GoWorld) -> Vec<Vec<u64>> {
             let next = stack[top].next
             if !world.interfaces[index].generic {
                 if next == world.interfaces[index].embeds.len() {
-                    expanded[index] = std.slice.to_vec(stack[top].methods.items_view())
+                    expanded[index] = stack[top].methods.items()
                 } else if go_embedded_interface(world, world.interfaces[index].embeds[next]) is .Some(target) {
                     if state[target] == .Unseen {
                         stack.push(go_expansion_frame(world, target))

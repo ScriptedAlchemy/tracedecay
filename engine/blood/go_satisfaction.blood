@@ -12,10 +12,8 @@ priv struct GoImplementors {
 
 priv fn go_implementors(world: GoWorld, expansions: [Vec<u64>]) -> GoImplementors {
     let index = GoImplementors {
-        candidates: Vec.new<GoCandidate>(),
-        holders: Vec.with_capacity<Vec<u64>>(world.selectors.len()),
+        candidates: Vec.new<GoCandidate>(), holders: Vec.filled(world.selectors.len(), Vec.new<u64>()),
     }
-    while index.holders.len() < world.selectors.len() { index.holders.push(Vec.new<u64>()) }
     for owner in 0..world.owners.len() {
         if world.owners[owner].own.len() == 0 && world.owners[owner].promotes.is_empty() { continue }
         let slot = index.candidates.len()

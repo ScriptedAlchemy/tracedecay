@@ -332,7 +332,7 @@ fn resolve_one_file_cross_file_references(
             }
         }
         // A name with several candidates binds none of them.
-        for (target, symbol) in cross.targets(index, ordinal).flatten() {
+        for (target, symbol) in cross.targets(index, ordinal) {
             bind(files[target].symbols[symbol].occurrence.clone())?;
         }
     }

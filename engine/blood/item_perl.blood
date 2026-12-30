@@ -3,11 +3,10 @@ namespace engine
 priv fn perl_package_end(node: TSNode) -> u32 needs { SyntaxWalkTree } {
     let last = node
     loop {
-        let current = last
-        let next = SyntaxWalkTree.node_next_named(move current)
-        if next.id == 0 { return SyntaxWalkTree.node_end_point(move last).row }
+        let next = SyntaxWalkTree.node_next_named(last)
+        if next.id == 0 { return item_end(last).row }
         if recovery_kind(next, "package_statement") {
-            let row = SyntaxWalkTree.node_start_point(move next).row
+            let row = item_start(next).row
             return if row == 0 { 0u32 } else { row - 1 }
         }
         last = next
@@ -21,15 +20,13 @@ needs { SyntaxWalkTree } {
     let scope = item_find_child(s, variable, ["scope"])
     if cpp_text(source, scope) != "our" { return true }
     let name = cpp_text(source, cpp_field(variable, "variable_name"))
-    let start: u64 = 0
-    while start < name.len() && name.byte(start) == '$' { start += 1 }
+    let start = name.skip_bytes(0) { byte => byte == '$' }
     if start == name.len() { return true }
     for i in start..name.len() {
         let byte = name.byte(i)
         if byte != '_' && !std.text.is_ascii_upper(byte) { return true }
     }
-    item_emit(s, node, IT_CONST, IT_SIGNATURE, name[start..name.len()].clone(),
-              item_trim(cpp_text(source, node)), "")
+    item_emit(s, node, IT_CONST, IT_SIGNATURE, name[start..name.len()], item_text(source, node), "")
 }
 
 priv fn perl_builtin(name: str) -> bool {
@@ -59,8 +56,7 @@ needs { SyntaxWalkTree } {
     let receiver = cpp_field(target, "package_name")
     if kind == "method_invocation" {
         if receiver.id == 0 { receiver = cpp_field(site, "object_return_value") }
-        if receiver.id == 0 { return item_call(s, site, name) }
-        return item_call(s, site, "${cpp_text(source, receiver)}->$name")
+        return item_call(s, site, if receiver.id == 0 { name } else { "${cpp_text(source, receiver)}->$name" })
     }
     if !perl_builtin(name) && !item_call(s, site, name) { return false }
     receiver.id == 0 || item_call(s, site, "${cpp_text(source, receiver)}::$name")
@@ -68,34 +64,29 @@ needs { SyntaxWalkTree } {
 
 priv fn item_perl(s: ItemSink, source: [u8], node: TSNode, mut member: bool) -> bool
 needs { SyntaxWalkTree } {
-    if node.id == 0 { return false }
     let tag = complexity_child_kind(node)
     match tag {
         "use_no_statement" => {
             let package_name = cpp_field(node, "package_name")
             let name = if package_name.id == 0 { "<unknown>" } else { cpp_text(source, package_name) }
-            return item_emit(s, node, IT_USE, IT_SIGNATURE, name, item_trim(cpp_text(source, node)), "")
+            return item_emit(s, node, IT_USE, IT_SIGNATURE, name, item_text(source, node), "")
         },
         "binary_expression" => return perl_constant(s, source, node),
         "function_definition" | "package_statement" => (),
         _ => return true,
     }
 
-    let signature = item_first_line(source, node)
-    let flags = if signature.is_empty() { 0u32 } else { IT_SIGNATURE }
     if tag == "package_statement" {
         if member && !item_close(s, node) { return false }
         let name = item_name(source, item_find_child(s, node, ["package_name"]))
         member = name != "main"
-        return !member || item_end_line(s, node, IT_MODULE, flags | IT_SCOPE, name, signature,
-                                        "", perl_package_end(node))
+        let signature = item_first_line(source, node)
+        let flags = if signature.is_empty() { IT_SCOPE } else { IT_SCOPE | IT_SIGNATURE }
+        return !member || item_end_line(s, node, IT_MODULE, flags, name, signature, "", perl_package_end(node))
     }
 
     let kind = if member { IT_METHOD } else { IT_FUNCTION }
-    let name = item_name(source, cpp_field(node, "name"))
-    if !item_emit(s, node, kind, flags, name, signature, "") {
-        return false
-    }
+    if !item_emit_line(s, source, node, kind, 0, item_name(source, cpp_field(node, "name"))) { return false }
     item_walk(s, cpp_field(node, "body"), ["function_definition"], { site, site_kind =>
         perl_call(s, source, site, site_kind)
     })

@@ -82,9 +82,7 @@ requires start <= text.len()
     }
     if mode.broken { return 7 }
     if !mode.parsed { return 8 }
-    let line = start
-    while line > 0 && text[line - 1] != 10 { line -= 1 }
-    let before = text[line..start]
+    let before = text[recovery_line_start(text, start)..start]
     let first = skip_source_space(before, 0)
     if first < before.len() && (before[first] == 42 || before[first] == 35) { return 9 }
     let i = first
@@ -180,7 +178,7 @@ requires pos.pass < names.len() || pos.cursor < sites.len()
         m.top = site.top
         if !alias && !script && m.role == 7 {
             let at = skip_source_space(text, end)
-            m.renamed = std.bytes.starts_with(text[at..text.len()], [97u8, 115u8, 32u8])
+            m.renamed = std.bytes.starts_with(text[at..], b"as ")
         }
         m.declared_here = local && !m.original && index.declared.contains(site.group) &&
             !index.imported.contains(site.group)
@@ -190,12 +188,12 @@ requires pos.pass < names.len() || pos.cursor < sites.len()
 
 priv fn scan_source(text: [u8], path: str, words: [u8], ends: [u64], names: [AccountName],
                     sites: [SourceSite], modules: [ModuleSpan], mode: SourceMode,
-                    edges: [AccountEdge], imports: [AccountEdge], check: () -> u32,
-                    same: (u64, u64, u64, bool) -> u32, finish: ([OpenSite], u32) -> u32) -> bool {
+                    edges: [AccountEdge], imports: [AccountEdge], check: () -> bool,
+                    same: (u64, u64, u64, bool) -> u32, finish: ([OpenSite], u32) -> bool) -> bool {
     if names.len() != ends.len() { return false }
     let index = SourceIndex { positions: Map.new<u64, u64>(), declared: Set.new<u64>(), imported: Set.new<u64>() }
     for i in 0..sites.len() {
-        if i % 1024 == 0 && check() != 1 { return false }
+        if i % 1024 == 0 && !check() { return false }
         let site = sites[i]
         if site.group > names.len() || site.original > names.len() || site.role == 0 || site.role == 9 || site.role > 11 { return false }
         index.positions.insert(site.start, i)
@@ -213,26 +211,23 @@ priv fn scan_source(text: [u8], path: str, words: [u8], ends: [u64], names: [Acc
     let pos = SourceCursor { pass: 0, cursor: 0, word_start: 0 }
     let steps = 0u64
     while pos.pass < names.len() || pos.cursor < sites.len() {
-        if steps % 128 == 0 && check() != 1 { return false }
+        if steps % 128 == 0 && !check() { return false }
         steps += 1
         let step = observation(mut pos, text, words, ends, names, sites, modules, mode, index, script, scoped, local)
         if step is .Skip { continue }
-        let .Found(input, slot) = step else { return false }
-        let m = input
-        let name = input.name
-        let start = input.start
+        let .Found(m, slot) = step else { return false }
         if !join_account(mut m, edges, imports, slot, same) { return false }
         let .Some(reason) = explain(m, mode.calls) else { return false }
         if reason != .Open { continue }
-        retain_place(mut selected, count, OpenSite { start: start, name: name, line: 0, form: if slot == 0 { 0 } else { sites[slot - 1].role } })
+        retain_place(mut selected, count, OpenSite { start: m.start, name: m.name, line: 0, form: if slot == 0 { 0 } else { sites[slot - 1].role } })
         if count < selected.len() { count += 1 }
         else if omitted < std.u32.MAX { omitted += 1 }
     }
     if !locate_places(count, text, mode.data, mut selected, check) { return false }
     for i in 0..count {
-        if mode.parsed && selected[i].form == 0 && check() != 1 { return false }
+        if mode.parsed && selected[i].form == 0 && !check() { return false }
         let row = selected[i]
         selected[i].form = source_form(text, row.start, row.form, mode)
     }
-    check() == 1 && finish(selected[0..count], omitted) == 1
+    check() && finish(selected[0..count], omitted)
 }

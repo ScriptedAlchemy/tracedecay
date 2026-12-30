@@ -9,21 +9,21 @@ test "checkout chain replacement, growth and expiry preserve unrelated versions"
                 assert put_file(root, WordRow { key: i * 64, size: 2, stamp: i, flags: 8 }, [i.to_u8()], 0, 0, 0)
             }
             assert put_file(root, WordRow { key: 64, size: 2, stamp: 1, flags: 4 }, [], 0, 0, 0)
-            assert checkout_known(root, 64, false, [], 2, 1)
-            assert !checkout_known(root, 64, false, [], 2, 0)
-            assert !checkout_known(root, 64, true, [1u8], 0, 0)
-            assert checkout_known(root, 128, true, [2u8], 0, 0)
+            assert stamp_known(root, 64, 2, 1)
+            assert !stamp_known(root, 64, 2, 0)
+            assert !version_known(root, 64, [1u8])
+            assert version_known(root, 128, [2u8])
             let before = finish_files(root, 0)
             for i in 0..32 {
-                let output = view_files(root, [64u64, 128], 1)
-                assert output.len() == 6 && output[0] == 1 && output[1] == 2 && output[3] == 0
+                let listing = list_files(root, [64u64, 128], 1)
+                assert listing.pins.len() == 2 && listing.sizes[0] == 2 && listing.pending == 1
                 let bytes = finish_files(root, 0)
                 assert (bytes == before) == (i < 31)
             }
         }
+        assert stamp_known(root, 64, 2, 1)
     }
-    assert checkout_known(root, 64, false, [], 2, 1)
-    assert !checkout_known(root, 128, true, [2u8], 0, 0)
+    assert !version_known(root, 128, [2u8])
     checkout_drop(root, 0)
 }
 

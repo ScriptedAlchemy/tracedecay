@@ -11,19 +11,18 @@
 typedef SRWLOCK WordLock;
 static inline void lock(WordLock *m) { AcquireSRWLockExclusive(m); }
 static inline void unlock(WordLock *m) { ReleaseSRWLockExclusive(m); }
+#define UNLOCKED (WordLock) SRWLOCK_INIT
 #else
 #include <pthread.h>
 typedef pthread_mutex_t WordLock;
 static inline void lock(WordLock *m) { pthread_mutex_lock(m); }
 static inline void unlock(WordLock *m) { pthread_mutex_unlock(m); }
+#define UNLOCKED (WordLock) PTHREAD_MUTEX_INITIALIZER
 #endif
 
 #ifndef _WIN32
 #include "engine/blood/engine.h"
 #else
-typedef struct {
-  uint64_t head;
-} engine_RefreshDirectory;
 typedef struct {
   uint64_t key, size, stamp, flags;
 } engine_WordRow;
@@ -45,20 +44,20 @@ extern int32_t blood_last_trap_code(void);
 extern uint64_t td_control_open(void);
 extern void td_control_close(uint64_t);
 extern uint32_t td_control_is_cancelled(uint64_t, uint64_t);
-extern bool td_register_refresh(engine_RefreshDirectory *, uint64_t, uint64_t);
-extern void td_retire_refresh(engine_RefreshDirectory *, uint64_t);
-extern uint32_t td_cancel_refresh(engine_RefreshDirectory *, uint64_t, uint64_t, uint64_t);
+extern bool td_register_refresh(uint64_t *, uint64_t, uint64_t);
+extern void td_retire_refresh(uint64_t *, uint64_t);
+extern uint32_t td_cancel_refresh(uint64_t, uint64_t, uint64_t, uint64_t);
 extern uint64_t td_checkout_select(uint64_t, const uint8_t *, size_t, uint64_t);
 extern void td_checkout_drop(uint64_t, uint64_t);
-extern bool td_checkout_known(uint64_t, uint64_t, bool, const uint8_t *, size_t, uint64_t, uint64_t);
-extern uint32_t td_checkout_bytes(const uint8_t *, size_t, uint8_t *, size_t);
+extern bool td_checkout_known(uint64_t, uint64_t, const uint8_t *, size_t);
+extern bool td_checkout_bytes(const uint8_t *, size_t, uint8_t *, size_t);
 extern uint64_t td_pool_open(void);
 extern void td_pool_drop(uint64_t, uint64_t);
-extern void td_drop_words(uint32_t *);
+extern void td_drop_words(uint64_t);
 extern uint64_t td_vocabulary_open(void);
 extern void td_vocabulary_drop(uint64_t);
 extern int32_t td_word_blob_size(const uint8_t *, size_t, const uint8_t *, size_t);
-extern bool td_word_sources(const engine_WordPath *, size_t, const engine_WordPath *, size_t,
+extern void td_word_sources(const engine_WordPath *, size_t, const engine_WordPath *, size_t,
                             const engine_WordPath *, size_t, bool, const engine_WordPath *, size_t,
                             const uint8_t *, size_t, uint64_t, uint64_t *, size_t, engine_WordSource *,
                             size_t);
@@ -116,7 +115,7 @@ typedef struct {
 } Storage;
 typedef struct {
   Storage storage;
-  engine_RefreshDirectory tickets;
+  uint64_t tickets;
   WordLock work, directory;
   unsigned owners; // Only the JS thread releases jobs or the wrapped index.
   napi_env env;

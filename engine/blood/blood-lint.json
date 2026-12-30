@@ -1,1 +1,1 @@
-{"affine":["engine.Engine","engine.Lifecycle","engine.Lexicon","engine.IndexStorage","engine.Preparation","engine.RefreshDirectory"]}
+{"affine":["engine.Engine","engine.Lifecycle","engine.Lexicon","engine.IndexStorage","engine.Preparation"]}

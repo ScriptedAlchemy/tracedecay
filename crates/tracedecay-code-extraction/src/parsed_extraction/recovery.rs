@@ -194,7 +194,8 @@ unsafe fn decode(
             let spelling = usize::try_from(kind).ok()? as *const c_char;
             // SAFETY: the nonzero kind points to a nul-terminated grammar name.
             let token = unsafe { CStr::from_ptr(spelling) }.to_str().ok()?;
-            if token.is_empty() || start != end {
+            // Go names the end of a file with a NUL, which reads as an empty name.
+            if start != end {
                 return None;
             }
             SyntaxRecoverySiteKindV1::Missing {
