@@ -129,10 +129,3 @@ pub struct CodeIndexEdgeAbstentionV1 {
     pub kind: EdgeKind,
     pub reason: CodeIndexEdgeAbstentionReasonV1,
 }
-
-impl IndexedFileV1 {
-    /// Whether some of the file's evidence is missing.
-    pub(crate) fn is_incomplete(&self) -> bool {
-        self.truncated || matches!(self.parse_outcome, ParseOutcomeV1::Partial { .. })
-    }
-}

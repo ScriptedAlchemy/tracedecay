@@ -288,7 +288,7 @@ impl CodeEngine {
         let job = self.start()?;
         let files = source_files(files, None)?;
         Ok(Pending::new(job, move |job| {
-            job.discover(move |_, control| capture::discover(files, control))
+            job.discover(move |_, control| files.names(control))
         }))
     }
 

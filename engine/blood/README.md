@@ -177,6 +177,13 @@ imports, references and names in the stored files. Its [index](cross_index.blood
 adds one fixed-size row per symbol, the files that declare each name and the
 [source roots](cross_roots.blood) that Cargo manifests and entry points imply.
 Blood admits the size of the index before building it.
+
+[Relations](relations.blood) asks the TypeScript answers, the other module
+answers and then this selection about each file, and reports the file once its
+relations are admitted. Go interfaces follow. The result joins the relations
+of each file, ordered by symbol ordinals. [Import targets](import_targets.blood)
+come from the same lookups when a query asks for them.
+
 [Module resolution](module_resolution.blood) uses project paths and package
 evidence for Python, Java, Go and Ruby. It reads the stored files directly
 and keeps only ordinals and package tables beside them. A
@@ -202,14 +209,17 @@ paths to one occurrence bind, while distinct occurrences remain ambiguous.
 looks up an awaited return type in the factory's defining module. Import
 queries keep the direct file and the defining symbol separate.
 
-[Go interface satisfaction](go_seal.blood) runs over the generation's
-bound method sets. Blood qualifies type tokens by package, expands interface
-embeddings and walks promoted selectors by depth. Multiple paths to a shared
-interface at the same depth tie. The [implementor index](go_satisfaction.blood)
-checks every required signature before emitting an edge. A generic or empty
-interface, or one that embeds a type outside the project, gains no edge.
-The host charges the output and binds each row to its canonical occurrence
-and span.
+[Go interface satisfaction](go_seal.blood) reads the method rows of the
+generation's files in place. [Go names](go_keys.blood) qualify every type
+token by package and module path, and intern owners, selectors and
+signatures. Interface embeddings [expand](go_expansion.blood) once, and
+[promoted selectors](go_promotion.blood) are walked by depth. Multiple paths
+to a shared interface at the same depth tie. The
+[implementor index](go_satisfaction.blood) checks every required signature
+before it adds an edge. A generic or empty interface, or one that embeds a
+type outside the project, gains no edge. Each edge names symbol ordinals and
+carries the span of the implementing type. The tables and every growth of the
+edge rows are admitted before they are allocated.
 
 [Symbol spans](symbol_spans.blood) determine which source bytes accompany a declaration.
 [Body and signature pieces](symbol_pieces.blood) split at stable member boundaries
@@ -366,8 +376,9 @@ over the budget from what it has seen, before the next value is read.
 its [import statements](source_imports.blood) and matches it with the roster of
 the previous generation. A stale retained digest refuses the job.
 
-[Discovery](discovery.blood) queues new sources for one parallel parse, then
-limits their names to a shared budget and marks files partial in roster order.
+[Discovery](discovery.blood) reads the declaration names of each supplied file
+on the shared task pool. A trap leaves only its own file without names. Blood
+then limits the names to a shared budget and marks files partial in path order.
 
 The [file roster](roster.blood) holds the captured files with their ranks, the
 unread files with their reasons and the content identity of the snapshot.
@@ -399,14 +410,13 @@ the table in canonical order. Failed joins and retired generations release
 it through the same allocator.
 
 [Ordinal sets](attribution.blood) validate ordinals before allocating immutable
-test attribution bitmaps. A limited generation reports potential tests and
-lends no confirmed roots to route selection.
+bitmaps.
 
-[Test attribution](attribution_roots.blood) resolves symbols and annotations
-to ordinals. [Root selection](coverage_roots.blood) combines callable flags
-with test paths and annotation edges. [Coverage traversal](coverage_walk.blood)
-checks cumulative reachability against the limit before publishing the root
-bitmap. Exceeding the limit leaves coverage unknown.
+[Test roots](test_roots.blood) are read from a sealed generation. A callable
+symbol is a test when its file is a test file or a test marker annotates it.
+The coverage walk follows the ordered edges and counts what every test
+reaches, summed over the tests. A generation over the limit is limited. Its
+bitmap then names potential tests, which select no route.
 
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and

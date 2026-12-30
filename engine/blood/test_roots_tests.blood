@@ -1,0 +1,164 @@
+namespace engine
+
+// A symbol of the production file, or of the test file when `tested` is set.
+priv struct RootSymbol { kind: str, name: str, tested: bool }
+
+priv fn root_edge(from: u32, to: u32, kind: u64) -> StoredEdge {
+    StoredEdge { from, to, kind, authority: 1, start: 0, end: 1 }
+}
+
+// Symbols keep their order as generation ordinals. Edges must arrive ordered.
+priv fn root_generation(symbols: [RootSymbol], edges: [StoredEdge]) -> StoredGeneration {
+    let none = FactText { at: 0, len: 0 }
+    let files = [named_file("src/lib.rs"), named_file("tests/lib.rs")]
+    let generation = empty_generation("roots")
+    for symbol in symbols {
+        let at = if symbol.tested { 1u64 } else { 0u64 }
+        generation.symbols.push(FileRow { file: at.to_u32(), row: files[at].symbols.len().to_u32() })
+        files[at].symbols.push(StoredSymbol { occurrence: none, identity: none, qualified: none,
+            name: fact_text(mut files[at].text, symbol.name), kind: fact_text(mut files[at].text, symbol.kind),
+            visibility: none, signature: .None, line_span: 1, start_line: 0, async_fn: false, start: 0, end: 0 })
+    }
+    for file in move files { generation.files.push_linear(Shared.new(move file)) }
+    generation.edges = std.slice.to_vec(edges)
+    generation
+}
+
+// The one word of a small generation's bits, or None when the tests are limited
+// and the bits are potential tests.
+@derive(Copy, Eq)
+priv struct RootAnswer { limited: bool, bits: u64 }
+
+priv fn select_roots(generation: StoredGeneration, limit: u64) -> Option<RootAnswer> {
+    let .Some(roots) = test_roots(generation, limit, { => true }) else { return .None }
+    if roots.words.len() != word_count(generation.symbols.len()) { return .None }
+    .Some(RootAnswer { limited: roots.limited, bits: roots.words[0] })
+}
+
+test "every mix of test files, markers and annotations selects the right symbols" {
+    // Each symbol is callable, a test marker or neither, in either file. Four
+    // relations either annotate or call.
+    let kinds = ["function", "annotation_usage", "struct"]
+    let ends = [0u32, 1, 1, 0, 2, 0, 2, 1]
+    for state in 0..216 {
+        let symbols = Vec.new<RootSymbol>()
+        let rest = state
+        for _ in 0..3 {
+            symbols.push(RootSymbol { kind: kinds[rest % 3].clone(), name: "test", tested: rest / 3 % 2 == 1 })
+            rest /= 6
+        }
+        for mask in 0..16 {
+            let edges = Vec.new<StoredEdge>()
+            let potential = 0u64
+            let confirmed = 0u64
+            for i in 0..4 {
+                let annotates = mask & (1u64 << i) != 0
+                edges.push(root_edge(ends[i * 2], ends[i * 2 + 1], if annotates { RELATION_ANNOTATES } else { RELATION_CALLS }))
+                if annotates && symbols[ends[i * 2].to_u64()].kind == "annotation_usage" { potential |= 1u64 << ends[i * 2 + 1].to_u64() }
+            }
+            for i in 0..3 {
+                if symbols[i].tested { potential |= 1u64 << i }
+                if symbols[i].kind == "function" { confirmed |= potential & (1u64 << i) }
+            }
+            let generation = root_generation(symbols, edges)
+            assert select_roots(generation, 9) == .Some(RootAnswer { limited: false, bits: confirmed })
+            // Without a confirmed test nothing can exceed the limit.
+            let bits = if confirmed == 0 { 0u64 } else { potential }
+            assert select_roots(generation, 0) == .Some(RootAnswer { limited: confirmed != 0, bits })
+            release_generation(move generation)
+        }
+    }
+}
+
+test "the tests of every three-symbol graph fit exactly the limit they reach" {
+    let ends = [0u32, 1, 0, 2, 1, 0, 1, 2, 2, 0, 2, 1]
+    for graph in 0..64 {
+        let edges = Vec.new<StoredEdge>()
+        let linked = [false; 9]
+        for i in 0..6 {
+            if graph & (1u64 << i) == 0 { continue }
+            // Repeated relations between two symbols count the target once.
+            edges.push(root_edge(ends[i * 2], ends[i * 2 + 1], RELATION_CALLS))
+            edges.push(root_edge(ends[i * 2], ends[i * 2 + 1], RELATION_USES))
+            linked[(ends[i * 2] * 3 + ends[i * 2 + 1]).to_u64()] = true
+        }
+        let reach = 0u64
+        for from in 0..3 {
+            for to in 0..3 {
+                let direct = from == to || linked[from * 3 + to]
+                if direct || (linked[from * 3 + (3 - from - to)] && linked[(3 - from - to) * 3 + to]) { reach += 1 }
+            }
+        }
+        let generation = root_generation(Vec.filled(3, RootSymbol { kind: "method", name: "m", tested: true }), edges)
+        for limit in 0..10 {
+            assert select_roots(generation, limit) == .Some(RootAnswer { limited: limit < reach, bits: 7 })
+        }
+        release_generation(move generation)
+    }
+}
+
+// The marker d annotates c, which calls a, which calls b.
+priv fn marked_generation() -> StoredGeneration {
+    let symbols = Vec.filled(4, RootSymbol { kind: "function", name: "f", tested: false })
+    symbols[3] = RootSymbol { kind: "annotation_usage", name: "tokio::test", tested: false }
+    root_generation(symbols, [root_edge(0, 1, RELATION_CALLS), root_edge(2, 0, RELATION_CALLS), root_edge(3, 2, RELATION_ANNOTATES)])
+}
+
+test "a marked function is a test and what it reaches must fit the limit" {
+    let generation = marked_generation()
+    assert select_roots(generation, 3) == .Some(RootAnswer { limited: false, bits: 4 })
+    assert select_roots(generation, 2) == .Some(RootAnswer { limited: true, bits: 4 })
+    release_generation(move generation)
+}
+
+test "every callable kind of a test file is a test" {
+    let kinds = ["function", "method", "struct_method", "abstract_method", "constructor", "arrow_function", "procedure",
+        "struct", "field", "impl", "annotation_usage", "export"]
+    let symbols = Vec.new<RootSymbol>()
+    for kind in kinds { symbols.push(RootSymbol { kind: kind.clone(), name: "test", tested: true }) }
+    let generation = root_generation(symbols, [])
+    assert select_roots(generation, 7) == .Some(RootAnswer { limited: false, bits: 127 })
+    assert select_roots(generation, 6) == .Some(RootAnswer { limited: true, bits: 4095 })
+    release_generation(move generation)
+}
+
+test "ordinals past one word keep their place" {
+    let symbols = Vec.filled(130, RootSymbol { kind: "struct", name: "s", tested: true })
+    symbols[64].kind = "function"
+    symbols[129].kind = "function"
+    let generation = root_generation(symbols, [])
+    let .Some(roots) = test_roots(generation, MAX_TEST_REACH, { => true }) else { assert false; return }
+    assert !roots.limited && roots.words == [0u64, 1, 2]
+    release_generation(move generation)
+    let empty = empty_generation("none")
+    assert select_roots(empty, 0) == .Some(RootAnswer { limited: false, bits: 0 })
+    release_generation(move empty)
+}
+
+test "cancellation at every checkpoint of the selection is reported" {
+    let generation = marked_generation()
+    let checks = 0u64
+    assert test_roots(generation, 3, { => checks += 1; true }).is_some() && checks > 5
+    for stop in 0..checks {
+        let seen = 0u64
+        assert test_roots(generation, 3, { => seen += 1; seen <= stop }).is_none() && seen == stop + 1
+    }
+    release_generation(move generation)
+}
+
+test "partial, truncated and abstaining evidence leaves a generation incomplete" {
+    let complete = marked_generation()
+    assert !incomplete_generation(complete)
+    complete.abstentions = 1
+    assert incomplete_generation(complete)
+    release_generation(move complete)
+    for truncated in [false, true] {
+        let file = named_file("src/lib.rs")
+        file.truncated = truncated
+        if !truncated { file.outcome = FILE_PARTIAL }
+        let generation = empty_generation("cut")
+        generation.files.push_linear(Shared.new(move file))
+        assert incomplete_generation(generation)
+        release_generation(move generation)
+    }
+}
