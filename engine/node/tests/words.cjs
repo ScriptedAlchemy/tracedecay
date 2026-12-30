@@ -361,6 +361,33 @@ test('hosted refresh withholds disk content and prefers the last editor buffer',
   assert.deepEqual([...view.sizes()], [0, 7, 0, 10]);
 });
 
+test('a hosted file that came without its bytes is read when they come', async () => {
+  const index = new WordIndex(), file = { path: 'late.ts', size: 5, version: 'v1', missing: false };
+  const refresh = (ticket, hosted) => index.refresh('late', ['late.ts'], ticket, [], null, null, [hosted]);
+  assert.deepEqual([...(await refresh(1, file)).leftOut()], [0]);
+  const view = await refresh(2, { ...file, bytes: Buffer.from('later') });
+  assert.deepEqual([[...view.leftOut()], view.holders(['later'])[0].files.length], [[], 1]);
+  // The words of a version that was read need no bytes again.
+  assert.equal((await refresh(3, file)).holders(['later'])[0].files.length, 1);
+});
+
+test('a file that could not be opened once is read by the next refresh', { skip: process.platform === 'win32' }, () => {
+  const script = `
+    const { openSync, closeSync } = require('node:fs'), { resolve } = require('node:path');
+    const { WordIndex } = require(resolve(process.env.TRACEDECAY_ENGINE_ADDON));
+    const index = new WordIndex(), refresh = ticket => index.refresh(process.argv[1], ['words.cjs'], ticket);
+    (async () => {
+      const held = [];
+      try { for (;;) held.push(openSync('/dev/null')); } catch {}
+      const refused = await refresh(1);
+      held.forEach(closeSync);
+      console.log(JSON.stringify([refused.leftOut().length, (await refresh(2)).leftOut().length]));
+    })();`;
+  const run = 'ulimit -n 100 && exec "$0" "$@"';
+  assert.equal(execFileSync('sh', ['-c', run, process.execPath, '-e', script, __dirname],
+    { encoding: 'utf8' }).trim(), '[1,0]');
+});
+
 test('word views are created only by refresh and hosted bytes must be Uint8Array', async () => {
   assert.throws(() => new WordView(), { message: 'Class contains no `constructor`, can not new it!' });
   const index = new WordIndex();
