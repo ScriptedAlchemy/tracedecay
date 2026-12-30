@@ -23,10 +23,9 @@ use crate::production::resolution_view::{
     FileSymbolsByNameV1, ResolutionFileFactsV1, ResolutionFileV1, SymbolsByNameV1,
     reserve_resolution_map, reserve_resolution_vec,
 };
+use crate::production::typescript_modules::TypeScriptModuleIndexV1;
 use crate::production::typescript_receivers::resolve_receiver_call;
-use crate::production::typescript_resolution::{
-    ImportBindingOutcomeV1, TypeScriptModuleIndexV1, unique_local_import,
-};
+use crate::production::typescript_resolution::{ImportBindingOutcomeV1, unique_local_import};
 
 /// Pin one descriptor registry to the languages this generation can actually
 /// index. The same registry instance shape is used by intake, generation
@@ -278,6 +277,7 @@ pub(super) fn resolution_hash_capacity(entries: usize) -> usize {
 /// cumulative live bytes in addition to the caller's retained files.
 pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
     files: &[T],
+    control: &dyn CodeIndexExecutionControlV1,
     retain_output: &mut dyn FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
     observe_file: &mut dyn FnMut() -> Result<(), CodeIndexProductionErrorV1>,
 ) -> Result<CrossFileResolutionV1, CodeIndexProductionErrorV1> {
@@ -294,7 +294,7 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
         })
     };
     let by_name = FileSymbolsByNameV1::new_charged(files, &mut charge)?;
-    let mut modules = ResolutionModulesV1::new_charged(files, &mut charge)?;
+    let mut modules = ResolutionModulesV1::new_charged(files, &mut charge, control)?;
     let index_bytes = retained;
     let mut edges = Vec::new();
     let mut gaps = Vec::new();
@@ -513,6 +513,7 @@ impl<'f, T: ResolutionFileV1> ResolutionModulesV1<'f, T> {
     pub(super) fn new_charged(
         files: &'f [T],
         charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
+        control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
         let modules = Self {
             files,
@@ -523,7 +524,10 @@ impl<'f, T: ResolutionFileV1> ResolutionModulesV1<'f, T> {
         };
         let mut needs_typescript = false;
         let mut needs_modules = false;
-        for file in files {
+        for (index, file) in files.iter().enumerate() {
+            if index.is_multiple_of(64) {
+                checkpoint(control)?;
+            }
             let facts = file.binding()?;
             needs_typescript |=
                 is_typescript_family(file.language()) && !facts.unresolved_references().is_empty();
@@ -532,7 +536,7 @@ impl<'f, T: ResolutionFileV1> ResolutionModulesV1<'f, T> {
                 || !facts.go_method_sets().is_empty();
         }
         if needs_typescript {
-            let index = TypeScriptModuleIndexV1::new_charged(files, charge)?;
+            let index = TypeScriptModuleIndexV1::new_charged(files, charge, control)?;
             let _ = modules.typescript.set(index);
         }
         if needs_modules {

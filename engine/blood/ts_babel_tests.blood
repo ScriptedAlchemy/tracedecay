@@ -1,0 +1,107 @@
+namespace engine
+
+priv fn assert_babel_mapping(script: str, source: str, output: str) {
+    let .Some(mapping) = ts_babel(script) else { assert false; return }
+    assert mapping.source == source
+    assert mapping.output == output
+}
+
+test "Babel maps the first literal compiler in a command chain" {
+    assert_babel_mapping("babel src -d .", "src", ".")
+    assert_babel_mapping("rm -rf webpack index.js; babel src -d .; echo done", "src", ".")
+    for script in [
+        "babel src --out-dir dist",
+        "babel --presets env src -d dist",
+        "babel src -d dist --copy-files",
+        "babel src -d dist && echo \"done\"",
+        "NODE_ENV=production ./node_modules/.bin/babel src --out-dir dist",
+        "npx babel src -d dist",
+        "npx -y babel src --out-dir dist",
+        "yarn babel src -d dist",
+        "echo 'ignored; babel fake -d wrong' && babel src -d dist",
+        "babel --help src -d fake || babel src -d dist | babel next -d other",
+        "_A2= B=x=y npx --yes --no-install babel -d dist src",
+        "echo ignored & bunx babel src -d dist",
+        "pnpm babel src -d dist",
+        "bun babel src -d dist",
+    ] {
+        assert_babel_mapping(script, "src", "dist")
+    }
+}
+
+test "Babel preserves Unicode paths and consumes option values" {
+    assert_babel_mapping("babel --copy-files --presets env café -d généré && echo \"done\"", "café", "généré")
+    assert_babel_mapping("babel\u{2003}src\t-d\n生成", "src", "生成")
+    for script in [
+        "babel src -d dist --source-maps --source-root .",
+        "babel src --source-maps inline -d dist",
+        "babel --source-maps inline src -d dist",
+        "babel -s 1 src -d dist",
+        "babel --compact auto src -d dist",
+        "babel src -d dist --compact --minified",
+        "babel src -d dist --watch --skip-initial-build",
+        "babel src -d dist --skip-initial-build -w",
+        "babel --source-maps both --compact false src -d dist",
+    ] {
+        assert_babel_mapping(script, "src", "dist")
+    }
+}
+
+test "Babel ignores other commands and refuses ambiguous shell syntax" {
+    for script in [
+        "BABEL_ENV=production yarn compile",
+        "echo babel src -d dist",
+        "printf babel src -d dist",
+        "echo babel src -d dist && echo still not a compiler",
+        "echo 'placeholder; babel src -d dist ;'",
+        "echo npx babel src -d dist",
+        "\"ignored\"babel src -d dist",
+        "babel 'other' src -d dist",
+        "babel src -d dist && echo 'unfinished",
+        "babel src -d dist > output.log",
+        "npx --help babel src -d dist",
+        "npx --call babel src -d dist",
+        "npx --version babel src -d dist",
+        "yarn -y babel src -d dist",
+        "2BAD=1 babel src -d dist",
+        "BAD-NAME=1 babel src -d dist",
+        "babel src -d dist && echo '$$HOME'",
+        "babel src -d dist; echo ok # comment",
+        "babel src -d dist; echo `pwd`",
+        "babel src -d dist; echo a\\ b",
+    ] {
+        assert ts_babel(script).is_none()
+    }
+}
+
+test "Babel refuses ambiguous directories, unknown options and incompatible flags" {
+    for script in [
+        "babel src lib -d dist",
+        "babel --unknown env src -d dist",
+        "babel --presets --copy-files src -d dist",
+        "babel src -d first -d second",
+        "babel src -d --copy-files",
+        "babel --source-maps inline -d dist",
+        "babel src -d dist --no-code",
+        "babel src -d dist --out-file-extension .mjs",
+        "babel src -o bundle.js",
+        "babel --compact auto -d dist",
+        "babel --source-maps src -d dist",
+        "babel --source-maps invalid src -d dist",
+        "babel --compact src -d dist",
+        "babel src -d dist --source-maps invalid",
+        "babel src -d dist --compact invalid",
+        "babel src -d dist --root .",
+        "babel src -d dist --copy-ignored",
+        "babel src -d dist --no-compact",
+        "babel src -d dist --skip-initial-build",
+        "babel src -d dist --verbose --quiet",
+        "babel src -d dist --compact inline",
+        "babel src -d dist --source-maps auto",
+        "babel src -d dist -V",
+        "babel src -d",
+        "babel src -d dist --plugins",
+    ] {
+        assert ts_babel(script).is_none()
+    }
+}

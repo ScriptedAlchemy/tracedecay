@@ -348,6 +348,47 @@ fn typescript_unresolved_calls_are_reported() {
     );
 }
 
+#[test]
+fn tsconfig_out_dir_prefers_the_longest_match_then_the_first_declaration() {
+    let root = tempfile::tempdir().expect("overlapping tsconfig outputs");
+    for (config, source, output) in [
+        ("tsconfig.base.json", "src", "dist"),
+        ("tsconfig.browser.json", "web", "dist/browser"),
+        ("tsconfig.legacy.json", "legacy", "dist/browser"),
+    ] {
+        std::fs::write(
+            root.path().join(config),
+            format!(r#"{{"compilerOptions":{{"rootDir":"{source}","outDir":"{output}"}}}}"#),
+        )
+        .expect("tsconfig");
+    }
+    for dir in ["src/browser", "web", "legacy"] {
+        let dir = root.path().join(dir);
+        std::fs::create_dir_all(&dir).expect("source directory");
+        std::fs::write(dir.join("view.ts"), "export function renderView() {}\n").expect("view");
+    }
+    std::fs::write(
+        root.path().join("app.ts"),
+        "import { renderView } from './dist/browser/view';\n\
+         export function main() { renderView(); }\n",
+    )
+    .expect("importer");
+
+    let generation = publish_fixture_tree(root.path(), "overlapping-tsconfig-outputs");
+    let target = symbol(&generation, "web/view.ts::renderView");
+    assert_eq!(
+        resolved_callers(&generation, &target),
+        BTreeMap::from([("app.ts::main".to_owned(), 1)])
+    );
+    for dir in ["src/browser", "legacy"] {
+        let decoy = symbol(&generation, &format!("{dir}/view.ts::renderView"));
+        assert!(
+            resolved_callers(&generation, &decoy).is_empty(),
+            "{dir}/view.ts must stay unbound"
+        );
+    }
+}
+
 /// webpack-external-import compiles with `babel src -d .`. A factory
 /// that `require`s the published path and `new`s the class must still
 /// bind while only the source tree is indexed.

@@ -9,9 +9,8 @@ use tracedecay_domain::RelationEdgeKindV1;
 
 use super::CodeIndexProductionErrorV1;
 use super::resolution_view::{ResolutionFileFactsV1, ResolutionFileV1, SymbolsByNameV1};
-use super::typescript_resolution::{
-    ImportBindingOutcomeV1, TypeScriptModuleIndexV1, unique_local_import,
-};
+use super::typescript_modules::TypeScriptModuleIndexV1;
+use super::typescript_resolution::{ImportBindingOutcomeV1, unique_local_import};
 use crate::chunks::CodeIndexUnresolvedReferenceV1;
 
 pub(super) fn receiver_at<'a>(

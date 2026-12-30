@@ -1,0 +1,94 @@
+namespace engine
+
+priv fn ts_parent(path: str) -> str {
+    let end = path.len()
+    while end > 0 {
+        end -= 1
+        if path.byte(end) == '/' { return path[0..end].clone() }
+    }
+    ""
+}
+
+priv fn ts_join(base: str, relative: str) -> str {
+    let parts = Vec.new<str>()
+    for part in base.split("/") {
+        if !part.is_empty() { parts.push(part.clone()) }
+    }
+    for part in relative.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            let count = parts.len()
+            if count > 0 { parts.truncate(count - 1) }
+        } else {
+            parts.push(part.clone())
+        }
+    }
+    std.text.join(parts, "/")
+}
+
+priv fn ts_extensions(sources: Map<str, u64>, stem: str, extensions: [str]) -> Option<u64> {
+    for extension in extensions {
+        if sources.lookup_str("${stem}.${extension}") is .Some(id) { return .Some(id) }
+    }
+    .None
+}
+
+priv fn ts_probe(modules: TsModules, candidate: str) -> Option<u64> {
+    if modules.sources.lookup_str(candidate) is .Some(id) { return .Some(id) }
+    for suffix in [".js", ".jsx", ".mjs", ".cjs"] {
+        if !candidate.ends_with(suffix) { continue }
+        let end = candidate.len() - suffix.len()
+        if end > 0 && candidate.byte(end - 1) == '/' { break }
+        if ts_extensions(modules.sources, candidate[0..end], ["ts", "tsx", "mts", "cts"]) is .Some(id) {
+            return .Some(id)
+        }
+        break
+    }
+    let extensions = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "d.ts"]
+    if ts_extensions(modules.sources, candidate, extensions) is .Some(id) { return .Some(id) }
+    let end = candidate.len()
+    while end > 0 && candidate.byte(end - 1) == '/' { end -= 1 }
+    let stem = if end == 0 { "index" } else { "${candidate[0..end]}/index" }
+    ts_extensions(modules.sources, stem, extensions)
+}
+
+priv fn ts_within(dir: str, path: str) -> bool {
+    dir.is_empty() || path == dir ||
+        (path.len() > dir.len() && path.starts_with(dir) && path.byte(dir.len()) == '/')
+}
+
+priv fn ts_declared_source(modules: TsModules, published: str) -> Option<u64> {
+    if modules.mappings.is_empty() { return .None }
+    // The deepest package containing the output also enforces every ancestor's boundary.
+    let boundary: u64 = 0
+    for pkg in modules.packages {
+        if pkg.dir.len() > boundary && ts_within(pkg.dir, published) { boundary = pkg.dir.len() }
+    }
+    for mapping in modules.mappings {
+        if !ts_within(mapping.output, published) || !ts_within(published[0..boundary], mapping.dir) {
+            continue
+        }
+        let start = mapping.output.len()
+        if start > 0 && start < published.len() { start += 1 }
+        let source = mapping.source.clone()
+        if start < published.len() {
+            if !source.is_empty() { source.push("/") }
+            source.push(published[start..published.len()])
+        }
+        if source != published && ts_probe(modules, source) is .Some(id) { return .Some(id) }
+    }
+    .None
+}
+
+priv fn ts_package_path(modules: TsModules, dir: str, entry: str) -> Option<u64> {
+    if ts_probe(modules, ts_join(dir, entry)) is .Some(id) { return .Some(id) }
+    let start: u64 = 0
+    while entry[start..entry.len()].starts_with("./") { start += 2 }
+    let slash = std.bytes.find_byte(entry, start, entry.len(), '/')
+    if slash == entry.len() { return .None }
+    match entry[start..slash] {
+        "dist" | "lib" | "build" | "out" | "es" | "esm" | "cjs" =>
+            ts_probe(modules, ts_join(ts_join(dir, "src"), entry[slash + 1..entry.len()].clone())),
+        _ => .None,
+    }
+}

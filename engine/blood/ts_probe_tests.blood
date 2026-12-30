@@ -1,0 +1,79 @@
+namespace engine
+
+test "TypeScript joins fold relative dots and clamp at the project root" {
+    assert ts_parent("package.json") == ""
+    assert ts_parent("a/b/c.ts") == "a/b"
+    assert ts_join("packages/app/src", "../foo.helpers") == "packages/app/foo.helpers"
+    assert ts_join("src", "./lib") == "src/lib"
+    assert ts_join("src", "../../escape") == "escape"
+    assert ts_join("", "./index") == "index"
+    assert ts_join("src", ts_join("manual/webpack", "../../webpack")) == "src/webpack"
+    assert ts_join("包//src/", "/./../组件//é") == "包/组件/é"
+}
+
+test "TypeScript resolves exact files before JS substitutions, appended extensions and directory indexes" {
+    let modules = ts_modules()
+    modules.sources.insert("ui/index.ts", 0)
+    modules.sources.insert("ui.d.ts", 1)
+    modules.sources.insert("ui.js.ts", 2)
+    modules.sources.insert("ui.tsx", 3)
+    modules.sources.insert("ui.ts", 4)
+    assert ts_probe(modules, "ui") == .Some(4)
+    assert ts_probe(modules, "ui///") == .Some(0)
+    for path in ["ui.js", "ui.jsx", "ui.mjs", "ui.cjs"] {
+        assert ts_probe(modules, path) == .Some(4)
+    }
+    modules.sources.insert("ui.js", 5)
+    assert ts_probe(modules, "ui.js") == .Some(5)
+    modules.sources.insert("dir/.ts", 6)
+    assert ts_probe(modules, "dir/.js") == .None
+    modules.sources.insert("index.d.ts", 7)
+    assert ts_probe(modules, "") == .Some(7)
+}
+
+test "only a declared compile mapping rewrites missing relative imports" {
+    let modules = ts_modules()
+    modules.sources.insert("src/webpack.ts", 0)
+    modules.sources.insert("src/foo.ts", 1)
+    modules.sources.insert("src/index.ts", 2)
+    modules.sources.insert("src/ant.ts", 3)
+    assert ts_resolve_path(modules, "main.ts", "./webpack") == TS_UNRESOLVED
+    ts_add_mapping(mut modules, "", "src", "./dist")
+    assert ts_resolve_path(modules, "main.ts", "./dist/foo") == 1
+    assert ts_resolve_path(modules, "main.ts", "./dist") == 2
+    assert ts_resolve_path(modules, "main.ts", "./foo") == TS_UNRESOLVED
+    assert ts_resolve_path(modules, "main.ts", "./distant") == TS_UNRESOLVED
+    ts_add_mapping(mut modules, "", "src", ".")
+    assert ts_resolve_path(modules, "manual/webpack/run.ts", "../../webpack") == 0
+    modules.sources.insert("webpack.js", 4)
+    assert ts_resolve_path(modules, "main.ts", "./webpack") == 4
+}
+
+test "a nested package owns its output even when an ancestor or sibling emits to the same tree" {
+    let modules = ts_modules()
+    modules.sources.insert("src/p/lib.ts", 0)
+    modules.sources.insert("src/peer/lib.ts", 1)
+    modules.sources.insert("pkg/src/p/lib.ts", 2)
+    modules.sources.insert("p/src/lib.ts", 3)
+    ts_add_package(mut modules, "", [])
+    ts_add_package(mut modules, "p", [])
+    ts_add_package(mut modules, "pkg", [])
+    ts_add_mapping(mut modules, "", "src", ".")
+    ts_add_mapping(mut modules, "pkg", "src", "..")
+    assert ts_resolve_path(modules, "main.ts", "./p/lib") == TS_UNRESOLVED
+    assert ts_resolve_path(modules, "main.ts", "./peer/lib") == 1
+    ts_add_mapping(mut modules, "p/compiler", "../src", "..")
+    assert ts_resolve_path(modules, "main.ts", "./p/lib") == 3
+}
+
+test "published package entries prefer indexed outputs and only known output directories fall back to src" {
+    let modules = ts_modules()
+    modules.sources.insert("pkg/src/库.ts", 0)
+    for dir in ["dist", "lib", "build", "out", "es", "esm", "cjs"] {
+        assert ts_package_path(modules, "pkg", "././${dir}/库.js") == .Some(0)
+    }
+    assert ts_package_path(modules, "pkg", "vendor/库.js") == .None
+    assert ts_package_path(modules, "pkg", "库.js") == .None
+    modules.sources.insert("pkg/lib/库.js", 1)
+    assert ts_package_path(modules, "pkg", "lib/库.js") == .Some(1)
+}

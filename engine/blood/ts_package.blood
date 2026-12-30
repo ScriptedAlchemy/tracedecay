@@ -1,0 +1,66 @@
+namespace engine
+
+priv fn ts_add_package(mut modules: TsModules, dir: str, settings: [TsSetting]) {
+    let package = TsPackage { dir: dir.clone(), entries: Vec.new(), exports: Vec.new() }
+    for setting in settings {
+        match setting.kind {
+            1 => {
+                let duplicate = modules.named.contains(setting.value)
+                let index = modules.packages.len()
+                modules.named.insert(setting.value.clone(), if duplicate { .None } else { .Some(index) })
+            },
+            2 => package.entries.push(setting.value.clone()),
+            3 | 0 => {
+                if setting.kind == 3 {
+                    package.exports.push(TsPattern { pattern: setting.key.clone(), targets: Vec.new() })
+                }
+                let last = package.exports.len() - 1
+                package.exports[last].targets.push(setting.value.clone())
+            },
+            4 => {
+                if ts_babel(setting.value) is .Some(build) {
+                    ts_add_mapping(mut modules, dir, build.source, build.output)
+                }
+            },
+            _ => {},
+        }
+    }
+    modules.packages.push(move package)
+}
+
+priv fn ts_resolve_package(modules: TsModules, package: TsPackage, subpath: str) -> Option<u64> {
+    if subpath.is_empty() {
+        for entry in package.entries {
+            if ts_package_path(modules, package.dir, entry) is .Some(found) { return .Some(found) }
+        }
+        if ts_probe(modules, package.dir) is .Some(found) { return .Some(found) }
+        return ts_probe(modules, ts_join(package.dir, "src"))
+    }
+
+    let key = "./$subpath"
+    for rule in package.exports {
+        let .Some(matched) = ts_capture(rule.pattern, key) else { continue }
+        for target in rule.targets {
+            let entry = ts_substitute(target, matched)
+            if ts_package_path(modules, package.dir, entry) is .Some(found) { return .Some(found) }
+        }
+    }
+    if ts_probe(modules, ts_join(package.dir, subpath)) is .Some(found) { return .Some(found) }
+    ts_probe(modules, ts_join(ts_join(package.dir, "src"), subpath))
+}
+
+priv fn ts_workspace(modules: TsModules, specifier: str, mut project: bool) -> Option<u64> {
+    let end = specifier.len()
+    loop {
+        let candidate = modules.named.lookup_str(specifier[0..end]) ?? .None
+        if candidate is .Some(index) {
+            project = true
+            while end < specifier.len() && specifier.byte(end) == '/' { end += 1 }
+            return ts_resolve_package(modules, modules.packages[index], specifier[end..specifier.len()])
+        }
+        while end > 0 && specifier.byte(end - 1) != '/' { end -= 1 }
+        if end == 0 { break }
+        end -= 1
+    }
+    .None
+}

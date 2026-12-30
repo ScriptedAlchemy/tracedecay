@@ -33,7 +33,7 @@ use super::resolution_view::{
     ResolutionFileFactsV1, ResolutionFileV1, reserve_resolution_map, reserve_resolution_set,
     reserve_resolution_vec,
 };
-use super::typescript_resolution::{ImportBindingOutcomeV1, join_normalized, split_parent};
+use super::typescript_resolution::ImportBindingOutcomeV1;
 use crate::chunks::relation_target_kind_is_compatible;
 use crate::chunks::{CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1};
 use crate::lineage::LineageSymbolRecordV1;
@@ -1217,4 +1217,53 @@ fn identifier_path<'n>(name: &'n str, separators: &[&str]) -> Option<Vec<&'n str
                 && body.chars().all(|c| c.is_alphanumeric() || c == '_')
         })
         .then_some(segments)
+}
+
+/// `(parent directory, file name)` of a project-relative path; the root's
+/// parent is `""`.
+pub(super) fn split_parent(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+/// `base/relative` with `.` and `..` segments folded; a path that would climb
+/// above the project root stays clamped at the root, so it can never name a
+/// file outside the indexed set.
+fn join_normalized(base: &str, relative: &str) -> String {
+    let mut segments: Vec<&str> = base.split('/').filter(|part| !part.is_empty()).collect();
+    for part in relative.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            part => segments.push(part),
+        }
+    }
+    segments.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{join_normalized, split_parent};
+
+    #[test]
+    fn join_normalized_folds_dots_and_clamps_at_the_root() {
+        assert_eq!(
+            join_normalized("packages/app/src", "../foo.helpers"),
+            "packages/app/foo.helpers"
+        );
+        assert_eq!(join_normalized("src", "./lib"), "src/lib");
+        assert_eq!(join_normalized("src", "../../escape"), "escape");
+        assert_eq!(join_normalized("", "./index"), "index");
+        assert_eq!(
+            join_normalized("src", &join_normalized("manual/webpack", "../../webpack")),
+            "src/webpack"
+        );
+    }
+
+    #[test]
+    fn split_parent_treats_root_files_as_children_of_the_empty_directory() {
+        assert_eq!(split_parent("package.json"), ("", "package.json"));
+        assert_eq!(split_parent("a/b/c.ts"), ("a/b", "c.ts"));
+    }
 }

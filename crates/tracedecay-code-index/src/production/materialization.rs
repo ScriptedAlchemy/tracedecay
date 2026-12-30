@@ -316,6 +316,7 @@ impl Builder<'_> {
         let mut completed = 0;
         self.resolved = Some(resolve_cross_file_references_charged(
             files,
+            control,
             &mut |bytes| memory.resize(ledger.retained.saturating_add(bytes)),
             &mut || {
                 checkpoint(control)?;
@@ -350,9 +351,13 @@ impl Builder<'_> {
         let edges = &staged(self.relations.as_ref())?.edges;
         let memory = &mut self.memory;
         let gaps = std::mem::take(&mut staged(self.resolved.as_mut())?.gaps);
-        let rows = unresolved_calls_for_edges_charged(ledger.files(), edges, gaps, &mut |bytes| {
-            memory.resize(ledger.retained.saturating_add(bytes))
-        })?;
+        let rows = unresolved_calls_for_edges_charged(
+            ledger.files(),
+            edges,
+            gaps,
+            self.input.control,
+            &mut |bytes| memory.resize(ledger.retained.saturating_add(bytes)),
+        )?;
         let cost = Cost::table(&rows, resident_bytes::unresolved_heap_bytes);
         self.call_rows = rows;
         Ok(cost)

@@ -168,6 +168,14 @@ call remains at that caller and span. The host supplies the shared sealing
 predicates, validates the returned ordinals and receiver mask, and binds
 the canonical identities before modifying any type rows.
 
+[TypeScript module resolution](ts_modules.blood) builds one source and
+package index per batch of distinct importer and specifier pairs. Blood
+checks relative paths, inherited compiler aliases, workspace packages
+and base URLs. Declared TypeScript and Babel output directories map back
+to source in longest-prefix order. The host decodes JSON, supplies the
+sealed file ordinals and preserves the distinction between an external
+dependency and a missing project target.
+
 [Go interface satisfaction](go_seal.blood) runs over the generation's
 bound method sets. Blood qualifies type tokens by package, expands interface
 embeddings and walks promoted selectors by depth. Multiple paths to a shared

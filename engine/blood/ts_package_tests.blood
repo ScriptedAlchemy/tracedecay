@@ -1,0 +1,74 @@
+namespace engine
+
+test "TypeScript selects the longest unique package prefix and keeps duplicate names ambiguous" {
+    let modules = ts_modules()
+    ts_add_package(mut modules, "outer", [TsSetting { kind: 1, key: "", value: "pkg" }])
+    modules.sources.insert("outer/ui/button.ts", 0)
+    modules.sources.insert("outer/ui/missing.ts", 1)
+    modules.sources.insert("inner/button.ts", 2)
+    let name = [TsSetting { kind: 1, key: "", value: "pkg/ui" }]
+    ts_add_package(mut modules, "inner", name)
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == 2
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/missing") == TS_UNRESOLVED
+    assert ts_resolve_path(modules, "app.ts", "pkg-extra") == TS_EXTERNAL
+    ts_add_package(mut modules, "another", name)
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == 0
+    ts_add_package(mut modules, "second", [TsSetting { kind: 1, key: "", value: "pkg" }])
+    ts_add_package(mut modules, "third", [TsSetting { kind: 1, key: "", value: "pkg" }])
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == TS_EXTERNAL
+}
+
+test "TypeScript tries each package entry and its source before later entries and directory indexes" {
+    let modules = ts_modules()
+    ts_add_package(mut modules, "lib", [
+        TsSetting { kind: 1, key: "", value: "@local/lib" },
+        TsSetting { kind: 2, key: "", value: "./absent.js" },
+        TsSetting { kind: 2, key: "", value: "./dist/entry.js" },
+        TsSetting { kind: 2, key: "", value: "./main.js" },
+    ])
+    modules.sources.insert("lib/src/index.ts", 0)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib") == 0
+    modules.sources.insert("lib/index.ts", 1)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/") == 1
+    modules.sources.insert("lib/main.ts", 2)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib") == 2
+    modules.sources.insert("lib/src/entry.ts", 3)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib") == 3
+    modules.sources.insert("lib/dist/entry.js", 4)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib") == 4
+}
+
+test "TypeScript package exports expand exact and wildcard targets before direct and src subpaths" {
+    let modules = ts_modules()
+    ts_add_package(mut modules, "lib", [
+        TsSetting { kind: 1, key: "", value: "@local/lib" },
+        TsSetting { kind: 3, key: "./api", value: "./missing.js" },
+        TsSetting { kind: 0, key: "", value: "./public*.js" },
+        TsSetting { kind: 0, key: "", value: "./alternate.js" },
+        TsSetting { kind: 3, key: "./ui/*.js", value: "./missing/*.js" },
+        TsSetting { kind: 0, key: "", value: "./dist/*/render-*.js" },
+    ])
+    modules.sources.insert("lib/api.ts", 0)
+    modules.sources.insert("lib/alternate.ts", 2)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/api") == 2
+    modules.sources.insert("lib/public.ts", 1)
+    modules.sources.insert("lib/src/café/render-café.ts", 3)
+    modules.sources.insert("lib/src/util.ts", 4)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib//api") == 1
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/café.js") == 3
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/café") == TS_UNRESOLVED
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/util") == 4
+    modules.sources.insert("lib/util.ts", 5)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/util") == 5
+}
+
+test "TypeScript honors Babel output from unnamed packages and their nested package boundaries" {
+    let modules = ts_modules()
+    ts_add_package(mut modules, "app", [TsSetting { kind: 4, key: "", value: "babel src -d ." }])
+    modules.sources.insert("app/src/util.ts", 0)
+    modules.sources.insert("app/src/nested/util.ts", 1)
+    assert ts_resolve_path(modules, "app/main.ts", "./util.js") == 0
+    assert ts_resolve_path(modules, "app/main.ts", "./nested/util.js") == 1
+    ts_add_package(mut modules, "app/nested", [])
+    assert ts_resolve_path(modules, "app/main.ts", "./nested/util.js") == TS_UNRESOLVED
+}

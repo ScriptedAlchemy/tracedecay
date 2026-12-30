@@ -1,0 +1,98 @@
+namespace engine
+
+priv fn ts_add_config(mut modules: TsModules, dir: str, settings: [TsSetting]) {
+    let id = modules.directories.lookup_str(dir) ?? modules.configs.len()
+    if id == modules.configs.len() {
+        modules.directories.insert(dir.clone(), id)
+        modules.configs.push(TsConfig { parents: Vec.new(), aliases: Vec.new(), base: .None })
+    }
+
+    let alias_base = dir.clone()
+    let source: Option<str> = .None
+    let output: Option<str> = .None
+    let emits = true
+    for setting in settings {
+        match setting.kind {
+            5 if setting.value.starts_with(".") =>
+                modules.configs[id].parents.push(ts_parent(ts_join(dir, setting.value))),
+            6 => {
+                // Aliases use their file's baseUrl. Bare imports use the directory's first baseUrl.
+                alias_base = ts_join(dir, setting.value)
+                if modules.configs[id].base.is_none() { modules.configs[id].base = .Some(alias_base.clone()) }
+            },
+            8 => source = .Some(setting.value.clone()),
+            9 => output = .Some(setting.value.clone()),
+            10 | 11 => emits = false,
+            _ => {},
+        }
+    }
+    if emits && source is .Some(root) && output is .Some(out) {
+        ts_add_mapping(mut modules, dir, root, out)
+    }
+
+    for setting in settings {
+        if setting.kind != 7 && setting.kind != 0 { continue }
+        if setting.kind == 7 {
+            modules.configs[id].aliases.push(TsPattern { pattern: setting.key.clone(), targets: Vec.new() })
+        }
+        let last = modules.configs[id].aliases.len() - 1
+        modules.configs[id].aliases[last].targets.push(ts_join(alias_base, setting.value))
+    }
+}
+
+priv fn ts_nearest(modules: TsModules, dir: str) -> Option<u64> {
+    let end = dir.len()
+    loop {
+        if modules.directories.lookup_str(dir[0..end]) is .Some(id) { return .Some(id) }
+        if end == 0 { break }
+        while end > 0 && dir.byte(end - 1) != '/' { end -= 1 }
+        if end > 0 { end -= 1 }
+    }
+    .None
+}
+
+priv fn ts_search_configs(modules: TsModules, config: u64, probe: TsConfig -> Option<u64>) -> Option<u64> {
+    if modules.configs[config].parents.is_empty() { return probe(modules.configs[config]) }
+    let pending: Vec<u64> = [config]
+    let visited = Set.new<u64>()
+    loop {
+        let id = pending.pop() catch { std.NotFound { .. } => break, }
+        if !visited.insert(id) { continue }
+        if probe(modules.configs[id]) is .Some(found) { return .Some(found) }
+        let remaining = modules.configs[id].parents.len()
+        while remaining > 0 {
+            remaining -= 1
+            if modules.directories.lookup_str(modules.configs[id].parents[remaining]) is .Some(parent) {
+                pending.push(parent)
+            }
+        }
+    }
+    .None
+}
+
+priv fn ts_alias(modules: TsModules, config: u64, specifier: str, mut project: bool) -> Option<u64> {
+    ts_search_configs(modules, config) { current =>
+        for rule in current.aliases {
+            if rule.pattern.contains("*") {
+                let .Some(matched) = ts_capture(rule.pattern, specifier) else { continue }
+                for target in rule.targets {
+                    project = true
+                    if ts_probe(modules, ts_substitute(target, matched)) is .Some(found) { return .Some(found) }
+                }
+            } else if rule.pattern == specifier {
+                for target in rule.targets {
+                    project = true
+                    if ts_probe(modules, target) is .Some(found) { return .Some(found) }
+                }
+            }
+        }
+        .None
+    }
+}
+
+priv fn ts_base(modules: TsModules, config: u64, specifier: str) -> Option<u64> {
+    ts_search_configs(modules, config) { current =>
+        if current.base is .Some(base) { ts_probe(modules, ts_join(base, specifier)) }
+        else { .None }
+    }
+}

@@ -12,8 +12,8 @@ use crate::chunks::{
     typescript_family_path,
 };
 
-use super::CodeIndexProductionErrorV1;
 use super::resolution_view::{FileSymbolsByNameV1, ResolutionFileV1, ResolutionMemoryChangeV1};
+use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1};
 
 const CALL_REFERENCE_CALL: u64 = 1;
 const CALL_REFERENCE_CANDIDATE: u64 = 2;
@@ -336,6 +336,7 @@ pub(super) fn unresolved_calls_for_edges_charged<T: ResolutionFileV1>(
     files: &[T],
     edges: &[CanonicalRelationEdgeV1],
     mut calls: Vec<CodeIndexUnresolvedReferenceV1>,
+    control: &dyn CodeIndexExecutionControlV1,
     retain: &mut dyn FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
 ) -> Result<Vec<CodeIndexUnresolvedReferenceV1>, CodeIndexProductionErrorV1> {
     let mut call_heaps =
@@ -356,7 +357,8 @@ pub(super) fn unresolved_calls_for_edges_charged<T: ResolutionFileV1>(
         })
     };
     let by_name = FileSymbolsByNameV1::new_charged(files, &mut charge)?;
-    let mut modules = super::helpers::ResolutionModulesV1::new_charged(files, &mut charge)?;
+    let mut modules =
+        super::helpers::ResolutionModulesV1::new_charged(files, &mut charge, control)?;
     let mut owners = HashMap::new();
     for (index, file) in files.iter().enumerate() {
         for symbol in file.binding()?.symbols() {

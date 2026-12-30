@@ -1,0 +1,125 @@
+namespace engine
+
+priv fn ts_babel(script: str) -> Option<TsCompile> {
+    let first: Option<TsCompile> = .None
+    let quote: u8 = 0
+    let start: u64 = 0
+    for i in 0..script.len() {
+        let byte = script.byte(i)
+        // Shell interpretation or an unfinished quote invalidates even an earlier match.
+        if byte == '`' || byte == '\\' || byte == '$' || byte == '#' { return .None }
+        if quote != 0 {
+            if byte == quote { quote = 0 }
+        } else if byte == '\'' || byte == '"' {
+            quote = byte
+        } else if byte == ';' || byte == '&' || byte == '|' {
+            if first.is_none() && start < i { first = babel_command(script[start..i]) }
+            start = i + 1
+        }
+    }
+    if quote != 0 { return .None }
+    if first.is_some() { return first }
+    babel_command(script[start..script.len()])
+}
+
+priv fn babel_assignment(word: str) -> bool {
+    for i in 0..word.len() {
+        let byte = word.byte(i)
+        if byte == '=' { return i > 0 }
+        if byte != '_' && !grammar_alnum(byte) { return false }
+        if i == 0 && std.text.is_ascii_digit(byte) { return false }
+    }
+    false
+}
+
+priv fn babel_command(command: str) -> Option<TsCompile> {
+    let words = Vec.new<str>()
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < command.len() {
+        let pos = at
+        let byte = command.byte(at)
+        if byte == '\'' || byte == '"' || byte == '<' || byte == '>' || byte == '(' || byte == ')' {
+            return .None
+        }
+        at += 1
+        while at < command.len() && grammar_tail(command.byte(at)) { at += 1 }
+        if std.text.is_whitespace(std.text.decode_char(command, pos).c) {
+            if start < pos { words.push(command[start..pos].clone()) }
+            start = at
+        }
+    }
+    if start < at { words.push(command[start..at].clone()) }
+
+    let i: u64 = 0
+    while i < words.len() && babel_assignment(words[i]) { i += 1 }
+    if i == words.len() { return .None }
+    match words[i] {
+        "npx" | "yarn" | "pnpm" | "bun" | "bunx" => {
+            let npx = words[i] == "npx"
+            i += 1
+            while i < words.len() && words[i].starts_with("-") {
+                if !npx || (words[i] != "-y" && words[i] != "--yes" && words[i] != "--no-install") {
+                    return .None
+                }
+                i += 1
+            }
+        },
+        _ => (),
+    }
+    if i == words.len() || (words[i] != "babel" && !words[i].ends_with("/babel")) { return .None }
+    babel_options(words, i + 1)
+}
+
+priv fn babel_options(args: [str], start: u64) -> Option<TsCompile> {
+    let source = ""
+    let output = ""
+    let watch = false
+    let skip_initial = false
+    let verbose = false
+    let quiet = false
+    let i = start
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        match arg {
+            "-d" | "--out-dir" => {
+                if !output.is_empty() || i == args.len() || args[i].starts_with("-") { return .None }
+                output = args[i].clone()
+                i += 1
+            },
+            "--source-maps" | "-s" | "--compact" => {
+                // Commander consumes a following positional word even for optional values.
+                if i < args.len() && !args[i].starts_with("-") {
+                    match args[i] {
+                        "true" | "false" | "1" | "0" => (),
+                        "auto" if arg == "--compact" => (),
+                        "inline" | "both" if arg != "--compact" => (),
+                        _ => return .None,
+                    }
+                    i += 1
+                }
+            },
+            "--presets" | "--plugins" | "--extensions" | "-x" | "--ignore" | "--only" |
+            "--config-file" | "--env-name" | "--root-mode" | "--source-map-target" |
+            "--source-file-name" | "--source-root" | "--filename" => {
+                if i == args.len() || args[i].starts_with("-") { return .None }
+                i += 1
+            },
+            "--watch" | "-w" => { watch = true },
+            "--skip-initial-build" => { skip_initial = true },
+            "--verbose" => { verbose = true },
+            "--quiet" => { quiet = true },
+            "--copy-files" | "-D" | "--no-copy-ignored" | "--no-babelrc" |
+            "--delete-dir-on-start" | "--minified" => (),
+            _ => {
+                if arg.starts_with("-") || !source.is_empty() { return .None }
+                source = arg.clone()
+            },
+        }
+    }
+    if source.is_empty() || output.is_empty() || (skip_initial && !watch) || (verbose && quiet) {
+        return .None
+    }
+    .Some(TsCompile { source: move source, output: move output })
+}

@@ -64,12 +64,16 @@ mod materialization;
 mod module_resolution;
 mod records;
 mod resolution_view;
+mod typescript_modules;
 mod typescript_receivers;
 mod typescript_resolution;
 pub use helpers::generation_language_revisions_are_current;
 use helpers::*;
 use materialization::Materialization;
 pub(crate) use records::Records;
+use resolution_view::ResolutionFileV1;
+use typescript_modules::{ModuleTargetV1, TypeScriptModuleIndexV1};
+use typescript_resolution::ImportBindingOutcomeV1;
 mod ignored_sources;
 use ignored_sources::IgnoredSourceRosterV1;
 pub use ignored_sources::{
@@ -919,13 +923,8 @@ impl CodeIndexPublishedGenerationV1 {
         impl Iterator<Item = Result<Option<ResolvedImport<'a>>, CodeIndexProductionErrorV1>>,
         CodeIndexProductionErrorV1,
     > {
-        use resolution_view::ResolutionFileV1;
-        use typescript_resolution::{
-            ImportBindingOutcomeV1, ModuleTargetV1, TypeScriptModuleIndexV1,
-        };
-
         checkpoint(control)?;
-        let modules = TypeScriptModuleIndexV1::new(&self.files)?;
+        let modules = TypeScriptModuleIndexV1::new_charged(&self.files, &mut |_| Ok(()), control)?;
         let names = resolution_view::FileSymbolsByNameV1::new(&self.files)?;
         let files = self
             .files
@@ -972,7 +971,7 @@ impl CodeIndexPublishedGenerationV1 {
                 return Ok(None);
             }
             let ModuleTargetV1::File(index) =
-                modules.resolve_specifier(&binding.logical_path, &binding.module_specifier)
+                modules.resolve_specifier(&binding.logical_path, &binding.module_specifier)?
             else {
                 return Ok(Some(ResolvedImport {
                     path: None,

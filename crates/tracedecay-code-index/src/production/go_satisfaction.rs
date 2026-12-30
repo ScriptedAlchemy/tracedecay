@@ -12,12 +12,11 @@ use crate::chunks::{CodeIndexGoMethodSetRowV1, CodeIndexUnresolvedReferenceV1};
 use crate::lineage::LineageSymbolRecordV1;
 
 use super::CodeIndexProductionErrorV1;
-use super::module_resolution::ModuleImportIndexV1;
+use super::module_resolution::{ModuleImportIndexV1, split_parent};
 use super::resident_bytes::edge_endpoint_heap_bytes;
 use super::resolution_view::{
     ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_map, reserve_resolution_vec,
 };
-use super::typescript_resolution::split_parent;
 
 #[derive(Default)]
 pub(super) struct GoSatisfactionV1 {
