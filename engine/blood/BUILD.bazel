@@ -16,6 +16,16 @@ alias(
     }),
 )
 
+filegroup(
+    name = "production",
+    srcs = glob(["*.blood"], exclude = ["*_tests.blood"]),
+)
+
+filegroup(
+    name = "tests",
+    srcs = glob(["*_tests.blood"]),
+)
+
 _STAGE = """
     root=$$PWD
     if command -v clang-18 >/dev/null; then export BLOOD_CC=$$(command -v clang-18); fi
@@ -27,16 +37,34 @@ _STAGE = """
     trap 'rm -rf "$$HOME"' EXIT
     mkdir -p "$$HOME/src/pkg/verify" "$$HOME/src/pkg/engine"
     cp $(locations @blood_verify//:sources) "$$HOME/src/pkg/verify/"
+    cp $(locations :production) "$$HOME/src/pkg/engine/"
+"""
+
+# Both archive formats use the same host compiler checks. Test-only edits
+# rerun verification without invalidating either archive's production inputs.
+genrule(
+    name = "verified_workspace",
+    srcs = [":production", ":tests", "blood-lint.json", "@blood_verify//:sources"],
+    tools = [":toolchain"],
+    outs = ["workspace.blood"],
+    cmd = _STAGE + """
+    cp $(locations :tests) "$$HOME/src/pkg/engine/"
     cp $(location blood-lint.json) "$$HOME/src/"
-    cp $$(dirname $(location package.blood))/*.blood "$$HOME/src/pkg/engine/"
     echo 'Workspace { members: ["pkg/engine", "pkg/verify"] }' > "$$HOME/src/workspace.blood"
     cd "$$HOME/src/pkg/engine"
     "$$compiler" check
     "$$compiler" lint engine
     "$$compiler" test --release --engine native engine
-"""
+    mv "$$HOME/src/workspace.blood" "$$root/$@"
+    """,
+)
 
-_SOURCES = glob(["*.blood"]) + ["blood-lint.json", "@blood_verify//:sources"]
+_SOURCES = [":production", ":verified_workspace", "@blood_verify//:sources"]
+
+_RELEASE = _STAGE + """
+    cp $(location :verified_workspace) "$$HOME/src/workspace.blood"
+    cd "$$HOME/src/pkg/engine"
+"""
 
 alias(
     name = "archive",
@@ -52,7 +80,7 @@ genrule(
     srcs = _SOURCES,
     tools = [":toolchain"],
     outs = ["libengine.a", "engine.h"],
-    cmd = _STAGE + """
+    cmd = _RELEASE + """
     "$$compiler" build engine --release --emit staticlib --emit-header "$$root/$(location engine.h)" -o "$$root/$(location libengine.a)"
     """,
 )
@@ -65,7 +93,7 @@ genrule(
     srcs = _SOURCES,
     tools = [":toolchain"],
     outs = ["engine.lib"],
-    cmd = _STAGE + """
+    cmd = _RELEASE + """
     "$$compiler" build engine --release --emit-ir --cdylib --target x86_64-pc-windows-msvc -o "$$HOME/ir"
     cd "$$HOME/ir"
     cc=$${BLOOD_CC:-clang}

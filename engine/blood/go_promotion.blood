@@ -1,0 +1,98 @@
+namespace engine
+
+@derive(Copy)
+priv enum GoReached { Named(u64), Interface(u64), Error, Unknown }
+
+priv fn go_reach(world: GoWorld, expansions: [GoExpansion], embed: GoEmbed) -> GoReached {
+    if embed.builtin { return .Error }
+    if embed.owner == std.u64.MAX { return .Unknown }
+    let target = embed.owner
+    if world.owners[target].sites.len() == 1 && world.owners[target].interfaces.is_empty() { return .Named(target) }
+    if world.owners[target].sites.is_empty() && world.owners[target].interfaces.len() == 1 {
+        let index = world.owners[target].interfaces[0]
+        if expansions[index].reason.is_none() { return .Interface(index) }
+    }
+    .Unknown
+}
+
+@derive(Copy)
+priv struct GoPath { owner: u64, multiple: bool }
+
+@derive(Copy)
+priv enum GoSelection { Method(u64), Generic, Blocked }
+
+priv fn go_offer(world: GoWorld, mut found: Map<u64, GoSelection>, method: u64, generic: bool, multiple: bool) {
+    let selector = world.methods[method].selector
+    let selection: GoSelection = if multiple || found.contains(selector) { .Blocked }
+        else if generic { .Generic }
+        else { .Method(method) }
+    found.insert(selector, selection)
+}
+
+priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> GoEffective {
+    let result = GoEffective { methods: Set.new(), loose: Set.new(), open: false, reason: .None }
+    let decided = Set.new<u64>()
+    let walked = Set.new<u64>()
+    let level: Vec<GoPath> = [GoPath { owner, multiple: false }]
+    let found = Map.new<u64, GoSelection>()
+    while !level.is_empty() || found.len() != 0 {
+        // Unknown embeddings can compete only at the next depth and below.
+        let open_here = result.open
+        let next = Map.new<u64, bool>()
+        let interfaces = Map.new<u64, bool>()
+        let promoted = Map.new<u64, GoSelection>()
+        // Mark a whole level together so peer paths to the next owner still tie.
+        for path in level { walked.insert(path.owner) }
+        for path in level {
+            let named = path.owner
+            for embed in world.owners[named].promotes {
+                match go_reach(world, expansions, embed) {
+                    .Named(inner) => {
+                        if !walked.contains(inner) {
+                            let multiple = path.multiple || next.contains(inner)
+                            next.insert(inner, multiple)
+                        }
+                    },
+                    .Interface(index) => {
+                        let multiple = path.multiple || interfaces.contains(index)
+                        interfaces.insert(index, multiple)
+                    },
+                    .Error => go_offer(world, mut promoted, world.error_method, false, path.multiple),
+                    .Unknown => {
+                        result.open = true
+                        if result.reason.is_none() { result.reason = .Some(embed.text.clone()) }
+                    },
+                }
+            }
+            for field in world.owners[named].fields { found.insert(field, .Blocked) }
+            world.owners[named].own.for_each { method, generic =>
+                if generic && result.reason.is_none() { result.reason = .Some(world.owners[named].key.name.clone()) }
+                go_offer(world, mut found, method, generic, path.multiple)
+            }
+        }
+        // Walk a shared interface once per depth, preserving ambiguity across paths.
+        interfaces.for_each { index, multiple =>
+            for method in expansions[index].methods {
+                go_offer(world, mut promoted, method, false, multiple)
+            }
+        }
+        found.for_each { selector, selection =>
+            if decided.insert(selector) {
+                if open_here || (selection is .Generic) {
+                    let _ = result.loose.insert(selector)
+                } else if selection is .Method(method) {
+                    let _ = result.methods.insert(method)
+                }
+            }
+        }
+        found = move promoted
+        level.clear()
+        next.for_each { inner, multiple => level.push(GoPath { owner: inner, multiple }) }
+        level.sort_by { a, b =>
+            if a.owner == b.owner { .Equal }
+            else if go_owner_before(world, a.owner, b.owner) { .Less }
+            else { .Greater }
+        }
+    }
+    result
+}

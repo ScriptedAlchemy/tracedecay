@@ -1,0 +1,100 @@
+namespace engine
+
+@derive(Eq, Hash)
+priv struct GoSelectorKey { name: str, scope: Option<str> }
+
+@derive(Eq, Hash)
+priv struct GoMethodKey { selector: u64, params: u64, types: Vec<str> }
+
+priv struct GoKeys {
+    selectors: Map<GoSelectorKey, u64>
+    methods: Map<GoMethodKey, u64>
+}
+
+priv fn go_keys() -> GoKeys {
+    GoKeys { selectors: Map.new(), methods: Map.new() }
+}
+
+priv fn go_selector(mut keys: GoKeys, scope: str, name: str, exported: bool) -> u64 {
+    let package: Option<str> = if exported { .None } else { .Some(scope.clone()) }
+    let key = GoSelectorKey { name: name.clone(), scope: move package }
+    if keys.selectors.lookup(key) is .Some(id) { return id }
+    let id = keys.selectors.len()
+    keys.selectors.insert(move key, id)
+    id
+}
+
+priv const GO_PROJECT_TYPE: str = "\u{1f}d:"
+
+priv fn go_push_type_name(mut qualified: str, prefix: str, path: str, name: str) {
+    qualified.push(prefix)
+    qualified.push(path)
+    qualified.push("#")
+    qualified.push(name)
+    qualified.push("\u{1f}")
+}
+
+priv fn go_qualify(scope: str, aliases: Map<str, GoAlias>, tokens: [GoToken]) -> str {
+    let qualified = ""
+    for token in tokens {
+        match token {
+            .Text(text) => qualified.push(text),
+            .Local(name) => go_push_type_name(mut qualified, GO_PROJECT_TYPE, scope, name),
+            .Qualified(package, name) => {
+                if aliases.get_view_str(package) is .Some(alias) {
+                    let prefix = if alias.project { GO_PROJECT_TYPE } else { "\u{1f}i:" }
+                    go_push_type_name(mut qualified, prefix, alias.path, name)
+                } else {
+                    go_push_type_name(mut qualified, "\u{1f}?:", package, name)
+                }
+            },
+        }
+    }
+    qualified
+}
+
+priv fn go_method(mut keys: GoKeys, mut methods: Vec<GoMethod>, scope: str, aliases: Map<str, GoAlias>,
+                  name: str, exported: bool, types: Vec<Vec<GoToken>>, params: u64) -> u64 {
+    let selector = go_selector(mut keys, scope, name, exported)
+    let qualified = Vec.with_capacity<str>(types.len())
+    let suppliable = exported
+    for i in 0..types.len() {
+        let ty = go_qualify(scope, aliases, types[i])
+        if ty.contains(GO_PROJECT_TYPE) { suppliable = false }
+        qualified.push(move ty)
+    }
+    let key = GoMethodKey { selector, params, types: move qualified }
+    if keys.methods.lookup(key) is .Some(id) { return id }
+    let id = methods.len()
+    keys.methods.insert(move key, id)
+    methods.push(GoMethod { selector, suppliable })
+    id
+}
+
+priv fn go_embedded_key(scope: str, aliases: Map<str, GoAlias>, tokens: [GoToken]) -> Option<GoOwnerKey> {
+    if tokens.len() != 1 { return .None }
+    match tokens[0] {
+        .Local(name) => .Some(GoOwnerKey { scope: scope.clone(), name: name.clone() }),
+        .Qualified(package, name) => {
+            let .Some(alias) = aliases.get_view_str(package) else { return .None }
+            if !alias.project { return .None }
+            .Some(GoOwnerKey { scope: alias.path.clone(), name: name.clone() })
+        },
+        .Text(_) => .None,
+    }
+}
+
+priv fn go_render(tokens: [GoToken]) -> str {
+    let text = ""
+    for token in tokens {
+        match token {
+            .Text(value) | .Local(value) => text.push(value),
+            .Qualified(package, name) => {
+                text.push(package)
+                text.push(".")
+                text.push(name)
+            },
+        }
+    }
+    text
+}

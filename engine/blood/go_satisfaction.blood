@@ -1,0 +1,119 @@
+namespace engine
+
+priv struct GoCandidate {
+    owner: u64
+    effective: GoEffective
+}
+
+priv struct GoImplementors {
+    candidates: Vec<GoCandidate>
+    holders: Vec<Vec<u64>>
+    uncertain: Vec<Vec<u64>>
+    open: Vec<u64>
+}
+
+priv fn go_implementors(world: GoWorld, expansions: [GoExpansion]) -> GoImplementors {
+    let index = GoImplementors {
+        candidates: Vec.new<GoCandidate>(),
+        holders: Vec.with_capacity<Vec<u64>>(world.methods.len()),
+        uncertain: Vec.new<Vec<u64>>(),
+        open: Vec.new<u64>(),
+    }
+    for method in world.methods {
+        index.holders.push(Vec.new<u64>())
+        while index.uncertain.len() <= method.selector { index.uncertain.push(Vec.new<u64>()) }
+    }
+    for owner in 0..world.owners.len() {
+        if world.owners[owner].own.len() == 0 && world.owners[owner].promotes.is_empty() { continue }
+        let slot = index.candidates.len()
+        let effective = go_effective(world, expansions, owner)
+        for method in effective.methods.items_view() {
+            index.holders[method].push(slot)
+            if effective.reason.is_some() {
+                index.uncertain[world.methods[method].selector].push(slot)
+            }
+        }
+        if effective.reason.is_some() {
+            if effective.open { index.open.push(slot) }
+            for selector in effective.loose.items_view() {
+                // Field-only selectors can lie beyond the last method selector.
+                if selector < index.uncertain.len() { index.uncertain[selector].push(slot) }
+            }
+        }
+        index.candidates.push(GoCandidate { owner, effective: move effective })
+    }
+    index
+}
+
+priv fn go_covers(effective: GoEffective, required: [u64]) -> bool {
+    for method in required {
+        if !effective.methods.contains(method) { return false }
+    }
+    true
+}
+
+priv fn go_undecided(world: GoWorld, effective: GoEffective, required: [u64]) -> bool {
+    let missing = false
+    for method in required {
+        if effective.methods.contains(method) { continue }
+        if !effective.loose.contains(world.methods[method].selector) &&
+            !(effective.open && world.methods[method].suppliable) { return false }
+        missing = true
+    }
+    missing
+}
+
+priv fn go_suspect(world: GoWorld, index: GoImplementors, required: [u64]) -> u64 {
+    let selector = std.u64.MAX
+    let count = std.u64.MAX
+    for method in required {
+        let name = world.methods[method].selector
+        let size = index.uncertain[name].len()
+        if world.methods[method].suppliable { size += index.open.len() }
+        if size == 0 { return std.u64.MAX }
+        if size < count {
+            selector = name
+            count = size
+        }
+    }
+    let best = std.u64.MAX
+    let named = index.uncertain[selector].len()
+    for i in 0..count {
+        let slot = if i < named { index.uncertain[selector][i] } else { index.open[i - named] }
+        if best != std.u64.MAX && !go_owner_before(world, index.candidates[slot].owner,
+                                                   index.candidates[best].owner) { continue }
+        if go_undecided(world, index.candidates[slot].effective, required) { best = slot }
+    }
+    best
+}
+
+priv fn go_satisfy(world: GoWorld, expansions: [GoExpansion], sink: GoSink) -> bool
+needs { GoSeal } {
+    if expansions.len() == 0 { return true }
+    let index = go_implementors(world, expansions)
+    for i in 0..expansions.len() {
+        let row = world.interfaces[i].row
+        if expansions[i].reason is .Some(reason) {
+            if GoSeal.emit(sink.callback, sink.context, row, std.u64.MAX, reason) != 1 { return false }
+            continue
+        }
+        if expansions[i].methods.is_empty() { continue }
+        let rarest = expansions[i].methods[0]
+        for method in expansions[i].methods {
+            if index.holders[method].len() < index.holders[rarest].len() { rarest = method }
+        }
+        for slot in index.holders[rarest] {
+            if !go_covers(index.candidates[slot].effective, expansions[i].methods) { continue }
+            let owner = index.candidates[slot].owner
+            for site in world.owners[owner].sites {
+                if GoSeal.emit(sink.callback, sink.context, row, site, "") != 1 { return false }
+            }
+        }
+        let suspect = go_suspect(world, index, expansions[i].methods)
+        if suspect != std.u64.MAX {
+            let .Some(reason) = index.candidates[suspect].effective.reason else { return false }
+            if GoSeal.emit(sink.callback, sink.context, row, std.u64.MAX, reason) != 1 { return false }
+        }
+    }
+    true
+}

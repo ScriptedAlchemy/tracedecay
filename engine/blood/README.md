@@ -168,6 +168,15 @@ call remains at that caller and span. The host supplies the shared sealing
 predicates, validates the returned ordinals and receiver mask, and binds
 the canonical identities before modifying any type rows.
 
+[Go interface satisfaction](go_seal.blood) runs over the generation's
+bound method sets. Blood qualifies type tokens by package, expands interface
+embeddings and walks promoted selectors by depth. Multiple paths to a shared
+interface at the same depth tie. The [implementor index](go_satisfaction.blood)
+checks every required signature before emitting an edge. It can also report
+a gap when an embedding or generic signature leaves another owner undecided.
+The host charges the output and binds each row to its canonical occurrence
+and span.
+
 [Call-site evidence](call_sites.blood) combines references and bound calls
 at the same caller and byte span. A receiver requires one qualified
 candidate with the same member and a name-resolved edge at the exact

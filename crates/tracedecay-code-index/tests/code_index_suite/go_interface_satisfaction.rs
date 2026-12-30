@@ -334,6 +334,34 @@ fn go_promotion_follows_selector_depth_and_ambiguity() {
 }
 
 #[test]
+fn a_shared_embedded_interface_ties_only_at_equal_depth() {
+    let (child, cold) = increment(
+        "go-sat-interface-paths",
+        &[(
+            "calc/paths.go",
+            "package calc
+
+type LeftPath struct { Adder }
+type RightPath struct { Adder }
+type Tied struct { LeftPath; RightPath }
+type Direct struct { Adder; LeftPath }
+",
+        )],
+    );
+    let edges = implements(&cold);
+    let reaches = |owner: &str| {
+        edges.contains(&edge(
+            &format!("calc/paths.go::{owner}"),
+            "calc/adder.go::Adder",
+        ))
+    };
+    assert!(reaches("LeftPath") && reaches("RightPath") && reaches("Direct"));
+    assert!(!reaches("Tied"));
+    assert!(!undecided(&cold, "calc/adder.go::Adder"));
+    assert_eq!(implements(&child), edges);
+}
+
+#[test]
 fn go_empty_interface_discloses_a_gap() {
     let (child, cold) = increment(
         "go-sat-empty",
