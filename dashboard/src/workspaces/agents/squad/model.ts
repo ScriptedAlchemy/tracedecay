@@ -198,12 +198,6 @@ export interface MapQuery {
   offset: number;
   branches: boolean;
 }
-export interface UnmountedFile {
-  readonly path: string;
-  readonly manifest: string;
-  readonly ecosystem: string;
-  readonly package: string;
-}
 export interface UnusedCandidate {
   readonly id: string;
   readonly path: string;
@@ -222,7 +216,6 @@ export interface RepositoryGraph {
   readonly unused?: {
     readonly candidates: readonly UnusedCandidate[];
     readonly limited: boolean;
-    readonly unmounted?: readonly UnmountedFile[];
   };
   readonly nodes: readonly { readonly id: string; readonly path: string; readonly kind: string; readonly unresolved?: number }[];
   readonly edges: readonly {

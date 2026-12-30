@@ -3026,34 +3026,32 @@ it('keeps the connecting road out of the manual route picker and arrow cycle', a
   expect((within(walk).getByRole('combobox') as HTMLSelectElement).selectedIndex).toBe(paths.length - 1);
 });
 
-it('distinguishes standalone build reachability from incoming references on the owning gate', async () => {
+it('shows the scope of a partial unused candidate review at the owning gate and opens its source', async () => {
   const readMap = vi.fn(async () => projectMap([entry('docs', true), entry('tests', true)]));
   const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head, reviewUnused }) => ({
     checkoutId, head, generation: 'checked', observedAt: 2, state: 'partial', nodes: [], edges: [],
-    coverage: { filesIndexed: 2, filesListed: 127, truncated: true, unresolved: 0, limitations: ['Only the selected build roots were checked.'] },
-    ...(reviewUnused && { unused: { limited: false,
+    coverage: { filesIndexed: 2, filesListed: 127, truncated: true, unresolved: 0, limitations: [] },
+    ...(reviewUnused && { unused: { limited: true,
       candidates: [{ id: 'fn', path: 'docs/helper.rs', name: 'draft', startLine: 3 }],
-      unmounted: [{ path: 'docs/manual.rs', manifest: 'Cargo.toml', ecosystem: 'cargo', package: 'manual' }],
     } }),
   }));
   const inspectPath = vi.fn();
   render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath }));
   const walk = await openWalk();
   fireEvent.click(await within(walk).findByRole('button', { name: 'Code warnings' }));
-  const sign = '⚠ docs · 1 unused candidate · 1 unmounted file';
+  const sign = '⚠ docs · 1 unused candidate';
   await within(walk).findByRole('option', { name: sign });
   expect(within(walk).getByRole('option', { name: 'tests' })).toBeTruthy();
   fireEvent.click(within(walk).getByRole('button', { name: 'Find warning' }));
   expect(walk.dataset.zone).toBe('Gate');
   const gate = within(walk).getByRole('region', { name: 'Neighbourhood entrance' });
-  fireEvent.click(within(gate).getByText(/1 unused candidate · 1 unmounted file/));
-  expect(gate.textContent).toContain('No indexed incoming references. External or dynamic callers may be missing.');
-  expect(gate.textContent).toContain('No static path from a declared build root · cargo · manual · Cargo.toml');
-  expect(gate.textContent).toContain('Only the selected build roots were checked.');
-  expect(gate.textContent).not.toContain('Git-visible');
-  fireEvent.click(within(gate).getByRole('button', { name: 'Inspect docs/manual.rs' }));
+  fireEvent.click(within(gate).getByText('⚠ 1 unused candidate', { selector: 'summary' }));
+  expect(gate.textContent).toContain('head · checked');
+  expect(gate.textContent).toContain('Partial sample · 2 of 127 listed files indexed');
+  expect(gate.textContent).toContain('no observed use and one whole-word match in Git-visible text');
+  expect(gate.textContent).toContain('Some review results were withheld.');
   fireEvent.click(within(gate).getByRole('button', { name: 'Inspect draft · docs/helper.rs:3' }));
-  expect(inspectPath.mock.calls).toEqual([['docs/manual.rs'], ['docs/helper.rs']]);
+  expect(inspectPath.mock.calls).toEqual([['docs/helper.rs']]);
   walkTo(walk, 'ArrowDown');
   fireEvent.click(within(walk).getByRole('button', { name: 'Code warnings' }));
   expect(within(walk).queryByRole('option', { name: sign })).toBeNull();
