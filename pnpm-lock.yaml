@@ -227,7 +227,7 @@ importers:
         version: 2.4.0
       '@rsbuild/plugin-react':
         specifier: ^2.0.0
-        version: 2.1.1(@rsbuild/core@2.4.0)(@rspack/core@2.4.0(@swc/helpers@0.5.24))
+        version: 2.1.2(@rsbuild/core@2.4.0)(@rspack/core@2.4.0(@swc/helpers@0.5.24))
       '@testing-library/dom':
         specifier: ^10.4.1
         version: 10.4.2
@@ -696,8 +696,8 @@ packages:
       core-js:
         optional: true
 
-  '@rsbuild/plugin-react@2.1.1':
-    resolution: {integrity: sha512-tLtUedsRtTLS6M4VtwzI6aakFLOFdgl9Sh1ZNBWvxb0Te3EnHrppaE7UiYEmDUXQDJ50gfr6yyirtxY5N6moyg==}
+  '@rsbuild/plugin-react@2.1.2':
+    resolution: {integrity: sha512-nnosN3t5a7TOowTxB6hxgmyvlG+RsVoFCXG3q7q/xlMFkdJQ+P9opP+rNjc+Ra9L3AVTjNiY7Ph62QFPPxRdKg==}
     peerDependencies:
       '@rsbuild/core': ^2.0.0
     peerDependenciesMeta:
@@ -796,8 +796,8 @@ packages:
       '@swc/helpers':
         optional: true
 
-  '@rspack/plugin-react-refresh@2.0.2':
-    resolution: {integrity: sha512-dGNZiCxQxgAUI9sah7gd8u+O7OJZRCmqtEJNDOd8xW5RqcieC86F7p5qcShyw6onH5pKf57evpr2VjGbaFGkZg==}
+  '@rspack/plugin-react-refresh@2.0.4':
+    resolution: {integrity: sha512-YBr4Wdy0CKNVkvCXGd64QP5upiTU3TM5uSQIIGk4E+YHwmSE2IJnKdMG4/l1XTBU+YtXVGU9SO21f/ZP0mN5pQ==}
     peerDependencies:
       '@rspack/core': ^2.0.0
       react-refresh: '>=0.10.0 <1.0.0'
@@ -1984,9 +1984,9 @@ snapshots:
     transitivePeerDependencies:
       - '@module-federation/runtime-tools'
 
-  '@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.4.0)(@rspack/core@2.4.0(@swc/helpers@0.5.24))':
+  '@rsbuild/plugin-react@2.1.2(@rsbuild/core@2.4.0)(@rspack/core@2.4.0(@swc/helpers@0.5.24))':
     dependencies:
-      '@rspack/plugin-react-refresh': 2.0.2(@rspack/core@2.4.0(@swc/helpers@0.5.24))(react-refresh@0.19.0)
+      '@rspack/plugin-react-refresh': 2.0.4(@rspack/core@2.4.0(@swc/helpers@0.5.24))(react-refresh@0.19.0)
       react-refresh: 0.19.0
     optionalDependencies:
       '@rsbuild/core': 2.4.0
@@ -2062,7 +2062,7 @@ snapshots:
     optionalDependencies:
       '@swc/helpers': 0.5.24
 
-  '@rspack/plugin-react-refresh@2.0.2(@rspack/core@2.4.0(@swc/helpers@0.5.24))(react-refresh@0.19.0)':
+  '@rspack/plugin-react-refresh@2.0.4(@rspack/core@2.4.0(@swc/helpers@0.5.24))(react-refresh@0.19.0)':
     dependencies:
       react-refresh: 0.19.0
     optionalDependencies:
