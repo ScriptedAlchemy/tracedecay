@@ -14,6 +14,7 @@ pub struct AnswerValues {
     open: u64
     close: u64
     words: u64
+    failure: u64
 }
 
 extern service AnswerApi {
@@ -26,6 +27,7 @@ extern service AnswerApi {
     @indirect priv fn open(call: u64, env: u64, mut scope: u64) -> i32;
     @indirect priv fn close(call: u64, env: u64, scope: u64) -> i32;
     @indirect priv fn words(call: u64, env: u64, data: [u32], wide: bool, mut out: u64) -> i32;
+    @indirect priv fn failure(call: u64, env: u64, code: [u8], message: [u8], mut out: u64) -> i32;
 }
 
 // Handles of these rows are freed together, so a long list does not keep one
@@ -75,11 +77,7 @@ priv fn cell_value(api: AnswerValues, env: u64, keys: ShapeKeys, tape: Tape, cel
             AnswerApi.record(api.record, env, keys.handles[span.start..span.end], values[0..count], mut out)
         },
         2 => list_value(api, env, keys, tape, tape.lists[body], mut out),
-        3 => {
-            let start = body >> TEXT_BITS
-            let length = body & ((1u64 << TEXT_BITS) - 1)
-            AnswerApi.text(api.text, env, tape.text[start..start + length], mut out)
-        },
+        3 => AnswerApi.text(api.text, env, cell_text(tape.text, cell), mut out),
         4 => AnswerApi.number(api.number, env, body.to_u32(), mut out),
         5 => AnswerApi.flag(api.flag, env, body != 0, mut out),
         6 => AnswerApi.words(api.words, env, tape.words[body], true, mut out),
@@ -120,7 +118,12 @@ priv fn list_value(api: AnswerValues, env: u64, keys: ShapeKeys, tape: Tape, lis
     0
 }
 
+priv fn failed(tape: Tape) -> bool { tape.root.len() == 3 && tape.root[0] == CELL_FAILURE }
+
 priv fn tape_value(api: AnswerValues, env: u64, tape: Tape, mut out: u64) -> i32 needs { AnswerApi } {
+    if failed(tape) {
+        return AnswerApi.failure(api.failure, env, cell_text(tape.text, tape.root[1]), cell_text(tape.text, tape.root[2]), mut out)
+    }
     let keys = ShapeKeys { handles: Vec.new(), spans: Vec.new() }
     let status = load_keys(api, env, mut keys)
     if status != 0 { return status }
@@ -132,22 +135,6 @@ priv fn publish_tape(move tape: Tape) -> u64 {
     match std.hot.try_box_new_shared<Tape>(move tape) {
         .Ok(handle) => handle,
         .Err(_) => 0,
-    }
-}
-
-// The result is a napi_status, or -1 for a handle that is not live.
-@export("td_answer_value")
-pub fn answer_value(api: AnswerValues, env: u64, handle: u64, mut out: u64) -> i32 {
-    if env == 0 || handle == 0 { return -1 }
-    provide { std.Unsafe } {
-        provide { AnswerApi } {
-            let value = 0u64
-            let status = std.hot.try_with_box<Tape, i32>(handle, {
-                tape => tape_value(api, env, tape, mut value)
-            }) ?? -1
-            out = value
-            status
-        }
     }
 }
 

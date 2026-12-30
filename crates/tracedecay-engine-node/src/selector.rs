@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use napi_derive::napi;
 use tracedecay_code_index::production::{
     CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1,
 };
@@ -10,7 +9,7 @@ use tracedecay_domain::{SourceSpan, SymbolOccurrenceId};
 
 use crate::capture::Roster;
 use crate::declarations::{Anchor, Census, Declaration, QueryWindow, Store, SymbolLabel};
-use crate::{Control, Result, blood, native_error, production_error};
+use crate::{Control, Result, native_error, production_error};
 
 mod answer;
 
@@ -28,27 +27,45 @@ pub(crate) enum Operation {
     Path,
 }
 
-#[derive(Default)]
-pub(crate) struct Selector {
-    pub path: Option<String>,
-    pub name: Option<String>,
+impl Operation {
+    /// The numbers of engine/blood/query.blood.
+    pub(crate) fn from_code(code: u32) -> Option<Self> {
+        [
+            Self::Status,
+            Self::Symbols,
+            Self::Callers,
+            Self::Callees,
+            Self::References,
+            Self::Impact,
+            Self::Tests,
+            Self::Affected,
+            Self::Path,
+        ]
+        .into_iter()
+        .find(|operation| *operation as u32 == code)
+    }
+}
+
+pub(crate) struct Selector<'a> {
+    pub path: Option<&'a str>,
+    pub name: Option<&'a str>,
     pub line: Option<u32>,
 }
 
 #[repr(C)]
-#[napi(object)]
-pub struct LineRange {
+pub(crate) struct LineRange {
     pub start: u32,
     pub end: u32,
 }
 
-pub(crate) struct Query {
+/// A valid query, which borrows its texts from the request.
+pub(crate) struct Query<'a> {
     pub operation: Operation,
-    pub selector: Selector,
-    pub to: Option<Selector>,
-    pub ranges: Option<Vec<LineRange>>,
-    pub member: Option<(String, String)>,
-    pub limit: usize,
+    pub selector: Selector<'a>,
+    pub to: Option<Selector<'a>>,
+    pub ranges: Option<&'a [LineRange]>,
+    pub member: Option<(&'a str, &'a str)>,
+    pub limit: u32,
     pub depth: u32,
 }
 
@@ -200,14 +217,14 @@ impl GenerationIndex {
     }
 
     /// The source selector, then the end of a path.
-    fn windows<'a>(&self, query: &'a Query) -> Result<Vec<QueryWindow<'a>>> {
+    fn windows<'a>(&self, query: &Query<'a>) -> Result<Vec<QueryWindow<'a>>> {
         let source = self.window(&query.selector, query.ranges.is_some());
         let target = query.to.as_ref().map(|to| self.window(to, false));
         std::iter::once(source).chain(target).collect()
     }
 
-    fn window<'a>(&self, selector: &'a Selector, restricted: bool) -> Result<QueryWindow<'a>> {
-        let file = match selector.path.as_deref() {
+    fn window<'a>(&self, selector: &Selector<'a>, restricted: bool) -> Result<QueryWindow<'a>> {
+        let file = match selector.path {
             // A missing path is outside the roster. Only an omitted path
             // searches every file, including for reach and accounting.
             Some(path) => u32::try_from(
@@ -220,71 +237,8 @@ impl GenerationIndex {
         Ok(QueryWindow::new(
             file,
             selector.line.unwrap_or(0),
-            selector.name.as_deref(),
+            selector.name,
             restricted,
         ))
-    }
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct SelectorShape {
-    has_path: bool,
-    has_name: bool,
-    has_line: bool,
-    name_units: usize,
-    line: u32,
-}
-
-impl From<&Selector> for SelectorShape {
-    fn from(selector: &Selector) -> Self {
-        Self {
-            has_path: selector.path.is_some(),
-            has_name: selector.name.is_some(),
-            has_line: selector.line.is_some(),
-            name_units: selector
-                .name
-                .as_ref()
-                .map_or(0, |s| s.encode_utf16().count()),
-            line: selector.line.unwrap_or_default(),
-        }
-    }
-}
-
-#[repr(C)]
-struct QueryShape {
-    source: SelectorShape,
-    target: SelectorShape,
-    operation: u32,
-    limit: u32,
-    depth: u32,
-    has_target: bool,
-    has_ranges: bool,
-    has_member: bool,
-}
-
-unsafe extern "C" {
-    fn td_valid_query(shape: &QueryShape, ranges: *const LineRange, count: usize) -> bool;
-}
-
-impl Query {
-    pub(crate) fn valid(&self) -> Result<bool> {
-        let ranges = self.ranges.as_deref().unwrap_or_default();
-        let shape = QueryShape {
-            source: (&self.selector).into(),
-            target: self
-                .to
-                .as_ref()
-                .map(SelectorShape::from)
-                .unwrap_or_default(),
-            operation: self.operation as u32,
-            limit: u32::try_from(self.limit).map_err(native_error)?,
-            depth: self.depth,
-            has_target: self.to.is_some(),
-            has_ranges: self.ranges.is_some(),
-            has_member: self.member.is_some(),
-        };
-        // SAFETY: the read-only shape and ranges are borrowed only during validation.
-        blood::checked(unsafe { td_valid_query(&shape, ranges.as_ptr(), ranges.len()) })
     }
 }

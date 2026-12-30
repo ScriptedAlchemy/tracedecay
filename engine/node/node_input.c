@@ -3,6 +3,8 @@
 #include "node_api_internal.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 extern int32_t blood_last_trap_code(void);
 
@@ -46,6 +48,60 @@ static const char *kind_name(napi_valuetype type) {
 const char *td_type_name(napi_env env, napi_value value) {
   napi_valuetype type;
   return td_node_api.napi_typeof(env, value, &type) == napi_ok ? kind_name(type) : "Unknown";
+}
+
+// The UTF-8 text of a string value, or null.
+static char *read_text(napi_env env, napi_value value) {
+  size_t length;
+  if (td_node_api.napi_get_value_string_utf8(env, value, NULL, 0, &length) != napi_ok) return NULL;
+  char *text = malloc(length + 1);
+  if (text && td_node_api.napi_get_value_string_utf8(env, value, text, length + 1, &length) == napi_ok) return text;
+  free(text);
+  return NULL;
+}
+
+static bool to_json(napi_env env, napi_value value, napi_value *out) {
+  napi_value global, json, stringify, undefined;
+  return td_node_api.napi_get_global(env, &global) == napi_ok &&
+         td_node_api.napi_get_named_property(env, global, "JSON", &json) == napi_ok &&
+         td_node_api.napi_get_named_property(env, json, "stringify", &stringify) == napi_ok &&
+         td_node_api.napi_get_undefined(env, &undefined) == napi_ok &&
+         td_node_api.napi_call_function(env, undefined, stringify, 1, &value, out) == napi_ok;
+}
+
+void td_throw_string_expected(napi_env env, napi_value value, const char *field) {
+  static const char code[] = "StringExpected";
+  napi_valuetype type;
+  napi_value detail = NULL;
+  const char *before = "", *after = "", *empty = "";
+  if (td_node_api.napi_typeof(env, value, &type) != napi_ok) type = napi_undefined;
+  if (type == napi_function) {
+    before = "function ", after = "(..) ", empty = "anonymous";
+    td_node_api.napi_get_named_property(env, value, "name", &detail);
+  } else if (type == napi_object) {
+    before = "Object ";
+    to_json(env, value, &detail);
+  } else if (type == napi_boolean || type == napi_number || type == napi_bigint) {
+    after = " ";
+    td_node_api.napi_coerce_to_string(env, value, &detail);
+  }
+  char *shown = detail ? read_text(env, detail) : NULL;
+  // An object without a JSON text is described by what it became instead.
+  if (detail && !shown) {
+    td_throw_string_expected(env, detail, field);
+    return;
+  }
+  const char *kind = *before ? "" : kind_name(type), *body = shown ? *shown ? shown : empty : "";
+  size_t size = strlen(body) + 160 + (field ? strlen(field) : 0);
+  char *message = malloc(size);
+  if (message) {
+    snprintf(message, size, "Failed to convert JavaScript value `%s%s%s%s%s` into rust type `String`%s%s", before, kind,
+             shown && *kind ? " " : "", body, after, field ? " on " : "", field ? field : "");
+    napi_value error = td_node_error(env, code, message);
+    if (error) td_node_api.napi_throw(env, error);
+  }
+  free(message);
+  free(shown);
 }
 
 bool td_mismatch(napi_env env, const char *name, napi_valuetype expected, bool optional, napi_value value,

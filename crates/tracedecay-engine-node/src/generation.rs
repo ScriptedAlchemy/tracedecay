@@ -18,7 +18,7 @@ use tracedecay_code_index::production::{
 use tracedecay_domain::{ChunkerRevision, CodeSnapshotV1, CommitId, SymbolOccurrenceId};
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
-use crate::accounts::{Account, CheckoutSource, account};
+use crate::accounts::{Account, HostedSource, account};
 use crate::capture::{Capture, Inputs, Roster, capture};
 use crate::facts;
 use crate::selector::{Operation, Query};
@@ -358,7 +358,7 @@ impl Generation {
         facts::syntax(&self.prepared, indexed, control)
     }
 
-    pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Answer> {
+    pub(crate) fn select(&self, query: &Query<'_>, control: &Control) -> Result<Answer> {
         match self.sealed.as_index() {
             Some(index) => index.select(&self.prepared, query, control),
             // Only a census is complete without an index.
@@ -367,7 +367,7 @@ impl Generation {
         }
     }
 
-    pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Answer> {
+    pub(crate) fn reached(&self, query: &Query<'_>, control: &Control) -> Result<Answer> {
         match self.sealed.as_index() {
             Some(index) => index.reached(query, control),
             None => Answer::vacant(Vacant::Reached),
@@ -376,11 +376,11 @@ impl Generation {
 
     pub(crate) fn account(
         &self,
-        query: &Query,
+        query: &Query<'_>,
         sources: Vec<(String, String)>,
         root: &str,
-        others: &[String],
-        hosted: Option<&[CheckoutSource]>,
+        others: &[&str],
+        hosted: Option<&[HostedSource<'_>]>,
         control: &Control,
     ) -> Result<Answer> {
         let account = match self.sealed.as_index() {

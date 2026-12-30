@@ -2,7 +2,7 @@
 //! engine/blood/result_tape.blood, and Blood copies a finished tape.
 use std::mem::ManuallyDrop;
 
-use crate::{Result, blood, native_error};
+use crate::{Error, Result, blood, native_error};
 
 #[repr(C)]
 struct ListSpan {
@@ -23,6 +23,12 @@ unsafe extern "C" {
         words_len: usize,
         root: *const u64,
         root_len: usize,
+    ) -> u64;
+    fn td_lend_failure(
+        code: *const u8,
+        code_len: usize,
+        message: *const u8,
+        message_len: usize,
     ) -> u64;
     fn td_vacant_answer(kind: Vacant) -> u64;
     fn td_release_answer(tape: u64);
@@ -163,7 +169,7 @@ impl Tape {
 }
 
 /// A finished answer in Blood.
-pub struct Answer(u64);
+pub(crate) struct Answer(u64);
 
 impl Answer {
     pub(crate) fn adopt(tape: u64) -> Result<Self> {
@@ -178,7 +184,7 @@ impl Answer {
         Self::adopt(blood::checked(unsafe { td_vacant_answer(kind) })?)
     }
 
-    /// The caller releases it.
+    /// The host releases it when the job retires.
     pub(crate) fn into_raw(self) -> u64 {
         ManuallyDrop::new(self).0
     }
@@ -188,5 +194,20 @@ impl Drop for Answer {
     fn drop(&mut self) {
         // SAFETY: this value is the only owner of its tape.
         unsafe { td_release_answer(self.0) }
+    }
+}
+
+impl Error {
+    /// A tape with the failure, or 0 without memory for it.
+    pub(crate) fn publish(&self) -> u64 {
+        // SAFETY: Blood copies both texts during the call.
+        unsafe {
+            td_lend_failure(
+                self.code.as_ptr(),
+                self.code.len(),
+                self.reason.as_ptr(),
+                self.reason.len(),
+            )
+        }
     }
 }

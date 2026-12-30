@@ -45,9 +45,9 @@ priv fn job_checkpoint(address: u64, load: u64) -> u32 needs { ControlAtomics, s
 }
 
 @export("td_job_checkpoint")
-pub fn checkpoint_job(address: u64, load: u64) -> u32 {
+pub fn checkpoint_job(grant: JobGrant) -> u32 {
     provide { std.Unsafe } {
-        provide { ControlAtomics } { job_checkpoint(address, load) }
+        provide { ControlAtomics } { job_checkpoint(grant.control, grant.load) }
     }
 }
 

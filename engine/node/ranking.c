@@ -44,24 +44,6 @@ extern uint32_t td_control_cancel(uint64_t control, uint64_t load, uint64_t cas)
 extern uint32_t td_control_checkpoint(uint64_t control, uint64_t elapsed, uint64_t load);
 extern uint32_t td_finish_ranking(uint64_t control, uint64_t load, uint64_t cas, uint64_t clock, uint64_t context);
 
-static uint32_t load_byte(uint64_t address) {
-#ifdef _WIN32
-  return (uint8_t)_InterlockedCompareExchange8((volatile char *)address, 0, 0);
-#else
-  return __atomic_load_n((uint8_t *)address, __ATOMIC_ACQUIRE);
-#endif
-}
-
-static uint32_t exchange_byte(uint64_t address, uint32_t expected, uint32_t desired) {
-#ifdef _WIN32
-  return (uint8_t)_InterlockedCompareExchange8((volatile char *)address, (char)desired, (char)expected) == expected;
-#else
-  uint8_t before = (uint8_t)expected;
-  return __atomic_compare_exchange_n((uint8_t *)address, &before, (uint8_t)desired, false,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-#endif
-}
-
 static uint64_t load_word(uint64_t address) {
 #ifdef _WIN32
   return (uint64_t)_InterlockedCompareExchange64((volatile long long *)address, 0, 0);
@@ -137,7 +119,7 @@ static uint64_t elapsed_ms(const Job *job) {
 }
 
 static bool check_fault(Job *job, TdFailure *failure) {
-  if (!load_byte((uint64_t)&job->faulted)) return true;
+  if (!td_load_byte((uint64_t)&job->faulted)) return true;
   *failure = job->fault;
   return false;
 }
@@ -153,7 +135,7 @@ static bool stopped(uint32_t status, TdFailure *failure, const char *invalid) {
 
 static bool checkpoint(Job *job, TdFailure *failure) {
   if (!check_fault(job, failure)) return false;
-  uint32_t status = td_control_checkpoint(job->control, elapsed_ms(job), (uint64_t)load_byte);
+  uint32_t status = td_control_checkpoint(job->control, elapsed_ms(job), (uint64_t)td_load_byte);
   return td_blood_ok(failure) && stopped(status, failure, "invalid Blood job state");
 }
 
@@ -165,18 +147,18 @@ static uint32_t keep_ranking(uint64_t context) {
 // MAX tells Blood that the abort listener failed, which forbids publication.
 static uint64_t settlement_clock(uint64_t context) {
   Job *job = (Job *)context;
-  return load_byte((uint64_t)&job->faulted) ? UINT64_MAX : elapsed_ms(job);
+  return td_load_byte((uint64_t)&job->faulted) ? UINT64_MAX : elapsed_ms(job);
 }
 
 static bool claim(Job *job, TdFailure *failure) {
-  uint32_t status = td_finish_ranking(job->control, (uint64_t)load_byte, (uint64_t)exchange_byte,
+  uint32_t status = td_finish_ranking(job->control, (uint64_t)td_load_byte, (uint64_t)td_exchange_byte,
                                       (uint64_t)settlement_clock, (uint64_t)job);
   return td_blood_ok(failure) && check_fault(job, failure) &&
          stopped(status, failure, "invalid Blood ranking settlement");
 }
 
 static bool cancel(Job *job, TdFailure *failure) {
-  uint32_t status = td_control_cancel(job->control, (uint64_t)load_byte, (uint64_t)exchange_byte);
+  uint32_t status = td_control_cancel(job->control, (uint64_t)td_load_byte, (uint64_t)td_exchange_byte);
   if (!td_blood_ok(failure)) return false;
   return status == 1 || status == 2 || td_fail(failure, TD_GENERIC, "invalid Blood job transition");
 }
@@ -259,8 +241,8 @@ static napi_value on_abort(napi_env env, napi_callback_info info) {
   if (td_node_api.napi_get_cb_info(env, info, NULL, NULL, NULL, &data) != napi_ok) return NULL;
   Job *job = data;
   if (!job->control) return NULL;
-  if (!load_byte((uint64_t)&job->faulted) && !cancel(job, &job->fault)) {
-    exchange_byte((uint64_t)&job->faulted, 0, 1);
+  if (!td_load_byte((uint64_t)&job->faulted) && !cancel(job, &job->fault)) {
+    td_exchange_byte((uint64_t)&job->faulted, 0, 1);
   }
   // Refused once the worker has started. The next checkpoint stops it.
   if (job->work) td_node_api.napi_cancel_async_work(env, job->work);

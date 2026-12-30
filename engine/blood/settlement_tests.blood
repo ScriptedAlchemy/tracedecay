@@ -1,0 +1,69 @@
+namespace engine
+
+priv fn failure_is(tape: Tape, code: str, message: str) -> bool {
+    failed(tape) && std.bytes.eq(cell_text(tape.text, tape.root[1]), code) &&
+        std.bytes.eq(cell_text(tape.text, tape.root[2]), message)
+}
+
+test "a job without a tape settles with the reason of its status" {
+    assert failure_is(settlement_failure(2), "Cancelled", "code engine job was cancelled")
+    assert failure_is(settlement_failure(3), "GenericFailure", "code engine job exceeded its 30 second work budget")
+    assert failure_is(settlement_failure(5), "GenericFailure", "code engine has no indexed generation")
+    assert failure_is(settlement_failure(6), "GenericFailure", "Blood could not allocate generation storage")
+    for status in [0u32, 1, 4, 7] {
+        assert failure_is(settlement_failure(status), "GenericFailure", "inconsistent Blood transaction result")
+    }
+}
+
+test "only a refused job settles with a failure and only a finished one with an answer" {
+    provide { std.Unsafe } {
+        let answer = vacant_tape(VACANT_FACTS)
+        let refusal = failure_tape("InvalidArg", "no")
+        assert settles(1, answer) && !settles(1, refusal)
+        assert settles(4, refusal) && !settles(4, answer)
+    }
+    for status in 0..8u32 { assert leaves_tape(status) == (status == 1 || status == 4) }
+}
+
+test "a refused text is reported in the words of its rule" {
+    assert text_refusal(TEXT_PROJECT, "p").is_none()
+    assert (text_refusal(TEXT_PROJECT, "") ?? "") == "ProjectId must not be empty"
+    assert (text_refusal(TEXT_WORKTREE, " w") ?? "") == "WorktreeId is not canonical"
+    assert (text_refusal(TEXT_COMMIT, "a\nb") ?? "") == "CommitId is not canonical"
+    assert (text_refusal(TEXT_PATH, "a/../b") ?? "") == "snapshot logical path is not canonical"
+    assert text_refusal(TEXT_PATH, "src/a.rs").is_none() && text_refusal(TEXT_PATH, "1:a").is_none()
+    for path in ["C:/a.rs", "c:a.rs", "z:"] {
+        assert (text_refusal(TEXT_PATH, path) ?? "") == "logical paths must be repository-relative"
+    }
+    assert text_refusal(TEXT_PATH, "@:a").is_none() && text_refusal(TEXT_PATH, "{:a").is_none()
+    assert text_refusal(0, "p").is_some()
+}
+
+test "names are counted in the units JavaScript uses" {
+    provide { std.Unsafe } {
+        assert utf16_units(absent_text()) == 0
+        assert utf16_units(literal(c"ab", 2)) == 2
+        assert utf16_units(literal(c"é€", 5)) == 2
+        assert utf16_units(literal(c"😀a", 5)) == 3
+    }
+}
+
+test "a query is judged by the request that carries it" {
+    provide { std.Unsafe } {
+        let none = RequestSelector { path: absent_text(), name: absent_text(), line: 0, has_line: false }
+        let named = RequestSelector { name: literal(c"b", 1), ..none }
+        let request = EngineRequest {
+            files: 0, commit: absent_text(), source: named, target: none, ranges: 0, range_count: 0,
+            exact: absent_text(), suffix: absent_text(), root: absent_text(), others: 0, other_count: 0,
+            hosted: 0, hosted_count: 0, operation: 3, limit: 1, depth: 1,
+            has_target: false, has_ranges: false, has_member: false, has_hosted: false, resolve: false,
+        }
+        assert admit_query(request)
+        assert !admit_query(EngineRequest { source: none, ..request })
+        assert !admit_query(EngineRequest { limit: 201, ..request })
+        assert !admit_query(EngineRequest { operation: 9, ..request })
+        assert admit_query(EngineRequest { operation: 9, has_target: true, target: named, ..request })
+        assert !admit_query(EngineRequest { source: RequestSelector { has_line: true, ..named }, ..request })
+        assert !admit_query(EngineRequest { range_count: 201, ..request })
+    }
+}

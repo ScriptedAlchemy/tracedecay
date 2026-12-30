@@ -114,8 +114,8 @@ Mach-O, ELF or PE header for the platform and CPU. For Linux it reads the C
 library from the addon's `DT_NEEDED` and interpreter entries. Windows x64
 requires a PE32+ DLL and omits libc.
 Packaging fails if the addon disagrees with its declared worker resources, or if the
-C library is missing or ambiguous. `minNapi` is the highest `napiN` feature of the
-`napi` crate in `crates/tracedecay-engine-node/Cargo.toml`. The current value is 8.
+C library is missing or ambiguous. `minNapi` is the `NAPI_VERSION` that `engine/node/BUILD.bazel`
+defines for the C host. The current value is 8.
 
 A companion holds one release. Every variant must have the same plugin ID, release
 ID and descriptor, apart from its installed web entry and its worker resources. Two

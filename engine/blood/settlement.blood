@@ -1,0 +1,66 @@
+namespace engine
+
+// How a finished job reaches its caller. An entry leaves one tape, either its
+// answer or its failure. The JavaScript thread turns it into the value or the
+// error that settles the promise.
+
+priv const GENERIC_FAILURE: str = "GenericFailure"
+priv const INVALID_ARGUMENT: str = "InvalidArg"
+
+priv fn failure_tape(code: [u8], message: [u8]) -> Tape {
+    let tape = new_tape()
+    let name = text_cell(mut tape, code)
+    let reason = text_cell(mut tape, message)
+    tape.root.push(CELL_FAILURE)
+    tape.root.push(name)
+    tape.root.push(reason)
+    tape
+}
+
+// Zero when there is no memory for it, which settles as an inconsistent job.
+priv fn publish_failure(code: str, message: str) -> u64 { publish_tape(failure_tape(code, message)) }
+
+// `status` is a result of `execute`. Only these two leave a tape behind.
+priv fn leaves_tape(status: u32) -> bool { status == 1 || status == 4 }
+
+priv fn settlement_failure(status: u32) -> Tape {
+    match status {
+        2 => failure_tape("Cancelled", "code engine job was cancelled"),
+        3 => failure_tape(GENERIC_FAILURE, "code engine job exceeded its 30 second work budget"),
+        5 => failure_tape(GENERIC_FAILURE, "code engine has no indexed generation"),
+        6 => failure_tape(GENERIC_FAILURE, "Blood could not allocate generation storage"),
+        _ => failure_tape(GENERIC_FAILURE, "inconsistent Blood transaction result"),
+    }
+}
+
+// An answer must come with success and a failure with a refusal.
+priv fn settles(status: u32, tape: Tape) -> bool { failed(tape) == (status == 4) }
+
+priv fn settle_tape(api: AnswerValues, env: u64, tape: Tape, mut rejected: bool, mut out: u64) -> i32
+needs { AnswerApi } {
+    rejected = failed(tape)
+    tape_value(api, env, tape, mut out)
+}
+
+// The result is a napi_status.
+@export("td_settle_job")
+pub fn settle_job(api: AnswerValues, env: u64, status: u32, answer: u64, mut rejected: bool, mut out: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { AnswerApi } {
+            if leaves_tape(status) && answer != 0 {
+                let refused = false
+                let value = 0u64
+                let settled = std.hot.try_with_box<Tape, Option<i32>>(answer, { tape =>
+                    if settles(status, tape) { .Some(settle_tape(api, env, tape, mut refused, mut value)) } else { .None }
+                }) ?? .None
+                if settled is .Some(code) {
+                    rejected = refused
+                    out = value
+                    return code
+                }
+                return settle_tape(api, env, settlement_failure(0), mut rejected, mut out)
+            }
+            settle_tape(api, env, settlement_failure(if status == 4 { 0 } else { status }), mut rejected, mut out)
+        }
+    }
+}

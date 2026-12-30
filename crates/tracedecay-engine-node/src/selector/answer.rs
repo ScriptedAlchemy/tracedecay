@@ -332,7 +332,7 @@ impl GenerationIndex {
     fn answer(
         &self,
         ask: Ask,
-        query: Option<&Query>,
+        query: Option<&Query<'_>>,
         prepared: Option<&Roster>,
         resolve: bool,
         control: &Control,
@@ -342,17 +342,13 @@ impl GenerationIndex {
             Some(query) => self.windows(query)?,
             None => Vec::new(),
         };
-        let ranges = query
-            .and_then(|query| query.ranges.as_deref())
-            .unwrap_or_default();
-        let member = query.and_then(|query| query.member.as_ref());
+        let ranges = query.and_then(|query| query.ranges).unwrap_or_default();
+        let member = query.and_then(|query| query.member);
         let summary = &self.summary;
         let plan = Plan {
             what: ask,
             operation: query.map_or(0, |query| query.operation as u32),
-            limit: query.map_or(Ok(0), |query| {
-                u32::try_from(query.limit).map_err(native_error)
-            })?,
+            limit: query.map_or(0, |query| query.limit),
             depth: query.map_or(0, |query| query.depth),
             imports: self.sealed.imports().len(),
             census: Census {
@@ -361,8 +357,8 @@ impl GenerationIndex {
                 files: summary.files,
                 pending: summary.pending,
             },
-            exact: member.map(|(exact, _)| exact.as_str()).into(),
-            suffix: member.map(|(_, suffix)| suffix.as_str()).into(),
+            exact: member.map(|(exact, _)| exact).into(),
+            suffix: member.map(|(_, suffix)| suffix).into(),
             limited: self.tests.limited(),
             borrow: PhantomData,
         };
@@ -457,7 +453,7 @@ impl GenerationIndex {
     pub(crate) fn select(
         &self,
         prepared: &Roster,
-        query: &Query,
+        query: &Query<'_>,
         control: &Control,
     ) -> Result<Answer> {
         let (ask, prepared) = (Ask::Selection, Some(prepared));
@@ -467,7 +463,7 @@ impl GenerationIndex {
         )
     }
 
-    pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Answer> {
+    pub(crate) fn reached(&self, query: &Query<'_>, control: &Control) -> Result<Answer> {
         Answer::adopt(
             self.answer(Ask::Reached, Some(query), None, false, control, &mut [])?
                 .tape,
@@ -476,7 +472,11 @@ impl GenerationIndex {
 
     /// The declarations whose uses an answer about `query` has to explain, and
     /// whether the walk stopped before it had seen them all.
-    pub(crate) fn followed(&self, query: &Query, control: &Control) -> Result<(bool, Vec<usize>)> {
+    pub(crate) fn followed(
+        &self,
+        query: &Query<'_>,
+        control: &Control,
+    ) -> Result<(bool, Vec<usize>)> {
         let mut visited = vec![0; VISIT_LIMIT];
         let ask = Ask::Followed;
         let outcome = self.answer(ask, Some(query), None, false, control, &mut visited)?;

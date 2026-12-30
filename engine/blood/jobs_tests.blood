@@ -68,7 +68,7 @@ impl verify.Model<u64, u64> for Publication {
 }
 
 priv fn publication_step(s: u64) -> Option<u64> {
-    let state = Engine { active: 1, retained: 2 }
+    let state = Engine { active: 1, retained: 2, worked: 0 }
     let claim = if s & CLAIMED != 0 { 1u32 } else { 2 }
     let elapsed = if s & EXPIRED != 0 { 30000u64 } else { 29999 }
     let Settlement { status, retired } = execute(mut state, INDEX, 1, { => 3 },
@@ -107,7 +107,7 @@ test "capacity and candidate bounds are independent" {
 }
 
 test "sample replacement and close release every initialized allocation exactly once" {
-    let state = Engine { active: 11, retained: 0 }
+    let state = Engine { active: 11, retained: 0, worked: 0 }
     let freed = Vec.new<u64>()
     assert transition(mut state, true, { address => freed.push(address) }) == 1
     assert transition(mut state, true, { address => freed.push(address) }) == 0
@@ -133,7 +133,7 @@ test "sample replacement and close release every initialized allocation exactly 
 }
 
 test "allocation refusal cannot invoke a provider or disturb either generation" {
-    let state = Engine { active: 7, retained: 5 }
+    let state = Engine { active: 7, retained: 5, worked: 0 }
     let called = false
     let Settlement { status, retired } = execute(mut state, INDEX, 1, { => 0 },
         { _, _, _ =>
@@ -153,7 +153,7 @@ test "publication never releases protected generations on refusal" {
             if held == live && held != 0 { continue }
             for flags in 0..4 {
                 for result in 0..2 {
-                    let state = Engine { active: live, retained: held }
+                    let state = Engine { active: live, retained: held, worked: 0 }
                     let Settlement { status, retired } = execute(mut state, INDEX, 8,
                         { => 9 }, { source, destination, width =>
                             assert source == live && destination == 9 && width == 1

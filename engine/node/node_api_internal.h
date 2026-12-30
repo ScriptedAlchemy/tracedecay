@@ -31,6 +31,7 @@
   X(napi_get_array_length)                   \
   X(napi_get_cb_info)                        \
   X(napi_get_element)                        \
+  X(napi_get_global)                         \
   X(napi_get_named_property)                 \
   X(napi_get_reference_value)                \
   X(napi_get_undefined)                      \
@@ -70,8 +71,15 @@ typedef struct {
 } TdNodeApi;
 
 extern TdNodeApi td_node_api;
-bool td_node_load(void);
+// Fills the exports of one environment. The addon's only entry point.
+napi_value td_node_register(napi_env env, napi_value exports);
+bool engine_host_register(napi_env env, napi_value exports);
+bool words_host_register(napi_env env, napi_value exports);
+bool rank_host_register(napi_env env, napi_value exports);
 const void *td_node_values(void);
+const void *td_answer_values(void);
+uint32_t td_load_byte(uint64_t address);
+uint32_t td_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired);
 napi_status td_node_typed_array(napi_env, const void *, size_t, bool, napi_value *);
 napi_value td_node_error(napi_env env, const char *code, const char *message);
 void td_node_discard_promise(napi_env env, napi_deferred deferred);
@@ -92,6 +100,9 @@ bool td_node_ok(napi_status status, TdFailure *failure, const char *reason);
 // Read on the thread that made the call, before any other Blood call.
 bool td_blood_ok(TdFailure *failure);
 napi_value td_throw(napi_env env, const TdFailure *failure);
+
+// Throws what a value that is not a string says about itself. `field` can be null.
+void td_throw_string_expected(napi_env env, napi_value value, const char *field);
 
 const char *td_type_name(napi_env env, napi_value value);
 bool td_mismatch(napi_env env, const char *name, napi_valuetype expected, bool optional, napi_value value,

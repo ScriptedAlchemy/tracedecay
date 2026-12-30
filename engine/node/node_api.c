@@ -9,8 +9,10 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <intrin.h>
 #else
 #include <dlfcn.h>
+#include <pthread.h>
 #endif
 
 TdNodeApi td_node_api;
@@ -69,8 +71,7 @@ static struct {
 
 const void *td_node_values(void) { return &values; }
 
-// Must finish once in the process before rank_host_register or td_node_queue.
-bool td_node_load(void) {
+static bool load_functions(void) {
   TdNodeApi loaded = {0};
 #define RESOLVE(name) \
   if (!(loaded.name = (__typeof__(name) *)resolve(#name))) return false;
@@ -82,6 +83,56 @@ bool td_node_load(void) {
   values.define = define_value;
   values.typed = td_node_typed_array;
   return true;
+}
+
+// Every environment that loads the addon shares the tables above, and worker
+// threads can load it at the same time.
+static bool loaded_functions;
+#ifdef _WIN32
+static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+  (void)once, (void)parameter, (void)context;
+  loaded_functions = load_functions();
+  return TRUE;
+}
+#else
+static void load_once(void) { loaded_functions = load_functions(); }
+#endif
+
+napi_value td_node_register(napi_env env, napi_value exports) {
+#ifdef _WIN32
+  static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+  InitOnceExecuteOnce(&once, load_once, NULL, NULL);
+#else
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, load_once);
+#endif
+  // Without the functions there is no way to report why.
+  if (!loaded_functions) return NULL;
+  TdFailure failure = {0};
+  if (!engine_host_register(env, exports)) td_fail(&failure, TD_GENERIC, "cannot register CodeEngine");
+  else if (!words_host_register(env, exports)) td_fail(&failure, TD_GENERIC, "cannot register word classes");
+  else if (!rank_host_register(env, exports)) td_fail(&failure, TD_GENERIC, "cannot register rankBatch");
+  else return exports;
+  return td_throw(env, &failure);
+}
+
+// Blood borrows the initialized byte at an address for one atomic operation.
+uint32_t td_load_byte(uint64_t address) {
+#ifdef _WIN32
+  return (uint8_t)_InterlockedCompareExchange8((volatile char *)address, 0, 0);
+#else
+  return __atomic_load_n((uint8_t *)address, __ATOMIC_ACQUIRE);
+#endif
+}
+
+uint32_t td_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired) {
+#ifdef _WIN32
+  return (uint8_t)_InterlockedCompareExchange8((volatile char *)address, (char)desired, (char)expected) == expected;
+#else
+  uint8_t before = (uint8_t)expected;
+  return __atomic_compare_exchange_n((uint8_t *)address, &before, (uint8_t)desired, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+#endif
 }
 
 typedef struct {
@@ -233,6 +284,14 @@ static napi_status answer_element(napi_env env, napi_value list, uint64_t index,
   return td_node_api.napi_set_element(env, list, (uint32_t)index, value);
 }
 
+static napi_status answer_failure(napi_env env, const char *code, size_t code_length, const char *message,
+                                  size_t message_length, napi_value *out) {
+  napi_value name, reason;
+  napi_status status = answer_text(env, code, code_length, &name);
+  if (status == napi_ok) status = answer_text(env, message, message_length, &reason);
+  return status == napi_ok ? td_node_api.napi_create_error(env, name, reason, out) : status;
+}
+
 static napi_status answer_open(napi_env env, napi_handle_scope *scope) {
   return td_node_api.napi_open_handle_scope(env, scope);
 }
@@ -252,10 +311,11 @@ const void *td_answer_values(void) {
     __typeof__(answer_open) *open;
     __typeof__(answer_close) *close;
     __typeof__(td_node_typed_array) *words;
+    __typeof__(answer_failure) *failure;
   } answer_values = {
       answer_text, answer_number,  answer_flag, answer_record,
       answer_list, answer_element, answer_open, answer_close,
-      td_node_typed_array,
+      td_node_typed_array, answer_failure,
   };
   return &answer_values;
 }

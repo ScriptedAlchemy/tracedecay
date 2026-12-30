@@ -47,8 +47,7 @@ priv fn valid_endpoint(s: SelectorShape) -> bool {
     (!s.has_line || s.line != 0) && (!s.has_name || (s.name_units > 0 && s.name_units <= 512))
 }
 
-@export("td_valid_query")
-pub fn valid_query(q: QueryShape, ranges: [Lines]) -> bool {
+priv fn valid_query(q: QueryShape, ranges: [Lines]) -> bool {
     let .Some(op) = operation(q.operation) else { return false }
     if q.limit == 0 || q.limit > 200 || q.depth == 0 || q.depth > 8 { return false }
     if op != .Path && q.depth > 4 { return false }

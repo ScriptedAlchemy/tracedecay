@@ -6,6 +6,32 @@ namespace engine
 priv struct Engine {
     priv active: u64
     priv retained: u64
+    // Whether a job of this engine parsed files, which leaves freed pages.
+    priv worked: u64
+}
+
+// What an engine indexes. It follows the header, and its texts follow it in the
+// same allocation.
+@repr(C) @derive(Copy)
+pub struct EngineScope {
+    project: ReportText
+    repository: ReportText
+    worktree: ReportText
+}
+
+// What one job may use until its entry returns. `source` is the active
+// generation, or 0. `destination` is storage for the next one, which only an
+// index gets and fills on success. `job_checkpoint(control, load)` answers 1
+// while the job may go on. `telemetry` is the handle that spans log to, or 0.
+@repr(C) @derive(Copy)
+pub struct JobGrant {
+    scope: u64
+    source: u64
+    destination: u64
+    control: u64
+    load: u64
+    telemetry: u64
+    workers: u32
 }
 
 priv fn valid(state: Engine) -> bool {
@@ -27,10 +53,9 @@ priv const DISCOVER: u32 = 3
 extern service Bridge {
     priv fn allocate(size: u64) -> u64 = "malloc";
     priv fn free(address: u64) = "free";
-    @indirect priv fn destroy(callback: u64, address: u64);
+    @indirect priv fn trim(callback: u64);
     @indirect priv fn drop_values(callback: u64, index: u64, lease: u64);
-    @indirect priv fn work(callback: u64, context: u64, providers: u64, source: u64, destination: u64,
-                           workers: u32) -> u32;
+    @indirect priv fn work(callback: u64, context: u64, grant: JobGrant) -> bool;
 }
 
 priv fn retire_generation(row: Generation, destroy: (u64, u64) -> (), drop_metadata: u64 -> (),
@@ -80,16 +105,15 @@ priv fn close_engine(mut state: Engine, release: (u64) -> ()) {
     if retained != 0 && retained != active { release(retained) }
 }
 
-priv fn provider_address(address: u64) -> u64 {
-    address + std.mem.size_of<Engine>()
-}
+priv fn scope_address(address: u64) -> u64 { address + std.mem.size_of<Engine>() }
 
-priv fn release_engine(address: u64, destroy: u64, drop_providers: u64)
+// An idle host would otherwise hold its largest build until it exits.
+priv fn release_engine(address: u64, destroy: u64, trim: u64)
 needs { std.Unsafe, Bridge } {
     let state = std.ffi.Ptr.from_raw<Engine>(address).read()
     close_engine(mut state, { generation => dispose(generation, true, destroy) })
-    Bridge.destroy(drop_providers, provider_address(address))
     Bridge.free(address)
+    if state.worked != 0 { Bridge.trim(trim) }
 }
 
 @export("td_sample")
@@ -149,22 +173,23 @@ requires valid(state) && available > 0
 
 @export("td_execute")
 pub fn dispatch(address: u64, operation: u32, available: u32, context: u64,
-                run: u64, cell: u64, load: u64, cas: u64, size: u64, destroy: u64) -> u32 {
-    if address == 0 || operation < READ || operation > DISCOVER || available == 0 || cell == 0 ||
-        size != std.mem.size_of<Generation>() { return 0 }
+                run: u64, cell: u64, load: u64, cas: u64, destroy: u64, telemetry: u64) -> u32 {
+    if address == 0 || operation < READ || operation > DISCOVER || available == 0 || cell == 0 { return 0 }
     provide { std.Unsafe } {
         provide { Bridge, ControlAtomics } {
             let state = std.ffi.Ptr.from_raw<Engine>(address).read()
             if !valid(state) { return 0 }
-            let providers = provider_address(address)
+            let scope = scope_address(address)
             let Settlement { status, retired } = execute(mut state, operation, available,
                 { => Bridge.allocate(std.mem.size_of<Generation>()) },
                 { source, destination, workers =>
-                    // A job stopped while queued never reaches its provider.
-                    if job_checkpoint(cell, load) != 1 { 0 }
-                    else { Bridge.work(run, context, providers, source, destination, workers) }
+                    // A job stopped while queued never reaches its entry.
+                    if job_checkpoint(cell, load) != 1 { return 0 }
+                    let grant = JobGrant { scope, source, destination, control: cell, load, telemetry, workers }
+                    if Bridge.work(run, context, grant) { 1 } else { 0 }
                 },
                 { succeeded => finish_control(cell, load, cas, succeeded, { => job_elapsed(cell) }) })
+            if operation != READ { state.worked = 1 }
             std.ffi.MutPtr.from_raw<Engine>(address).write(state)
             match move retired {
                 .Absent => (),

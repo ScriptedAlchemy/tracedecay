@@ -22,8 +22,6 @@ use std::path::Path;
 use std::slice;
 use std::sync::OnceLock;
 
-use napi::bindgen_prelude::Uint8Array;
-use napi_derive::napi;
 use tracedecay_code_index::ParserRegistry;
 use tracedecay_code_index::blood::Text;
 use tracedecay_code_index::name_sites::{ModuleSpan, NameSites, SourceSite, name_sites};
@@ -34,14 +32,11 @@ use crate::selector::{GenerationIndex, Operation, Query};
 use crate::tape::{Answer, Rows, Shape, Tape, flag, number, record};
 use crate::{Control, Result, blood, facts, native_error};
 
-/// An invocation-scoped host read, including paths whose bytes were withheld.
-#[napi(object)]
-pub struct CheckoutSource {
-    pub path: String,
-    pub bytes: Option<Uint8Array>,
-    pub version: Option<String>,
-    pub size: u32,
-    pub missing: bool,
+/// A file that the host read for this query.
+pub(crate) struct HostedSource<'a> {
+    pub path: &'a str,
+    /// None when the host could not or would not read it.
+    pub bytes: Option<&'a [u8]>,
 }
 
 /// What a file holds, as far as its words are concerned.
@@ -228,11 +223,11 @@ struct AccountImport {
 pub(crate) fn account(
     index: &GenerationIndex,
     prepared: &Roster,
-    query: &Query,
+    query: &Query<'_>,
     sources: Vec<(String, String)>,
     root: &str,
-    others: &[String],
-    hosted: Option<&[CheckoutSource]>,
+    others: &[&str],
+    hosted: Option<&[HostedSource<'_>]>,
     control: &Control,
 ) -> Result<Account> {
     let (truncated, mut reached) = index.followed(query, control)?;
@@ -240,7 +235,7 @@ pub(crate) fn account(
     let mut held = hosted
         .unwrap_or_default()
         .iter()
-        .map(|file| (file.path.as_str(), Held::Checkout(file.bytes.as_deref())))
+        .map(|file| (file.path, Held::Checkout(file.bytes)))
         .collect::<HashMap<_, _>>();
     held.extend(
         sources
@@ -346,7 +341,7 @@ struct SourceInput<'a> {
     parsers: ParserRegistry,
     root: &'a Path,
     sources: &'a [(String, String)],
-    others: &'a [String],
+    others: &'a [&'a str],
     held: HashMap<&'a str, Held<'a>>,
     /// The host read the checkout, so nothing here opens a file.
     hosted: bool,
@@ -357,9 +352,11 @@ impl<'a> SourceInput<'a> {
     fn path(&self, at: usize) -> Result<&'a str> {
         self.sources
             .get(at)
-            .map(|(path, _)| path)
-            .or_else(|| self.others.get(at.checked_sub(self.sources.len())?))
-            .map(String::as_str)
+            .map(|(path, _)| path.as_str())
+            .or_else(|| {
+                let other = at.checked_sub(self.sources.len())?;
+                self.others.get(other).copied()
+            })
             .ok_or_else(|| native_error("invalid accounting file"))
     }
 

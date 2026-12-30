@@ -22,6 +22,9 @@ pub fn lend_tape(text: [u8], lists: [LentList], cells: [u64], words: [u32], root
     publish_tape(move tape)
 }
 
+@export("td_lend_failure")
+pub fn lend_failure(code: [u8], message: [u8]) -> u64 { publish_tape(failure_tape(code, message)) }
+
 // `what` is a VACANT_* tag.
 @export("td_vacant_answer")
 pub fn vacant_answer(what: u32) -> u64 {

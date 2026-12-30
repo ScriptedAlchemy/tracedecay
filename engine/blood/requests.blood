@@ -1,0 +1,122 @@
+namespace engine
+
+// What one CodeEngine method asks for. The Node host fills it on the
+// JavaScript thread and owns every text and row until the job retires. A text
+// without an address is an absent argument. An empty string has an address.
+@repr(C) @derive(Copy)
+pub struct RequestSelector {
+    path: ReportText
+    name: ReportText
+    line: u32
+    has_line: bool
+}
+
+// A file that the host read for this job. Without an address its bytes were
+// withheld.
+@repr(C) @derive(Copy)
+pub struct HostedSource {
+    path: ReportText
+    bytes: ReportText
+}
+
+@repr(C) @derive(Copy)
+pub struct EngineRequest {
+    // The supplied sources, or 0 for a method that takes none.
+    files: u64
+    commit: ReportText
+    // `source` also names the file and the symbol of `impact` and `syntax`.
+    source: RequestSelector
+    target: RequestSelector
+    // Rows of `Lines`.
+    ranges: u64
+    range_count: u64
+    exact: ReportText
+    suffix: ReportText
+    root: ReportText
+    // Rows of `ReportText`.
+    others: u64
+    other_count: u64
+    // Rows of `HostedSource`.
+    hosted: u64
+    hosted_count: u64
+    operation: u32
+    limit: u32
+    depth: u32
+    has_target: bool
+    has_ranges: bool
+    has_member: bool
+    has_hosted: bool
+    resolve: bool
+}
+
+// UTF-16 code units, which is how JavaScript counts a name.
+priv fn utf16_units(text: ReportText) -> u64 needs { std.Unsafe } {
+    let bytes = std.ffi.Ptr.from_raw<u8>(text.address)
+    let units = 0u64
+    for i in 0..text.length {
+        let byte = bytes.read_at(i)
+        if byte & 0xC0 != 0x80 { units += if byte >= 0xF0 { 2 } else { 1 } }
+    }
+    units
+}
+
+priv fn selector_shape(selector: RequestSelector) -> SelectorShape needs { std.Unsafe } {
+    SelectorShape {
+        has_path: selector.path.address != 0,
+        has_name: selector.name.address != 0,
+        has_line: selector.has_line,
+        name_units: utf16_units(selector.name),
+        line: selector.line,
+    }
+}
+
+@export("td_admit_query")
+pub fn admit_query(request: EngineRequest) -> bool {
+    // More ranges than a query may have are refused before any is read.
+    if request.range_count > 200 { return false }
+    provide { std.Unsafe } {
+        let rows = std.ffi.Ptr.from_raw<Lines>(request.ranges)
+        let ranges = Vec.with_capacity<Lines>(request.range_count)
+        for i in 0..request.range_count { ranges.push(rows.read_at(i)) }
+        valid_query(QueryShape {
+            source: selector_shape(request.source),
+            target: selector_shape(request.target),
+            operation: request.operation,
+            limit: request.limit,
+            depth: request.depth,
+            has_target: request.has_target,
+            has_ranges: request.has_ranges,
+            has_member: request.has_member,
+        }, ranges)
+    }
+}
+
+priv const TEXT_PROJECT: u32 = 1
+priv const TEXT_WORKTREE: u32 = 2
+priv const TEXT_COMMIT: u32 = 3
+priv const TEXT_PATH: u32 = 4
+
+priv fn drive_letter(path: [u8]) -> bool {
+    path.len() > 1 && path[1] == ':' && (path[0] | 32) >= 'a' && (path[0] | 32) <= 'z'
+}
+
+priv fn text_refusal(rule: u32, text: [u8]) -> Option<str> {
+    match rule {
+        TEXT_PROJECT => rule_refusal("ProjectId", id_rule(text)),
+        TEXT_WORKTREE => rule_refusal("WorktreeId", id_rule(text)),
+        TEXT_COMMIT => rule_refusal("CommitId", id_rule(text)),
+        TEXT_PATH => {
+            let refusal = rule_refusal("snapshot logical path", path_rule(text))
+            if refusal.is_none() && drive_letter(text) { .Some("logical paths must be repository-relative") } else { refusal }
+        },
+        _ => .Some("unknown text rule"),
+    }
+}
+
+// A refused text leaves the failure for the host to throw.
+@export("td_admit_text")
+pub fn admit_text(rule: u32, text: [u8], mut failure: u64) -> bool {
+    let .Some(message) = text_refusal(rule, text) else { return true }
+    failure = publish_failure(INVALID_ARGUMENT, message)
+    false
+}

@@ -6,7 +6,8 @@ namespace engine
 // `td_release_answer` is its only release.
 //
 // A cell keeps its tag in the low three bits. A record is followed by one cell
-// for each property of its shape. Texts are spans of one arena, so rows that
+// for each property of its shape. A failure is followed by its code and its
+// message, and only ever stands alone. Texts are spans of one arena, so rows that
 // repeat a path or an identifier share the bytes.
 priv const CELL_ABSENT: u64 = 0
 priv const CELL_RECORD: u64 = 1
@@ -15,6 +16,7 @@ priv const CELL_TEXT: u64 = 3
 priv const CELL_NUMBER: u64 = 4
 priv const CELL_FLAG: u64 = 5
 priv const CELL_WORDS: u64 = 6
+priv const CELL_FAILURE: u64 = 7
 
 // Any text comes from one admitted source file or one path.
 priv const TEXT_BITS: u64 = 28
@@ -39,6 +41,12 @@ priv fn text_span(start: u64, length: u64) -> u64
 requires length < 1u64 << TEXT_BITS && start < 1u64 << (61 - TEXT_BITS)
 {
     CELL_TEXT | (length << 3) | (start << (TEXT_BITS + 3))
+}
+
+// The bytes of a text cell in the arena `text` of its tape.
+priv fn cell_text(text: [u8], cell: u64) -> [u8] {
+    let start = cell >> (TEXT_BITS + 3)
+    text[start..start + ((cell >> 3) & ((1u64 << TEXT_BITS) - 1))]
 }
 
 priv fn text_cell(mut tape: Tape, text: [u8]) -> u64 {
