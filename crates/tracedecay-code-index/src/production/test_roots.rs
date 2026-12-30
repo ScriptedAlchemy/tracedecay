@@ -109,8 +109,8 @@ impl CodeIndexPublishedGenerationV1 {
         if self.test_roots.get().is_none() {
             return "indexing";
         }
-        let snapshot = &self.snapshot;
-        let unread = snapshot
+        let unread = self
+            .snapshot
             .files
             .iter()
             .any(|file| file.disposition == SnapshotFileDispositionV1::UnsupportedLanguage);
