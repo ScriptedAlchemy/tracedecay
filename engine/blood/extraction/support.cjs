@@ -183,8 +183,8 @@ class Extraction {
 
   /**
    * Every row, short enough to write out in a test. Nodes are named by their
-   * qualified names. Tables without rows are left out, so a comparison also
-   * fails on a table that should be empty.
+   * qualified names, with `@line:column` where several share one. Tables without
+   * rows are left out, so a comparison also fails on a table that should be empty.
    *
    * - node: kind, qualified name, name, visibility, span, signature, then
    *   `async`, `parent` and an `attrsLine` before the first line
@@ -195,7 +195,13 @@ class Extraction {
    * - arity, method and type row: node, then the row
    */
   everything() {
-    const name = id => this.nodes.find(node => node.id === id)?.qualifiedName ?? id;
+    const same = Map.groupBy(this.nodes, node => node.qualifiedName);
+    const name = id => {
+      const node = this.nodes.find(node => node.id === id);
+      if (!node) return id;
+      const { qualifiedName, startLine, startColumn } = node;
+      return same.get(qualifiedName).length === 1 ? qualifiedName : `${qualifiedName}@${position(startLine, startColumn)}`;
+    };
     const own = ({ node, ...row }) => [name(node), row];
     const tables = {
       nodes: this.nodes.map(node => {
@@ -223,10 +229,14 @@ class Extraction {
   }
 }
 
-/** The IDs that a node may have. One that follows other text on its line has its column in the ID. */
-function ids(path, { kind, name, signature, startLine, startColumn }) {
+/**
+ * The IDs that a node may have. One that follows other text on its line has its
+ * column in the ID. An attribute above it gives the ID its line.
+ */
+function ids(path, { kind, name, signature, startLine, startColumn, attrsLine }) {
   const file = kind === 'file' ? name : path;
-  return [name, signature].flatMap(text => [startLine, `${startLine}:${startColumn}`].map(place =>
+  const places = [startLine, `${startLine}:${startColumn}`, attrsLine];
+  return [name, signature].flatMap(text => places.map(place =>
     `${kind}:${createHash('sha256').update(`${file}:${kind}:${text}:${place}`).digest('hex').slice(0, 32)}`));
 }
 
