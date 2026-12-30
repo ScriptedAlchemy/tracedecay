@@ -23,7 +23,6 @@ text_newtype!(
     FileOccurrenceId,
     SymbolOccurrenceId,
     LanguageId,
-    LanguageDescriptorRevision,
     GrammarRevision,
     ExtractorRevision,
     ChunkerRevision,

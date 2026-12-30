@@ -13,12 +13,11 @@ pub mod test_fixtures;
 pub use canonical_text::validate_code_logical_path;
 pub use code_intelligence::{
     CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
-    CodeSourceOmissionReasonV1, ContentDigest, Edge, EdgeAuthorityV1, EdgeKind, ExpandoBehaviorV1,
-    ExtractionResult, ExtractorRevision, FileOccurrenceId, GrammarRevision,
-    LanguageCapabilitySetV1, LanguageDescriptorRevision, LanguageDescriptorV1, LanguageId,
-    LanguageRegistryRevision, MAX_CALL_NAME_BYTES, Node, NodeKind, OmittedCodeSourceV1,
-    RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest,
-    SymbolOccurrenceId, UnmodeledImportShapeV1, UnresolvedRef, Visibility, generate_node_id,
+    CodeSourceOmissionReasonV1, ContentDigest, Edge, EdgeAuthorityV1, EdgeKind, ExtractionResult,
+    ExtractorRevision, FileOccurrenceId, GrammarRevision, LanguageDescriptorV1, LanguageId,
+    LanguageRegistryRevision, Node, NodeKind, OmittedCodeSourceV1, RelationEdgeKindV1,
+    SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
+    UnmodeledImportShapeV1, UnresolvedRef, Visibility, generate_node_id,
 };
 pub use research::{
     CommitId, DomainError, ManifestDigest, ProjectId, RefId, RepositoryId, UtcMicros, WorktreeId,

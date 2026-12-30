@@ -1,6 +1,6 @@
 //! Reads JS source rows into Blood in the order of their paths.
+use napi::JsString;
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
-use napi::{JsString, Result};
 use tracedecay_code_index::extract::MAX_EXTRACTION_SOURCE_BYTES;
 use tracedecay_domain::ContentDigest;
 
@@ -8,7 +8,7 @@ use super::{
     MAX_PATH_BYTES, MAX_SOURCE_BYTES, OVERSIZED, SourceFile, Text, address, owned_string,
     validate_path,
 };
-use crate::{blood, invalid_input, native_error};
+use crate::{Result, blood, invalid_input, native_error};
 
 const NEW: u32 = 1;
 const RETAINED: u32 = 3;
