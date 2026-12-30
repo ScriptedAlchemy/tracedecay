@@ -12,6 +12,13 @@ alias(
     visibility = ["//engine/blood:__pkg__"],
 )
 
+alias(
+    name = "runtime_renamed",
+    testonly = True,
+    actual = "@grammar_sources//:runtime_renamed",
+    visibility = ["//engine/blood:__pkg__"],
+)
+
 filegroup(
     name = "licenses",
     srcs = glob(["licenses/*.txt"]) + ["@grammar_sources//:licenses"],

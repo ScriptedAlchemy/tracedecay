@@ -223,19 +223,26 @@ cc_test(
     ],
 )
 
-# The same for whole jobs, with the engine that the addon links. Only GNU-style
-# linkers can put a fault between Blood and the parser.
+# The same for whole jobs, with the engine that the addon links. The test puts
+# faults between Blood and the parser, whose functions are renamed for it.
 cc_test(
     name = "job_trap_test",
-    srcs = ["containment/jobs.c"],
-    linkopts = [
-        "-Wl,--wrap=ts_node_end_byte",
-        "-Wl,--wrap=ts_parser_parse_with_options",
-        "-Wl,--wrap=ts_tree_delete",
+    srcs = [
+        "containment/jobs.c",
+        "engine.h",
     ],
     linkstatic = True,
-    target_compatible_with = ["@platforms//os:linux"],
-    deps = [":engine"],
+    # The Windows archive has no header.
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":native",
+        "//engine/grammars",
+        "//engine/grammars:runtime_renamed",
+        "//engine/node/resources",
+    ],
 )
 
 # The extraction tests read one file at a time as JSON. The addon must not

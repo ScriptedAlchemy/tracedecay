@@ -20,23 +20,23 @@ uint32_t td_load_byte(uint64_t address);
 // The look at an end that gets a wrong answer, counted from one. Zero is none.
 static size_t looks, wrong;
 
-uint32_t __real_ts_node_end_byte(TSNode node);
-uint32_t __wrap_ts_node_end_byte(TSNode node) { return ++looks == wrong ? UINT32_MAX : __real_ts_node_end_byte(node); }
+uint32_t real_ts_node_end_byte(TSNode node);
+uint32_t ts_node_end_byte(TSNode node) { return ++looks == wrong ? UINT32_MAX : real_ts_node_end_byte(node); }
 
 // A trap runs no cleanup, so it leaves the tree of its file behind.
 static size_t trees;
 
-TSTree *__real_ts_parser_parse_with_options(TSParser *parser, const TSTree *old, TSInput input, TSParseOptions options);
-TSTree *__wrap_ts_parser_parse_with_options(TSParser *parser, const TSTree *old, TSInput input, TSParseOptions options) {
-    TSTree *tree = __real_ts_parser_parse_with_options(parser, old, input, options);
+TSTree *real_ts_parser_parse_with_options(TSParser *parser, const TSTree *old, TSInput input, TSParseOptions options);
+TSTree *ts_parser_parse_with_options(TSParser *parser, const TSTree *old, TSInput input, TSParseOptions options) {
+    TSTree *tree = real_ts_parser_parse_with_options(parser, old, input, options);
     trees += tree != NULL;
     return tree;
 }
 
-void __real_ts_tree_delete(TSTree *tree);
-void __wrap_ts_tree_delete(TSTree *tree) {
+void real_ts_tree_delete(TSTree *tree);
+void ts_tree_delete(TSTree *tree) {
     trees -= tree != NULL;
-    __real_ts_tree_delete(tree);
+    real_ts_tree_delete(tree);
 }
 
 static void check(bool passed, const char *what, const char *detail) {

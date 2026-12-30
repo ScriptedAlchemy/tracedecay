@@ -8,7 +8,8 @@ are pinned to a revision and SHA-256. Bazel compiles the generated C unchanged,
 with a separate include path for each parser. `//engine/grammars:runtime` is
 the sole runtime: the C library of the pinned tree-sitter crate archive. It is
 optimized in every build mode, because each file's speed depends on it, and
-compiled without assertions.
+compiled without assertions. `runtime_renamed` is the same library for a test
+that puts its own functions in front of three of them.
 
 `//engine/grammars` links every parser behind a sorted table of entry points,
 and the Blood engine depends on it. Blood searches that table by exact key. It
