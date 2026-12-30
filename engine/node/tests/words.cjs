@@ -371,7 +371,8 @@ test('a hosted file that came without its bytes is read when they come', async (
   assert.equal((await refresh(3, file)).holders(['later'])[0].files.length, 1);
 });
 
-test('a file that could not be opened once is read by the next refresh', { skip: process.platform === 'win32' }, () => {
+// Windows has no small limit of open files to run into.
+if (process.platform !== 'win32') test('a file that could not be opened once is read by the next refresh', () => {
   const script = `
     const { openSync, closeSync } = require('node:fs'), { resolve } = require('node:path');
     const { WordIndex } = require(resolve(process.env.TRACEDECAY_ENGINE_ADDON));
