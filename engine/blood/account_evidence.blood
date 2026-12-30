@@ -34,11 +34,11 @@ pub struct AccountImport {
 }
 
 // The host's side of one query. It lends relations and imports in batches.
+// `job` is the control cell that the readers check themselves.
 @repr(C) @derive(Copy)
 pub struct AccountHost {
     context: u64
-    control: u64
-    check: u64
+    job: u64
     spans: u64
     imports: u64
 }

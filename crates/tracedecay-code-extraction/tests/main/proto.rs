@@ -104,7 +104,7 @@ fn deeply_nested_messages_keep_the_next_declaration() {
         "}".repeat(LEVELS)
     );
     let nodes = std::thread::Builder::new()
-        .stack_size(tracedecay_code_extraction::depth::EXTRACTION_STACK_BYTES / 4)
+        .stack_size(crate::deep_nesting::INDEX_STACK_BYTES / 4)
         .spawn(move || crate::extract("deep.proto", &source).result.nodes)
         .unwrap()
         .join()

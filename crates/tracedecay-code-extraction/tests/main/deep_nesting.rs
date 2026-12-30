@@ -1,12 +1,16 @@
 //! Every extractor walks syntax recursively. Generated code can nest deeper
 //! than any stack, so a file has to lose its deepest part, not the process.
 
+use crate::syntax_read::{SyntaxRead, read_syntax};
 use tracedecay_code_extraction::LanguageRegistry;
-use tracedecay_code_extraction::depth::{EXTRACTION_STACK_BYTES, MAX_TREE_DEPTH};
-use tracedecay_code_extraction::incremental::{ParseError, ParsePartialReason, parse_and_extract};
-use tracedecay_code_extraction::syntax::{SyntaxFailure, read_syntax};
 
+/// The stack that Blood gives an indexing thread. At the nesting limit the Rust
+/// extractor uses close to 3 MiB, more than a default thread has.
+pub const INDEX_STACK_BYTES: usize = 16 * 1024 * 1024;
+/// The nesting limit that Blood keeps every tree within.
+const MAX_TREE_DEPTH: usize = 1_000;
 const LEVELS: usize = 6_000;
+const CUT: &str = "retained parse incomplete: [NestedTooDeeply]";
 
 /// A quarter of the stack indexing gives a worker, to leave room to spare.
 fn on_a_quarter_of_a_worker_stack<T: Send + 'static>(
@@ -15,23 +19,18 @@ fn on_a_quarter_of_a_worker_stack<T: Send + 'static>(
 ) -> T {
     std::thread::Builder::new()
         .name(name.to_owned())
-        .stack_size(EXTRACTION_STACK_BYTES / 4)
+        .stack_size(INDEX_STACK_BYTES / 4)
         .spawn(work)
         .expect("test thread")
         .join()
         .expect("no extractor overflows its stack")
 }
 
-fn incomplete(source: &str) -> Vec<ParsePartialReason> {
-    parse_and_extract(
-        crate::extractor_for("src/deep.rs"),
-        "rust",
-        "src/deep.rs",
-        source,
-        &|| true,
-    )
-    .expect("parse")
-    .incomplete
+fn incomplete(source: &str) -> Option<String> {
+    crate::extractor_for("src/deep.rs")
+        .read("src/deep.rs", source, 0)
+        .expect("parse")
+        .1
 }
 
 /// Source around one deep expression, with a declaration after it.
@@ -168,11 +167,80 @@ fn a_parse_says_what_was_nested_too_deeply() {
     on_a_quarter_of_a_worker_stack("cut", || {
         let source = |inner: &str| format!("fn deep() {{ let a = {inner}; }}\nfn after() {{}}\n");
         assert_eq!(
-            incomplete(&source(&parenthesized(LEVELS))),
-            [ParsePartialReason::NestedTooDeeply]
+            incomplete(&source(&parenthesized(LEVELS))).as_deref(),
+            Some(CUT)
         );
-        assert!(incomplete(&source("(1 + 1)")).is_empty());
+        assert_eq!(incomplete(&source("(1 + 1)")), None);
     });
+}
+
+#[test]
+fn a_cut_keeps_every_offset_and_the_declarations_beside_it() {
+    let nested = format!(
+        "{}1{}",
+        "(".repeat(MAX_TREE_DEPTH),
+        ")".repeat(MAX_TREE_DEPTH)
+    );
+    let source = format!("fn deep() {{\r\n    let α = {nested};\r\n}}\r\nfn after() {{}}\r\n");
+    let (artifact, lost) = crate::extractor_for("a.rs")
+        .read("a.rs", &source, 0)
+        .expect("a cut parse");
+    // No syntax error: the literal in place of the deep part is valid Rust.
+    assert_eq!(lost.as_deref(), Some(CUT));
+    let spans: Vec<_> = artifact.result.nodes[1..]
+        .iter()
+        .map(|node| {
+            (
+                node.name.as_str(),
+                (node.start_line, node.start_column),
+                (node.end_line, node.end_column),
+            )
+        })
+        .collect();
+    assert_eq!(
+        spans,
+        [("deep", (0, 0), (2, 1)), ("after", (3, 0), (3, 13))]
+    );
+}
+
+/// The read behind the engine's `syntax` method. An indexed file never gets
+/// past its document's own refusal, so only this shows that both agree.
+#[test]
+fn a_syntax_read_names_its_state_and_stops_where_the_document_does() {
+    for (file, expected) in [
+        (None, "not-indexed"),
+        (Some(("definitely-not-registered", "a")), "unsupported"),
+    ] {
+        let SyntaxRead::Answered { state, nodes, .. } = read_syntax(file, 0) else {
+            panic!("{expected} is an answer");
+        };
+        assert_eq!((state.as_str(), nodes.len()), (expected, 0));
+    }
+    // The inline Markdown parser reads fragments, so no key names it.
+    for key in ["markdow", "markdown_inline", "markdown\0", "Markdown"] {
+        let unread = read_syntax(Some((key, "# A\n")), 0);
+        assert!(
+            matches!(&unread, SyntaxRead::Answered { state, .. } if state == "unsupported"),
+            "{key:?}: {unread:?}"
+        );
+    }
+    for key in ["markdown", "cobol", "kotlin"] {
+        let read = read_syntax(Some((key, "\n")), 0);
+        assert!(
+            matches!(&read, SyntaxRead::Answered { state, .. } if state == "rows"),
+            "{key}: {read:?}"
+        );
+    }
+    let blocks = "{-".repeat(5_000);
+    // Every newline inside the run scans the rest of it.
+    let run = format!("a\n{}b\n", "  \n".repeat(16_384));
+    for (language, path, source) in [("objc", "a.m", &blocks), ("elixir", "a.ex", &run)] {
+        let limit = "parser work limit exceeded".to_owned();
+        let document = crate::extractor_for(path).read(path, source, 0);
+        assert_eq!(document.err(), Some(limit.clone()), "{language}");
+        let syntax = read_syntax(Some((language, source)), 0);
+        assert_eq!(syntax, SyntaxRead::Refused(limit));
+    }
 }
 
 /// Shapes that nest in one grammar or another, closed and left open, offered
@@ -325,8 +393,8 @@ fn a_repair_never_climbs_a_tree_past_the_limit() {
         on_a_quarter_of_a_worker_stack(language, move || {
             let file = Some((language, source.as_str()));
             // The document's work limit may refuse such a file, but nothing else.
-            if let Err(error) = read_syntax(file, &|| true) {
-                assert_eq!(error, SyntaxFailure::Parse(ParseError::WorkLimit));
+            if let SyntaxRead::Refused(reason) = read_syntax(file, 0) {
+                assert_eq!(reason, "parser work limit exceeded");
             }
         });
     }
@@ -364,12 +432,12 @@ fn a_leaf_at_the_depth_limit_is_kept_but_its_parent_would_be_cut() {
             ")".repeat(levels)
         ))
     };
-    assert!(nested(at_limit).is_empty());
-    assert_eq!(nested(at_limit + 1), [ParsePartialReason::NestedTooDeeply]);
+    assert_eq!(nested(at_limit), None);
+    assert_eq!(nested(at_limit + 1).as_deref(), Some(CUT));
 }
 
 #[test]
 fn an_ordinary_depth_is_left_alone() {
     let source = format!("fn deep() {{ let a = {}; }}\n", parenthesized(400));
-    assert!(incomplete(&source).is_empty());
+    assert_eq!(incomplete(&source), None);
 }

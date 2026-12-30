@@ -22,9 +22,7 @@ needs { SyntaxWalkTree } {
             // A suffix with only inserted semicolons can become fully
             // accounted for. Retain the prefix only for definite damage.
             if had_children { let _ = SyntaxWalkTree.parent(repaired) }
-            let summary = [0u64; 6]
-            let terminators = Vec.new<u32>()
-            return collect_recovery_sites(repaired, mut summary, mut terminators) && summary[0] != 0
+            return recovery_sites(repaired).first.is_some()
         }
 
         let before = SyntaxWalkTree.current_node(original)

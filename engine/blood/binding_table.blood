@@ -1,0 +1,42 @@
+namespace engine
+
+// What one import or reference binds. `module` is the project file that an
+// import names, and `symbol` a row of that file's symbols. A row that is not
+// `settled` may still bind through its qualified name.
+@derive(Copy)
+priv struct BindingAnswer { module: Option<u32>, symbol: Option<FileRow>, settled: bool }
+
+// The rows of file `f` are `rows[first[f]..first[f + 1]]`: one for each of its
+// references, or of its imports, and none for a file that is not covered.
+priv struct BindingTable { first: Vec<u64>, rows: Vec<BindingAnswer> }
+
+// A walk that its caller asked to stop.
+@derive(Copy)
+priv enum BindingStop { Interrupted }
+
+priv fn binding_step(mut steps: u64, admit: u64 -> bool) fails { BindingStop } {
+    steps += 1
+    if steps % 64 == 0 && !admit(0) { fail .Interrupted }
+}
+
+priv fn binding_table(files: [Shared<StoredFile>], imports: bool, covers: str -> bool,
+                      admit: u64 -> bool) -> Option<BindingTable> {
+    let first = Vec.with_capacity<u64>(files.len() + 1)
+    let count = 0u64
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        first.push(count)
+        count += Shared.with(files[i], { file =>
+            if !covers(stored_word(file, file.language)) { 0 }
+            else if imports { file.imports.len() } else { file.references.len() }
+        })
+    }
+    first.push(count)
+    if !admit(binding_table_bytes(files.len(), count)) { return .None }
+    let unbound = BindingAnswer { module: .None, symbol: .None, settled: true }
+    .Some(BindingTable { first: move first, rows: Vec.filled(count, unbound) })
+}
+
+priv fn binding_table_bytes(files: u64, rows: u64) -> u64 {
+    add_charge(binding_bytes(files + 1, 8), binding_bytes(rows, std.mem.size_of<BindingAnswer>()))
+}

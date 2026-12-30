@@ -1,0 +1,118 @@
+namespace engine
+
+// Capture turns supplied sources into a roster. Every new source gets its
+// identities, and a file that the previous generation holds is shared with it.
+@derive(Copy, Eq)
+priv enum CaptureRefusal { Stopped, Stale, OverBudget, Empty }
+
+// The owner of a stopped job knows whether it was cancelled or ran out of time.
+priv fn capture_refusal_text(refusal: CaptureRefusal) -> str {
+    match refusal {
+        .Stopped => "",
+        .Stale => "retained path and digest do not match the active generation",
+        .OverBudget => "source exceeds the 8 MiB roster limit",
+        .Empty => "the source roster has no admissible files",
+    }
+}
+
+priv fn source_language(catalog: LanguageCatalog, path: [u8]) -> str {
+    let .Some(at) = path_language(catalog, path) else { return "" }
+    catalog.languages[at].language.clone()
+}
+
+// Only these languages have an import statement worth a parse of its own.
+priv fn holds_imports(language: str, text: [u8]) -> bool {
+    (language == "typescript" || language == "python") && std.bytes.find(text, 0, text.len(), b"import") < text.len()
+}
+
+priv fn identify_source(mut c: Canonical, repository: [u8], move path: Vec<u8>, move text: Vec<u8>, language: str,
+                        move statements: Vec<ModuleSpan>) -> SourceFile {
+    let digest = content_digest(text)
+    let occurrence = if language.is_empty() { omitted_occurrence_id(mut c, repository, path, digest) }
+                     else { file_occurrence_id(mut c, repository, path, digest) }
+    SourceFile {
+        path: move path, text: move text, digest: std.slice.to_vec(digest), occurrence: std.slice.to_vec(occurrence),
+        language: std.bytes.of_str(language), statements: move statements,
+    }
+}
+
+// An occurrence covers the repository, path, content and whether the file has
+// a language, so only the language itself needs another comparison.
+priv fn same_source(a: SourceFile, b: SourceFile) -> bool { a.occurrence == b.occurrence && a.language == b.language }
+
+priv fn list_source(mut roster: SourceRoster, mut remaining: u64, move file: Shared<SourceFile>, rank: u32,
+                    unchanged: bool) fails { CaptureRefusal } {
+    let (length, readable, charge) = Shared.with(file, { row =>
+        (row.text.len(), !row.language.is_empty(), source_charge(row))
+    })
+    if length > remaining {
+        Shared.release(move file)
+        fail .OverBudget
+    }
+    remaining -= length
+    roster.bytes += charge
+    roster.plan.push((if readable { 1u8 } else { 0 }) | (if unchanged { 2u8 } else { 0 }))
+    roster.ranks.push(rank)
+    roster.files.push_linear(move file)
+}
+
+priv fn capture_files(mut roster: SourceRoster, mut inputs: SourceInputs, previous: [Shared<SourceFile>],
+                      repository: [u8], catalog: LanguageCatalog,
+                      read_imports: (str, [u8], [u8]) -> Result<Vec<ModuleSpan>, str>, check: () -> bool)
+fails { CaptureRefusal } {
+    let c = canonical()
+    let remaining = ROSTER_BYTES
+    for i in 0..inputs.files.len() {
+        if !check() { fail .Stopped }
+        let kind = inputs.files[i].kind
+        let rank = inputs.files[i].rank ?? i.to_u32()
+        let path = std.mem.take(mut inputs.files[i].path)
+        let text = std.mem.take(mut inputs.files[i].text)
+        let prior = source_ordinal(previous, path)
+        if kind == .Oversized {
+            roster.unread.push(UnreadSource { path: move path, reason: "source exceeds the 1 MiB file limit" })
+            continue
+        }
+        if kind == .Retained {
+            let .Some(at) = prior else { fail .Stale }
+            if !Shared.with(previous[at], { held => held.digest == text }) { fail .Stale }
+            list_source(mut roster, mut remaining, previous[at].share(), rank, true)?
+            continue
+        }
+        let language = source_language(catalog, path)
+        let statements = Vec.new<ModuleSpan>()
+        if holds_imports(language, text) {
+            match read_imports(language, path, text) {
+                .Ok(rows) => statements = rows,
+                .Err(reason) => {
+                    roster.unread.push(UnreadSource { path: move path, reason: reason.clone() })
+                    continue
+                },
+            }
+        }
+        let file = identify_source(mut c, repository, move path, move text, language, move statements)
+        if prior is .Some(at) && Shared.with(previous[at], { held => same_source(held, file) }) {
+            list_source(mut roster, mut remaining, previous[at].share(), rank, true)?
+        } else {
+            list_source(mut roster, mut remaining, Shared.new(move file), rank, false)?
+        }
+    }
+    if roster.unread.is_empty() && !readable_roster(roster.files.view_linear()) { fail .Empty }
+}
+
+// `previous` holds the files of the generation that the job replaces. A
+// refusal releases what was captured and leaves that generation alone.
+priv fn capture_with(move inputs: SourceInputs, previous: [Shared<SourceFile>], repository: [u8],
+                     catalog: LanguageCatalog,
+                     read_imports: (str, [u8], [u8]) -> Result<Vec<ModuleSpan>, str>, check: () -> bool) -> SourceRoster
+fails { CaptureRefusal } {
+    let roster = empty_roster()
+    capture_files(mut roster, mut inputs, previous, repository, catalog, read_imports, check) catch {
+        refusal => {
+            release_roster(move roster)
+            fail refusal
+        },
+    }
+    roster.identity = std.slice.to_vec(roster_identity(roster.files.view_linear()))
+    roster
+}

@@ -18,7 +18,7 @@ priv struct TSPoint {
     column: u32
 }
 
-extern service SyntaxWalkTree {
+shareable extern service SyntaxWalkTree {
     priv fn node_start_point(move node: TSNode) -> TSPoint = "ts_node_start_point";
     priv fn node_end_point(move node: TSNode) -> TSPoint = "ts_node_end_point";
     priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";
@@ -110,7 +110,7 @@ priv fn syntax_close_row(mut words: [u32], open_row: u64) {
 // Preorder rows of the tree under `cursor`. Any outcome but `.Rows` leaves an
 // unfinished table that must not be published.
 priv fn walk_syntax(cursor: u64, max_rows: u64, watch: SyntaxWatch, mut table: SyntaxTable) -> SyntaxOutcome
-needs { std.Unsafe, SyntaxWalkTree, ParseHost } {
+needs { std.Unsafe, SyntaxWalkTree, JobCell } {
     let open = Vec.new<u64>()
     loop {
         let node = SyntaxWalkTree.current_node(cursor)

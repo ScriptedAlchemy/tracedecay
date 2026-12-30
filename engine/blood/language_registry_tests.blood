@@ -184,6 +184,22 @@ test "a path has the language of its file name's extension" {
     assert path_language(core, b"a.go").is_none()
 }
 
+test "a path's parser and its snapshot language are the same language" {
+    let .Some(catalog) = language_catalog(all_ordinals()) else { assert false; return }
+    for ordinal in all_ordinals() {
+        let .Some(parser) = parser_language(ordinal) else { assert false; return }
+        for extension in parser.extensions {
+            let spelling = extension.to_str() ?? ""
+            for path in ["src/a.$spelling", "A.${std.text.upper(spelling)}"] {
+                let .Some(row) = path_language(catalog, path) else { assert false; return }
+                assert catalog.languages[row].ordinal == ordinal
+            }
+            let .Some(taken) = language_for_path("src/a.$spelling") else { assert false; return }
+            assert taken.id == parser.id
+        }
+    }
+}
+
 priv fn grammar_named(language: str, path: str, expected: str) -> bool {
     parser_grammar(language, std.bytes.of_str(path)) == expected
 }
@@ -210,16 +226,6 @@ test "TypeScript refines its grammar by extension and names an unknown one" {
     assert grammar_named("TypeScript", "a.mjs", "javascript")
     assert grammar_named("TypeScript", "jsx", "javascript")
     assert grammar_named("TypeScript", "a.Vue", "Vue")
-}
-
-test "a grammar key that does not fit is refused without a partial write" {
-    let key = [0u8; 4]
-    let language = std.bytes.of_str("Rust")
-    assert td_parser_grammar(language, [], mut key) == 4
-    assert key[0] == 'r' && key[3] == 't'
-    let short = [0u8; 3]
-    assert td_parser_grammar(language, [], mut short) == 0
-    assert short[0] == 0
 }
 
 test "import roots obey the importing language's segment boundaries" {

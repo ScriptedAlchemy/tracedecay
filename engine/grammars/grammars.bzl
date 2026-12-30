@@ -64,6 +64,20 @@ def _flags(extra = []):
 
 def native_libraries():
     """Called inside the source repository so includes stay package relative."""
+    cc_library(
+        # `lib.c` includes the whole library, as in the crate's own build.
+        name = "runtime",
+        srcs = ["runtime/src/lib.c"],
+        textual_hdrs = native.glob(["runtime/src/**/*.c", "runtime/src/**/*.h", "runtime/include/**/*.h"], exclude = ["runtime/src/lib.c"]),
+        includes = ["runtime/include", "runtime/src"],
+        # Every file's speed depends on this library, so test builds optimize it too.
+        copts = _flags() + select({
+            "@platforms//os:windows": ["/O2"],
+            "//conditions:default": ["-O3"],
+        }),
+        # Without NDEBUG a failed assertion would end the process.
+        local_defines = ["NDEBUG", "_POSIX_C_SOURCE=200112L", "_DEFAULT_SOURCE", "_BSD_SOURCE", "_DARWIN_C_SOURCE"],
+    )
     for key, (_, directory, scanner) in GRAMMARS.items():
         root = directory.split("/")[0]
         arborium = key in ["kotlin", "lean"]
@@ -75,19 +89,8 @@ def native_libraries():
             copts = _flags(["-Os"] if arborium else []),
         )
 
-# These provider keys have no individual lang-* feature.
-_CORE = ["c", "c_sharp", "cpp", "go", "java", "javascript", "kotlin", "python", "scala", "swift", "tsx", "typescript"]
-
-def _enabled(key, features):
-    if key == "rust":
-        return "medium-grammars" in features or "large-grammars" in features
-    if key in _CORE:
-        return "medium-grammars" in features
-    return "lang-" + key in features
-
 def _table(ctx):
-    # The sorted rows and the function relocations share a single source of
-    # truth. A subset cannot resolve or pull in a parser from another tier.
+    # The sorted rows and the function relocations share a single source of truth.
     keys = ctx.attr.keys
     output = ctx.actions.declare_file(ctx.label.name + ".c")
     lines = [
@@ -102,24 +105,20 @@ def _table(ctx):
     lines.append("const Grammar td_grammars[] = {")
     for key in keys:
         lines.append('    {"%s", %d, %s},' % (key, len(key), GRAMMARS[key][0]))
-    if not keys:
-        lines.append("    {NULL, 0, NULL},")
     lines.append("};")
     ctx.actions.write(output, "\n".join(lines) + "\n")
     return [DefaultInfo(files = depset([output]))]
 
 _grammar_table = rule(implementation = _table, attrs = {"keys": attr.string_list()})
 
-def grammar_library(name, crate_features):
-    """Link the feature closure of exactly one extraction library variant."""
-    keys = sorted([key for key in GRAMMARS if key != "markdown_inline" and _enabled(key, crate_features)])
-    _grammar_table(name = name + "_table", keys = keys)
-    # Rust macro fragments always use the patched parser. Markdown inline
-    # is also a fragment grammar, never an independently selectable key.
-    linked = depset(keys + ["rust"] + (["markdown_inline"] if "lang-markdown" in crate_features else []))
+def grammar_table(name, visibility):
+    """Every parser, with the table that Blood searches by key."""
+    # The inline Markdown parser reads fragments, so no file selects it by key.
+    keys = sorted([key for key in GRAMMARS if key != "markdown_inline"])
+    _grammar_table(name = name + "_rows", keys = keys)
     cc_library(
         name = name,
-        srcs = [":" + name + "_table"],
-        implementation_deps = ["@grammar_sources//:grammar_" + key for key in linked.to_list()],
-        visibility = ["//visibility:private"],
+        srcs = [":" + name + "_rows"],
+        implementation_deps = ["@grammar_sources//:grammar_" + key for key in GRAMMARS],
+        visibility = visibility,
     )

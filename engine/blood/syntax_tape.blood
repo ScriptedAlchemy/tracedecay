@@ -1,0 +1,31 @@
+namespace engine
+
+// The answer of `syntax()`. Only a complete tree has rows, and its spans refer
+// to the source with `digest`.
+priv fn syntax_tape(move read: SyntaxRead, digest: [u8]) -> Tape {
+    let tape = new_tape()
+    let names = new_list()
+    let start = 0u64
+    for end in read.ends {
+        put_cell(mut names, text_cell(mut tape, read.names[start..end]))
+        start = end
+    }
+    let state = word_cell(mut tape, read.state)
+    let spelled = list_cell(mut tape, move names)
+    let complete = !read.nodes.is_empty()
+    let nodes = words_cell(mut tape, move read.nodes)
+    let source = if complete { text_cell(mut tape, digest) } else { CELL_ABSENT }
+    push_record(mut tape.root, SHAPE_SYNTAX, [state, spelled, nodes, source])
+    tape
+}
+
+// The syntax of a captured file, or why its parse was refused. A stopped job
+// has no text, because its owner knows whether it was cancelled.
+priv fn source_syntax(source: SourceFile, job: u64) -> Result<Tape, str>
+needs { std.Unsafe, GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree } {
+    let language = std.text.from_utf8_slice(source.language) ?? ""
+    let read = read_syntax(.Some(language.clone()), source.text, job) catch {
+        refusal => return .Err(if refusal.status == PARSE_TIMED_OUT { "" } else { refusal_text(language, refusal) }),
+    }
+    .Ok(syntax_tape(move read, source.digest))
+}

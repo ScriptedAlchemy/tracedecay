@@ -41,8 +41,7 @@ struct HostedSource {
 #[repr(C)]
 struct AccountHost {
     context: usize,
-    control: usize,
-    check: usize,
+    job: usize,
     spans: usize,
     imports: usize,
 }
@@ -134,8 +133,7 @@ pub(crate) fn account(
     };
     let host = AccountHost {
         context: std::ptr::from_mut(&mut context) as usize,
-        control: std::ptr::from_ref(control) as usize,
-        check: blood::check_control as *const () as usize,
+        job: control.cell.address(),
         spans: read_spans as *const () as usize,
         imports: read_imports as *const () as usize,
     };

@@ -1,5 +1,9 @@
 namespace engine
 
+// Entry points keep this order when an import of the package probes them.
+priv const TS_PACKAGE_PAIRS: [str; 9] =
+    ["name", "exports", "main", "module", "types", "typings", "source", "browser", "scripts"]
+
 priv fn ts_add_package(mut modules: TsModules, dir: str) -> u64 {
     let id = modules.packages.len()
     modules.packages.push(TsPackage { dir: dir.clone(), entries: Vec.new(), exports: Vec.new() })
@@ -11,8 +15,7 @@ priv fn ts_package_pair(mut modules: TsModules, id: u64, key: str, value: std.js
         "name" => {
             let .Some(name) = value.as_str() else { return }
             ts_measure(mut modules, name)
-            let duplicate = modules.named.contains(name)
-            modules.named.insert(move name, if duplicate { .None } else { .Some(id) })
+            insert_unique(mut modules.named, move name, id)
         },
         "scripts" => {
             let dir = modules.packages[id].dir.clone()

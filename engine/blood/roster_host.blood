@@ -1,0 +1,195 @@
+namespace engine
+
+// The roster as the Rust host still sees it. Every text belongs to a file of
+// the roster and stays in place until the roster is released.
+@repr(C)
+pub struct SourceRow {
+    path: ReportText
+    text: ReportText
+    digest: ReportText
+    occurrence: ReportText
+    language: ReportText
+    rank: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct InputRow {
+    path: ReportText
+    text: ReportText
+    oversized: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct RosterView {
+    files: u64
+    unread: u64
+    identity: ReportText
+    readable: bool
+}
+
+extern service SourceHost {
+    @indirect priv fn address(callback: u64, @ptr bytes: [u8]) -> u64;
+}
+
+priv fn lend_bytes(bytes: [u8], address: u64) -> ReportText needs { SourceHost } {
+    ReportText { address: SourceHost.address(address, bytes), length: bytes.len() }
+}
+
+// How a capture asks whether to go on and tells the host why it stopped.
+@repr(C) @derive(Copy)
+pub struct CaptureCalls {
+    context: u64
+    refuse: u64
+    control: u64
+    check: u64
+}
+
+priv fn capture_against(move inputs: SourceInputs, previous: SourceRoster, repository: [u8], catalog: LanguageCatalog,
+                        calls: CaptureCalls) -> SourceRoster
+needs { std.Unsafe, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, GrammarTable, Graph } fails { CaptureRefusal } {
+    capture_with(move inputs, previous.files.view_linear(), repository, catalog,
+        { language, path, text => read_import_statements(language, path, text) },
+        { => Graph.check(calls.check, calls.control) == 1 })?
+}
+
+// The handle of a new roster, or zero. A refusal without a text means that the
+// job stopped.
+@export("td_capture_sources")
+pub fn td_capture_sources(inputs: u64, previous: u64, repository: [u8], calls: CaptureCalls) -> u64 {
+    let supplied = std.hot.box_into_inner<SourceInputs>(inputs)
+    let .Some(catalog) = shipped_catalog() else { return 0 }
+    provide { std.Unsafe } {
+        provide { TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, GrammarTable, Graph, InputHost } {
+            let captured = if previous == 0 {
+                let none = empty_roster()
+                let first = try capture_against(move supplied, none, repository, catalog, calls)
+                release_roster(move none)
+                move first
+            } else {
+                std.hot.with_box<SourceRoster, Result<SourceRoster, CaptureRefusal>>(previous, { held =>
+                    try capture_against(move supplied, held, repository, catalog, calls)
+                })
+            }
+            match move captured {
+                .Err(refusal) => {
+                    InputHost.refuse(calls.refuse, calls.context, capture_refusal_text(refusal))
+                    0
+                },
+                .Ok(roster) => match std.hot.try_box_new_shared<SourceRoster>(move roster) {
+                    .Ok(handle) => handle,
+                    .Err(refused) => {
+                        release_roster(move refused)
+                        0
+                    },
+                },
+            }
+        }
+    }
+}
+
+@export("td_input_count")
+pub fn td_input_count(inputs: u64) -> u64 {
+    std.hot.with_box<SourceInputs, u64>(inputs, { held => held.files.len() })
+}
+
+@export("td_input_rows")
+pub fn td_input_rows(inputs: u64, address: u64, mut rows: [InputRow]) {
+    provide { std.Unsafe } {
+        provide { SourceHost } {
+            std.hot.with_box<SourceInputs, ()>(inputs, { held =>
+                for i in 0..rows.len() {
+                    rows[i] = InputRow { path: lend_bytes(held.files[i].path, address),
+                        text: lend_bytes(held.files[i].text, address), oversized: held.files[i].kind == .Oversized }
+                }
+            })
+        }
+    }
+}
+
+@export("td_view_roster")
+pub fn td_view_roster(roster: u64, address: u64, mut view: RosterView) {
+    provide { std.Unsafe } {
+        provide { SourceHost } {
+            view = std.hot.with_box<SourceRoster, RosterView>(roster, { held => RosterView {
+                files: held.files.len(), unread: held.unread.len(), identity: lend_bytes(held.identity, address),
+                readable: readable_roster(held.files.view_linear()),
+            } })
+        }
+    }
+}
+
+@export("td_roster_rows")
+pub fn td_roster_rows(roster: u64, address: u64, mut rows: [SourceRow]) {
+    provide { std.Unsafe } {
+        provide { SourceHost } {
+            std.hot.with_box<SourceRoster, ()>(roster, { held =>
+                let files = held.files.view_linear()
+                for i in 0..rows.len() {
+                    let rank = held.ranks[i]
+                    rows[i] = Shared.with(files[i], { file => SourceRow {
+                        path: lend_bytes(file.path, address), text: lend_bytes(file.text, address),
+                        digest: lend_bytes(file.digest, address), occurrence: lend_bytes(file.occurrence, address),
+                        language: lend_bytes(file.language, address), rank,
+                    } })
+                }
+            })
+        }
+    }
+}
+
+@export("td_roster_unread")
+pub fn td_roster_unread(roster: u64, address: u64, mut rows: [ReportRow]) {
+    provide { std.Unsafe } {
+        provide { SourceHost } {
+            std.hot.with_box<SourceRoster, ()>(roster, { held =>
+                for i in 0..rows.len() {
+                    rows[i] = ReportRow { path: lend_bytes(held.unread[i].path, address),
+                        reason: lend_bytes(held.unread[i].reason, address), outcome: FILE_OMITTED }
+                }
+            })
+        }
+    }
+}
+
+@export("td_enclosing_import")
+pub fn td_enclosing_import(roster: u64, file: u64, start: u64, end: u64, mut statement: ModuleSpan) -> bool {
+    let found = std.hot.with_box<SourceRoster, Option<ModuleSpan>>(roster, { held =>
+        Shared.with(held.files.view_linear()[file], { row => enclosing_import(row, start, end) })
+    })
+    if found is .Some(span) {
+        statement = span
+        return true
+    }
+    false
+}
+
+// `file` is one more than the position of an indexed file, or zero for a path
+// that the index does not hold.
+@export("td_answer_syntax")
+pub fn td_answer_syntax(roster: u64, file: u64, job: u64, context: u64, refuse: u64, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, InputHost } {
+            let read: Result<Tape, str> = if file == 0 { .Ok(syntax_tape(syntax_unread("not-indexed"), [])) } else {
+                std.hot.with_box<SourceRoster, Result<Tape, str>>(roster, { held =>
+                    Shared.with(held.files.view_linear()[file - 1], { source => source_syntax(source, job) })
+                })
+            }
+            match move read {
+                .Ok(tape) => answer = publish_tape(move tape),
+                .Err(reason) => {
+                    InputHost.refuse(refuse, context, reason)
+                    return false
+                },
+            }
+            answer != 0
+        }
+    }
+}
+
+priv fn drop_roster(roster: u64) {
+    if roster == 0 { return }
+    release_roster(std.hot.box_into_inner<SourceRoster>(roster))
+}
+
+@export("td_release_roster")
+pub fn td_release_roster(roster: u64) { drop_roster(roster) }

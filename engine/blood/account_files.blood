@@ -98,29 +98,29 @@ priv enum FileReading { Silent, Unreadable, Mentioned(Mentions) }
 
 // `.None` means that the job stopped.
 priv fn read_account_file(origin: TextOrigin, root: str, path: str, words: [u8], ends: [u64],
-                          watch: SiteWatch) -> Option<FileReading>
-needs { std.Unsafe, std.sys.Fs, GrammarTable, TreeSitter, ParseHost, SyntaxWalkTree, SiteParser } {
-    if !site_running(watch) { return .None }
+                          job: u64) -> Option<FileReading>
+needs { std.Unsafe, std.sys.Fs, GrammarTable, TreeSitter, JobCell, SyntaxWalkTree, SiteParser } {
+    if !job_running(job) { return .None }
     let .Some(text) = origin_text(origin, root, path) else { return .Some(.Unreadable) }
     if !names_any(text.text, words, ends) { return .Some(.Silent) }
     if !worth_parsing(text.text, text.data) { return .Some(.Mentioned(Mentions { text, syntax: .Unparsed })) }
-    let .Some(syntax) = read_name_sites(path, text.text, words, ends, watch) else { return .None }
+    let .Some(syntax) = read_name_sites(path, text.text, words, ends, job) else { return .None }
     .Some(.Mentioned(Mentions { text, syntax }))
 }
 
 shareable extern service AccountUnits {
-    priv fn read(origin: TextOrigin, root: [u8], path: [u8], words: [u8], ends: [u64], watch: SiteWatch,
+    priv fn read(origin: TextOrigin, root: [u8], path: [u8], words: [u8], ends: [u64], job: u64,
                  mut answer: u64) -> bool = "td_read_mentions";
 }
 
 // One file on a pool lane. False means that the job stopped, or a trap.
 @export("td_read_mentions")
-pub fn read_mentions(origin: TextOrigin, root: [u8], path: [u8], words: [u8], ends: [u64], watch: SiteWatch,
+pub fn read_mentions(origin: TextOrigin, root: [u8], path: [u8], words: [u8], ends: [u64], job: u64,
                      mut answer: u64) -> bool {
     provide { std.Unsafe, std.sys.Host } {
-        provide { GrammarTable, TreeSitter, ParseHost, SyntaxWalkTree, SiteParser } {
+        provide { GrammarTable, TreeSitter, JobCell, SyntaxWalkTree, SiteParser } {
             let .Some(reading) = read_account_file(origin, std.text.from_utf8_lossy(root), std.text.from_utf8_lossy(path),
-                words, ends, watch) else { return false }
+                words, ends, job) else { return false }
             answer_unit<FileReading>(move reading, mut answer)
         }
     }

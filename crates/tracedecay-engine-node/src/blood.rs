@@ -1,5 +1,5 @@
-//! Blood owns generation storage and frees the index, lease, and prepared-row
-//! allocations behind it. Rust borrows the active payload only during
+//! Blood owns generation storage and frees the index and lease allocations
+//! behind it. Rust borrows the active payload only during
 //! synchronous provider calls.
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use napi::Result;
 
-use crate::capture::PreparedFile;
 use crate::generation::{Generation, destroy_index};
 use crate::{Control, Providers, cancelled, native_error, timed_out};
 
@@ -27,23 +26,6 @@ const _: fn() = || {
 unsafe extern "C" fn drop_providers(address: u64) {
     // SAFETY: Blood has detached the closed engine after the last grant.
     unsafe { std::ptr::drop_in_place(address as *mut Providers) };
-}
-
-unsafe extern "C" fn destroy(index: usize, lease: usize, rows: usize, count: usize) {
-    // SAFETY: Blood calls this once after detaching the generation. Each
-    // nonzero pointer names a live initialized value or row slice; Blood
-    // frees the allocations and drops the report separately.
-    unsafe {
-        if index != 0 {
-            destroy_index(index, lease);
-        }
-        if rows != 0 {
-            std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(
-                rows as *mut PreparedFile,
-                count,
-            ));
-        }
-    }
 }
 
 pub struct Job {
@@ -180,7 +162,7 @@ impl EngineHandle {
     pub(super) fn sample(&self, begin: bool) -> Result<()> {
         let [engine, _] = self.admit(true)?;
         // SAFETY: admission reserves this idle sample until it finishes.
-        match checked(unsafe { td_sample(engine, begin, destroy as *const () as u64) })? {
+        match checked(unsafe { td_sample(engine, begin, destroy_index as *const () as u64) })? {
             1 => Ok(()),
             0 if begin => Err(native_error("expected a retained generation")),
             0 => Err(native_error("no active sample")),
@@ -209,7 +191,7 @@ impl EngineHandle {
                 action,
                 load_byte as *const () as u64,
                 exchange_byte as *const () as u64,
-                destroy as *const () as u64,
+                destroy_index as *const () as u64,
                 drop_providers as *const () as u64,
             )
         })? {
@@ -230,7 +212,7 @@ impl Drop for EngineHandle {
                 SIGNAL_FINALIZE,
                 load_byte as *const () as u64,
                 exchange_byte as *const () as u64,
-                destroy as *const () as u64,
+                destroy_index as *const () as u64,
                 drop_providers as *const () as u64,
             )
         };
@@ -242,6 +224,11 @@ pub(crate) struct JobCell(usize, u64);
 impl JobCell {
     fn from_engine(address: usize, lifecycle: u64) -> Self {
         Self(address, lifecycle)
+    }
+
+    /// For Blood code that checks the job itself. Valid while this cell lives.
+    pub(crate) fn address(&self) -> usize {
+        self.0
     }
 
     pub(crate) fn checkpoint(&self) -> Result<u32> {
@@ -272,7 +259,7 @@ impl Drop for JobCell {
         unsafe {
             td_retire_job(
                 self.1,
-                destroy as *const () as u64,
+                destroy_index as *const () as u64,
                 drop_providers as *const () as u64,
             )
         }
@@ -376,7 +363,7 @@ impl Job {
                 load_byte as *const () as usize,
                 exchange_byte as *const () as usize,
                 size_of::<Generation>(),
-                destroy as *const () as u64,
+                destroy_index as *const () as u64,
             )
         })?;
         self.control.check_fault()?;

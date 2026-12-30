@@ -146,7 +146,12 @@ cc_library(
         "@platforms//os:windows": [],
         "//conditions:default": ["engine.h"],
     }),
-    deps = [":native", "//engine/node/resources"],
+    deps = [
+        ":native",
+        "//engine/grammars",
+        "//engine/grammars:runtime",
+        "//engine/node/resources",
+    ],
     linkopts = _WINDOWS_LIBRARIES,
     visibility = [
         "//crates/tracedecay-domain:__pkg__",

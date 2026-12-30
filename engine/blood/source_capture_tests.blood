@@ -1,0 +1,194 @@
+namespace engine
+
+priv fn catalog_of(ordinals: [u32]) -> LanguageCatalog {
+    language_catalog(ordinals) ?? LanguageCatalog { revision: "", languages: [] }
+}
+
+priv fn supplied(path: str, text: str, kind: SourceKind) -> SourceInput {
+    SourceInput { path: std.bytes.of_str(path), text: std.bytes.of_str(text), kind, rank: .None }
+}
+
+// Every file with an import has one statement over its first six bytes, and
+// one that says "broken" does not parse.
+priv fn sample_imports(text: [u8]) -> Result<Vec<ModuleSpan>, str> {
+    if std.bytes.find(text, 0, text.len(), b"broken") < text.len() { return .Err("parser work limit exceeded") }
+    .Ok([ModuleSpan { start: 0, end: 6 }])
+}
+
+priv fn try_capture(move files: Vec<SourceInput>, previous: [Shared<SourceFile>]) -> Result<SourceRoster, str> {
+    let inputs = SourceInputs { files: move files, remaining: 0, row: 0 }
+    let captured = capture_with(move inputs, previous, REPOSITORY, catalog_of([1u32, 5, 6]),
+        { _language, _path, text => sample_imports(text) }, { => true }) catch {
+        refusal => return .Err(capture_refusal_text(refusal)),
+    }
+    .Ok(move captured)
+}
+
+priv fn refused_capture(move files: Vec<SourceInput>, previous: [Shared<SourceFile>], reason: str) -> bool {
+    match move try_capture(move files, previous) {
+        .Ok(roster) => {
+            release_roster(move roster)
+            false
+        },
+        .Err(text) => text == reason,
+    }
+}
+
+priv fn next_capture(move files: Vec<SourceInput>, previous: [Shared<SourceFile>]) -> SourceRoster {
+    match move try_capture(move files, previous) {
+        .Ok(roster) => move roster,
+        .Err(_) => {
+            assert false
+            empty_roster()
+        },
+    }
+}
+
+priv fn first_capture(move files: Vec<SourceInput>) -> SourceRoster {
+    let none = empty_roster()
+    let roster = next_capture(move files, none.files.view_linear())
+    release_roster(move none)
+    roster
+}
+
+priv fn refused_first(move files: Vec<SourceInput>, reason: str) -> bool {
+    let none = empty_roster()
+    let refused = refused_capture(move files, none.files.view_linear(), reason)
+    release_roster(move none)
+    refused
+}
+
+test "a captured file carries the identities of its content, path and repository" {
+    let roster = first_capture([supplied("notes é.txt", "plain", .Fresh), supplied("src/a.ts", "import './b';", .Fresh)])
+    assert roster.plan.len() == 2 && roster.plan[0] == 0 && roster.plan[1] == 1
+    assert roster.bytes == 13 + 16 && roster.ranks[0] == 0 && roster.ranks[1] == 1
+    let c = canonical()
+    Shared.with(roster.files.view_linear()[0], { notes =>
+        assert notes.language.is_empty() && notes.statements.is_empty()
+        assert std.bytes.eq(notes.occurrence, omitted_occurrence_id(mut c, REPOSITORY, std.bytes.of_str("notes é.txt"), notes.digest))
+    })
+    Shared.with(roster.files.view_linear()[1], { source =>
+        assert std.bytes.eq(source.language, b"typescript") && source.statements.len() == 1
+        assert std.bytes.eq(source.digest, content_digest(b"import './b';"))
+        assert std.bytes.eq(source.occurrence, file_occurrence_id(mut c, REPOSITORY, b"src/a.ts", source.digest))
+    })
+    release_roster(move roster)
+}
+
+test "the roster identity covers every listed file in order" {
+    let none = empty_roster()
+    assert std.bytes.eq(roster_identity(none.files.view_linear()), b"sha256:1829bb62a1ec8fac7f59b8bf222b39be8d69f29b7fbdea34c1b1c014b66a7488")
+    release_roster(move none)
+    let roster = first_capture([supplied("notes é.txt", "plain", .Fresh), supplied("src/a.ts", "import './b';", .Fresh)])
+    assert std.bytes.eq(roster_identity(roster.files.view_linear()[0..1]), b"sha256:1d7a565a7f1d0475355f428c212d2d9af597fc04134498f2e1631e2c11abb12e")
+    assert std.bytes.eq(roster.identity, b"sha256:3fc43d0323af8652a16c42ab954bb66b15dfffae64c682042dd7f1f8c751b3fc")
+    release_roster(move roster)
+}
+
+test "an unchanged file is shared with the previous generation and a changed one is not" {
+    let old = first_capture([supplied("a.rs", "one", .Fresh), supplied("b.rs", "two", .Fresh)])
+    let next = next_capture([supplied("a.rs", "one", .Fresh), supplied("b.rs", "new", .Fresh)], old.files.view_linear())
+    assert next.plan[0] == 3 && next.plan[1] == 1
+    assert old.files.view_linear()[0].strong_count() == 2 && old.files.view_linear()[1].strong_count() == 1
+    release_roster(move old)
+    assert next.files.view_linear()[0].strong_count() == 1
+    release_roster(move next)
+}
+
+test "a retained digest must match the file held at its path" {
+    let old = first_capture([supplied("a.rs", "one", .Fresh), supplied("n.txt", "two", .Fresh)])
+    let held = std.slice.to_vec(content_digest(b"one"))
+    let same = next_capture([SourceInput { path: std.bytes.of_str("a.rs"), text: held.clone(), kind: .Retained, rank: .Some(9) }],
+        old.files.view_linear())
+    assert same.plan[0] == 3 && same.ranks[0] == 9 && same.bytes == 3
+    release_roster(move same)
+    let stale = "retained path and digest do not match the active generation"
+    for path in ["b.rs", "n.txt"] {
+        let row = SourceInput { path: std.bytes.of_str(path), text: held.clone(), kind: .Retained, rank: .None }
+        assert refused_capture([move row], old.files.view_linear(), stale)
+    }
+    let row = SourceInput { path: std.bytes.of_str("a.rs"), text: held.clone(), kind: .Retained, rank: .None }
+    assert refused_first([move row], stale)
+    assert old.files.view_linear()[0].strong_count() == 1
+    release_roster(move old)
+}
+
+test "an unread file keeps its reason and does not empty the roster" {
+    let roster = first_capture([supplied("a.ts", "import broken", .Fresh), supplied("b.rs", "", .Oversized)])
+    assert roster.files.len() == 0 && roster.unread.len() == 2 && roster.bytes == 0
+    assert roster.unread[0].path == std.bytes.of_str("a.ts") && roster.unread[0].reason == "parser work limit exceeded"
+    assert roster.unread[1].path == std.bytes.of_str("b.rs") && roster.unread[1].reason == "source exceeds the 1 MiB file limit"
+    release_roster(move roster)
+    let empty = "the source roster has no admissible files"
+    assert refused_first([], empty) && refused_first([supplied("notes.txt", "plain", .Fresh)], empty)
+}
+
+test "a stopped job captures nothing" {
+    let checks = 0u64
+    let inputs = SourceInputs { files: [supplied("a.rs", "one", .Fresh), supplied("b.rs", "two", .Fresh)], remaining: 0, row: 0 }
+    let none = empty_roster()
+    let stopped = try capture_with(move inputs, none.files.view_linear(), REPOSITORY, catalog_of([1u32]), { _language, _path, _text => .Ok([]) }, { =>
+        checks += 1
+        checks < 2
+    })
+    release_roster(move none)
+    match move stopped {
+        .Ok(roster) => {
+            release_roster(move roster)
+            assert false
+        },
+        .Err(refusal) => assert refusal is .Stopped,
+    }
+    assert checks == 2
+}
+
+// Every sequence of three files of zero to three bytes against a budget of
+// two. A refused file changes nothing, so a later smaller one still fits.
+test "only listed files spend the budget and count towards the charge" {
+    for encoded in 0..512 {
+        let roster = empty_roster()
+        let remaining = 2u64
+        let spent = 0u64
+        let listed = 0u64
+        let charge = 0u64
+        for i in 0..3 {
+            let code = (encoded >> (3 * i)) & 7
+            let bytes = code & 3
+            let readable = code & 4 != 0
+            let file = SourceFile {
+                path: [], text: Vec.filled(bytes, 'x'), digest: [], occurrence: [],
+                language: if readable { std.bytes.of_str("rust") } else { [] }, statements: [ModuleSpan { start: 0, end: 0 }],
+            }
+            let accepted = (try list_source(mut roster, mut remaining, Shared.new(move file), 0, false)).is_ok()
+            assert accepted == (spent + bytes <= 2)
+            if !accepted { continue }
+            spent += bytes
+            listed += 1
+            charge += 16 + if readable { bytes } else { 0 }
+        }
+        assert remaining == 2 - spent && roster.files.len() == listed && roster.bytes == charge && roster.plan.len() == listed
+        release_roster(move roster)
+    }
+}
+
+test "only import languages with the word import are parsed" {
+    for language in ["typescript", "python"] {
+        assert holds_imports(language, b"import") && holds_imports(language, b"x imimport")
+        assert !holds_imports(language, b"impor") && !holds_imports(language, b"")
+    }
+    for language in ["", "rust", "ts", "typescripts"] { assert !holds_imports(language, b"import") }
+}
+
+test "a binding belongs to a statement only when the statement holds all of it" {
+    let file = SourceFile { path: [], text: [], digest: [], occurrence: [], language: [],
+        statements: [ModuleSpan { start: 2, end: 6 }, ModuleSpan { start: 6, end: 9 }] }
+    let held = [[2u64, 6, 2], [6, 9, 6], [7, 8, 6]]
+    for row in held {
+        let .Some(span) = enclosing_import(file, row[0], row[1]) else { assert false; return }
+        assert span.start == row[2]
+    }
+    let outside = [[4u64, 7], [1, 3], [9, 9], [8, 10]]
+    for row in outside { assert enclosing_import(file, row[0], row[1]).is_none() }
+    file.statements = []
+    assert enclosing_import(file, 0, 0).is_none()
+}

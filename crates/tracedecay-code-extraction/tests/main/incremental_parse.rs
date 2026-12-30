@@ -1,93 +1,35 @@
-use std::borrow::Cow;
-
-use tracedecay_code_extraction::incremental::{
-    ParseError, ParsePartialReason, ParsePoint, ParsedFile, parse_and_extract,
-};
+use crate::syntax_read::{SyntaxRead, read_syntax};
 use tracedecay_code_extraction::{
-    ExtractionArtifactV1, ImportNamespaceV1, LanguageExtractor, TypeScriptExtractor,
-    TypeScriptReceiverV1, TypeScriptTypeRowV1, ts_provider,
+    ExtractionArtifactV1, ImportNamespaceV1, TypeScriptExtractor, TypeScriptReceiverV1,
+    TypeScriptTypeRowV1,
 };
 use tracedecay_domain::NodeKind;
-use tree_sitter::Tree;
 
-fn parse(source: &str) -> ParsedFile {
-    parse_and_extract(
-        crate::extractor_for("src/lib.rs"),
-        "rust",
-        "src/lib.rs",
-        source,
-        &|| true,
-    )
-    .expect("parse")
-}
-
-/// An extractor whose grammar key or mask is wrong. Nothing reaches its rows.
-struct Scripted {
-    key: &'static str,
-    mask: Result<&'static str, ParseError>,
-}
-
-impl LanguageExtractor for Scripted {
-    fn language_name(&self) -> &str {
-        "Scripted"
-    }
-
-    fn extensions(&self) -> &[&str] {
-        &[]
-    }
-
-    fn grammar_key(&self, _: &str) -> Result<String, ParseError> {
-        Ok(self.key.to_owned())
-    }
-
-    fn prepare_parse_source<'a>(&self, _: &'a str) -> Result<Cow<'a, str>, ParseError> {
-        self.mask.clone().map(Cow::Borrowed)
-    }
-
-    fn extract_parsed_artifact_prepared(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &Tree,
-    ) -> ExtractionArtifactV1 {
-        panic!("a refused parse has no rows")
-    }
+/// The rows of a Rust file and what its parse lost.
+fn parse(source: &str) -> (ExtractionArtifactV1, Option<String>) {
+    crate::extractor_for("src/lib.rs")
+        .read("src/lib.rs", source, 0)
+        .expect("parse")
 }
 
 #[test]
-fn every_refusal_keeps_its_type_and_reaches_no_extractor() {
-    let run = |key, mask, admitted: &dyn Fn() -> bool| {
-        parse_and_extract(
-            &Scripted { key, mask },
-            "scripted",
-            "a.x",
-            "fn a() {}",
-            admitted,
-        )
-        .err()
+fn a_refused_parse_gives_its_reason_and_no_rows() {
+    let refusal = |path, job| {
+        TypeScriptExtractor
+            .read(path, "function a() {}", job)
+            .map(|(artifact, _)| artifact.result.nodes)
+            .expect_err("a refused parse has no rows")
     };
+    // The extension names the grammar, and no grammar has this one.
     assert_eq!(
-        run("not-a-language", Ok("fn a() {}"), &|| true),
-        Some(ParseError::UnsupportedLanguage {
-            language_id: "scripted".to_owned()
-        })
+        refusal("a.x", 0),
+        "no bundled Tree-sitter grammar is available for language typescript"
     );
-    for mask in ["fn a()", "fn\na() {}"] {
-        assert_eq!(
-            run("rust", Ok(mask), &|| true),
-            Some(ParseError::PreparedSourceShapeMismatch)
-        );
-    }
+    // A job's control cell: the first word is its state, and 1 is cancelled.
+    let cancelled = [1u64, 0];
     assert_eq!(
-        run("rust", Ok("fn a() {}"), &|| panic!("admission failed")),
-        Some(ParseError::AdmissionFailed)
-    );
-    let refused = ParseError::GrammarFitFailed { status: 0, trap: 7 };
-    assert_eq!(run("rust", Err(refused.clone()), &|| true), Some(refused));
-    assert_eq!(
-        run("rust", Ok("fn a() {}"), &|| false),
-        Some(ParseError::TimedOut)
+        refusal("a.ts", cancelled.as_ptr() as usize),
+        "Tree-sitter parsing was stopped"
     );
 }
 
@@ -179,10 +121,9 @@ fn the_file_root_spans_every_line_ending_shape() {
         "fn a() -> u32 { 1 }\r\nfn b() {}\r\n",
         "fn a() -> u32 { 1 } // é界\nfn b() {}",
     ] {
-        let parsed = parse(source);
-        assert!(parsed.incomplete.is_empty(), "{source:?}");
-        let root = parsed
-            .artifact
+        let (artifact, lost) = parse(source);
+        assert_eq!(lost, None, "{source:?}");
+        let root = artifact
             .result
             .nodes
             .iter()
@@ -198,32 +139,20 @@ fn the_file_root_spans_every_line_ending_shape() {
 
 #[test]
 fn inserted_terminator_inside_a_callable_keeps_parse_partial_and_coverage_whole() {
-    let parsed = parse("fn main() {\n    let x = 1\n    let y = 2;\n}\n");
-    assert_eq!(parsed.incomplete, [ParsePartialReason::SyntaxErrors]);
+    let (_, lost) = parse("fn main() {\n    let x = 1\n    let y = 2;\n}\n");
     assert_eq!(
-        parsed.syntax.inserted_terminators,
-        [(25, ParsePoint { row: 1, column: 13 })]
-    );
-    assert_eq!(parsed.syntax.unrecovered_sites, 0);
-    assert_eq!(
-        parsed
-            .syntax
-            .first_unaccounted(&parsed.artifact.result.nodes)
-            .expect("check recovery inside the extracted function"),
-        None
+        lost.as_deref(),
+        Some("retained parse incomplete: [SyntaxErrors]")
     );
 }
 
 #[test]
 fn inserted_terminator_outside_any_callable_stays_unaccounted() {
-    let parsed = parse("const X: u8 = 1\nfn after() {}\n");
-    let site = parsed
-        .syntax
-        .first_unaccounted(&parsed.artifact.result.nodes)
-        .expect("check recovery of the top-level constant")
-        .expect("top-level terminator has no callable owner");
-    assert_eq!(site.start, ParsePoint { row: 0, column: 15 });
-    assert_eq!((site.start_byte, site.end_byte), (15, 15));
+    let (_, lost) = parse("const X: u8 = 1\nfn after() {}\n");
+    assert_eq!(
+        lost.as_deref(),
+        Some("retained parse incomplete: [SyntaxErrors]; first Missing { token: \";\" } at 1:16")
+    );
 }
 
 #[cfg(feature = "lang-clojure")]
@@ -278,40 +207,14 @@ fn local_python_imports_do_not_hide_calls_in_sibling_functions() {
     assert_eq!(calls, ["p.run", "q.get"]);
 }
 
-#[cfg(feature = "lang-protobuf")]
-#[test]
-fn stale_protobuf_identifier_cannot_publish_rows() {
-    let before = "syntax = \"proto3\"; message A {}/*12345é*/";
-    let after = "syntax = \"proto3\"; /*12345é*/message B {}";
-    let tree = ts_provider::parse_extractor_source("protobuf", "Protobuf", before).unwrap();
-    assert_eq!(before.len(), after.len());
-    let parsed = crate::extractor_for("api.proto").extract_parsed_artifact_prepared(
-        "api.proto",
-        after,
-        after,
-        &tree,
-    );
-    assert!(parsed.result.nodes.is_empty());
-    assert_eq!(parsed.result.errors.len(), 1);
-}
-
 #[cfg(feature = "lang-markdown")]
 #[test]
 fn markdown_keeps_reference_order_and_resolves_definitions() {
     let source = "[ref][r]\n\n[direct](b.rs)\n\n[r]: a.rs\n";
     let read = |text| {
-        let parsed = parse_and_extract(
-            &tracedecay_code_extraction::MarkdownExtractor,
-            "markdown",
-            "doc.md",
-            text,
-            &|| true,
-        )
-        .unwrap();
-        assert!(parsed.artifact.result.errors.is_empty());
-        parsed
-            .artifact
-            .result
+        let result = crate::extract("doc.md", text).result;
+        assert!(result.errors.is_empty());
+        result
             .edges
             .into_iter()
             .map(|e| (e.line, e.target))
@@ -337,18 +240,18 @@ fn rust_safe_modifiers_preserve_foreign_signatures_and_byte_offsets() {
         "    pub safe static LIMIT: i32;\r\n",
         "}\r\nfn call() { reset(); }\r\n",
     );
-    let parsed = parse(source);
-    assert!(parsed.incomplete.is_empty(), "{:?}", parsed.incomplete);
-    assert!(parsed.artifact.result.errors.is_empty());
-    let tree = ts_provider::parse_extractor_source("rust", "Rust", source).unwrap();
-    let start = source.find("read_count").unwrap();
-    let name = tree
-        .root_node()
-        .named_descendant_for_byte_range(start, start + 10)
-        .unwrap();
-    assert_eq!(name.kind(), "identifier");
-    assert_eq!(&source[name.byte_range()], "read_count");
-    assert_eq!(name.start_position().row, 2);
+    let (artifact, lost) = parse(source);
+    assert_eq!(lost, None);
+    assert!(artifact.result.errors.is_empty());
+    let SyntaxRead::Answered { names, nodes, .. } = read_syntax(Some(("rust", source)), 0) else {
+        panic!("the source has a tree");
+    };
+    let start = source.find("read_count").unwrap() as u32;
+    let name = nodes
+        .chunks(5)
+        .find(|row| row[2..4] == [start, start + 10])
+        .expect("a node for the name alone");
+    assert_eq!(names[name[0] as usize / 2], "identifier");
 }
 
 #[test]
@@ -359,12 +262,7 @@ fn rust_safe_modifier_recovery_leaves_other_errors_visible() {
         "unsafe extern \"C\" { pub typo fn wrong_word(); }",
         "unsafe extern \"C\" { pub safe fn valid(); } fn unfinished(",
     ] {
-        let parsed = parse(source);
-        assert!(
-            parsed
-                .incomplete
-                .contains(&ParsePartialReason::SyntaxErrors),
-            "{source}"
-        );
+        let reason = parse(source).1.expect(source);
+        assert!(reason.contains("[SyntaxErrors"), "{source}: {reason}");
     }
 }

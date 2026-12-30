@@ -3,6 +3,7 @@
 # Registry digests identify the original .crate archives, including their
 # generated parse tables. No grammar generators or Rust build scripts run.
 _CRATES = {
+    "runtime": ("tree-sitter", "0.27.3", "8221f172d73e6d0f86fda99359d832340b3d96fa9e7a16893dd3dba485621efc"),
     "kotlin": ("arborium-kotlin", "2.18.2", "d2be9de4405957a7e6f9684d4774a8e743bb501ce5956d3e91da77e8e18a6fe6"),
     "lean": ("arborium-lean", "2.18.2", "02e3e3af99597613fc97e63696fdec5020506ffd9849bc4172b8e01056afa936"),
     "bash": ("tree-sitter-bash", "0.25.1", "9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062"),

@@ -44,6 +44,11 @@ priv fn job_checkpoint(address: u64, load: u64) -> u32 needs { ControlAtomics, s
     checkpoint_with({ => ControlAtomics.load(load, address) }, expired(job_elapsed(address)))
 }
 
+// Whether the job goes on. The cell stays allocated until its last worker ends.
+priv fn job_running(address: u64) -> bool needs { JobCell, std.Unsafe } {
+    checkpoint_with({ => JobCell.state(address) }, expired(job_elapsed(address))) == 1
+}
+
 @export("td_job_checkpoint")
 pub fn checkpoint_job(address: u64, load: u64) -> u32 {
     provide { std.Unsafe } {

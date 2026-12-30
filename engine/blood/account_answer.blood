@@ -46,8 +46,8 @@ priv struct AccountEvidence {
 }
 
 priv fn observe_account(file: AccountFile, move seen: Mentions, calls: bool, table: AccountNames,
-                        evidence: AccountEvidence, watch: SiteWatch, mut rows: AccountRows) -> bool
-needs { ParseHost, std.Unsafe } {
+                        evidence: AccountEvidence, job: u64, mut rows: AccountRows) -> bool
+needs { JobCell, std.Unsafe } {
     let Mentions { text, syntax } = move seen
     let broken = syntax is .Broken
     let parsed = syntax is .Found(_)
@@ -60,7 +60,7 @@ needs { ParseHost, std.Unsafe } {
     let known = account_file(evidence.rows, file.slot)
     scan_source(text.text, file.path, table.words, table.ends, table.names, found.sites,
         found.modules, mode, known.edges, known.imports,
-        { => site_running(watch) },
+        { => job_running(job) },
         { binding, group, slot, damaged =>
             same_local(binding, group, slot, damaged, evidence.locals, table.words, table.ends, text.text, found.sites)
         },
@@ -76,8 +76,8 @@ priv enum AccountEnd { Complete, Stopped, Trapped(i32) }
 
 // Files are read in parallel and explained in order, one window at a time.
 priv fn explain_files(files: [AccountFile], root: [u8], calls: bool, available: u64, mut table: AccountNames,
-                      evidence: AccountEvidence, watch: SiteWatch, mut rows: AccountRows) -> AccountEnd
-needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, ParseHost, AccountUnits, TrapCode } {
+                      evidence: AccountEvidence, job: u64, mut rows: AccountRows) -> AccountEnd
+needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapCode } {
     let lanes = width(files.len(), available, 1)
     let start = 0u64
     while start < files.len() {
@@ -88,7 +88,7 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, ParseHost, AccountUnits, Tra
         let readings = index_units<Result<FileReading, i32>>(lanes, window.len(), { at =>
             let file = window[at]
             contain<FileReading>({ mut answer =>
-                AccountUnits.read(file.origin, root, file.path, words, ends, watch, mut answer)
+                AccountUnits.read(file.origin, root, file.path, words, ends, job, mut answer)
             })
         })
         let at = 0u64
@@ -107,7 +107,7 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, ParseHost, AccountUnits, Tra
                 },
                 .Mentioned(seen) => {
                     set_account_homes(mut table.names, table.homes, file.slot, true)
-                    if !observe_account(file, move seen, calls, table, evidence, watch, mut rows) { return .Stopped }
+                    if !observe_account(file, move seen, calls, table, evidence, job, mut rows) { return .Stopped }
                     set_account_homes(mut table.names, table.homes, file.slot, false)
                 },
             }
@@ -118,14 +118,14 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, ParseHost, AccountUnits, Tra
 }
 
 priv fn account_evidence(table: AccountNames, anchors: [Anchor], labels: [SymbolLabel], pairs: [u64], classes: [u8],
-                         host: AccountHost, watch: SiteWatch) -> Option<AccountEvidence>
-needs { std.Unsafe, AccountProvider, ParseHost } {
+                         host: AccountHost, job: u64) -> Option<AccountEvidence>
+needs { std.Unsafe, AccountProvider, JobCell } {
     let inherited = Set.new<u64>()
     if !account_targets(labels.len(), pairs, classes, { id =>
         let name = labels[id].simple
         if !valid_report_span(name) { return std.u64.MAX }
         account_group(table.words, table.ends, name)
-    }, { => if site_running(watch) { 1 } else { 0 } }, table.groups, mut inherited) { return .None }
+    }, { => if job_running(job) { 1 } else { 0 } }, table.groups, mut inherited) { return .None }
     let rows = Vec.new<AccountEdge>()
     let locals = Vec.new<ReportText>()
     if !index_accounts(mut rows, mut locals, pairs, anchors, table.groups, inherited,
@@ -142,18 +142,18 @@ needs { std.Unsafe, AccountProvider, ParseHost } {
 pub fn account(truncated: bool, calls: bool, mut reached: [u64], anchors: [Anchor], labels: [SymbolLabel],
                pairs: [u64], classes: [u8], sources: [AccountSource], others: [ReportText], hosted: [HostedSource],
                supplied: bool, root: [u8], available: u64, host: AccountHost, mut answer: u64) -> i32 {
-    if available == 0 { return 0 }
-    let watch = SiteWatch { admit: host.check, context: host.control }
+    if available == 0 || host.job == 0 { return 0 }
+    let job = host.job
     provide { std.Unsafe, std.sys.Host, std.tasks.PoolTasks } {
-        provide { AccountProvider, AccountUnits, ParseHost, TrapCode } {
+        provide { AccountProvider, AccountUnits, JobCell, TrapCode } {
             let rows = account_rows()
             let ended: AccountEnd = .Stopped
             let status = run_account(truncated, mut reached, anchors, labels,
-                { => if site_running(watch) { 1 } else { 0 } },
+                { => if job_running(job) { 1 } else { 0 } },
                 { mut table =>
-                    let .Some(evidence) = account_evidence(table, anchors, labels, pairs, classes, host, watch) else { return false }
+                    let .Some(evidence) = account_evidence(table, anchors, labels, pairs, classes, host, job) else { return false }
                     let files = account_files(sources, others, hosted, supplied)
-                    ended = explain_files(files, root, calls, available, mut table, evidence, watch, mut rows)
+                    ended = explain_files(files, root, calls, available, mut table, evidence, job, mut rows)
                     ended == .Complete
                 })
             if ended is .Trapped(code) { return -code }

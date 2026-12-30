@@ -13,7 +13,7 @@ fn timed_extract(source: String, timeout: Duration) -> Option<(f64, Vec<(NodeKin
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let t0 = Instant::now();
-        let res = MarkdownExtractor::extract_markdown("t.md", &source);
+        let res = MarkdownExtractor.extract_artifact("t.md", &source).result;
         let nodes = res.nodes.into_iter().map(|n| (n.kind, n.name)).collect();
         let _ = tx.send((t0.elapsed().as_secs_f64(), nodes));
     });
@@ -41,7 +41,7 @@ fn frontmatter_is_opaque() {
     // (a `# heading`-like line, a `- list item`) must NOT produce Module
     // nodes. It's metadata, not document structure.
     let src = "---\ntitle: My Doc\n# this is yaml comment style\n- bogus\n---\n\n# Real Heading\n";
-    let res = MarkdownExtractor::extract_markdown("doc.md", src);
+    let res = MarkdownExtractor.extract_artifact("doc.md", src).result;
     let module_names: Vec<&str> = res
         .nodes
         .iter()
@@ -58,7 +58,9 @@ fn frontmatter_is_opaque() {
 #[test]
 fn local_link_keeps_the_exact_path_after_removing_file_scheme() {
     let src = "[source](<file:../src/My File.R>) [remote](https://example.org/main.rs) [data](x.r)";
-    let result = MarkdownExtractor::extract_markdown("docs/index.md", src);
+    let result = MarkdownExtractor
+        .extract_artifact("docs/index.md", src)
+        .result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let path = "../src/My File.R";
     assert_eq!(
@@ -79,7 +81,7 @@ fn unicode_reference_keeps_its_nested_owner_when_defined_in_another_section() {
         "# Second\n## Details\n[other](src/lib.rs)\n\n",
         "[ος café]: src/main.rs\n",
     );
-    let result = MarkdownExtractor::extract_markdown("doc.md", src);
+    let result = MarkdownExtractor.extract_artifact("doc.md", src).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let uses: Vec<_> = result
         .edges
@@ -104,7 +106,7 @@ fn unicode_reference_keeps_its_nested_owner_when_defined_in_another_section() {
 #[test]
 fn crlf_sections_trim_blank_lines_and_count_body_bytes() {
     let src = "# Top\r\n## One\r\ncafé  \r\n \t\r\n## Two\r\n終\r\n\r\n# Next\r\n";
-    let result = MarkdownExtractor::extract_markdown("doc.md", src);
+    let result = MarkdownExtractor.extract_artifact("doc.md", src).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let spans: Vec<_> = result
         .nodes
@@ -125,7 +127,9 @@ fn crlf_sections_trim_blank_lines_and_count_body_bytes() {
 
 #[test]
 fn carriage_return_headings_retain_the_shared_source_row() {
-    let result = MarkdownExtractor::extract_markdown("doc.md", "# A\r# B\n");
+    let result = MarkdownExtractor
+        .extract_artifact("doc.md", "# A\r# B\n")
+        .result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let headings: Vec<_> = result
         .nodes
