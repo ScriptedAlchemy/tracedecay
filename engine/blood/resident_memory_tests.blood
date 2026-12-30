@@ -1,11 +1,11 @@
 namespace engine
 
 priv fn resident_budget(limit: u64) -> ResidentPressure {
-    resident_cell(ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: limit, fallback: 7 })
+    resident_cell(ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: limit })
 }
 
 test "resident limits take the tighter of the host reserve and the service ceiling" {
-    let host = ResidentHost { physical: 1600, hard: 3000, reclaim: 0, configured: 0, fallback: 7 }
+    let host = ResidentHost { physical: 1600, hard: 3000, reclaim: 0, configured: 0 }
     let reserve = resident_cell(host)
     assert reserve.limit == 1200 && reserve.high == 1080 && reserve.low == 900
     host.physical = 12800
@@ -17,8 +17,8 @@ test "resident limits take the tighter of the host reserve and the service ceili
     host.hard = 0
     let lone = resident_cell(host)
     assert lone.limit == 2600 && lone.high == 2340
-    let unknown = ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: 0, fallback: 7 }
-    assert resident_cell(unknown).limit == 7
+    let unknown = ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: 0 }
+    assert resident_cell(unknown).limit == RESIDENT_FALLBACK_BYTES
 }
 
 test "resident watermarks stay exact at the 64-bit limit" {
@@ -29,61 +29,53 @@ test "resident watermarks stay exact at the 64-bit limit" {
 
 test "resident pressure holds its verdict between the watermarks" {
     let cell = resident_budget(1000)
-    resident_publish(mut cell, 800, 0, std.u64.MAX)
+    resident_publish(mut cell, 800, std.u64.MAX)
     assert cell.status == 1
-    resident_publish(mut cell, 600, 300, std.u64.MAX)
+    resident_publish(mut cell, 900, std.u64.MAX)
     assert cell.status == 2 && cell.observed == 900
-    resident_publish(mut cell, 800, 0, std.u64.MAX)
+    resident_publish(mut cell, 800, std.u64.MAX)
     assert cell.status == 2
-    resident_publish(mut cell, 750, 0, std.u64.MAX)
+    resident_publish(mut cell, 750, std.u64.MAX)
     assert cell.status == 1
-    resident_publish(mut cell, 1, 0, 20)
+    resident_publish(mut cell, 1, 20)
     assert cell.status == 2 && cell.observed == 980
-    resident_publish(mut cell, std.u64.MAX, 1, std.u64.MAX)
+    resident_publish(mut cell, std.u64.MAX, std.u64.MAX)
     assert cell.observed == std.u64.MAX
 }
 
 test "pressure weighs the whole operation and leaves independent small work alone" {
     let unit = 8u64 * 1024 * 1024
     let cell = resident_budget(100 * unit)
-    resident_publish(mut cell, 95 * unit, 0, std.u64.MAX)
+    resident_publish(mut cell, 95 * unit, std.u64.MAX)
     let ledger = ResidentLedger { used: 10 * unit, limit: 100 * unit }
-    let charges = [
-        ResidentCharge { operation: 1, bytes: 10 * unit },
-        ResidentCharge { operation: 2, bytes: 0 },
-        ResidentCharge { operation: 0, bytes: 0 },
-    ]
-    let tiny = ResidentRequest { held: 10 * unit, bytes: 1, floor: 0 }
-    assert resident_admit(mut ledger, mut charges, 0, cell, mut tiny) == 3
-    assert tiny.held == 10 * unit && tiny.bytes == 10 * unit + 1 && tiny.floor == unit
-    assert ledger.used == 10 * unit && charges[0].bytes == 10 * unit
-    let small = ResidentRequest { held: 0, bytes: unit, floor: 0 }
-    assert resident_admit(mut ledger, mut charges, 1, cell, mut small) == 1
-    assert small.held == unit && charges[1].bytes == unit && ledger.used == 11 * unit
-    let keyed = ResidentRequest { held: 0, bytes: unit + 1, floor: 0 }
-    assert resident_admit(mut ledger, mut charges, 2, cell, mut keyed) == 3
+    let whole = 10 * unit
+    assert resident_admit(mut ledger, mut whole, 10 * unit, 1, cell) == 3
+    assert ledger.used == 10 * unit && whole == 10 * unit
+    let small = 0u64
+    assert resident_admit(mut ledger, mut small, 0, unit, cell) == 1
+    assert small == unit && ledger.used == 11 * unit
+    let keyed = 0u64
+    assert resident_admit(mut ledger, mut keyed, 0, unit + 1, cell) == 3
+    assert keyed == 0 && ledger.used == 11 * unit
 }
 
 test "nominal pressure admits exactly the measured headroom" {
     let unit = 8u64 * 1024 * 1024
     let cell = resident_budget(100 * unit)
-    resident_publish(mut cell, 80 * unit, 0, std.u64.MAX)
+    resident_publish(mut cell, 80 * unit, std.u64.MAX)
     let ledger = ResidentLedger { used: 0, limit: 100 * unit }
-    let charges = [ResidentCharge { operation: 1, bytes: 0 }]
-    let over = ResidentRequest { held: 0, bytes: 20 * unit + 1, floor: 0 }
-    assert resident_admit(mut ledger, mut charges, 0, cell, mut over) == 3
-    let exact = ResidentRequest { held: 0, bytes: 20 * unit, floor: 0 }
-    assert resident_admit(mut ledger, mut charges, 0, cell, mut exact) == 1
+    let charge = 0u64
+    assert resident_admit(mut ledger, mut charge, 0, 20 * unit + 1, cell) == 3
+    assert resident_admit(mut ledger, mut charge, 0, 20 * unit, cell) == 1
 }
 
 test "a full 64-bit ledger refuses one more byte at the ceiling" {
     let ledger = ResidentLedger { used: std.u64.MAX, limit: std.u64.MAX }
-    let charges = [ResidentCharge { operation: 1, bytes: std.u64.MAX }]
-    let request = ResidentRequest { held: std.u64.MAX, bytes: 1, floor: 0 }
-    assert resident_admit(mut ledger, mut charges, 0, resident_budget(std.u64.MAX), mut request) == 2
-    assert request.held == std.u64.MAX && request.bytes == 1
-    assert resident_settle(mut ledger, mut charges, 0, std.u64.MAX, 0) == 1
-    assert ledger.used == 0 && charges[0].bytes == 0
+    let charge = std.u64.MAX
+    assert resident_admit(mut ledger, mut charge, std.u64.MAX, 1, resident_budget(std.u64.MAX)) == 2
+    assert ledger.used == std.u64.MAX && charge == std.u64.MAX
+    assert resident_settle(mut ledger, mut charge, std.u64.MAX, 0) == 1
+    assert ledger.used == 0 && charge == 0
 }
 
 test "every short admission and release history conserves the used total" {
@@ -92,37 +84,30 @@ test "every short admission and release history conserves the used total" {
             for second in 1u64..5 {
                 for kept in 0u64..5 {
                     let ledger = ResidentLedger { used: 0, limit: limit }
-                    let charges = [ResidentCharge { operation: 1, bytes: 0 }, ResidentCharge { operation: 0, bytes: 0 }]
-                    let a = ResidentRequest { held: 0, bytes: first, floor: 0 }
-                    let b = ResidentRequest { held: 0, bytes: second, floor: 0 }
+                    let a = 0u64
+                    let b = 0u64
                     let cell = resident_budget(limit)
-                    let admitted = resident_admit(mut ledger, mut charges, 0, cell, mut a)
+                    let admitted = resident_admit(mut ledger, mut a, 0, first, cell)
                     assert (admitted == 1) == (first <= limit)
-                    let left = if admitted == 1 { limit - first } else { limit }
-                    assert (resident_admit(mut ledger, mut charges, 1, cell, mut b) == 1) == (second <= left)
-                    assert ledger.used == a.held + b.held && ledger.used <= limit
-                    let settled = resident_settle(mut ledger, mut charges, 0, a.held, kept)
-                    assert settled == (if kept > a.held { 2u32 } else { 1 })
-                    assert ledger.used == b.held + std.num.min(a.held, kept)
-                    assert charges[0].bytes == std.num.min(a.held, kept) && charges[1].bytes == b.held
+                    let held = if admitted == 1 { first } else { 0 }
+                    let other = if resident_admit(mut ledger, mut b, 0, second, cell) == 1 { second } else { 0 }
+                    assert (other == second) == (second <= limit - held)
+                    assert a == held && b == other && ledger.used == a + b && ledger.used <= limit
+                    let settled = resident_settle(mut ledger, mut a, held, kept)
+                    assert settled == (if kept > held { 2u32 } else { 1 })
+                    assert a == std.num.min(held, kept) && b == other && ledger.used == a + b
                 }
             }
         }
     }
 }
 
-test "an unopened cell or an inconsistent row changes nothing" {
+test "an empty request or an inconsistent row changes nothing" {
     let ledger = ResidentLedger { used: 4, limit: 10 }
-    let charges = [ResidentCharge { operation: 1, bytes: 4 }]
-    let request = ResidentRequest { held: 4, bytes: 1, floor: 0 }
-    let closed = ResidentPressure { limit: 0, high: 0, low: 0, observed: 0, status: 0 }
-    resident_publish(mut closed, 1, 0, 0)
-    assert closed.status == 0
-    assert resident_admit(mut ledger, mut charges, 0, closed, mut request) == 0
-    assert resident_admit(mut ledger, mut charges, 1, resident_budget(10), mut request) == 0
-    assert resident_settle(mut ledger, mut charges, 1, 1, 0) == 0
-    assert resident_settle(mut ledger, mut charges, 0, 5, 0) == 0
-    assert ledger.used == 4 && charges[0].bytes == 4 && request.held == 4
+    let charge = 4u64
+    assert resident_admit(mut ledger, mut charge, 4, 0, resident_budget(10)) == 0
+    assert resident_settle(mut ledger, mut charge, 5, 0) == 0
+    assert ledger.used == 4 && charge == 4
 }
 
 test "kernel charges exclude clean file pages and include swapped anonymous pages" {

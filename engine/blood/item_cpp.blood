@@ -1,18 +1,13 @@
 namespace engine
 
-priv fn cpp_before(source: [u8], node: TSNode, body: TSNode) -> str
-needs { SyntaxWalkTree } {
+priv fn cpp_before(source: [u8], node: TSNode, body: TSNode) -> str needs { SyntaxWalkTree } {
     item_trim_bytes(source[cpp_start(node)..cpp_start(body)])
 }
 
 priv fn cpp_signature(s: ItemSink, source: [u8], node: TSNode) -> str
 needs { SyntaxWalkTree } {
     let body = cpp_field(node, "body")
-    if body.id == 0 { body = item_find_child(s, node, ["compound_statement"]) }
-    if body.id == 0 { body = item_find_child(s, node, ["try_statement"]) }
-    if body.id == 0 { body = item_find_child(s, node, ["field_declaration_list"]) }
-    if body.id == 0 { body = item_find_child(s, node, ["declaration_list"]) }
-    if body.id == 0 { body = item_find_child(s, node, ["enumerator_list"]) }
+    if body.id == 0 { body = item_find_child(s, node, ["compound_statement", "try_statement"]) }
     let end = if body.id == 0 { cpp_end(node) } else { cpp_start(body) }
     shader_signature_text(source[cpp_start(node)..end], .Declaration)
 }
@@ -34,17 +29,10 @@ priv struct CppWalk {
 priv fn cpp_children(s: ItemSink, body: TSNode, members: bool, mut walk: CppWalk)
 needs { SyntaxWalkTree } {
     let children = item_children(s, body)
-    let count = children.len()
-    while count > 0 {
-        count -= 1
-        let child = children[count]
-        let named = child
-        if !SyntaxWalkTree.node_named(move named) { continue }
-        if members {
-            walk.pending.push(.Member(child, walk.access))
-        } else {
-            walk.pending.push(.Visit(child))
-        }
+    children.reverse()
+    for child in children {
+        if !SyntaxWalkTree.node_named(child) { continue }
+        walk.pending.push(if members { .Member(child, walk.access) } else { .Visit(child) })
     }
 }
 
@@ -74,42 +62,25 @@ needs { SyntaxWalkTree } {
     let name = if tag.id != 0 { cpp_text(source, tag) }
                else if alias is .Some(fallback) { fallback.clone() }
                else { return true }
-    let flags = IT_SIGNATURE
-    if !item_emit(s, spec, kind, flags, name, cpp_before(source, spec, body), "") { return false }
+    if !item_emit(s, spec, kind, IT_SIGNATURE, name, cpp_before(source, spec, body), "") { return false }
     if kind == IT_UNION { return true }
     if !cpp_annotations(s, source, spec) { return false }
-    let bases = item_find_child(s, spec, ["base_class_clause"])
-    for base in item_children(s, bases) {
-        if recovery_kind(base, "type_identifier") || recovery_kind(base, "qualified_identifier") {
-            if !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, base), "", "") { return false }
-        }
+    for base in item_children(s, item_find_child(s, spec, ["base_class_clause"])) {
+        if (recovery_kind(base, "type_identifier") || recovery_kind(base, "qualified_identifier")) &&
+           !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, base), "", "") { return false }
     }
     cpp_members(s, spec, body, move name, spec, mut walk)
-}
-
-priv fn cpp_typedef(s: ItemSink, source: [u8], node: TSNode, mut walk: CppWalk) -> bool
-needs { SyntaxWalkTree } {
-    let spec = item_find_child(s, node, ["struct_specifier"])
-    if spec.id == 0 { spec = item_find_child(s, node, ["union_specifier"]) }
-    if spec.id == 0 { spec = item_find_child(s, node, ["enum_specifier"]) }
-    let name = c_typedef_name(s, source, node, spec.id != 0)
-    let signature = shader_signature(source, node, .Declaration)
-    if !item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE, name, signature, "") { return false }
-    spec.id == 0 || cpp_aggregate(s, source, spec, .Some(name), mut walk)
 }
 
 priv fn cpp_template(s: ItemSink, source: [u8], node: TSNode, mut walk: CppWalk) -> bool
 needs { SyntaxWalkTree } {
     let function = item_find_child(s, node, ["function_definition"])
-    let record = item_find_child(s, node, ["class_specifier"])
-    if record.id == 0 { record = item_find_child(s, node, ["struct_specifier"]) }
-    let name = if function.id != 0 {
-        cpp_callable_name(s, source, function) ?? "<anonymous>"
-    } else if record.id != 0 {
+    let record = item_find_child(s, node, ["class_specifier", "struct_specifier"])
+    let name = if function.id == 0 && record.id != 0 {
         item_name(source, cpp_field(record, "name"))
     } else {
-        let declaration = item_find_child(s, node, ["declaration"])
-        if declaration.id == 0 { "<anonymous>" } else { cpp_callable_name(s, source, declaration) ?? "<anonymous>" }
+        let callable = if function.id != 0 { function } else { item_find_child(s, node, ["declaration"]) }
+        cpp_callable_name(s, source, callable) ?? "<anonymous>"
     }
     let body = cpp_field(function, "body")
     if body.id == 0 { body = item_find_child(s, function, ["compound_statement"]) }
@@ -154,7 +125,7 @@ needs { SyntaxWalkTree } {
                       shader_signature(source, node, .Declaration), "")
         },
         "access_specifier" => {
-            let text = item_trim(cpp_text(source, node))
+            let text = item_text(source, node)
             let end = text.len()
             while end > 0 && text.byte(end - 1) == ':' { end -= 1 }
             walk.access = match item_trim(text[0..end]) {
@@ -167,7 +138,9 @@ needs { SyntaxWalkTree } {
         },
         "class_specifier" | "struct_specifier" | "union_specifier" | "enum_specifier" =>
             cpp_aggregate(s, source, node, .None, mut walk),
-        "type_definition" => cpp_typedef(s, source, node, mut walk),
+        "type_definition" => c_typedef(s, source, node, { spec, move name =>
+            cpp_aggregate(s, source, spec, .Some(move name), mut walk)
+        }),
         "template_declaration" => cpp_template(s, source, node, mut walk),
         "namespace_definition" => {
             let name = item_name(source, cpp_field(node, "name"))
@@ -195,10 +168,7 @@ needs { SyntaxWalkTree } {
         "preproc_def" => c_identifier_leaf(s, source, node, IT_PREPROCESSOR_DEF),
         "preproc_include" => item_c(s, source, node),
         _ => {
-            if entry_access.is_some() || !cpp_error(node) { return true }
-            let first = cpp_child(node, 0)
-            if !recovery_kind(first, "#if") && !recovery_kind(first, "#ifdef") &&
-               !recovery_kind(first, "#ifndef") { return true }
+            if entry_access.is_some() || !cpp_error(node) || !c_opens_conditional(node) { return true }
             for child in item_children(s, node) {
                 if c_complete_definition(child) && !cpp_callable(s, source, child, walk.owner, walk.access) {
                     return false
@@ -213,8 +183,7 @@ priv fn item_cpp(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let walk = CppWalk { pending: Vec.new<CppStep>(), owner: .None, access: IT_PRIVATE }
     if !cpp_visit(s, source, node, .None, mut walk) { return false }
-    while !walk.pending.is_empty() {
-        let step = walk.pending.pop() catch { std.NotFound { .. } => return false, }
+    while (try walk.pending.pop()).ok() is .Some(step) {
         match move step {
             .Visit(site) => if !cpp_visit(s, source, site, .None, mut walk) { return false },
             .Member(site, access) => if !cpp_visit(s, source, site, .Some(access), mut walk) { return false },

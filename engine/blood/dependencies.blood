@@ -65,41 +65,23 @@ priv struct ImportLink {
     named: bool
 }
 
-priv fn import_links(rows: [ImportFact], put: (u64, ImportLink) -> bool, check: () -> u32) -> Option<u64> {
-    let count = 0u64
+priv fn import_links(rows: [ImportFact], check: () -> u32) -> Option<Vec<ImportLink>> {
+    let links = Vec.new<ImportLink>()
     for i in 0..rows.len() {
         if i % 1024 == 0 && check() == 0 { return .None }
         let row = rows[i]
         if !row.binding && !row.module { continue }
         let source = (row.source - 1) * 2 + 1
         if row.binding {
-            let link = ImportLink { source, target: (row.symbol - 1) * 2, ordinal: i,
-                start: 0, forwards: row.forwards, named: true }
-            if !put(count, link) { return .None }
-            count += 1
+            links.push(ImportLink { source, target: (row.symbol - 1) * 2, ordinal: i,
+                start: 0, forwards: row.forwards, named: true })
         }
         if row.module {
-            let link = ImportLink { source, target: (row.file - 1) * 2 + 1, ordinal: i,
-                start: row.start, forwards: false, named: row.show_module }
-            if !put(count, link) { return .None }
-            count += 1
+            links.push(ImportLink { source, target: (row.file - 1) * 2 + 1, ordinal: i,
+                start: row.start, forwards: false, named: row.show_module })
         }
     }
-    .Some(count)
-}
-
-// Only fully populated rows participate in the join. A provider failure
-// discards its partial batch with the rest of the query scratch space.
-priv fn prepare_imports(mut rows: [ImportFact], anchors: [Anchor], modules: bool,
-                        fill: (mut [ImportFact]) -> u32, check: () -> u32) -> bool {
-    let start = 0u64
-    while start < rows.len() {
-        if check() == 0 { return false }
-        let end = start + std.num.min(rows.len() - start, 1024)
-        if fill(mut rows[start..end]) != 1 { return false }
-        start = end
-    }
-    join_imports(mut rows, anchors, modules, check)
+    .Some(move links)
 }
 
 @derive(Copy)

@@ -386,7 +386,7 @@ impl CodeIndexPublishedGenerationV1 {
             checkpoint(control)?;
             let language = self.files[index].language.as_str();
             if language == "rust" {
-                let Some((target, symbol)) = rust.targets(index, ordinal).next().flatten() else {
+                let Some((target, symbol)) = rust.targets(index, ordinal).next() else {
                     return Ok(None);
                 };
                 let file = &self.files[target];

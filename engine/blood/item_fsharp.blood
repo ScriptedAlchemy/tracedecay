@@ -1,38 +1,15 @@
 namespace engine
 
-priv fn fsharp_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree } {
-    item_walk(s, node, ["function_or_value_defn", "type_definition"], { site, kind =>
-        if kind == "application_expression" {
-            let callee = cpp_child(site, 0)
-            callee.id == 0 || item_call(s, site, cpp_text(source, callee))
-        } else { true }
-    })
-}
-
 priv fn fsharp_binding(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    for i in 0..cpp_count(node).to_u64() {
-        let left = cpp_child(node, i.to_u32())
-        let kind = complexity_child_kind(left)
-        if kind != "function_declaration_left" && kind != "value_declaration_left" { continue }
-        let ident = item_child(left, "identifier")
-        if ident.id == 0 { ident = item_child(left, "operator_name") }
-        if ident.id == 0 { return true }
-
-        let name = cpp_text(source, ident)
-        let signature = item_first_line(source, node)
-        let flags: u32 = if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
-        if cpp_named_count(item_child(node, "function_declaration_left")) > 1 {
-            if !item_emit(s, node, IT_FUNCTION, flags, name, signature, "") {
-                return false
-            }
-        } else if !item_emit(s, node, IT_CONST, flags, name, signature, "") {
-            return false
-        }
-        return fsharp_calls(s, source, node)
-    }
-    true
+    let left = item_find_child(s, node, ["function_declaration_left", "value_declaration_left"])
+    let ident = item_child(left, "identifier")
+    if ident.id == 0 { ident = item_child(left, "operator_name") }
+    if ident.id == 0 { return true }
+    let kind = if cpp_named_count(item_child(node, "function_declaration_left")) > 1 { IT_FUNCTION } else { IT_CONST }
+    item_emit(s, node, kind, item_spelled(node), cpp_text(source, ident), item_first_line(source, node), "") &&
+        item_calls(s, source, node, ["function_or_value_defn", "type_definition"],
+                   "application_expression", { site => cpp_child(site, 0) })
 }
 
 priv fn fsharp_open_name(text: str) -> str {
@@ -43,10 +20,7 @@ priv fn fsharp_open_name(text: str) -> str {
 
 priv fn fsharp_children(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    for i in 0..cpp_count(node).to_u64() {
-        if !item_fsharp(s, source, cpp_child(node, i.to_u32())) { return false }
-    }
-    true
+    item_each_child(node) { child => item_fsharp(s, source, child) }
 }
 
 priv fn item_fsharp(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -58,8 +32,8 @@ needs { SyntaxWalkTree } {
             let ident = item_child(node, "type_name")
             if ident.id == 0 { ident = item_child(node, "identifier") }
             if ident.id == 0 { return true }
-            let flags: u32 = if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
-            item_emit(s, node, IT_CLASS, flags, cpp_text(source, ident), item_first_line(source, node), "")
+            item_emit(s, node, IT_CLASS, item_spelled(node), cpp_text(source, ident),
+                      item_first_line(source, node), "")
         },
         "module_defn" | "named_module" | "namespace" => {
             let ident = item_child(node, "long_identifier")
@@ -67,9 +41,8 @@ needs { SyntaxWalkTree } {
             if ident.id == 0 && kind != "namespace" { return true }
             let name = if ident.id == 0 { "?" } else { cpp_text(source, ident) }
             let flags = if kind == "namespace" { IT_SCOPE | IT_FILE | IT_ZERO_COLUMNS } else { IT_SCOPE }
-            if !item_emit(s, node, IT_MODULE, flags, name, "", "") { return false }
-            if !fsharp_children(s, source, node) { return false }
-            item_close(s, node)
+            item_emit(s, node, IT_MODULE, flags, name, "", "") &&
+                fsharp_children(s, source, node) && item_close(s, node)
         },
         "open_decl" => {
             let text = cpp_text(source, node)

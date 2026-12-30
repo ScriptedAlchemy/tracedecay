@@ -1,15 +1,10 @@
 use tracedecay_domain::*;
 
-fn extract_fixture() -> ExtractionResult {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.f90").unwrap();
-    let result = crate::extract("sample.f90", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    result
-}
+include!("support/fixtures.rs");
 
 #[test]
 fn test_fortran_module() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.f90");
     let modules: Vec<_> = result
         .nodes
         .iter()
@@ -27,7 +22,7 @@ fn test_fortran_module() {
 
 #[test]
 fn test_fortran_interface() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.f90");
     let interfaces: Vec<_> = result
         .nodes
         .iter()
@@ -45,7 +40,7 @@ fn test_fortran_interface() {
 
 #[test]
 fn test_fortran_fields() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.f90");
     let fields: Vec<_> = result
         .nodes
         .iter()
@@ -71,7 +66,7 @@ fn test_fortran_fields() {
 
 #[test]
 fn test_fortran_call_sites() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.f90");
     let calls: Vec<_> = result
         .unresolved_refs
         .iter()
@@ -129,7 +124,7 @@ end program entry
 
 #[test]
 fn test_fortran_qualified_names() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.f90");
     let log_msg = result
         .nodes
         .iter()

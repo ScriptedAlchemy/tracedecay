@@ -430,8 +430,6 @@ mod literal_tests {
             (r#""\0x""#, "\0x"),
             (r#""\b\t\n\v\f\r""#, "\u{8}\t\n\u{b}\u{c}\r"),
             (r#""\q\/\$""#, "q/$"),
-            ("''", ""),
-            ("``", ""),
         ] {
             assert_eq!(decode(literal), Ok(Some(expected.to_owned())), "{literal}");
         }
@@ -451,8 +449,12 @@ mod literal_tests {
     }
 
     #[test]
-    fn substitutions_are_expressions_and_invalid_values_have_coverage_errors() {
+    fn substitutions_and_empty_literals_name_no_module_and_invalid_values_have_coverage_errors() {
         assert_eq!(decode("`./${name}`"), Ok(None));
+        // An empty specifier names no module, so it makes no import.
+        for literal in ["''", "``"] {
+            assert_eq!(decode(literal), Ok(None), "{literal}");
+        }
         for literal in [
             r#"'./\uD800'"#,
             r#"'./\uDC00'"#,

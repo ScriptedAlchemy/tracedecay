@@ -1,10 +1,10 @@
 use tracedecay_domain::*;
 
+include!("support/fixtures.rs");
+
 #[test]
 fn test_batch_call_sites() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.bat").unwrap();
-    let result = crate::extract("sample.bat", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.bat");
 
     let call_refs: Vec<_> = result
         .unresolved_refs

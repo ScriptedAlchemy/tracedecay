@@ -15,12 +15,10 @@ priv fn markdown_blocks(line: [u8], open: u64) -> u64 {
             columns += 4
         } else if byte == '>' {
             markers += 1
-        } else if byte >= '0' && byte <= '9' {
-            continue
-        } else if (byte == '-' || byte == '+' || byte == '*' || byte == '.' || byte == ')') &&
-                  (at + 1 == line.len() || grammar_space(line[at + 1])) {
+        } else if (byte is '-' | '+' | '*' | '.' | ')') &&
+                  (at + 1 == line.len() || std.text.is_ascii_space(line[at + 1])) {
             markers += 1
-        } else {
+        } else if !std.text.is_ascii_digit(byte) {
             break
         }
     }
@@ -42,7 +40,7 @@ priv fn fit_markdown(source: [u8], mut output: [u8]) -> bool {
         } else {
             // Blank lines and removed lines leave the previous nesting intact.
             let content = end
-            while content > start && grammar_space(source[content - 1]) { content -= 1 }
+            while content > start && std.text.is_ascii_space(source[content - 1]) { content -= 1 }
             if content > start { open = blocks }
         }
         start = end + 1

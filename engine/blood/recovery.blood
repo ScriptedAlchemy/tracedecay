@@ -3,10 +3,18 @@ namespace engine
 // A single position-preserving repair for syntax outside the bundled grammars.
 // The substituted tokens are only parsed. Extractors read the author's bytes.
 
-@derive(Copy, Eq)
-priv enum RepairPlan { Keep, Failed, Reparse { last_edit: u64 } }
+// Steps through a tree in preorder, into the current node only if `inside`
+// asks for it. False once the cursor is back at its root.
+priv fn recovery_step(cursor: u64, inside: bool) -> bool needs { SyntaxWalkTree } {
+    if inside && SyntaxWalkTree.first_child(cursor) { return true }
+    while !SyntaxWalkTree.next_sibling(cursor) {
+        if !SyntaxWalkTree.parent(cursor) { return false }
+    }
+    true
+}
 
-priv fn propose_repair(kind: GrammarKind, cursor: u64, source: [u8], mut candidate: [u8]) -> u32
+// Whether the edits in `candidate` deserve a second parse.
+priv fn propose_repair(kind: GrammarKind, cursor: u64, source: [u8], mut candidate: [u8]) -> bool
 needs { SyntaxWalkTree } {
     match kind {
         .C => repair_c(cursor, source, mut candidate),
@@ -14,46 +22,38 @@ needs { SyntaxWalkTree } {
         .Fortran => repair_fortran(cursor, source, mut candidate),
         .Rust => repair_rust(cursor, source, mut candidate),
         .TypeScript => repair_typescript(cursor, source, mut candidate),
-        _ => 1,
+        _ => false,
     }
 }
 
-// Only a damaged tree within the nesting limit is repaired: finding a node's
-// parent recurses once per level above it.
-priv fn plan_repair(kind: GrammarKind, tree: SyntaxTree, source: [u8], mut candidate: Vec<u8>) -> RepairPlan
+// The last byte that a repair replaces in `candidate`, or none to keep the
+// tree. Only a damaged tree within the nesting limit is repaired: finding a
+// node's parent recurses once per level above it.
+priv fn plan_repair(kind: GrammarKind, tree: SyntaxTree, source: [u8], mut candidate: Vec<u8>) -> Option<u64>
 needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
-    if !(kind is .C | .Cpp | .Fortran | .Rust | .TypeScript) { return .Keep }
+    if !(kind is .C | .Cpp | .Fortran | .Rust | .TypeScript) { return .None }
     let walk = open_walk(tree)
     defer close_walk(move walk)
-    let damaged = SyntaxWalkTree.current_node(walk.cursor)
-    if damaged.id == 0 { return .Failed }
-    if !SyntaxWalkTree.node_has_error(move damaged) { return .Keep }
+    if !cpp_damaged(SyntaxWalkTree.current_node(walk.cursor)) { return .None }
     let probe = Vec.new<u8>()
-    let depth = walk_syntax_depth(walk.cursor, MAX_TREE_DEPTH, 0, mut probe)
-    if depth != 1 { return if depth == 2 { .Keep } else { .Failed } }
+    if walk_syntax_depth(walk.cursor, MAX_TREE_DEPTH, 0, mut probe) != 1 { return .None }
 
     candidate = source.to_vec()
-    let proposal = propose_repair(kind, walk.cursor, source, mut candidate)
-    if proposal == 1 { return .Keep }
-    if proposal != 2 { return .Failed }
-    let .Some(last_edit) = last_substitution(source, candidate) else { return .Keep }
-    .Reparse(last_edit)
+    if !propose_repair(kind, walk.cursor, source, mut candidate) { return .None }
+    last_substitution(source, candidate)
 }
 
-// Returns 1 to keep the damaged tree, 2 to publish the repaired one and 0
-// when a cursor could not be read.
-priv fn compare_repair(kind: GrammarKind, damaged: SyntaxTree, repaired: SyntaxTree, last_edit: u64) -> u32
+// Whether the repaired tree replaces the damaged one.
+priv fn repair_helps(kind: GrammarKind, damaged: SyntaxTree, repaired: SyntaxTree, last_edit: u64) -> bool
 needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
     let after = open_walk(repaired)
     defer close_walk(move after)
-    let root = SyntaxWalkTree.current_node(after.cursor)
-    if root.id == 0 { return 0 }
-    if !SyntaxWalkTree.node_has_error(move root) { return 2 }
+    if !cpp_damaged(SyntaxWalkTree.current_node(after.cursor)) { return true }
 
     // An unrelated error later in a C++ file must not discard the
     // corrected prefix. Keep it only if all remaining damaged items
     // match the original suffix, so coverage stays partial.
-    if kind != .Cpp { return 1 }
+    if kind != .Cpp { return false }
     let before = open_walk(damaged)
     defer close_walk(move before)
     unchanged_damaged_suffix(before.cursor, after.cursor, last_edit)

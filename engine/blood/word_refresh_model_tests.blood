@@ -171,15 +171,21 @@ test "publication follows lane and read order and stops at the first refusal" {
 }
 
 test "the listing separates pending, data, linked and left out files" {
-    let rows = [0u64, 0, 0, 1, 7, 11, 2, 5000000000, 0, 3, 0, 13]
-    let .Some(listing) = list_rows(rows) else { assert false
-        return }
+    let listing = empty_listing()
+    let file = CachedFile { next: 0, key: 0, size: 7, stamp: 0, pin: 11, length: 0, flags: 12, age: 0 }
+    list_row(mut listing, .None)
+    list_row(mut listing, .Some(file))
+    file.flags = 1
+    file.size = 5000000000
+    file.pin = 0
+    list_row(mut listing, .Some(file))
+    file.flags = 6
+    file.pin = 13
+    list_row(mut listing, .Some(file))
     assert listing.pending == 1 && listing.sizes.len() == 4
     assert listing.sizes[1] == 7 && listing.sizes[2] == std.u32.MAX
     assert listing.data.len() == 1 && listing.data[0] == 2
     assert listing.links.len() == 1 && listing.links[0] == 3
     assert listing.left_out.len() == 1 && listing.left_out[0] == 2
     assert listing.pins.len() == 4 && listing.pins[1] == 11 && listing.pins[2] == 0 && listing.pins[3] == 13
-    assert list_rows([4u64, 0, 0]) is .None
-    assert list_rows([1u64, 0]) is .None
 }

@@ -24,14 +24,9 @@ needs { SyntaxWalkTree } {
     if arrow { flags |= IT_END_BODY }
     if ts_has(s, callable, "async") { flags |= IT_ASYNC }
     let signature = ts_signature(source, node, callable, arrow)
-    let owner = ts_decl(s, source, node, kind, flags, name, signature, "", .Some(callable), mut ctx)
-    if owner == 0 || !ts_type_refs(s, source, callable, owner) { return false }
-    let instance = false
-    if kind == IT_METHOD || kind == IT_CONSTRUCTOR {
-        let key = cpp_field(node, "name")
-        instance = key.id != 0 && cpp_text(source, key) != "constructor"
-    }
-    if !ts_callable(s, source, callable, owner, instance, mut ctx.receivers) { return false }
+    let owner = ts_decl(s, kind, flags, [node, callable], name, signature, mut ctx)
+    if owner == 0 || !ts_type_refs(s, source, callable, owner) ||
+       !ts_callable(s, source, callable, owner, kind == IT_METHOD, mut ctx.receivers) { return false }
     let scan = callable
     if arrow {
         let block = item_find_child(s, callable, ["statement_block"])
@@ -80,12 +75,11 @@ needs { SyntaxWalkTree } {
         let kind = if !constant { IT_VAR_FIELD }
                    else if ts_callable_initializer(source, binding, ctx) { IT_FUNCTION }
                    else { IT_CONST }
-        let signature = item_trim_bytes(source[cpp_start(binding)..cpp_end(binding)])
-        let owner = ts_decl(s, source, binding, kind, visibility | IT_SIGNATURE, name, signature, "", .None, mut ctx)
-        if owner == 0 { return false }
+        let signature = item_text(source, binding)
+        let owner = ts_decl(s, kind, visibility | IT_SIGNATURE, [binding], name, signature, mut ctx)
         let annotation = item_find_child(s, binding, ["type_annotation"])
-        if annotation.id != 0 && !ts_type_names(s, source, annotation, owner, IT_TYPE_OF) { return false }
-        if !ts_require(s, source, binding, initializer_owner != 0 && constant, mut ctx) { return false }
+        if owner == 0 || !ts_type_names(s, source, annotation, owner, IT_TYPE_OF) ||
+           !ts_require(s, source, binding, initializer_owner != 0 && constant, mut ctx) { return false }
         if initializer_owner != 0 {
             if !ts_calls(s, source, binding, initializer_owner, .None, mut ctx) { return false }
         } else if !ts_calls(s, source, binding, owner, .Some(binding), mut ctx) { return false }
@@ -95,23 +89,15 @@ needs { SyntaxWalkTree } {
 
 priv fn ts_decorators(s: ItemSink, source: [u8], node: TSNode, owner: u32, class_level: bool,
                       mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
-    let children = item_children(s, node)
-    for child in children {
+    for child in item_children(s, node) {
         if !recovery_kind(child, "decorator") { continue }
         let text = cpp_text(source, child)
-        let start: u64 = 0
-        while start < text.len() && text.byte(start) == '@' { start += 1 }
+        let start = text.skip_bytes(0) { byte => byte == '@' }
         let end = std.bytes.find_byte(text, start, text.len(), '(')
         let name = ts_clean(text[start..end])
-        if !ts_ref(s, child, owner, IT_DECORATOR, name, text) { return false }
-    }
-    // Field initializers and their decorators share one owned scan.
-    if class_level {
-        for child in children {
-            if recovery_kind(child, "decorator") && !ts_calls(s, source, child, owner, .None, mut ctx) {
-                return false
-            }
-        }
+        // Field initializers and their decorators share one owned scan.
+        if !ts_ref(s, child, owner, IT_DECORATOR, name, text) ||
+           (class_level && !ts_calls(s, source, child, owner, .None, mut ctx)) { return false }
     }
     true
 }
@@ -139,7 +125,6 @@ needs { SyntaxWalkTree } {
         match complexity_child_kind(clause) {
             "extends_clause" => {
                 let base = item_find_child(s, clause, ["identifier"])
-                if base.id == 0 { base = item_find_child(s, clause, ["type_identifier"]) }
                 if base.id != 0 && !ts_ref(s, clause, owner, IT_EXTENDS, cpp_text(source, base), "") {
                     return false
                 }
@@ -167,8 +152,8 @@ needs { SyntaxWalkTree } {
         return ts_function(s, source, node, node, kind, name, visibility, mut ctx)
     }
     let flags = visibility | IT_SIGNATURE | IT_ANNOTATED
-    let signature = item_trim_bytes(source[cpp_start(node)..cpp_end(node)])
-    let owner = ts_decl(s, source, node, IT_FIELD, flags, name, signature, "", .None, mut ctx)
+    let signature = item_text(source, node)
+    let owner = ts_decl(s, IT_FIELD, flags, [node, item_after_annotations(s, node)], name, signature, mut ctx)
     owner != 0 && ts_decorators(s, source, node, owner, false, mut ctx) &&
         ts_calls(s, source, node, owner, .Some(node), mut ctx)
 }
@@ -177,20 +162,18 @@ priv fn ts_members(s: ItemSink, source: [u8], body: TSNode, kind: u32, owner: u3
 needs { SyntaxWalkTree } {
     for child in item_children(s, body) {
         let ok = match complexity_child_kind(child) {
-            "method_definition" if kind == IT_CLASS => ts_class_member(s, source, child, true, mut ctx),
-            "public_field_definition" | "field_definition" if kind == IT_CLASS =>
-                ts_class_member(s, source, child, false, mut ctx),
-            "class_static_block" | "decorator" if kind == IT_CLASS =>
+            "method_definition" => ts_class_member(s, source, child, true, mut ctx),
+            "public_field_definition" | "field_definition" => ts_class_member(s, source, child, false, mut ctx),
+            "class_static_block" | "decorator" =>
                 ts_calls(s, source, child, owner, .Some(child), mut ctx),
             "method_signature" if kind == IT_INTERFACE => {
                 let name = ts_name(source, item_find_child(s, child, ["property_identifier"]))
-                let signature = item_trim_bytes(source[cpp_start(child)..cpp_end(child)])
-                let method = ts_decl(s, source, child, IT_METHOD, IT_SIGNATURE, name, signature, "", .None, mut ctx)
+                let signature = item_text(source, child)
+                let method = ts_decl(s, IT_METHOD, IT_SIGNATURE, [child], name, signature, mut ctx)
                 method != 0 && ts_callable(s, source, child, method, true, mut ctx.receivers)
             },
-            "property_identifier" if kind == IT_ENUM =>
-                ts_decl(s, source, child, IT_VARIANT, 0, ts_name(source, child), "", "", .None, mut ctx) != 0,
-            "enum_assignment" if kind == IT_ENUM => ts_calls(s, source, child, owner, .None, mut ctx),
+            "property_identifier" => ts_decl(s, IT_VARIANT, 0, [child], ts_name(source, child), "", mut ctx) != 0,
+            "enum_assignment" => ts_calls(s, source, child, owner, .None, mut ctx),
             _ => true,
         }
         if !ok { return false }
@@ -201,54 +184,31 @@ needs { SyntaxWalkTree } {
 priv fn ts_declaration(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
 needs { SyntaxWalkTree } {
     let visibility = if ctx.exported { 0u32 } else { IT_PRIVATE }
+    let name = ts_name(source, cpp_field(node, "name"))
     let kind = match complexity_child_kind(node) {
-        "function_declaration" | "generator_function_declaration" => {
-            let name = ts_name(source, item_find_child(s, node, ["identifier"]))
-            return ts_function(s, source, node, node, IT_FUNCTION, name, visibility, mut ctx)
-        },
+        "function_declaration" | "generator_function_declaration" =>
+            return ts_function(s, source, node, node, IT_FUNCTION, name, visibility, mut ctx),
         "type_alias_declaration" => {
-            let name = ts_name(source, item_find_child(s, node, ["type_identifier"]))
-            let signature = item_trim_bytes(source[cpp_start(node)..cpp_end(node)])
-            return ts_decl(s, source, node, IT_ALIAS, visibility | IT_SIGNATURE, name, signature,
-                           "", .None, mut ctx) != 0
+            let signature = item_text(source, node)
+            return ts_decl(s, IT_ALIAS, visibility | IT_SIGNATURE, [node], name, signature, mut ctx) != 0
         },
         "class_declaration" | "abstract_class_declaration" => IT_CLASS,
         "interface_declaration" => IT_INTERFACE,
         "enum_declaration" => IT_ENUM,
         _ => return false,
     }
-    let ident = if kind == IT_ENUM { item_find_child(s, node, ["identifier"]) }
-                else { item_find_child(s, node, ["type_identifier"]) }
-    if kind == IT_CLASS && ident.id == 0 { ident = item_find_child(s, node, ["identifier"]) }
-    let name = ts_name(source, ident)
-    let flags = visibility
-    if kind == IT_CLASS { flags |= IT_ANNOTATED }
-    let signature = if kind == IT_ENUM {
-        let start = cpp_start(node)
-        let end = cpp_end(node)
-        let brace = std.bytes.find_byte(source, start, end, '{')
-        if brace < end {
-            flags |= IT_SIGNATURE
-            item_trim_bytes(source[start..brace])
-        } else { "" }
-    } else {
-        flags |= IT_SIGNATURE
-        ts_signature(source, node, node, false)
-    }
-    let owner = ts_decl(s, source, node, kind, flags, name, signature, "", .None, mut ctx)
+    let signature = if kind == IT_ENUM { ts_header(source, node) } else { ts_signature(source, node, node, false) }
+    // Only a class has decorators to skip. The others start at their keyword.
+    let flags = visibility | IT_ANNOTATED
+    if kind != IT_ENUM || !signature.is_empty() { flags |= IT_SIGNATURE }
+    let owner = ts_decl(s, kind, flags, [node, item_after_annotations(s, node)], name, signature, mut ctx)
     if owner == 0 { return false }
-    let body = if kind == IT_CLASS {
-        if !ts_decorators(s, source, node, owner, true, mut ctx) ||
-           !ts_class_heritage(s, source, node, owner) { return false }
-        item_find_child(s, node, ["class_body"])
-    } else if kind == IT_INTERFACE {
-        let parents = item_find_child(s, node, ["extends_type_clause"])
-        if !ts_base_types(s, source, parents, owner, IT_EXTENDS) { return false }
-        item_find_child(s, node, ["interface_body"])
-    } else {
-        item_find_child(s, node, ["enum_body"])
+    let related = match kind {
+        IT_CLASS => ts_decorators(s, source, node, owner, true, mut ctx) && ts_class_heritage(s, source, node, owner),
+        IT_INTERFACE =>
+            ts_base_types(s, source, item_find_child(s, node, ["extends_type_clause"]), owner, IT_EXTENDS),
+        _ => true,
     }
-    if body.id == 0 { return true }
-    ts_open(s, node, owner, mut ctx) && ts_members(s, source, body, kind, owner, mut ctx) &&
-        ts_close(s, node, mut ctx)
+    related && ts_open(s, node, owner, mut ctx) &&
+        ts_members(s, source, cpp_field(node, "body"), kind, owner, mut ctx) && ts_close(s, node, mut ctx)
 }

@@ -14,7 +14,6 @@ priv fn valid(state: Engine) -> bool {
 
 // Only a completely initialized payload may be published or destructed.
 priv enum Preparation { Absent, Storage(u64), Ready(u64) }
-priv linear struct Candidate { outcome: Preparation }
 priv linear struct Settlement {
     status: u32
     retired: Preparation
@@ -107,22 +106,12 @@ pub fn sample(address: u64, begin: bool, destroy: u64) -> u32 {
 
 // The claim linearizes completion against cancellation. Even a fully built
 // generation remains private until both the claim and deadline checks pass.
-priv fn publish(mut state: Engine, move candidate: Candidate, status: u32) -> Settlement
+priv fn publish(mut state: Engine, move retired: Preparation, status: u32) -> Settlement
 requires valid(state)
 {
-    let Candidate { outcome } = move candidate
-    let retired: Preparation = match move outcome {
-        .Absent => .Absent,
-        .Storage(address) => .Storage(address),
-        .Ready(address) => {
-            if status == 1 {
-                let previous = state.active
-                state.active = address
-                if previous == 0 { .Absent } else { .Ready(previous) }
-            } else {
-                .Ready(address)
-            }
-        },
+    if status == 1 && retired is .Ready(address) {
+        retired = if state.active == 0 { .Absent } else { .Ready(state.active) }
+        state.active = address
     }
     Settlement { status, retired }
 }
@@ -143,7 +132,7 @@ requires valid(state) && available > 0
     let code = if status == 4 && missing { 5u32 }
                else if status == 4 && refused { 6 }
                else { status }
-    publish(mut state, Candidate { outcome }, code)
+    publish(mut state, outcome, code)
 }
 
 @export("td_execute")
@@ -163,7 +152,7 @@ pub fn dispatch(address: u64, operation: u32, available: u32, context: u64,
                     if job_checkpoint(cell, load) != 1 { 0 }
                     else { Bridge.work(run, context, providers, source, destination, workers) }
                 },
-                { succeeded => finish_control(cell, load, cas, succeeded, { => job_elapsed(cell) }) })
+                { succeeded => finish_control(cell, load, cas, succeeded) })
             std.ffi.MutPtr.from_raw<Engine>(address).write(state)
             match move retired {
                 .Absent => (),

@@ -13,7 +13,7 @@ priv struct TsModules {
     stars: u64
 }
 
-priv struct TsMapping { dir: str, source: str, output: str, ordinal: u64 }
+priv struct TsMapping { dir: str, source: str, output: str }
 priv struct TsPackage { dir: str, entries: Vec<str>, exports: Vec<TsPattern> }
 priv struct TsPattern { pattern: str, targets: Vec<str> }
 priv struct TsConfig { parents: Vec<str>, aliases: Vec<TsPattern>, base: Option<str> }
@@ -41,10 +41,6 @@ priv fn ts_capture(pattern: str, value: str) -> Option<str> {
     .Some(captured.to_owned())
 }
 
-priv fn ts_substitute(target: str, matched: str) -> str {
-    target.replace("*", matched)
-}
-
 priv fn ts_mapping_path(dir: str, path: str) -> str {
     let start = 0u64
     while start + 2 <= path.len() && path.byte(start) == '.' && path.byte(start + 1) == '/' {
@@ -55,9 +51,8 @@ priv fn ts_mapping_path(dir: str, path: str) -> str {
 }
 
 priv fn ts_add_mapping(mut modules: TsModules, dir: str, source: str, output: str) {
-    let ordinal = modules.mappings.len()
     let mapping = TsMapping { dir: dir.clone(), source: ts_mapping_path(dir, source),
-                              output: ts_mapping_path(dir, output), ordinal }
+                              output: ts_mapping_path(dir, output) }
     ts_measure(mut modules, dir)
     ts_measure(mut modules, mapping.source)
     ts_measure(mut modules, mapping.output)
@@ -116,19 +111,10 @@ priv fn ts_manifest_pair(mut modules: TsModules, manifest: TsManifest, dir: str,
     admit(modules.bytes)
 }
 
-// Tries the longest output first, then the first declared.
+// Tries the longest output first. The sort is stable, so equally long outputs
+// keep their declaration order.
 priv fn ts_order_mappings(mut modules: TsModules) {
-    modules.mappings.sort_by { a, b =>
-        if a.output.len() != b.output.len() { b.output.len().cmp(a.output.len()) }
-        else { a.ordinal.cmp(b.ordinal) }
-    }
-}
-
-priv fn ts_language(language: str) -> bool {
-    match language {
-        "typescript" | "tsx" | "javascript" | "astro" | "svelte" => true,
-        _ => false,
-    }
+    modules.mappings.sort_by { a, b => b.output.len().cmp(a.output.len()) }
 }
 
 // Whether a JSON file at `path` is a package, a compiler configuration or
@@ -145,7 +131,7 @@ priv fn ts_manifest_kind(path: str) -> Option<bool> {
 priv fn ts_add_file(mut modules: TsModules, file: StoredFile, id: u64, admit: u64 -> bool) -> bool {
     let language = stored_word(file, file.language)
     let path = stored_word(file, file.path)
-    if ts_language(language) {
+    if typescript_family(language) {
         ts_add_source(mut modules, move path, id)
         return true
     }
@@ -168,15 +154,14 @@ priv fn ts_add_file(mut modules: TsModules, file: StoredFile, id: u64, admit: u6
 // A query or a fragment does not take part in resolution.
 priv fn ts_specifier(file: StoredFile, key: FactText) -> str {
     let text = fact_bytes(file.text, key)
-    let end = 0u64
-    while end < text.len() && text[end] != '?' && text[end] != '#' { end += 1 }
+    let end = std.bytes.find_byte2(text, 0, text.len(), '?', '#')
     stored_word(file, FactText { at: key.at, len: end })
 }
 
 priv fn ts_requires(row: StoredType) -> bool { row.kind == IT_TS_MODULE }
 
 priv fn ts_names_module(file: StoredFile, imports: bool) -> bool {
-    if !ts_language(stored_word(file, file.language)) { return false }
+    if !typescript_family(stored_word(file, file.language)) { return false }
     if !file.imports.is_empty() { return true }
     if imports { return false }
     for row in file.types { if ts_requires(row) { return true } }

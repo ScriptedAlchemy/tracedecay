@@ -9,3 +9,10 @@ priv struct ReferenceSite {
 }
 
 priv const REFERENCE_CALL: u64 = 0
+
+priv fn occurrence_rank(mut ranks: Map<str, u64>, occurrence: str) -> u64 {
+    if ranks.lookup_str(occurrence) is .Some(rank) { return rank }
+    let rank = ranks.len()
+    ranks.insert(occurrence.clone(), rank)
+    rank
+}

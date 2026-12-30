@@ -1,12 +1,8 @@
 namespace engine
 
 priv fn module_parent(path: str) -> str {
-    let end = path.len()
-    while end > 0 {
-        end -= 1
-        if path.byte(end) == '/' { return path[0..end].clone() }
-    }
-    ""
+    let slash = std.text.rfind(path, "/") catch { std.NotFound { .. } => return "", }
+    path[0..slash].clone()
 }
 
 priv fn module_join(base: str, relative: str) -> str {
@@ -26,14 +22,15 @@ priv fn module_join(base: str, relative: str) -> str {
     std.text.join(parts, "/")
 }
 
-// Each header starts a file. Four exclusive UTF-8 ends precede each
-// variant's numeric fields.
-@repr(C) @derive(Copy)
-pub struct BindingFact { tag: u64, a: u64, b: u64, c: u64, d: u64, x: u64, y: u64, z: u64 }
-
 priv fn binding_bytes(count: u64, width: u64) -> u64 {
     if count != 0 && width > std.u64.MAX / count { return std.u64.MAX }
     count * width
+}
+
+// A repeated key names nothing.
+priv fn insert_unique<K: std.Eq + std.Hash, V>(mut map: Map<K, Option<V>>, move key: K, move value: V) {
+    let duplicate = map.contains(key)
+    map.insert(move key, if duplicate { .None } else { .Some(move value) })
 }
 
 // What resolution derives from one file. Its rows stay in the file. `language`
@@ -140,9 +137,8 @@ priv struct ModuleIndex {
 priv fn module_identifier(segment: str) -> bool {
     let end = segment.len()
     if end > 0 && (segment.byte(end - 1) == '?' || segment.byte(end - 1) == '!') { end -= 1 }
-    let body = segment[0..end].clone()
     let first = true
-    for ch in std.text.chars(body) {
+    for ch in std.text.chars(segment[0..end]) {
         let accepted = if first { std.text.is_alphabetic(ch) } else { std.text.is_alphanumeric(ch) }
         if ch != 95 && !accepted { return false }
         first = false
@@ -152,20 +148,13 @@ priv fn module_identifier(segment: str) -> bool {
 
 // The callable that one call reaches.
 priv fn module_query(index: ModuleIndex, world: ModuleWorld, file: u64, row: StoredReference,
-                     mut loaded: Option<Vec<u64>>, admit: u64 -> bool) -> Option<FileRow> fails { BindingStop } {
+                     mut loaded: Option<Set<u64>>, admit: u64 -> bool) -> Option<FileRow> fails { BindingStop } {
     if row.kind != RELATION_CALLS || row.ambiguous { return .None }
     let name = module_text(world, file, row.name)
     let language = world.scopes[file].language
     let absolute = language == MODULE_RUBY && name.starts_with("::")
-    let segments = Vec.new<str>()
-    if language == MODULE_RUBY {
-        let start = if absolute { 2u64 } else { 0u64 }
-        for part in name[start..name.len()].clone().split(".") {
-            for word in part.split("::") { segments.push(word.clone()) }
-        }
-    } else {
-        for word in name.split(".") { segments.push(word.clone()) }
-    }
+    if absolute { name = name[2..name.len()].clone() }
+    let segments = if language == MODULE_RUBY { name.replace("::", ".").split(".") } else { name.split(".") }
     for segment in segments { if !module_identifier(segment) { return .None } }
     let target = match language {
         MODULE_PYTHON => module_bound(.Some(python_module_call(index.python, world, file, segments, admit)?)),
@@ -225,7 +214,7 @@ priv fn module_calls(index: ModuleIndex, world: ModuleWorld, mut answers: Bindin
                      admit: u64 -> bool) fails { BindingStop } {
     for file in 0..world.files.len() {
         // The files that a Ruby file requires, once a call of it asks.
-        let loaded: Option<Vec<u64>> = .None
+        let loaded: Option<Set<u64>> = .None
         for at in answers.first[file]..answers.first[file + 1] {
             if at % 64 == 0 && !admit(0) { fail .Interrupted }
             let ordinal = at - answers.first[file]

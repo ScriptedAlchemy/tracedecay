@@ -7,7 +7,7 @@ priv const RUBY_LINE_NAMES: u64 = 700
 
 priv fn ruby_name_length(source: [u8], word: u64) -> u64 {
     let quote = grammar_at(source, word)
-    let quoted = quote == '"' || quote == '\'' || quote == '`'
+    let quoted = quote is '"' | '\'' | '`'
     let start = if quoted { word + 1 } else { word }
     let length: u64 = 0
     // Even for four-byte characters this reaches the first excess name byte.
@@ -16,7 +16,7 @@ priv fn ruby_name_length(source: [u8], word: u64) -> u64 {
         let byte = source[at]
         if quoted {
             if byte == quote { break }
-        } else if byte < 128 && byte != '_' && !grammar_alnum(byte) {
+        } else if byte < 128 && byte != '_' && !std.text.is_ascii_alnum(byte) {
             break
         }
         if !grammar_tail(byte) { length += 1 }
@@ -35,7 +35,7 @@ priv fn fit_ruby(source: [u8], mut output: [u8]) -> bool {
             continue
         }
         let word = at + 2
-        if source[word] == '-' || source[word] == '~' { word += 1 }
+        if source[word] is '-' | '~' { word += 1 }
         let length = ruby_name_length(source, word)
         if length > RUBY_MAX_NAME || names + length > RUBY_LINE_NAMES {
             if output.len() == 0 { return true }

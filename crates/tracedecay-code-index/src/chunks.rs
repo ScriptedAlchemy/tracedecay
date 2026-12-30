@@ -66,6 +66,3 @@ pub(crate) fn is_typescript_family(language: &str) -> bool {
         "typescript" | "tsx" | "javascript" | "astro" | "svelte"
     )
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

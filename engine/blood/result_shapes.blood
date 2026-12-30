@@ -28,9 +28,8 @@ priv const SHAPE_CATALOG: u64 = 22
 priv const SHAPE_LANGUAGE: u64 = 23
 priv const SHAPE_COUNT: u64 = 24
 
-priv const WIDEST_SHAPE: u64 = 14
-
-// Property names in the order JavaScript lists them.
+// Property names in the order JavaScript lists them. `cell_value` holds up to
+// 14 of them.
 priv fn shape_keys(shape: u64) -> Vec<str> {
     match shape {
         0 => ["notRead", "files", "symbols", "relations", "imports", "unresolved"],
