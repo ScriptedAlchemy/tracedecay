@@ -151,7 +151,7 @@ priv fn bind(move value: Vec<f64>, role: [f64]) -> Vec<f64> {
     value
 }
 
-priv fn blank(value: str) -> bool { skip_source_space(std.bytes.of_str(value), 0) == value.len() }
+priv fn blank(value: str) -> bool { token_trim_start(value, 0, value.len()) == value.len() }
 
 priv fn encode_fact(content: str, entities: Vec<str>, role_content: [f64], role_entity: [f64],
                     check: () -> u32) -> Vec<f64> fails { RankError } {

@@ -12,7 +12,7 @@ priv struct TSNode {
     tree: u64
 }
 
-@repr(C) @derive(Copy, Eq)
+@repr(C) @derive(Copy, Eq, Ord)
 priv struct TSPoint {
     row: u32
     column: u32

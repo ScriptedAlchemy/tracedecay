@@ -35,7 +35,7 @@ priv fn ts_test_truncate(text: str) -> str {
 }
 
 priv fn ts_test_title(text: [u8], template: bool) -> str {
-    let title = item_trim_bytes(text)
+    let title = item_trim(text)
     if !template { title = title.trim_matches("'").trim_matches("\"") }
     ts_test_truncate(title.trim_matches("`"))
 }

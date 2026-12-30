@@ -31,9 +31,9 @@ priv fn discovery_tape(files: [SourceInput], found: [Option<DeclaredNames>]) -> 
             let lengths = Vec.with_capacity<u64>(declared.names.len())
             for name in declared.names { lengths.push(name.len()) }
             let accepted = name_prefix(lengths, NAME_OVERHEAD, mut remaining)
-            for at in 0..accepted { put_cell(mut names, word_cell(mut tape, declared.names[at])) }
+            for at in 0..accepted { put_cell(mut names, text_cell(mut tape, declared.names[at])) }
             partial = declared.partial || accepted < lengths.len()
-            language = word_cell(mut tape, declared.language)
+            language = text_cell(mut tape, declared.language)
         }
         put_record(mut rows, SHAPE_DISCOVERY, [path, list_cell(mut tape, move names), flag_cell(partial), language])
     }
@@ -104,35 +104,30 @@ priv fn run_names(work: NamesJob) -> Result<u64, i32> needs { NameUnits, TrapCod
     if trap == 0 { .Ok(answer) } else { .Err(trap) }
 }
 
-// The answer, zero for a stopped job, or why the names could not be read.
-priv fn start_names(inputs: u64, grant: JobGrant) -> Result<u64, str>
-needs { NameUnits, TrapCode, MemoryHost, std.sys.Fs, std.sys.Env, std.sys.Threads, std.sys.Stdio } {
-    let workers = match index_width(grant.workers.to_u64(), ledger_limit(process_ledger())) {
-        .Ok(width) => width,
-        .Err(refusal) => return .Err(refusal.clone()),
-    }
+// The answer, or zero for a stopped job.
+priv fn start_names(inputs: u64, grant: JobGrant) -> u64
+needs { NameUnits, TrapCode, MemoryHost, std.sys.Fs, std.sys.Env, std.sys.Threads, std.sys.Stdio } fails { JobStop } {
+    let workers = index_width(grant.workers.to_u64(), ledger_limit(process_ledger()))?
     let work = NamesJob { inputs, workers, job: grant.control, telemetry: grant.telemetry }
     let done = timed(grant.telemetry, "code_index.workers.install", { =>
         on_index_thread<NamesJob, Result<u64, i32>>(work, { move given => run_names(given) })
     })
     match move done {
-        .Ok(.Ok(answer)) => .Ok(answer),
-        .Ok(.Err(code)) => .Err(trap_text(code)),
-        .Err(_) => .Err(NO_INDEX_THREAD),
+        .Ok(.Ok(answer)) => answer,
+        .Ok(.Err(code)) => fail .Failed(trap_text(code)),
+        .Err(_) => fail .Failed(NO_INDEX_THREAD),
     }
 }
 
 @export("td_job_names")
 pub fn job_names(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
-    let started = provide { std.sys.Host, MemoryHost, NameUnits, TrapCode, std.sys.Threads.Live } {
-        start_names(request.files, grant)
-    }
-    match started {
-        .Ok(tape) => answer = tape,
-        .Err(reason) => {
-            answer = publish_failure(GENERIC_FAILURE, reason)
-            return false
-        },
+    provide { std.sys.Host, MemoryHost, NameUnits, TrapCode, std.sys.Threads.Live } {
+        answer = start_names(request.files, grant) catch {
+            stop => {
+                answer = stop_tape(stop)
+                return false
+            },
+        }
     }
     answer != 0
 }

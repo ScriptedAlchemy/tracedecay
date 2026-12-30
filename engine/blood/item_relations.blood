@@ -32,8 +32,8 @@ needs { SyntaxWalkTree } {
     if e.kind == IT_CALL && e.count == 2 {
         let first = cpp_start(e.span)
         let last = cpp_end(e.span)
-        if first > last || last > source.len() || grammar_tail(grammar_at(source, first)) ||
-           grammar_tail(grammar_at(source, last)) { return FAULT_CALLEE }
+        if first > last || last > source.len() || utf8_tail(grammar_at(source, first)) ||
+           utf8_tail(grammar_at(source, last)) { return FAULT_CALLEE }
         spelling = source[first..last]
     }
     if kind == IT_RECEIVES && e.count == 2 {
@@ -66,15 +66,14 @@ needs { SyntaxWalkTree } {
 priv fn item_annotation(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str, signature: str,
                         suffix: str) -> str needs { SyntaxWalkTree } {
     let kind = e.kind
-    let decorator = kind == IT_DECORATOR || kind == IT_LOOSE_DECORATOR
     let target: Option<ItemEndpoint> = .None
     if kind == IT_LOOSE_ATTRIBUTE {
         if e.count == 2 { target = .Some(item_identity(source, e.detail, e.span)) }
-    } else if kind != IT_LOOSE_DECORATOR {
+    } else {
         if g.latest == 0 { return if kind == IT_ANNOTATION { FAULT_ANNOTATION_OWNER } else { FAULT_ATTRIBUTE_OWNER } }
         target = .Some(item_known(g.latest))
     }
-    let node = item_node(source, e.site, if decorator { IT_DECORATOR } else { IT_ANNOTATION })
+    let node = item_node(source, e.site, if kind == IT_DECORATOR { IT_DECORATOR } else { IT_ANNOTATION })
     node.signed = true
     if kind != IT_ATTRIBUTE { node.visibility = IT_PRIVATE }
     if kind == IT_RS_ANNOTATION { node.attrs = e.detail }

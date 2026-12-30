@@ -64,7 +64,7 @@ priv fn vacant_tape(ask: ReadAsk) -> Tape {
     match ask {
         .Facts { resolve: _ } => push_record(mut tape.root, SHAPE_FACTS, [none, none, none, none, none, none]),
         .Selection(query) => {
-            let state = word_cell(mut tape, state_name(if query.operation == .Status { Answer.Census } else { Answer.Unavailable }))
+            let state = text_cell(mut tape, state_name(if query.operation == .Status { Answer.Census } else { Answer.Unavailable }))
             push_record(mut tape.root, SHAPE_SELECTION, [])
             push_summary(AnswerCensus { nodes: 0, edges: 0, files: 0, pending: 0 }, none, mut tape.root)
             tape.root.push(state)

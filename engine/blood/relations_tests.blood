@@ -5,18 +5,18 @@ namespace engine
 // with an inherent one.
 priv fn rust_project() -> Vec<StoredFile> {
     let util = fixture_file("src/util.rs", "rust")
-    for name in ["helper", "other"] { let _ = fixture_symbol(mut util, name, name, "function") }
-    let item = fixture_symbol(mut util, "Item", "Item", "struct")
-    let block = fixture_symbol(mut util, "Item", "Item", "impl")
-    let first = fixture_symbol(mut util, "get", "Item::get", "method")
-    let second = fixture_symbol(mut util, "get", "Item::get", "method")
-    let inherent = fixture_symbol(mut util, "load", "Item::load", "method")
-    let aliased = fixture_symbol(mut util, "load", "<Item as Source>::load", "method")
+    for name in ["helper", "other"] { let _ = fixture_symbol(mut util, name, "function") }
+    let item = fixture_symbol(mut util, "Item", "struct")
+    let block = fixture_symbol(mut util, "Item", "impl")
+    let first = fixture_symbol(mut util, "Item::get", "method")
+    let second = fixture_symbol(mut util, "Item::get", "method")
+    let inherent = fixture_symbol(mut util, "Item::load", "method")
+    let aliased = fixture_symbol(mut util, "<Item as Source>::load", "method")
     for member in [first, second, inherent, aliased] { file_edge(mut util, block, member, RELATION_CONTAINS) }
     file_edge(mut util, item, first, RELATION_USES)
 
     let main = fixture_file("src/main.rs", "rust")
-    let run = fixture_symbol(mut main, "run", "run", "function")
+    let run = fixture_symbol(mut main, "run", "function")
     fixture_import(mut main, "crate::util", "other", true, false)
     fixture_import(mut main, "crate::util", "Item", true, false)
     fixture_import(mut main, "crate::util", "helper", true, false)
@@ -31,7 +31,7 @@ priv fn rust_project() -> Vec<StoredFile> {
     fixture_reference(mut main, run, "crate::util::helper", RELATION_CALLS, 10)
 
     let child = fixture_file("src/util/child.rs", "rust")
-    let leaf = fixture_symbol(mut child, "leaf", "leaf", "function")
+    let leaf = fixture_symbol(mut child, "leaf", "function")
     fixture_import(mut child, "super", "*", true, false)
     fixture_reference(mut child, leaf, "helper", RELATION_CALLS, 5)
     [move util, move main, move child]
@@ -133,8 +133,8 @@ test "a refusal or an interruption at any step yields no relations" {
 
 test "a file's own relation precedes an equal one between files" {
     let file = fixture_file("src/a.rs", "rust")
-    let _ = fixture_symbol(mut file, "a", "a", "function")
-    let b = fixture_symbol(mut file, "b", "b", "function")
+    let _ = fixture_symbol(mut file, "a", "function")
+    let b = fixture_symbol(mut file, "b", "function")
     file_edge(mut file, 0, b, RELATION_CALLS)
     let files = share_files([move file])
     let symbols = [FileRow { file: 0, row: 0 }, FileRow { file: 0, row: 1 }]

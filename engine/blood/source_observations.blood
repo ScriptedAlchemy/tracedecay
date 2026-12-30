@@ -101,7 +101,7 @@ requires start <= text.len()
     if mode.broken { return 7 }
     if !mode.parsed { return 8 }
     let before = text[recovery_line_start(text, start)..start]
-    let first = skip_source_space(before, 0)
+    let first = token_trim_start(before, 0, before.len())
     if first < before.len() && (before[first] == '*' || before[first] == '#') { return 9 }
     let i = first
     while i + 1 < before.len() {
@@ -144,7 +144,7 @@ priv fn source_mention(text: [u8], start: u64, end: u64, name: u64, slot: u64, a
         m.default_export = site.default_export
         m.top = site.top
         if !alias && !index.script && m.role == 7 {
-            m.renamed = std.bytes.starts_with(text[skip_source_space(text, end)..], b"as ")
+            m.renamed = std.bytes.starts_with(text[token_trim_start(text, end, text.len())..], b"as ")
         }
         m.declared_here = index.local && index.declared.contains(site.group) && !index.imported.contains(site.group)
     }

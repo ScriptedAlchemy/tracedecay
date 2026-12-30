@@ -55,8 +55,6 @@ priv fn text_cell(mut tape: Tape, text: [u8]) -> u64 {
     text_span(start, text.len())
 }
 
-priv fn word_cell(mut tape: Tape, word: str) -> u64 { text_cell(mut tape, word) }
-
 priv fn number_cell(value: u32) -> u64 { CELL_NUMBER | (value.to_u64() << 3) }
 
 priv fn flag_cell(value: bool) -> u64 { if value { CELL_FLAG | 8 } else { CELL_FLAG } }

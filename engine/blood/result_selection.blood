@@ -39,7 +39,7 @@ priv fn node_cell(view: SealedView, key: u64, mut w: SelectionWriter) -> u64 {
     if w.names.lookup(key) is .Some(known) { return known }
     let cell = if key & 1 == 0 { occurrence_cell(mut w.tape, view, key >> 1) } else {
         let start = w.tape.text.len()
-        let _prefix = word_cell(mut w.tape, "file:")
+        let _prefix = text_cell(mut w.tape, "file:")
         let _path = file_path_cell(mut w.tape, view, key >> 1)
         text_span(start, w.tape.text.len() - start)
     }
@@ -82,9 +82,9 @@ priv fn file_list(view: SealedView, files: [u64], mut w: SelectionWriter) -> u64
 }
 
 priv fn relation_list(view: SealedView, edges: [GraphEdge], mut w: SelectionWriter) -> u64 {
-    let imports = word_cell(mut w.tape, "imports")
-    let module = word_cell(mut w.tape, "module_resolved")
-    let member = word_cell(mut w.tape, "file_membership")
+    let imports = text_cell(mut w.tape, "imports")
+    let module = text_cell(mut w.tape, "module_resolved")
+    let member = text_cell(mut w.tape, "file_membership")
     let out = new_list()
     for edge in edges {
         let source = node_cell(view, edge.source, mut w)
@@ -165,8 +165,8 @@ priv fn push_path(out: Picked, mut tape: Tape, mut root: Vec<u64>) {
         return
     }
     let open = match path.open {
-        .Some(.From) => word_cell(mut tape, "from"),
-        .Some(.To) => word_cell(mut tape, "to"),
+        .Some(.From) => text_cell(mut tape, "from"),
+        .Some(.To) => text_cell(mut tape, "to"),
         .None => CELL_ABSENT,
     }
     push_record(mut root, SHAPE_PATH, [
@@ -180,7 +180,7 @@ priv fn write_selection(view: SealedView, state: Answer, out: Picked) -> Tape {
     let w = SelectionWriter { tape: move tape, words: move words, names: Map.new(), paths: Map.new() }
     let root: Vec<u64> = [CELL_RECORD | (SHAPE_SELECTION << 3)]
     push_summary(view_census(view), language_list(view, mut w.tape), mut root)
-    root.push(word_cell(mut w.tape, state_name(state)))
+    root.push(text_cell(mut w.tape, state_name(state)))
     root.push(symbol_list(view, out.symbols.items_view(), mut w))
     root.push(name_list(view, symbol_keys(out.candidates), mut w))
     root.push(name_list(view, out.nodes.items_view(), mut w))

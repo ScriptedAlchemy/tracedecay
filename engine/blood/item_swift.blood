@@ -44,13 +44,12 @@ needs { SyntaxWalkTree } {
         if !recovery_kind(property, "property_declaration") { continue }
         // A declaration such as var first, second: Int repeats the name field.
         SyntaxWalkTree.reset(s.cursor, property)
-        if !SyntaxWalkTree.first_child(s.cursor) { continue }
-        loop {
+        let _ = item_scan(s.cursor) { child =>
             if item_on_field(s.cursor, "name") {
-                let ident = item_child(SyntaxWalkTree.current_node(s.cursor), "simple_identifier")
+                let ident = item_child(child, "simple_identifier")
                 if ident.id != 0 { names.insert(cpp_text(source, ident)) }
             }
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+            true
         }
     }
     names

@@ -14,7 +14,7 @@ priv fn python_signature(source: [u8], node: TSNode, block: TSNode) -> str needs
     let start = cpp_start(node)
     let end = token_trim_end(source, start, cpp_start(block))
     while end > start && source[end - 1] == ':' { end -= 1 }
-    item_trim_bytes(source[start..end])
+    item_trim(source[start..end])
 }
 
 priv fn python_decorators(s: ItemSink, source: [u8], wrapper: TSNode, imports: Set<str>, owner: str) -> bool

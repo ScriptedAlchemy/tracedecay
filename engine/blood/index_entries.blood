@@ -235,10 +235,7 @@ priv fn start_sources(grant: JobGrant, request: EngineRequest, outline: bool) ->
 needs { std.Unsafe, JobWork, TrapCode, MemoryHost, std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { JobStop } {
     let ledger = process_ledger()
     if ledger == 0 { fail .Failed(memory_refusal_text(.Closed)) }
-    let workers = match index_width(grant.workers.to_u64(), ledger_limit(ledger)) {
-        .Ok(width) => width,
-        .Err(reason) => fail .Failed(reason.clone()),
-    }
+    let workers = index_width(grant.workers.to_u64(), ledger_limit(ledger))?
     let job = SourceJob {
         scope: std.ffi.Ptr.from_raw<EngineScope>(grant.scope).read(), source: grant.source, files: request.files,
         commit: request.commit, run: BuildRun { job: grant.control, telemetry: grant.telemetry, ledger, workers }, outline,

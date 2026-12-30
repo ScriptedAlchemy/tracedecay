@@ -82,10 +82,10 @@ priv fn dart_header(source: [u8], node: TSNode, accessor: bool) -> str needs { S
     let start = cpp_start(node)
     let end = cpp_end(node)
     let body = cpp_field(node, "body")
-    if body.id != 0 { return item_trim_bytes(source[start..cpp_start(body)]) }
+    if body.id != 0 { return item_trim(source[start..cpp_start(body)]) }
     let stop = std.bytes.find_byte(source, start, end, '{')
     if accessor && stop == end { stop = std.bytes.find(source, start, end, "=>") }
-    item_trim_bytes(source[start..stop])
+    item_trim(source[start..stop])
 }
 
 priv fn dart_constructor_name(s: ItemSink, source: [u8], sig: TSNode) -> str
@@ -105,7 +105,7 @@ priv fn dart_operator_name(text: str) -> str {
 
 priv fn dart_fields(s: ItemSink, source: [u8], node: TSNode, list: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let signature = item_strip_semicolons(item_text(source, node))
+    let signature = item_statement(source, node)
     for child in item_children(s, list) {
         if !recovery_kind(child, "initialized_identifier") && !recovery_kind(child, "static_final_declaration") { continue }
         let name = cpp_text(source, item_child(child, "identifier"))

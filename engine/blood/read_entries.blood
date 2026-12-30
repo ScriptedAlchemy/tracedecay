@@ -21,7 +21,7 @@ priv fn lent_rows<T: Copy>(address: u64, count: u64) -> Vec<T> needs { std.Unsaf
     rows
 }
 
-// The host admitted the query, so only a fault leaves it without an operation.
+// An unknown operation is no query.
 priv fn lent_query(request: EngineRequest) -> Option<CodeQuery> needs { std.Unsafe } {
     let member: Option<MemberPattern> = .None
     if request.exact.address != 0 {

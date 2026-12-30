@@ -8,13 +8,13 @@ priv fn md_title_label(raw: str, bracketed: bool) -> str {
         start = token_trim_start(raw, start + 1, end)
     }
 
+    let title: view str = raw[start..end]
     let collapsed = ""
-    while start < end {
-        let at = start
-        while at < end && token_space_width(raw, at, end) == 0 { at += 1 }
+    let next = item_next_word(title, 0)
+    while next.start < next.end {
         if !collapsed.is_empty() { collapsed.push(" ") }
-        collapsed.push(raw[start..at])
-        start = token_trim_start(raw, at, end)
+        collapsed.push(title[next.start..next.end])
+        next = item_next_word(title, next.end)
     }
     lowercase_text(collapsed)
 }

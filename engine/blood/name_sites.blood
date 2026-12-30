@@ -46,11 +46,7 @@ shareable extern service SiteParser {
 // The group of each followed spelling, as accounting numbers them.
 priv fn wanted_names(words: [u8], ends: [u64]) -> Map<str, u64> {
     let wanted = Map.new<str, u64>()
-    let start = 0u64
-    for i in 0..ends.len() {
-        wanted.insert(std.text.from_utf8_lossy(words[start..ends[i]]), i + 1)
-        start = ends[i]
-    }
+    for i in 0..ends.len() { wanted.insert(std.text.from_utf8_lossy(group_word(words, ends, i)), i + 1) }
     wanted
 }
 

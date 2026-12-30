@@ -53,10 +53,7 @@ requires at <= line.len()
 priv fn word_before(line: [u8], at: u64) -> bool
 requires at <= line.len()
 {
-    if at == 0 { return false }
-    let before = at - 1
-    while before > 0 && line[before] & 192 == 128 { before -= 1 }
-    label_word_at(line, before)
+    at != 0 && label_word_at(line, snap_down(line, at - 1))
 }
 
 priv fn skip_separators(line: [u8], from: u64) -> u64
@@ -144,14 +141,10 @@ priv fn generated_header(source: [u8]) -> bool {
     let start = 0u64
     for _ in 0..10 {
         if start >= source.len() { return false }
-        let end = start
-        while end < source.len() && source[end] != '\n' { end += 1 }
+        let end = grammar_line_end(source, start)
         let limit = end
         if end < source.len() && end > start && source[end - 1] == '\r' { limit -= 1 }
-        if limit - start > 1000 {
-            limit = start + 1000
-            while limit > start && source[limit] & 192 == 128 { limit -= 1 }
-        }
+        if limit - start > 1000 { limit = snap_down(source, start + 1000) }
         if generated_line(source[start..limit]) { return true }
         start = end + 1
     }
@@ -163,26 +156,16 @@ priv fn exports_modules(path: [u8]) -> bool {
     extension == "astro" || extension == "html" || token_family(extension) == .Some(.Script)
 }
 
-// Where the last part of the path before `end` begins.
-priv fn last_part(text: [u8], end: u64) -> u64
-requires end <= text.len()
-{
-    let at = end
-    while at > 0 && text[at - 1] != '/' { at -= 1 }
-    at
-}
-
 // The name a module goes by: `util` for `./util.js` and for `../util/index`.
 priv fn module_stem(module: [u8]) -> [u8] {
     let end = module.len()
     while end > 0 && module[end - 1] == '/' { end -= 1 }
-    let start = last_part(module, end)
-    let dot = start
-    while dot < end && module[dot] != '.' { dot += 1 }
+    let start = after_last(module[0..end], "/")
+    let dot = std.bytes.find_byte(module, start, end, '.')
     if start == 0 || dot - start != 5 || said(module, start, "index", false) == 0 {
         return module[start..dot]
     }
-    module[last_part(module, start - 1)..(start - 1)]
+    module[after_last(module[0..start - 1], "/")..start - 1]
 }
 
 // Finds `import * as name from 'module'` for each name that the file also uses
@@ -199,20 +182,20 @@ priv fn whole_modules(path: [u8], text: [u8], emit: ([u8]) -> bool) -> bool {
         let first = std.bytes.find(text, at, len, keyword)
         if first == len { break }
         at = first + keyword.len()
-        let star = skip_source_space(text, at)
+        let star = token_trim_start(text, at, len)
         if star == len || text[star] != '*' { continue }
-        let alias = said(text, skip_source_space(text, star + 1), "as", false)
+        let alias = said(text, token_trim_start(text, star + 1, len), "as", false)
         if alias == 0 { continue }
-        let name = skip_source_space(text, alias)
+        let name = token_trim_start(text, alias, len)
         let name_end = name
         while name_end < len && (text[name_end] == '$' || label_word_at(text, name_end)) {
             name_end = scalar_end(text, name_end)
         }
-        let from = skip_source_space(text, name_end)
+        let from = token_trim_start(text, name_end, len)
         if name == alias || name_end == name || from == name_end { continue }
         let origin = said(text, from, "from", false)
         if origin == 0 { continue }
-        let quote = skip_source_space(text, origin)
+        let quote = token_trim_start(text, origin, len)
         if quote == len || (text[quote] != 34 && text[quote] != 39) { continue }
         let end = quote + 1
         while end < len && text[end] != 34 && text[end] != 39 && text[end] != '\n' { end += 1 }

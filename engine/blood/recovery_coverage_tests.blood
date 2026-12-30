@@ -1,15 +1,15 @@
 namespace engine
 
-priv fn recovery_span(row: u64, column: u64, end_row: u64, end_column: u64) -> RecoveryCallable {
-    RecoveryCallable { start: RecoveryPoint { row, column }, end: RecoveryPoint { row: end_row, column: end_column } }
+priv fn recovery_span(row: u32, column: u32, end_row: u32, end_column: u32) -> RecoveryCallable {
+    RecoveryCallable { start: TSPoint { row, column }, end: TSPoint { row: end_row, column: end_column } }
 }
 
-priv fn recovery_stop(offset: u64, row: u64, column: u64) -> RecoveryTerminator {
-    RecoveryTerminator { offset, point: RecoveryPoint { row, column } }
+priv fn recovery_stop(offset: u64, row: u32, column: u32) -> RecoveryTerminator {
+    RecoveryTerminator { offset, point: TSPoint { row, column } }
 }
 
-priv fn recovery_region(start: u64, row: u64, column: u64) -> Option<RecoverySite> {
-    .Some(RecoverySite { start, point: RecoveryPoint { row, column }, token: .None })
+priv fn recovery_region(start: u64, row: u32, column: u32) -> Option<RecoverySite> {
+    .Some(RecoverySite { start, point: TSPoint { row, column }, token: .None })
 }
 
 // The offset of the first gap. An error region at `error` competes with it.
@@ -82,13 +82,13 @@ test "a partial parse names each reason in order and a whole one has none" {
 }
 
 test "a missing token without a spelling is still a site" {
-    let site = RecoverySite { start: 8, point: RecoveryPoint { row: 1, column: 2 }, token: .Some("") }
+    let site = RecoverySite { start: 8, point: TSPoint { row: 1, column: 2 }, token: .Some("") }
     assert incomplete_text("go", true, .None, RecoverySites { first: .Some(move site), terminators: [] }, []) ==
         .Some("retained parse incomplete: [SyntaxErrors]; first Missing { token: \"\" } at 2:3")
 }
 
 priv fn quoted_site(token: str) -> str {
-    site_text(RecoverySite { start: 0, point: RecoveryPoint { row: 0, column: 0 }, token: .Some(token.clone()) })
+    site_text(RecoverySite { start: 0, point: TSPoint { row: 0, column: 0 }, token: .Some(token.clone()) })
 }
 
 test "a missing token is quoted as Rust debug text" {

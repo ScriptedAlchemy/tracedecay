@@ -46,13 +46,13 @@ needs { SyntaxWalkTree } {
         "package" => {
             let first = item_child(item_child(node, "fullIdent"), "ident")
             let name = if first.id == 0 { "<unknown>" } else { cpp_text(source, first) }
-            item_emit(s, node, IT_PACKAGE, IT_SIGNATURE, name, item_strip_semicolons(cpp_text(source, node)), "")
+            item_emit(s, node, IT_PACKAGE, IT_SIGNATURE, name, item_statement(source, node), "")
         },
         "import" => {
             let literal = item_child(node, "strLit")
             let name = if literal.id == 0 { "<unknown>" }
                        else { cpp_text(source, literal).trim_matches("\"").trim_matches("'") }
-            item_emit(s, node, IT_USE, IT_SIGNATURE, name, item_strip_semicolons(cpp_text(source, node)), "")
+            item_emit(s, node, IT_USE, IT_SIGNATURE, name, item_statement(source, node), "")
         },
         "message" => proto_message(s, source, node),
         "enum" => proto_enum(s, source, node),

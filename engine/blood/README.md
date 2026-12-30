@@ -96,7 +96,7 @@ at 30,000 ms or later. Cancellation takes precedence over expiry. A failed compa
 error prevents publication and is reported separately from cancellation.
 The decision model checks three job states and two invalid codes with and
 without expiry. The competing-task test uses Blood atomics. Node tests
-exercise the actual host callbacks. Neither verifies every thread schedule.
+exercise the atomic operations of the host. Neither verifies every thread schedule.
 
 [Building a generation](generation_build.blood) shares every file whose
 occurrence and language the parent has and reads the others in windows as wide
@@ -678,7 +678,8 @@ publication, and which allocation needs destruction or uninitialized storage
 release. The temporal check permits stuttering and proves eventual settlement
 assuming a continuously enabled worker eventually runs. Removing this fairness
 assumption must produce a liveness counterexample. Separate tests cover allocation refusal and closing during a sample.
-The verifier requires exhaustive exploration of these finite models.
+Every one of these finite models is explored in full: by a loop where its
+states are plain numbers, and otherwise by the verifier.
 The tests also enumerate three-file invalidation decisions and exercise
 sample restoration and floating-point boundaries.
 

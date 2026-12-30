@@ -4,15 +4,12 @@ namespace engine
 // Return the shared cursor to the binding before item_walk descends.
 priv fn lua_record_names(cursor: u64, source: [u8], mut names: Set<str>) -> bool
 needs { SyntaxWalkTree } {
-    if !SyntaxWalkTree.first_child(cursor) { return true }
-    loop {
-        let child = SyntaxWalkTree.current_node(cursor)
+    item_scan(cursor) { child =>
         if recovery_kind(child, "identifier") && item_on_field(cursor, "name") {
             names.insert(cpp_text(source, child))
         }
-        if !SyntaxWalkTree.next_sibling(cursor) { break }
+        true
     }
-    SyntaxWalkTree.parent(cursor)
 }
 
 // After recovery a cut receiver and its separator can be an ERROR before

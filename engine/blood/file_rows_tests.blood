@@ -1,14 +1,5 @@
 namespace engine
 
-// Adds a symbol whose qualified name is the path and `name`.
-priv fn module_fixture_symbol(mut file: StoredFile, name: str, kind: str) -> u32 {
-    let scopes = name.split("::")
-    let row = fixture_symbol(mut file, scopes[scopes.len() - 1], name, kind)
-    // An export that two paths reach binds by occurrence, so no two are equal.
-    file.symbols[row.to_u64()].occurrence = fact_text(mut file.text, "$name#$row")
-    row
-}
-
 // `local` is empty for an import that binds no name.
 priv fn module_fixture_import(mut file: StoredFile, local: str, imported: str, specifier: str) {
     file.imports.push(StoredImport {
@@ -42,7 +33,7 @@ priv fn shown_table(table: Option<BindingTable>) -> str {
 
 test "a name finds its symbols in ordinal order" {
     let file = fixture_file("a.rs", "rust")
-    for name in ["b", "a", "b", "é", "ab"] { let _ = module_fixture_symbol(mut file, name, "function") }
+    for name in ["b", "a", "b", "é", "ab"] { let _ = fixture_symbol(mut file, name, "function") }
     let rows = symbols_by(file, { symbol => symbol.name })
     assert std.slice.eq(rows, [1u32, 4, 0, 2, 3])
     assert std.slice.eq(symbols_named(file, rows, "b", { symbol => symbol.name }), [0u32, 2])

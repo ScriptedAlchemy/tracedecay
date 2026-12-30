@@ -12,7 +12,7 @@ priv fn perl_word_cut(source: [u8], start: u64, at: u64) -> u64 {
            std.text.is_ascii_alnum(source[cut + 1]) { return cut }
     }
     cut = at - 1
-    while cut > start && grammar_tail(source[cut]) { cut -= 1 }
+    while cut > start && utf8_tail(source[cut]) { cut -= 1 }
     cut
 }
 
@@ -28,8 +28,7 @@ priv fn fit_perl(source: [u8], mut output: [u8]) -> bool {
         } else if at == start + PERL_MAX_WORD {
             if output.len() == 0 { return true }
             let cut = perl_word_cut(source, start, at)
-            let end = cut + 1
-            while grammar_tail(grammar_at(source, end)) { end += 1 }
+            let end = scalar_end(source, cut)
             grammar_blank(mut output, cut, end)
             changed = true
             start = end

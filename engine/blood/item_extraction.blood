@@ -71,7 +71,6 @@ priv const IT_TEMPLATE: u32 = 67
 priv const IT_SCRIPT: u32 = 68
 priv const IT_IMPORT_NAMESPACE: u32 = 69
 priv const IT_DECORATOR: u32 = 70
-priv const IT_LOOSE_DECORATOR: u32 = 71
 priv const IT_FILE_USE: u32 = 72
 priv const IT_STAGE_USE: u32 = 73
 priv const IT_EXTERNAL_USE: u32 = 74
@@ -220,7 +219,7 @@ needs { SyntaxWalkTree } {
 
 priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], path: str) -> bool
 needs { std.Unsafe, HostTree } {
-    let file: view str = path[item_file_start(path)..path.len()]
+    let file: view str = path[after_last(path, "/")..path.len()]
     match s.dialect {
         29 => {
             let modules: u64 = 0

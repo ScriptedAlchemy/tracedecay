@@ -8,12 +8,12 @@ priv const PATH_PACKAGES: u32 = 4
 priv const PATH_TYPESCRIPT: u32 = 5
 
 priv fn file_path_kind(path: [u8]) -> u32 {
-    let dot = std.bytes.rfind_byte(path, '.')
-    let start = if dot is .Some(at) { at + 1 } else { 0u64 }
-    match std.text.from_utf8_slice(path[start..]) ?? "" {
-        "rs" if start != 0 => PATH_RUST,
-        "swift" if start != 0 => PATH_SWIFT,
-        "py" if start != 0 => PATH_PYTHON,
+    let extension = path_extension(path)
+    let dotted = extension.len() < path.len()
+    match extension {
+        "rs" if dotted => PATH_RUST,
+        "swift" if dotted => PATH_SWIFT,
+        "py" if dotted => PATH_PYTHON,
         "py" | "go" | "java" | "rb" => PATH_PACKAGES,
         "ts" | "tsx" | "js" | "jsx" | "astro" | "svelte" => PATH_TYPESCRIPT,
         _ => 0,

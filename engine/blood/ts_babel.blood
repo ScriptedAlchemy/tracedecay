@@ -42,8 +42,7 @@ priv fn babel_command(command: str) -> Option<TsCompile> {
         if byte == '\'' || byte == '"' || byte == '<' || byte == '>' || byte == '(' || byte == ')' {
             return .None
         }
-        at += 1
-        while at < command.len() && grammar_tail(command.byte(at)) { at += 1 }
+        at = scalar_end(command, at)
         if std.text.is_whitespace(std.text.decode_char(command, pos).c) {
             if start < pos { words.push(command[start..pos].clone()) }
             start = at

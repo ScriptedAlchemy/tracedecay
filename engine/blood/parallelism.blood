@@ -12,10 +12,10 @@ priv fn memory_safe_worker_count(available_bytes: u64) -> u64 {
 
 // How many of the workers that the engine grants a job fit the memory, or why
 // not even one does.
-priv fn index_width(granted: u64, available_bytes: u64) -> Result<u64, str> {
+priv fn index_width(granted: u64, available_bytes: u64) -> u64 fails { JobStop } {
     let capacity = memory_safe_worker_count(available_bytes)
     if capacity == 0 {
-        return .Err("code-index worker admission needs $WORKER_SCRATCH_BYTES scratch bytes after non-worker headroom, but only $available_bytes total bytes are available")
+        fail .Failed("code-index worker admission needs $WORKER_SCRATCH_BYTES scratch bytes after non-worker headroom, but only $available_bytes total bytes are available")
     }
-    .Ok(std.num.min(granted, capacity))
+    std.num.min(granted, capacity)
 }

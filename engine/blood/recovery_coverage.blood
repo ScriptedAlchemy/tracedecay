@@ -1,21 +1,15 @@
 namespace engine
 
-@derive(Copy, Eq, Ord)
-priv struct RecoveryPoint {
-    row: u64
-    column: u64
-}
-
 @derive(Copy)
 priv struct RecoveryCallable {
-    start: RecoveryPoint
-    end: RecoveryPoint
+    start: TSPoint
+    end: TSPoint
 }
 
 @derive(Copy)
 priv struct RecoveryTerminator {
     offset: u64
-    point: RecoveryPoint
+    point: TSPoint
 }
 
 // The block after a statement macro still needs an owner for its calls, so an
@@ -26,8 +20,8 @@ priv fn recovery_callables(facts: FileFacts) -> Vec<RecoveryCallable> {
         let row = facts.declarations[ordinal.to_u64()]
         if row.kind is IT_FUNCTION | IT_METHOD | IT_ARROW_FUNCTION {
             spans.push(RecoveryCallable {
-                start: RecoveryPoint { row: row.line.to_u64(), column: row.column.to_u64() },
-                end: RecoveryPoint { row: row.end.to_u64(), column: row.end_column.to_u64() },
+                start: TSPoint { row: row.line, column: row.column },
+                end: TSPoint { row: row.end, column: row.end_column },
             })
         }
     }
@@ -40,7 +34,7 @@ priv fn first_unaccounted(sites: RecoverySites, move spans: Vec<RecoveryCallable
     // Only earlier starts qualify. The origin, like an empty set of ends,
     // cannot strictly enclose any point.
     let next = 0u64
-    let furthest = RecoveryPoint { row: 0, column: 0 }
+    let furthest = TSPoint { row: 0, column: 0 }
     for site in sites.terminators {
         if sites.first is .Some(error) && error.start <= site.offset { break }
         while next < spans.len() && spans[next].start < site.point {

@@ -9,7 +9,7 @@ priv fn php_visibility(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree
 
 priv fn php_signature(source: [u8], node: TSNode, body: TSNode) -> str needs { SyntaxWalkTree } {
     let end = if body.id == 0 { cpp_end(node) } else { cpp_start(body) }
-    item_trim_bytes(source[cpp_start(node)..end])
+    item_trim(source[cpp_start(node)..end])
 }
 
 priv fn php_name_node(node: TSNode, qualified_first: bool) -> TSNode needs { SyntaxWalkTree } {

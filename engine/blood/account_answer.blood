@@ -27,11 +27,11 @@ priv fn withheld_account() -> Tape { account_tape(account_rows(), true) }
 
 priv fn put_places(mut rows: AccountRows, path: str, places: [OpenSite], words: [u8], ends: [u64]) -> bool {
     if places.is_empty() { return true }
-    let file = word_cell(mut rows.tape, path)
+    let file = text_cell(mut rows.tape, path)
     for place in places {
         let .Some(form) = place_form(place.form) else { return false }
         let name = text_cell(mut rows.tape, group_word(words, ends, place.name))
-        let cells = [file, number_cell(place.line), name, word_cell(mut rows.tape, form)]
+        let cells = [file, number_cell(place.line), name, text_cell(mut rows.tape, form)]
         put_record(mut rows.places, SHAPE_PLACE, cells)
     }
     true
@@ -90,7 +90,7 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapC
             match move reading {
                 .Silent => {},
                 .Unreadable => {
-                    let path = word_cell(mut rows.tape, file.path)
+                    let path = text_cell(mut rows.tape, file.path)
                     put_cell(mut rows.unreadable, path)
                 },
                 .Mentioned(seen) => {

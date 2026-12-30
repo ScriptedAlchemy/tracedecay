@@ -1,33 +1,14 @@
 namespace engine
 
-@derive(Copy)
-priv struct ParseSignals {}
-
-impl verify.Model<u64, u64> for ParseSignals {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        for i in 0..3 {
-            let bit = 1u64 << i
-            if state & bit == 0 { out.push(bit) }
-        }
-    }
-    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
-    fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
-        let valid = match refuse_parse(s & 1 != 0, s & 2 != 0, s & 4 != 0) {
+test "parser settlement covers every combination of scanner and admission signals" {
+    assert first_broken(8, { s =>
+        match refuse_parse(s & 1 != 0, s & 2 != 0, s & 4 != 0) {
             .None => s == 1,
             .Some(.WorkLimit) => s & 2 != 0,
             .Some(.Stopped) => s & 6 == 4,
             .Some(refusal) => refusal == .NoTree && s == 0,
         }
-        if !valid {
-            broken.push(verify.FailureId.invariant("parse", .Custom("unsafe parse outcome")))
-        }
-    }
-}
-
-test "parser settlement covers every combination of scanner and admission signals" {
-    let space = verify.spec<ParseSignals, u64, u64>(ParseSignals {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 8
+    }) == 8
 }
 
 test "a refusal names its cause, and the language when the grammar is at fault" {

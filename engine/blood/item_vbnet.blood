@@ -49,12 +49,12 @@ needs { SyntaxWalkTree } {
         let stop = std.bytes.find_byte(source, start, end, '\n')
         let from = token_trim_start(source, start, stop)
         if token_starts(source, from, stop, "Inherits ") {
-            let base = item_trim_bytes(source[from + 9..stop])
+            let base = item_trim(source[from + 9..stop])
             if !base.is_empty() && !item_reference_line(s, node, IT_EXTENDS, base, offset) {
                 return false
             }
         } else if token_starts(source, from, stop, "Implements ") {
-            for raw in item_trim_bytes(source[from + 11..stop]).split(",") {
+            for raw in item_trim(source[from + 11..stop]).split(",") {
                 let name = item_trim(raw)
                 if !name.is_empty() && !item_reference_line(s, node, IT_IMPLEMENTS, name, offset) {
                     return false

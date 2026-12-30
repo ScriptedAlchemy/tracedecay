@@ -33,8 +33,7 @@ priv struct MdDocument {
 priv fn md_emit_link(mut g: ItemGraph, link: MdLink, raw: str) {
     let path = md_target(raw)
     if path.is_empty() { return }
-    let file = ItemEndpoint { ordinal: ITEM_ABSENT, kind: IT_FILE_ROOT, line: 0, column: ITEM_ABSENT }
-    item_edge(mut g, IT_USES, link.owner.to_u32(), link.line, file, path)
+    item_edge(mut g, IT_USES, link.owner.to_u32(), link.line, ItemEndpoint { kind: IT_FILE_ROOT }, path)
 }
 
 // Headings are the only nodes after the file, so a heading's one-based index

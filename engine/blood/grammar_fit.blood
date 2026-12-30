@@ -23,8 +23,8 @@ priv fn grammar_blank(mut output: [u8], start: u64, end: u64) {
     }
 }
 
-priv fn grammar_tail(byte: u8) -> bool { (byte & 0xc0) == 0x80 }
+priv fn utf8_tail(byte: u8) -> bool { (byte & 0xc0) == 0x80 }
 
 test "grammar bytes follow ASCII whitespace, alphanumeric and UTF-8 boundaries" {
-    assert !grammar_tail(127) && grammar_tail(128) && grammar_tail(191) && !grammar_tail(192)
+    assert !utf8_tail(127) && utf8_tail(128) && utf8_tail(191) && !utf8_tail(192)
 }

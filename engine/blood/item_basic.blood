@@ -33,7 +33,7 @@ needs { SyntaxWalkTree } {
         let start = cpp_start(first)
         let end = cpp_end(first)
         if end >= start + 3 && std.bytes.eq_ignore_ascii_case(source, start, start + 3, "rem") { start += 3 }
-        comment = item_trim_bytes(source[start..end])
+        comment = item_trim(source[start..end])
     } else if s.dialect == 41 && kind == "def_fn_statement" {
         let ident = item_find_child(s, first, ["user_function"])
         if !basic_declaration(s, source, node, ident, IT_FUNCTION) { return false }

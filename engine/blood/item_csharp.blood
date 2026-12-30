@@ -159,7 +159,7 @@ priv fn csharp_declaration(s: ItemSink, source: [u8], node: TSNode, kind: u32,
     }
     let name = item_name(source, cpp_field(node, "name"))
     if kind == IT_DELEGATE {
-        let signature = item_strip_semicolons(item_text(source, node))
+        let signature = item_statement(source, node)
         return item_emit(s, node, kind, flags, name, signature, "")
     }
     if kind == IT_CSHARP_PROPERTY {

@@ -9,10 +9,10 @@ priv fn push_coverage(report: GenerationReport, cut: bool, mut tape: Tape, mut o
         put_record(mut unread, SHAPE_NOT_READ, [path, reason])
     }
     push_record(mut out, SHAPE_COVERAGE, [
-        list_cell(mut tape, move unread), word_cell(mut tape, "partial"), word_cell(mut tape, "supplied_files"),
-        word_cell(mut tape, "static_candidates"), number_cell(report.listed), number_cell(report.indexed),
+        list_cell(mut tape, move unread), text_cell(mut tape, "partial"), text_cell(mut tape, "supplied_files"),
+        text_cell(mut tape, "static_candidates"), number_cell(report.listed), number_cell(report.indexed),
         number_cell(report.partial.len().to_u32()), number_cell(report.unsupported), number_cell(report.abstentions),
-        word_cell(mut tape, report.provider), flag_cell(report.limited), flag_cell(cut),
+        text_cell(mut tape, report.provider), flag_cell(report.limited), flag_cell(cut),
     ])
 }
 

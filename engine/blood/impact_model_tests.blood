@@ -2,25 +2,6 @@ namespace engine
 
 // Four-row streams of ids 1..4 and display capacities 1..3. Ids 1 and 2 are
 // distinct rows in the same display class; 3 and 4 are unique classes.
-@derive(Copy)
-priv struct ImpactOrder {}
-
-impl verify.Model<u64, u64> for ImpactOrder {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 { for next in 1..768 { out.push(next) } }
-    }
-
-    fn step(_m: Self, _state: u64, action: u64) -> Option<u64> { .Some(action) }
-
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if state >= 768 || !correct_order(state) {
-            broken.push(verify.FailureId.invariant("order", .Custom("wrong retained rows, overflow or refusal")))
-        }
-    }
-}
-
 priv fn order_key(id: u64) -> u64 {
     if id <= 2 { 1 } else { id }
 }
@@ -60,6 +41,5 @@ priv fn correct_order(state: u64) -> bool {
 }
 
 test "every four-row stream and display capacity matches the class oracle" {
-    let space = verify.spec<ImpactOrder, u64, u64>(ImpactOrder {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 768
+    assert first_broken(768, { state => correct_order(state) }) == 768
 }
