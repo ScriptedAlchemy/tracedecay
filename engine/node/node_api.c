@@ -3,7 +3,6 @@
 #endif
 
 #include "node_api_internal.h"
-#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -178,13 +177,6 @@ napi_value td_node_register(napi_env env, napi_value exports) {
   else if (!rank_host_register(env, exports)) td_fail(&failure, TD_GENERIC, "cannot register rankBatch");
   else return exports;
   return td_throw(env, &failure);
-}
-
-uint32_t td_node_load_byte(uint64_t address) { return atomic_load((_Atomic uint8_t *)address); }
-
-uint32_t td_node_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired) {
-  uint8_t before = (uint8_t)expected;
-  return atomic_compare_exchange_strong((_Atomic uint8_t *)address, &before, (uint8_t)desired);
 }
 
 typedef struct {

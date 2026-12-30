@@ -58,7 +58,7 @@ test "impact without the file still reports what the generation covers" {
         sample.generation.files.view_linear())
     let index = seal_sample(sample, [0u32, 1, 2, 3, 4], { => true }) catch {
         // The sample lists its files in extraction order, which the roster refuses.
-        SealError.Roster => empty_index(),
+        JobStop.Failed(_) => empty_index(),
         _ => ?,
     }
     let view = sealed_view(sample.generation, index)

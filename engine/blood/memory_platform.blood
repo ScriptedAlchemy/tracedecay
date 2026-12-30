@@ -49,45 +49,43 @@ priv fn tighter_limit(bound: u64, value: u64) -> u64 {
     if bound == 0 || (value != 0 && value < bound) { value } else { bound }
 }
 
-@derive(Copy)
-priv struct MemoryBounds { hard: u64, reclaim: u64, room: u64 }
-
-// A larger parent can have less room than the leaf because of its other children.
-priv fn memory_bounds(sampling: bool) -> MemoryBounds needs { std.sys.Fs } {
-    let bounds = MemoryBounds { hard: 0, reclaim: 0, room: std.u64.MAX }
-    if !std.os.linux() { return bounds }
-    let .Some(dir) = unified_directory(kernel_text("/proc/self/cgroup")) else { return bounds }
-    loop {
-        let limit = memory_control(kernel_text("$dir/memory.max"))
-        if !sampling {
-            bounds.hard = tighter_limit(bounds.hard, limit)
-            bounds.reclaim = tighter_limit(bounds.reclaim, memory_control(kernel_text("$dir/memory.high")))
-        } else if limit != 0 {
-            let .Some(current) = (try std.num.parse_u64(kernel_text("$dir/memory.current").trim())).ok() else {
-                bounds.room = std.u64.MAX
-                return bounds
-            }
-            let inactive = memory_field(kernel_text("$dir/memory.stat"), "inactive_file").unwrap_or(0)
-            let swap = std.num.parse_u64(kernel_text("$dir/memory.swap.current").trim()) ?? 0
-            bounds.room = std.num.min(bounds.room, memory_room(limit, current, inactive, swap))
-        }
-        if dir == CGROUP_ROOT { break }
-        let slash = std.text.rfind(dir, "/") ?? 0
-        if slash < CGROUP_ROOT.len() { break }
-        dir = dir[0..slash].clone()
+// The unified group of this process and every group above it, up to the mount.
+priv fn memory_groups() -> Vec<str> needs { std.sys.Fs } {
+    let groups = Vec.new<str>()
+    if !std.os.linux() { return groups }
+    let .Some(dir) = unified_directory(kernel_text("/proc/self/cgroup")) else { return groups }
+    while dir.len() >= CGROUP_ROOT.len() {
+        groups.push(dir.clone())
+        dir = dir[0..std.text.rfind(dir, "/") ?? 0].clone()
     }
-    bounds
+    groups
+}
+
+// The room below the tightest ceiling. A larger parent can have less room than
+// the leaf because of its other children.
+priv fn cgroup_room() -> u64 needs { std.sys.Fs } {
+    let room = std.u64.MAX
+    for dir in memory_groups() {
+        let limit = memory_control(kernel_text("$dir/memory.max"))
+        if limit == 0 { continue }
+        let .Some(current) = (try std.num.parse_u64(kernel_text("$dir/memory.current").trim())).ok() else { return std.u64.MAX }
+        let inactive = memory_field(kernel_text("$dir/memory.stat"), "inactive_file").unwrap_or(0)
+        let swap = std.num.parse_u64(kernel_text("$dir/memory.swap.current").trim()) ?? 0
+        room = std.num.min(room, memory_room(limit, current, inactive, swap))
+    }
+    room
 }
 
 // The cgroup bounds also apply to a configured limit, because free cgroup room
 // is measured against the limit: one above the ceiling would read as spent.
 priv fn process_pressure(physical: u64) -> ResidentPressure needs { std.sys.Fs, std.sys.Env } {
-    let bounds = memory_bounds(false)
     let setting = std.os.env("TRACEDECAY_RESIDENT_MEMORY_LIMIT_BYTES") ?? ""
-    resident_cell(ResidentHost {
-        physical, hard: bounds.hard, reclaim: bounds.reclaim,
-        configured: std.num.parse_u64(setting.trim()) ?? 0,
-    })
+    let host = ResidentHost { physical, hard: 0, reclaim: 0, configured: std.num.parse_u64(setting.trim()) ?? 0 }
+    for dir in memory_groups() {
+        host.hard = tighter_limit(host.hard, memory_control(kernel_text("$dir/memory.max")))
+        host.reclaim = tighter_limit(host.reclaim, memory_control(kernel_text("$dir/memory.high")))
+    }
+    resident_cell(host)
 }
 
 // Swapped anonymous pages are still live allocations.
@@ -105,7 +103,7 @@ priv fn process_reading() -> Option<MemoryReading> needs { MemoryHost, std.sys.F
     let kind = MemoryHost.counters(mut values)
     if kind == 1 {
         let .Some(charge) = proc_charge(kernel_text("/proc/self/status")) else { return .None }
-        return .Some(MemoryReading { charge: charge, room: memory_bounds(true).room })
+        return .Some(MemoryReading { charge: charge, room: cgroup_room() })
     }
     if kind == 2 {
         for value in values {
@@ -118,7 +116,6 @@ priv fn process_reading() -> Option<MemoryReading> needs { MemoryHost, std.sys.F
 
 // glibc keeps the pages that a job freed for later allocations, so an idle
 // host would hold its largest build until exit.
-@export("td_memory_trim")
-pub fn trim_memory() {
+priv fn trim_memory() {
     if std.os.linux() { let _ = std.mem.trim_heap() }
 }

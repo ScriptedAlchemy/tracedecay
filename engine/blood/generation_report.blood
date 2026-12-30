@@ -72,10 +72,8 @@ priv fn report_file(file: StoredFile, mut report: GenerationReport) {
 // How far a reader can trust the tests: `partial` when any source or relation
 // evidence is missing.
 priv fn test_provider(generation: StoredGeneration, sources: [Shared<SourceFile>]) -> str {
-    for source in sources {
-        if Shared.with(source, { file => file.language.is_empty() }) { return "partial" }
-    }
-    if incomplete_generation(generation) { "partial" } else { "supported_completed_complete" }
+    let unsupported = std.slice.any(sources, { source => Shared.with(source, { file => file.language.is_empty() }) })
+    if unsupported || incomplete_generation(generation) { "partial" } else { "supported_completed_complete" }
 }
 
 priv fn drop_report(handle: u64) {

@@ -1,24 +1,17 @@
 namespace engine
 
 // Job cancellation state machine. Blood owns the control block (calloc/free),
-// whose first byte is the state cell, and every transition decision. The host
-// supplies only narrow atomic load/CAS primitives because Atomic cannot cross
-// its C ABI.
+// whose first byte is the state cell, and every transition decision.
 
 priv const CONTROL_RUNNING: u32 = 0
 priv const CONTROL_CANCELLED: u32 = 1
 priv const CONTROL_COMPLETED: u32 = 2
 
-// Host-provided atomic primitives keep Blood's one-byte state cell lock-free
-// across worker threads without exposing an Atomic handle across the C ABI.
-extern service ControlAtomics {
-    @indirect priv fn load(callback: u64, address: u64) -> u32;
-    @indirect priv fn cas(callback: u64, address: u64, expected: u32, desired: u32) -> u32;
-}
-
-// The same read without a callback, for code that knows only the cell.
+// The C host moves the byte, because an Atomic cannot live at an address that
+// crosses the C ABI. An exchange answers 1 when it took place.
 shareable extern service JobCell {
     priv fn state(address: u64) -> u32 = "td_load_byte";
+    priv fn exchange(address: u64, expected: u32, desired: u32) -> u32 = "td_exchange_byte";
 }
 
 // Only a running job accepts a final state. 1 won it, 2 found or lost to
@@ -60,31 +53,23 @@ pub fn open_control() -> u64 {
 @export("td_control_close")
 pub fn close_control(address: u64) {
     if address == 0 { return }
-    provide { IndexMemory } {
-        IndexMemory.release(address)
-    }
+    provide { IndexMemory } { IndexMemory.release(address) }
+}
+
+priv fn cancel_job(address: u64) -> u32 needs { JobCell } {
+    cancel_with({ => JobCell.state(address) }, { expected, desired => JobCell.exchange(address, expected, desired) })
 }
 
 @export("td_control_cancel")
-pub fn cancel_at(address: u64, load: u64, cas: u64) -> u32 {
+pub fn cancel_at(address: u64) -> u32 {
     if address == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { ControlAtomics } {
-            cancel_with({ => ControlAtomics.load(load, address) },
-                        { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
-        }
-    }
+    provide { JobCell } { cancel_job(address) }
 }
 
+// 1 was cancelled, 0 was not and 2 is a corrupt cell.
 @export("td_control_is_cancelled")
-pub fn is_cancelled_at(address: u64, load: u64) -> u32 {
+pub fn is_cancelled_at(address: u64) -> u32 {
     if address == 0 { return 2 }
-    provide { std.Unsafe } {
-        provide { ControlAtomics } {
-            let state = ControlAtomics.load(load, address)
-            if state == CONTROL_CANCELLED { 1 }
-            else if state == CONTROL_RUNNING || state == CONTROL_COMPLETED { 0 }
-            else { 2 }
-        }
-    }
+    let state = provide { JobCell } { JobCell.state(address) }
+    if state == CONTROL_CANCELLED { 1 } else if state > CONTROL_COMPLETED { 2 } else { 0 }
 }

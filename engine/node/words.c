@@ -120,7 +120,7 @@ bool words_checked(Refresh *r) {
 }
 static uint32_t stopped(uint64_t ctx) {
   Refresh *r = (Refresh *)ctx;
-  uint32_t state = td_control_is_cancelled(r->control, (uint64_t)td_node_load_byte);
+  uint32_t state = td_control_is_cancelled(r->control);
   if (!words_checked(r)) return 0;
   if (state > 1) {
     r->error = "invalid Blood cancellation state";
@@ -298,8 +298,7 @@ static napi_value cancel(napi_env env, napi_callback_info info) {
   uint32_t ticket;
   if (!index || !words_number(env, arg, &ticket, NULL)) return NULL;
   lock(&index->directory);
-  uint32_t status = td_cancel_refresh(index->tickets, ticket, (uint64_t)td_node_load_byte,
-                                      (uint64_t)td_node_exchange_byte);
+  uint32_t status = td_cancel_refresh(index->tickets, ticket);
   unlock(&index->directory);
   if (blood_last_trap_code() || (status != 1 && status != 2))
     return words_throw(env, "GenericFailure", "invalid Blood refresh signal");

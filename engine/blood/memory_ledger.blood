@@ -120,13 +120,7 @@ priv fn open_ledger(pressure: ResidentPressure) -> u64 {
         used: 0, pressure, next: 0,
         operations: Vec.filled<OperationCharge>(MEMORY_OPERATIONS, OperationCharge { id: 0, bytes: 0 }),
     })
-    match move std.hot.try_box_new_shared<Shared<Mutex<ProcessLedger>>>(move state) {
-        .Ok(id) => id,
-        .Err(refused) => {
-            Shared.release_mutex<ProcessLedger>(move refused)
-            0
-        },
-    }
+    keep_boxed<Shared<Mutex<ProcessLedger>>>(move state, { move refused => Shared.release_mutex<ProcessLedger>(move refused) })
 }
 
 // Open reservations keep the ledger's storage until they are released.
@@ -155,14 +149,14 @@ priv fn read_ledger(handle: u64, read: ProcessLedger -> u64 from { read }) -> u6
 
 priv fn ledger_limit(handle: u64) -> u64 { read_ledger(handle, { ledger => ledger.pressure.limit }) }
 
-priv fn begin_operation(handle: u64) -> Result<MemoryScope, MemoryRefusal> {
-    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(handle) else { return .Err(.Closed) }
+priv fn begin_operation(handle: u64) -> MemoryScope fails { MemoryRefusal } {
+    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(handle) else { fail .Closed }
     let id = state.with_mutex<ProcessLedger, u64> { mut ledger => open_operation(mut ledger) }
     if id == 0 {
         Shared.release_mutex<ProcessLedger>(move state)
-        return .Err(.Closed)
+        fail .Closed
     }
-    .Ok(MemoryScope { state: move state, operation: MemoryOperation { ledger: handle, id } })
+    MemoryScope { state: move state, operation: MemoryOperation { ledger: handle, id } }
 }
 
 priv fn end_operation(move scope: MemoryScope) {
@@ -172,9 +166,9 @@ priv fn end_operation(move scope: MemoryScope) {
 }
 
 // Holds nothing until it is resized.
-priv fn open_reservation(operation: MemoryOperation) -> Result<Reservation, MemoryRefusal> {
-    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(operation.ledger) else { return .Err(.Closed) }
-    .Ok(Reservation { state: move state, id: operation.id, held: 0 })
+priv fn open_reservation(operation: MemoryOperation) -> Reservation fails { MemoryRefusal } {
+    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(operation.ledger) else { fail .Closed }
+    Reservation { state: move state, id: operation.id, held: 0 }
 }
 
 priv fn charge_reservation(mut reservation: Reservation, bytes: u64,
@@ -211,14 +205,11 @@ priv fn release_reservation(move reservation: Reservation) {
 
 // The charge of one published generation. It is weighed against the last
 // reading, because the build that made it has just measured the process.
-priv fn retain_memory(handle: u64, bytes: u64) -> Result<Reservation, MemoryRefusal> {
-    let opened = open_reservation(MemoryOperation { ledger: handle, id: 0 })
-    let .Ok(reservation) = move opened else { return .Err(.Closed) }
-    match charge_reservation(mut reservation, bytes, .None) {
-        .Ok(_) => .Ok(move reservation),
-        .Err(refusal) => {
-            release_reservation(move reservation)
-            .Err(refusal)
-        },
+priv fn retain_memory(handle: u64, bytes: u64) -> Reservation fails { MemoryRefusal } {
+    let reservation = open_reservation(MemoryOperation { ledger: handle, id: 0 })?
+    if charge_reservation(mut reservation, bytes, .None) is .Err(refusal) {
+        release_reservation(move reservation)
+        fail refusal
     }
+    reservation
 }

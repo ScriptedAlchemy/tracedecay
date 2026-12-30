@@ -14,17 +14,9 @@ priv fn operation_bytes(ledger: ProcessLedger, id: u64) -> u64 {
 
 priv fn ledger_used(handle: u64) -> u64 { read_ledger(handle, { ledger => ledger.used }) }
 
-priv fn boxed_charge(handle: u64, bytes: u64) -> Result<u64, MemoryRefusal> {
-    match move retain_memory(handle, bytes) {
-        .Ok(reservation) => match move std.hot.try_box_new_shared<Reservation>(move reservation) {
-            .Ok(lease) => .Ok(lease),
-            .Err(refused) => {
-                release_reservation(move refused)
-                .Err(.Closed)
-            },
-        },
-        .Err(refusal) => .Err(refusal),
-    }
+// The box of a charge.
+priv fn boxed_charge(handle: u64, bytes: u64) -> u64 fails { MemoryRefusal } {
+    keep_boxed<Reservation>(retain_memory(handle, bytes)?, { move refused => release_reservation(move refused) })
 }
 
 test "pressure weighs the whole operation and leaves independent small work alone" {
@@ -143,14 +135,14 @@ test "a closed operation returns what a trapped unit still held" {
 test "generation and operation charges compete, shrink independently and release once" {
     let handle = open_ledger(resident_budget(20))
     assert ledger_limit(handle) == 20
-    let .Ok(scope) = begin_operation(handle) else { assert false; return }
-    let .Ok(a) = open_reservation(scope.operation) else { assert false; return }
-    let .Ok(b) = open_reservation(scope.operation) else { assert false; return }
+    let scope = begin_operation(handle)?
+    let .Ok(a) = try open_reservation(scope.operation) else { assert false; return }
+    let .Ok(b) = try open_reservation(scope.operation) else { assert false; return }
     assert charge_reservation(mut a, 8, .None).is_ok() && charge_reservation(mut b, 6, .None).is_ok()
-    let .Err(denied) = boxed_charge(handle, 7) else { assert false; return }
+    let .Err(denied) = try boxed_charge(handle, 7) else { assert false; return }
     assert memory_refusal_text(denied) == "resident-memory admission denied: used=14 requested=7 limit=20"
     assert charge_reservation(mut a, 5, .None).is_ok()
-    let .Ok(retained) = retain_memory(handle, 9) else { assert false; return }
+    let .Ok(retained) = try retain_memory(handle, 9) else { assert false; return }
     assert ledger_used(handle) == 20
     release_reservation(move a)
     assert ledger_used(handle) == 15
@@ -159,8 +151,8 @@ test "generation and operation charges compete, shrink independently and release
     assert close_ledger(handle) && !close_ledger(handle)
     release_reservation(move b)
     end_operation(move scope)
-    assert boxed_charge(handle, 1).err() == .Some(.Closed)
-    match move begin_operation(handle) {
+    assert (try boxed_charge(handle, 1)).err() == .Some(.Closed)
+    match move (try begin_operation(handle)) {
         .Ok(late) => {
             end_operation(move late)
             assert false
@@ -171,9 +163,9 @@ test "generation and operation charges compete, shrink independently and release
 
 test "every reservation of an operation counts toward pressure, including after a missing reading" {
     let handle = open_ledger(resident_budget(100000000))
-    let .Ok(scope) = begin_operation(handle) else { assert false; return }
-    let .Ok(a) = open_reservation(scope.operation) else { assert false; return }
-    let .Ok(b) = open_reservation(scope.operation) else { assert false; return }
+    let scope = begin_operation(handle)?
+    let .Ok(a) = try open_reservation(scope.operation) else { assert false; return }
+    let .Ok(b) = try open_reservation(scope.operation) else { assert false; return }
     assert charge_reservation(mut a, RESIDENT_FLOOR_BYTES - 1, .Some(charged(1))).is_ok()
     assert charge_reservation(mut b, 1, .Some(charged(90000000))).is_ok()
     let refused = charge_reservation(mut b, 2, .None)
@@ -191,8 +183,8 @@ test "every reservation of an operation counts toward pressure, including after 
 
 test "a refused growth keeps the live charge until its release" {
     let handle = open_ledger(resident_budget(16))
-    let .Ok(scope) = begin_operation(handle) else { assert false; return }
-    let .Ok(lease) = open_reservation(scope.operation) else { assert false; return }
+    let scope = begin_operation(handle)?
+    let .Ok(lease) = try open_reservation(scope.operation) else { assert false; return }
     assert charge_reservation(mut lease, 16, .None).is_ok()
     let refused = charge_reservation(mut lease, 17, .None)
     assert refused.err() == .Some(.Ceiling { used: 16, requested: 1, limit: 16 })
@@ -206,7 +198,7 @@ test "a refused growth keeps the live charge until its release" {
 test "concurrent operations cannot overcommit the last available byte" {
     let handle = open_ledger(resident_budget(1))
     provide { std.tasks.PoolTasks } {
-        let leases = std.tasks.run_workers(8, { _ => boxed_charge(handle, 1).ok().unwrap_or(0) })
+        let leases = std.tasks.run_workers(8, { _ => boxed_charge(handle, 1) ?? 0 })
         let admitted = 0u64
         for lease in leases {
             if lease == 0 { continue }

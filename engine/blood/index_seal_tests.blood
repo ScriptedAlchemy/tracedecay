@@ -42,8 +42,8 @@ test "a seal places records, orders declarations by rank and keeps unexplained r
 
 priv fn seal_refusal(sample: Sample, ranks: [u32]) -> str {
     match try seal_sample(sample, ranks, { => true }) {
-        .Ok(_) => "",
-        .Err(error) => seal_reason(error),
+        .Err(.Failed(reason)) => reason.clone(),
+        _ => "",
     }
 }
 
@@ -86,14 +86,11 @@ test "a seal stops at every checkpoint" {
     assert whole.is_ok() && checks > 3
     for stop in 1..=checks {
         let calls = 0u64
-        let reason = match try seal_sample(sample, ranks, { =>
+        let stopped = try seal_sample(sample, ranks, { =>
             calls += 1
             calls != stop
-        }) {
-            .Ok(_) => "",
-            .Err(error) => seal_reason(error),
-        }
-        assert reason == "interrupted generation index" && calls == stop
+        })
+        assert stopped is .Err(.Stopped) && calls == stop
     }
 }
 

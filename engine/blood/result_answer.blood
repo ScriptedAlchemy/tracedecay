@@ -56,27 +56,23 @@ priv fn follow_names(query: CodeQuery, view: SealedView, check: () -> bool) -> F
     Followed { ids: move ids, cut: found.cut }
 }
 
-priv const VACANT_FACTS: u32 = 1
-priv const VACANT_CENSUS: u32 = 2
-priv const VACANT_SELECTION: u32 = 3
-priv const VACANT_REACHED: u32 = 4
-
 // The answer of a generation that indexed no file. Only a census is complete
 // without one.
-priv fn vacant_tape(what: u32) -> Tape {
+priv fn vacant_tape(ask: ReadAsk) -> Tape {
     let tape = new_tape()
     let none = list_cell(mut tape, new_list())
-    let root = Vec.new<u64>()
-    if what == VACANT_FACTS {
-        push_record(mut root, SHAPE_FACTS, [none, none, none, none, none, none])
-    } else if what == VACANT_CENSUS || what == VACANT_SELECTION {
-        root.push(CELL_RECORD | (SHAPE_SELECTION << 3))
-        push_summary(AnswerCensus { nodes: 0, edges: 0, files: 0, pending: 0 }, none, mut root)
-        root.push(word_cell(mut tape, state_name(if what == VACANT_CENSUS { Answer.Census } else { Answer.Unavailable })))
-        for _ in 0..6 { root.push(none) }
-        for _ in 0..3 { root.push(flag_cell(false)) }
-        for _ in 0..3 { root.push(CELL_ABSENT) }
-    } else { root.push(none) }
-    tape.root = move root
+    match ask {
+        .Facts { resolve: _ } => push_record(mut tape.root, SHAPE_FACTS, [none, none, none, none, none, none]),
+        .Selection(query) => {
+            let state = word_cell(mut tape, state_name(if query.operation == .Status { Answer.Census } else { Answer.Unavailable }))
+            push_record(mut tape.root, SHAPE_SELECTION, [])
+            push_summary(AnswerCensus { nodes: 0, edges: 0, files: 0, pending: 0 }, none, mut tape.root)
+            tape.root.push(state)
+            for _ in 0..6 { tape.root.push(none) }
+            for _ in 0..3 { tape.root.push(flag_cell(false)) }
+            for _ in 0..3 { tape.root.push(CELL_ABSENT) }
+        },
+        .Reached(_) => tape.root.push(none),
+    }
     tape
 }

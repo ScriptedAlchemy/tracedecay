@@ -12,8 +12,8 @@
 #ifndef _WIN32
 #include "engine/blood/engine.h"
 #endif
-extern bool td_rank_acquire(uint64_t outstanding, uint64_t load, uint64_t cas);
-extern bool td_rank_release(uint64_t outstanding, uint64_t load, uint64_t cas);
+extern bool td_rank_acquire(uint64_t outstanding);
+extern bool td_rank_release(uint64_t outstanding);
 extern uint32_t td_rank_inputs_open(uint32_t candidates, double now, uint64_t *inputs);
 extern uint32_t td_rank_inputs_entities(uint64_t inputs, uint64_t count);
 extern uint32_t td_rank_inputs_fits(uint64_t inputs, uint64_t length);
@@ -25,9 +25,9 @@ extern uint32_t td_rank_inputs_run(uint64_t inputs, uint64_t context, uint64_t c
 extern bool td_rank_inputs_close(uint64_t inputs);
 extern uint64_t td_control_open(void);
 extern void td_control_close(uint64_t control);
-extern uint32_t td_control_cancel(uint64_t control, uint64_t load, uint64_t cas);
-extern uint32_t td_job_checkpoint(uint64_t control, uint64_t load);
-extern uint32_t td_finish_ranking(uint64_t control, uint64_t load, uint64_t cas);
+extern uint32_t td_control_cancel(uint64_t control);
+extern uint32_t td_job_checkpoint(uint64_t control);
+extern uint32_t td_finish_ranking(uint64_t control);
 
 static const char CANCELLED[] = "Cancelled";
 
@@ -81,7 +81,7 @@ static bool stopped(uint32_t status, TdFailure *failure, const char *invalid) {
 
 static bool checkpoint(Job *job, TdFailure *failure) {
   if (!check_fault(job, failure)) return false;
-  uint32_t status = td_job_checkpoint(job->control, (uint64_t)td_node_load_byte);
+  uint32_t status = td_job_checkpoint(job->control);
   return td_blood_ok(failure) && stopped(status, failure, "invalid Blood job state");
 }
 
@@ -91,13 +91,13 @@ static uint32_t keep_ranking(uint64_t context) {
 }
 
 static bool claim(Job *job, TdFailure *failure) {
-  uint32_t status = td_finish_ranking(job->control, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte);
+  uint32_t status = td_finish_ranking(job->control);
   return td_blood_ok(failure) && check_fault(job, failure) &&
          stopped(status, failure, "invalid Blood ranking settlement");
 }
 
 static bool cancel(Job *job, TdFailure *failure) {
-  uint32_t status = td_control_cancel(job->control, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte);
+  uint32_t status = td_control_cancel(job->control);
   if (!td_blood_ok(failure)) return false;
   return status == 1 || status == 2 || td_fail(failure, TD_GENERIC, "invalid Blood job transition");
 }
@@ -106,7 +106,7 @@ static bool cancel(Job *job, TdFailure *failure) {
 static _Atomic uint8_t outstanding;
 
 static bool acquire(Job *job, TdFailure *failure) {
-  job->admitted = td_rank_acquire((uint64_t)&outstanding, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte);
+  job->admitted = td_rank_acquire((uint64_t)&outstanding);
   return td_blood_ok(failure) &&
          (job->admitted || td_fail(failure, "QueueFull", "memory ranking capacity reached"));
 }
@@ -153,9 +153,7 @@ static void release(napi_env env, Job *job) {
   if (job->work) td_node_api.napi_delete_async_work(env, job->work);
   close_inputs(job);
   td_control_close(job->control);
-  if (job->admitted) {
-    td_rank_release((uint64_t)&outstanding, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte);
-  }
+  if (job->admitted) td_rank_release((uint64_t)&outstanding);
   free(job->scores);
   free(job->millionths);
   // A listener that could not be removed may still run against this job.

@@ -8,19 +8,19 @@ priv fn cell_sound(tape: Tape, cells: [u64], mut at: u64) -> bool {
     at += 1
     let body = cell >> 3
     match cell & 7 {
-        0 => cell == CELL_ABSENT,
-        1 => {
+        CELL_ABSENT => cell == CELL_ABSENT,
+        CELL_RECORD => {
             if body >= SHAPE_COUNT { return false }
             for _ in 0..shape_keys(body).len() {
                 if !cell_sound(tape, cells, mut at) { return false }
             }
             true
         },
-        2 => body < tape.lists.len() && list_sound(tape, tape.lists[body]),
-        3 => (body >> TEXT_BITS) + (body & ((1u64 << TEXT_BITS) - 1)) <= tape.text.len(),
-        4 => body <= std.u32.MAX.to_u64(),
-        5 => body < 2,
-        6 => body < tape.words.len(),
+        CELL_LIST => body < tape.lists.len() && list_sound(tape, tape.lists[body]),
+        CELL_TEXT => (body >> TEXT_BITS) + (body & ((1u64 << TEXT_BITS) - 1)) <= tape.text.len(),
+        CELL_NUMBER => body <= std.u32.MAX.to_u64(),
+        CELL_FLAG => body < 2,
+        CELL_WORDS => body < tape.words.len(),
         _ => false,
     }
 }
@@ -50,11 +50,12 @@ test "every shape fits one record and names its properties once" {
 
 test "every vacant answer is one whole value" {
     provide { std.Unsafe } {
-        for what in 1..5u32 {
-            let tape = vacant_tape(what)
+        for ask in [ReadAsk.Facts { resolve: false }, .Selection(code_query(.Status, "", "")),
+                    .Selection(code_query(.Symbols, "", "")), .Reached(code_query(.Callers, "", ""))] {
+            let tape = vacant_tape(ask)
             assert tape_sound(tape)
             let record = tape.root[0] & 7 == CELL_RECORD
-            assert record == (what != 4)
+            assert record == !(ask is .Reached(_))
         }
     }
 }

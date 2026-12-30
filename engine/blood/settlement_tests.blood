@@ -17,21 +17,23 @@ test "a job without a tape settles with the reason of its status" {
 
 test "only a refused job settles with a failure and only a finished one with an answer" {
     provide { std.Unsafe } {
-        let answer = vacant_tape(VACANT_FACTS)
+        let answer = vacant_tape(.Facts { resolve: false })
         let refusal = failure_tape("InvalidArg", "no")
-        assert settles(1, answer) && !settles(1, refusal)
-        assert settles(4, refusal) && !settles(4, answer)
+        for status in 0..8u32 {
+            assert settles(status, answer) == (status == 1) && settles(status, refusal) == (status == 4)
+        }
     }
-    for status in 0..8u32 { assert leaves_tape(status) == (status == 1 || status == 4) }
 }
 
 test "a job cancelled or expired after its entry returned settles without what the entry stored" {
+    let answer = vacant_tape(.Facts { resolve: false })
+    let refusal = failure_tape("InvalidArg", "no")
     for succeeded in [false, true] {
         let cancelled = complete(2, 0, succeeded)
-        assert !leaves_tape(cancelled)
+        assert !settles(cancelled, answer) && !settles(cancelled, refusal)
         assert failure_is(settlement_failure(cancelled), "Cancelled", "code engine job was cancelled")
         let expired = complete(1, 30000, succeeded)
-        assert !leaves_tape(expired)
+        assert !settles(expired, answer) && !settles(expired, refusal)
         assert failure_is(settlement_failure(expired), "GenericFailure", "code engine job exceeded its 30 second work budget")
     }
 }

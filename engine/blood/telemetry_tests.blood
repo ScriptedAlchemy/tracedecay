@@ -36,34 +36,28 @@ test "an operator reads the span, its totals and the sampling rate" {
 }
 
 test "only the setting 1 turns timings on" {
-    let handle = [0u64]
-    assert telemetry_open([], mut handle) == 2
-    assert telemetry_open(std.bytes.of_str("0"), mut handle) == 2
-    assert telemetry_open(std.bytes.of_str("11"), mut handle) == 2
-    assert telemetry_open(std.bytes.of_str("true"), mut handle) == 2
-    assert handle[0] == 0
+    let handle = 0u64
+    for setting in ["", "0", "11", "true"] { assert telemetry_open(setting, mut handle) && handle == 0 }
 }
 
 test "a handle carries samples and totals between calls" {
-    let handle = [0u64]
-    assert telemetry_open(std.bytes.of_str("1"), mut handle) == 1 && handle[0] != 0
-    let id = handle[0]
-    assert sample_telemetry(id) == 1 && sample_telemetry(id) == 2
+    let id = 0u64
+    assert telemetry_open("1", mut id) && id != 0
+    assert sample_telemetry(id) && !sample_telemetry(id)
 
     assert record_span(id, "parse", 900).is_some()
     assert record_span(id, "parse", 100) == .Some(SpanTotals { closed: 2, busy: 1000, longest: 900 })
     assert record_span(id, "", 1).is_none()
     Shared.release_mutex<Telemetry>(std.hot.box_into_inner<Shared<Mutex<Telemetry>>>(id))
-    assert sample_telemetry(id) == 0 && record_span(id, "parse", 1).is_none()
+    assert !sample_telemetry(id) && record_span(id, "parse", 1).is_none()
 }
 
 @derive(Copy)
 priv struct StepFailed {}
 
 test "a timed step returns its value or failure and records one close" {
-    let handle = [0u64]
-    assert telemetry_open(std.bytes.of_str("1"), mut handle) == 1
-    let id = handle[0]
+    let id = 0u64
+    assert telemetry_open("1", mut id)
     provide { std.sys.Stdio.Null } {
         assert timed(id, "step", { => 7u64 }) == 7
         let failed = try timed<u64>(id, "step", { => fail StepFailed {} })
@@ -79,15 +73,13 @@ test "a timed step returns its value or failure and records one close" {
 }
 
 test "parallel closes share totals and one sampling sequence" {
-    let handle = [0u64]
-    assert telemetry_open(std.bytes.of_str("1"), mut handle) == 1
-    let id = handle[0]
+    let id = 0u64
+    assert telemetry_open("1", mut id)
     provide { std.tasks.PoolTasks } {
         let counts = std.tasks.run_workers(4, { _ =>
             let sampled = 0u64
             for _ in 0..64u64 {
-                let decision = sample_telemetry(id)
-                if decision == 1 { sampled += 1 } else if decision != 2 { return 1000u64 }
+                if sample_telemetry(id) { sampled += 1 }
                 if record_span(id, "parser", 2).is_none() { return 1000u64 }
             }
             sampled
@@ -101,9 +93,8 @@ test "parallel closes share totals and one sampling sequence" {
 }
 
 test "steps of parallel units share one set of totals" {
-    let handle = [0u64]
-    assert telemetry_open(std.bytes.of_str("1"), mut handle) == 1
-    let id = handle[0]
+    let id = 0u64
+    assert telemetry_open("1", mut id)
     provide { std.tasks.PoolTasks, std.sys.Stdio.Null } {
         let rows = std.tasks.run_workers(4, { worker =>
             timed(id, "outer", { => timed(id, "inner", { => worker + 1 }) })

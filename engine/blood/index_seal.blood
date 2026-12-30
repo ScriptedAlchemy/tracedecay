@@ -1,17 +1,6 @@
 namespace engine
 
-@derive(Copy)
-priv enum SealError { Interrupted, Roster, File, Anchors, Evidence }
-
-priv fn seal_reason(error: SealError) -> str {
-    match error {
-        .Interrupted => "interrupted generation index",
-        .Roster => "sealed file differs from the prepared roster",
-        .File => "missing sealed file",
-        .Anchors => "invalid sealed source anchors",
-        .Evidence => "invalid generation evidence join",
-    }
-}
+priv const OTHER_ROSTER: str = "sealed file differs from the prepared roster"
 
 // The place of a record in the roster, which has to hold the same bytes under
 // the same language. An occurrence covers the path and the content.
@@ -26,35 +15,31 @@ priv fn record_place(file: StoredFile, sources: [Shared<SourceFile>]) -> Option<
 
 // A file that extraction never read has a record and stays hidden.
 priv fn place_records(records: [Shared<StoredFile>], sources: [Shared<SourceFile>], mut index: SealedIndex)
-fails { SealError } {
+fails { JobStop } {
     let readable = 0u64
     for source in sources {
         if Shared.with(source, { file => !file.language.is_empty() }) { readable += 1 }
     }
-    if readable != records.len() { fail .File }
+    if readable != records.len() { fail .Failed("missing sealed file") }
     for i in 0..records.len() {
-        let .Some(place) = Shared.with(records[i], { file => record_place(file, sources) }) else { fail .Roster }
+        let .Some(place) = Shared.with(records[i], { file => record_place(file, sources) }) else { fail .Failed(OTHER_ROSTER) }
         index.places.push(place.to_u32())
         let read = Shared.with(records[i], { file => file.outcome != FILE_OMITTED })
         if read { index.files[place].record = i.to_u32() + 1 }
     }
 }
 
+// The first shown record of each language, in the byte order of their names.
 priv fn list_languages(records: [Shared<StoredFile>], mut index: SealedIndex) {
-    let names = Vec.new<Vec<u8>>()
-    for i in 0..index.files.len() {
-        let slot = index.files[i].record
-        if slot == 0 { continue }
-        let name = Shared.with(records[slot.to_u64() - 1], { file => std.slice.to_vec(fact_bytes(file.text, file.language)) })
-        let at = std.slice.partition_point(names, { row => std.bytes.cmp(row, name) == .Less })
-        if at < names.len() && std.bytes.eq(names[at], name) { continue }
-        names.push(move name)
-        index.languages.push(slot - 1)
-        for back in 0..(names.len() - 1 - at) {
-            let last = names.len() - 1 - back
-            names.swap(last, last - 1)
-            index.languages.swap(last, last - 1)
-        }
+    for entry in index.files {
+        if entry.record == 0 { continue }
+        let record = entry.record.to_u64() - 1
+        let at = std.slice.partition_point(index.languages, { known =>
+            stored_order(records, known.to_u64(), record, { file => file.language }) == .Less
+        })
+        if at < index.languages.len() &&
+            stored_order(records, index.languages[at].to_u64(), record, { file => file.language }) == .Equal { continue }
+        index.languages.insert_copy(at, entry.record - 1) ?? ()
     }
 }
 
@@ -100,37 +85,15 @@ priv fn empty_index() -> SealedIndex {
         languages: [], statements: [] }
 }
 
-priv fn timed_roots(generation: StoredGeneration, telemetry: u64, check: () -> bool) -> Option<TestRoots>
-needs { std.sys.Stdio } {
-    timed(telemetry, "code_index.test_roots", { => test_roots(generation, MAX_TEST_REACH, check) })
-}
-
-// Index one generation against the roster that it was built from. `ranks` are
-// the caller's order of the files. Every query relies on what this checks: the
-// ends of a relation exist, its kind is known, and each symbol has a source.
-priv fn seal_index(generation: StoredGeneration, sources: [Shared<SourceFile>], ranks: [u32], telemetry: u64,
-                   check: () -> bool) -> SealedIndex needs { std.sys.Stdio } fails { SealError } {
+// Fills the anchors and the open references, and returns the declarations in
+// the order of the records.
+priv fn place_declarations(generation: StoredGeneration, sources: [Shared<SourceFile>], ranks: [u32], mut index: SealedIndex,
+                           check: () -> bool) -> Vec<Positioned> fails { JobStop } {
     let records = generation.files.view_linear()
-    let symbols = generation.symbols.len()
-    for i in 0..generation.edges.len() {
-        if i % 1024 == 0 && !check() { fail .Interrupted }
-        let edge = generation.edges[i]
-        if edge.from >= symbols || edge.to >= symbols || relation_role(edge.kind) == 0 { fail .Evidence }
-    }
-    let .Some(roots) = timed_roots(generation, telemetry, check) else { fail .Interrupted }
-    let index = empty_index()
-    index.limited = roots.limited
-    index.tests = move roots.words
-    if ranks.len() != sources.len() { fail .Roster }
-    for rank in ranks { index.files.push(FileEntry { rank, record: 0 }) }
-    place_records(records, sources, mut index)?
-    list_languages(records, mut index)
-
     let known = symbol_ordinals(records.len(), generation.symbols)
-    index.anchors = Vec.filled(symbols, Anchor { file: 0, start: 0, end: 0, site_slot: 0, after_last: 0 })
     let declared = Vec.new<Positioned>()
     for i in 0..records.len() {
-        if !check() { fail .Interrupted }
+        if !check() { fail .Stopped }
         let place = index.places[i]
         let placed = Shared.with(records[i], { file =>
             let first = known.first[i]
@@ -140,8 +103,37 @@ priv fn seal_index(generation: StoredGeneration, sources: [Shared<SourceFile>], 
                 place_symbols(file, source.text, place, ranks[place.to_u64()], ids, mut index.anchors, mut declared)
             })
         })
-        if !placed { fail .Anchors }
+        if !placed { fail .Failed("invalid sealed source anchors") }
     }
+    declared
+}
+
+// Index one generation against the roster that it was built from. `ranks` are
+// the caller's order of the files. Every query relies on what this checks: the
+// ends of a relation exist, its kind is known, and each symbol has a source.
+priv fn seal_index(generation: StoredGeneration, sources: [Shared<SourceFile>], ranks: [u32], telemetry: u64,
+                   check: () -> bool) -> SealedIndex needs { std.sys.Stdio } fails { JobStop } {
+    let records = generation.files.view_linear()
+    let symbols = generation.symbols.len()
+    for i in 0..generation.edges.len() {
+        if i % 1024 == 0 && !check() { fail .Stopped }
+        let edge = generation.edges[i]
+        if edge.from >= symbols || edge.to >= symbols || relation_role(edge.kind) == 0 {
+            fail .Failed("invalid generation evidence join")
+        }
+    }
+    let .Some(roots) = timed(telemetry, "code_index.test_roots", { => test_roots(generation, MAX_TEST_REACH, check) }) else {
+        fail .Stopped
+    }
+    let TestRoots { words, limited } = move roots
+    let index = SealedIndex { tests: move words, limited, ..empty_index() }
+    if ranks.len() != sources.len() { fail .Failed(OTHER_ROSTER) }
+    for rank in ranks { index.files.push(FileEntry { rank, record: 0 }) }
+    place_records(records, sources, mut index)?
+    list_languages(records, mut index)
+
+    index.anchors = Vec.filled(symbols, Anchor { file: 0, start: 0, end: 0, site_slot: 0, after_last: 0 })
+    let declared = place_declarations(generation, sources, ranks, mut index, check)?
     for row in generation.imports {
         let import = Shared.with(records[row.file.to_u64()], { file => file.imports[row.row.to_u64()] })
         let place = index.places[row.file.to_u64()].to_u64()

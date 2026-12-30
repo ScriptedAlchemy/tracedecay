@@ -24,7 +24,7 @@ priv fn elapsed_ms(started: u64, now: u64) -> u64 {
     std.u64.saturating_sub(now, started) / 1000000
 }
 
-// Reads the second word alone. The first belongs to the atomic callbacks.
+// Reads the second word alone. The first belongs to the atomic operations.
 priv fn job_elapsed(address: u64) -> u64 needs { std.Unsafe } {
     let started = std.ffi.Ptr.from_raw<u64>(address).read_at(1)
     elapsed_ms(started, std.perf.now_ns())
@@ -33,21 +33,17 @@ priv fn job_elapsed(address: u64) -> u64 needs { std.Unsafe } {
 // Whole milliseconds since admission.
 priv fn expired(elapsed: u64) -> bool { elapsed >= 30000 }
 
-priv fn job_checkpoint(address: u64, load: u64) -> u32 needs { ControlAtomics, std.Unsafe } {
-    if address == 0 { return 0 }
-    checkpoint_with({ => ControlAtomics.load(load, address) }, expired(job_elapsed(address)))
+priv fn job_checkpoint(address: u64) -> u32 needs { JobCell, std.Unsafe } {
+    checkpoint_with({ => JobCell.state(address) }, expired(job_elapsed(address)))
 }
 
 // Whether the job goes on. The cell stays allocated until its last worker ends.
-priv fn job_running(address: u64) -> bool needs { JobCell, std.Unsafe } {
-    checkpoint_with({ => JobCell.state(address) }, expired(job_elapsed(address))) == 1
-}
+priv fn job_running(address: u64) -> bool needs { JobCell, std.Unsafe } { job_checkpoint(address) == 1 }
 
 @export("td_job_checkpoint")
-pub fn checkpoint_job(address: u64, load: u64) -> u32 {
-    provide { std.Unsafe } {
-        provide { ControlAtomics } { job_checkpoint(address, load) }
-    }
+pub fn checkpoint_job(address: u64) -> u32 {
+    if address == 0 { return 0 }
+    provide { std.Unsafe, JobCell } { job_checkpoint(address) }
 }
 
 priv fn complete(claim: u32, elapsed: u64, succeeded: bool) -> u32
@@ -59,17 +55,13 @@ ensures { status => (status == 1) == (claim == 1 && elapsed < 30000 && succeeded
 
 // The compare-exchange linearizes completion before the last clock read.
 // Both engine publication and ranking use this same ordering.
-priv fn finish_control(address: u64, load: u64, cas: u64, succeeded: bool) -> u32
-needs { ControlAtomics, std.Unsafe } {
-    if address == 0 { return 0 }
-    let claim = claim_with({ => ControlAtomics.load(load, address) },
-        { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
+priv fn finish_control(address: u64, succeeded: bool) -> u32 needs { JobCell, std.Unsafe } {
+    let claim = claim_with({ => JobCell.state(address) }, { expected, desired => JobCell.exchange(address, expected, desired) })
     complete(claim, job_elapsed(address), succeeded)
 }
 
 @export("td_finish_ranking")
-pub fn finish_ranking(address: u64, load: u64, cas: u64) -> u32 {
-    provide { std.Unsafe } {
-        provide { ControlAtomics } { finish_control(address, load, cas, true) }
-    }
+pub fn finish_ranking(address: u64) -> u32 {
+    if address == 0 { return 0 }
+    provide { std.Unsafe, JobCell } { finish_control(address, true) }
 }

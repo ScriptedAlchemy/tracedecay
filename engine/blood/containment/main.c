@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-uint32_t td_telemetry_open(const uint8_t *setting, uint64_t length, uint64_t *handle, uint64_t handles);
+bool td_telemetry_open(const uint8_t *setting, uint64_t length, uint64_t *handle);
 bool td_probe_jobs(uint64_t count, uint64_t workers, uint64_t period, uint64_t telemetry,
                    uint64_t ordinal, uint64_t finished, int32_t trap);
 int32_t blood_last_trap_code(void);
@@ -27,7 +27,7 @@ int main(void) {
     if (!freopen(path, "w", stderr)) return 1;
 
     uint64_t timings = 0;
-    check(td_telemetry_open((const uint8_t *)"1", 1, &timings, 1) == 1, "timings open");
+    check(td_telemetry_open((const uint8_t *)"1", 1, &timings), "timings open");
 
     for (int round = 0; round < ROUNDS; round++) {
         // Every other round runs with timings off, which has no handle.

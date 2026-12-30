@@ -36,29 +36,23 @@ priv fn place_text(engine: u64, text: ReportText, mut at: u64) -> ReportText nee
 @export("td_open_engine")
 pub fn open_engine(scope: EngineScope, mut handle: u64) -> bool {
     let at = scope_address(0) + std.mem.size_of<EngineScope>()
-    provide { std.Unsafe } {
-        provide { IndexMemory, Bridge } {
-            let lifecycle = IndexMemory.zeroed(1, std.mem.size_of<Lifecycle>())
-            if lifecycle == 0 { return false }
-            let texts = scope.project.length + scope.repository.length + scope.worktree.length
-            let engine = IndexMemory.zeroed(1, at + texts)
-            if engine == 0 {
-                Bridge.free(lifecycle)
-                return false
-            }
-            std.ffi.MutPtr.from_raw<EngineScope>(scope_address(engine)).write(EngineScope {
-                project: place_text(engine, scope.project, mut at),
-                repository: place_text(engine, scope.repository, mut at),
-                worktree: place_text(engine, scope.worktree, mut at),
-            })
-            std.ffi.MutPtr.from_raw<Lifecycle>(lifecycle).write(Lifecycle {
-                current: 0,
-                closed: LIFECYCLE_OPEN,
-                engine,
-            })
-            handle = lifecycle
-            true
+    provide { std.Unsafe, IndexMemory } {
+        let lifecycle = IndexMemory.zeroed(1, std.mem.size_of<Lifecycle>())
+        if lifecycle == 0 { return false }
+        let texts = scope.project.length + scope.repository.length + scope.worktree.length
+        let engine = IndexMemory.zeroed(1, at + texts)
+        if engine == 0 {
+            IndexMemory.release(lifecycle)
+            return false
         }
+        std.ffi.MutPtr.from_raw<EngineScope>(scope_address(engine)).write(EngineScope {
+            project: place_text(engine, scope.project, mut at),
+            repository: place_text(engine, scope.repository, mut at),
+            worktree: place_text(engine, scope.worktree, mut at),
+        })
+        std.ffi.MutPtr.from_raw<Lifecycle>(lifecycle).write(Lifecycle { current: 0, closed: LIFECYCLE_OPEN, engine })
+        handle = lifecycle
+        true
     }
 }
 
@@ -77,12 +71,11 @@ priv fn release_lifecycle(slot: Lifecycle) -> bool {
     slot.closed == LIFECYCLE_FINALIZED && slot.current == 0
 }
 
-priv fn settle_lifecycle(mut slot: Lifecycle, handle: u64,
-                         trim: u64) needs { std.Unsafe, Bridge } {
+priv fn settle_lifecycle(mut slot: Lifecycle, handle: u64) needs { std.Unsafe, IndexMemory } {
     let engine = detach_closed(mut slot)
-    if engine != 0 { release_engine(engine, trim) }
+    if engine != 0 { release_engine(engine) }
     if release_lifecycle(slot) {
-        Bridge.free(handle)
+        IndexMemory.release(handle)
     } else {
         std.ffi.MutPtr.from_raw<Lifecycle>(handle).write(slot)
     }
@@ -99,21 +92,20 @@ priv fn admit_job(mut slot: Lifecycle, sample: bool, allocate: () -> u64) -> u32
     if slot.current == 0 { 4 } else { 1 }
 }
 
+// A sample gets no control cell.
 @export("td_admit_job")
-pub fn start_job(handle: u64, sample: bool, mut grant: [u64]) -> u32 {
-    if handle == 0 || grant.len() != 2 { return 0 }
-    provide { std.Unsafe } {
-        provide { IndexMemory } {
-            let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
-            if !valid_lifecycle(slot) { return 0 }
-            let status = admit_job(mut slot, sample, { => new_job_control() })
-            if status == 1 {
-                grant[0] = slot.engine
-                grant[1] = slot.current
-            }
-            std.ffi.MutPtr.from_raw<Lifecycle>(handle).write(slot)
-            status
+pub fn start_job(handle: u64, sample: bool, mut engine: u64, mut control: u64) -> u32 {
+    if handle == 0 { return 0 }
+    provide { std.Unsafe, IndexMemory } {
+        let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
+        if !valid_lifecycle(slot) { return 0 }
+        let status = admit_job(mut slot, sample, { => new_job_control() })
+        if status == 1 {
+            engine = slot.engine
+            control = slot.current
         }
+        std.ffi.MutPtr.from_raw<Lifecycle>(handle).write(slot)
+        status
     }
 }
 
@@ -132,21 +124,14 @@ priv fn signal_job(mut slot: Lifecycle, action: u32, stop: (u64) -> u32) -> u32 
 }
 
 @export("td_signal_job")
-pub fn interrupt_job(handle: u64, action: u32, load: u64, cas: u64, trim: u64) -> u32 {
-    if handle == 0 || trim == 0 || action > SIGNAL_FINALIZE { return 0 }
-    provide { std.Unsafe } {
-        provide { ControlAtomics, Bridge } {
-            let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
-            if !valid_lifecycle(slot) { return 0 }
-            if action != SIGNAL_FINALIZE && slot.current != 0 &&
-               (load == 0 || cas == 0) { return 0 }
-            let result = signal_job(mut slot, action, { address =>
-                cancel_with({ => ControlAtomics.load(load, address) },
-                            { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
-            })
-            settle_lifecycle(mut slot, handle, trim)
-            result
-        }
+pub fn interrupt_job(handle: u64, action: u32) -> u32 {
+    if handle == 0 || action > SIGNAL_FINALIZE { return 0 }
+    provide { std.Unsafe, JobCell, IndexMemory } {
+        let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
+        if !valid_lifecycle(slot) { return 0 }
+        let result = signal_job(mut slot, action, { address => cancel_job(address) })
+        settle_lifecycle(mut slot, handle)
+        result
     }
 }
 
@@ -157,14 +142,12 @@ priv fn retire_job(mut slot: Lifecycle, release: (u64) -> ()) {
 }
 
 @export("td_retire_job")
-pub fn finish_job(handle: u64, trim: u64) {
-    if handle == 0 || trim == 0 { return }
-    provide { std.Unsafe } {
-        provide { IndexMemory, Bridge } {
-            let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
-            if !valid_lifecycle(slot) { return }
-            retire_job(mut slot, { address => IndexMemory.release(address) })
-            settle_lifecycle(mut slot, handle, trim)
-        }
+pub fn finish_job(handle: u64) {
+    if handle == 0 { return }
+    provide { std.Unsafe, IndexMemory } {
+        let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
+        if !valid_lifecycle(slot) { return }
+        retire_job(mut slot, { address => IndexMemory.release(address) })
+        settle_lifecycle(mut slot, handle)
     }
 }

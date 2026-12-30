@@ -1,5 +1,16 @@
 namespace engine
 
+// Give a value to a box, or release it when there is no memory for one.
+priv fn keep_boxed<T: ?Discard + std.Portable + std.Storable>(move value: T, release: (move T) -> ()) -> u64 {
+    match move std.hot.try_box_new_shared<T>(move value) {
+        .Ok(handle) => handle,
+        .Err(refused) => {
+            release(move refused)
+            0
+        },
+    }
+}
+
 priv const HANDLE_STALLED: u32 = 2
 priv const HANDLE_STALE: u32 = 4
 
