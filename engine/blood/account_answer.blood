@@ -29,10 +29,9 @@ priv fn put_places(mut rows: AccountRows, path: str, places: [OpenSite], words: 
     if places.is_empty() { return true }
     let file = word_cell(mut rows.tape, path)
     for place in places {
-        if place.name >= ends.len() { return false }
-        let name = std.text.from_utf8_slice(group_word(words, ends, place.name)) catch { std.Malformed { .. } => return false }
         let .Some(form) = place_form(place.form) else { return false }
-        let cells = [file, number_cell(place.line), word_cell(mut rows.tape, name), word_cell(mut rows.tape, form)]
+        let name = text_cell(mut rows.tape, group_word(words, ends, place.name))
+        let cells = [file, number_cell(place.line), name, word_cell(mut rows.tape, form)]
         put_record(mut rows.places, SHAPE_PLACE, cells)
     }
     true
