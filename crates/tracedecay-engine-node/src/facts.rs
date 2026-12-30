@@ -1,18 +1,19 @@
 //! The catalog, syntax and import evidence behind a generation's facts.
 //! Byte spans refer exclusively to the file digest returned with them.
 
+use std::ffi::c_void;
+
 use napi::Result;
 use napi::bindgen_prelude::Uint32Array;
 use napi_derive::napi;
 use tracedecay_code_index::chunks::CodeIndexImportEvidenceV1;
-use tracedecay_code_index::extract::{SyntaxFailure, read_syntax};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_domain::{CodeSnapshotFileV1, SourceSpan, SymbolOccurrenceId};
 
 use crate::capture::{PreparedFile, Roster};
 use crate::selector::{Answer, GenerationIndex};
-use crate::{Control, native_error, production_error};
+use crate::{Control, blood, native_error, production_error};
 
 #[napi(object, object_from_js = false)]
 pub struct Language {
@@ -78,6 +79,93 @@ pub struct Syntax {
     pub nodes: Uint32Array,
 }
 
+type FinishSyntax = unsafe extern "C" fn(
+    *mut c_void,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *const u64,
+    usize,
+    *const u32,
+    usize,
+) -> u32;
+
+unsafe extern "C" {
+    fn td_read_syntax(
+        indexed: bool,
+        language: *const u8,
+        language_len: usize,
+        source: *const u8,
+        source_len: usize,
+        job: usize,
+        context: *mut c_void,
+        finish: FinishSyntax,
+    ) -> u32;
+}
+
+/// The state of a read or the text of its refusal, with the rows of a complete
+/// tree. Blood never sends a prefix.
+#[derive(Default)]
+struct SyntaxRows {
+    text: String,
+    names: Vec<String>,
+    nodes: Vec<u32>,
+}
+
+/// # Safety
+/// A nonempty slice must stay initialized and unmodified for `'a`.
+unsafe fn lent<'a, T>(start: *const T, len: usize) -> &'a [T] {
+    if len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller upholds this for every nonempty slice.
+        unsafe { std::slice::from_raw_parts(start, len) }
+    }
+}
+
+unsafe extern "C" fn finish_syntax(
+    context: *mut c_void,
+    text: *const u8,
+    text_len: usize,
+    names: *const u8,
+    names_len: usize,
+    ends: *const u64,
+    ends_len: usize,
+    nodes: *const u32,
+    nodes_len: usize,
+) -> u32 {
+    // SAFETY: Blood lends the tables and `syntax` its rows for this one call.
+    let (rows, text, names, ends, nodes) = unsafe {
+        (
+            &mut *context.cast::<SyntaxRows>(),
+            lent(text, text_len),
+            lent(names, names_len),
+            lent(ends, ends_len),
+            lent(nodes, nodes_len),
+        )
+    };
+    let (Ok(text), Ok(names)) = (std::str::from_utf8(text), std::str::from_utf8(names)) else {
+        return 0;
+    };
+    let mut start = 0;
+    let names = ends
+        .iter()
+        .map(|&end| {
+            let name = names.get(start..end as usize)?.to_owned();
+            start = end as usize;
+            Some(name)
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(names) = names else { return 0 };
+    *rows = SyntaxRows {
+        text: text.to_owned(),
+        names,
+        nodes: nodes.to_vec(),
+    };
+    1
+}
+
 pub(crate) fn syntax(prepared: Option<&PreparedFile>, control: &Control) -> Result<Syntax> {
     let indexed =
         prepared.and_then(|row| Some((row, row.captured.as_ref()?, row.file.language.as_ref()?)));
@@ -88,22 +176,35 @@ pub(crate) fn syntax(prepared: Option<&PreparedFile>, control: &Control) -> Resu
         )),
         None => None,
     };
-    let admitted = || control.checkpoint().is_ok();
-    let read = read_syntax(file, &admitted).map_err(|failure| match failure {
-        SyntaxFailure::Interrupted => control
-            .checkpoint()
-            .err()
-            .unwrap_or_else(|| native_error("syntax read stopped without a refusal")),
-        SyntaxFailure::Parse(error) => native_error(error),
-        SyntaxFailure::Failed(reason) => native_error(reason),
+    let (language, source) = file.unwrap_or_default();
+    let mut rows = SyntaxRows::default();
+    // SAFETY: the texts, the rows and the job's cell all outlive this call.
+    let status = blood::checked(unsafe {
+        td_read_syntax(
+            file.is_some(),
+            language.as_ptr(),
+            language.len(),
+            source.as_ptr(),
+            source.len(),
+            control.cell.address(),
+            std::ptr::from_mut(&mut rows).cast(),
+            finish_syntax,
+        )
     })?;
-    let digest = match (&read.rows, indexed) {
-        (Some(_), Some((row, ..))) => Some(row.file.content_digest.to_string()),
-        _ => None,
-    };
-    let rows = read.rows.unwrap_or_default();
+    match status {
+        1 => {}
+        2 => {
+            control.checkpoint()?;
+            return Err(native_error("syntax read stopped without a refusal"));
+        }
+        3 => return Err(native_error(rows.text)),
+        _ => return Err(native_error("invalid Blood syntax read")),
+    }
+    let digest = indexed
+        .filter(|_| !rows.nodes.is_empty())
+        .map(|(row, ..)| row.file.content_digest.to_string());
     Ok(Syntax {
-        state: read.state,
+        state: rows.text,
         digest,
         names: rows.names,
         nodes: Uint32Array::new(rows.nodes),

@@ -65,6 +65,10 @@ impl Control {
 }
 
 impl CodeIndexExecutionControlV1 for Control {
+    fn job(&self) -> usize {
+        self.cell.address()
+    }
+
     fn is_cancelled(&self) -> bool {
         match self.cell.is_cancelled() {
             Ok(value) => value,

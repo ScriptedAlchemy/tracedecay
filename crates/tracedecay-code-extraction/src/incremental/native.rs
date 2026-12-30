@@ -1,15 +1,11 @@
 //! Blood owns every parser and each tree until its parse succeeds. Rust names
-//! the grammar, answers for admission and takes the finished tree.
-use std::ffi::c_void;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
+//! the grammar and takes the finished tree.
+use tracedecay_domain::Node;
 use tree_sitter::ffi::TSTree;
 use tree_sitter::{LanguageError, Tree};
 use tree_sitter_language::LanguageFn;
 
-use super::{ParseError, ParsePartialReason};
-
-type Admit = unsafe extern "C" fn(*mut c_void) -> u32;
+use super::ParseError;
 
 #[repr(C)]
 #[derive(Default)]
@@ -19,6 +15,10 @@ struct ParseAnswer {
     cut: u64,
 }
 
+/// Rows and columns of one callable's start and end.
+#[repr(C)]
+struct CallableSpan([u64; 4]);
+
 unsafe extern "C" {
     fn td_parse_source(
         key: *const u8,
@@ -26,8 +26,7 @@ unsafe extern "C" {
         entry: u64,
         source: *const u8,
         source_len: usize,
-        admit: Option<Admit>,
-        context: *mut c_void,
+        job: usize,
         answer: *mut ParseAnswer,
     ) -> u32;
     fn td_parse_fragment(
@@ -41,6 +40,17 @@ unsafe extern "C" {
         end_row: u32,
         end_column: u32,
         answer: *mut ParseAnswer,
+    ) -> u32;
+    fn td_incomplete_reason(
+        language: *const u8,
+        language_len: usize,
+        tree: u64,
+        cut: u64,
+        callables: *const CallableSpan,
+        callables_len: usize,
+        line: *mut u8,
+        line_len: usize,
+        length: *mut u64,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -85,41 +95,18 @@ pub(crate) fn refusal(label: &str, status: u32, detail: u64, trap: i32) -> Parse
     }
 }
 
-struct Admission<'a> {
-    poll: &'a dyn Fn() -> bool,
-    failed: bool,
-}
-
-unsafe extern "C" fn admit(context: *mut c_void) -> u32 {
-    // SAFETY: parse lends this state exclusively for one synchronous call.
-    let state = unsafe { &mut *context.cast::<Admission<'_>>() };
-    match catch_unwind(AssertUnwindSafe(state.poll)) {
-        Ok(allowed) => u32::from(allowed),
-        Err(_) => {
-            state.failed = true;
-            0
-        }
-    }
-}
-
-/// Parse under the document's work limit, repairs and nesting limit. The reason
-/// names source that the tree leaves out without an error of its own.
+/// Parse under the document's work limit, repairs and nesting limit. `job` is
+/// the address of the control cell that can stop the parse, or zero. The number
+/// is Blood's code for source that the tree leaves out without an error.
 pub(crate) fn parse(
     grammar: Grammar<'_>,
     key: &str,
     source: &str,
-    control: Option<&dyn Fn() -> bool>,
-) -> Result<(Tree, Option<ParsePartialReason>), ParseError> {
+    job: usize,
+) -> Result<(Tree, u64), ParseError> {
     let mut answer = ParseAnswer::default();
-    let mut admission = control.map(|poll| Admission {
-        poll,
-        failed: false,
-    });
-    let context: *mut c_void = admission.as_mut().map_or(std::ptr::null_mut(), |control| {
-        std::ptr::from_mut(control).cast()
-    });
-    // SAFETY: Blood borrows every input for this synchronous call. Only a
-    // successful answer transfers a tree.
+    // SAFETY: Blood borrows every input and the job's cell for this synchronous
+    // call. Only a successful answer transfers a tree.
     let (status, trap) = unsafe {
         let status = td_parse_source(
             key.as_ptr(),
@@ -127,26 +114,66 @@ pub(crate) fn parse(
             entry(grammar.language),
             source.as_ptr(),
             source.len(),
-            (!context.is_null()).then_some(admit as Admit),
-            context,
+            job,
             &mut answer,
         );
         (status, blood_last_trap_code())
     };
-    if admission.is_some_and(|state| state.failed) {
-        return Err(ParseError::AdmissionFailed);
-    }
     if (status, trap) != (1, 0) {
         return Err(refusal(grammar.label, status, answer.detail, trap));
     }
     // SAFETY: Blood gave up exactly one live tree with this answer.
     let tree = unsafe { Tree::from_raw(answer.tree as *mut TSTree) };
-    let cut = match answer.cut {
-        1 => Some(ParsePartialReason::NestedTooDeeply),
-        2 => Some(ParsePartialReason::SyntaxErrors),
-        _ => None,
+    Ok((tree, answer.cut))
+}
+
+/// What the parse of a file lost, given the declarations extracted from its
+/// tree, as the line that callers read.
+pub(crate) fn incomplete_reason(
+    language: &str,
+    tree: &Tree,
+    cut: u64,
+    nodes: &[Node],
+) -> Result<Option<String>, ParseError> {
+    let callables: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.kind.is_callable_kind())
+        .map(|node| {
+            CallableSpan([
+                node.start_line.into(),
+                node.start_column.into(),
+                node.end_line.into(),
+                node.end_column.into(),
+            ])
+        })
+        .collect();
+    let mut line = [0; 512];
+    let mut length = 0;
+    // SAFETY: Blood borrows the live tree and the rows, and writes the line and
+    // its length, only during this call.
+    let (status, trap) = unsafe {
+        let status = td_incomplete_reason(
+            language.as_ptr(),
+            language.len(),
+            tree.root_node().into_raw().tree as u64,
+            cut,
+            callables.as_ptr(),
+            callables.len(),
+            line.as_mut_ptr(),
+            line.len(),
+            &mut length,
+        );
+        (status, blood_last_trap_code())
     };
-    Ok((tree, cut))
+    match (status, trap) {
+        (2, 0) => return Ok(None),
+        (1, 0) => {}
+        _ => return Err(ParseError::RecoveryFailed { status, trap }),
+    }
+    let line = line.get(..length as usize).unwrap_or_default();
+    std::str::from_utf8(line)
+        .map(|line| Some(line.to_owned()))
+        .map_err(|_| ParseError::RecoveryFailed { status, trap })
 }
 
 /// Parse part of a file with an embedded grammar. `None` is a fragment nested
@@ -178,40 +205,5 @@ pub(crate) fn parse_embedded(
         (1, 0) => Ok(Some(unsafe { Tree::from_raw(answer.tree as *mut TSTree) })),
         (10, 0) => Ok(None),
         _ => Err(refusal(grammar.label, status, answer.detail, trap)),
-    }
-}
-
-#[cfg(all(test, any(feature = "medium-grammars", feature = "large-grammars")))]
-mod tests {
-    use std::cell::Cell;
-
-    use super::{Grammar, parse};
-    use crate::incremental::ParseError;
-    use crate::ts_provider::rust_grammar;
-
-    #[test]
-    fn a_refusal_at_any_poll_stops_the_parse_and_a_retry_starts_clean() {
-        let grammar = Grammar::new("rust", rust_grammar::LANGUAGE);
-        let source = "fn item() { call(); }\n".repeat(512);
-        let polls = Cell::new(0);
-        let run = |last: usize| {
-            polls.set(0);
-            let admitted = || {
-                polls.set(polls.get() + 1);
-                polls.get() < last
-            };
-            parse(grammar, "rust", &source, Some(&admitted)).map(|(tree, _)| tree)
-        };
-        run(usize::MAX).unwrap();
-        let total = polls.get();
-        assert!(total > 10, "{total}");
-        for last in [1, 2, total / 2, total] {
-            assert_eq!(run(last).err(), Some(ParseError::TimedOut), "{last}");
-            assert_eq!(polls.get(), last);
-        }
-        let tree = run(usize::MAX).unwrap();
-        assert!(!tree.root_node().has_error());
-        assert_eq!(tree.root_node().named_child_count(), 512);
-        assert_eq!(tree.root_node().end_byte(), source.len());
     }
 }

@@ -608,6 +608,107 @@ test('syntax rows keep subtrees and new field names across page boundaries', asy
   }
 });
 
+test('a file that ends in a grammar\'s unspelled terminator is indexed as damaged', async t => {
+  const engine = new CodeEngine('fixture.unspelled', 'fixture.worktree');
+  t.after(() => engine.close());
+  // Go inserts a NUL after the first error here, and its name is empty in C.
+  const source = 'src/factory.rs::<Builder as From<fn() -> u8>>::from';
+  const paths = ['a.go', 'go.mod'];
+  const { coverage, partialPaths } = await engine.index(paths.map(path => ({ path, source })));
+  assert.deepEqual([coverage.filesIndexed, coverage.notRead, partialPaths], [2, [], paths]);
+});
+
+test('syntax rows are preorder with nested spans, fields and operators', async t => {
+  const engine = new CodeEngine('fixture.syntax-preorder', 'fixture.worktree');
+  t.after(() => engine.close());
+  const sources = {
+    'add.rs': 'fn add(a: u8) -> u8 { a + 1 }',
+    'missing.rs': 'struct A { x: }',
+    'a.cs': 'class A {}',
+  };
+  await engine.index(Object.entries(sources).map(([path, source]) => ({ path, source })));
+
+  const { names, nodes } = await engine.syntax('add.rs');
+  const count = nodes.length / 5;
+  const row = at => nodes.subarray(at * 5, at * 5 + 5);
+  const spelled = Array.from({ length: count }, (_, at) => {
+    const [kind, field, start, end] = row(at);
+    return [names[kind >>> 1], names[field], sources['add.rs'].slice(start, end)].join('|');
+  });
+  assert.ok(spelled.includes('binary_expression||a + 1'));
+  assert.ok(spelled.includes('+|operator|+'));
+  assert.ok(!spelled.some(text => text.endsWith('|{')));
+  assert.equal(row(0)[4], count);
+  for (let at = 0; at < count; at++) {
+    const [, , start, end, after] = row(at);
+    assert.ok(at < after && after <= count);
+    for (let inner = at + 1; inner < after; inner++) {
+      const child = row(inner);
+      assert.ok(start <= child[2] && child[3] <= end && child[4] <= after);
+    }
+  }
+
+  // A missing type keeps its field and has no width.
+  const missing = await engine.syntax('missing.rs');
+  assert.equal(missing.nodes.length, 8 * 5);
+  const last = missing.nodes.subarray(7 * 5);
+  assert.deepEqual([missing.names[last[0] >>> 1], last[0] % 2, missing.names[last[1]]], ['MISSING', 1, 'type']);
+  assert.deepEqual([...last.subarray(2)], [13, 13, 8]);
+
+  assert.ok((await engine.syntax('a.cs')).names.includes('class_declaration'));
+});
+
+test('a tree past the row limit returns no prefix', async t => {
+  const engine = new CodeEngine('fixture.syntax-limit', 'fixture.worktree');
+  t.after(() => engine.close());
+  // The module, two rows per statement and one per comment.
+  const source = 'a\n'.repeat(199_999) + '# b\n';
+  await engine.index([{ path: 'at.py', source }, { path: 'past.py', source: source + '# c\n' }]);
+  const whole = await engine.syntax('at.py');
+  assert.deepEqual([whole.state, whole.nodes.length], ['rows', 400_000 * 5]);
+  const past = await engine.syntax('past.py');
+  assert.deepEqual([past.state, past.digest, past.names, past.nodes.length], ['too-large', undefined, [], 0]);
+});
+
+test('Objective-C blocks past the document limit are refused before parsing', async t => {
+  const engine = new CodeEngine('fixture.objc-limit', 'fixture.worktree');
+  t.after(() => engine.close());
+  const nested = '{-'.repeat(5000);
+  const quoted = `/* ${nested} */\n// ${nested}\nconst char *text = "${nested}";`;
+  const { coverage, partialPaths } = await engine.index([
+    { path: 'deep.m', source: nested }, { path: 'quoted.m', source: quoted },
+  ]);
+  assert.deepEqual(coverage.notRead, [{ path: 'deep.m', reason: 'parser work limit exceeded' }]);
+  assert.deepEqual(partialPaths, []);
+  assert.equal((await engine.syntax('deep.m')).state, 'not-indexed');
+  const { state, nodes, names } = await engine.syntax('quoted.m');
+  assert.deepEqual([state, nodes[3], names.includes('ERROR')], ['rows', quoted.length, false]);
+});
+
+test('Elixir reads past leading blank lines and stops where its scanner would not', async t => {
+  const engine = new CodeEngine('fixture.elixir', 'fixture.worktree');
+  t.after(() => engine.close());
+  const prefix = '  \r\n'.repeat(16_384);
+  const sources = {
+    'tiny.ex': `${prefix}  defmodule Tiny do end\n`,
+    'blank.ex': prefix,
+    'next.ex': 'defmodule Next do end',
+    // Every newline inside the run scans the rest of it.
+    'run.ex': `a\n${'  \n'.repeat(16_384)}b\n`,
+  };
+  const { coverage } = await engine.index(Object.entries(sources).map(([path, source]) => ({ path, source })));
+  assert.deepEqual(coverage.notRead, [{ path: 'run.ex', reason: 'parser work limit exceeded' }]);
+  assert.equal((await engine.syntax('run.ex')).state, 'not-indexed');
+  for (const [path, start, line] of [['tiny.ex', prefix.length + 2, 16_385], ['next.ex', 0, 1]]) {
+    const { names, nodes } = await engine.syntax(path);
+    const at = [...nodes.keys()].find(at => at % 5 === 0 && names[nodes[at] >>> 1] === 'call');
+    assert.deepEqual([...nodes.subarray(at + 2, at + 4)], [start, start + 21], path);
+    const symbols = (await engine.facts()).symbols.filter(row => row.path === path);
+    assert.deepEqual(symbols.map(row => row.startLine), [line], path);
+  }
+  assert.equal((await engine.syntax('blank.ex')).nodes.length, 5);
+});
+
 test('files past the transfer budget leave their siblings whole and are named', async t => {
   const engine = new CodeEngine('fixture.transfer', 'checkout');
   t.after(() => engine.close());
@@ -1967,6 +2068,18 @@ test('parallel name accounting keeps withheld files in request order', async t =
   }));
   const account = await engine.account('callers', 1, sources, 'unused', others, path, 'target', undefined, hosted);
   assert.deepEqual(account.unreadable, others.filter((_, i) => i % 2 === 1));
+});
+
+test('a file that ends inside a comment does not refuse the files beside it', async t => {
+  const engine = new CodeEngine('fixture.unterminated', 'checkout');
+  t.after(() => engine.close());
+  // The parser inserts the end of the file after `p`, a token whose name is a NUL byte.
+  const indexed = await engine.index([
+    { path: 'damaged.go', source: 'p /*\n\tB' },
+    { path: 'whole.go', source: 'package app\n\nfunc Whole() {}\n' },
+  ]);
+  assert.deepEqual(indexed.partialPaths, ['damaged.go']);
+  assert.equal((await engine.impact('whole.go', 'Whole')).selection, 'symbol');
 });
 
 test('accounting clears declaration homes between files with identical default exports', async t => {

@@ -1,46 +1,48 @@
 namespace engine
 
-@repr(C) @derive(Copy)
-pub struct RecoveryCallable {
-    start_row: u64
-    start_column: u64
-    end_row: u64
-    end_column: u64
-}
-
-@repr(C) @derive(Copy)
-pub struct RecoveryTerminator {
+@derive(Copy)
+priv struct RecoveryTerminator {
     offset: u64
     row: u64
     column: u64
 }
 
-@derive(Copy, Eq, Ord)
-priv struct RecoveryPoint {
+@repr(C) @derive(Copy, Eq, Ord)
+pub struct RecoveryPoint {
     row: u64
     column: u64
 }
 
-@derive(Copy)
-priv struct RecoverySpan {
+@repr(C) @derive(Copy)
+pub struct RecoverySpan {
     start: RecoveryPoint
     end: RecoveryPoint
 }
 
-// 0 means complete, 1 selects the existing site, and i + 2 selects terminator i.
-// Keep checking source order after the first gap so malformed input fails closed.
-@export("td_recovery_coverage")
-pub fn td_recovery_coverage(callables: [RecoveryCallable], terminators: [RecoveryTerminator],
-                            first_byte: u64) -> u64 {
-    let result = if first_byte == std.u64.MAX { 0u64 } else { 1 }
-    if terminators.len() == 0 { return result }
+// The block after a statement macro still needs an owner for its calls, so an
+// inserted terminator counts only strictly inside a callable.
+priv fn recovery_callables(facts: FileFacts) -> Vec<RecoverySpan> {
+    let spans = Vec.new<RecoverySpan>()
+    for ordinal in facts.order {
+        let row = facts.declarations[ordinal.to_u64()]
+        if row.kind == IT_FUNCTION || row.kind == IT_METHOD || row.kind == IT_ARROW_FUNCTION {
+            spans.push(RecoverySpan {
+                start: RecoveryPoint { row: row.line.to_u64(), column: row.column.to_u64() },
+                end: RecoveryPoint { row: row.end.to_u64(), column: row.end_column.to_u64() },
+            })
+        }
+    }
+    spans
+}
 
-    let spans = Vec.with_capacity<RecoverySpan>(callables.len())
-    for callable in callables {
-        let start = RecoveryPoint { row: callable.start_row, column: callable.start_column }
-        let end = RecoveryPoint { row: callable.end_row, column: callable.end_column }
-        if end < start { return std.u64.MAX }
-        spans.push(RecoverySpan { start, end })
+// The earliest site that can hide or misplace a declaration or a call owner.
+// Keep checking source order after the first gap so malformed input fails closed.
+priv fn first_unaccounted(sites: RecoverySites, move spans: Vec<RecoverySpan>) -> Option<RecoverySite>
+fails { ParseRefusal } {
+    let malformed = ParseRefusal { status: PARSE_REPAIR_FAILED }
+    if sites.terminators.is_empty() { return sites.first.clone() }
+    for span in spans {
+        if span.end < span.start { fail malformed }
     }
     spans.sort_by { left, right => left.start.cmp(right.start) }
 
@@ -49,19 +51,67 @@ pub fn td_recovery_coverage(callables: [RecoveryCallable], terminators: [Recover
     let next = 0u64
     let furthest = RecoveryPoint { row: 0, column: 0 }
     let previous = furthest
-    for i in 0..terminators.len() {
-        let site = terminators[i]
+    let offset = 0u64
+    let limit = if sites.first is .Some(site) { site.start } else { std.u64.MAX }
+    let gap: Option<RecoveryTerminator> = .None
+    for site in sites.terminators {
         let point = RecoveryPoint { row: site.row, column: site.column }
-        if point < previous || (i > 0 && site.offset < terminators[i - 1].offset) {
-            return std.u64.MAX
-        }
+        if point < previous || site.offset < offset { fail malformed }
         previous = point
-        if result >= 2 || (result == 1 && first_byte <= site.offset) { continue }
+        offset = site.offset
+        if gap.is_some() || limit <= site.offset { continue }
         while next < spans.len() && spans[next].start < point {
             if spans[next].end > furthest { furthest = spans[next].end }
             next += 1
         }
-        if furthest <= point { result = i + 2 }
+        if furthest <= point { gap = .Some(site) }
     }
-    result
+    let .Some(site) = gap else { return sites.first.clone() }
+    .Some(RecoverySite { start: site.offset, row: site.row, column: site.column, token: .Some(";") })
+}
+
+// A token as Rust prints it for debugging, which is how callers have always
+// read it in a file's reason.
+priv fn quoted_token(token: str) -> str {
+    let out = "\""
+    for c in token.chars() {
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            0 => out.push("\\0"),
+            _ => std.text.push_scalar(mut out, c),
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn site_text(site: RecoverySite) -> str {
+    let kind = if site.token is .Some(token) { "Missing { token: ${quoted_token(token)} }" } else { "Error" }
+    "; first $kind at ${site.row + 1}:${site.column + 1}"
+}
+
+// What the parse of one file lost, as the line that joins its extraction
+// errors. A terminator inserted inside an extracted callable loses no
+// declaration and no call owner. Only the C family uses statement macros with
+// that recovery, so every other language still reports a damaged file.
+priv fn incomplete_text(language: str, damaged: bool, cut: ParseCut, sites: RecoverySites,
+                        move spans: Vec<RecoverySpan>) -> Option<str> fails { ParseRefusal } {
+    if !damaged && cut == .None { return .None }
+    let family = language == "c" || language == "cpp"
+    let macros = family && cut != .Nested && !sites.terminators.is_empty()
+    let first = first_unaccounted(sites, move spans)?
+    if first.is_none() && macros { return .None }
+    let reasons = Vec.new<str>()
+    if damaged { reasons.push("SyntaxErrors") }
+    match cut {
+        .None => (),
+        .Nested => reasons.push("NestedTooDeeply"),
+        .Hidden => reasons.push("SyntaxErrors"),
+    }
+    let site = if first is .Some(found) { site_text(found) } else { "" }
+    .Some("retained parse incomplete: [${std.text.join(reasons, ", ")}]$site")
 }

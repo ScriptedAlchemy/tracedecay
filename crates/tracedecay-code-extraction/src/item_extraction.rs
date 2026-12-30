@@ -275,7 +275,8 @@ pub(crate) fn walk_items(
         failure: None,
     };
     let mut counts = [0u64; 2];
-    let (status, trap) = crate::observe::measure_query(|| {
+    let (status, trap) = {
+        let _span = tracedecay_domain::telemetry::span("code_extraction.query");
         let mut document = tree.walk().into_raw();
         let mut scratch = tree.walk().into_raw();
         // SAFETY: Both cursors borrow this live tree exclusively for the synchronous
@@ -317,7 +318,7 @@ pub(crate) fn walk_items(
             drop(TreeCursor::from_raw(document));
             (status, trap)
         }
-    });
+    };
     #[cfg(test)]
     if matches!(dialect, 47 | 48) {
         crate::typescript_extractor::SCOPE_LOOKUP_NODE_VISITS

@@ -431,8 +431,10 @@ bitmap. Exceeding the limit leaves coverage unknown.
 - [Parsing](parse_document.blood) looks up compiled [C grammars](../grammars/README.md)
   through the [provider](grammar_provider.blood). Blood owns parser setup,
   [work limits](parse_policy.blood), [scanner fitting](grammar_fit.blood),
-  recovery and cleanup. Rust lends source bytes and a cancellation callback
-  and takes ownership of the accepted tree for extraction.
+  recovery and cleanup. The parser's callbacks read the job's
+  [control cell](jobs.blood) themselves, so a cancelled or expired job stops
+  the parse without a call into its host. Rust lends source bytes and takes
+  ownership of the accepted tree for extraction.
 
 - [Components](grammar_component.blood) use the same rewrite to blank all of
   an Astro or Svelte file except its script, so TypeScript positions are those
@@ -449,12 +451,11 @@ bitmap. Exceeding the limit leaves coverage unknown.
   [damaged suffix](recovery_suffix.blood) has the same top-level symbols and
   byte ranges and still contains an unrecovered site.
 - [Syntax recovery](recovery_sites.blood) visits damaged subtrees in source
-  order. Blood counts outermost errors and missing tokens, records the first
-  diagnostic and sends inserted semicolons separately. A C++ retry needs
-  only the first definite error. Rust checks the report before publishing
-  the document. Blood [checks ownership](recovery_coverage.blood) against
-  extracted callables. A semicolon must fall strictly inside a callable
-  to leave its coverage intact.
+  order. It records the first error or missing token and every inserted
+  semicolon. A C++ retry needs only the first definite error. Blood
+  [checks ownership](recovery_coverage.blood) against extracted callables.
+  A semicolon must fall strictly inside a callable to leave its coverage
+  intact. The same module spells the reason that callers read.
 - [Nesting limits](syntax_walk.blood) use a Tree-sitter cursor to detect a
   child beyond the extractor limit. Only then does Blood copy the source for
   repair. Blood masks the affected subtrees in place, preserving byte offsets
@@ -469,11 +470,10 @@ bitmap. Exceeding the limit leaves coverage unknown.
 - [Syntax queries](syntax_query.blood) decide whether a file can be read,
   choose its grammar key, limit the read to 400,000 rows and five seconds
   and name the resulting state. Blood looks up the grammar, parses under the
-  document's [plan](parse_policy.blood) with its one repair, reports the clock
-  and job, and copies the completed table. The nesting cut does not apply
-  because the walk is not recursive. A cancelled job or a failed check of the
-  job outranks a finished walk, and neither replaces a parse failure. Only a
-  completed walk returns rows.
+  document's [plan](parse_policy.blood) with its one repair and lends the
+  completed table to the host. The nesting cut does not apply because the walk
+  is not recursive. A cancelled or expired job outranks a finished walk but
+  does not replace a parse failure. Only a completed walk returns rows.
 - [Item extraction](item_extraction.blood) walks a borrowed Tree-sitter cursor.
   The [item graph](item_graph.blood) tracks declaration ordinals and scope.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.
