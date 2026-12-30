@@ -20,80 +20,53 @@ priv fn php_name_node(node: TSNode, qualified_first: bool) -> TSNode needs { Syn
 
 priv fn php_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    for list in item_children(s, node) {
-        if !recovery_kind(list, "attribute_list") { continue }
-        for group in item_children(s, list) {
-            if !recovery_kind(group, "attribute_group") { continue }
-            for attribute in item_children(s, group) {
-                if !recovery_kind(attribute, "attribute") { continue }
-                let ident = php_name_node(attribute, false)
-                let text = item_text(source, attribute)
-                let name = if ident.id == 0 { item_before_paren(text, 0) } else { cpp_text(source, ident) }
-                if !item_emit(s, attribute, IT_ANNOTATION, IT_SIGNATURE, name, "#[$text]", "") {
-                    return false
-                }
-            }
+    for group in item_children(s, cpp_field(node, "attributes")) {
+        if !recovery_kind(group, "attribute_group") { continue }
+        for attribute in item_children(s, group) {
+            if !recovery_kind(attribute, "attribute") { continue }
+            let ident = php_name_node(attribute, false)
+            let text = item_text(source, attribute)
+            let name = if ident.id == 0 { item_before_paren(text, 0) } else { cpp_text(source, ident) }
+            if !item_emit(s, attribute, IT_ANNOTATION, IT_SIGNATURE, name, "#[$text]", "") { return false }
         }
     }
     true
-}
-
-// A local function shadows bare calls even before its declaration. Its body
-// still contributes calls to the enclosing graph symbol.
-priv fn php_locals(cursor: u64, source: [u8], mut names: Set<str>) -> bool needs { SyntaxWalkTree } {
-    if !SyntaxWalkTree.first_child(cursor) { return true }
-    loop {
-        let child = SyntaxWalkTree.current_node(cursor)
-        if SyntaxWalkTree.node_named(child) {
-            if recovery_kind(child, "function_definition") {
-                let name = cpp_field(child, "name")
-                if name.id != 0 { names.insert(std.text.ascii_lower_str(cpp_text(source, name))) }
-            }
-            if !php_locals(cursor, source, mut names) { return false }
-        }
-        if !SyntaxWalkTree.next_sibling(cursor) { break }
-    }
-    SyntaxWalkTree.parent(cursor)
 }
 
 priv fn php_is_local(names: Set<str>, kind: str, name: str) -> bool {
     kind == "name" && !names.is_empty() && names.contains(std.text.ascii_lower_str(name))
 }
 
-priv fn php_calls(s: ItemSink, source: [u8], names: Set<str>, only_body: u64) -> bool
+// A local function shadows bare calls even before its declaration. Its body
+// still contributes calls to the enclosing graph symbol.
+priv fn php_calls(s: ItemSink, source: [u8], body: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    if !SyntaxWalkTree.first_child(s.cursor) { return true }
-    if only_body != 0 {
-        while SyntaxWalkTree.current_node(s.cursor).id != only_body {
-            if !SyntaxWalkTree.next_sibling(s.cursor) { return false }
-        }
-        return php_calls(s, source, names, 0) && SyntaxWalkTree.parent(s.cursor)
-    }
-    loop {
-        let child = SyntaxWalkTree.current_node(s.cursor)
-        let kind = complexity_child_kind(child)
-        match kind {
-            "function_call_expression" => {
-                let callee = cpp_named(child, 0)
-                if callee.id != 0 {
-                    let name = cpp_text(source, callee)
-                    if !php_is_local(names, complexity_child_kind(callee), name) &&
-                       !item_call(s, child, name) { return false }
-                }
-            },
-            "method_call_expression" | "nullsafe_method_call_expression" | "static_call_expression" => {
-                let callee = cpp_field(child, "name")
-                if callee.id != 0 && !item_call(s, child, cpp_text(source, callee)) { return false }
-            },
-            _ => {},
-        }
+    let locals = Set.new<str>()
+    let _ = item_walk(s, body, [], { site, kind =>
         if kind == "function_definition" {
-            let body = cpp_field(child, "body")
-            if body.id != 0 && !php_calls(s, source, names, body.id) { return false }
-        } else if kind != "class_declaration" && !php_calls(s, source, names, 0) { return false }
-        if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-    }
-    SyntaxWalkTree.parent(s.cursor)
+            locals.insert(std.text.ascii_lower_str(cpp_text(source, cpp_field(site, "name"))))
+        }
+        true
+    })
+    // In preorder, everything of a local function before its body precedes this.
+    let local_body: u64 = 0
+    item_walk(s, body, ["class_declaration"], { site, kind =>
+        if cpp_start(site) < local_body { return true }
+        match kind {
+            "function_definition" => {
+                local_body = cpp_start(cpp_field(site, "body"))
+                true
+            },
+            "function_call_expression" => {
+                let callee = cpp_field(site, "function")
+                let name = cpp_text(source, callee)
+                php_is_local(locals, complexity_child_kind(callee), name) || item_call(s, site, name)
+            },
+            "method_call_expression" | "nullsafe_method_call_expression" | "static_call_expression" =>
+                item_call_node(s, source, site, cpp_field(site, "name")),
+            _ => true,
+        }
+    })
 }
 
 priv fn php_function(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
@@ -104,10 +77,7 @@ needs { SyntaxWalkTree } {
     if !item_emit(s, node, kind, flags, item_name(source, item_child(node, "name")),
                   php_signature(source, node, body), "") ||
        !php_annotations(s, source, node) { return false }
-    if body.id == 0 { return true }
-    SyntaxWalkTree.reset(s.cursor, body)
-    let names = Set.new<str>()
-    php_locals(s.cursor, source, mut names) && php_calls(s, source, names, 0)
+    php_calls(s, source, body)
 }
 
 priv fn php_use_clause(source: [u8], clause: TSNode, grouped: bool) -> str needs { SyntaxWalkTree } {
@@ -146,12 +116,8 @@ needs { SyntaxWalkTree } {
     let flags = IT_SIGNATURE | php_visibility(source, node)
     let signature = item_text(source, node)
     for child in item_children(s, node) {
-        let ident = child
-        if recovery_kind(child, "property_element") {
-            let variable = item_child(child, "variable_name")
-            if variable.id != 0 { ident = variable }
-        } else if !recovery_kind(child, "variable_name") { continue }
-        let text = cpp_text(source, ident)
+        if !recovery_kind(child, "property_element") { continue }
+        let text = cpp_text(source, cpp_field(child, "name"))
         let start = text.skip_bytes(0) { byte => byte == '$' }
         if !item_emit(s, child, IT_FIELD, flags, text[start..text.len()], signature, "") ||
            !php_annotations(s, source, node) { return false }
@@ -183,7 +149,7 @@ priv fn php_type(s: ItemSink, source: [u8], node: TSNode, tag: str) -> bool
 needs { SyntaxWalkTree } {
     let name = item_name(source, item_child(node, "name"))
     let is_enum = tag == "enum_declaration"
-    let body = item_child(node, if is_enum { "enum_declaration_list" } else { "declaration_list" })
+    let body = cpp_field(node, "body")
     if tag == "class_declaration" {
         if !item_emit(s, node, IT_CLASS, IT_SIGNATURE, name, php_signature(source, node, body), "") ||
            !php_annotations(s, source, node) || !php_inheritance(s, source, node) ||
@@ -195,7 +161,7 @@ needs { SyntaxWalkTree } {
     }
     for child in item_children(s, body) {
         let ok = match complexity_child_kind(child) {
-            "enum_case" if is_enum => php_leaf(s, source, child, IT_VARIANT),
+            "enum_case" => php_leaf(s, source, child, IT_VARIANT),
             "method_declaration" | "const_declaration" => item_php(s, source, child),
             "property_declaration" | "use_declaration" if !is_enum => item_php(s, source, child),
             _ => true,

@@ -2,39 +2,37 @@ namespace engine
 
 priv fn bash_import(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
+    let command = cpp_text(source, cpp_field(node, "name"))
     let argument = cpp_field(node, "argument")
-    argument.id == 0 || item_emit(s, node, IT_USE, IT_FILE | IT_SIGNATURE, cpp_text(source, argument),
-                                  item_trim_bytes(source[cpp_start(node)..cpp_end(node)]), "")
+    (command != "source" && command != ".") || argument.id == 0 ||
+        item_emit(s, node, IT_USE, IT_FILE | IT_SIGNATURE, cpp_text(source, argument), item_text(source, node), "")
+}
+
+priv fn bash_constant(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let name = cpp_field(item_find_child(s, node, ["variable_assignment"]), "name")
+    !recovery_kind(cpp_child(node, 0), "readonly") || name.id == 0 ||
+        item_emit(s, node, IT_CONST, IT_FILE | IT_SIGNATURE, cpp_text(source, name), item_text(source, node), "")
+}
+
+priv fn bash_call(s: ItemSink, source: [u8], site: TSNode, flags: u32) -> bool
+needs { SyntaxWalkTree } {
+    item_emit(s, site, IT_CALL, flags, cpp_text(source, cpp_field(site, "name")), "", "")
 }
 
 priv fn item_bash(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
-    let function = kind == "function_definition"
-    let call_flags = if function { IT_RAW } else { IT_PARENT | IT_RAW }
-    if function {
-        if !item_emit_line(s, source, node, IT_FUNCTION, IT_FILE | IT_PARENT_ID,
-                           item_name(source, cpp_field(node, "name"))) { return false }
-    } else if kind == "declaration_command" {
-        let text = source[cpp_start(node)..cpp_end(node)]
-        if token_starts(text, 0, text.len(), "readonly") {
-            let assignment = item_find_child(s, node, ["variable_assignment"])
-            let name = cpp_field(assignment, "name")
-            if name.id != 0 && !item_emit(s, node, IT_CONST, IT_FILE | IT_SIGNATURE, cpp_text(source, name),
-                                         item_trim_bytes(text), "") { return false }
-        }
-    } else if kind == "command" {
-        let name = cpp_field(node, "name")
-        if name.id != 0 {
-            let command = cpp_text(source, name)
-            if (command == "source" || command == ".") && !bash_import(s, source, node) { return false }
-            if !item_emit(s, node, IT_CALL, call_flags, command, "", "") { return false }
-        }
+    // A call outside a function belongs to the script.
+    let flags = if kind == "function_definition" { 0u32 } else { IT_PARENT }
+    let read = match kind {
+        "function_definition" => item_emit_line(s, source, node, IT_FUNCTION, IT_FILE | IT_PARENT_ID,
+                                                item_name(source, cpp_field(node, "name"))),
+        "declaration_command" => bash_constant(s, source, node),
+        "command" => bash_import(s, source, node) && bash_call(s, source, node, flags),
+        _ => true,
     }
-    item_walk(s, node, ["function_definition"], { site, tag =>
-        if tag == "command" {
-            let name = cpp_field(site, "name")
-            name.id == 0 || item_emit(s, site, IT_CALL, call_flags, cpp_text(source, name), "", "")
-        } else { true }
+    read && item_walk(s, node, ["function_definition"], { site, tag =>
+        tag != "command" || bash_call(s, source, site, flags)
     })
 }

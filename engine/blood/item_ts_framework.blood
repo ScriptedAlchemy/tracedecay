@@ -75,12 +75,7 @@ needs { SyntaxWalkTree } {
     pending.push(.Close(node, site, owner))
     let body = item_find_child(s, site, ["statement_block"])
     if body.id == 0 { return ts_calls(s, source, site, owner, .None, mut ctx) }
-    let children = item_children(s, body)
-    let index = children.len()
-    while index > 0 {
-        index -= 1
-        pending.push(.Statement(children[index], owner))
-    }
+    for child in item_stacked(s, body) { pending.push(.Statement(child, owner)) }
     true
 }
 

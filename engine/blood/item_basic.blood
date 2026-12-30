@@ -15,8 +15,7 @@ priv fn basic_statement(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkT
 priv fn basic_declaration(s: ItemSink, source: [u8], node: TSNode, ident: TSNode, kind: u32) -> bool
 needs { SyntaxWalkTree } {
     if ident.id == 0 { return true }
-    let signature = item_trim_bytes(source[cpp_start(node)..cpp_end(node)])
-    item_emit(s, node, kind, IT_SIGNATURE, qbasic_name(source, ident), signature, "")
+    item_emit(s, node, kind, IT_SIGNATURE, qbasic_name(source, ident), item_text(source, node), "")
 }
 
 priv fn basic_line(s: ItemSink, source: [u8], node: TSNode, mut lines: Vec<BasicLine>) -> bool
@@ -26,9 +25,9 @@ needs { SyntaxWalkTree } {
     if label.id == 0 { return true }
     let statement = basic_statement(s, node)
     if statement.id == 0 { return true }
-    let number = std.num.parse_u32(item_trim_bytes(source[cpp_start(label)..cpp_end(label)])) ?? 0
+    let number = std.num.parse_u32(item_text(source, label)) ?? 0
     let first = cpp_child(statement, 0)
-    let kind = if first.id == 0 { "" } else { complexity_child_kind(first) }
+    let kind = complexity_child_kind(first)
     let comment = ""
     if kind == "comment" {
         let start = cpp_start(first)
@@ -43,9 +42,8 @@ needs { SyntaxWalkTree } {
     true
 }
 
-priv fn basic_top(s: ItemSink, source: [u8], node: TSNode, kind: str) -> bool
+priv fn basic_constant(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    if kind != "let_statement" { return true }
     let assignment = cpp_child(basic_statement(s, node), 0)
     let variable = item_find_child(s, assignment, ["variable"])
     let ident = item_find_child(s, variable, ["identifier"])
@@ -55,16 +53,7 @@ needs { SyntaxWalkTree } {
 priv fn basic_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     item_walk(s, node, [], { site, kind =>
-        match kind {
-            "gosub_statement" | "goto_statement" => {
-                let label = item_child(site, "line_number")
-                if label.id == 0 { true } else {
-                    let bytes = source[cpp_start(label)..cpp_end(label)]
-                    let target = std.text.from_utf8_slice(bytes) ?? "<invalid utf8>"
-                    item_emit(s, site, IT_CALL, IT_RAW | IT_PARENT, target, "", "")
-                }
-            },
-            _ => true,
-        }
+        (kind != "gosub_statement" && kind != "goto_statement") ||
+            item_emit(s, site, IT_CALL, IT_PARENT, cpp_text(source, item_child(site, "line_number")), "", "")
     })
 }

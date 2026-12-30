@@ -5,15 +5,14 @@ needs { SyntaxWalkTree } {
     let name = item_find_child(s, division, ["program_name"])
     if name.id == 0 { return true }
     modules += 1
-    let flags = IT_SCOPE
     let signature = ""
     for line in cpp_text(source, division).lines() {
         if std.text.upper(line).contains("PROGRAM-ID") {
             signature = item_trim(line)
-            flags |= IT_SIGNATURE
             break
         }
     }
+    let flags = if signature.is_empty() { IT_SCOPE } else { IT_SCOPE | IT_SIGNATURE }
     item_emit(s, division, IT_MODULE, flags, cpp_text(source, name), signature, "")
 }
 
@@ -35,8 +34,8 @@ needs { SyntaxWalkTree } {
 
 priv fn cobol_calls(s: ItemSink, source: [u8], body: [TSNode]) -> bool
 needs { SyntaxWalkTree } {
-    let pending: Vec<TSNode> = []
-    for i in 0..body.len() { pending.push(body[body.len() - 1 - i]) }
+    let pending = body.to_vec()
+    pending.reverse()
     while pending.try_pop() is .Some(site) {
         match complexity_child_kind(site) {
             "perform_statement_call_proc" => {
