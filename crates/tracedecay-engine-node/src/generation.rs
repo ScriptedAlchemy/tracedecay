@@ -9,8 +9,6 @@ use render::Rendered;
 use report::{Report, Row};
 use std::sync::Arc;
 
-use napi::Result;
-use napi_derive::napi;
 use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::is_test_marker;
 use tracedecay_code_index::production::{
@@ -20,20 +18,19 @@ use tracedecay_code_index::production::{
 use tracedecay_domain::{ChunkerRevision, CodeSnapshotV1, CommitId, SymbolOccurrenceId};
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
-use crate::accounts::{Account, account};
+use crate::accounts::{Account, CheckoutSource, account};
 use crate::capture::{Capture, Roster, SourceFile, capture};
-use crate::facts::{self, Syntax};
-use crate::selector::{Answer, Query, Summary};
-use crate::{Control, Scope, blood, native_error, production_error};
+use crate::facts;
+use crate::selector::{Operation, Query};
+use crate::tape::{Answer, Rows, Shape, Tape, Vacant, flag, number, record};
+use crate::{Control, Result, Scope, blood, native_error, production_error};
 
-#[napi(object, object_from_js = false)]
-pub struct NotRead {
+pub(crate) struct NotRead {
     pub path: String,
     pub reason: String,
 }
 
-#[napi(object, object_from_js = false)]
-pub struct Coverage {
+pub(crate) struct Coverage {
     pub not_read: Vec<NotRead>,
     pub state: String,
     pub scope: String,
@@ -48,31 +45,29 @@ pub struct Coverage {
     pub result_limit_reached: bool,
 }
 
-#[napi(object, object_from_js = false)]
-pub struct Indexed {
-    pub generation: String,
-    pub head_commit: Option<String>,
-    pub partial_paths: Vec<String>,
-    pub coverage: Coverage,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct Entry {
-    pub path: String,
-    pub name: String,
-    pub line: u32,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct Impact {
-    pub generation: String,
-    pub path: String,
-    pub source_digest: Option<String>,
-    pub selection: String,
-    pub symbols: Vec<Entry>,
-    pub callers: Vec<Entry>,
-    pub tests: Vec<Entry>,
-    pub coverage: Coverage,
+impl Coverage {
+    fn cells(&self, tape: &mut Tape) -> Vec<u64> {
+        let mut not_read = Rows::default();
+        for row in &self.not_read {
+            let cells = [tape.text(&row.path), tape.text(&row.reason)];
+            not_read.push(&record(Shape::NotRead, &cells));
+        }
+        let cells = [
+            tape.list(&not_read),
+            tape.text(&self.state),
+            tape.text(&self.scope),
+            tape.text(&self.relation_semantics),
+            number(self.files_listed),
+            number(self.files_indexed),
+            number(self.files_partial),
+            number(self.files_unsupported),
+            number(self.edge_abstentions),
+            tape.text(&self.test_provider_state),
+            flag(self.test_attribution_limited),
+            flag(self.result_limit_reached),
+        ];
+        record(Shape::Coverage, &cells)
+    }
 }
 
 #[repr(C)]
@@ -87,25 +82,28 @@ fn publish(
     prepared: Roster,
     sealed: Sealed,
     report: Report,
-    head_commit: Option<String>,
-) -> Result<(Generation, Indexed)> {
+    head_commit: Option<&str>,
+) -> Result<(Generation, Answer)> {
     let Rendered {
         generation,
         partial_paths,
         coverage,
     } = report.render()?;
+    let mut tape = Tape::default();
+    let indexed = [
+        vec![tape.text(&generation), tape.texts(&partial_paths)],
+        coverage.cells(&mut tape),
+        vec![tape.optional(head_commit)],
+    ]
+    .concat();
+    let answer = tape.publish(&record(Shape::Indexed, &indexed))?;
     Ok((
         Generation {
             prepared,
             sealed,
             report,
         },
-        Indexed {
-            generation,
-            head_commit,
-            partial_paths,
-            coverage,
-        },
+        answer,
     ))
 }
 
@@ -114,7 +112,7 @@ fn unread_generation(
     snapshot: &CodeSnapshotV1,
     prepared: Roster,
     not_read: &[NotRead],
-) -> Result<(Generation, Indexed)> {
+) -> Result<(Generation, Answer)> {
     // Only unsupported files can be captured when nothing was readable.
     let rows = not_read
         .iter()
@@ -122,7 +120,7 @@ fn unread_generation(
         .chain(snapshot.files.iter().filter_map(Row::unsupported))
         .collect::<Vec<_>>();
     let report = Report::unread(snapshot.content_identity.as_str(), &rows)?;
-    let head_commit = snapshot.source_revision.as_ref().map(ToString::to_string);
+    let head_commit = snapshot.source_revision.as_ref().map(CommitId::as_str);
     publish(prepared, Sealed::empty(), report, head_commit)
 }
 
@@ -144,16 +142,6 @@ fn build_request(
         snapshot,
         captured_files,
     }
-}
-
-/// The declarations of `files` with the identities an index gives them, but no
-/// relations. A search shows nothing else, and this takes a fraction of a build.
-#[napi(object, object_from_js = false)]
-pub struct Outline {
-    pub files: Vec<facts::File>,
-    pub symbols: Vec<facts::Symbol>,
-    pub coverage: Coverage,
-    pub partial_paths: Vec<String>,
 }
 
 #[repr(C)]
@@ -215,13 +203,15 @@ fn outline_tests(outline: &CodeIndexFileOutlineV1) -> Result<Vec<u8>> {
     Ok(flags)
 }
 
+/// The declarations of `files` with the identities an index gives them, but no
+/// relations. A search shows nothing else, and this takes a fraction of a build.
 pub(crate) fn outline(
     scope: &Scope,
     files: Vec<SourceFile>,
     commit: Option<CommitId>,
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
-) -> Result<Outline> {
+) -> Result<Answer> {
     let Capture {
         snapshot,
         mut prepared,
@@ -260,7 +250,8 @@ pub(crate) fn outline(
         .collect::<Vec<_>>();
     let (coverage, partial_paths) = render::outline(&rows)?;
     drop(rows);
-    let (mut files, mut symbols) = (Vec::new(), Vec::new());
+    let mut tape = Tape::default();
+    let (mut files, mut symbols) = (Rows::default(), Rows::default());
     for outline in outlines {
         control.checkpoint()?;
         if matches!(outline.parse_outcome, ParseOutcomeV1::NotRead { .. }) {
@@ -270,18 +261,20 @@ pub(crate) fn outline(
             .get(&outline.path)
             .map(|row| &row.file)
             .ok_or_else(|| native_error("outlined a file that was not supplied"))?;
-        files.push(facts::file(row)?);
+        files.push(&facts::file(&mut tape, row)?);
         let tests = outline_tests(&outline)?;
         for ((symbol, span), test) in outline.symbols.iter().zip(tests) {
-            symbols.push(facts::symbol(symbol, &outline.path, *span, test == 1));
+            let row = facts::symbol(&mut tape, symbol, &outline.path, *span, test == 1);
+            symbols.push(&row);
         }
     }
-    Ok(Outline {
-        files,
-        symbols,
-        coverage,
-        partial_paths,
-    })
+    let outlined = [
+        vec![tape.list(&files), tape.list(&symbols)],
+        coverage.cells(&mut tape),
+        vec![tape.texts(&partial_paths)],
+    ]
+    .concat();
+    tape.publish(&record(Shape::Outline, &outlined))
 }
 
 pub(crate) fn build_generation(
@@ -291,7 +284,7 @@ pub(crate) fn build_generation(
     previous: Option<&Generation>,
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
-) -> Result<(Generation, Indexed)> {
+) -> Result<(Generation, Answer)> {
     let Capture {
         snapshot,
         mut prepared,
@@ -346,19 +339,19 @@ pub(crate) fn build_generation(
         .snapshot()
         .source_revision
         .as_ref()
-        .map(ToString::to_string);
-    publish(prepared, assembled, report, head_commit)
+        .map(|commit| commit.as_str().to_owned());
+    publish(prepared, assembled, report, head_commit.as_deref())
 }
 
 impl Generation {
     pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Answer> {
         match self.sealed.as_index() {
             Some(index) => facts::read(index, &self.prepared, control, resolve_imports),
-            None => Ok(Answer::default()),
+            None => Answer::vacant(Vacant::Facts),
         }
     }
 
-    pub(crate) fn syntax(&self, path: &str, control: &Control) -> Result<Syntax> {
+    pub(crate) fn syntax(&self, path: &str, control: &Control) -> Result<Answer> {
         facts::syntax(
             self.sealed
                 .as_index()
@@ -371,14 +364,16 @@ impl Generation {
     pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Answer> {
         match self.sealed.as_index() {
             Some(index) => index.select(&self.prepared, query, control),
-            None => Ok(Answer::empty(Summary::default(), query.operation)),
+            // Only a census is complete without an index.
+            None if query.operation == Operation::Status => Answer::vacant(Vacant::Census),
+            None => Answer::vacant(Vacant::Selection),
         }
     }
 
     pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Answer> {
         match self.sealed.as_index() {
             Some(index) => index.reached(query, control),
-            None => Ok(Answer::unreached()),
+            None => Answer::vacant(Vacant::Reached),
         }
     }
 
@@ -388,10 +383,10 @@ impl Generation {
         sources: Vec<(String, String)>,
         root: &str,
         others: &[String],
-        hosted: Option<&[crate::accounts::CheckoutSource]>,
+        hosted: Option<&[CheckoutSource]>,
         control: &Control,
-    ) -> Result<Account> {
-        match self.sealed.as_index() {
+    ) -> Result<Answer> {
+        let account = match self.sealed.as_index() {
             Some(index) => account(
                 index,
                 &self.prepared,
@@ -401,11 +396,12 @@ impl Generation {
                 others,
                 hosted,
                 control,
-            ),
-            None => Ok(Account {
+            )?,
+            None => Account {
                 truncated: true,
                 ..Account::default()
-            }),
-        }
+            },
+        };
+        account.publish()
     }
 }
