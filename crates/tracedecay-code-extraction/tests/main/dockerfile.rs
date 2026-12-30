@@ -232,3 +232,25 @@ COPY --from=nginx:alpine /etc/nginx/nginx.conf /tmp/nginx.conf
         "COPY --from external image should use the explicit external node"
     );
 }
+
+#[test]
+fn copy_resolves_the_latest_alias_and_keeps_earlier_stage_indices() {
+    let source = "FROM one AS build\nFROM two AS build\nFROM scratch\nCOPY --from=build /a /b\nCOPY --from=0 /x /y\n";
+    let result = DockerfileExtractor
+        .extract_artifact("Dockerfile", source)
+        .result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let stage = |line| {
+        result
+            .nodes
+            .iter()
+            .find(|node| node.kind == NodeKind::Module && node.start_line == line)
+            .unwrap()
+    };
+    for (line, target) in [(3, 1), (4, 0)] {
+        assert!(result.edges.iter().any(|edge| edge.kind == EdgeKind::Uses
+            && edge.source == stage(2).id
+            && edge.target == stage(target).id
+            && edge.line == Some(line)));
+    }
+}

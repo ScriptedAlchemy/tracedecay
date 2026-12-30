@@ -37,22 +37,12 @@ pub mod ts_provider;
 mod proto_extractor;
 
 // Full
-#[cfg(feature = "lang-dockerfile")]
-mod dockerfile_extractor;
 #[cfg(feature = "lang-gwbasic")]
 mod gwbasic_extractor;
-#[cfg(feature = "lang-lean")]
-mod lean_extractor;
 #[cfg(feature = "lang-markdown")]
 mod markdown_extractor;
 #[cfg(feature = "lang-msbasic2")]
 mod msbasic2_extractor;
-#[cfg(feature = "lang-qbasic")]
-pub(crate) mod qbasic_extractor;
-#[cfg(feature = "lang-qbasic")]
-mod quickbasic_extractor;
-#[cfg(feature = "lang-quint")]
-mod quint_extractor;
 #[cfg(feature = "lang-sql")]
 mod sql_extractor;
 
@@ -98,8 +88,6 @@ pub use item_extraction::VbNetExtractor;
 pub use proto_extractor::ProtoExtractor;
 
 // Full
-#[cfg(feature = "lang-dockerfile")]
-pub use dockerfile_extractor::DockerfileExtractor;
 #[cfg(feature = "lang-gwbasic")]
 pub use gwbasic_extractor::GwBasicExtractor;
 #[cfg(feature = "lang-batch")]
@@ -108,6 +96,8 @@ pub use item_extraction::BatchExtractor;
 pub use item_extraction::ClojureExtractor;
 #[cfg(feature = "lang-cobol")]
 pub use item_extraction::CobolExtractor;
+#[cfg(feature = "lang-dockerfile")]
+pub use item_extraction::DockerfileExtractor;
 #[cfg(feature = "lang-elixir")]
 pub use item_extraction::ElixirExtractor;
 #[cfg(feature = "lang-erlang")]
@@ -126,6 +116,8 @@ pub use item_extraction::HlslExtractor;
 pub use item_extraction::JsonExtractor;
 #[cfg(feature = "lang-julia")]
 pub use item_extraction::JuliaExtractor;
+#[cfg(feature = "lang-lean")]
+pub use item_extraction::LeanExtractor;
 #[cfg(feature = "lang-lua")]
 pub use item_extraction::LuaExtractor;
 #[cfg(feature = "lang-metal")]
@@ -136,6 +128,12 @@ pub use item_extraction::ObjcExtractor;
 pub use item_extraction::OcamlExtractor;
 #[cfg(feature = "lang-perl")]
 pub use item_extraction::PerlExtractor;
+#[cfg(feature = "lang-qbasic")]
+pub use item_extraction::QBasicExtractor;
+#[cfg(feature = "lang-qbasic")]
+pub use item_extraction::QuickBasicExtractor;
+#[cfg(feature = "lang-quint")]
+pub use item_extraction::QuintExtractor;
 #[cfg(feature = "lang-r")]
 pub use item_extraction::RExtractor;
 #[cfg(feature = "lang-toml")]
@@ -144,18 +142,10 @@ pub use item_extraction::TomlExtractor;
 pub use item_extraction::WgslExtractor;
 #[cfg(feature = "lang-zig")]
 pub use item_extraction::ZigExtractor;
-#[cfg(feature = "lang-lean")]
-pub use lean_extractor::LeanExtractor;
 #[cfg(feature = "lang-markdown")]
 pub use markdown_extractor::{HEADING_PATH_SEPARATOR, MarkdownExtractor};
 #[cfg(feature = "lang-msbasic2")]
 pub use msbasic2_extractor::MsBasic2Extractor;
-#[cfg(feature = "lang-qbasic")]
-pub use qbasic_extractor::QBasicExtractor;
-#[cfg(feature = "lang-qbasic")]
-pub use quickbasic_extractor::QuickBasicExtractor;
-#[cfg(feature = "lang-quint")]
-pub use quint_extractor::QuintExtractor;
 #[cfg(feature = "lang-sql")]
 pub use sql_extractor::SqlExtractor;
 

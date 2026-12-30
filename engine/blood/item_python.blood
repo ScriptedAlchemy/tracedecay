@@ -201,6 +201,6 @@ needs { SyntaxWalkTree, ItemOutput } {
         },
         _ => (),
     }
-    if !python_imports(s, source, node, mut imports) { return false }
+    if !python_imports(s, source, node, true, mut imports) { return false }
     !module_calls || python_calls(s, source, node, imports, "", true)
 }

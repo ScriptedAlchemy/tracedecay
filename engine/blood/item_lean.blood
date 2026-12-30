@@ -1,0 +1,66 @@
+namespace engine
+
+priv enum LeanStep { Visit(TSNode), Close(TSNode) }
+
+priv fn lean_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree, ItemOutput } {
+    std.text.from_utf8_slice(source[cpp_start(node)..cpp_end(node)]) ?? "<invalid utf8>"
+}
+
+priv fn item_lean(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let steps = Vec.new<LeanStep>()
+    steps.push(.Visit(node))
+    while !steps.is_empty() {
+        let step = steps.pop() catch { std.NotFound { .. } => return false, }
+        let current = match step {
+            .Close(owner) => {
+                if !item_close(s, owner) { return false }
+                continue
+            },
+            .Visit(site) => site,
+        }
+        let named = current
+        if !SyntaxWalkTree.node_named(move named) { continue }
+        let tag = complexity_child_kind(current)
+        if tag == "import" {
+            let target = cpp_field(current, "module")
+            if target.id == 0 { target = item_find_child(s, current, ["identifier"]) }
+            if target.id != 0 && !item_emit(s, current, IT_FILE_USE, 0, lean_name(source, target), "", "") {
+                return false
+            }
+            continue
+        }
+        let name_id: u64 = 0
+        if tag != "module" && tag != "declaration" {
+            let kind = match tag {
+                "namespace" | "section" => IT_MODULE,
+                "def" | "abbrev" | "theorem" => IT_FUNCTION,
+                "instance" | "axiom" | "constant" => IT_CONST,
+                "structure" => IT_STRUCT,
+                "inductive" | "class_inductive" => IT_ENUM,
+                _ => continue,
+            }
+            let field = cpp_field(current, "name")
+            name_id = field.id
+            if name_id == 0 && tag == "instance" { continue }
+            if name_id != 0 || kind != IT_MODULE {
+                let name = if name_id == 0 { "<anonymous_${tag}>" } else { lean_name(source, field) }
+                let flags = if kind == IT_MODULE { IT_SCOPE } else { 0u32 }
+                if cpp_start(current) != cpp_end(current) { flags |= IT_SIGNATURE }
+                if !item_emit(s, current, kind, flags, name, item_first_line(source, current), "") {
+                    return false
+                }
+                if kind != IT_MODULE { continue }
+                steps.push(.Close(current))
+            }
+        }
+        let children = item_children(s, current)
+        let index = children.len()
+        while index > 0 {
+            index -= 1
+            let child = children[index]
+            if child.id != name_id { steps.push(.Visit(child)) }
+        }
+    }
+    true
+}

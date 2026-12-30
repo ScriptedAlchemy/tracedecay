@@ -107,6 +107,20 @@ impl RetainedParseDocument {
         if matches!(delta.disposition, ParsedExtractionDisposition::Reset { .. }) {
             return Ok(self.complete_composite_reset(extractor, delta));
         }
+        // A Python binding shadows receivers in later, unchanged definitions.
+        // Include removed bindings, which have no row in the new traversal.
+        if self.language_id() == "python"
+            && (!delta.artifact.imports.is_empty()
+                || previous.imports.iter().any(|binding| {
+                    binding.span.end_byte >= edit.start_byte as u64
+                        && binding.start_line as usize <= edit.old_end_position.row
+                }))
+        {
+            return Ok(self.full_artifact(
+                extractor,
+                Some(ParsedExtractionResetReason::ModuleBindingsChanged),
+            ));
+        }
         let metrics = delta.metrics;
         let old_end_row =
             u32::try_from(edit.old_end_position.row).map_err(|_| ParseError::InvalidEdit {

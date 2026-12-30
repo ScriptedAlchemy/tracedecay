@@ -91,7 +91,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     true
 }
 
-priv fn python_imports(s: ItemSink, source: [u8], node: TSNode, mut imports: Set<str>) -> bool
+priv fn python_imports(s: ItemSink, source: [u8], node: TSNode, publish: bool, mut imports: Set<str>) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     if node.id == 0 { return true }
     let root = node
@@ -103,7 +103,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             let kind = complexity_child_kind(site)
             let from = kind == "import_from_statement"
             if from || kind == "import_statement" {
-                if !python_bindings(s, source, site, from, true, mut imports) { return false }
+                if !python_bindings(s, source, site, from, publish, mut imports) { return false }
             } else if SyntaxWalkTree.first_child(s.cursor) { continue }
         }
         if site.id == node.id { return true }

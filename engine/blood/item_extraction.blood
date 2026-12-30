@@ -72,6 +72,10 @@ priv const IT_SCRIPT: u32 = 68
 priv const IT_IMPORT_NAMESPACE: u32 = 69
 priv const IT_DECORATOR: u32 = 70
 priv const IT_LOOSE_DECORATOR: u32 = 71
+priv const IT_FILE_USE: u32 = 72
+priv const IT_STAGE_USE: u32 = 73
+priv const IT_EXTERNAL_USE: u32 = 74
+priv const IT_OPEN_MODULE: u32 = 75
 priv const IT_PARENT_ID: u32 = 8388608
 priv const IT_END_LINE: u32 = 16777216
 priv const IT_VALUE: u32 = 2097152
@@ -181,6 +185,13 @@ needs { SyntaxWalkTree, ItemOutput } {
     let modules: u64 = 0
     let member = false
     let imports = Set.new<str>()
+    let context_end: u64 = 0
+    if s.dialect == 34 {
+        for offset in ranges { context_end = std.num.max(context_end, offset) }
+    }
+    let quint = quint_state()
+    let stages = docker_stages()
+    let comment: Option<str> = .None
     let last_start = std.u64.MAX
     let last_end = std.u64.MAX
     if SyntaxWalkTree.first_child(document) {
@@ -206,22 +217,23 @@ needs { SyntaxWalkTree, ItemOutput } {
                     34 => item_python(s, source, node, mut imports),
                     35 => item_json(s, source, node, s.package_json),
                     36 => item_toml(s, source, node),
+                    37 => item_lean(s, source, node),
+                    38 => item_quint(s, source, node, mut quint),
+                    39 => item_dockerfile(s, source, node, mut stages),
+                    40 => item_qbasic(s, source, node, mut comment),
                     _ => visit_item(s, source, node, uppercase),
                 }
                 if !ok { return false }
-            } else if s.dialect == 34 && !ranges.is_empty() {
-                // Unchanged imports still determine which receivers a parameter shadows.
-                let from = recovery_kind(node, "import_from_statement")
-                if from || recovery_kind(node, "import_statement") {
-                    let context = node
-                    ItemOutput.reset(s.cursor, move context)
-                    if !python_bindings(s, source, node, from, false, mut imports) { return false }
-                }
+            } else if start < context_end && std.bytes.find(source, start, end, "import") < end {
+                // Imports in unchanged conditional suites can still shadow receivers.
+                if !python_imports(s, source, node, false, mut imports) { return false }
             }
             index += 1
             if !SyntaxWalkTree.next_sibling(document) { break }
         }
     }
+    if s.dialect == 38 { return quint_finish(s, root, mut quint) }
+    if s.dialect == 39 { return docker_finish(s, root, stages) }
     if (script || member) && !item_close(s, root) { return false }
     while modules > 0 {
         if !item_close(s, root) { return false }
@@ -243,8 +255,11 @@ pub fn td_extract_document(document: u64, cursor: u64, dialect: u32, source: [u8
             let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
             let package_json = dialect == 35 && std.bytes.ends_with(path, "package.json")
             let s = ItemSink { cursor, context, emit, budget, dialect, flake, package_json }
-            // Script and package owners span siblings outside the changed region.
-            let reset = full == 0 && (dialect == 31 || dialect == 32 || dialect == 33)
+            // Stage, package and module scopes and pending comments can span root siblings.
+            let reset = match dialect {
+                31 | 32 | 33 | 38 | 39 | 40 => full == 0,
+                _ => false,
+            }
             // Reset remains authoritative even if a full walk rejects a stale tree.
             let ok = item_document(s, document, source, uppercase, full == 1 || reset, ranges, mut metrics)
             let status: u32 = if ok { 1 } else { 0 }

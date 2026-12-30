@@ -1,0 +1,98 @@
+namespace engine
+
+@derive(Copy)
+priv enum QuintPending { Idle, Definition(u32), Import(TSNode) }
+
+priv struct QuintState {
+    pending: QuintPending
+    import_parts: Vec<str>
+    pending_open: Option<TSNode>
+    depth: u64
+    module_depths: Vec<u64>
+}
+
+priv fn quint_state() -> QuintState needs { SyntaxWalkTree, ItemOutput } {
+    QuintState { pending: .Idle, import_parts: [], pending_open: .None, depth: 0, module_depths: [] }
+}
+
+priv fn quint_flush_import(s: ItemSink, mut state: QuintState) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let .Import(keyword) = state.pending else { return true }
+    state.pending = .Idle
+    if state.import_parts.is_empty() { return true }
+    let path = std.text.join(state.import_parts, ".")
+    state.import_parts.clear()
+    item_emit(s, keyword, IT_FILE_USE, 0, path, "", "")
+}
+
+priv fn quint_close_modules(s: ItemSink, node: TSNode, mut state: QuintState) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    while !state.module_depths.is_empty() {
+        if state.module_depths[state.module_depths.len() - 1] <= state.depth { break }
+        let _ = state.module_depths.pop() catch { std.NotFound { .. } => return false, }
+        if !item_close(s, node) { return false }
+    }
+    true
+}
+
+priv fn item_quint(s: ItemSink, source: [u8], node: TSNode, mut state: QuintState) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 || node.tree == 0 { return false }
+    let kind = complexity_child_kind(node)
+    if state.pending is .Import(_) {
+        if kind == "identifier" {
+            state.import_parts.push(cpp_text(source, node))
+            return true
+        }
+        if kind == "operator" && cpp_text(source, node) == "." { return true }
+        if !quint_flush_import(s, mut state) { return false }
+    }
+
+    match kind {
+        "{" => {
+            state.depth += 1
+            if state.pending_open is .Some(ident) {
+                state.pending_open = .None
+                state.module_depths.push(state.depth)
+                return item_emit(s, ident, IT_OPEN_MODULE, 0, cpp_text(source, ident), "", "")
+            }
+        },
+        "}" => {
+            if state.depth > 0 { state.depth -= 1 }
+            return quint_close_modules(s, node, mut state)
+        },
+        "keyword" => {
+            match cpp_text(source, node) {
+                "module" => { state.pending = .Definition(IT_MODULE) },
+                "import" => { state.pending = .Import(node) },
+                _ => (),
+            }
+        },
+        "storage_modifier" => {
+            match cpp_text(source, node) {
+                "def" | "action" | "temporal" | "run" => { state.pending = .Definition(IT_FUNCTION) },
+                "val" | "const" | "assume" => { state.pending = .Definition(IT_CONST) },
+                "var" => { state.pending = .Definition(IT_STATIC) },
+                "type" => { state.pending = .Definition(IT_ALIAS) },
+                _ => (),
+            }
+        },
+        "identifier" => {
+            if state.pending is .Definition(item) {
+                state.pending = .Idle
+                if item == IT_MODULE { state.pending_open = .Some(node) }
+                return item_emit(s, node, item, 0, cpp_text(source, node), "", "")
+            }
+        },
+        "line_comment" | "block_comment" | "hashbang" => (),
+        _ => { state.pending = .Idle },
+    }
+    true
+}
+
+priv fn quint_finish(s: ItemSink, root: TSNode, mut state: QuintState) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if !quint_flush_import(s, mut state) { return false }
+    state.depth = 0
+    quint_close_modules(s, root, mut state)
+}

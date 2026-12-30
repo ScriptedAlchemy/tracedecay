@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use thiserror::Error;
-use tracedecay_domain::bounded_call_name;
+use tracedecay_domain::{bounded_call_name, generate_node_id};
 use tree_sitter::ffi::{TSNode, TSTree, TSTreeCursor};
 use tree_sitter::{Node as TsNode, Tree, TreeCursor};
 
@@ -96,6 +96,10 @@ const IT_SCRIPT: u32 = 68;
 const IT_IMPORT_NAMESPACE: u32 = 69;
 const IT_DECORATOR: u32 = 70;
 const IT_LOOSE_DECORATOR: u32 = 71;
+const IT_FILE_USE: u32 = 72;
+const IT_STAGE_USE: u32 = 73;
+const IT_EXTERNAL_USE: u32 = 74;
+const IT_OPEN_MODULE: u32 = 75;
 const IT_PARENT_ID: u32 = 8388608;
 const IT_END_LINE: u32 = 16777216;
 const IT_VALUE: u32 = 2097152;
@@ -291,6 +295,60 @@ impl Sink<'_, '_> {
                 Ok(row) => self.evidence.imports.push(row),
                 Err(error) => state.errors.push(error),
             }
+            return Ok(());
+        }
+        if kind == IT_OPEN_MODULE {
+            // A recovered brace can open a module after its parent has closed.
+            // Use the declaration's original path even across intervening items.
+            let module = state
+                .nodes
+                .iter()
+                .rfind(|node| node.kind == NodeKind::Module)
+                .filter(|node| {
+                    node.name == name
+                        && node.start_line == site.start_position().row as u32
+                        && node.start_column == site.start_position().column as u32
+                })
+                .ok_or(ItemError::Invalid("missing module declaration"))?;
+            let relative = module
+                .qualified_name
+                .strip_prefix(&state.qualified_prefix())
+                .and_then(|path| path.strip_prefix("::"))
+                .ok_or(ItemError::Invalid("module outside its enclosing scope"))?;
+            state
+                .node_stack
+                .push((relative.to_owned(), module.id.clone()));
+            return Ok(());
+        }
+        if matches!(kind, IT_FILE_USE | IT_STAGE_USE | IT_EXTERNAL_USE) {
+            let source = state
+                .parent_node_id()
+                .ok_or(ItemError::Invalid("use without scope"))?
+                .to_owned();
+            let target = match (kind, span) {
+                (IT_FILE_USE, None) => generate_node_id(name, &NodeKind::File, name, 0),
+                (IT_STAGE_USE, Some(stage)) => local_node_id(
+                    &state.file_path,
+                    state.source,
+                    &NodeKind::Module,
+                    name,
+                    stage,
+                ),
+                (IT_EXTERNAL_USE, None) => {
+                    let mut usage = state.declaration(NodeKind::Use, name, site);
+                    usage.signature = Some(signature.to_owned());
+                    let id = usage.id.clone();
+                    state.nodes.push(usage);
+                    id
+                }
+                _ => return Err(ItemError::Invalid("use target")),
+            };
+            state.edges.push(Edge {
+                source,
+                target,
+                kind: EdgeKind::Uses,
+                line: Some(site.start_position().row as u32),
+            });
             return Ok(());
         }
         if kind == IT_ARITY {
@@ -931,3 +989,19 @@ item_extractor!(JsonExtractor, 35, "JSON", &["json"]);
 
 #[cfg(feature = "lang-toml")]
 item_extractor!(TomlExtractor, 36, "TOML", &["toml"]);
+
+#[cfg(feature = "lang-lean")]
+item_extractor!(LeanExtractor, 37, "Lean", &["lean"]);
+#[cfg(feature = "lang-quint")]
+item_extractor!(QuintExtractor, 38, "Quint", &["qnt"]);
+#[cfg(feature = "lang-dockerfile")]
+item_extractor!(
+    DockerfileExtractor,
+    39,
+    "Dockerfile",
+    &["dockerfile", "Dockerfile"]
+);
+#[cfg(feature = "lang-qbasic")]
+item_extractor!(QBasicExtractor, 40, "QBasic", &["qb"]);
+#[cfg(feature = "lang-qbasic")]
+item_extractor!(QuickBasicExtractor, 40, "QuickBASIC", &["bi", "bm"]);

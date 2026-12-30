@@ -1436,9 +1436,9 @@ fn stale_perl_tree_keeps_the_root_reset_on_failure() {
 
 #[test]
 fn python_edit_keeps_shadowing_without_republishing_unchanged_imports() {
-    let source = "import dep as ns\nfrom utils import helper as h\ndef changed(ns, h): return ns.new(), h.get(), visible()\n";
+    let source = "import dep as ns\nfrom utils import helper as h\nif enabled: import plugin as p\ndef changed(ns, h, p): return ns.new(), h.get(), p.run(), visible()\n";
     let tree = ts_provider::parse_extractor_source("python", "Python", source).unwrap();
-    let call = tree.root_node().named_child(2).unwrap();
+    let call = tree.root_node().named_child(3).unwrap();
     let range = ParseChangedRange {
         start_byte: call.start_byte(),
         end_byte: call.end_byte(),
@@ -1467,4 +1467,103 @@ fn python_edit_keeps_shadowing_without_republishing_unchanged_imports() {
         .map(|r| r.reference_name.as_str())
         .collect::<Vec<_>>();
     assert_eq!(calls, ["visible"]);
+}
+
+fn check_sibling_edit(
+    extractor: &dyn LanguageExtractor,
+    path: &str,
+    before: &str,
+    after: &str,
+    reason: ParsedExtractionResetReason,
+) {
+    let revision = |commit, tree, dirty| {
+        let mut revision = identity(commit, tree, dirty);
+        if let ParseDocumentIdentity::Repository { logical_path, .. } = &mut revision {
+            *logical_path = path.to_owned();
+        }
+        revision
+    };
+    let (mut document, opened) = RetainedParseDocument::open(
+        revision("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
+        extractor.retained_grammar_key(path),
+        before,
+        ParseLimits::default(),
+    )
+    .unwrap();
+    let initial = document
+        .extract_canonical_artifact(extractor, &opened, None)
+        .unwrap();
+    let report = document
+        .reparse(
+            revision("commit-b", "tree-b", RepositoryDirtyStateV1::Dirty),
+            after,
+        )
+        .unwrap();
+    assert_eq!(report.reuse, ParseReuse::Incremental);
+    let edited = document
+        .extract_canonical_artifact(extractor, &report, Some(&initial.artifact))
+        .unwrap();
+    assert_eq!(
+        edited.disposition,
+        ParsedExtractionDisposition::Reset { reason }
+    );
+    let fresh = extractor.extract_artifact(path, after);
+    assert!(fresh.result.errors.is_empty());
+    assert!(fresh.result.nodes.len() > 1);
+    assert_artifact_rows_match_fresh_parse(&edited.artifact, &fresh);
+}
+
+#[test]
+fn python_import_edits_revisit_shadowed_calls() {
+    let shadowed = "import dep as b\ndef f(b): return b.run()\n";
+    for other in [
+        "import dep as a\ndef f(b): return b.run()\n",
+        "pass\ndef f(b): return b.run()\n",
+    ] {
+        for (before, after) in [(other, shadowed), (shadowed, other)] {
+            check_sibling_edit(
+                &PythonExtractor,
+                "example.py",
+                before,
+                after,
+                ParsedExtractionResetReason::ModuleBindingsChanged,
+            );
+        }
+    }
+}
+
+#[cfg(feature = "lang-dockerfile")]
+#[test]
+fn dockerfile_edit_keeps_the_stage_owner() {
+    check_sibling_edit(
+        &tracedecay_code_extraction::DockerfileExtractor,
+        "example.dockerfile",
+        "FROM alpine AS build\nENV X=1\n",
+        "FROM alpine AS build\nENV X=2\n",
+        ParsedExtractionResetReason::ChangedRootIdentity,
+    );
+}
+
+#[cfg(feature = "lang-quint")]
+#[test]
+fn quint_edit_keeps_the_module_owner() {
+    check_sibling_edit(
+        &tracedecay_code_extraction::QuintExtractor,
+        "example.qnt",
+        "module M { val x = 1 }\n",
+        "module M { val y = 1 }\n",
+        ParsedExtractionResetReason::ChangedRootIdentity,
+    );
+}
+
+#[cfg(feature = "lang-qbasic")]
+#[test]
+fn qbasic_edit_keeps_the_preceding_comment() {
+    check_sibling_edit(
+        &tracedecay_code_extraction::QBasicExtractor,
+        "example.qb",
+        "' Maximum\nCONST MAX = 1\n",
+        "' Maximum\nCONST MAX = 2\n",
+        ParsedExtractionResetReason::ChangedRootIdentity,
+    );
 }

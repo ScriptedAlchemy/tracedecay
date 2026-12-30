@@ -297,10 +297,11 @@ impl StaticLanguageRegistry {
                 "typescript" => 22,
                 "svelte" | "astro" => 18,
                 "go" => 12,
-                "java" => 10,
-                "ruby" | "protobuf" | "python" | "kotlin" | "lua" | "scala" | "sql" | "swift" => 9,
+                "java" | "python" => 10,
+                "cpp" | "metal" | "ruby" | "protobuf" | "kotlin" | "lua" | "scala" | "sql"
+                | "swift" => 9,
                 "json" | "dart" | "csharp" | "php" => 8,
-                "c" | "cpp" | "metal" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 8,
+                "c" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 8,
                 _ => 7,
             };
             let descriptor = LanguageDescriptorV1 {

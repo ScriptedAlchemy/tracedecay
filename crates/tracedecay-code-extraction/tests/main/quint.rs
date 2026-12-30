@@ -245,3 +245,20 @@ fn bare_import_keyword_with_no_path_emits_nothing() {
         &[("spec.qnt", "Helpers")],
     );
 }
+
+#[test]
+fn late_module_brace_keeps_the_declaration_path() {
+    let result = extract("module A { module B } { val x = 1 }");
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let module = result.nodes.iter().find(|node| node.name == "B").unwrap();
+    let value = result.nodes.iter().find(|node| node.name == "x").unwrap();
+    assert_eq!(value.qualified_name, "spec.qnt::A::B::x");
+    assert!(
+        result
+            .edges
+            .iter()
+            .any(|edge| edge.kind == EdgeKind::Contains
+                && edge.source == module.id
+                && edge.target == value.id)
+    );
+}

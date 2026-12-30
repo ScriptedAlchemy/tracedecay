@@ -131,3 +131,31 @@ fn test_qbasic_names_keep_underscores() {
         ]
     );
 }
+
+#[test]
+fn calls_keep_their_enclosing_routine_and_coordinates() {
+    let source = "CALL Outer\nEND\nSUB Outer\n    CALL Inner\nEND SUB\n";
+    let result = QBasicExtractor.extract_artifact("app.qb", source).result;
+    assert!(result.errors.is_empty());
+    let owners = result
+        .unresolved_refs
+        .iter()
+        .map(|site| {
+            let owner = result
+                .nodes
+                .iter()
+                .find(|n| n.id == site.from_node_id)
+                .unwrap();
+            (
+                owner.name.as_str(),
+                site.reference_name.as_str(),
+                site.line,
+                site.column,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        owners,
+        [("app.qb", "Outer", 0, 0), ("Outer", "Inner", 3, 4)]
+    );
+}
