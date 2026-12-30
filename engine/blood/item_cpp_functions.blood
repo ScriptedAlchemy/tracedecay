@@ -29,7 +29,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         for child in item_children(s, list) {
             if !recovery_kind(child, "attribute") { continue }
             let ident = item_find_child(s, child, ["identifier"])
-            let text = item_trim(cpp_text(source, child))
+            let text = item_text(source, child)
             let name = if ident.id != 0 { cpp_text(source, ident) } else {
                 let start = cpp_start(child)
                 let end = std.bytes.find_byte(source, start, cpp_end(child), '(')
@@ -116,9 +116,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         flags = c_declaration_flags(s, source, node)
     }
     let signature = cpp_signature(s, source, node)
-    if definition || owner.is_some() {
-        if !item_emit(s, node, kind, flags, name, signature, "") { return false }
-    } else if !item_emit(s, node, kind, flags, name, signature, "") { return false }
+    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
     if !special && !cpp_annotations(s, source, node) { return false }
     if !definition { return true }
     let body = item_find_child(s, node, ["compound_statement"])

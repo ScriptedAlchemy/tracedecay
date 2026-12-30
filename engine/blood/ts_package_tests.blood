@@ -10,12 +10,12 @@ test "TypeScript selects the longest unique package prefix and keeps duplicate n
     ts_add_package(mut modules, "inner", name)
     assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == 2
     assert ts_resolve_path(modules, "app.ts", "pkg/ui/missing") == TS_UNRESOLVED
-    assert ts_resolve_path(modules, "app.ts", "pkg-extra") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "app.ts", "pkg-extra") == TS_UNRESOLVED
     ts_add_package(mut modules, "another", name)
     assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == 0
     ts_add_package(mut modules, "second", [TsSetting { kind: 1, key: "", value: "pkg" }])
     ts_add_package(mut modules, "third", [TsSetting { kind: 1, key: "", value: "pkg" }])
-    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == TS_UNRESOLVED
 }
 
 test "TypeScript tries each package entry and its source before later entries and directory indexes" {

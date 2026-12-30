@@ -12,7 +12,7 @@ use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
 };
 
-use super::file_resolution::FileInputs;
+use super::file_resolution::{FileGraph, FileInputs};
 use super::spans::line_offsets;
 use super::*;
 use crate::extract::{ParseOutcomeV1, TreeSitterExtractor};
@@ -78,11 +78,44 @@ fn shown<'s>(file: &IndexedFileV1, source: &'s str) -> Vec<(String, &'s str)> {
     });
     symbols
         .into_iter()
-        .map(|symbol| {
-            let span = symbol.span.start_byte as usize..symbol.span.end_byte as usize;
-            (symbol.simple_name.clone(), &source[span])
-        })
+        .map(|symbol| (symbol.simple_name.clone(), text(source, symbol.span)))
         .collect()
+}
+
+fn span(start_byte: u64, end_byte: u64) -> SourceSpan {
+    SourceSpan {
+        start_byte,
+        end_byte,
+    }
+}
+
+fn text(source: &str, span: SourceSpan) -> &str {
+    &source[span.start_byte as usize..span.end_byte as usize]
+}
+
+fn declared<'f>(file: &'f IndexedFileV1, qualified_name: &str) -> &'f LineageSymbolRecordV1 {
+    file.symbols
+        .iter()
+        .find(|symbol| symbol.qualified_name == qualified_name)
+        .unwrap_or_else(|| panic!("{qualified_name} is not declared"))
+}
+
+/// The file's own call edges as sorted, qualified `(caller, callee)` names.
+fn calls(file: &IndexedFileV1) -> Vec<(&str, &str)> {
+    let name = |occurrence: &SymbolOccurrenceId| {
+        file.symbols
+            .iter()
+            .find(|symbol| &symbol.occurrence == occurrence)
+            .map_or("<missing>", |symbol| symbol.qualified_name.as_str())
+    };
+    let mut calls = file
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
+        .map(|edge| (name(&edge.from_occurrence), name(&edge.to_occurrence)))
+        .collect::<Vec<_>>();
+    calls.sort_unstable();
+    calls
 }
 
 fn owned<'s>(rows: &[(&str, &'s str)]) -> Vec<(String, &'s str)> {
@@ -313,6 +346,38 @@ fn fixture_function_row(
     }
 }
 
+fn edge(source: &str, target: &str, kind: EdgeKind) -> Edge {
+    Edge {
+        source: source.to_owned(),
+        target: target.to_owned(),
+        kind,
+        line: None,
+    }
+}
+
+fn reference(path: &str, node: &str, name: &str, kind: EdgeKind) -> UnresolvedRef {
+    UnresolvedRef {
+        from_node_id: node.to_owned(),
+        reference_name: name.to_owned(),
+        reference_kind: kind,
+        line: 0,
+        column: 0,
+        file_path: path.to_owned(),
+        unmodeled_import: None,
+        argument_count: None,
+    }
+}
+
+fn resolve(
+    language: &str,
+    source: &str,
+    symbols: &[SymbolRow],
+    inputs: FileInputs<'_>,
+) -> FileGraph {
+    let offsets = line_offsets(source).unwrap();
+    resolve_file_references(language, source, &offsets, symbols, inputs).unwrap()
+}
+
 #[test]
 fn canonical_relation_edges_bind_node_ids_sort_and_record_abstentions() {
     let source = "\n".repeat(20) + "abcdefghij";
@@ -323,10 +388,7 @@ fn canonical_relation_edges_bind_node_ids_sort_and_record_abstentions() {
             "sym.zeta",
             "crate::alpha",
             'a',
-            SourceSpan {
-                start_byte: 20,
-                end_byte: 30,
-            },
+            span(20, 30),
         ),
         fixture_function_row(
             &source,
@@ -334,10 +396,7 @@ fn canonical_relation_edges_bind_node_ids_sort_and_record_abstentions() {
             "sym.alpha",
             "crate::beta",
             'b',
-            SourceSpan {
-                start_byte: 4,
-                end_byte: 9,
-            },
+            span(4, 9),
         ),
         fixture_function_row(
             &source,
@@ -345,56 +404,26 @@ fn canonical_relation_edges_bind_node_ids_sort_and_record_abstentions() {
             "sym.middle",
             "crate::gamma",
             'c',
-            SourceSpan {
-                start_byte: 10,
-                end_byte: 19,
-            },
+            span(10, 19),
         ),
     ];
-    let raw_edges = vec![
-        Edge {
-            source: "node.alpha".to_owned(),
-            target: "node.beta".to_owned(),
-            kind: EdgeKind::Calls,
-            line: Some(20),
-        },
-        Edge {
-            source: "node.beta".to_owned(),
-            target: "node.gamma".to_owned(),
-            kind: EdgeKind::Uses,
-            line: Some(4),
-        },
-        Edge {
-            source: "node.alpha".to_owned(),
-            target: "node.missing".to_owned(),
-            kind: EdgeKind::Calls,
-            line: None,
-        },
-        Edge {
-            source: "node.alpha".to_owned(),
-            target: "node.beta".to_owned(),
-            kind: EdgeKind::Receives,
-            line: None,
-        },
-        Edge {
-            source: "node.alpha".to_owned(),
-            target: "node.beta".to_owned(),
-            kind: EdgeKind::DerivesMacro,
-            line: None,
-        },
+    let raw_edges = [
+        edge("node.alpha", "node.beta", EdgeKind::Calls),
+        edge("node.beta", "node.gamma", EdgeKind::Uses),
+        edge("node.alpha", "node.missing", EdgeKind::Calls),
+        edge("node.alpha", "node.beta", EdgeKind::Receives),
+        edge("node.alpha", "node.beta", EdgeKind::DerivesMacro),
     ];
 
-    let graph = resolve_file_references(
+    let graph = resolve(
         "rust",
         &source,
-        &line_offsets(&source).unwrap(),
         &symbols,
         FileInputs {
             edges: &raw_edges,
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     let edges = graph.edges;
     let abstentions = graph.edge_abstentions;
 
@@ -403,13 +432,7 @@ fn canonical_relation_edges_bind_node_ids_sort_and_record_abstentions() {
     assert_eq!(edges[0].to_occurrence.as_str(), "sym.middle");
     assert_eq!(edges[0].kind, RelationEdgeKindV1::Uses);
     assert_eq!(edges[0].authority, EdgeAuthorityV1::SyntaxExact);
-    assert_eq!(
-        edges[0].evidence_span,
-        SourceSpan {
-            start_byte: 4,
-            end_byte: 9,
-        }
-    );
+    assert_eq!(edges[0].evidence_span, span(4, 9));
     assert_eq!(edges[1].from_occurrence.as_str(), "sym.zeta");
     assert_eq!(edges[1].to_occurrence.as_str(), "sym.alpha");
     assert_eq!(edges[1].kind, RelationEdgeKindV1::Calls);
@@ -440,37 +463,23 @@ fn canonical_relation_edges_bind_node_ids_sort_and_record_abstentions() {
 #[test]
 fn duplicate_node_ids_abstain_before_kind_checks_and_drop_metadata() {
     let source = "type A struct{}";
-    let span = SourceSpan {
-        start_byte: 0,
-        end_byte: source.len() as u64,
-    };
+    let span = span(0, source.len() as u64);
     let symbols = [
         fixture_function_row(source, "dup", "sym.first", "first", 'a', span),
         fixture_function_row(source, "dup", "sym.second", "second", 'b', span),
         fixture_function_row(source, "unique", "sym.unique", "A", 'c', span),
     ];
     let edges = [
-        Edge {
-            source: "unique".into(),
-            target: "dup".into(),
-            kind: EdgeKind::DerivesMacro,
-            line: None,
-        },
-        Edge {
-            source: "dup".into(),
-            target: "unique".into(),
-            kind: EdgeKind::Calls,
-            line: None,
-        },
+        edge("unique", "dup", EdgeKind::DerivesMacro),
+        edge("dup", "unique", EdgeKind::Calls),
     ];
     let go_type = |node: &str| ExtractedGoMethodSetRowV1 {
         node_id: node.into(),
         row: GoMethodSetRowV1::NamedType,
     };
-    let graph = resolve_file_references(
+    let graph = resolve(
         "go",
         source,
-        &[0],
         &symbols,
         FileInputs {
             edges: &edges,
@@ -493,8 +502,7 @@ fn duplicate_node_ids_abstain_before_kind_checks_and_drop_metadata() {
             }],
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     assert!(graph.edges.is_empty());
     assert_eq!(
         graph
@@ -535,10 +543,7 @@ fn duplicate_node_ids_abstain_before_kind_checks_and_drop_metadata() {
 #[test]
 fn last_arity_selects_the_java_overload_before_merging_syntax_edges() {
     let source = "work(1)";
-    let span = SourceSpan {
-        start_byte: 0,
-        end_byte: source.len() as u64,
-    };
+    let span = span(0, source.len() as u64);
     let symbols = [
         fixture_function_row(source, "caller", "sym.caller", "run", 'a', span),
         fixture_function_row(source, "varargs", "sym.varargs", "work", 'b', span),
@@ -551,10 +556,9 @@ fn last_arity_selects_the_java_overload_before_merging_syntax_edges() {
             variadic,
         },
     };
-    let graph = resolve_file_references(
+    let graph = resolve(
         "java",
         source,
-        &[0],
         &symbols,
         FileInputs {
             callable_arities: &[
@@ -563,25 +567,13 @@ fn last_arity_selects_the_java_overload_before_merging_syntax_edges() {
                 arity("fixed", 2, false),
             ],
             unresolved: &[UnresolvedRef {
-                from_node_id: "caller".into(),
-                reference_name: "work".into(),
-                reference_kind: EdgeKind::Calls,
-                line: 0,
-                column: 0,
-                file_path: "Worker.java".into(),
-                unmodeled_import: None,
                 argument_count: Some(1),
+                ..reference("Worker.java", "caller", "work", EdgeKind::Calls)
             }],
-            edges: &[Edge {
-                source: "fixed".into(),
-                target: "caller".into(),
-                kind: EdgeKind::Uses,
-                line: None,
-            }],
+            edges: &[edge("fixed", "caller", EdgeKind::Uses)],
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     assert_eq!(
         graph
             .callable_arities
@@ -776,23 +768,14 @@ fn no_call_refresh_probe_seals_zero_relation_edges() {
 fn resolved_calls_keep_each_parser_observed_invocation_span() {
     let source = "pub fn target() {}\npub fn caller() {\n    let _label = \"λ\"; target();\n    target();\n}\n";
     let artifacts = index_rust("src/lib.rs", source);
-    let occurrence = |name: &str| {
-        artifacts
-            .symbols
-            .iter()
-            .find(|symbol| symbol.simple_name == name)
-            .unwrap_or_else(|| panic!("{name} symbol"))
-            .occurrence
-            .clone()
-    };
-    let caller = occurrence("caller");
-    let target = occurrence("target");
+    let caller = &declared(&artifacts, "src/lib.rs::caller").occurrence;
+    let target = &declared(&artifacts, "src/lib.rs::target").occurrence;
     let calls = artifacts
         .edges
         .iter()
         .filter(|edge| {
-            edge.from_occurrence == caller
-                && edge.to_occurrence == target
+            edge.from_occurrence == *caller
+                && edge.to_occurrence == *target
                 && edge.kind == RelationEdgeKindV1::Calls
         })
         .collect::<Vec<_>>();
@@ -801,10 +784,7 @@ fn resolved_calls_keep_each_parser_observed_invocation_span() {
     assert_eq!(
         calls
             .iter()
-            .map(|edge| {
-                &source
-                    [edge.evidence_span.start_byte as usize..edge.evidence_span.end_byte as usize]
-            })
+            .map(|edge| text(source, edge.evidence_span))
             .collect::<Vec<_>>(),
         ["target", "target"]
     );
@@ -837,79 +817,34 @@ fn bare_receiver_method_call_does_not_invent_a_same_file_caller() {
         "}\n",
         "fn make() -> Vec<i32> { Vec::new() }\n",
     );
-    let artifacts = index_rust("src/lib.rs", source);
-    let qualified = |occurrence: &SymbolOccurrenceId| {
-        artifacts
-            .symbols
-            .iter()
-            .find(|symbol| &symbol.occurrence == occurrence)
-            .map_or("<missing>", |symbol| symbol.qualified_name.as_str())
-    };
-    let mut calls = artifacts
-        .edges
-        .iter()
-        .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
-        .map(|edge| {
-            (
-                qualified(&edge.from_occurrence).to_owned(),
-                qualified(&edge.to_occurrence).to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    calls.sort();
+    let file = index_rust("src/lib.rs", source);
+    let calls = calls(&file);
 
     assert_eq!(
         calls,
-        vec![
-            (
-                "src/lib.rs::<Rows as Span>::wide".to_owned(),
-                "src/lib.rs::Rows::len".to_owned(),
-            ),
-            (
-                "src/lib.rs::Rows::measure".to_owned(),
-                "src/lib.rs::Rows::len".to_owned(),
-            ),
-            (
-                "src/lib.rs::caller".to_owned(),
-                "src/lib.rs::Rows::len".to_owned(),
-            ),
-            (
-                "src/lib.rs::caller".to_owned(),
-                "src/lib.rs::make".to_owned(),
-            ),
-            (
-                "src/lib.rs::caller".to_owned(),
-                "src/lib.rs::prepare".to_owned(),
-            ),
-            (
-                "src/lib.rs::caller".to_owned(),
-                "src/lib.rs::push".to_owned()
-            ),
+        [
+            ("src/lib.rs::<Rows as Span>::wide", "src/lib.rs::Rows::len"),
+            ("src/lib.rs::Rows::measure", "src/lib.rs::Rows::len"),
+            ("src/lib.rs::caller", "src/lib.rs::Rows::len"),
+            ("src/lib.rs::caller", "src/lib.rs::make"),
+            ("src/lib.rs::caller", "src/lib.rs::prepare"),
+            ("src/lib.rs::caller", "src/lib.rs::push"),
         ],
         "a bare receiver must not add a same-file caller; self and typed \
          bindings still bind: {calls:?}"
     );
 }
 
-/// Same-file Calls edges for one file, as `(caller, callee)` short names.
-fn same_file_calls(path: &str, language: &str, source: &str) -> Vec<(String, String)> {
-    let artifacts = index_source(path, language, source);
-    let name = |occurrence: &SymbolOccurrenceId| {
-        artifacts
-            .symbols
-            .iter()
-            .find(|symbol| &symbol.occurrence == occurrence)
-            .and_then(|symbol| symbol.qualified_name.rsplit("::").next())
-            .unwrap_or("<missing>")
-            .to_owned()
-    };
-    let mut calls = artifacts
-        .edges
-        .iter()
-        .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
-        .map(|edge| (name(&edge.from_occurrence), name(&edge.to_occurrence)))
+/// [`calls`] by the last part of each name.
+fn short_calls(file: &IndexedFileV1) -> Vec<(&str, &str)> {
+    fn short(name: &str) -> &str {
+        name.rsplit("::").next().unwrap_or(name)
+    }
+    let mut calls = calls(file)
+        .into_iter()
+        .map(|(caller, callee)| (short(caller), short(callee)))
         .collect::<Vec<_>>();
-    calls.sort();
+    calls.sort_unstable();
     calls
 }
 
@@ -955,11 +890,11 @@ fn go_bare_call_hidden_by_a_local_binding_does_not_bind_the_file_function() {
         "func plain(other func(int) int) int { return double(other(8)) }\n",
     );
     assert_eq!(
-        same_file_calls("p/p.go", "go", source),
-        vec![
-            ("byClosureParam".to_owned(), "apply".to_owned()),
-            ("direct".to_owned(), "double".to_owned()),
-            ("plain".to_owned(), "double".to_owned()),
+        short_calls(&index_source("p/p.go", "go", source)),
+        [
+            ("byClosureParam", "apply"),
+            ("direct", "double"),
+            ("plain", "double"),
         ],
     );
 }
@@ -1007,11 +942,11 @@ fn python_bare_call_hidden_by_a_local_binding_does_not_bind_the_file_function() 
         "    return price(cost(10))\n",
     );
     assert_eq!(
-        same_file_calls("p.py", "python", source),
-        vec![
-            ("direct".to_owned(), "price".to_owned()),
-            ("import_of_another_name".to_owned(), "price".to_owned()),
-            ("plain".to_owned(), "price".to_owned()),
+        short_calls(&index_source("p.py", "python", source)),
+        [
+            ("direct", "price"),
+            ("import_of_another_name", "price"),
+            ("plain", "price"),
         ],
     );
 }
@@ -1032,10 +967,7 @@ fn dotted_chain_references_keep_distinct_method_token_spans() {
         "inner and outer calls are distinct sites"
     );
     for span in receiver_sites {
-        assert_eq!(
-            &source[span.start_byte as usize..span.end_byte as usize],
-            "repeat"
-        );
+        assert_eq!(text(source, span), "repeat");
     }
 }
 
@@ -1046,10 +978,7 @@ fn a_local_constructor_call_does_not_hide_an_imported_one() {
     let sites = artifacts
         .unresolved_references
         .iter()
-        .map(|reference| {
-            let span = reference.evidence_span;
-            &source[span.start_byte as usize..span.end_byte as usize]
-        })
+        .map(|reference| text(source, reference.evidence_span))
         .collect::<Vec<_>>();
     assert_eq!(sites, ["Imported"]);
 }
@@ -1067,11 +996,7 @@ fn rust_receiver_member_identity_survives_trivia() {
             .iter()
             .find(|reference| reference.reference_name.ends_with(".build"))
             .expect("parser-observed member identity");
-        assert_eq!(
-            &source
-                [member.evidence_span.start_byte as usize..member.evidence_span.end_byte as usize],
-            "build"
-        );
+        assert_eq!(text(source, member.evidence_span), "build");
     }
 }
 
@@ -1092,44 +1017,20 @@ fn trait_bound_method_call_binds_the_trait_callee() {
         "pub fn via_where<T>(processor: &T, input: u32) -> u32 where T: Processor { processor.process(input) }\n",
         "pub fn ambiguous<T: Processor + Other>(processor: &T, input: u32) -> u32 { processor.process(input) }\n",
     );
-    let artifacts = index_rust("src/lib.rs", source);
-    let qualified = |occurrence: &SymbolOccurrenceId| {
-        artifacts
-            .symbols
-            .iter()
-            .find(|symbol| &symbol.occurrence == occurrence)
-            .map_or("<missing>", |symbol| symbol.qualified_name.as_str())
-    };
-    let mut calls = artifacts
-        .edges
-        .iter()
-        .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
-        .map(|edge| {
-            (
-                qualified(&edge.from_occurrence).to_owned(),
-                qualified(&edge.to_occurrence).to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    calls.sort();
+    let file = index_rust("src/lib.rs", source);
+    let calls = calls(&file);
 
     let trait_method = "src/lib.rs::Processor::process";
     let impl_method = "src/lib.rs::<Doubler as Processor>::process";
     assert_eq!(
         calls,
-        vec![
-            (
-                "src/lib.rs::Doubler::kick".to_owned(),
-                impl_method.to_owned()
-            ),
-            (
-                "src/lib.rs::Processor::via_self".to_owned(),
-                trait_method.to_owned()
-            ),
-            ("src/lib.rs::via_bound".to_owned(), trait_method.to_owned()),
-            ("src/lib.rs::via_dyn".to_owned(), trait_method.to_owned()),
-            ("src/lib.rs::via_impl".to_owned(), trait_method.to_owned()),
-            ("src/lib.rs::via_where".to_owned(), trait_method.to_owned()),
+        [
+            ("src/lib.rs::Doubler::kick", impl_method),
+            ("src/lib.rs::Processor::via_self", trait_method),
+            ("src/lib.rs::via_bound", trait_method),
+            ("src/lib.rs::via_dyn", trait_method),
+            ("src/lib.rs::via_impl", trait_method),
+            ("src/lib.rs::via_where", trait_method),
         ],
         "a unique trait bound is the callee; two bounds and a bare method name are not: {calls:?}"
     );
@@ -1150,43 +1051,25 @@ fn self_call_inside_an_inline_module_binds_the_module_scoped_method() {
         "    }\n",
         "}\n",
     );
-    let artifacts = index_rust("src/lib.rs", source);
-    let qualified = |occurrence: &SymbolOccurrenceId| {
-        artifacts
-            .symbols
-            .iter()
-            .find(|symbol| &symbol.occurrence == occurrence)
-            .map_or("<missing>", |symbol| symbol.qualified_name.as_str())
-    };
-    let mut calls = artifacts
-        .edges
-        .iter()
-        .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
-        .map(|edge| {
-            (
-                qualified(&edge.from_occurrence).to_owned(),
-                qualified(&edge.to_occurrence).to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    calls.sort();
+    let file = index_rust("src/lib.rs", source);
+    let calls = calls(&file);
 
     assert_eq!(
         calls,
-        vec![
+        [
             (
-                "src/lib.rs::inner::Rows::measure".to_owned(),
-                "src/lib.rs::inner::<Rows as Wide>::wide".to_owned(),
+                "src/lib.rs::inner::Rows::measure",
+                "src/lib.rs::inner::<Rows as Wide>::wide",
             ),
             (
-                "src/lib.rs::inner::Rows::measure".to_owned(),
-                "src/lib.rs::inner::Rows::len".to_owned(),
+                "src/lib.rs::inner::Rows::measure",
+                "src/lib.rs::inner::Rows::len",
             ),
         ],
         "`self` must name the module-scoped receiver type so same-file \
          resolution still binds: {calls:?}"
     );
-    let retained_calls = artifacts
+    let retained_calls = file
         .unresolved_references
         .iter()
         .filter(|reference| reference.kind == RelationEdgeKindV1::Calls)
@@ -1211,18 +1094,11 @@ fn type_path_call_binds_unique_trait_impl_method() {
         "}\n",
     );
     let artifacts = index_rust("src/walk.rs", source);
-    let from_method = artifacts
-        .symbols
-        .iter()
-        .find(|symbol| {
-            symbol.qualified_name == "src/walk.rs::<WalkEventIter as From<WalkDir>>::from"
-        })
-        .expect("UFCS From::from method");
-    let build = artifacts
-        .symbols
-        .iter()
-        .find(|symbol| symbol.qualified_name == "src/walk.rs::build")
-        .expect("build function");
+    let from_method = declared(
+        &artifacts,
+        "src/walk.rs::<WalkEventIter as From<WalkDir>>::from",
+    );
+    let build = declared(&artifacts, "src/walk.rs::build");
     assert!(
         artifacts.edges.iter().any(|edge| {
             edge.from_occurrence == build.occurrence
@@ -1257,21 +1133,9 @@ fn type_path_alias_does_not_steal_inherent_method() {
         "}\n",
     );
     let artifacts = index_rust("src/lib.rs", source);
-    let inherent = artifacts
-        .symbols
-        .iter()
-        .find(|symbol| symbol.qualified_name == "src/lib.rs::Builder::build")
-        .expect("inherent Builder::build");
-    let trait_impl = artifacts
-        .symbols
-        .iter()
-        .find(|symbol| symbol.qualified_name == "src/lib.rs::<Builder as First>::build")
-        .expect("trait-impl build");
-    let assemble = artifacts
-        .symbols
-        .iter()
-        .find(|symbol| symbol.qualified_name == "src/lib.rs::assemble")
-        .expect("assemble");
+    let inherent = declared(&artifacts, "src/lib.rs::Builder::build");
+    let trait_impl = declared(&artifacts, "src/lib.rs::<Builder as First>::build");
+    let assemble = declared(&artifacts, "src/lib.rs::assemble");
     assert!(
         artifacts.edges.iter().any(|edge| {
             edge.from_occurrence == assemble.occurrence
@@ -1329,11 +1193,7 @@ fn field_type_resolves_to_declaration_when_an_impl_has_the_same_name() {
         .collect::<Vec<_>>();
     assert_eq!(type_edges.len(), 1, "field type must resolve exactly once");
     assert_eq!(type_edges[0].to_occurrence, doubler.occurrence);
-    assert_eq!(
-        &source[type_edges[0].evidence_span.start_byte as usize
-            ..type_edges[0].evidence_span.end_byte as usize],
-        "Doubler"
-    );
+    assert_eq!(text(source, type_edges[0].evidence_span), "Doubler");
 }
 
 fn named_receiver(node: &str, span: SourceSpan) -> ExtractedTypeScriptTypeRowV1 {
@@ -1352,26 +1212,13 @@ fn named_receiver(node: &str, span: SourceSpan) -> ExtractedTypeScriptTypeRowV1 
 #[test]
 fn only_unresolved_calls_keep_receivers_in_type_order() {
     let source = "work()";
-    let span = SourceSpan {
-        start_byte: 0,
-        end_byte: 4,
-    };
+    let span = span(0, 4);
     let bound = fixture_function_row(source, "bound", "sym.bound", "work", 'a', span);
     let open = fixture_function_row(source, "open", "sym.open", "other", 'b', span);
-    let reference = |node: &str, name: &str, kind| UnresolvedRef {
-        from_node_id: node.into(),
-        reference_name: name.into(),
-        reference_kind: kind,
-        line: 0,
-        column: 0,
-        file_path: "src/main.ts".into(),
-        unmodeled_import: None,
-        argument_count: None,
-    };
     let references = [
-        reference("open", "Worker::work", EdgeKind::Calls),
-        reference("bound", "work", EdgeKind::Calls),
-        reference("bound", "Worker::work", EdgeKind::Uses),
+        reference("src/main.ts", "open", "Worker::work", EdgeKind::Calls),
+        reference("src/main.ts", "bound", "work", EdgeKind::Calls),
+        reference("src/main.ts", "bound", "Worker::work", EdgeKind::Uses),
     ];
     let matching = named_receiver("open", span);
     let types = [
@@ -1392,18 +1239,16 @@ fn only_unresolved_calls_keep_receivers_in_type_order() {
         matching.clone(),
     ];
     let symbols = [bound, open];
-    let graph = resolve_file_references(
+    let graph = resolve(
         "typescript",
         source,
-        &[0],
         &symbols,
         FileInputs {
             unresolved: &references,
             typescript_types: &types,
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     assert_eq!(graph.edges.len(), 1);
     assert_eq!(
         graph
@@ -1434,20 +1279,8 @@ fn only_unresolved_calls_keep_receivers_in_type_order() {
 #[test]
 fn only_an_in_scope_module_export_prevents_a_local_call_binding() {
     let source = "work()";
-    let site = SourceSpan {
-        start_byte: 0,
-        end_byte: 4,
-    };
-    let reference = UnresolvedRef {
-        from_node_id: "caller".into(),
-        reference_name: "work".into(),
-        reference_kind: EdgeKind::Calls,
-        line: 0,
-        column: 0,
-        file_path: "src/main.ts".into(),
-        unmodeled_import: None,
-        argument_count: None,
-    };
+    let site = span(0, 4);
+    let reference = reference("src/main.ts", "caller", "work", EdgeKind::Calls);
     let receiver = ExtractedTypeScriptTypeRowV1 {
         node_id: "binding".into(),
         row: TypeScriptTypeRowV1::ReceiverCall {
@@ -1458,16 +1291,15 @@ fn only_an_in_scope_module_export_prevents_a_local_call_binding() {
             },
         },
     };
-    let resolve = |binding_span| {
+    let bind = |binding_span| {
         let symbols = [
             fixture_function_row(source, "caller", "sym.run", "run", 'a', site),
             fixture_function_row(source, "binding", "sym.run", "run", 'a', binding_span),
             fixture_function_row(source, "local", "sym.work", "work", 'b', site),
         ];
-        resolve_file_references(
+        resolve(
             "typescript",
             source,
-            &[0],
             &symbols,
             FileInputs {
                 unresolved: std::slice::from_ref(&reference),
@@ -1475,9 +1307,8 @@ fn only_an_in_scope_module_export_prevents_a_local_call_binding() {
                 ..Default::default()
             },
         )
-        .unwrap()
     };
-    let outside = resolve(SourceSpan {
+    let outside = bind(SourceSpan {
         start_byte: 1,
         ..site
     });
@@ -1486,7 +1317,7 @@ fn only_an_in_scope_module_export_prevents_a_local_call_binding() {
     assert!(outside.unresolved_references.is_empty());
     assert!(outside.typescript_types.is_empty());
 
-    let scoped = resolve(site);
+    let scoped = bind(site);
     assert!(scoped.edges.is_empty());
     assert_eq!(scoped.unresolved_references.len(), 1);
     assert_eq!(scoped.unresolved_references[0].evidence_span, site);
@@ -1497,20 +1328,11 @@ fn only_an_in_scope_module_export_prevents_a_local_call_binding() {
 #[test]
 fn reversed_receiver_span_rejects_the_file_graph() {
     let source = "work()";
-    let span = SourceSpan {
-        start_byte: 0,
-        end_byte: 4,
-    };
-    let caller = fixture_function_row(source, "node", "sym.work", "work", 'a', span);
+    let site = span(0, 4);
+    let caller = fixture_function_row(source, "node", "sym.work", "work", 'a', site);
     let rows = [
-        named_receiver("node", span),
-        named_receiver(
-            "node",
-            SourceSpan {
-                start_byte: 4,
-                end_byte: 0,
-            },
-        ),
+        named_receiver("node", site),
+        named_receiver("node", span(4, 0)),
     ];
     assert!(matches!(
         resolve_file_references(
@@ -1530,40 +1352,29 @@ fn reversed_receiver_span_rejects_the_file_graph() {
 #[test]
 fn dotted_duplicate_covers_only_an_exact_site_even_without_a_recursive_edge() {
     let source = "fn work() { item.work(); }";
-    let enclosing = SourceSpan {
-        start_byte: 0,
-        end_byte: source.len() as u64,
-    };
+    let enclosing = span(0, source.len() as u64);
     let caller = fixture_function_row(source, "node.work", "sym.work", "work", 'a', enclosing);
-    let reference = |name: &str, column| UnresolvedRef {
-        from_node_id: caller.node_id.clone(),
-        reference_name: name.to_owned(),
-        reference_kind: EdgeKind::Calls,
-        line: 0,
+    let call = |name: &str, column| UnresolvedRef {
         column,
-        file_path: "src/lib.rs".to_owned(),
-        unmodeled_import: None,
-        argument_count: None,
+        ..reference("src/lib.rs", "node.work", name, EdgeKind::Calls)
     };
     let exact = source.rfind("work").unwrap() as u32;
     let references = [
-        reference("item.work", exact),
-        reference("work", exact),
-        reference("item.work", 0),
-        reference("work", 0),
+        call("item.work", exact),
+        call("work", exact),
+        call("item.work", 0),
+        call("work", 0),
     ];
 
-    let graph = resolve_file_references(
+    let graph = resolve(
         "rust",
         source,
-        &[0],
         &[caller],
         FileInputs {
             unresolved: &references,
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     let edges = graph.edges;
     let retained = graph.unresolved_references;
 
@@ -1582,46 +1393,23 @@ fn qualified_reference_siblings_keep_their_exact_token_spans() {
         "sym.caller",
         "caller",
         'a',
-        SourceSpan {
-            start_byte: 0,
-            end_byte: source.len() as u64,
-        },
+        span(0, source.len() as u64),
     );
     let site = source.find("crate::target").unwrap() as u32;
-    let references = [
-        UnresolvedRef {
-            from_node_id: caller.node_id.clone(),
-            reference_name: "crate::target".to_owned(),
-            reference_kind: EdgeKind::Calls,
-            line: 0,
-            column: site,
-            file_path: "src/lib.rs".to_owned(),
-            unmodeled_import: None,
-            argument_count: None,
-        },
-        UnresolvedRef {
-            from_node_id: caller.node_id.clone(),
-            reference_name: "target".to_owned(),
-            reference_kind: EdgeKind::Calls,
-            line: 0,
-            column: site,
-            file_path: "src/lib.rs".to_owned(),
-            unmodeled_import: None,
-            argument_count: None,
-        },
-    ];
+    let references = ["crate::target", "target"].map(|name| UnresolvedRef {
+        column: site,
+        ..reference("src/lib.rs", "node.caller", name, EdgeKind::Calls)
+    });
 
-    let graph = resolve_file_references(
+    let graph = resolve(
         "rust",
         source,
-        &line_offsets(source).unwrap(),
         &[caller],
         FileInputs {
             unresolved: &references,
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     let resolved = graph.edges;
     let retained = graph.unresolved_references;
 
@@ -1630,10 +1418,7 @@ fn qualified_reference_siblings_keep_their_exact_token_spans() {
     assert_eq!(
         retained
             .iter()
-            .map(|reference| {
-                &source[reference.evidence_span.start_byte as usize
-                    ..reference.evidence_span.end_byte as usize]
-            })
+            .map(|reference| text(source, reference.evidence_span))
             .collect::<Vec<_>>(),
         ["crate::target", "target"]
     );
@@ -1648,10 +1433,7 @@ fn implements_reference_rejects_leaf_symbol_target_but_keeps_trait_target() {
         "sym.implementor",
         "Implementor",
         'c',
-        SourceSpan {
-            start_byte: 0,
-            end_byte: 23,
-        },
+        span(0, 23),
     );
     let mut enum_variant = fixture_function_row(
         source,
@@ -1659,10 +1441,7 @@ fn implements_reference_rejects_leaf_symbol_target_but_keeps_trait_target() {
         "sym.variant.default",
         "Token::Default",
         'd',
-        SourceSpan {
-            start_byte: 42,
-            end_byte: 49,
-        },
+        span(42, 49),
     );
     enum_variant.kind = "enum_variant".to_owned();
     let mut trait_target = fixture_function_row(
@@ -1671,35 +1450,30 @@ fn implements_reference_rejects_leaf_symbol_target_but_keeps_trait_target() {
         "sym.trait.default",
         "Default",
         'e',
-        SourceSpan {
-            start_byte: 62,
-            end_byte: 69,
-        },
+        span(62, 69),
     );
     trait_target.kind = "trait".to_owned();
     let reference = UnresolvedRef {
-        from_node_id: "node.implementor".to_owned(),
-        reference_name: "Default".to_owned(),
-        reference_kind: EdgeKind::Implements,
         line: 3,
         column: 5,
-        file_path: "src/lib.rs".to_owned(),
-        unmodeled_import: None,
-        argument_count: None,
+        ..reference(
+            "src/lib.rs",
+            "node.implementor",
+            "Default",
+            EdgeKind::Implements,
+        )
     };
     let trait_occurrence = trait_target.occurrence.clone();
 
-    let graph = resolve_file_references(
+    let graph = resolve(
         "rust",
         source,
-        &line_offsets(source).unwrap(),
         &[implementor, enum_variant, trait_target],
         FileInputs {
             unresolved: &[reference],
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     let resolved = graph.edges;
     let retained = graph.unresolved_references;
     assert_eq!(resolved.len(), 1);
@@ -1759,10 +1533,7 @@ fn qualified_reference_selects_its_namespace_and_bare_name_stays_ambiguous() {
         "sym.left.base",
         "src/settings.ts::left::Base",
         'a',
-        SourceSpan {
-            start_byte: 27,
-            end_byte: 31,
-        },
+        span(27, 31),
     );
     left.kind = "interface".to_owned();
     let mut right = fixture_function_row(
@@ -1771,10 +1542,7 @@ fn qualified_reference_selects_its_namespace_and_bare_name_stays_ambiguous() {
         "sym.right.base",
         "src/settings.ts::right::Base",
         'b',
-        SourceSpan {
-            start_byte: 65,
-            end_byte: 69,
-        },
+        span(65, 69),
     );
     right.kind = "interface".to_owned();
     let mut child = fixture_function_row(
@@ -1783,36 +1551,31 @@ fn qualified_reference_selects_its_namespace_and_bare_name_stays_ambiguous() {
         "sym.child",
         "src/settings.ts::Child",
         'c',
-        SourceSpan {
-            start_byte: 75,
-            end_byte: 113,
-        },
+        span(75, 113),
     );
     child.kind = "interface".to_owned();
     let reference = UnresolvedRef {
-        from_node_id: "node.child".to_owned(),
-        reference_name: "right::Base".to_owned(),
-        reference_kind: EdgeKind::Extends,
         line: 2,
         column: 24,
-        file_path: "src/settings.ts".to_owned(),
-        unmodeled_import: None,
-        argument_count: None,
+        ..reference(
+            "src/settings.ts",
+            "node.child",
+            "right::Base",
+            EdgeKind::Extends,
+        )
     };
 
     let right_occurrence = right.occurrence.clone();
     let symbols = [child, left, right];
-    let graph = resolve_file_references(
+    let graph = resolve(
         "rust",
         source,
-        &line_offsets(source).unwrap(),
         &symbols,
         FileInputs {
             unresolved: std::slice::from_ref(&reference),
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     let resolved = graph.edges;
     let retained = graph.unresolved_references;
     assert_eq!(resolved.len(), 1);
@@ -1823,17 +1586,15 @@ fn qualified_reference_selects_its_namespace_and_bare_name_stays_ambiguous() {
         reference_name: "other::Base".to_owned(),
         ..reference.clone()
     };
-    let graph = resolve_file_references(
+    let graph = resolve(
         "rust",
         source,
-        &line_offsets(source).unwrap(),
         &symbols[..2],
         FileInputs {
             unresolved: &[missing_namespace],
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     let resolved = graph.edges;
     assert!(
         resolved.is_empty(),
@@ -1844,17 +1605,15 @@ fn qualified_reference_selects_its_namespace_and_bare_name_stays_ambiguous() {
         reference_name: "Base".to_owned(),
         ..reference
     };
-    let graph = resolve_file_references(
+    let graph = resolve(
         "rust",
         source,
-        &line_offsets(source).unwrap(),
         &symbols,
         FileInputs {
             unresolved: &[ambiguous],
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     let resolved = graph.edges;
     let retained = graph.unresolved_references;
     assert!(resolved.is_empty());

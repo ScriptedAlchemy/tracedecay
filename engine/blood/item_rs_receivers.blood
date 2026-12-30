@@ -1,25 +1,17 @@
 namespace engine
 
-priv struct RsReceivers {
-    by_name: Map<str, Option<str>>
-}
-
 @derive(Eq)
 priv enum RsBound { Unbound, Unique(str), Ambiguous }
 
-priv fn rs_empty_receivers() -> RsReceivers needs { SyntaxWalkTree, ItemOutput } {
-    RsReceivers { by_name: Map.new<str, Option<str>>() }
-}
-
-priv fn rs_typed_method(source: [u8], callee: TSNode, receivers: RsReceivers) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } {
+priv fn rs_typed_method(source: [u8], callee: TSNode, receivers: Map<str, Option<str>>) -> Option<str>
+needs { SyntaxWalkTree } {
     if !recovery_kind(callee, "field_expression") { return .None }
     let value = cpp_field(callee, "value")
     let field = cpp_field(callee, "field")
     if !recovery_kind(field, "field_identifier") ||
        !(recovery_kind(value, "identifier") || recovery_kind(value, "self")) { return .None }
     let name = cpp_text(source, value)
-    let .Some(binding) = receivers.by_name.get_view_str(name) else { return .None }
+    let .Some(binding) = receivers.get_view_str(name) else { return .None }
     let .Some(path) = binding else { return .None }
     .Some("${path}::${cpp_text(source, field)}")
 }
@@ -42,8 +34,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             "bounded_type" => {
                 let head: Option<TSNode> = .None
                 for child in item_children(s, node) {
-                    let named = child
-                    if !SyntaxWalkTree.node_named(move named) || recovery_kind(child, "lifetime") ||
+                    if !SyntaxWalkTree.node_named(child) || recovery_kind(child, "lifetime") ||
                        recovery_kind(child, "use_bounds") { continue }
                     if head.is_some() { return .None }
                     head = .Some(child)
@@ -61,8 +52,7 @@ priv fn rs_bound_clause(s: ItemSink, source: [u8], clause: TSNode, self_ty: str)
 needs { SyntaxWalkTree, ItemOutput } {
     let bound: RsBound = .Unbound
     for child in item_children(s, clause) {
-        let named = child
-        if !SyntaxWalkTree.node_named(move named) { continue }
+        if !SyntaxWalkTree.node_named(child) { continue }
         match complexity_child_kind(child) {
             "lifetime" | "use_bounds" | "removed_trait_bound" => continue,
             _ => (),
@@ -88,8 +78,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         parent = cpp_parent(parent)
     }
     let bounds = Map.new<str, RsBound>()
-    loop {
-        let owner = owners.pop() catch { std.NotFound { .. } => break, }
+    while (try owners.pop()).ok() is .Some(owner) {
         for param in item_children(s, cpp_field(owner, "type_parameters")) {
             if !recovery_kind(param, "type_parameter") { continue }
             let name = cpp_field(param, "name")
@@ -107,11 +96,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             let clause = cpp_field(predicate, "bounds")
             let next = rs_bound_clause(s, source, clause, self_ty)
             if next is .Unbound || previous == next { continue }
-            if previous is .Unbound {
-                bounds.insert(move name, move next)
-            } else {
-                bounds.insert(move name, .Ambiguous)
-            }
+            bounds.insert(move name, if previous is .Unbound { next } else { .Ambiguous })
         }
     }
     bounds
@@ -142,25 +127,24 @@ needs { SyntaxWalkTree, ItemOutput } {
     }
 }
 
-priv fn rs_record_receiver(mut receivers: RsReceivers, move name: str, move path: Option<str>)
-needs { SyntaxWalkTree, ItemOutput } {
-    if receivers.by_name.lookup_str(name) is .Some(previous) {
-        if previous != path { receivers.by_name.insert(move name, .None) }
+// A name bound to two different paths has none.
+priv fn rs_record_receiver(mut receivers: Map<str, Option<str>>, move name: str, move path: Option<str>) {
+    if receivers.lookup_str(name) is .Some(previous) {
+        if previous != path { receivers.insert(move name, .None) }
     } else {
-        receivers.by_name.insert(move name, move path)
+        receivers.insert(move name, move path)
     }
 }
 
 priv fn rs_record_pattern(s: ItemSink, source: [u8], pattern: TSNode, move path: Option<str>,
-                          mut receivers: RsReceivers) needs { SyntaxWalkTree, ItemOutput } {
+                          mut receivers: Map<str, Option<str>>) needs { SyntaxWalkTree, ItemOutput } {
     if recovery_kind(pattern, "identifier") || recovery_kind(pattern, "self") {
         rs_record_receiver(mut receivers, cpp_text(source, pattern), move path)
         return
     }
     let pending = Vec.new<TSNode>()
     pending.push(pattern)
-    loop {
-        let node = pending.pop() catch { std.NotFound { .. } => break, }
+    while (try pending.pop()).ok() is .Some(node) {
         for child in item_children(s, node) {
             if recovery_kind(child, "identifier") || recovery_kind(child, "self") ||
                recovery_kind(child, "shorthand_field_identifier") {
@@ -172,20 +156,16 @@ priv fn rs_record_pattern(s: ItemSink, source: [u8], pattern: TSNode, move path:
     }
 }
 
-priv fn rs_receivers(s: ItemSink, source: [u8], root: TSNode, self_ty: str) -> RsReceivers
+priv fn rs_receivers(s: ItemSink, source: [u8], root: TSNode, self_ty: str) -> Map<str, Option<str>>
 needs { SyntaxWalkTree, ItemOutput } {
-    let receivers = rs_empty_receivers()
+    let receivers = Map.new<str, Option<str>>()
     let bounds = rs_trait_bounds(s, source, root, self_ty)
     let pending = Vec.new<TSNode>()
     pending.push(root)
-    loop {
-        let node = pending.pop() catch { std.NotFound { .. } => break, }
-        if node.id == 0 { continue }
+    while (try pending.pop()).ok() is .Some(node) {
         let kind = complexity_child_kind(node)
         match kind {
-            "function_item" => {
-                if node.id != root.id { continue }
-            },
+            "function_item" if node.id != root.id => continue,
             "self_parameter" => {
                 if !self_ty.is_empty() {
                     rs_record_receiver(mut receivers, "self", .Some(self_ty.clone()))
@@ -200,16 +180,14 @@ needs { SyntaxWalkTree, ItemOutput } {
             },
             "closure_parameters" => {
                 for child in item_children(s, node) {
-                    let named = child
-                    if SyntaxWalkTree.node_named(move named) && !recovery_kind(child, "parameter") {
+                    if SyntaxWalkTree.node_named(child) && !recovery_kind(child, "parameter") {
                         rs_record_pattern(s, source, child, .None, mut receivers)
                     }
                 }
             },
             _ => (),
         }
-        let anchor = node
-        ItemOutput.reset(s.cursor, move anchor)
+        ItemOutput.reset(s.cursor, node)
         if SyntaxWalkTree.first_child(s.cursor) {
             loop {
                 let child = SyntaxWalkTree.current_node(s.cursor)

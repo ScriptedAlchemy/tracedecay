@@ -1,8 +1,8 @@
 namespace engine
 
 priv fn cross_crate_file(index: CrossIndex, source_path: str, target_path: str) -> Option<str> {
-    let .Some(root) = cross_root(index, source_path) else { return .None }
-    let .Some(other) = cross_root(index, target_path) else { return .None }
+    let .Some(root) = cross_source_root(index.roots, source_path) else { return .None }
+    let .Some(other) = cross_source_root(index.roots, target_path) else { return .None }
     if root != other { return .None }
     let prefix = "$root/"
     if !source_path.starts_with(prefix) || !target_path.starts_with(prefix) { return .None }
@@ -115,10 +115,9 @@ priv fn cross_method(index: CrossIndex, files: [CrossFile], hop: CrossHop, targe
         return cross_walk_matches(index, files, walk, definition)
     }
     if target.file == hop.scope { return true }
-    if cross_named(implementation, hop.name) is .Some(slot) {
+    if cross_named_import(implementation, hop.name) is .Unique(slot) {
         let row = implementation.imports[slot]
-        return row.relative && cross_project_matches(index, files, hop.origin, target.file,
-                                                     implementation.path, row, definition, "")
+        return row.relative && cross_project_matches(index, files, hop.origin, target.file, row, definition)
     }
     for row in implementation.imports {
         if !row.relative || !row.glob { continue }

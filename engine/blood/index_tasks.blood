@@ -96,10 +96,7 @@ priv fn run_lane_group(lanes: u64, next: Atomic<u64>, stopped: Atomic<bool>, fai
 needs { IndexTaskHost, std.tasks.Tasks }
 {
     let exits = std.tasks.run_workers(lanes, { _ => run_index_lane(next, stopped, failure, work) })
-    for exit in exits {
-        if exit == .Failed { return false }
-    }
-    true
+    exits.all({ exit => exit != .Failed })
 }
 
 priv fn run_index_lanes(lanes: u64, next: Atomic<u64>, stopped: Atomic<bool>, failure: Mutex<IndexFailure>, work: IndexUnits) -> bool
@@ -110,10 +107,7 @@ needs { IndexTaskHost, std.tasks.Tasks }
     let finished = std.tasks.run_workers(groups, { group =>
         run_lane_group(lanes_in_group(lanes, group), next, stopped, failure, work)
     })
-    for complete in finished {
-        if !complete { return false }
-    }
-    true
+    finished.all({ complete => complete })
 }
 
 // Every lane joins before this returns, so the host may lend stack values.

@@ -13,10 +13,10 @@ priv enum GoToken {
 // Each triple ends a type (tag 0) or
 // supplies the token kind and the two UTF-8 end offsets in the shared text.
 priv fn go_token_rows(types: Vec<Vec<GoToken>>, mut text: str, mut rows: Vec<u32>) -> bool {
-    for i in 0..types.len() {
-        for j in 0..types[i].len() {
+    for tokens in types {
+        for token in tokens {
             let middle: u64 = 0
-            match types[i][j] {
+            match token {
                 .Text(value) => { rows.push(1); text.push(value) },
                 .Local(value) => { rows.push(2); text.push(value) },
                 .Qualified(package, name) => {
@@ -37,20 +37,18 @@ priv fn go_token_rows(types: Vec<Vec<GoToken>>, mut text: str, mut rows: Vec<u32
     true
 }
 
-priv fn go_evidence(s: ItemSink, site: TSNode, kind: u32, name: str, receiver: str, generic: bool,
+priv fn go_evidence(site: TSNode, kind: u32, name: str, receiver: str, generic: bool,
                     params: Vec<Vec<GoToken>>, results: Vec<Vec<GoToken>>) -> bool needs { ItemOutput } {
     if params.len() > std.u32.MAX.to_u64() { return false }
     let rows = Vec.new<u32>()
     let text = ""
-    let flags = if generic { 1u32 } else { 0u32 }
     go_token_rows(params, mut text, mut rows) && go_token_rows(results, mut text, mut rows) &&
-        ItemOutput.send(kind, flags, params.len().to_u32(), [site],
+        ItemOutput.send(kind, item_flag(generic), params.len().to_u32(), [site],
                         name, receiver, text, "", rows) == 1
 }
 
-priv fn go_embedding(s: ItemSink, site: TSNode, kind: u32, move tokens: Vec<GoToken>) -> bool
-needs { ItemOutput } {
+priv fn go_embedding(site: TSNode, kind: u32, move tokens: Vec<GoToken>) -> bool needs { ItemOutput } {
     let types = Vec.new<Vec<GoToken>>()
     types.push(move tokens)
-    go_evidence(s, site, kind, "", "", false, types, Vec.new<Vec<GoToken>>())
+    go_evidence(site, kind, "", "", false, types, Vec.new<Vec<GoToken>>())
 }

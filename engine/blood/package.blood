@@ -13,5 +13,5 @@ Package {
         "ts_node_symbol", "ts_node_descendant_for_byte_range", "ts_node_child_with_descendant",
         "ts_node_parent", "ts_node_prev_sibling", "ts_node_next_sibling",
         "ts_node_prev_named_sibling", "ts_node_next_named_sibling",
-        "@indirect", "fma", "log1p", "pow", "round"] }
+        "@indirect", "log1p", "pow"] }
 }

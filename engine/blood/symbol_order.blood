@@ -11,71 +11,6 @@ priv const SYMBOL_ORDER_REFUSED: u32 = 0
 priv const SYMBOL_ORDERED: u32 = 1
 priv const SYMBOL_DUPLICATE_OCCURRENCE: u32 = 2
 
-// Equal keys keep their arrival order, so each run of one key starts with the
-// row that was observed first. A comparison answers 1, 2 or 3 for less,
-// greater or equal.
-priv fn ordinal_key(a: u64, b: u64, compare: (u64, u64) -> u32) -> u32 {
-    match compare(a, b) {
-        1 => 1,
-        2 => 2,
-        3 => if a < b { 1 } else if a > b { 2 } else { 3 },
-        _ => 0,
-    }
-}
-
-priv fn swap_rows(mut rows: [u64], a: u64, b: u64) {
-    let held = rows[a]
-    rows[a] = rows[b]
-    rows[b] = held
-}
-
-// A max-heap over ordinals sorts ascending at the end without a scratch
-// allocation. Invalid comparisons leave the table untouched.
-priv fn sift_down(mut order: [u64], start: u64, end: u64,
-                  compare: (u64, u64) -> u32) -> bool {
-    let root = start
-    while root * 2 + 1 < end {
-        let child = root * 2 + 1
-        let chosen = root
-        let first = ordinal_key(order[chosen], order[child], compare)
-        if first == 0 { return false }
-        if first == 1 { chosen = child }
-        if child + 1 < end {
-            let second = ordinal_key(order[chosen], order[child + 1], compare)
-            if second == 0 { return false }
-            if second == 1 { chosen = child + 1 }
-        }
-        if chosen == root { return true }
-        swap_rows(mut order, root, chosen)
-        root = chosen
-    }
-    true
-}
-
-priv fn sort_ordinals(move order: Vec<u64>,
-                      compare: (u64, u64) -> u32) -> Option<Vec<u64>> {
-    let count = order.len()
-    if count < 2 { return .Some(move order) }
-    let start = count / 2
-    while start > 0 {
-        start -= 1
-        if !sift_down(mut order, start, count, compare) { return .None }
-    }
-    let end = count
-    while end > 1 {
-        end -= 1
-        swap_rows(mut order, 0, end)
-        if !sift_down(mut order, 0, end, compare) { return .None }
-    }
-    .Some(move order)
-}
-
-priv fn ordinal_order(count: u64, compare: (u64, u64) -> u32) -> Option<Vec<u64>> {
-    let order = Vec.with_capacity<u64>(count)
-    for i in 0..count { order.push(i) }
-    sort_ordinals(move order, compare)
-}
-
 // `order[i]` names the old position that belongs at `i`. Chase the cycles
 // directly, consuming the temporary permutation instead of copying rows.
 priv fn apply_order(mut order: [u64], swap: (u64, u64) -> bool) -> bool {
@@ -92,9 +27,21 @@ priv fn apply_order(mut order: [u64], swap: (u64, u64) -> bool) -> bool {
     true
 }
 
+// A comparison answers 1, 2 or 3 for less, greater or equal. The ordinals are
+// the only charged scratch, so they sort in place.
 priv fn order_symbol_rows(count: u64, compare: (u64, u64) -> u32, swap: (u64, u64) -> bool) -> u32 {
     if count < 2 { return SYMBOL_ORDERED }
-    let .Some(order) = ordinal_order(count, compare) else { return SYMBOL_ORDER_REFUSED }
+    let order = Vec.with_capacity<u64>(count)
+    for i in 0..count { order.push(i) }
+    let refusal = Stop.Refused
+    order.sort_unstable_by({ a, b =>
+        match compare(a, b) {
+            1 => .Less,
+            2 => .Greater,
+            3 => .Equal,
+            _ => fail refusal,
+        }
+    }) catch { Stop.Refused => return SYMBOL_ORDER_REFUSED }
     for i in 1..count {
         match compare(order[i - 1], order[i]) {
             1 => {},

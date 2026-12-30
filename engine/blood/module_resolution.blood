@@ -1,12 +1,8 @@
 namespace engine
 
 priv fn module_parent(path: str) -> str {
-    let end = path.len()
-    while end > 0 {
-        end -= 1
-        if path.byte(end) == '/' { return path[0..end].clone() }
-    }
-    ""
+    let slash = std.text.rfind(path, "/") catch { std.NotFound { .. } => return "", }
+    path[0..slash].clone()
 }
 
 priv fn module_join(base: str, relative: str) -> str {
@@ -31,8 +27,24 @@ priv fn module_join(base: str, relative: str) -> str {
 @repr(C) @derive(Copy)
 pub struct BindingFact { tag: u64, a: u64, b: u64, c: u64, d: u64, x: u64, y: u64, z: u64 }
 
+// `target` is the file an import names. Only a bound answer has a symbol.
 @repr(C) @derive(Copy)
 pub struct BindingAnswer { status: u64, target: u64, file: u64, symbol: u64 }
+
+// The host reads an unbound module call as zero and any other miss as three.
+priv const ANSWER_NONE: u64 = 0
+priv const ANSWER_BOUND: u64 = 1
+priv const ANSWER_MISSING: u64 = 3
+
+priv fn unbound_answer(status: u64, target: u64) -> BindingAnswer {
+    BindingAnswer { status, target, file: std.u64.MAX, symbol: std.u64.MAX }
+}
+
+priv fn bind_answer(mut answer: BindingAnswer, file: u64, symbol: u64) {
+    answer.status = ANSWER_BOUND
+    answer.file = file
+    answer.symbol = symbol
+}
 
 priv fn binding_bytes(count: u64, width: u64) -> u64 {
     if count != 0 && width > std.u64.MAX / count { return std.u64.MAX }
@@ -70,14 +82,14 @@ priv struct ModuleImport {
     relative: bool
 }
 
-priv enum ModuleTarget { Symbol(u64, u64), File(u64), Dir(str), Opaque, External, Unresolved, Interrupted }
-priv struct ModuleDependency { direct: u64, target: ModuleTarget }
+priv enum ModuleTarget { Symbol(u64, u64), File(u64), Dir(str), External, Unresolved, Interrupted }
+// `source` is the file an import names.
+priv struct ModuleDependency { source: u64, target: ModuleTarget }
 
-priv fn module_push(mut map: Map<str, Vec<u64>>, key: str, value: u64) {
-    let existing = map.remove(key)
-    let ids = match move existing { .Some(previous) => previous, .None => Vec.new<u64>() }
-    ids.push(value)
-    map.insert(key.clone(), move ids)
+// A repeated key names nothing.
+priv fn insert_unique<K: std.Eq + std.Hash, V>(mut map: Map<K, Option<V>>, move key: K, move value: V) {
+    let duplicate = map.contains(key)
+    map.insert(move key, if duplicate { .None } else { .Some(move value) })
 }
 
 priv fn module_named(file: ModuleFile, name: str) -> Vec<u64> {
@@ -123,9 +135,8 @@ priv struct ModuleIndex {
 priv fn module_identifier(segment: str) -> bool {
     let end = segment.len()
     if end > 0 && (segment.byte(end - 1) == '?' || segment.byte(end - 1) == '!') { end -= 1 }
-    let body = segment[0..end].clone()
     let first = true
-    for ch in std.text.chars(body) {
+    for ch in std.text.chars(segment[0..end]) {
         let accepted = if first { std.text.is_alphabetic(ch) } else { std.text.is_alphanumeric(ch) }
         if ch != 95 && !accepted { return false }
         first = false
@@ -134,46 +145,27 @@ priv fn module_identifier(segment: str) -> bool {
 }
 
 priv fn module_query(index: ModuleIndex, files: [ModuleFile], file: u64, caller: str, name: str,
-                     row: BindingFact, mut loaded: Option<RubyLoaded>, admit: u64 -> bool) -> Option<ModuleTarget> {
-    if row.y == 0 { return .None }
-    let absolute = files[file].language == 4 && name.starts_with("::")
-    let segments = Vec.new<str>()
-    if files[file].language == 4 {
-        let start = if absolute { 2u64 } else { 0u64 }
-        for part in name[start..name.len()].clone().split(".") {
-            for word in part.split("::") { segments.push(word.clone()) }
-        }
-    } else {
-        for word in name.split(".") { segments.push(word.clone()) }
-    }
-    for segment in segments { if !module_identifier(segment) { return .None } }
-    match files[file].language {
+                     row: BindingFact, mut loaded: Option<Set<u64>>, admit: u64 -> bool) -> ModuleTarget {
+    if row.y == 0 { return .Unresolved }
+    let ruby = files[file].language == 4
+    let absolute = ruby && name.starts_with("::")
+    let path = if absolute { name[2..name.len()].clone() } else { name.clone() }
+    let segments = if ruby { path.replace("::", ".").split(".") } else { path.split(".") }
+    for segment in segments { if !module_identifier(segment) { return .Unresolved } }
+    let target = match files[file].language {
         1 => python_module_call(index.python, files, file, segments, admit),
         2 => go_module_call(index.go, files, file, segments),
         3 => java_module_call(index.java, files, file, segments, row.x),
         _ => ruby_module_call(index.ruby, files, file, caller, absolute, segments, mut loaded, admit),
     }
+    if target is .Symbol(home, ordinal) && !files[home].symbols[ordinal].callable { return .Unresolved }
+    target
 }
 
-priv fn module_answer(files: [ModuleFile], target: Option<ModuleTarget>, direct: u64,
-                      dependency: bool) -> Option<BindingAnswer> {
-    let answer = BindingAnswer { status: 0, target: TS_UNRESOLVED, file: std.u64.MAX, symbol: std.u64.MAX }
-    if dependency {
-        answer.status = 3
-        if direct != std.u64.MAX { answer.target = files[direct].original }
-    }
-    let .Some(result) = target else { return .Some(answer) }
-    match result {
-        .Symbol(file, ordinal) => {
-            if dependency || files[file].symbols[ordinal].callable {
-                answer.status = 1
-                answer.file = files[file].original
-                answer.symbol = ordinal
-            }
-        },
-        .File(file) => {
-            if dependency && direct == std.u64.MAX { answer.target = files[file].original }
-        },
+priv fn module_answer(files: [ModuleFile], target: ModuleTarget, status: u64, source: u64) -> Option<BindingAnswer> {
+    let answer = unbound_answer(status, if source == std.u64.MAX { TS_UNRESOLVED } else { files[source].original })
+    match target {
+        .Symbol(file, ordinal) => bind_answer(mut answer, files[file].original, ordinal),
         .Interrupted => return .None,
         _ => {},
     }
@@ -249,7 +241,7 @@ priv fn module_files(words: [u8], facts: [BindingFact], count: u64, admit: u64 -
             // Package clauses can share a qualified name with a callable.
             let id = files[file].symbols.len()
             if d == "package" || d == "go_package" { files[file].package = .Some(id) }
-            else { module_push(mut files[file].names, c, id) }
+            else { files[file].names.push_entry(c.clone(), id) }
             let callable = relation_mask(d) & RELATION_CALLS != 0
             files[file].symbols.push(ModuleSymbol { occurrence: move a, name: move b,
                 qualified: move c, kind: move d, callable, arity: row.y, variadic: row.z != 0 })
@@ -278,7 +270,7 @@ priv fn module_batch(words: [u8], facts: [BindingFact], mut answers: [BindingAns
     let ordinal = 0u64
     let slot = 0u64
     let at = 0u64
-    let loaded: Option<RubyLoaded> = .None
+    let loaded: Option<Set<u64>> = .None
     for i in 0..facts.len() {
         if i % 64 == 0 && !admit(0) { return 0 }
         let row = facts[i]
@@ -290,10 +282,10 @@ priv fn module_batch(words: [u8], facts: [BindingFact], mut answers: [BindingAns
                 let dependency = if files[file].language == 1 {
                     python_dependency(index.python, files, file, binding, admit)
                 } else {
-                    ModuleDependency { direct: go_import_source(index.go, binding.specifier), target: .Opaque }
+                    ModuleDependency { source: go_import_source(index.go, binding.specifier), target: .Unresolved }
                 }
-                let .Some(answer) = module_answer(files, .Some(dependency.target.clone()), dependency.direct,
-                                                  true) else { return 0 }
+                let .Some(answer) = module_answer(files, dependency.target, ANSWER_MISSING, dependency.source)
+                    else { return 0 }
                 answers[slot] = answer
                 slot += 1
             }
@@ -303,7 +295,7 @@ priv fn module_batch(words: [u8], facts: [BindingFact], mut answers: [BindingAns
             let .Some(caller) = file_word(words, mut at, row.a) else { return 0 }
             let .Some(name) = file_word(words, mut at, row.b) else { return 0 }
             let target = module_query(index, files, file, caller, name, row, mut loaded, admit)
-            let .Some(answer) = module_answer(files, target, std.u64.MAX, false) else { return 0 }
+            let .Some(answer) = module_answer(files, target, ANSWER_NONE, std.u64.MAX) else { return 0 }
             answers[slot] = answer
             slot += 1
         }

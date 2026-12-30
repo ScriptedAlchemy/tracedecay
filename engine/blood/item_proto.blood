@@ -1,32 +1,28 @@
 namespace engine
 
+// A tree that does not match its source can split a character here. Refuse the file.
 priv fn proto_ident(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
     if node.id == 0 { return .Some("<anonymous>") }
     (try std.text.from_utf8_slice(source[cpp_start(node)..cpp_end(node)])).ok()
+}
+
+priv fn proto_name(s: ItemSink, source: [u8], node: TSNode, kind: str) -> Option<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    proto_ident(source, item_child(item_find_child(s, node, [kind.clone()]), "ident"))
 }
 
 priv fn proto_import_name(s: ItemSink, source: [u8], node: TSNode) -> str
 needs { SyntaxWalkTree, ItemOutput } {
     let literal = item_find_child(s, node, ["strLit"])
     if literal.id == 0 { return "<unknown>" }
-    let text = cpp_text(source, literal)
-    let start: u64 = 0
-    let end = text.len()
-    for quote in ["\"", "'"] {
-        while start < end && text.byte(start) == quote.byte(0) { start += 1 }
-        while end > start && text.byte(end - 1) == quote.byte(0) { end -= 1 }
-    }
-    text[start..end].clone()
+    std.text.trim_matches(std.text.trim_matches(cpp_text(source, literal), "\""), "'")
 }
 
 priv fn proto_enum(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["enumName"]), "ident")) else { return false }
-    if !item_emit(s, node, IT_ENUM, IT_SIGNATURE | IT_SCOPE, name, "enum $name", "") {
-        return false
-    }
-    let body = item_find_child(s, node, ["enumBody"])
-    for child in item_children(s, body) {
+    let .Some(name) = proto_name(s, source, node, "enumName") else { return false }
+    if !item_emit(s, node, IT_ENUM, IT_SIGNATURE | IT_SCOPE, name, "enum $name", "") { return false }
+    for child in item_children(s, item_find_child(s, node, ["enumBody"])) {
         if !recovery_kind(child, "enumField") { continue }
         let .Some(variant) = proto_ident(source, item_find_child(s, child, ["ident"])) else { return false }
         let number = item_find_child(s, child, ["intLit"])
@@ -38,57 +34,23 @@ needs { SyntaxWalkTree, ItemOutput } {
     item_close(s, node)
 }
 
-priv struct ProtoMessage {
-    node: TSNode
-    children: Vec<TSNode>
-    next: u64
-}
-
-priv fn proto_open_message(s: ItemSink, source: [u8], node: TSNode,
-                           mut messages: Vec<ProtoMessage>) -> bool
+priv fn proto_message(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["messageName"]), "ident")) else { return false }
-    if !item_emit(s, node, IT_PROTO_MESSAGE, IT_SIGNATURE | IT_SCOPE,
-                  name, "message $name", "") { return false }
-    let body = item_find_child(s, node, ["messageBody"])
-    messages.push(ProtoMessage { node, children: item_children(s, body), next: 0 })
-    true
-}
-
-priv fn proto_messages(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
-    let messages = Vec.new<ProtoMessage>()
-    if !proto_open_message(s, source, node, mut messages) { return false }
-    while !messages.is_empty() {
-        let last = messages.len() - 1
-        let next = messages[last].next
-        if next == messages[last].children.len() {
-            if !item_close(s, messages[last].node) { return false }
-            messages.truncate(last)
-            continue
+    let .Some(name) = proto_name(s, source, node, "messageName") else { return false }
+    if !item_emit(s, node, IT_PROTO_MESSAGE, IT_SIGNATURE | IT_SCOPE, name, "message $name", "") { return false }
+    for child in item_children(s, item_find_child(s, node, ["messageBody"])) {
+        let ok = match complexity_child_kind(child) {
+            "message" => proto_message(s, source, child),
+            "enum" => proto_enum(s, source, child),
+            "field" => proto_field(s, source, child),
+            "oneof" => item_each_child(child) { field =>
+                !recovery_kind(field, "oneofField") || proto_field(s, source, field)
+            },
+            _ => true,
         }
-        let child = messages[last].children[next]
-        messages[last].next += 1
-        match complexity_child_kind(child) {
-            "message" => {
-                if !proto_open_message(s, source, child, mut messages) { return false }
-            },
-            "enum" => {
-                if !proto_enum(s, source, child) { return false }
-            },
-            "field" => {
-                if !proto_field(s, source, child) { return false }
-            },
-            "oneof" => {
-                for field in item_children(s, child) {
-                    if recovery_kind(field, "oneofField") &&
-                       !proto_field(s, source, field) { return false }
-                }
-            },
-            _ => {},
-        }
+        if !ok { return false }
     }
-    true
+    item_close(s, node)
 }
 
 priv fn item_proto(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -98,16 +60,16 @@ needs { SyntaxWalkTree, ItemOutput } {
             let full = item_find_child(s, node, ["fullIdent"])
             let first = item_find_child(s, full, ["ident"])
             let name = if first.id == 0 { "<unknown>" } else { cpp_text(source, first) }
-            item_emit(s, node, IT_PACKAGE, IT_SIGNATURE, name, dart_strip_semicolons(cpp_text(source, node)), "")
+            item_emit(s, node, IT_PACKAGE, IT_SIGNATURE, name, item_strip_semicolons(cpp_text(source, node)), "")
         },
         "import" => {
             let name = proto_import_name(s, source, node)
-            item_emit(s, node, IT_USE, IT_SIGNATURE, name, dart_strip_semicolons(cpp_text(source, node)), "")
+            item_emit(s, node, IT_USE, IT_SIGNATURE, name, item_strip_semicolons(cpp_text(source, node)), "")
         },
-        "message" => proto_messages(s, source, node),
+        "message" => proto_message(s, source, node),
         "enum" => proto_enum(s, source, node),
         "service" => {
-            let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["serviceName"]), "ident")) else { return false }
+            let .Some(name) = proto_name(s, source, node, "serviceName") else { return false }
             if !item_emit(s, node, IT_PROTO_SERVICE, IT_SIGNATURE | IT_SCOPE,
                           name, "service $name", "") { return false }
             for child in item_children(s, node) {

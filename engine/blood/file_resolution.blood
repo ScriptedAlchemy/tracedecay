@@ -35,10 +35,11 @@ priv struct FileImport {
     space: u32
 }
 
+@derive(Copy)
 priv struct FileReceiver {
-    occurrence: str
-    start: u64
-    end: u64
+    input: u64
+    caller: u64
+    span: ModuleSpan
     scoped: bool
 }
 
@@ -98,7 +99,7 @@ priv struct FileBindings {
 
 priv fn file_resolve(language: u32, source: [u8], offsets: [u64], symbols: [FileSymbol],
                      refs: [FileRef], imports: [FileImport], receivers: [FileReceiver],
-                     index: FileCandidates, mut keep: [u8]) -> Option<FileBindings> {
+                     index: FileCandidates, mut results: [BindingResult]) -> Option<FileBindings> {
     let spans = file_spans(source, offsets, refs)
     let imported = file_imports(language, imports)
     let duplicates = file_duplicates(refs)
@@ -106,20 +107,19 @@ priv fn file_resolve(language: u32, source: [u8], offsets: [u64], symbols: [File
     let edges = Vec.new<FileDecision>()
     let retained = Vec.new<FileDecision>()
     let scratch = file_selection()
-    if spans.len() != refs.len() { return .None }
     for input in 0..refs.len() {
         let reference = refs[input]
         if reference.kind == 9 { continue }
         let .Some(caller) = file_caller(index, reference.node) else { continue }
         let from = symbols[caller]
         let exact = spans[input].exact
-        if reference.kind == REFERENCE_CALL && exact is .Some(site) && file_scoped(proofs, caller, site) {
+        if reference.kind == REFERENCE_CALL && exact is .Some(site) &&
+           proofs.scoped.contains(file_site(proofs, caller, REFERENCE_CALL, site)) {
             retained.push(FileDecision { input, caller, target: std.u64.MAX, start: site.start,
                                           end: site.end, member: 0, ambiguous: false })
             continue
         }
-        let bucket = file_bucket(index, reference.name)
-        let candidates = index.buckets[bucket]
+        let candidates = index.buckets[file_bucket(index, reference.name)]
         let decision = file_select(language, symbols, index.groups, candidates, caller, reference,
                                    spans[input].leading_dot, imported, mut scratch)
         if decision == 1 || decision == 2 {
@@ -127,10 +127,9 @@ priv fn file_resolve(language: u32, source: [u8], offsets: [u64], symbols: [File
                is .Some(candidate) { retained.push(candidate) }
             continue
         }
-        if decision != 3 || scratch.keep.len() != candidates.len() { return .None }
         // A dotted self-edge can be suppressed while still covering the exact
         // receiver site. A fallback declaration span never covers another call.
-        if exact is .Some(site) { file_cover(mut proofs, caller, reference.kind, site) }
+        if exact is .Some(site) { proofs.resolved.insert(file_site(proofs, caller, reference.kind, site)) }
         let evidence = exact ?? ModuleSpan { start: from.start, end: from.end }
         for i in 0..candidates.len() {
             if scratch.keep[i] == 0 { continue }
@@ -140,8 +139,7 @@ priv fn file_resolve(language: u32, source: [u8], offsets: [u64], symbols: [File
                                        member: 0, ambiguous: false })
         }
     }
-    let .Some(filtered) = file_filter(proofs, refs, retained, mut keep) else { return .None }
-    .Some(FileBindings { edges: move edges, retained: move filtered })
+    .Some(FileBindings { edges: move edges, retained: file_filter(proofs, refs, retained, receivers, mut results) })
 }
 
 priv fn file_word(text: [u8], mut at: u64, end: u64) -> Option<str> {
@@ -180,7 +178,6 @@ pub fn td_file_resolution(language: u32, source: [u8], offsets: [u64], text: [u8
             signature: move signature, start: row.start, end: row.end, parent: row.parent,
             arity: std.u64.MAX, compatible, variadic: false, constant: row.constant })
     }
-    if path_ends.len() > sites.len() { return 0 }
     let paths = Vec.with_capacity<u32>(path_ends.len())
     for end in path_ends {
         let .Some(path) = file_word(text, mut at, end) else { return 0 }
@@ -201,12 +198,8 @@ pub fn td_file_resolution(language: u32, source: [u8], offsets: [u64], text: [u8
     let index = file_candidates(language, symbols)
     let .Some(receivers) = file_bind_records(text, at, records, index, mut symbols, mut results)
         else { return 0 }
-    let keep = Vec.filled(receivers.rows.len(), 0u8)
-    let .Some(result) = file_resolve(language, source, offsets, symbols, refs, imports, receivers.rows, index, mut keep)
+    let .Some(result) = file_resolve(language, source, offsets, symbols, refs, imports, receivers, index, mut results)
         else { return 0 }
-    for i in 0..keep.len() {
-        if keep[i] == 0 { results[receivers.inputs[i]].symbol = std.u64.MAX }
-    }
     provide { std.Unsafe } {
         provide { FileResolution } {
             FileResolution.finish(finish, context, result.edges, result.retained)

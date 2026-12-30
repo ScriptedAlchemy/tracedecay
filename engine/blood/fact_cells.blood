@@ -35,21 +35,11 @@ priv fn symbol_cells(mut out: TapeList, mut tape: Tape, label: SymbolLabel, anch
     ])
 }
 
-@derive(Copy)
-priv struct RelationCells {
-    source: u64
-    target: u64
-    kind: u64
-    authority: u64
-    start: u32
-    end: u32
-    name: u64
-}
-
-priv fn relation_cells(mut out: TapeList, cells: RelationCells) {
+// A sealed relation, between two named endpoints.
+priv fn relation_cells(mut out: TapeList, words: RelationWords, source: u64, target: u64, row: RelationRecord) {
     put_record(mut out, SHAPE_RELATION, [
-        cells.source, cells.target, cells.kind, cells.authority,
-        number_cell(cells.start), number_cell(cells.end), cells.name,
+        source, target, kind_cell(words, row.kind), authority_cell(words, row.authority),
+        number_cell(row.start.to_u32()), number_cell(row.end.to_u32()), CELL_ABSENT,
     ])
 }
 

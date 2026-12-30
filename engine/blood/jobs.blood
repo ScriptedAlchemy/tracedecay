@@ -9,8 +9,8 @@ priv struct JobControl {
     priv started: u64
 }
 
-priv fn new_job_control() -> u64 needs { std.Unsafe, CancellationMemory } {
-    let address = CancellationMemory.zeroed(1, std.mem.size_of<JobControl>())
+priv fn new_job_control() -> u64 needs { std.Unsafe, IndexMemory } {
+    let address = IndexMemory.zeroed(1, std.mem.size_of<JobControl>())
     if address != 0 {
         std.ffi.MutPtr.from_raw<JobControl>(address).write(JobControl {
             state: CONTROL_RUNNING.to_u64(),
@@ -51,30 +51,26 @@ pub fn checkpoint_job(address: u64, load: u64) -> u32 {
     }
 }
 
-// MAX reports a failed abort listener in the ranking host and must forbid
-// publication. Engine jobs refuse their candidate before settlement instead.
 priv fn complete(claim: u32, elapsed: u64, succeeded: bool) -> u32
 ensures { status => (status == 1) == (claim == 1 && elapsed < 30000 && succeeded) }
 {
-    if elapsed == std.u64.MAX || (claim != 1 && claim != 2) { return 0 }
+    if claim != 1 && claim != 2 { return 0 }
     settle(claim == 1, expired(elapsed), succeeded)
 }
 
 // The compare-exchange linearizes completion before the last clock read.
 // Both engine publication and ranking use this same ordering.
-priv fn finish_control(address: u64, load: u64, cas: u64, succeeded: bool,
-                       elapsed: () -> u64) -> u32 needs { ControlAtomics, std.Unsafe } {
+priv fn finish_control(address: u64, load: u64, cas: u64, succeeded: bool) -> u32
+needs { ControlAtomics, std.Unsafe } {
     if address == 0 { return 0 }
     let claim = claim_with({ => ControlAtomics.load(load, address) },
         { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
-    complete(claim, elapsed(), succeeded)
+    complete(claim, job_elapsed(address), succeeded)
 }
 
 @export("td_finish_ranking")
-pub fn finish_ranking(address: u64, load: u64, cas: u64, clock: u64, control: u64) -> u32 {
+pub fn finish_ranking(address: u64, load: u64, cas: u64) -> u32 {
     provide { std.Unsafe } {
-        provide { ControlAtomics } {
-            finish_control(address, load, cas, true, { => ControlAtomics.elapsed(clock, control) })
-        }
+        provide { ControlAtomics } { finish_control(address, load, cas, true) }
     }
 }

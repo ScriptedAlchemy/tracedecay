@@ -5,9 +5,8 @@ priv fn ts_add_package(mut modules: TsModules, dir: str, settings: [TsSetting]) 
     for setting in settings {
         match setting.kind {
             1 => {
-                let duplicate = modules.named.contains(setting.value)
                 let index = modules.packages.len()
-                modules.named.insert(setting.value.clone(), if duplicate { .None } else { .Some(index) })
+                insert_unique(mut modules.named, setting.value.clone(), index)
             },
             2 => package.entries.push(setting.value.clone()),
             3 | 0 => {
@@ -41,20 +40,20 @@ priv fn ts_resolve_package(modules: TsModules, package: TsPackage, subpath: str)
     for rule in package.exports {
         let .Some(matched) = ts_capture(rule.pattern, key) else { continue }
         for target in rule.targets {
-            let entry = ts_substitute(target, matched)
-            if ts_package_path(modules, package.dir, entry) is .Some(found) { return .Some(found) }
+            if ts_package_path(modules, package.dir, target.replace("*", matched)) is .Some(found) {
+                return .Some(found)
+            }
         }
     }
     if ts_probe(modules, module_join(package.dir, subpath)) is .Some(found) { return .Some(found) }
     ts_probe(modules, module_join(module_join(package.dir, "src"), subpath))
 }
 
-priv fn ts_workspace(modules: TsModules, specifier: str, mut project: bool) -> Option<u64> {
+priv fn ts_workspace(modules: TsModules, specifier: str) -> Option<u64> {
     let end = specifier.len()
     loop {
         let candidate = modules.named.lookup_str(specifier[0..end]) ?? .None
         if candidate is .Some(index) {
-            project = true
             while end < specifier.len() && specifier.byte(end) == '/' { end += 1 }
             return ts_resolve_package(modules, modules.packages[index], specifier[end..specifier.len()])
         }

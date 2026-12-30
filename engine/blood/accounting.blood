@@ -1,19 +1,7 @@
 namespace engine
 
-@derive(Copy, Eq)
-priv enum WalkOutput { Reached, Account }
-
-// Reached declarations include the boundary. Only names with another
-// hop available can explain uses. File nodes still count against the walk.
-priv fn emit_node(output: WalkOutput, key: u64, hop: u32, depth: u32) -> bool {
-    match output {
-        .Reached => key & 1 == 0,
-        .Account => key & 1 == 0 && hop < std.num.max(depth, 1u32),
-    }
-}
-
-@repr(C) @derive(Copy)
-pub struct Mention {
+@derive(Copy)
+priv struct Mention {
     start: u64
     end: u64
     name: u64

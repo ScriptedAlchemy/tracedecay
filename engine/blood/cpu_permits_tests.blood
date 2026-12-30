@@ -32,7 +32,7 @@ test "concurrent holders all finish without exceeding the width" {
         for status in statuses { assert status == CPU_OK }
     }
     assert exceeded.load(.SeqCst) == 0
-    assert end_cpu_budget(handle) == CPU_OK
+    assert close_cpu_budget(handle) == CPU_OK
 }
 
 test "closed and empty handles are stale" {
@@ -40,9 +40,9 @@ test "closed and empty handles are stale" {
     assert cpu_refusal(0) == HANDLE_STALE
     let handle = open_cpu_budget(1)
     let .Ok(permit) = acquire_unit(handle) else { assert false; return }
-    assert end_cpu_budget(handle) == CPU_OK
+    assert close_cpu_budget(handle) == CPU_OK
     assert cpu_refusal(handle) == HANDLE_STALE
-    assert end_cpu_budget(handle) == HANDLE_STALE
+    assert close_cpu_budget(handle) == HANDLE_STALE
     return_cpu_permit(move permit)
 }
 
@@ -56,5 +56,5 @@ test "a unit returned during an abandoned claim is admitted again" {
     std.hot.box_put<Shared<std.sync.Semaphore>>(handle, move owner)
     let .Ok(again) = acquire_unit(handle) else { assert false; return }
     return_cpu_permit(move again)
-    assert end_cpu_budget(handle) == CPU_OK
+    assert close_cpu_budget(handle) == CPU_OK
 }

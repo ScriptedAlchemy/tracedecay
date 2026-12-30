@@ -3,23 +3,15 @@ namespace engine
 priv fn sql_change(s: ItemSink, source: [u8], node: TSNode, tag: str, kind: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let reference = item_child(node, "object_reference")
-    let qualified = if reference.id == 0 { "" }
-        else { item_trim_bytes(source[cpp_start(reference)..cpp_end(reference)]) }
-    let name = if qualified.is_empty() {
-        "<anonymous_${tag}>"
-    } else {
-        let start = qualified.len()
-        while start > 0 && qualified.byte(start - 1) != '.' { start -= 1 }
-        qualified[start..qualified.len()].clone()
-    }
-    let graph_flags = if cpp_start(node) == cpp_end(node) { 0u32 } else { IT_SIGNATURE }
-    item_emit(s, node, kind, graph_flags, name, item_first_line(source, node), "")
+    let qualified = item_trim_bytes(source[cpp_start(reference)..cpp_end(reference)])
+    let start = qualified.rskip_bytes(qualified.len()) { byte => byte != '.' }
+    let name = if qualified.is_empty() { "<anonymous_${tag}>" } else { qualified[start..qualified.len()].clone() }
+    item_emit(s, node, kind, item_spelled(node), name, item_first_line(source, node), "")
 }
 
 priv fn item_sql(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let root = node
-    ItemOutput.reset(s.cursor, move root)
+    ItemOutput.reset(s.cursor, node)
     loop {
         let current = SyntaxWalkTree.current_node(s.cursor)
         let tag = complexity_child_kind(current)
@@ -39,9 +31,6 @@ needs { SyntaxWalkTree, ItemOutput } {
             },
         }
         if current.id == node.id { return true }
-        while !SyntaxWalkTree.next_sibling(s.cursor) {
-            if !SyntaxWalkTree.parent(s.cursor) { return false }
-            if SyntaxWalkTree.current_node(s.cursor).id == node.id { return true }
-        }
+        if !item_advance(s.cursor, node) { return true }
     }
 }

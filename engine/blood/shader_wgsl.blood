@@ -6,11 +6,8 @@ needs { SyntaxWalkTree, ItemOutput } {
     if !item_emit(s, node, IT_STRUCT, IT_SCOPE, name, "", "") { return false }
 
     let body = item_child(node, "struct_body_decl")
-    let count = cpp_count(body)
-    let index: u32 = 0
-    while index < count {
+    for index in 0..cpp_count(body) {
         let member = cpp_child(body, index)
-        index += 1
         if !recovery_kind(member, "struct_member") { continue }
         let ident = item_child(member, "ident")
         if ident.id == 0 { continue }
@@ -30,9 +27,8 @@ needs { SyntaxWalkTree, ItemOutput } {
             let header = item_child(node, "function_header")
             if header.id == 0 { return true }
             let name = item_name(source, item_child(header, "ident"))
-            let signature = shader_signature(source, node, .WgslFunction)
-            let body = item_child(node, "compound_statement")
-            return shader_function(s, source, node, name, signature, "", 3, body)
+            return shader_function(s, source, node, name, shader_signature(source, node, .WgslFunction),
+                                   item_child(node, "compound_statement"), "func_call_statement", IT_RAW)
         },
         "struct_decl" => return wgsl_struct(s, source, node),
         "global_variable_decl" => IT_STATIC,

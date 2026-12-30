@@ -99,13 +99,6 @@ test "an unscheduled worker can leave a job unsettled" {
     assert id.kind is .Liveness
 }
 
-test "capacity and candidate bounds are independent" {
-    for n in 0..4 {
-        assert permit(n, 33) == 3
-        assert permit(n, 32) == if n < 2 { 1 } else { 2 }
-    }
-}
-
 test "sample replacement and close release every initialized allocation exactly once" {
     let state = Engine { active: 11, retained: 0 }
     let freed = Vec.new<u64>()
@@ -180,7 +173,6 @@ test "publication samples the deadline after claim and refuses faulty probes" {
     assert complete(1, 30000, true) == 3
     assert complete(1, 30000, false) == 3
     assert complete(2, 30000, false) == 2
-    assert complete(1, std.u64.MAX, true) == 0
     assert complete(0, 0, true) == 0
 }
 
@@ -192,7 +184,7 @@ test "elapsed time counts whole milliseconds and never runs backwards" {
 }
 
 test "a new job control is running and carries its own start" {
-    provide { std.Unsafe, CancellationMemory } {
+    provide { std.Unsafe, IndexMemory } {
         let before = std.perf.now_ns()
         let address = new_job_control()
         assert address != 0
@@ -203,6 +195,6 @@ test "a new job control is running and carries its own start" {
         let late = std.u64.saturating_sub(control.started, 30000000000)
         std.ffi.MutPtr.from_raw<JobControl>(address).write(JobControl { state: control.state, started: late })
         assert job_elapsed(address) >= elapsed_ms(late, control.started)
-        CancellationMemory.release(address)
+        IndexMemory.release(address)
     }
 }

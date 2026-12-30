@@ -23,64 +23,52 @@ priv fn go_default_package_name(path: str) -> str {
     path[start..end].clone()
 }
 
-priv fn go_import_specs(s: ItemSink, declaration: TSNode) -> Vec<TSNode>
+// A declaration holds its specs directly or in one parenthesized list.
+priv fn go_specs(s: ItemSink, declaration: TSNode, kind: str) -> Vec<TSNode>
 needs { SyntaxWalkTree, ItemOutput } {
+    let list = "${kind}_list"
     let specs = Vec.new<TSNode>()
     for child in item_children(s, declaration) {
-        if recovery_kind(child, "import_spec") {
+        if recovery_kind(child, kind) {
             specs.push(child)
-        } else if recovery_kind(child, "import_spec_list") {
+        } else if recovery_kind(child, list) {
             for spec in item_children(s, child) {
-                if recovery_kind(spec, "import_spec") { specs.push(spec) }
+                if recovery_kind(spec, kind) { specs.push(spec) }
             }
         }
     }
     specs
 }
 
-priv fn go_import_path(source: [u8], literal: TSNode) -> str needs { SyntaxWalkTree } {
-    let start = cpp_start(literal)
-    let end = cpp_end(literal)
-    while start < end && (source[start] == '"' || source[start] == '`') { start += 1 }
-    while end > start && (source[end - 1] == '"' || source[end - 1] == '`') { end -= 1 }
-    std.text.from_utf8_slice(source[start..end]) ?? "<invalid utf8>"
+priv fn go_import_path(source: [u8], spec: TSNode) -> str needs { SyntaxWalkTree } {
+    cpp_text(source, cpp_field(spec, "path")).trim_matches("\"`")
 }
 
 priv fn go_packages(s: ItemSink, source: [u8], document: u64, root: TSNode) -> Set<str>
 needs { SyntaxWalkTree, ItemOutput } {
     let packages = Set.new<str>()
-    if !SyntaxWalkTree.first_child(document) { return packages }
-    loop {
-        let declaration = SyntaxWalkTree.current_node(document)
+    let _ = item_roots(s, document, { declaration =>
         if recovery_kind(declaration, "import_declaration") {
-            for spec in go_import_specs(s, declaration) {
+            for spec in go_specs(s, declaration, "import_spec") {
                 let alias = cpp_field(spec, "name")
-                if alias.id != 0 {
-                    let _ = packages.insert(cpp_text(source, alias))
-                } else {
-                    let path = cpp_field(spec, "path")
-                    if path.id == 0 { continue }
-                    let _ = packages.insert(go_default_package_name(go_import_path(source, path)))
-                }
+                let _ = packages.insert(if alias.id != 0 { cpp_text(source, alias) }
+                                        else { go_default_package_name(go_import_path(source, spec)) })
             }
         }
-        if !SyntaxWalkTree.next_sibling(document) { break }
-    }
-    ItemOutput.reset(document, move root)
+        true
+    })
+    ItemOutput.reset(document, root)
     packages
 }
 
 priv fn go_imports(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    for spec in go_import_specs(s, node) {
-        let signature = item_trim_bytes(source[cpp_start(spec)..cpp_end(spec)])
+    for spec in go_specs(s, node, "import_spec") {
+        let signature = item_text(source, spec)
         let name = std.text.trim_matches(signature, "\"")
-        if !item_emit(s, spec, IT_USE, IT_PRIVATE | IT_SIGNATURE, name, signature, "") ||
-           !item_emit(s, spec, IT_USES, 0, name, "", "") { return false }
+        if !item_import(s, spec, name, signature) { return false }
 
-        let literal = cpp_field(spec, "path")
-        if literal.id == 0 { continue }
-        let path = go_import_path(source, literal)
+        let path = go_import_path(source, spec)
         if path.is_empty() { continue }
         let alias = cpp_field(spec, "name")
         let local = if alias.id == 0 { go_default_package_name(path) } else { cpp_text(source, alias) }

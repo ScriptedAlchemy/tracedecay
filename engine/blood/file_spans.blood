@@ -24,15 +24,9 @@ priv fn file_direct_span(source: [u8], start: u64, reference: FileRef) -> Option
 requires start <= source.len()
 {
     let name = reference.name
-    if reference.path == 3 && reference.kind == REFERENCE_CALL {
-        let member = name.len()
-        while member >= 2 && (name.byte(member - 2) != ':' || name.byte(member - 1) != ':') {
-            member -= 1
-        }
-        if member >= 2 && member < name.len() &&
-           file_token(source, start, name[member..name.len()]) is .Some(span) {
-            return .Some(span)
-        }
+    if reference.path == 3 && reference.kind == REFERENCE_CALL && std.bytes.rfind(name, "::") is .Some(at) &&
+       at + 2 < name.len() && file_token(source, start, name[at + 2..name.len()]) is .Some(span) {
+        return .Some(span)
     }
     if file_token(source, start, name) is .Some(span) { return .Some(span) }
     if reference.path != 1 || (reference.kind != REFERENCE_CALL && reference.kind != 2) {
@@ -40,15 +34,12 @@ requires start <= source.len()
     }
     if source.len() - start > 4 && token_starts(source, start, source.len(), "Self") {
         let next = source[start + 4]
-        if next == ':' || next == '<' || next == '(' || next == ' ' || next == '\t' ||
-           next == '\r' || next == '\n' || next == '/' {
+        if next is ':' | '<' | '(' | ' ' | '\t' | '\r' | '\n' | '/' {
             return .Some(ModuleSpan { start, end: start + 4 })
         }
     }
     let member = name.len()
-    while member > 0 && name.byte(member - 1) != '.' && name.byte(member - 1) != ':' {
-        member -= 1
-    }
+    while member > 0 && !(name.byte(member - 1) is '.' | ':') { member -= 1 }
     if member == 0 { return .None }
     file_token(source, start, name[member..name.len()])
 }
@@ -65,11 +56,8 @@ requires start <= source.len()
         let length = candidate.name.len()
         if length >= shortest || length <= reference.name.len() || candidate.node != reference.node ||
            !candidate.name.ends_with(reference.name) { continue }
-        let prefix = length - reference.name.len()
-        if candidate.name.byte(prefix - 1) != '.' &&
-           !(prefix >= 2 && candidate.name.byte(prefix - 2) == ':' && candidate.name.byte(prefix - 1) == ':') {
-            continue
-        }
+        let path: view str = candidate.name[0..length - reference.name.len()]
+        if !path.ends_with(".") && !path.ends_with("::") { continue }
         if token_starts(source, start, source.len(), candidate.name) { shortest = length }
     }
     if shortest == std.u64.MAX { return .None }

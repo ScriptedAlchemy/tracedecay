@@ -10,43 +10,22 @@ priv const ITEM_ABSENT: u32 = 4294967295
 // Reported to the host, which names each fault in its typed error.
 priv const FAULT_HOST: u32 = 1
 priv const FAULT_SITE: u32 = 2
-priv const FAULT_TYPESCRIPT: u32 = 3
-priv const FAULT_RUST: u32 = 4
-priv const FAULT_GO: u32 = 5
 priv const FAULT_GO_TYPE_LIMIT: u32 = 6
 priv const FAULT_GO_TYPE_OWNER: u32 = 7
-priv const FAULT_GO_SIGNATURE: u32 = 8
 priv const FAULT_GO_METHOD_OWNER: u32 = 9
-priv const FAULT_GO_MANIFEST: u32 = 10
 priv const FAULT_OWNER_INDEX: u32 = 11
-priv const FAULT_END_LINE: u32 = 12
 priv const FAULT_REFERENCE_OFFSET: u32 = 13
-priv const FAULT_DECLARATION_SPAN: u32 = 14
-priv const FAULT_METRICS: u32 = 15
-priv const FAULT_CALL_OWNER: u32 = 16
 priv const FAULT_MODULE: u32 = 17
 priv const FAULT_MODULE_SCOPE: u32 = 18
-priv const FAULT_USE_TARGET: u32 = 19
-priv const FAULT_ARITY_OWNER: u32 = 20
-priv const FAULT_ARITY: u32 = 21
 priv const FAULT_SCOPE_OWNER: u32 = 22
 priv const FAULT_ANNOTATION_OWNER: u32 = 23
 priv const FAULT_ATTRIBUTE_OWNER: u32 = 24
-priv const FAULT_ATTRIBUTE_TARGET: u32 = 25
 priv const FAULT_FILE_SCOPE: u32 = 26
-priv const FAULT_REFERENCE_FLAGS: u32 = 27
 priv const FAULT_REFERENCE_OWNER: u32 = 28
-priv const FAULT_REFERENCE_LINE: u32 = 30
-priv const FAULT_LINE_OVERFLOW: u32 = 31
-priv const FAULT_GLOB: u32 = 32
 priv const FAULT_KIND: u32 = 33
 priv const FAULT_DECLARATION_FLAGS: u32 = 34
-priv const FAULT_VISIBILITY: u32 = 36
 priv const FAULT_PARAMETER_OWNER: u32 = 37
-priv const FAULT_FILE_PARENT: u32 = 38
 priv const FAULT_UNCLOSED_SCOPE: u32 = 39
-priv const FAULT_DECLARATION_INDEX: u32 = 40
-priv const FAULT_MACRO_BODY: u32 = 41
 priv const FAULT_TEXT: u32 = 42
 priv const FAULT_CALLEE: u32 = 43
 
@@ -97,8 +76,6 @@ priv struct ItemNode {
     kind: u32
     id_line: u32
     id_column: u32
-    // An export list has no name of its own, so its text identifies it.
-    by_signature: bool
     line: u32
     attrs: u32
     end: u32
@@ -132,11 +109,10 @@ extern service ItemHost {
 }
 
 priv fn item_graph(path: str, dialect: u32, tree: u64) -> ItemGraph {
-    let scopes = Vec.new<ItemScope>()
-    scopes.push(ItemScope { owner: 0, outer: 0 })
-    let prefix = Vec.new<u8>()
-    item_append(mut prefix, path)
-    ItemGraph { facts: file_facts(), properties: 0, dialect, tree, embedded: Set.new<u64>(), path: path.clone(), scopes, prefix, latest: 0, module: .None, fault: 0 }
+    ItemGraph {
+        facts: file_facts(), properties: 0, dialect, tree, embedded: Set.new<u64>(), path: path.clone(),
+        scopes: [ItemScope { owner: 0, outer: 0 }], prefix: std.bytes.of_str(path), latest: 0, module: .None, fault: 0,
+    }
 }
 
 // Tree-sitter dereferences both pointers of a node, so its tree must be alive.
@@ -154,11 +130,7 @@ priv fn item_accept(mut g: ItemGraph, e: ItemEvent, source: [u8], text: [u8], si
     }
     g.fault = item_event(mut g, e, source, name, signature, extra, suffix, tokens)
     if g.fault != 0 { return 0 }
-    if (g.dialect == 47 || g.dialect == 48) && item_declares(e.kind) {
-        if g.latest == 0 { g.fault = FAULT_DECLARATION_INDEX }
-        return g.latest
-    }
-    1
+    if (g.dialect == 47 || g.dialect == 48) && item_declares(e.kind) { g.latest } else { 1 }
 }
 
 priv fn item_declares(kind: u32) -> bool {
@@ -174,15 +146,11 @@ priv fn item_declares(kind: u32) -> bool {
 
 priv fn item_parent(g: ItemGraph) -> u32 { g.scopes[g.scopes.len() - 1].owner }
 
-priv fn item_append(mut out: Vec<u8>, text: [u8]) {
-    for byte in text { out.push(byte) }
-}
-
 priv fn item_join(prefix: [u8], name: str) -> Vec<u8> {
     let out = Vec.with_capacity<u8>(prefix.len() + 2 + name.len())
-    item_append(mut out, prefix)
-    item_append(mut out, "::")
-    item_append(mut out, name)
+    out.push_bytes(prefix)
+    out.push_bytes("::")
+    out.push_bytes(name)
     out
 }
 
@@ -203,8 +171,8 @@ priv fn item_scope_name(g: ItemGraph) -> str fails { std.Malformed } {
 priv fn item_enter(mut g: ItemGraph, owner: u32, name: str) {
     let outer = g.prefix.len()
     g.scopes.push(ItemScope { owner, outer })
-    item_append(mut g.prefix, "::")
-    item_append(mut g.prefix, name)
+    g.prefix.push_bytes("::")
+    g.prefix.push_bytes(name)
 }
 
 // False at the file scope, which stays open.
@@ -218,13 +186,11 @@ priv fn item_leave(mut g: ItemGraph) -> bool {
 }
 
 priv fn item_start(node: TSNode) -> TSPoint needs { SyntaxWalkTree } {
-    let current = node
-    SyntaxWalkTree.node_start_point(move current)
+    SyntaxWalkTree.node_start_point(node)
 }
 
 priv fn item_end(node: TSNode) -> TSPoint needs { SyntaxWalkTree } {
-    let current = node
-    SyntaxWalkTree.node_end_point(move current)
+    SyntaxWalkTree.node_end_point(node)
 }
 
 // Whether only blanks precede this offset on its line.
@@ -253,7 +219,7 @@ priv fn item_node(source: [u8], node: TSNode, kind: u32) -> ItemNode needs { Syn
     let start = item_start(node)
     let end = item_end(node)
     ItemNode {
-        kind, id_line: start.row, id_column: item_id_column(source, node), by_signature: false,
+        kind, id_line: start.row, id_column: item_id_column(source, node),
         line: start.row, attrs: start.row, end: end.row, column: start.column, end_column: end.column,
         visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
     }
@@ -275,7 +241,7 @@ needs { SyntaxWalkTree, ItemHost } {
     if last > 0 && std.bytes.ends_with(source, "\n") { last -= 1 }
     if last > std.u32.MAX.to_u64() { return false }
     let file = ItemNode {
-        kind: IT_FILE_ROOT, id_line: 0, id_column: ITEM_ABSENT, by_signature: false,
+        kind: IT_FILE_ROOT, id_line: 0, id_column: ITEM_ABSENT,
         line: 0, attrs: 0, end: last.to_u32(), column: 0, end_column: 0,
         visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
     }
@@ -386,7 +352,6 @@ test "only declaration events yield an owner ordinal" {
 }
 
 priv fn complexity_child_kind(node: TSNode) -> str needs { SyntaxWalkTree } {
-    let current = node
-    let .Some(kind) = SyntaxWalkTree.node_type(move current) else { return "" }
+    let .Some(kind) = SyntaxWalkTree.node_type(node) else { return "" }
     kind.to_str() ?? ""
 }

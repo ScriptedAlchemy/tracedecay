@@ -6,16 +6,14 @@ namespace engine
 priv enum CaptureResult { Changed, Identical, Stale, Unread }
 
 // Only these languages have an import statement worth a parse of its own.
-priv fn holds_imports(language: [u8], text: [u8]) -> bool {
+@export("td_holds_imports")
+pub fn holds_imports(language: [u8], text: [u8]) -> bool {
     let parsed = match std.text.from_utf8_slice(language) ?? "" {
         "typescript" | "tsx" | "javascript" | "python" => true,
         _ => false,
     }
     parsed && std.bytes.find(text, 0, text.len(), b"import") < text.len()
 }
-
-@export("td_holds_imports")
-pub fn td_holds_imports(language: [u8], text: [u8]) -> bool { holds_imports(language, text) }
 
 priv fn identify_source(mut file: SourceFile, repository: [u8], language: [u8], statements: [ModuleSpan]) {
     let c = canonical()
@@ -60,9 +58,9 @@ pub fn td_capture_source(file: u64, position: u32, prior: u64, repository: [u8],
     let result = capture_source(file, prior, repository, language, statements)
     if result == .Stale { return 3 }
     if result == .Unread { return 4 }
-    let rank = std.hot.with_box<SourceFile, u32>(file, { row => if row.ranked { row.rank } else { position } })
-    let retained = std.hot.with_box<SourceFile, bool>(file, { row => row.kind == SOURCE_RETAINED })
-    let held = if retained { prior } else { file }
+    let (held, rank) = std.hot.with_box<SourceFile, (u64, u32)>(file, { row =>
+        (if row.kind == SOURCE_RETAINED { prior } else { file }, if row.ranked { row.rank } else { position })
+    })
     hold_source(held)
     provide { std.Unsafe } {
         provide { SourceHost } { captured[0] = lend_source(held, rank, address) }

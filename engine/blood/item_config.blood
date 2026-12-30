@@ -6,12 +6,8 @@ priv const PACKAGE_EXPORTS_BYTES: u64 = 256 * 1024
 priv fn config_pair(s: ItemSink, source: [u8], pair: TSNode, name: str, whole_limit: u64) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let start = cpp_start(pair)
-    let stop = cpp_end(pair)
-    let end = stop
-    if stop - start > whole_limit {
-        end = std.bytes.find_byte(source, start, stop, '\n')
-        if end < stop && end > start && source[end - 1] == '\r' { end -= 1 }
-    }
+    let end = cpp_end(pair)
+    if end - start > whole_limit { end = item_line_end(source, pair) }
     let signature = std.text.from_utf8_slice(source[start..end]) catch { std.Malformed { .. } => return false }
     item_emit(s, pair, IT_CONST, IT_SIGNATURE, name, signature, "")
 }
@@ -46,17 +42,13 @@ needs { SyntaxWalkTree, ItemOutput } {
 // Leave the cursor on the pair or table so the caller can stream its siblings.
 priv fn toml_key(cursor: u64) -> Option<TSNode> needs { SyntaxWalkTree } {
     if !SyntaxWalkTree.first_child(cursor) { return .None }
-    let key: Option<TSNode> = .None
-    loop {
+    let key: Option<TSNode> = loop {
         let child = SyntaxWalkTree.current_node(cursor)
         match complexity_child_kind(child) {
-            "bare_key" | "dotted_key" | "quoted_key" => {
-                key = .Some(child)
-                break
-            },
+            "bare_key" | "dotted_key" | "quoted_key" => break .Some(child),
             _ => (),
         }
-        if !SyntaxWalkTree.next_sibling(cursor) { break }
+        if !SyntaxWalkTree.next_sibling(cursor) { break .None }
     }
     let _ = SyntaxWalkTree.parent(cursor)
     key

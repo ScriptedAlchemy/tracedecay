@@ -50,7 +50,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         "defprotocol" | "defrecord" | "deftype" | "definterface" => IT_CLASS,
         "require" | "use" | "import" => {
             return item_emit(s, node, IT_USE, IT_PRIVATE | IT_FILE | IT_SIGNATURE,
-                             "require", item_trim(cpp_text(source, node)), "")
+                             "require", item_text(source, node), "")
         },
         _ => return clojure_children(s, source),
     }
@@ -59,18 +59,11 @@ needs { SyntaxWalkTree, ItemOutput } {
     if second.id == 0 { return true }
     let name = cpp_text(source, second)
     if kind == IT_MODULE {
-        if !item_emit(s, node, kind, IT_FILE | IT_SCOPE, name, "", "") { return false }
-        if !clojure_children(s, source) { return false }
-        return item_close(s, node)
+        return item_emit(s, node, kind, IT_FILE | IT_SCOPE, name, "", "") &&
+            clojure_children(s, source) && item_close(s, node)
     }
-
-    let signature = item_first_line(source, node)
-    if kind == IT_CONST || kind == IT_CLASS {
-        return item_emit(s, node, kind, IT_SIGNATURE, name, signature, "")
-    }
-    let flags = IT_SIGNATURE
-    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
-    clojure_calls(s, source, 2)
+    item_emit(s, node, kind, IT_SIGNATURE, name, item_first_line(source, node), "") &&
+        (kind == IT_CONST || kind == IT_CLASS || clojure_calls(s, source, 2))
 }
 
 test "Clojure call references exclude binding forms but include type and import forms" {

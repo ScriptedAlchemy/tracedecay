@@ -9,7 +9,7 @@ priv struct TsModules {
     mappings: Vec<TsMapping>
 }
 
-priv struct TsMapping { dir: str, source: str, output: str, ordinal: u64 }
+priv struct TsMapping { dir: str, source: str, output: str }
 priv struct TsPackage { dir: str, entries: Vec<str>, exports: Vec<TsPattern> }
 priv struct TsPattern { pattern: str, targets: Vec<str> }
 priv struct TsConfig { parents: Vec<str>, aliases: Vec<TsPattern>, base: Option<str> }
@@ -21,7 +21,7 @@ pub struct TsUnit { index: u64, kind: u64, path: u64, values: u64 }
 @repr(C) @derive(Copy)
 pub struct TsValue { kind: u64, key: u64, value: u64 }
 
-priv const TS_EXTERNAL: u64 = std.u64.MAX
+// No project file provides the module.
 priv const TS_UNRESOLVED: u64 = std.u64.MAX - 1
 
 priv fn ts_modules() -> TsModules {
@@ -42,10 +42,6 @@ priv fn ts_capture(pattern: str, value: str) -> Option<str> {
     .Some(captured.to_owned())
 }
 
-priv fn ts_substitute(target: str, matched: str) -> str {
-    target.replace("*", matched)
-}
-
 priv fn ts_mapping_path(dir: str, path: str) -> str {
     let start = 0u64
     while start + 2 <= path.len() && path.byte(start) == '.' && path.byte(start + 1) == '/' {
@@ -56,9 +52,8 @@ priv fn ts_mapping_path(dir: str, path: str) -> str {
 }
 
 priv fn ts_add_mapping(mut modules: TsModules, dir: str, source: str, output: str) {
-    let ordinal = modules.mappings.len()
     modules.mappings.push(TsMapping { dir: dir.clone(), source: ts_mapping_path(dir, source),
-                                     output: ts_mapping_path(dir, output), ordinal })
+                                     output: ts_mapping_path(dir, output) })
 }
 
 priv fn ts_resolve_path(modules: TsModules, path: str, specifier: str) -> u64 {
@@ -69,12 +64,11 @@ priv fn ts_resolve_path(modules: TsModules, path: str, specifier: str) -> u64 {
         if ts_probe(modules, published) is .Some(index) { return index }
         return ts_declared_source(modules, published) ?? TS_UNRESOLVED
     }
-    let project = false
     let config = ts_nearest(modules, dir)
-    if config is .Some(id) && ts_alias(modules, id, specifier, mut project) is .Some(index) { return index }
-    if ts_workspace(modules, specifier, mut project) is .Some(index) { return index }
+    if config is .Some(id) && ts_alias(modules, id, specifier) is .Some(index) { return index }
+    if ts_workspace(modules, specifier) is .Some(index) { return index }
     if config is .Some(id) && ts_base(modules, id, specifier) is .Some(index) { return index }
-    if project { TS_UNRESOLVED } else { TS_EXTERNAL }
+    TS_UNRESOLVED
 }
 
 priv fn ts_register(mut modules: TsModules, file: TsUnit, text: [u8], mut at: u64, values: [TsValue]) -> bool {
@@ -209,10 +203,8 @@ priv fn ts_module_batch(text: [u8], files: [TsUnit], values: [TsValue], words: [
         if !ts_register(mut modules, file, text, mut at, values[first..file.values]) { return 0 }
         first = file.values
     }
-    modules.mappings.sort_by { a, b =>
-        if a.output.len() != b.output.len() { b.output.len().cmp(a.output.len()) }
-        else { a.ordinal.cmp(b.ordinal) }
-    }
+    // The sort is stable, so equally long outputs keep their declaration order.
+    modules.mappings.sort_by { a, b => b.output.len().cmp(a.output.len()) }
     let path = ""
     let resolved = Map.new<str, u64>()
     let query = 0u64
@@ -223,19 +215,14 @@ priv fn ts_module_batch(text: [u8], files: [TsUnit], values: [TsValue], words: [
             let start = if i == 0 { 0 } else { facts[i - 1].d }
             let .Some(name) = file_word(words, mut start, row.a) else { return 0 }
             path = move name
-            resolved = Map.new<str, u64>()
+            resolved.clear()
         }
         if !ts_names_module(row) { continue }
         let start = row.b
         let .Some(specifier) = file_word(words, mut start, row.c) else { return 0 }
-        let end = 0u64
-        while end < specifier.len() && specifier.byte(end) != '?' && specifier.byte(end) != '#' { end += 1 }
-        if end < specifier.len() { specifier = specifier[0..end].clone() }
-        if resolved.lookup_str(specifier) is .Some(target) { answers[query] = target }
-        else {
-            answers[query] = ts_resolve_path(modules, path, specifier)
-            resolved.insert(move specifier, answers[query])
-        }
+        let end = std.bytes.find_byte2(specifier, 0, specifier.len(), '?', '#')
+        let module = specifier[0..end].clone()
+        answers[query] = resolved.get_or_insert_with(module.clone()) { ts_resolve_path(modules, path, module) }
         query += 1
     }
     1

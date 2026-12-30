@@ -51,20 +51,15 @@ priv fn fit_python(source: [u8], mut output: [u8]) -> bool {
     }
     if distinct <= PYTHON_MAX_BLOCKS { return false }
 
-    let selected: u64 = 0
+    let kept: u64 = 0
     let limit: u64 = 0
-    for word in 0..words.len() {
-        let bits = words[word]
-        if bits == 0 { continue }
-        for bit in 0..64 {
-            if bits & (1u64 << bit) == 0 { continue }
-            selected += 1
-            if selected > PYTHON_MAX_BLOCKS {
-                limit = word * 64 + bit
-                break
-            }
+    for width in 0..65_536 {
+        if words[width >> 6] & (1u64 << (width & 63)) == 0 { continue }
+        if kept == PYTHON_MAX_BLOCKS {
+            limit = width
+            break
         }
-        if selected > PYTHON_MAX_BLOCKS { break }
+        kept += 1
     }
     start = 0
     while start < source.len() {

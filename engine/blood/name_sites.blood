@@ -3,16 +3,16 @@ namespace engine
 @derive(Copy)
 priv struct SiteRole {
     tag: u8
-    default_export: bool
-    top: bool
-    root_start: u64
-    root_end: u64
+    default_export: bool = false
+    top: bool = false
+    root_start: u64 = 0
+    root_end: u64 = 0
 }
 
 @derive(Copy)
 priv struct SiteBinding {
-    scope: Option<ModuleSpan>
-    member: Option<SiteRole>
+    scope: Option<ModuleSpan> = .None
+    member: Option<SiteRole> = .None
 }
 
 priv struct SiteOutput {
@@ -21,21 +21,13 @@ priv struct SiteOutput {
     open_import: bool
 }
 
-priv fn site_role(tag: u8) -> SiteRole {
-    SiteRole { tag, default_export: false, top: false, root_start: 0, root_end: 0 }
-}
-
 priv fn site_empty() -> TSNode {
     TSNode { context0: 0, context1: 0, context2: 0, context3: 0, id: 0, tree: 0 }
 }
 
 priv fn site_member(root: TSNode) -> SiteRole needs { SyntaxWalkTree } {
-    let member = site_role(8)
-    if recovery_kind(root, "identifier") {
-        member.root_start = cpp_start(root)
-        member.root_end = cpp_end(root)
-    }
-    member
+    if !recovery_kind(root, "identifier") { return SiteRole { tag: 8 } }
+    SiteRole { tag: 8, root_start: cpp_start(root), root_end: cpp_end(root) }
 }
 
 priv fn site_field(parent: TSNode, field: str, child: TSNode) -> bool needs { SyntaxWalkTree } {
@@ -43,10 +35,7 @@ priv fn site_field(parent: TSNode, field: str, child: TSNode) -> bool needs { Sy
 }
 
 priv fn site_has(node: TSNode, kind: str) -> bool needs { SyntaxWalkTree } {
-    for index in 0..cpp_count(node).to_u64() {
-        if recovery_kind(cpp_child(node, index.to_u32()), kind) { return true }
-    }
-    false
+    item_child(node, kind).id != 0
 }
 
 extern service SiteResults {
@@ -75,7 +64,7 @@ pub fn td_name_sites(cursor: u64, source: [u8], words: [u8], ends: [u64], contex
                 start = end
             }
             if start != words.len() { return 0 }
-            let output = SiteOutput { sites: Vec.new<SourceSite>(), modules: Vec.new<ModuleSpan>(), open_import: false }
+            let output = SiteOutput { sites: [], modules: [], open_import: false }
             if !site_walk(cursor, source, wanted, mut output, context, check) ||
                Graph.check(check, context) != 1 { return 0 }
             SiteResults.finish(finish, context, output.sites, output.modules, output.open_import)

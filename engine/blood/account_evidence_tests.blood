@@ -105,25 +105,21 @@ test "accounting keeps import order within a file and rejects incomplete evidenc
     // An import outside the index still holds its place among the bindings.
     assert rows.len() == 4 && locals.len() == 4
     for file in [0u64, 3u64] {
-        assert account_file(rows, file, { edges, imports =>
-            if edges.len() == 0 && imports.len() == 0 { 1 } else { 0 }
-        })
+        let known = account_file(rows, file)
+        assert known.edges.len() == 0 && known.imports.len() == 0
     }
-    assert !account_file(rows, 2, { _edges, _imports => 0 })
-    assert account_file(rows, 2, { edges, imports =>
-        if edges.len() != 1 || imports.len() != 2 || imports[0].binding != 1 { return 0 }
-        let m = Mention { start: 4, end: 8, name: 0, role: 7, module_path: false,
-            renamed: false, home: false, callable: true, scoped: true, original: false,
-            default_export: false, top: false, related_call: false, related_use: false,
-            unrelated: false, resolved: false, other: false, declared_here: false }
-        if !join_account(mut m, edges, imports, 0, { _id, _name, _slot, _broken => 0 }) || m.resolved { return 0 }
-        m.role = 6
-        if join_account(mut m, edges, imports, 0, { _id, _name, _slot, _broken => 0 }) { return 0 }
-        if !join_account(mut m, edges, imports, 0, { _id, _name, _slot, _broken => 1 }) || m.resolved { return 0 }
-        m.role = 9
-        if !join_account(mut m, edges, imports, 0, { _id, _name, _slot, _broken => 1 }) || !m.resolved { return 0 }
-        1
-    })
+    let known = account_file(rows, 2)
+    assert known.edges.len() == 1 && known.imports.len() == 2 && known.imports[0].binding == 1
+    let m = Mention { start: 4, end: 8, name: 0, role: 7, module_path: false,
+        renamed: false, home: false, callable: true, scoped: true, original: false,
+        default_export: false, top: false, related_call: false, related_use: false,
+        unrelated: false, resolved: false, other: false, declared_here: false }
+    assert join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => 0 }) && !m.resolved
+    m.role = 6
+    assert !join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => 0 })
+    assert join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => 1 }) && !m.resolved
+    m.role = 9
+    assert join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => 1 }) && m.resolved
 }
 
 test "relations skip structure and absent endpoints across batches" {

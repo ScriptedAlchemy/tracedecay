@@ -26,9 +26,6 @@ shareable extern service WordHost {
                            links: [u32], pins: [u64], pending: u64, changed: u64, bytes: u64, words: u64) -> u32;
 }
 
-@derive(Copy)
-priv enum PublishError { Row, File }
-
 // A place names the file that last saw a word, so a repeat in that file adds
 // its evidence to the entry already there.
 @derive(Copy)
@@ -93,16 +90,14 @@ needs { std.Unsafe, LexicalMemory } {
         scan_spelling(mut lane, mut row, text[start..end], evidence)
     }) { return false }
     if !scan_words(text, false, { start, end => scan_spelling(mut lane, mut row, text[start..end], TOKEN_USES) }) { return false }
-    if !whole_modules(path, text, label_scalar, { label => scan_spelling(mut lane, mut row, label, TOKEN_USES) }) { return false }
-    !generated_header(text, label_scalar) || scan_spelling(mut lane, mut row, std.bytes.of_str("generated header"), TOKEN_USES)
+    if !whole_modules(path, text, { label => scan_spelling(mut lane, mut row, label, TOKEN_USES) }) { return false }
+    !generated_header(text) || scan_spelling(mut lane, mut row, std.bytes.of_str("generated header"), TOKEN_USES)
 }
 
 priv fn wide_source(bytes: [u8], little: bool) -> str {
     let units = Vec.new<u16>()
     for i in 1..(bytes.len() / 2) {
-        let a = bytes[i * 2].to_u16()
-        let b = bytes[i * 2 + 1].to_u16()
-        units.push(if little { a | (b << 8) } else { (a << 8) | b })
+        units.push(if little { std.bytes.load_u16_le(bytes, i * 2) } else { std.bytes.load_u16_be(bytes, i * 2) })
     }
     std.utf16.utf16_to_utf8_lossy(units)
 }
@@ -152,7 +147,7 @@ priv fn remap(mut lane: WordLane, numbers: [u32]) {
     lane.places = Vec.new()
     for i in 0..lane.files.len() {
         if !lane.files[i].kept { continue }
-        if translate_words(numbers, mut lane.files[i].words, ID_LIMIT.to_u32()) == 2 {
+        if !translate_words(numbers, mut lane.files[i].words) {
             lane.files[i].kept = false
             lane.files[i].words = Vec.new()
         }
@@ -207,19 +202,11 @@ priv struct WordBatch {
 priv fn gather(files: u64, buffers: [u64], host: RefreshHost) -> Result<WordBatch, u32>
 needs { WordHost, std.tasks.Tasks, std.Unsafe, LexicalMemory }
 {
-    let n = buffers.len()
     let next = Atomic.new(0u64)
-    let lanes = Vec.new<u64>()
-    for i in 0..n { lanes.push(i) }
-    if n == 1 {
-        if read_lane(0, buffers[0], next, files, host) == .Failed { return .Err(0) }
-    } else {
-        let exits = std.tasks.par_map(lanes, { lane =>
-            read_lane(lane, buffers[lane], next, files, host)
-        })
-        for exit in exits {
-            if exit == .Failed { return .Err(0) }
-        }
+    let lanes = Vec.from_fn(buffers.len(), { lane => lane })
+    let exits = std.tasks.par_map(lanes, { lane => read_lane(lane, buffers[lane], next, files, host) })
+    for exit in exits {
+        if exit == .Failed { return .Err(0) }
     }
     let batch = WordBatch { checked: std.num.min(files, next.load(.Relaxed)), words: 0, bytes: 0 }
     let merged = with_vocabulary(host.vocabulary, { mut lex =>
@@ -232,13 +219,8 @@ needs { WordHost, std.tasks.Tasks, std.Unsafe, LexicalMemory }
         1
     })
     if merged != 1 { return .Err(merged) }
-    if n == 1 {
-        if !remap_lane(buffers[0]) { return .Err(0) }
-    } else {
-        let done = std.tasks.par_map(lanes, { lane => remap_lane(buffers[lane]) })
-        for remapped in done {
-            if !remapped { return .Err(0) }
-        }
+    for remapped in std.tasks.par_map(buffers, { handle => remap_lane(handle) }) {
+        if !remapped { return .Err(0) }
     }
     .Ok(move batch)
 }
@@ -255,68 +237,27 @@ priv fn publish_lanes(lanes: [WordLane], put: (LaneFile) -> u32) -> u32 {
     1
 }
 
+// One keeps the file, two and three found no memory for its words or its row.
 // The checkout takes a pin of its own, so a trimmed pool cannot free its words.
-priv fn publish_file(mut pool: WordPool, checkout: u64, file: LaneFile, host: RefreshHost)
-needs { IndexMemory, WordPins, PoolPins, WordMemory, std.Unsafe } fails { PublishError }
+priv fn publish_file(mut pool: WordPool, checkout: u64, file: LaneFile, host: RefreshHost) -> u32
+needs { IndexMemory, WordPins, PoolPins, std.Unsafe }
 {
-    let pin = if file.kept { share_words(mut pool, file.words, host)? ?? 0 } else { 0u64 }
-    if !put_file(checkout, file.row, file.version, pin, host.retain, host.release) { fail .File }
-}
-
-priv struct WordListing {
-    sizes: Vec<u32>
-    left_out: Vec<u32>
-    data: Vec<u32>
-    links: Vec<u32>
-    pins: Vec<u64>
-    pending: u64
-}
-
-// Each row is its kind, size and pin. Kind zero was never reached, and a
-// reached row without a pin is left out of the answers.
-priv fn list_rows(rows: [u64]) -> Option<WordListing> {
-    let listing = WordListing {
-        sizes: Vec.new(), left_out: Vec.new(), data: Vec.new(), links: Vec.new(),
-        pins: Vec.new(), pending: 0
+    let pin = 0u64
+    if file.kept {
+        let .Some(shared) = share_words(mut pool, file.words, host) else { return 2 }
+        pin = shared
     }
-    let files = rows.len() / 3
-    if rows.len() % 3 != 0 || files > std.u32.MAX.to_u64() { return .None }
-    for i in 0..files {
-        let kind = rows[i * 3]
-        let at = i.to_u32()
-        if kind == 0 {
-            listing.pending += 1
-        } else if kind == 2 {
-            listing.data.push(at)
-        } else if kind == 3 {
-            listing.links.push(at)
-        } else if kind != 1 {
-            return .None
-        }
-        if kind != 0 && rows[i * 3 + 2] == 0 { listing.left_out.push(at) }
-        listing.pins.push(rows[i * 3 + 2])
-        listing.sizes.push(std.num.min(rows[i * 3 + 1], std.u32.MAX.to_u64()).to_u32())
-    }
-    .Some(listing)
+    if put_file(checkout, file.row, file.version, pin, host.retain, host.release) { 1 } else { 3 }
 }
 
-// One keeps every row, two and three found no memory for a row or a file.
 priv fn publish_rows(mut pool: WordPool, lanes: [WordLane], checkout: u64, host: RefreshHost) -> u32
-needs { IndexMemory, WordPins, PoolPins, WordMemory, std.Unsafe }
+needs { IndexMemory, WordPins, PoolPins, std.Unsafe }
 {
-    publish_lanes(lanes, { file =>
-        try {
-            publish_file(mut pool, checkout, file, host)?
-            1u32
-        } catch {
-            PublishError.Row => 2u32,
-            PublishError.File => 3u32,
-        }
-    })
+    publish_lanes(lanes, { file => publish_file(mut pool, checkout, file, host) })
 }
 
 priv fn publish_refresh(lanes: [WordLane], keys: [u64], batch: WordBatch, checkout: u64, pool: u64, host: RefreshHost) -> u32
-needs { WordHost, IndexMemory, WordPins, PoolPins, WordMemory, std.Unsafe }
+needs { WordHost, IndexMemory, WordPins, PoolPins, std.Unsafe }
 {
     let bytes = 0u64
     let status = std.hot.try_with_box_mut<WordPool, u32>(pool, { mut pool =>
@@ -327,14 +268,14 @@ needs { WordHost, IndexMemory, WordPins, PoolPins, WordMemory, std.Unsafe }
     if status != 1 { return status }
     let changed = 0u64
     for lane in lanes { changed += lane.files.len() }
-    let .Some(listing) = list_rows(view_files(checkout, keys, batch.checked)) else { return 0 }
+    let listing = list_files(checkout, keys, batch.checked)
     bytes += finish_files(checkout, host.release)
     WordHost.list(host.list, host.context, listing.sizes, listing.left_out, listing.data,
         listing.links, listing.pins, listing.pending, changed, bytes + batch.bytes, batch.words)
 }
 
 priv fn refresh_rows(keys: [u64], available: u64, checkout: u64, pool: u64, host: RefreshHost) -> u32
-needs { WordHost, IndexMemory, WordPins, PoolPins, WordMemory, LexicalMemory, std.Unsafe, std.tasks.Tasks }
+needs { WordHost, IndexMemory, WordPins, PoolPins, LexicalMemory, std.Unsafe, std.tasks.Tasks }
 {
     let files = keys.len()
     let n = width(files, available, WORD_CHUNK)
@@ -366,7 +307,7 @@ needs { WordHost, IndexMemory, WordPins, PoolPins, WordMemory, LexicalMemory, st
 pub fn word_refresh(keys: [u64], available: u64, checkout: u64, pool: u64, host: RefreshHost) -> u32 {
     if available == 0 || checkout == 0 || keys.len() > std.u32.MAX.to_u64() { return 0 }
     provide { std.Unsafe } {
-        provide { WordHost, IndexMemory, WordPins, PoolPins, WordMemory, LexicalMemory, std.tasks.PoolTasks } {
+        provide { WordHost, IndexMemory, WordPins, PoolPins, LexicalMemory, std.tasks.PoolTasks } {
             refresh_rows(keys, available, checkout, pool, host)
         }
     }

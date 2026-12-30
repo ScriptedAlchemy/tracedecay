@@ -4,7 +4,7 @@ priv fn batch_label_name(text: str) -> Option<str> {
     let start: u64 = 0
     while start < text.len() && text.byte(start) == ':' { start += 1 }
     let name = item_trim(text[start..text.len()])
-    if name.is_empty() || (name.len() == 3 && std.text.ascii_lower_str(name) == "eof") { return .None }
+    if name.is_empty() || std.text.eq_ignore_ascii_case(name, "eof") { return .None }
     .Some(name)
 }
 
@@ -34,7 +34,6 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn item_batch(s: ItemSink, source: [u8], children: [TSNode], index: u64) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    if index >= children.len() || children[index].id == 0 { return false }
     let node = children[index]
     let kind = complexity_child_kind(node)
     if kind != "variable_assignment" && kind != "label" { return true }

@@ -9,18 +9,8 @@ pub struct BuildIdentity {
     present: bool
 }
 
-// One observation per snapshot file, in snapshot order. The one-based parent
-// slot names the file a reusable generation holds at the same path.
-@derive(Copy)
-priv struct BuildSource {
-    parent: u64
-    present: bool
-    content: bool
-    occurrence: bool
-    language: bool
-}
-
-// A zero parent asks for extraction. Any other slot shares the parent's file.
+// A zero parent asks for extraction. Any other value is the one-based slot of
+// the file to share from the parent generation.
 @derive(Copy)
 priv struct BuildRow {
     source: u64
@@ -124,33 +114,23 @@ priv fn same_build_text(a: ReportText, b: ReportText) -> bool needs { std.Unsafe
     a.length == b.length && path_order(build_key(a), build_key(b)) == .Equal
 }
 
-// Published parent files are strictly ordered by occurrence. A matching
-// occurrence still needs the same path, content and language.
-priv fn match_source(file: BuildIdentity, parents: [BuildIdentity]) -> BuildSource needs { std.Unsafe } {
-    let fact = BuildSource { parent: 0, present: file.present, content: false, occurrence: false, language: false }
-    if !file.present || parents.len() == 0 { return fact }
+// Published parent files are strictly ordered by occurrence. Only an unchanged
+// file under the same occurrence, path and language keeps its extraction.
+priv fn shared_parent(file: BuildIdentity, parents: [BuildIdentity]) -> u64 needs { std.Unsafe } {
     let key = build_key(file.occurrence)
     let at = std.slice.partition_point(parents, { prior =>
         path_order(build_key(prior.occurrence), key) == .Less
     })
-    if at < parents.len() && same_build_text(file.path, parents[at].path) {
-        fact.parent = at + 1
-        fact.occurrence = same_build_text(file.occurrence, parents[at].occurrence)
-        fact.content = same_build_text(file.content, parents[at].content)
-        fact.language = same_build_text(file.language, parents[at].language)
-    }
-    fact
+    if at < parents.len() && same_build_text(file.occurrence, parents[at].occurrence) &&
+       same_build_text(file.path, parents[at].path) && same_build_text(file.content, parents[at].content) &&
+       same_build_text(file.language, parents[at].language) { at + 1 } else { 0 }
 }
 
-// Only an unchanged file under the same occurrence and language may keep its
-// earlier extraction. Files that are not present never reach a provider.
-priv fn plan_sources(sources: [BuildSource]) -> Vec<BuildRow> {
+// Files that are not present never reach a provider.
+priv fn select_rows(sources: [BuildIdentity], parents: [BuildIdentity]) -> Vec<BuildRow> needs { std.Unsafe } {
     let rows = Vec.with_capacity<BuildRow>(sources.len())
     for i in 0..sources.len() {
-        let file = sources[i]
-        if !file.present { continue }
-        let shared = file.parent != 0 && file.content && file.occurrence && file.language
-        rows.push(BuildRow { source: i, parent: if shared { file.parent } else { 0 } })
+        if sources[i].present { rows.push(BuildRow { source: i, parent: shared_parent(sources[i], parents) }) }
     }
     rows
 }
@@ -162,7 +142,7 @@ priv struct BuildPlan {
 
 priv const BUILD_BATCH: u64 = 128
 
-// The identity and fact batches stay on the stack. Only the parent directory
+// The identity batch stays on the stack. Only the parent directory
 // and one batch of selected rows coexist with the two output buffers.
 priv fn read_plan(count: u64, prior: u64, check: () -> bool,
                   read: (bool, u64, mut [BuildIdentity]) -> bool) -> Option<BuildPlan> needs { std.Unsafe } {
@@ -177,14 +157,11 @@ priv fn read_plan(count: u64, prior: u64, check: () -> bool,
         first += n
     }
     let plan = BuildPlan { rows: Vec.with_capacity<BuildRow>(count), occurrences: Vec.with_capacity<ReportText>(count) }
-    let facts = [BuildSource { parent: 0, present: false, content: false, occurrence: false, language: false }; 128]
     first = 0
     while first < count {
         let n = std.num.min(count - first, BUILD_BATCH)
         if !check() || !read(false, first, mut batch[0..n]) { return .None }
-        for i in 0..n { facts[i] = match_source(batch[i], parents) }
-        let rows = plan_sources(facts[0..n])
-        for row in rows {
+        for row in select_rows(batch[0..n], parents) {
             plan.rows.push(BuildRow { source: first + row.source, parent: row.parent })
             plan.occurrences.push(batch[row.source].occurrence)
         }
@@ -220,8 +197,7 @@ priv fn measure_step(step: BuildStep, ledger: BuildLedger,
 
 priv fn perform(step: BuildStep, ledger: BuildLedger,
                 run: (BuildStep, BuildLedger, mut [BuildCost]) -> bool) -> bool {
-    let cost = [no_cost(); 1]
-    run(step, ledger, mut cost)
+    measure_step(step, ledger, run).is_some()
 }
 
 // Only fresh files enter the worker pool. Their slots are untouched on
@@ -250,11 +226,11 @@ priv fn fill_files(rows: [BuildRow], workers: u64, mut ledger: BuildLedger, mut 
                    run: (BuildStep, BuildLedger, mut [BuildCost]) -> bool) -> bool
 requires workers > 0
 {
-    let start = 0u64
-    while start < rows.len() {
+    while filled < rows.len() {
+        let start = filled
         let end = start + std.num.min(workers, rows.len() - start)
         if !perform(.Check, ledger, run) { return false }
-        let window: BuildStep = .Extract { start: start, end: end, slots: ledger.files + start * HANDLE_BYTES }
+        let window: BuildStep = .Extract { start, end, slots: ledger.files + start * HANDLE_BYTES }
         if !perform(window, ledger, run) { return false }
         filled = end
         for i in start..end {
@@ -264,42 +240,26 @@ requires workers > 0
             ledger.retained = add_charge(ledger.retained, file.retained)
             ledger.symbols += file.symbols
             if !perform(.Charge(ledger.retained), ledger, run) { return false }
-            let accepted: BuildStep = .Commit { slot: slot, completed: i + 1 }
+            let accepted: BuildStep = .Commit { slot, completed: i + 1 }
             if !perform(accepted, ledger, run) { return false }
         }
-        start = end
     }
     true
 }
 
-// Sort borrowed slots first. The table changes only once every comparison
-// has succeeded, so a refusal still leaves each handle in place.
-priv fn arrange_files(address: u64, count: u64, compare: (u64, u64) -> u32,
-                      arrange: (u64, [u64]) -> ()) -> bool {
-    if count == 0 { return true }
+priv fn arrange_files(address: u64, count: u64, compare: (u64, u64) -> Ordering, arrange: (u64, [u64]) -> ()) {
+    if count == 0 { return }
     let slots = Vec.with_capacity<u64>(count)
     for i in 0..count { slots.push(i) }
-    let valid = true
-    slots.sort_by { a, b =>
-        match compare(a, b) {
-            1 => .Less,
-            2 => a.cmp(b),
-            3 => .Greater,
-            _ => {
-                valid = false
-                a.cmp(b)
-            },
-        }
-    }
-    if !valid { return false }
+    slots.sort_by { a, b => compare(a, b) }
     for i in 0..count { slots[i] = address + slots[i] * HANDLE_BYTES }
     arrange(address, slots)
-    true
 }
 
-// Assembly is the only step that takes the file table. Later refusals leave
-// the candidate with its provider, which has never published it.
-priv fn seal_generation(limits: BuildLimits, mut ledger: BuildLedger, mut assembled: bool,
+// Assembly is the only step that takes the file table, which then leaves the
+// ledger. Later refusals leave the candidate with its provider, which has
+// never published it.
+priv fn seal_generation(limits: BuildLimits, mut ledger: BuildLedger,
                         run: (BuildStep, BuildLedger, mut [BuildCost]) -> bool) -> bool {
     if !perform(.Settle, ledger, run) { return false }
     if !perform(.Check, ledger, run) { return false }
@@ -314,7 +274,6 @@ priv fn seal_generation(limits: BuildLimits, mut ledger: BuildLedger, mut assemb
     if !perform(.Index, ledger, run) { return false }
     if !perform(.Check, ledger, run) { return false }
     if !perform(.Assemble, ledger, run) { return false }
-    assembled = true
     ledger.files = 0
     ledger.count = 0
     let .Some(generation) = measure_step(.Weigh, ledger, run) else { return false }
@@ -327,27 +286,24 @@ priv fn seal_generation(limits: BuildLimits, mut ledger: BuildLedger, mut assemb
 
 priv fn build_generation(rows: [BuildRow], limits: BuildLimits, allocate: u64 -> u64,
                          run: (BuildStep, BuildLedger, mut [BuildCost]) -> bool,
-                         compare: (u64, u64) -> u32, arrange: (u64, [u64]) -> (),
+                         compare: (u64, u64) -> Ordering, arrange: (u64, [u64]) -> (),
                          destroy: (u64, u64) -> (), release: u64 -> ()) -> SealResult {
     if limits.workers == 0 || rows.len() > std.i64.MAX.to_u64() / HANDLE_BYTES { return .Invalid }
     let retained = add_charge(limits.snapshot, row_table_bytes(limits.header, rows.len(), HANDLE_BYTES))
-    let ledger = BuildLedger { files: 0, count: rows.len(), retained: retained, symbols: 0 }
+    let ledger = BuildLedger { files: 0, count: rows.len(), retained, symbols: 0 }
     if !perform(.Charge(retained), ledger, run) { return .Incomplete }
-    let address = 0u64
     if rows.len() > 0 {
-        address = allocate(rows.len() * HANDLE_BYTES)
-        if address == 0 { return .Allocation }
+        ledger.files = allocate(rows.len() * HANDLE_BYTES)
+        if ledger.files == 0 { return .Allocation }
     }
-    ledger.files = address
     let filled = 0u64
-    let assembled = false
-    let ready = fill_files(rows, limits.workers, mut ledger, mut filled, run)
-    if ready { ready = arrange_files(address, rows.len(), compare, arrange) }
-    if ready { ready = seal_generation(limits, mut ledger, mut assembled, run) }
-    if ready { return .Ready }
-    if !assembled {
-        if filled > 0 { destroy(address, filled) }
-        if address != 0 { release(address) }
+    if fill_files(rows, limits.workers, mut ledger, mut filled, run) {
+        arrange_files(ledger.files, rows.len(), compare, arrange)
+        if seal_generation(limits, mut ledger, run) { return .Ready }
+    }
+    if ledger.files != 0 {
+        if filled > 0 { destroy(ledger.files, filled) }
+        release(ledger.files)
     }
     .Incomplete
 }
@@ -414,27 +370,13 @@ pub fn materialize_generation(count: u64, prior: u64, limits: BuildLimits, provi
                 { parent, first, mut batch =>
                     Materializer.identities(provider.identities, provider.context, parent, first, mut batch) == 1
                 }) else { return 3 }
-            let status = build_generation(plan.rows, limits,
+            seal_status(build_generation(plan.rows, limits,
                 { size => Bridge.allocate(size) },
                 { step, ledger, mut cost => run_provider(provider, plan.rows, step, ledger, mut cost) },
-                { left, right =>
-                    let a = plan.occurrences[left]
-                    let b = plan.occurrences[right]
-                    match path_order(build_key(a), build_key(b)) {
-                        .Less => 1,
-                        .Equal => 2,
-                        .Greater => 3,
-                    }
-                },
+                { left, right => path_order(build_key(plan.occurrences[left]), build_key(plan.occurrences[right])) },
                 { address, slots => place_files(address, slots) },
                 { address, count => RecordProvider.destroy(provider.destroy, address, count) },
-                { address => Bridge.free(address) })
-            match status {
-                .Ready => 1,
-                .Invalid => 0,
-                .Allocation => 2,
-                .Incomplete => 3,
-            }
+                { address => Bridge.free(address) }))
         }
     }
 }

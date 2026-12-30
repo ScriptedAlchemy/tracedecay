@@ -74,7 +74,12 @@ bool td_node_load(void);
 const void *td_node_values(void);
 napi_status td_node_typed_array(napi_env, const void *, size_t, bool, napi_value *);
 napi_value td_node_error(napi_env env, const char *code, const char *message);
+const char *td_node_type_name(napi_env env, napi_value value);
 void td_node_discard_promise(napi_env env, napi_deferred deferred);
+
+// Blood moves the one-byte state cells that threads share through these.
+uint32_t td_node_load_byte(uint64_t address);
+uint32_t td_node_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired);
 
 // Consumes request on every path. Only run executes on a worker. On the
 // owner thread convert returns 1 to resolve, 2 to reject, or 0 on failure.

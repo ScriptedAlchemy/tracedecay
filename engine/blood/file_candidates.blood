@@ -48,21 +48,12 @@ priv fn file_add_alias(mut index: FileCandidates, symbols: [FileSymbol], row: u6
 
 priv fn file_add_aliases(mut index: FileCandidates, symbols: [FileSymbol], row: u64, alias: str) {
     file_add_alias(mut index, symbols, row, alias)
-    let end = alias.len()
-    let method = false
-    while end >= 2 {
-        if alias.byte(end - 2) == ':' && alias.byte(end - 1) == ':' {
-            if method {
-                let short: view str = alias[end..alias.len()]
-                file_add_alias(mut index, symbols, row, short.to_owned())
-                return
-            }
-            method = true
-            end -= 2
-        } else {
-            end -= 1
-        }
-    }
+    // A path of three or more parts is also known by its last two.
+    let method = std.text.rfind(alias, "::") catch { std.NotFound { .. } => return, }
+    let owner: view str = alias[0..method]
+    let split = std.text.rfind(owner, "::") catch { std.NotFound { .. } => return, }
+    let short: view str = alias[split + 2..alias.len()]
+    file_add_alias(mut index, symbols, row, short.to_owned())
 }
 
 priv fn file_candidates(language: u32, symbols: [FileSymbol]) -> FileCandidates {
@@ -78,8 +69,7 @@ priv fn file_candidates(language: u32, symbols: [FileSymbol]) -> FileCandidates 
     for symbol in symbols {
         let row = index.groups.len()
         index.groups.push(if rust { file_symbol_group(mut ranks, symbol) } else { 0 })
-        let duplicate = index.callers.contains(symbol.node)
-        index.callers.insert(symbol.node.clone(), if duplicate { .None } else { .Some(row) })
+        insert_unique(mut index.callers, symbol.node.clone(), row)
 
         // Only a spelling containing :: can select a file-relative path.
         if !symbol.name.contains("::") {

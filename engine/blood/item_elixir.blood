@@ -21,9 +21,8 @@ priv fn elixir_head(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
     item_child(node, "identifier")
 }
 
-priv fn elixir_argument(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
+priv fn elixir_argument(s: ItemSink, source: [u8], node: TSNode) -> str needs { SyntaxWalkTree, ItemOutput } {
+    for child in item_children(s, node) {
         match complexity_child_kind(child) {
             "arguments" => {
                 let argument = cpp_named(child, 0)
@@ -43,15 +42,8 @@ priv fn elixir_argument(source: [u8], node: TSNode) -> str needs { SyntaxWalkTre
     "?"
 }
 
-priv fn elixir_body(node: TSNode) -> Option<TSNode> needs { SyntaxWalkTree } {
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
-        match complexity_child_kind(child) {
-            "do_block" | "body" => return .Some(child),
-            _ => (),
-        }
-    }
-    .None
+priv fn elixir_body(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree, ItemOutput } {
+    item_find_child(s, node, ["do_block", "body"])
 }
 
 priv fn elixir_call_reference(name: str) -> bool {
@@ -63,10 +55,9 @@ priv fn elixir_call_reference(name: str) -> bool {
 
 priv fn elixir_function(s: ItemSink, source: [u8], node: TSNode, flags: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    if !item_emit(s, node, IT_FUNCTION, flags, elixir_argument(source, node),
+    if !item_emit(s, node, IT_FUNCTION, flags, elixir_argument(s, source, node),
                   item_first_line(source, node), "") { return false }
-    let .Some(body) = elixir_body(node) else { return true }
-    item_walk(s, body, [], { site, kind =>
+    item_walk(s, elixir_body(s, node), [], { site, kind =>
         if kind == "call" {
             let head = elixir_head(site)
             let name = cpp_text(source, head)
@@ -77,10 +68,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn elixir_children(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    for i in 0..cpp_count(node).to_u64() {
-        if !item_elixir(s, source, cpp_child(node, i.to_u32())) { return false }
-    }
-    true
+    item_each_child(node) { child => item_elixir(s, source, child) }
 }
 
 priv fn item_elixir(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -88,23 +76,16 @@ needs { SyntaxWalkTree, ItemOutput } {
     if !recovery_kind(node, "call") { return elixir_children(s, source, node) }
     let form = elixir_form(cpp_text(source, elixir_head(node)))
     match form {
-        .Module => {
-            if !item_emit(s, node, IT_MODULE, IT_SCOPE, elixir_argument(source, node), "", "") {
-                return false
-            }
-            if elixir_body(node) is .Some(body) {
-                if !elixir_children(s, source, body) { return false }
-            }
-            item_close(s, node)
-        },
+        .Module => item_emit(s, node, IT_MODULE, IT_SCOPE, elixir_argument(s, source, node), "", "") &&
+            elixir_children(s, source, elixir_body(s, node)) && item_close(s, node),
         .Function => elixir_function(s, source, node, IT_SIGNATURE),
         .PrivateFunction => elixir_function(s, source, node, IT_SIGNATURE | IT_PRIVATE),
-        .Macro => item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, elixir_argument(source, node),
+        .Macro => item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, elixir_argument(s, source, node),
                             item_first_line(source, node), ""),
         .Struct => item_emit(s, node, IT_CLASS, IT_SIGNATURE | IT_OWNER_NAME, "?",
                              item_first_line(source, node), ""),
         .Use => item_qualified(s, node, IT_USE, IT_PRIVATE | IT_FILE | IT_SIGNATURE,
-                               elixir_argument(source, node), item_trim(cpp_text(source, node)), "", "use"),
+                               elixir_argument(s, source, node), item_text(source, node), "", "use"),
         .Other => elixir_children(s, source, node),
     }
 }

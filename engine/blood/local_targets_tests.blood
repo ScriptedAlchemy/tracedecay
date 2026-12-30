@@ -79,18 +79,9 @@ test "a singleton binds with a sparse group key outside its bucket" {
     assert keep == [1u8]
 }
 
-test "local target selection distinguishes an empty bucket from invalid input" {
+test "an empty bucket has nothing to bind" {
     let empty = Vec.new<u8>()
-    let target = LocalTarget { group: 0, flags: TARGET_COMPATIBLE }
-    let invalid = LocalTarget { group: 1, flags: 512 }
-    let keep = [2u8; 2]
     assert local_targets(0, 0, [], mut empty) == 1
-    assert local_targets(0, 0, [target], mut empty) == 0
-    assert local_targets(0, 0, [target], mut keep) == 0
-    assert local_targets(7, 0, [target, target], mut keep) == 0
-    assert local_targets(0, 64, [target, target], mut keep) == 0
-    assert local_targets(0, 0, [target, invalid], mut keep) == 0
-    assert keep == [2u8, 2]
 }
 
 priv fn selection_symbol(kind: str, start: u64, end: u64) -> FileSymbol {

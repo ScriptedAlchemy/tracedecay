@@ -19,14 +19,12 @@ pub fn indexing_worker_target(total_cores: u64) -> u64 {
 
 priv fn memory_safe_worker_count(available_bytes: u64) -> u64 {
     let headroom = std.num.max(WORKER_HEADROOM_FLOOR, available_bytes / 4)
-    if available_bytes <= headroom { return 0 }
-    (available_bytes - headroom) / WORKER_SCRATCH_BYTES
+    available_bytes.saturating_sub(headroom) / WORKER_SCRATCH_BYTES
 }
 
 @export("td_worker_reservation_bytes")
 pub fn worker_reservation_bytes(workers: u64) -> u64 {
-    if workers > std.u64.MAX / WORKER_SCRATCH_BYTES { return std.u64.MAX }
-    workers * WORKER_SCRATCH_BYTES
+    workers.saturating_mul(WORKER_SCRATCH_BYTES)
 }
 
 @export("td_allocate_index_workers")

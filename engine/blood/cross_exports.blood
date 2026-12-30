@@ -31,14 +31,14 @@ priv fn cross_scope_name(module: str, name: str) -> str {
 
 priv fn cross_export_module(path: str, root: str) -> Option<str> {
     if !path.starts_with("$root/") { return .None }
-    cross_file_module(path[root.len() + 1..path.len()].clone())
+    cross_file_module(path[root.len() + 1..path.len()])
 }
 
 priv fn cross_reexport_visible(index: CrossIndex, row: CrossImport, access_path: str,
                                root: str, module: str) -> bool {
     if row.forwarded { return true }
     if row.scope == 0 { return false }
-    let .Some(access_root) = cross_root(index, access_path) else { return false }
+    let .Some(access_root) = cross_source_root(index.roots, access_path) else { return false }
     if access_root != root { return false }
     if row.scope == 1 { return true }
     let .Some(access) = cross_export_module(access_path, root) else { return false }
@@ -66,7 +66,7 @@ priv fn cross_export_path(index: CrossIndex, path: str, qualified: str) -> Optio
 priv fn cross_bare_chain(index: CrossIndex, files: [CrossFile], path: str, specifier: str,
                          name: str, mut seen: Set<CrossExport>, mut trace: CrossTrace) {
     let end = std.bytes.find(specifier, 0, specifier.len(), "::")
-    let .Some(origin) = cross_crate(index, specifier[0..end].clone()) else {
+    let .Some(origin) = cross_crate(index, specifier[0..end]) else {
         let .Some(qualified) = cross_import_path(index, "self::$specifier", name, path) else { return }
         let .Some(next) = cross_export_path(index, path, qualified) else { return }
         cross_exports(index, files, next.scope, next.scope, next.name, false, mut seen, mut trace)
@@ -92,7 +92,7 @@ priv fn cross_exports(index: CrossIndex, files: [CrossFile], origin: u64, scope:
                       name: str, public_target: bool, mut seen: Set<CrossExport>, mut trace: CrossTrace) {
     if !seen.insert(CrossExport { scope, name: name.clone() }) { return }
     let file = files[scope]
-    let .Some(root) = cross_root(index, file.path) else { return }
+    let .Some(root) = cross_source_root(index.roots, file.path) else { return }
     let .Some(module) = cross_export_module(file.path, root) else { return }
     let qualified = cross_scope_name(module, name)
     trace.hops.push(CrossHop {
@@ -146,7 +146,7 @@ priv fn cross_chain(index: CrossIndex, files: [CrossFile], origin: u64, scope: u
     let trace = cross_trace(access, member)
     let seen = Set.new<CrossExport>()
     cross_exports(index, files, origin, scope, name, public_target, mut seen, mut trace)
-    std.mem.replace(mut trace.hops, Vec.new<CrossHop>())
+    std.mem.take(mut trace.hops)
 }
 
 priv fn cross_chain_matches(index: CrossIndex, files: [CrossFile], chain: [CrossHop],
@@ -167,28 +167,26 @@ priv fn cross_chain_matches(index: CrossIndex, files: [CrossFile], chain: [Cross
     false
 }
 
-priv fn cross_bare_at(index: CrossIndex, files: [CrossFile], access: u64, path: str,
-                      row: CrossImport, target: CrossTarget, member: str) -> bool {
+// `scope` declares the import, and `access` is the file that sees it.
+priv fn cross_bare_matches(index: CrossIndex, files: [CrossFile], access: u64, scope: u64,
+                           row: CrossImport, target: CrossTarget) -> bool {
     let .Some(imported) = row.imported else { return false }
-    let trace = cross_trace(access, member)
+    let trace = cross_trace(access, "")
     let seen = Set.new<CrossExport>()
-    cross_bare_chain(index, files, path, row.specifier, imported, mut seen, mut trace)
+    cross_bare_chain(index, files, files[scope].path, row.specifier, imported, mut seen, mut trace)
     cross_chain_matches(index, files, trace.hops, target)
 }
 
-priv fn cross_bare_matches(index: CrossIndex, files: [CrossFile], access: u64, row: CrossImport,
-                           target: CrossTarget, member: str) -> bool {
-    cross_bare_at(index, files, access, files[access].path, row, target, member)
-}
-
 priv fn cross_project_matches(index: CrossIndex, files: [CrossFile], origin: u64, access: u64,
-                              path: str, row: CrossImport, target: CrossTarget, member: str) -> bool {
+                              row: CrossImport, target: CrossTarget) -> bool {
     let .Some(imported) = row.imported else { return false }
+    let path = files[access].path
     let .Some(qualified) = cross_import_path(index, row.specifier, imported, path) else { return false }
     let file = files[target.file]
-    if cross_crate_matches(index, "$qualified$member", files[origin].path, file.path,
-                           file.symbols[target.symbol]) { return true }
+    if cross_crate_matches(index, qualified, files[origin].path, file.path, file.symbols[target.symbol]) {
+        return true
+    }
     let .Some(next) = cross_export_path(index, path, qualified) else { return false }
-    let chain = cross_chain(index, files, origin, next.scope, access, next.name, member, false)
+    let chain = cross_chain(index, files, origin, next.scope, access, next.name, "", false)
     cross_chain_matches(index, files, chain, target)
 }

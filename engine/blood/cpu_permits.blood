@@ -27,7 +27,8 @@ pub fn open_cpu_budget(width: u64) -> u64 {
 }
 
 // Waiters end within one slice of this. Outstanding permits stay returnable.
-priv fn end_cpu_budget(handle: u64) -> u32 {
+@export("td_cpu_close")
+pub fn close_cpu_budget(handle: u64) -> u32 {
     loop {
         if std.hot.try_box_into_inner<Shared<std.sync.Semaphore>>(handle) is .Some(budget) {
             Shared.release<std.sync.Semaphore>(move budget)
@@ -54,16 +55,10 @@ priv fn acquire_unit(handle: u64) -> Result<CpuPermit, u32> {
                 let admitted = budget.with<std.sync.Semaphore, bool> { permits =>
                     permits.acquire_timeout(1, std.time.nanos(CPU_WAIT_SLICE_NS))
                 }
-                if !admitted {
-                    Shared.release<std.sync.Semaphore>(move budget)
-                    continue
-                }
-                return .Ok(CpuPermit { budget: move budget })
+                if admitted { return .Ok(CpuPermit { budget: move budget }) }
+                Shared.release<std.sync.Semaphore>(move budget)
             },
             .Err(refusal) => return .Err(refusal),
         }
     }
 }
-
-@export("td_cpu_close")
-pub fn close_cpu_budget(handle: u64) -> u32 { end_cpu_budget(handle) }

@@ -56,7 +56,7 @@ test "matching checkpoints each batch and releases its temporary storage" {
     }
 }
 
-test "a reused occurrence still needs the same path, content and language" {
+test "only a present file under the same occurrence, path, content and language is shared" {
     provide { std.Unsafe } {
         let a = c"a"
         let b = c"b"
@@ -65,22 +65,22 @@ test "a reused occurrence still needs the same path, content and language" {
         let left = BuildIdentity { path: second, occurrence: first, content: first, language: first, present: true }
         let right = BuildIdentity { path: first, occurrence: second, content: first, language: first, present: true }
         let parents = [left, right]
-        let rows = plan_sources([match_source(right, parents), match_source(left, parents)])
-        assert rows.len() == 2 && rows[0].parent == 2 && rows[1].parent == 1
-        let earlier = right
-        earlier.occurrence = first
-        let miss = plan_sources([match_source(earlier, [right])])
-        assert miss.len() == 1 && miss[0].parent == 0
-        for field in 0..4 {
-            let changed = right
-            match field {
-                0 => { changed.path = second },
-                1 => { changed.occurrence = first },
-                2 => { changed.content = second },
-                _ => { changed.language = second },
-            }
-            let fresh = plan_sources([match_source(changed, parents)])
-            assert fresh.len() == 1 && fresh[0].parent == 0
+        let absent = left
+        absent.present = false
+        let rows = select_rows([right, absent, left], parents)
+        assert rows.len() == 2 && rows[0].source == 0 && rows[0].parent == 2
+        assert rows[1].source == 2 && rows[1].parent == 1
+        assert shared_parent(right, []) == 0
+        for changes in 0..16 {
+            let file = right
+            if changes & 1 != 0 { file.path = second }
+            if changes & 2 != 0 { file.occurrence = first }
+            if changes & 4 != 0 { file.content = second }
+            if changes & 8 != 0 { file.language = second }
+            // Changing both keys names the other parent, which is unchanged.
+            let expected = if changes == 0 { 2u64 } else if changes == 3 { 1 } else { 0 }
+            assert shared_parent(file, parents) == expected
+            assert shared_parent(file, [right]) == if changes == 0 { 1 } else { 0 }
         }
     }
 }

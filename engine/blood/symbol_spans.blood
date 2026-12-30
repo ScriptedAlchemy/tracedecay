@@ -32,42 +32,28 @@ priv fn cover_symbols(pieces: Vec<SpanPiece>, mut published: [u64], check: () ->
 
 // `order` lists the symbols by occurrence, the order in which a file keeps them.
 priv fn order_occurrences(symbols: [SpanSymbol], mut order: [u64], check: () -> u32) -> u32 needs { std.Unsafe } {
-    let rows = Vec.with_capacity<SourcePath>(symbols.len())
     for i in 0..symbols.len() {
         let id = symbols[i].occurrence
         if id.length == 0 || !valid_report_span(id) { return 0 }
-        rows.push(SourcePath { address: id.address, length: id.length, input: i })
+        order[i] = i
     }
     let refusal = Stop.Refused
     let comparisons = 0u64
-    rows.sort_by({ a, b =>
+    order.sort_by({ a, b =>
         comparisons += 1
         if comparisons % 1024 == 0 && check() == 0 { fail refusal }
-        path_order(a, b)
+        path_order(build_key(symbols[a].occurrence), build_key(symbols[b].occurrence))
     }) catch { Stop.Refused => return 2 }
-    for i in 0..rows.len() { order[i] = rows[i].input }
     1
 }
 
 priv fn symbol_spans(source: [u8], lines: [u64], symbols: [SpanSymbol], stable_members: bool, check: () -> u32,
                      mut published: [u64], mut order: [u64]) -> u32 needs { std.Unsafe } {
     if published.len() != symbols.len() * 2 || order.len() != symbols.len() { return 0 }
-    let spans = Vec.with_capacity<u64>(symbols.len() * 2)
-    let parents = Vec.with_capacity<u64>(symbols.len())
-    for symbol in symbols {
-        spans.push(symbol.start)
-        spans.push(symbol.end)
-        parents.push(symbol.parent)
-    }
     let pieces = Vec.with_capacity<SpanPiece>(symbols.len() * 2)
-    let planned = plan_pieces(source, lines, spans, parents, stable_members, check,
-        { symbol, start, end, gap =>
-            pieces.push(SpanPiece { symbol, start, end, gap })
-            true
-        })
+    let planned = plan_pieces(source, lines, symbols, stable_members, check, mut pieces)
     if planned != 1 { return planned }
-    let folded = fold_pieces(source, mut pieces, check)
-    if folded != 1 { return folded }
+    if !fold_pieces(source, mut pieces, check) { return 2 }
     let covered = cover_symbols(pieces, mut published, check)
     if covered != 1 { return covered }
     order_occurrences(symbols, mut order, check)

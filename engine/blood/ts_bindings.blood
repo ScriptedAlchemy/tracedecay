@@ -32,7 +32,7 @@ priv struct TsImport {
 priv struct TsReturn { name: str, promise: bool }
 priv struct TsReceiver { kind: u64, name: str, target: u64 }
 @derive(Copy)
-priv enum TsOutcome { Bound(u64, u64), External, Missing, ValueMember, Interrupted }
+priv enum TsOutcome { Bound(u64, u64), Missing, Interrupted }
 
 priv fn ts_scope() -> TsScope {
     TsScope { path: "", imports: Vec.new(), symbols: Vec.new(), names: Map.new(),
@@ -56,47 +56,43 @@ priv fn ts_local(scope: TsScope, name: str, kind: u64) -> Option<u64> {
     found
 }
 
-priv fn ts_answer(outcome: TsOutcome, target: u64, receiver: bool, originals: [u64]) -> Option<BindingAnswer> {
-    let answer = BindingAnswer { status: 0, target, file: std.u64.MAX, symbol: std.u64.MAX }
+// The host adds this to either status when a lexical receiver decided the site.
+priv const ANSWER_RECEIVER: u64 = 4
+
+priv fn ts_answer(outcome: TsOutcome, target: u64, originals: [u64]) -> Option<BindingAnswer> {
+    let answer = unbound_answer(ANSWER_MISSING, target)
     match outcome {
-        .Bound(file, symbol) => { answer.status = 1; answer.file = originals[file]; answer.symbol = symbol },
-        .External => answer.status = 2,
-        .Missing => answer.status = 3,
-        .ValueMember => answer.status = 4,
+        .Bound(file, symbol) => bind_answer(mut answer, originals[file], symbol),
+        .Missing => {},
         .Interrupted => return .None,
     }
-    // A lexical receiver shadows a same-named import, even on a miss.
-    if receiver { answer.status += 4 }
     .Some(answer)
 }
 
 priv fn ts_reference(world: [TsScope], file: u64, site: ReferenceSite, name: str,
                      originals: [u64], admit: u64 -> bool) -> Option<BindingAnswer> {
     if world[file].receivers.lookup(site) is .Some(proof) && proof is .Some(receiver) {
-        return ts_answer(ts_resolve_receiver(world, file, receiver, name, admit), TS_UNRESOLVED, true, originals)
+        // A lexical receiver shadows a same-named import, even on a miss.
+        let .Some(answer) = ts_answer(ts_resolve_receiver(world, file, receiver, name, admit), TS_UNRESOLVED, originals)
+            else { return .None }
+        answer.status += ANSWER_RECEIVER
+        return .Some(answer)
     }
-    let absent = BindingAnswer { status: 0, target: TS_UNRESOLVED, file: std.u64.MAX, symbol: std.u64.MAX }
+    let absent = unbound_answer(ANSWER_MISSING, TS_UNRESOLVED)
     if name.contains("::") { return .Some(absent) }
     let dot = std.bytes.find(name, 0, name.len(), ".")
     if dot < name.len() && (site.kind != REFERENCE_CALL || !ts_identifier_path(name)) { return .Some(absent) }
-    let .Some(index) = ts_local(world[file], name[0..dot], site.kind) else { return .Some(absent) }
-    let members: Option<str> = .None
-    if dot < name.len() { members = .Some(name[dot + 1..name.len()].clone()) }
-    ts_answer(ts_resolve_import(world, world[file].imports[index], members, site.kind, admit), TS_UNRESOLVED, false, originals)
+    let .Some(slot) = ts_local(world[file], name[0..dot], site.kind) else { return .Some(absent) }
+    let members: Option<str> = if dot < name.len() { .Some(name[dot + 1..name.len()].clone()) } else { .None }
+    ts_answer(ts_resolve_import(world, world[file].imports[slot], members, site.kind, admit), TS_UNRESOLVED, originals)
 }
 
 priv fn ts_declare(mut scope: TsScope, move symbol: TsSymbol) {
-    let previous = scope.names.remove(symbol.name)
-    let ids = match move previous {
-        .Some(existing) => existing,
-        .None => Vec.new<u64>(),
-    }
-    ids.push(scope.symbols.len())
-    scope.names.insert(symbol.name.clone(), move ids)
+    scope.names.push_entry(symbol.name.clone(), scope.symbols.len())
     scope.symbols.push(move symbol)
 }
 
-priv fn ts_read_scope(mut scope: TsScope, mut ranks: Map<str, u64>, paths: [u64],
+priv fn ts_read_scope(mut scope: TsScope, mut ranks: Map<str, ()>, paths: [u64],
                       mut query: u64, row: BindingFact, words: [u8], mut at: u64) -> bool {
     let .Some(a) = file_word(words, mut at, row.a) else { return false }
     let .Some(b) = file_word(words, mut at, row.b) else { return false }
@@ -121,22 +117,16 @@ priv fn ts_read_scope(mut scope: TsScope, mut ranks: Map<str, u64>, paths: [u64]
         },
         3 | 4 | 5 | 6 => {
             if row.x > row.y || (row.tag == 6 && query >= paths.len()) { return false }
-            let site = ReferenceSite { caller: occurrence_rank(mut ranks, a), kind: REFERENCE_CALL,
+            let site = ReferenceSite { caller: ranks.ensure_str(a, ()), kind: REFERENCE_CALL,
                                        start: row.x, end: row.y }
             let target = TS_UNRESOLVED
             if row.tag == 6 {
                 target = paths[query]
                 query += 1
             }
-            let receiver = TsReceiver { kind: row.tag, name: move b, target }
-            let duplicate = scope.receivers.contains(site)
-            scope.receivers.insert(site, if duplicate { .None } else { .Some(move receiver) })
+            insert_unique(mut scope.receivers, site, TsReceiver { kind: row.tag, name: move b, target })
         },
-        7 => {
-            let duplicate = scope.returns.contains(a)
-            let result = TsReturn { name: move b, promise: row.x != 0 }
-            scope.returns.insert(move a, if duplicate { .None } else { .Some(move result) })
-        },
+        7 => insert_unique(mut scope.returns, move a, TsReturn { name: move b, promise: row.x != 0 }),
         8 => { scope.methods.insert(move a) },
         _ => return false,
     }
@@ -180,12 +170,13 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers
     }
     for i in 0..paths.len() {
         if i % 64 == 0 && !admit(0) { return 0 }
-        if paths[i] >= TS_UNRESOLVED { continue }
+        if paths[i] == TS_UNRESOLVED { continue }
         let .Some(id) = scopes.lookup(paths[i]) else { return 0 }
         paths[i] = id
     }
     let world = Vec.filled(count, ts_scope())
-    let ranks = Map.new<str, u64>()
+    // An occurrence's rank is its position.
+    let ranks = Map.new<str, ()>()
     let next = 0u64
     let query = 0u64
     let at = 0u64
@@ -210,9 +201,9 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers
         let file = next - 1
         if row.tag == 2 && row.x & 32 != 0 {
             let binding = world[file].imports[ordinal]
-            let target = if binding.target >= TS_UNRESOLVED { binding.target } else { originals[binding.target] }
+            let target = if binding.target == TS_UNRESOLVED { TS_UNRESOLVED } else { originals[binding.target] }
             let result = ts_resolve_import(world, binding, .None, TS_EXPORT_USES, admit)
-            let .Some(answer) = ts_answer(result, target, false, originals) else { return 0 }
+            let .Some(answer) = ts_answer(result, target, originals) else { return 0 }
             answers[slot] = answer
             ordinal += 1
             slot += 1
@@ -221,7 +212,7 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers
             let .Some(caller) = file_word(words, mut at, row.a) else { return 0 }
             let .Some(name) = file_word(words, mut at, row.b) else { return 0 }
             if row.x > row.y || row.z > 8 { return 0 }
-            let site = ReferenceSite { caller: ranks.lookup_str(caller) ?? std.u64.MAX,
+            let site = ReferenceSite { caller: ranks.index_of_str_opt(caller) ?? std.u64.MAX,
                                        kind: row.z, start: row.x, end: row.y }
             let .Some(answer) = ts_reference(world, file, site, name,
                                              originals, admit) else { return 0 }

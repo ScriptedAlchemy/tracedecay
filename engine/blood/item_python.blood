@@ -33,10 +33,7 @@ priv fn python_decorators(s: ItemSink, source: [u8], wrapper: TSNode, imports: S
     for site in item_children(s, wrapper) {
         if !recovery_kind(site, "decorator") { continue }
         let text = cpp_text(source, site)
-        let start: u64 = 0
-        while start < text.len() && text.byte(start) == '@' { start += 1 }
-        let end = std.bytes.find_byte(text, start, text.len(), '(')
-        let name = item_trim(text[start..end])
+        let name = item_before_paren(text, text.skip_bytes(0) { byte => byte == '@' })
         if !item_emit(s, site, kind, IT_PRIVATE, name, text, "") { return false }
         if attached && !python_calls(s, source, site, imports, owner, false) { return false }
     }
@@ -51,8 +48,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             if !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, base), "", "") { return false }
         }
     }
-    let arguments = cpp_field(node, "superclasses")
-    arguments.id == 0 || python_calls(s, source, arguments, imports, owner, false)
+    python_calls(s, source, cpp_field(node, "superclasses"), imports, owner, false)
 }
 
 priv enum PythonStep {
@@ -63,26 +59,16 @@ priv enum PythonStep {
 priv fn python_class_body(s: ItemSink, source: [u8], block: TSNode, imports: Set<str>,
                           owner: str, mut pending: Vec<PythonStep>) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let children = item_children(s, block)
-    let count: u64 = 0
-    for i in 0..children.len() {
-        let child = children[i]
+    let members: Vec<TSNode> = []
+    for child in item_children(s, block) {
         let tag = complexity_child_kind(child)
         let definition = tag == "function_definition" || tag == "class_definition" || tag == "decorated_definition"
-        if definition || tag == "import_statement" || tag == "import_from_statement" {
-            children[count] = child
-            count += 1
-        }
-        if definition { continue }
-        let named = child
-        if SyntaxWalkTree.node_named(move named) && !python_calls(s, source, child, imports, owner, false) {
-            return false
-        }
+        if definition || tag == "import_statement" || tag == "import_from_statement" { members.push(child) }
+        if !definition && SyntaxWalkTree.node_named(child) &&
+           !python_calls(s, source, child, imports, owner, false) { return false }
     }
-    while count > 0 {
-        count -= 1
-        pending.push(.Visit(children[count]))
-    }
+    members.reverse()
+    for member in members { pending.push(.Visit(member)) }
     true
 }
 
@@ -91,8 +77,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let pending = Vec.new<PythonStep>()
     pending.push(.Visit(root))
     let owner = ""
-    while !pending.is_empty() {
-        let step = pending.pop() catch { std.NotFound { .. } => return false, }
+    while pending.try_pop() is .Some(step) {
         let site = match move step {
             .Close(node, parent) => {
                 if !item_close(s, node) { return false }
@@ -124,15 +109,9 @@ needs { SyntaxWalkTree, ItemOutput } {
             flags |= IT_PRIVATE
         }
         let is_class = recovery_kind(node, "class_definition")
-        if is_class {
-            if !item_emit(s, node, IT_CLASS, flags, name, signature, "") { return false }
-        } else {
-            let kind = if site.id == root.id { IT_FUNCTION } else { IT_METHOD }
-            if python_async(s, site) { flags |= IT_ASYNC }
-            if !item_emit(s, node, kind, flags, name, signature, "") {
-                return false
-            }
-        }
+        if !is_class && python_async(s, site) { flags |= IT_ASYNC }
+        let kind = if is_class { IT_CLASS } else if site.id == root.id { IT_FUNCTION } else { IT_METHOD }
+        if !item_emit(s, node, kind, flags, name, signature, "") { return false }
         if decorated && !python_decorators(s, source, site, imports, owner, true) { return false }
         if !is_class {
             if !python_calls(s, source, node, imports, owner, false) { return false }

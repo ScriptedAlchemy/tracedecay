@@ -41,15 +41,8 @@ priv struct TsScan {
     limits: Map<u32, Map<str, TsShadowLimit>>
 }
 
-priv fn ts_scan() -> TsScan needs { SyntaxWalkTree, ItemOutput } {
-    TsScan {
-        calls: Vec.new<TsCallSite>(), bound: Vec.new<TsCallSite>(), values: Vec.new<TsCallSite>(),
-        limits: Map.new<u32, Map<str, TsShadowLimit>>(),
-    }
-}
-
 priv fn ts_pattern(node: TSNode, kind: str, root: bool, parameter: bool) -> u64
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let field = match kind {
         "required_parameter" | "optional_parameter" | "rest_parameter" => "pattern",
         "variable_declarator" => "name",
@@ -66,7 +59,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     cpp_field(node, field).id
 }
 
-priv fn ts_value_position(parent: TSNode, node: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_value_position(parent: TSNode, node: TSNode) -> bool needs { SyntaxWalkTree } {
     match complexity_child_kind(parent) {
         "arguments" | "jsx_expression" => true,
         "pair" => cpp_field(parent, "value").id == node.id,
@@ -82,28 +75,25 @@ priv fn ts_value_position(parent: TSNode, node: TSNode) -> bool needs { SyntaxWa
 }
 
 priv fn ts_candidate(source: [u8], parent: TSNode, node: TSNode, kind: str, mut sites: Vec<TsCandidate>)
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     match kind {
         "shorthand_property_identifier" => sites.push(.Value(node)),
         "identifier" => if ts_value_position(parent, node) { sites.push(.Value(node)) },
         "call_expression" => {
             let callee = cpp_field(node, "function")
-            if callee.id == 0 { return }
             if recovery_kind(callee, "import") { sites.push(.Dynamic(node)) }
             else { sites.push(.Call(callee, node)) }
         },
         "new_expression" => {
             let callee = cpp_field(node, "constructor")
-            if callee.id == 0 { callee = cpp_named(node, 0) }
-            if callee.id != 0 { sites.push(.Call(callee, callee)) }
+            sites.push(.Call(callee, callee))
         },
         "jsx_opening_element" | "jsx_self_closing_element" => {
             let name = cpp_field(node, "name")
             if name.id == 0 { return }
             if recovery_kind(name, "identifier") {
                 let start = cpp_start(name)
-                if start >= cpp_end(name) || start >= source.len() ||
-                   source[start] < 'A' || source[start] > 'Z' { return }
+                if start >= cpp_end(name) || !std.text.is_ascii_upper(source[start]) { return }
             } else if !recovery_kind(name, "member_expression") { return }
             sites.push(.Call(name, name))
         },
@@ -116,9 +106,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 priv fn ts_collect(s: ItemSink, source: [u8], root: TSNode, body: u64, scoped: bool) -> Option<TsBatch>
 needs { SyntaxWalkTree, ItemOutput } {
     let batch = TsBatch { sites: Vec.new<TsCandidate>(), shadows: Set.new<str>() }
-    if root.id == 0 { return .Some(move batch) }
-    let anchor = root
-    ItemOutput.reset(s.cursor, move anchor)
+    ItemOutput.reset(s.cursor, root)
     let parents = Vec.new<TsCallFrame>()
     let parent = TsCallFrame { node: root, pattern: 0, binding: false, parameters: false, collect: false }
     loop {
@@ -140,25 +128,19 @@ needs { SyntaxWalkTree, ItemOutput } {
                                    collect: parent.collect || node.id == body }
             continue
         }
-        loop {
-            if parents.is_empty() { return .Some(move batch) }
-            if SyntaxWalkTree.next_sibling(s.cursor) { break }
+        while !SyntaxWalkTree.next_sibling(s.cursor) {
+            let .Some(outer) = parents.try_pop() else { return .Some(move batch) }
             if !SyntaxWalkTree.parent(s.cursor) { return .None }
-            parent = parents.pop() catch { std.NotFound { .. } => return .None, }
+            parent = outer
         }
     }
 }
 
 // Each namespace statement and class block can hide earlier references owned
 // by the same symbol. Later calls of the same name remain eligible.
-priv fn ts_hide(owner: u32, names: Set<str>, in_test: bool, mut ctx: TsState)
-needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_hide(owner: u32, names: Set<str>, in_test: bool, mut ctx: TsState) {
     if names.is_empty() || (ctx.scan.calls.is_empty() && ctx.scan.values.is_empty()) { return }
-    let previous = ctx.scan.limits.remove(owner)
-    let limits = match move previous {
-        .Some(saved) => saved,
-        .None => Map.new<str, TsShadowLimit>(),
-    }
+    let limits = ctx.scan.limits.remove(owner) ?? Map.new<str, TsShadowLimit>()
     let count = if in_test { 0u64 } else { ctx.scan.values.len() }
     let limit = TsShadowLimit { calls: ctx.scan.calls.len(), values: count }
     for name in names.items_view() {
@@ -171,7 +153,7 @@ priv fn ts_record_sites(s: ItemSink, source: [u8], batch: TsBatch, owner: u32, m
 needs { SyntaxWalkTree, ItemOutput } {
     for candidate in batch.sites {
         match candidate {
-            .Dynamic(node) => if !ts_dynamic(s, source, node, mut ctx) { return false },
+            .Dynamic(node) => if !ts_dynamic(s, source, node) { return false },
             .Value(node) => {
                 ctx.scan.values.push(TsCallSite { owner, site: node, callee: node })
             },
@@ -191,7 +173,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn ts_calls(s: ItemSink, source: [u8], node: TSNode, owner: u32, scope: Option<TSNode>,
                  mut ctx: TsState) -> bool needs { SyntaxWalkTree, ItemOutput } {
-    if !ctx.calls || node.id == 0 { return true }
+    if !ctx.calls { return true }
     let scoped = scope.is_some()
     let root = scope ?? node
     let .Some(batch) = ts_collect(s, source, root, node.id, scoped) else { return false }
@@ -208,7 +190,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 // bounded_call_name replaces longer callees with a spelling that cannot
 // match an identifier. Value uses retain their full spelling.
-priv fn ts_shadowable(callee: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_shadowable(callee: TSNode) -> bool needs { SyntaxWalkTree } {
     cpp_end(callee) - cpp_start(callee) <= 1024
 }
 
@@ -225,24 +207,21 @@ needs { SyntaxWalkTree, ItemOutput } {
             .Dynamic(_) => continue,
         }
         if hidden { continue }
-        let flags = if cpp_start(node) < cpp_end(node) { IT_PRIVATE | IT_SIGNATURE } else { IT_PRIVATE }
-        let owner = ts_decl(s, source, node, IT_INIT_BLOCK, flags, "<module>", item_first_line(source, node),
-                            "", .None, mut ctx)
+        let flags = IT_PRIVATE | item_spelled(node)
+        let owner = ts_decl(IT_INIT_BLOCK, flags, [node], "<module>", item_first_line(source, node), mut ctx)
         return owner != 0 && ts_record_sites(s, source, batch, owner, mut ctx)
     }
     for candidate in batch.sites {
-        if candidate is .Dynamic(site) {
-            if !ts_dynamic(s, source, site, mut ctx) { return false }
-        }
+        if candidate is .Dynamic(site) && !ts_dynamic(s, source, site) { return false }
     }
     true
 }
 
-priv fn ts_call_ref(s: ItemSink, entry: TsCallSite) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_call_ref(entry: TsCallSite) -> bool needs { ItemOutput } {
     ItemOutput.send(IT_CALL, 0, entry.owner, [entry.site, entry.callee], "", "", "", "", []) == 1
 }
 
-priv fn ts_finish(s: ItemSink, source: [u8], mut ctx: TsState) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_finish(source: [u8], ctx: TsState) -> bool needs { SyntaxWalkTree, ItemOutput } {
     for i in 0..ctx.scan.calls.len() {
         let entry = ctx.scan.calls[i]
         if ctx.scan.limits.get_view(entry.owner) is .Some(limits) && ts_shadowable(entry.callee) {
@@ -250,10 +229,10 @@ priv fn ts_finish(s: ItemSink, source: [u8], mut ctx: TsState) -> bool needs { S
                 if i < limit.calls { continue }
             }
         }
-        if !ts_call_ref(s, entry) { return false }
+        if !ts_call_ref(entry) { return false }
     }
     for entry in ctx.scan.bound {
-        if !ts_call_ref(s, entry) { return false }
+        if !ts_call_ref(entry) { return false }
     }
     for i in 0..ctx.scan.values.len() {
         let entry = ctx.scan.values[i]
@@ -264,7 +243,7 @@ priv fn ts_finish(s: ItemSink, source: [u8], mut ctx: TsState) -> bool needs { S
                 if i < limit.values { continue }
             }
         }
-        if !ts_ref(s, entry.site, entry.owner, IT_USES, name, "") { return false }
+        if !ts_ref(entry.site, entry.owner, IT_USES, name, "") { return false }
     }
     true
 }
@@ -277,7 +256,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         match name {
             "string" | "number" | "boolean" | "void" | "null" | "undefined" | "any" |
             "never" | "unknown" | "object" | "symbol" | "bigint" => true,
-            _ => ts_ref(s, child, owner, kind, name, ""),
+            _ => ts_ref(child, owner, kind, name, ""),
         }
     })
 }

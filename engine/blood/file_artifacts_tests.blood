@@ -26,8 +26,13 @@ priv fn sample_order(relation: u32, row: u64, symbol: u64) -> u32 {
     number_order(named, (symbol + 1) * 10)
 }
 
+priv fn judged_status(rows: [ArtifactRow], order: (u32, u64, u64) -> u32) -> u32 {
+    judge_artifact(sample_counts(), rows, order) catch { ArtifactFault { status, .. } => return status, }
+    ARTIFACT_VALID
+}
+
 priv fn sample_status(rows: [ArtifactRow]) -> u32 {
-    judge_artifact(sample_counts(), rows, { relation, a, b => sample_order(relation, a, b) }).status
+    judged_status(rows, { relation, a, b => sample_order(relation, a, b) })
 }
 
 test "a coherent artifact is valid and each table reports its own disorder" {
@@ -60,20 +65,23 @@ test "one damaged row reports the first rule it breaks" {
     rows = sample_rows()
     rows[2] = ArtifactRow { facts: 0, start: 0, end: 0 }
     assert sample_status(rows) == ARTIFACT_VALID
+    // An empty receiver span never names a call.
+    rows[2].facts = TYPE_RECEIVER_CALL
+    assert sample_status(rows) == ARTIFACT_GRAPH
 }
 
 test "a row naming an unknown symbol is reported by its table" {
     let rows = sample_rows()
     for link in [EDGE_FROM_SYMBOL, EDGE_TO_SYMBOL, REFERENCE_SYMBOL, TYPE_SYMBOL] {
-        let verdict = judge_artifact(sample_counts(), rows, { relation, a, b =>
+        let status = judged_status(rows, { relation, a, b =>
             if relation == link { 1 } else { sample_order(relation, a, b) }
         })
-        assert verdict.status == (if link == REFERENCE_SYMBOL { ARTIFACT_REFERENCE_UNANCHORED } else { ARTIFACT_GRAPH })
+        assert status == (if link == REFERENCE_SYMBOL { ARTIFACT_REFERENCE_UNANCHORED } else { ARTIFACT_GRAPH })
     }
-    let refused = judge_artifact(sample_counts(), rows, { relation, a, b =>
+    let refused = judged_status(rows, { relation, a, b =>
         if relation == REFERENCE_SYMBOL { 0 } else { sample_order(relation, a, b) }
     })
-    assert refused.status == ARTIFACT_REFUSED
+    assert refused == ARTIFACT_REFUSED
 }
 
 test "import rules apply in order" {

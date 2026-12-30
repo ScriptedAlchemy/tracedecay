@@ -92,11 +92,7 @@ priv fn fact_go_types(tokens: [u32], left: [u8], right: [u8], mut i: u64, mut j:
         i += 3
         j += 3
     }
-    if n == 0 || m == 0 { return n.cmp(m) }
-    if i == limit_a || j == limit_b {
-        return (limit_a - i).cmp(limit_b - j)
-    }
-    n.cmp(m)
+    if n == 0 || m == 0 { n.cmp(m) } else { (limit_a - i).cmp(limit_b - j) }
 }
 
 priv fn fact_method_order(text: [u8], nodes: [DeclarationFact], tokens: [u32], a: FileMethod, b: FileMethod) -> Ordering {

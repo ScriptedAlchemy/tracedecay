@@ -1,17 +1,5 @@
 namespace engine
 
-priv fn scala_signature(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
-    let start = cpp_start(node)
-    let end = cpp_end(node)
-    let brace = std.bytes.find_byte(source, start, end, '{')
-    if brace < end { return item_trim_bytes(source[start..brace]) }
-    if cpp_field(node, "body").id != 0 || cpp_field(node, "value").id != 0 {
-        let eq = std.bytes.find_byte(source, start, end, '=')
-        if eq < end { return item_trim_bytes(source[start..eq]) }
-    }
-    item_first_line(source, node)
-}
-
 priv fn scala_access(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree } {
     let text = cpp_text(source, node)
     if text.contains("private") { IT_PRIVATE }
@@ -21,92 +9,53 @@ priv fn scala_access(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree }
 
 priv fn scala_visibility(s: ItemSink, source: [u8], children: Vec<TSNode>) -> u32
 needs { SyntaxWalkTree, ItemOutput } {
-    for i in 0..children.len() {
-        let child = children[i]
-        if recovery_kind(child, "access_modifier") {
-            let flags = scala_access(source, child)
-            if flags != 0 { return flags }
-        } else if recovery_kind(child, "modifiers") {
-            let modifiers = item_children(s, child)
-            for j in 0..modifiers.len() {
-                let inner = modifiers[j]
-                if recovery_kind(inner, "access_modifier") {
-                    let flags = scala_access(source, inner)
-                    if flags != 0 { return flags }
-                }
-            }
+    for child in children {
+        let flags = match complexity_child_kind(child) {
+            "access_modifier" => scala_access(source, child),
+            "modifiers" => scala_visibility(s, source, item_children(s, child)),
+            _ => 0,
         }
+        if flags != 0 { return flags }
     }
     0
 }
 
 priv fn scala_case(source: [u8], children: Vec<TSNode>) -> bool needs { SyntaxWalkTree } {
-    for i in 0..children.len() {
-        let child = children[i]
+    for child in children {
         if recovery_kind(child, "case") { return true }
-        if !recovery_kind(child, "modifiers") { continue }
-        let end = cpp_end(child)
-        let start = token_trim_start(source, cpp_start(child), end)
-        while start < end {
-            let stop = start
-            while stop < end && token_space_width(source, stop, end) == 0 { stop += 1 }
-            if stop - start == 4 && token_starts(source, start, stop, "case") { return true }
-            start = token_trim_start(source, stop, end)
-        }
+        if recovery_kind(child, "modifiers") &&
+           item_has_word(source[cpp_start(child)..cpp_end(child)], "case") { return true }
     }
     false
 }
 
 priv fn scala_annotations(s: ItemSink, source: [u8], children: Vec<TSNode>) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    for i in 0..children.len() {
-        let child = children[i]
+    for child in children {
         if !recovery_kind(child, "annotation") { continue }
-        let signature = item_trim(cpp_text(source, child))
         let ident = item_find_child(s, child, ["type_identifier"])
-        let name = if ident.id != 0 { cpp_text(source, ident) } else {
-            let start: u64 = if signature.starts_with("@") { 1 } else { 0 }
-            let end = std.bytes.find_byte(signature, start, signature.len(), '(')
-            item_trim(signature[start..end])
-        }
-        if !item_emit(s, child, IT_ANNOTATION, IT_SIGNATURE, name, signature, "") { return false }
+        if !item_annotation_use(s, source, child, ident) { return false }
     }
     true
 }
 
 priv fn scala_extends(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let bases = cpp_field(node, "extend")
-    let children = item_children(s, bases)
-    for i in 0..children.len() {
-        let child = children[i]
-        let named = child
-        if !SyntaxWalkTree.node_named(move named) { continue }
+    for child in item_children(s, cpp_field(node, "extend")) {
+        if !SyntaxWalkTree.node_named(child) { continue }
         if recovery_kind(child, "extends") || recovery_kind(child, "with") { continue }
-        let start = cpp_start(child)
-        let end = std.bytes.find_byte(source, start, cpp_end(child), '[')
-        let name = item_trim_bytes(source[start..end])
+        let name = item_before(source, child, '[')
         if !name.is_empty() && !item_emit(s, child, IT_EXTENDS, 0, name, "", "") { return false }
     }
     true
 }
 
-priv fn scala_generics(s: ItemSink, source: [u8], node: TSNode, header: Vec<TSNode>) -> bool
+priv fn scala_generics(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let params = cpp_field(node, "type_parameters")
-    if params.id == 0 {
-        for i in 0..header.len() {
-            if recovery_kind(header[i], "type_parameters") {
-                params = header[i]
-                break
-            }
-        }
-    }
-    let children = item_children(s, params)
-    for i in 0..children.len() {
-        let child = children[i]
-        let named = child
-        if !SyntaxWalkTree.node_named(move named) { continue }
+    if params.id == 0 { params = item_find_child(s, node, ["type_parameters"]) }
+    for child in item_children(s, params) {
+        if !SyntaxWalkTree.node_named(child) { continue }
         if !complexity_child_kind(child).contains("type_parameter") { continue }
         let ident = item_find_child(s, child, ["identifier"])
         if ident.id == 0 { ident = item_find_child(s, child, ["type_identifier"]) }
@@ -120,10 +69,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn scala_fields(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let params = cpp_field(node, "class_parameters")
-    let children = item_children(s, params)
-    for i in 0..children.len() {
-        let child = children[i]
+    for child in item_children(s, cpp_field(node, "class_parameters")) {
         if !recovery_kind(child, "class_parameter") { continue }
         let ident = cpp_field(child, "name")
         let name = if ident.id == 0 { "<param>" } else { cpp_text(source, ident) }
@@ -144,10 +90,8 @@ needs { SyntaxWalkTree, ItemOutput } {
     if !class_params && !params && !body && tag != "class_parameters" && tag != "parameters" {
         return true
     }
-    for i in 0..children.len() {
-        let child = children[i]
-        let named = child
-        if !SyntaxWalkTree.node_named(move named) { continue }
+    for child in children {
+        if !SyntaxWalkTree.node_named(child) { continue }
         let kind = complexity_child_kind(child)
         if (class_params && kind == "class_parameters") || (params && kind == "parameters") {
             if !scala_members(s, source, item_children(s, child), kind, mut names) { return false }
@@ -160,7 +104,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             "val_declaration" | "var_declaration" if body => "name",
             _ => continue,
         }
-        ItemOutput.reset(s.cursor, move child)
+        ItemOutput.reset(s.cursor, child)
         if !item_record_field(s.cursor, source, field, mut names) { return false }
     }
     true
@@ -173,44 +117,18 @@ priv fn scala_local(tag: str) -> bool {
     }
 }
 
-@derive(Copy)
-priv struct ScalaOwnerFrame {
-    local: bool
-    nested: bool
-}
-
 priv fn scala_walk_owner(s: ItemSink, root: TSNode, collecting: bool,
                          visit: (TSNode, str, bool) -> bool) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let anchor = root
-    ItemOutput.reset(s.cursor, move anchor)
-    if !SyntaxWalkTree.first_child(s.cursor) { return true }
-    let stack = Vec.new<ScalaOwnerFrame>()
-    let frame = ScalaOwnerFrame { local: scala_local(complexity_child_kind(root)), nested: false }
-    loop {
-        let child = SyntaxWalkTree.current_node(s.cursor)
-        let kind = complexity_child_kind(child)
-        let named = child
-        if !collecting || SyntaxWalkTree.node_named(move named) {
-            let definition = kind == "function_definition"
-            let boundary = kind == "class_definition" || kind == "object_definition" ||
-                kind == "trait_definition" || (collecting && kind == "enum_definition")
-            if (!(boundary || definition) || frame.local) && !visit(child, kind, frame.nested) {
-                return false
-            }
-            if !boundary && kind != "function_declaration" && (!definition || frame.local) &&
-               SyntaxWalkTree.first_child(s.cursor) {
-                stack.push(frame)
-                frame = ScalaOwnerFrame { local: scala_local(kind), nested: frame.nested || definition }
-                continue
-            }
+    item_walk_owner(s, root, collecting, { kind => scala_local(kind) }, { _site, kind =>
+        match kind {
+            "class_definition" | "object_definition" | "trait_definition" => .Type,
+            "enum_definition" if collecting => .Type,
+            "function_definition" => .Function,
+            "function_declaration" => .Leaf,
+            _ => .Plain,
         }
-        while !SyntaxWalkTree.next_sibling(s.cursor) {
-            if !SyntaxWalkTree.parent(s.cursor) { return false }
-            if stack.is_empty() { return true }
-            frame = stack.pop() catch { std.NotFound { .. } => return false, }
-        }
-    }
+    }, visit)
 }
 
 priv fn scala_binding(s: ItemSink, source: [u8], node: TSNode, kind: str, mut bindings: ItemBindings) -> bool
@@ -230,8 +148,7 @@ needs { SyntaxWalkTree } {
             if !SyntaxWalkTree.first_child(s.cursor) { return true }
             loop {
                 let pattern = SyntaxWalkTree.current_node(s.cursor)
-                let named = pattern
-                if SyntaxWalkTree.node_named(move named) {
+                if SyntaxWalkTree.node_named(pattern) {
                     if !recovery_kind(pattern, "guard") &&
                        !item_binding_pattern(s.cursor, source, mut bindings.values) { return false }
                     break
@@ -246,38 +163,13 @@ needs { SyntaxWalkTree } {
 }
 
 priv fn scala_callee(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
-    let child = cpp_child(node, 0)
-    if recovery_kind(child, "generic_function") {
-        let inner = cpp_child(child, 0)
-        if inner.id != 0 { return cpp_text(source, inner) }
+    let callee = cpp_child(node, 0)
+    if callee.id == 0 { return item_before(source, node, '(') }
+    if recovery_kind(callee, "generic_function") {
+        let inner = cpp_child(callee, 0)
+        if inner.id != 0 { callee = inner }
     }
-    if child.id != 0 { return cpp_text(source, child) }
-    let start = cpp_start(node)
-    let end = std.bytes.find_byte(source, start, cpp_end(node), '(')
-    item_trim_bytes(source[start..end])
-}
-
-priv fn scala_instance(s: ItemSink, source: [u8], site: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
-    let name = "<unknown>"
-    if SyntaxWalkTree.first_child(s.cursor) {
-        loop {
-            let child = SyntaxWalkTree.current_node(s.cursor)
-            let named = child
-            if SyntaxWalkTree.node_named(move named) {
-                match complexity_child_kind(child) {
-                    "type_identifier" | "generic_type" | "stable_type_identifier" => {
-                        name = cpp_text(source, child)
-                        break
-                    },
-                    _ => (),
-                }
-            }
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-        }
-        if !SyntaxWalkTree.parent(s.cursor) { return false }
-    }
-    item_call(s, site, "new $name")
+    cpp_text(source, callee)
 }
 
 priv fn scala_calls(s: ItemSink, source: [u8], node: TSNode, body: TSNode, members: Vec<Set<str>>) -> bool
@@ -294,7 +186,8 @@ needs { SyntaxWalkTree, ItemOutput } {
                 let name = scala_callee(source, site)
                 item_hides(bindings, members, name, nested) || item_call(s, site, name)
             },
-            "instance_expression" => scala_instance(s, source, site),
+            "instance_expression" => item_creation(s, source, site,
+                item_named_child(site, ["type_identifier", "generic_type", "stable_type_identifier"])),
             _ => true,
         }
     })
@@ -304,27 +197,20 @@ priv fn scala_package(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let ident = cpp_field(node, "name")
     let name = if ident.id == 0 { "<unknown>" } else { cpp_text(source, ident) }
-    let start = cpp_start(node)
-    let end = std.bytes.find_byte(source, start, cpp_end(node), '\n')
-    if end < cpp_end(node) && end > start && source[end - 1] == '\r' { end -= 1 }
-    let signature = std.text.from_utf8_slice(source[start..end]) ?? "<invalid utf8>"
+    let signature = std.text.from_utf8_slice(source[cpp_start(node)..item_line_end(source, node)]) ?? "<invalid utf8>"
     item_emit(s, node, IT_SCALA_PACKAGE, IT_SIGNATURE, name, signature, "")
 }
 
 priv fn scala_import(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let signature = item_trim(cpp_text(source, node))
-    let path = if signature.starts_with("import ") { item_trim(signature[7..signature.len()]) }
-               else { signature.clone() }
-    item_emit(s, node, IT_USE, IT_SIGNATURE | IT_PRIVATE, path, signature, "") &&
-        item_emit(s, node, IT_USES, 0, path, "", "")
+    let signature = item_text(source, node)
+    item_import(s, node, item_after_keyword(signature, "import "), signature)
 }
 
 priv fn scala_variant(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let ident = cpp_field(node, "name")
-    if ident.id == 0 { ident = item_find_child(s, node, ["identifier"]) }
-    let signature = item_trim(cpp_text(source, node))
+    let ident = item_name_node(s, node, ["identifier"])
+    let signature = item_text(source, node)
     let name = if ident.id == 0 { signature.clone() } else { cpp_text(source, ident) }
     item_emit(s, node, IT_VARIANT, IT_SIGNATURE, name, signature, "")
 }
@@ -337,11 +223,14 @@ needs { SyntaxWalkTree, ItemOutput } {
     if field && ident.id == 0 { ident = cpp_field(node, "pattern") }
     let name = item_name(source, ident)
     let signature = if field { item_first_line(source, node) }
-                    else if kind == IT_ALIAS { item_trim(cpp_text(source, node)) }
-                    else { scala_signature(source, node) }
+                    else if kind == IT_ALIAS { item_text(source, node) }
+                    else {
+                        item_expression_header(source, node, cpp_field(node, "body").id != 0 ||
+                                               cpp_field(node, "value").id != 0)
+                    }
     let flags = IT_SIGNATURE | scala_visibility(s, source, children)
-    let emitted = item_emit(s, node, kind, flags, name, signature, "")
-    emitted && (kind == IT_ALIAS || scala_annotations(s, source, children))
+    item_emit(s, node, kind, flags, name, signature, "") &&
+        (kind == IT_ALIAS || scala_annotations(s, source, children))
 }
 
 @derive(Copy, Eq)
@@ -374,11 +263,8 @@ needs { SyntaxWalkTree, ItemOutput } {
     if !scala_enter_members(s, source, children, complexity_child_kind(node), mut members, mut pending) {
         return false
     }
-    let count = children.len()
-    while count > 0 {
-        count -= 1
-        pending.push(.Visit(children[count], scope, cases))
-    }
+    children.reverse()
+    for child in children { pending.push(.Visit(child, scope, cases)) }
     true
 }
 
@@ -395,7 +281,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     }
     if !scala_declaration(s, source, node, children, kind) { return false }
     if kind != IT_ENUM && !scala_extends(s, source, node) { return false }
-    if kind != IT_SCALA_OBJECT && !scala_generics(s, source, node, children) { return false }
+    if kind != IT_SCALA_OBJECT && !scala_generics(s, source, node) { return false }
     if tag == "class_definition" && !scala_fields(s, source, node) { return false }
     if !item_open(s, node) { return false }
     pending.push(.Close(node))
@@ -442,8 +328,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let members = Vec.new<Set<str>>()
     let pending = Vec.new<ScalaStep>()
     pending.push(.Visit(node, .File, false))
-    while !pending.is_empty() {
-        let step = pending.pop() catch { std.NotFound { .. } => return false, }
+    while pending.try_pop() is .Some(step) {
         match step {
             .Visit(site, scope, cases) => {
                 if !scala_visit(s, source, site, scope, cases, mut members, mut pending) { return false }
@@ -451,9 +336,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             .Close(owner) => {
                 if !item_close(s, owner) { return false }
             },
-            .LeaveMembers => {
-                let _ = members.pop() catch { std.NotFound { .. } => return false, }
-            },
+            .LeaveMembers => members.truncate(members.len() - 1),
         }
     }
     true

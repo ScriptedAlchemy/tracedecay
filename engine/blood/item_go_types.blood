@@ -11,26 +11,11 @@ priv fn go_parameter_groups(s: ItemSink, list: TSNode) -> Vec<GoTypeGroup>
 needs { SyntaxWalkTree, ItemOutput } {
     let groups = Vec.new<GoTypeGroup>()
     for param in item_children(s, list) {
-        let named = param
-        if !SyntaxWalkTree.node_named(move named) { continue }
         let ty = cpp_field(param, "type")
         if ty.id == 0 { continue }
-        let first = cpp_field(param, "name")
         let count: u64 = 0
-        if first.id != 0 {
-            let root = param
-            ItemOutput.reset(s.cursor, move root)
-            let field: u16 = 0
-            if SyntaxWalkTree.first_child(s.cursor) {
-                loop {
-                    let current = SyntaxWalkTree.current_field_id(s.cursor)
-                    if field == 0 && SyntaxWalkTree.current_node(s.cursor).id == first.id {
-                        field = current
-                    }
-                    if field != 0 && current == field { count += 1 }
-                    if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-                }
-            }
+        for child in item_children(s, param) {
+            if recovery_kind(child, "identifier") { count += 1 }
         }
         let variadic = recovery_kind(param, "variadic_parameter_declaration")
         groups.push(GoTypeGroup { ty, variadic, count: std.num.max(1u64, count) })
@@ -67,8 +52,7 @@ priv fn go_push_tokens(s: ItemSink, source: [u8], node: TSNode, type_params: Vec
                        mut tokens: Vec<GoToken>, mut remaining: u64) -> bool needs { SyntaxWalkTree, ItemOutput } {
     let pending = Vec.new<GoTypeStep>()
     pending.push(.Visit(node))
-    loop {
-        let step = pending.pop() catch { std.NotFound { .. } => break, }
+    while pending.try_pop() is .Some(step) {
         let site = match step {
             .Visit(child) => child,
             .Open => { tokens.push(.Text("(")); continue },
@@ -110,11 +94,8 @@ priv fn go_push_tokens(s: ItemSink, source: [u8], node: TSNode, type_params: Vec
                 else { tokens.push(.Local(move name)) }
             },
             "qualified_type" => {
-                let package = cpp_field(site, "package")
-                let name = cpp_field(site, "name")
-                if package.id != 0 && name.id != 0 {
-                    tokens.push(.Qualified(cpp_text(source, package), cpp_text(source, name)))
-                }
+                tokens.push(.Qualified(cpp_text(source, cpp_field(site, "package")),
+                                       cpp_text(source, cpp_field(site, "name"))))
             },
             "parenthesized_type" => pending.push(.Visit(cpp_named(site, 0))),
             "parameter_list" => {
@@ -174,11 +155,9 @@ priv fn go_signature_types(s: ItemSink, source: [u8], list: TSNode,
 }
 
 priv fn go_uses_type_param(types: Vec<Vec<GoToken>>, type_params: Vec<str>) -> bool {
-    for i in 0..types.len() {
-        for j in 0..types[i].len() {
-            if types[i][j] is .Local(name) {
-                if type_params.contains(name) { return true }
-            }
+    for tokens in types {
+        for token in tokens {
+            if token is .Local(name) && type_params.contains(name) { return true }
         }
     }
     false
@@ -203,7 +182,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let generic = !type_params.is_empty() &&
         (go_uses_type_param(params, type_params) || go_uses_type_param(results, type_params))
     let kind = if recovery_kind(node, "method_elem") { IT_GO_METHOD } else { IT_GO_RECEIVER }
-    go_evidence(s, node, kind, name, receiver, generic, params, results)
+    go_evidence(node, kind, name, receiver, generic, params, results)
 }
 
 priv fn go_type_limit(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {

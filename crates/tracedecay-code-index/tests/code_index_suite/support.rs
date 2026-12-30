@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use tracedecay_code_index::chunks::{CodeIndexUnresolvedReferenceV1, content_digest};
@@ -13,6 +14,8 @@ use tracedecay_domain::{
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
 };
+
+use crate::production_orchestration::{ActiveControl, applying_owner};
 
 pub const RUST_SOURCE: &str = "//! Module documentation.\n\nuse std::collections::HashMap;\n\n/// Increment a value.\npub fn alpha(value: u32) -> u32 {\n    value + 1\n}\n\npub struct Holder {\n    map: HashMap<u32, u32>,\n}\n\nimpl Holder {\n    pub fn get(&self, key: u32) -> Option<u32> {\n        self.map.get(&key).copied()\n    }\n}\n\n// trailing window text\n";
 
@@ -59,6 +62,133 @@ pub fn request(sources: &[(&str, &str, &str, &str)]) -> CodeIndexBuildRequestV1 
             })
             .collect(),
     }
+}
+
+fn language_for(path: &str) -> &'static str {
+    match path.rsplit('.').next() {
+        Some("py") => "python",
+        Some("go" | "mod") => "go",
+        Some("java") => "java",
+        Some("rb") => "ruby",
+        Some("rs") => "rust",
+        Some("toml") => "toml",
+        Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs") => "typescript",
+        Some("json") => "json",
+        Some("kt") => "kotlin",
+        Some("swift") => "swift",
+        Some("scala") => "scala",
+        Some("php") => "php",
+        other => panic!("fixture file {path} has an unexpected extension {other:?}"),
+    }
+}
+
+/// A request for `(path, source)` files. Each file's position names its
+/// occurrence, and an edited path gets a fresh one.
+pub fn tree_request<S: AsRef<str>>(files: &[(S, S)], edited: &[&str]) -> CodeIndexBuildRequestV1 {
+    let occurrences = files
+        .iter()
+        .enumerate()
+        .map(|(ordinal, (path, _))| {
+            let round = if edited.contains(&path.as_ref()) {
+                2
+            } else {
+                1
+            };
+            format!("file.tree.{ordinal:02}.{round}")
+        })
+        .collect::<Vec<_>>();
+    let rows = files
+        .iter()
+        .zip(&occurrences)
+        .map(|((path, source), occurrence)| {
+            let path = path.as_ref();
+            (&**occurrence, path, language_for(path), source.as_ref())
+        })
+        .collect::<Vec<_>>();
+    request(&rows)
+}
+
+/// Publish `(path, source)` files through the production owner.
+pub fn publish<S: AsRef<str>>(files: &[(S, S)]) -> CodeIndexPublishedGenerationV1 {
+    applying_owner()
+        .build(tree_request(files, &[]), None, &ActiveControl)
+        .expect("generation publishes")
+}
+
+/// Every file under `root`, path-sorted, as `(root-relative path, source)`.
+pub fn fixture_files(root: &Path) -> Vec<(String, String)> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+        let mut entries = std::fs::read_dir(dir)
+            .expect("fixture directory")
+            .map(|entry| entry.expect("fixture entry").path())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("fixture path under root")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((
+                    relative,
+                    std::fs::read_to_string(&path).expect("fixture source"),
+                ));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(root, root, &mut files);
+    assert!(!files.is_empty(), "fixture {} is present", root.display());
+    files
+}
+
+/// The first symbol published under `qualified_name`.
+pub fn symbol(
+    generation: &CodeIndexPublishedGenerationV1,
+    qualified_name: &str,
+) -> SymbolOccurrenceId {
+    generation
+        .symbols()
+        .symbols
+        .iter()
+        .find(|symbol| symbol.qualified_name == qualified_name)
+        .unwrap_or_else(|| panic!("missing symbol {qualified_name}"))
+        .occurrence
+        .clone()
+}
+
+/// The published symbol an edge endpoint names.
+pub fn endpoint<'g>(
+    generation: &'g CodeIndexPublishedGenerationV1,
+    occurrence: &SymbolOccurrenceId,
+) -> &'g GenerationSymbolV1 {
+    let symbols = &generation.symbols().symbols;
+    symbols
+        .iter()
+        .find(|symbol| symbol.occurrence == *occurrence)
+        .expect("an edge joins published symbols")
+}
+
+/// The qualified name behind every call edge into `target`, sorted.
+pub fn callers_of<'g>(
+    generation: &'g CodeIndexPublishedGenerationV1,
+    target: &SymbolOccurrenceId,
+) -> Vec<&'g str> {
+    let mut callers = generation
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == RelationEdgeKindV1::Calls && edge.to_occurrence == *target)
+        .map(|edge| {
+            endpoint(generation, &edge.from_occurrence)
+                .qualified_name
+                .as_str()
+        })
+        .collect::<Vec<_>>();
+    callers.sort_unstable();
+    callers
 }
 
 /// Withhold every capture except those of `paths`.

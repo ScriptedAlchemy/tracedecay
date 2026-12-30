@@ -10,99 +10,44 @@ priv struct ReferenceSite {
 
 priv const REFERENCE_CALL: u64 = 0
 
+// Symbols that share an occurrence share the rank in `callers`.
 priv struct FileProofs {
     callers: Vec<u64>
-    receivers: Vec<ReferenceSite>
     scoped: Set<ReferenceSite>
-    resolved: Vec<ReferenceSite>
-}
-
-priv fn occurrence_rank(mut ranks: Map<str, u64>, occurrence: str) -> u64 {
-    if ranks.lookup_str(occurrence) is .Some(rank) { return rank }
-    let rank = ranks.len()
-    ranks.insert(occurrence.clone(), rank)
-    rank
+    resolved: Set<ReferenceSite>
 }
 
 priv fn file_proofs(symbols: [FileSymbol], receivers: [FileReceiver]) -> FileProofs {
-    let ranks = Map.new<str, u64>()
-    let callers = Vec.with_capacity<u64>(symbols.len())
-    for symbol in symbols {
-        callers.push(occurrence_rank(mut ranks, symbol.occurrence))
-    }
-    let sites = Vec.with_capacity<ReferenceSite>(receivers.len())
-    let scoped = Set.new<ReferenceSite>()
+    let ranks = Map.new<str, ()>()
+    let proofs = FileProofs { callers: Vec.with_capacity<u64>(symbols.len()), scoped: Set.new(), resolved: Set.new() }
+    for symbol in symbols { proofs.callers.push(ranks.ensure_str(symbol.occurrence, ())) }
     for receiver in receivers {
-        let site = ReferenceSite {
-            caller: occurrence_rank(mut ranks, receiver.occurrence), kind: REFERENCE_CALL,
-            start: receiver.start, end: receiver.end,
-        }
-        sites.push(site)
-        if receiver.scoped { scoped.insert(site) }
+        if receiver.scoped { proofs.scoped.insert(file_site(proofs, receiver.caller, REFERENCE_CALL, receiver.span)) }
     }
-    FileProofs { callers: move callers, receivers: move sites, scoped: move scoped,
-                 resolved: Vec.new<ReferenceSite>() }
+    proofs
 }
 
-priv fn file_scoped(proofs: FileProofs, caller: u64, span: ModuleSpan) -> bool {
-    proofs.scoped.contains(ReferenceSite {
-        caller: proofs.callers[caller], kind: REFERENCE_CALL, start: span.start, end: span.end,
-    })
+priv fn file_site(proofs: FileProofs, caller: u64, kind: u64, span: ModuleSpan) -> ReferenceSite {
+    ReferenceSite { caller: proofs.callers[caller], kind, start: span.start, end: span.end }
 }
 
-priv fn file_cover(mut proofs: FileProofs, caller: u64, kind: u64, span: ModuleSpan) {
-    let site = ReferenceSite { caller: proofs.callers[caller], kind, start: span.start, end: span.end }
-    proofs.resolved.push(site)
-}
-
+// Drop the references that a resolved site covers. A receiver keeps its symbol
+// only if an unresolved call remains at its site.
 priv fn file_filter(proofs: FileProofs, refs: [FileRef], retained: [FileDecision],
-                    mut keep_receivers: [u8]) -> Option<Vec<FileDecision>> {
-    let sites = Vec.with_capacity<ReferenceSite>(retained.len())
-    for row in retained {
-        if row.input >= refs.len() || row.caller >= proofs.callers.len() { return .None }
-        sites.push(ReferenceSite {
-            caller: proofs.callers[row.caller], kind: refs[row.input].kind, start: row.start, end: row.end,
-        })
-    }
-    let keep = Vec.filled(retained.len(), 0u8)
-    if reference_sites(proofs.resolved, sites, proofs.receivers, mut keep, mut keep_receivers) == 0 {
-        return .None
-    }
-    let filtered = Vec.with_capacity<FileDecision>(retained.len())
-    for i in 0..retained.len() {
-        if keep[i] == 1 { filtered.push(retained[i]) }
-    }
-    .Some(move filtered)
-}
-
-priv fn reference_sites(resolved: [ReferenceSite], retained: [ReferenceSite],
-                        receivers: [ReferenceSite], mut keep: [u8], mut keep_receivers: [u8]) -> u32 {
-    if keep.len() != retained.len() || keep_receivers.len() != receivers.len() { return 0 }
-    for site in receivers {
-        if site.kind != REFERENCE_CALL || site.start > site.end { return 0 }
-    }
-    for site in retained {
-        if site.start > site.end { return 0 }
-    }
-    let covered = Set.new<ReferenceSite>()
-    for site in resolved {
-        if site.start > site.end { return 0 }
-        covered.insert(site)
-    }
-
-    // A receiver needs an unresolved call after suppression. Duplicate evidence
-    // shares membership, but each input row still gets its own decision.
+                    receivers: [FileReceiver], mut results: [BindingResult]) -> Vec<FileDecision> {
+    let open = Vec.with_capacity<FileDecision>(retained.len())
     let calls = Set.new<ReferenceSite>()
-    for i in 0..retained.len() {
-        let site = retained[i]
-        let unresolved = !covered.contains(site)
-        keep[i] = if unresolved { 1 } else { 0 }
-        if unresolved && site.kind == REFERENCE_CALL && receivers.len() != 0 {
-            calls.insert(site)
+    for row in retained {
+        let kind = refs[row.input].kind
+        let site = file_site(proofs, row.caller, kind, ModuleSpan { start: row.start, end: row.end })
+        if proofs.resolved.contains(site) { continue }
+        if kind == REFERENCE_CALL && receivers.len() != 0 { calls.insert(site) }
+        open.push(row)
+    }
+    for receiver in receivers {
+        if calls.contains(file_site(proofs, receiver.caller, REFERENCE_CALL, receiver.span)) {
+            results[receiver.input].symbol = receiver.caller
         }
     }
-    for i in 0..receivers.len() {
-        keep_receivers[i] = if calls.contains(receivers[i]) { 1 } else { 0 }
-    }
-    1
+    open
 }

@@ -17,9 +17,12 @@ priv fn go_expansion_frame(world: GoWorld, index: u64) -> GoExpansionFrame {
     GoExpansionFrame { index, next: 0, methods: move methods }
 }
 
-priv fn go_expand(world: GoWorld) -> Vec<GoExpansion> {
+// The method set of every interface. A generic or empty interface, or one that
+// embeds a type outside the project, has no methods to match, so it never
+// gains an implementor.
+priv fn go_expand(world: GoWorld) -> Vec<Vec<u64>> {
     let count = world.interfaces.len()
-    let expanded = Vec.filled(count, GoExpansion { methods: [], undecided: false })
+    let expanded = Vec.filled(count, Vec.new<u64>())
     let state = Vec.filled<GoExpansionState>(count, .Unseen)
     let stack = Vec.new<GoExpansionFrame>()
     for root in 0..count {
@@ -30,13 +33,9 @@ priv fn go_expand(world: GoWorld) -> Vec<GoExpansion> {
             let top = stack.len() - 1
             let index = stack[top].index
             let next = stack[top].next
-            if world.interfaces[index].generic {
-                expanded[index].undecided = true
-            } else if next < world.interfaces[index].embeds.len() {
+            if !world.interfaces[index].generic && next < world.interfaces[index].embeds.len() {
                 let owner = world.interfaces[index].embeds[next].owner
-                if owner == std.u64.MAX || world.owners[owner].interfaces.len() != 1 {
-                    expanded[index].undecided = true
-                } else {
+                if owner != std.u64.MAX && world.owners[owner].interfaces.len() == 1 {
                     let target = world.owners[owner].interfaces[0]
                     if state[target] == .Unseen {
                         stack.push(go_expansion_frame(world, target))
@@ -44,23 +43,14 @@ priv fn go_expand(world: GoWorld) -> Vec<GoExpansion> {
                         continue
                     }
                     // A back edge contributes no methods, even if its target has direct methods.
-                    if state[target] == .Visiting {
+                    if state[target] == .Visiting || !expanded[target].is_empty() {
+                        for method in expanded[target] { stack[top].methods.insert(method) }
                         stack[top].next += 1
                         continue
                     }
-                    if !expanded[target].undecided {
-                        for method in expanded[target].methods { stack[top].methods.insert(method) }
-                        stack[top].next += 1
-                        continue
-                    }
-                    expanded[index].undecided = true
                 }
-            } else if stack[top].methods.len() == 0 {
-                expanded[index].undecided = true
             } else {
-                let methods = Vec.with_capacity<u64>(stack[top].methods.len())
-                for method in stack[top].methods.items_view() { methods.push(method) }
-                expanded[index].methods = move methods
+                expanded[index] = stack[top].methods.items()
             }
             state[index] = .Done
             stack.truncate(top)

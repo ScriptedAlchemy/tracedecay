@@ -16,8 +16,8 @@ priv fn glsl_declarator(node: TSNode, member: bool) -> TSNode needs { SyntaxWalk
 
 priv fn glsl_public_kind(node: TSNode) -> Option<u32> needs { SyntaxWalkTree } {
     let kind: Option<u32> = .None
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
+    for i in 0..cpp_count(node) {
+        let child = cpp_child(node, i)
         let wrapped = recovery_kind(child, "type_qualifier")
         let token = if wrapped { cpp_child(child, 0) } else { child }
         while token.id != 0 {
@@ -43,7 +43,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let kind = if glsl_public_kind(node) is .Some(public_kind) {
         public_kind
     } else {
-        flags = flags | IT_PRIVATE
+        flags |= IT_PRIVATE
         let text = shader_signature(source, node, .Whole)
         if text.starts_with("const ") || text.contains(" const ") { IT_CONST } else { IT_STATIC }
     }
@@ -58,8 +58,8 @@ needs { SyntaxWalkTree, ItemOutput } {
     if !item_emit(s, node, IT_STRUCT, IT_SCOPE | IT_SIGNATURE, name,
                     shader_signature(source, node, .Whole), "") { return false }
 
-    for i in 0..cpp_count(fields).to_u64() {
-        let field = cpp_child(fields, i.to_u32())
+    for i in 0..cpp_count(fields) {
+        let field = cpp_child(fields, i)
         if !recovery_kind(field, "field_declaration") { continue }
         let ident = glsl_declarator(field, true)
         if ident.id == 0 { continue }
@@ -79,9 +79,8 @@ needs { SyntaxWalkTree, ItemOutput } {
             if definition || declarator.id != 0 {
                 let name = item_name(source, item_child(declarator, "identifier"))
                 if definition {
-                    let body = item_child(node, "compound_statement")
                     return shader_function(s, source, node, name, shader_signature(source, node, .Function),
-                                           "", 1, body)
+                                           item_child(node, "compound_statement"), "call_expression", 0)
                 }
                 return item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, name,
                                    shader_signature(source, node, .Declaration), "")
@@ -89,8 +88,8 @@ needs { SyntaxWalkTree, ItemOutput } {
             if item_child(node, "struct_specifier").id == 0 {
                 return glsl_global(s, source, node)
             }
-            for i in 0..cpp_count(node).to_u64() {
-                if !shader_glsl(s, source, cpp_child(node, i.to_u32())) { return false }
+            for i in 0..cpp_count(node) {
+                if !shader_glsl(s, source, cpp_child(node, i)) { return false }
             }
             true
         },

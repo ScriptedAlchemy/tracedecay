@@ -1,6 +1,7 @@
 namespace engine
 
-priv enum CrossDecision { Miss, Ambiguous, Single(CrossTarget), Variants(Vec<CrossTarget>), Interrupted }
+// A name with several candidates misses.
+priv enum CrossDecision { Miss, Single(CrossTarget), Variants(Vec<CrossTarget>), Interrupted }
 
 priv fn cross_unique_import(file: CrossFile, name: str, kind: u64) -> Option<u64> {
     let found: Option<u64> = .None
@@ -22,8 +23,8 @@ priv fn cross_binding_matches(index: CrossIndex, files: [CrossFile], scope: u64,
         return row.relative && cross_project_direct(index, row, files[scope].path, files[target.file].path,
                                                     files[target.file].symbols[target.symbol])
     }
-    if !row.relative { return cross_bare_matches(index, files, scope, row, target, "") }
-    cross_project_matches(index, files, scope, scope, files[scope].path, row, target, "")
+    if !row.relative { return cross_bare_matches(index, files, scope, scope, row, target) }
+    cross_project_matches(index, files, scope, scope, row, target)
 }
 
 priv fn cross_dependency(index: CrossIndex, files: [CrossFile], access: u64, row: CrossImport,
@@ -57,8 +58,8 @@ priv fn cross_glob_matches(index: CrossIndex, files: [CrossFile], access: u64, e
             // A bare path starts in the declaring module, but visibility
             // is checked from the file that imported the glob.
             if row.relative {
-                if cross_project_matches(index, files, scope, scope, file.path, row, target, "") { return true }
-            } else if cross_bare_at(index, files, access, file.path, row, target, "") {
+                if cross_project_matches(index, files, scope, scope, row, target) { return true }
+            } else if cross_bare_matches(index, files, access, scope, row, target) {
                 return true
             }
         } else if cross_glob_matches(index, files, scope, cross_enclosing(index, file), name, kind, target) {
@@ -107,11 +108,6 @@ priv fn cross_probe_names(simple: str, chains: [Vec<CrossHop>]) -> Vec<str> {
             if !probes.contains(alias) { probes.push(move alias) }
         }
     }
-    probes.sort_by { a, b =>
-        if a == simple && b != simple { .Less }
-        else if b == simple && a != simple { .Greater }
-        else { a.cmp(b) }
-    }
     probes
 }
 
@@ -139,8 +135,7 @@ priv fn cross_choose(files: [CrossFile], access: u64, move hits: Vec<CrossTarget
         // All cfg sites of one definition bind together. Otherwise only a
         // unique inherent method can win over trait implementation aliases.
         if !variants {
-            if count != 1 { return .Ambiguous }
-            if inherent.file == access { return .Miss }
+            if count != 1 || inherent.file == access { return .Miss }
             return .Single(inherent)
         }
     }
@@ -187,7 +182,7 @@ priv fn cross_select(index: CrossIndex, files: [CrossFile], access: u64, name: s
                 } else {
                     cross_file_matches(name, home.path, symbol.qualified)
                 }
-                direct || (!chains.is_empty() && cross_walk_matches(index, files, chains, target))
+                direct || cross_walk_matches(index, files, chains, target)
             }
             if matches { hits.push(target) }
         }

@@ -28,54 +28,25 @@ priv fn rs_join(prefix: str, name: str) -> str {
     if prefix.is_empty() { name.clone() } else { "${prefix}::${name}" }
 }
 
-priv fn rs_declare(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32,
-                   name: str, signature: str, doc: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn rs_declare(node: TSNode, kind: u32, flags: u32, name: str, signature: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
     ItemOutput.send(kind, flags | IT_RS_ATTRS, rs_attrs(node), [node],
-                    name, signature, doc, "", []) == 1
-}
-
-priv fn rs_ref(s: ItemSink, site: TSNode, kind: u32, name: str, count: Option<u32>, shape: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
-    let flags = if shape == 1 { IT_BLOCK_GLOB } else if shape == 2 { IT_MODULE_GLOB } else { 0u32 }
-    if count is .Some(n) {
-        return kind == IT_CALL && ItemOutput.send(IT_COUNTED_CALL, flags, n,
-                                                 [site], name, "", "", "", []) == 1
-    }
-    item_emit(s, site, kind, flags | IT_RAW, name, "", "")
-}
-
-priv fn rs_import(s: ItemSink, binding: RsBinding, visibility: u32, restricted: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
-    let kind = if binding.glob { IT_IMPORT_GLOB } else { IT_IMPORT_NAMED }
-    item_qualified(s, binding.site, kind, visibility, binding.module, binding.imported,
-                   binding.local, restricted)
-}
-
-priv fn rs_module_use(s: ItemSink, site: TSNode, declaration: TSNode, module_name: str, local: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
-    item_spanned(s, site, declaration, IT_RS_USE, 0, local, module_name, "")
-}
-
-priv fn rs_annotation(s: ItemSink, source: [u8], node: TSNode, name: str, signature: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
-    if cpp_end(node) > source.len() { return false }
-    ItemOutput.send(IT_RS_ANNOTATION, IT_RS_ATTRS, rs_attrs(node), [node],
                     name, signature, "", "", []) == 1
 }
 
-priv fn rs_arity(s: ItemSink, node: TSNode, count: u32) -> bool needs { ItemOutput } {
-    ItemOutput.send(IT_ARITY, 0, count, [node], "", "", "", "", []) == 1
-}
-
-priv fn rs_incomplete_call(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
-    item_emit(s, site, IT_RS_INCOMPLETE, 0, "", "", "")
+// `glob` flags a call that only a glob import in its block or module could bind.
+priv fn rs_ref(s: ItemSink, site: TSNode, kind: u32, name: str, count: Option<u32>, glob: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if count is .Some(n) {
+        return ItemOutput.send(IT_COUNTED_CALL, glob, n, [site], name, "", "", "", []) == 1
+    }
+    item_emit(s, site, kind, glob | IT_RAW, name, "", "")
 }
 
 priv fn rs_item_list(s: ItemSink, root: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
     if cpp_damaged(root) { return false }
     for node in item_children(s, root) {
-        let named = node
-        if !SyntaxWalkTree.node_named(move named) { continue }
+        if !SyntaxWalkTree.node_named(node) { continue }
         let kind = complexity_child_kind(node)
         if kind.ends_with("_item") { continue }
         match kind {
@@ -106,8 +77,7 @@ priv fn rs_body(s: ItemSink, body: TSNode) -> RsBody needs { SyntaxWalkTree, Ite
     match ItemOutput.parse(s.parse, s.context, [open, close], mut result) {
         1 => {
             if rs_item_list(s, result[0]) { return .Items(result[0]) }
-            ItemOutput.reset(s.cursor, move body)
-            if !item_emit(s, result[0], IT_RS_DISCARD, 0, "", "", "") { return .Failed }
+            ItemOutput.reset(s.cursor, body)
             if ItemOutput.discard(s.parse, s.context, result[0]) != 1 { return .Failed }
             .Tokens
         },
@@ -144,13 +114,16 @@ needs { SyntaxWalkTree, ItemOutput } {
     true
 }
 
+priv fn rs_macro_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let target = cpp_field(node, "macro")
+    if target.id != 0 { return cpp_text(source, target) }
+    let start = cpp_start(node)
+    item_trim_bytes(source[start..std.bytes.find_byte(source, start, cpp_end(node), '!')])
+}
+
 priv fn rs_macro(s: ItemSink, source: [u8], node: TSNode, mut ctx: RsContext, frame: RsFrame) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let target = cpp_field(node, "macro")
-    let name = if target.id != 0 { cpp_text(source, target) } else {
-        let start = cpp_start(node)
-        item_trim_bytes(source[start..std.bytes.find(source, start, cpp_end(node), "!")])
-    }
+    let name = rs_macro_name(source, node)
     if !item_emit(s, node, IT_CALL, IT_RAW | IT_PARENT, name, "", "") { return false }
     let body = item_find_child(s, node, ["token_tree"])
     if body.id == 0 { return true }
@@ -159,15 +132,15 @@ needs { SyntaxWalkTree, ItemOutput } {
         .Failed => false,
         .Empty => true,
         .Items(inner) => {
-            if ctx.files.get_view(inner.tree).is_none() && !rs_roots(s, source, inner, mut ctx, false) {
+            if !ctx.files.contains(inner.tree) && !rs_roots(s, source, inner, mut ctx, false) {
                 return false
             }
             rs_children(s, source, inner, mut ctx, frame)
         },
         .Tokens => {
             let label = "$name!"
-            rs_declare(s, source, node, IT_MACRO_INVOCATION, IT_SIGNATURE | IT_PRIVATE,
-                       label, label, "") && rs_token_calls(s, source, body)
+            rs_declare(node, IT_MACRO_INVOCATION, IT_SIGNATURE | IT_PRIVATE, label, label) &&
+                rs_token_calls(s, source, body)
         },
     }
 }
@@ -176,8 +149,7 @@ priv fn rs_visit(s: ItemSink, source: [u8], root: TSNode, mut ctx: RsContext, fr
 needs { SyntaxWalkTree, ItemOutput } {
     let pending = Vec.new<TSNode>()
     pending.push(root)
-    loop {
-        let node = pending.pop() catch { std.NotFound { .. } => break, }
+    while (try pending.pop()).ok() is .Some(node) {
         match complexity_child_kind(node) {
             "function_item" | "function_signature_item" | "struct_item" | "enum_item" |
             "trait_item" | "impl_item" | "const_item" | "static_item" | "type_item" | "mod_item" => {
@@ -188,10 +160,8 @@ needs { SyntaxWalkTree, ItemOutput } {
             _ => {
                 if cpp_count(node) == 0 { continue }
                 let children = item_children(s, node)
-                let i = children.len()
-                while i > 0 {
-                    i -= 1
-                    let child = children[i]
+                children.reverse()
+                for child in children {
                     if cpp_count(child) != 0 { pending.push(child) }
                 }
             },

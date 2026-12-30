@@ -212,8 +212,8 @@ priv fn fact_endpoint(mut f: FileFacts, path: str, to: ItemEndpoint, name: str) 
 
 priv fn item_record_node(mut f: FileFacts, path: str, node: ItemNode, name: str,
                          qualified: [u8], signature: str) {
-    let key = if node.by_signature { fact_id(path, node.kind, signature, node.id_line, node.id_column) }
-              else { fact_id(path, node.kind, name, node.id_line, node.id_column) }
+    // An export list has no name of its own, so its text identifies it.
+    let key = fact_id(path, node.kind, if node.kind == IT_EXPORT { signature } else { name }, node.id_line, node.id_column)
     f.declarations.push(DeclarationFact {
         id: fact_text(mut f.text, key), name: fact_text(mut f.text, name),
         qualified: fact_text(mut f.text, qualified), signature: fact_text(mut f.text, signature),
@@ -245,31 +245,19 @@ priv fn incomplete_rust_call(mut f: FileFacts) -> u32 {
 
 priv fn fact_import(mut f: FileFacts, dialect: u32, e: ItemEvent, module: str,
                     imported: str, local: str, scope: str) -> u32 needs { SyntaxWalkTree } {
-    let named = e.kind == IT_IMPORT_NAMED
-    let glob = e.kind == IT_IMPORT_GLOB
-    let side = e.kind == IT_IMPORT_SIDE_EFFECT
-    let ts = dialect == 47 || dialect == 48
+    // Rust's flags are the code of a re-export's scope. Elsewhere they are bits.
+    let rust = dialect == 46
     let flags = e.flags
-    let valid = match dialect {
-        47 | 48 => (side && flags == 0) || ((named || glob) && (flags | IT_VALUE | 1) == (IT_VALUE | 1)),
-        46 => (named || glob) && flags <= 5 && (flags != 5 || !scope.is_empty()),
-        27 => (named || glob) && (flags == 0 || flags == IT_VALUE),
-        45 => !named && flags == IT_VALUE,
-        28 => side && flags == 0,
-        34 => !side && flags == IT_VALUE,
-        _ => false,
-    }
-    if !valid { return FAULT_KIND }
     let relative = relative_import(dialect, module)
     let pos = item_start(e.site)
-    let binding = if named { fact_text(mut f.text, imported) } else { fact_text(mut f.text, "*") }
+    let binding = fact_text(mut f.text, if e.kind == IT_IMPORT_NAMED { imported } else { "*" })
     f.imports.push(ItemImportFact {
         module: fact_text(mut f.text, module), imported: binding, local: fact_text(mut f.text, local),
         scope: fact_text(mut f.text, scope), start: cpp_start(e.site).to_u32(), end: cpp_end(e.site).to_u32(),
-        line: pos.row, column: pos.column, relative: item_flag(relative), glob: item_flag(glob),
-        namespace_id: if side { 2 } else { item_flag(dialect != 46 && flags & IT_VALUE == 0) },
-        public: item_flag((ts && flags & 1 != 0) || (dialect == 46 && flags == 1)),
-        restriction: if dialect == 46 && flags > 1 { flags } else { 0 },
+        line: pos.row, column: pos.column, relative: item_flag(relative), glob: item_flag(e.kind == IT_IMPORT_GLOB),
+        namespace_id: if e.kind == IT_IMPORT_SIDE_EFFECT { 2 } else { item_flag(!rust && flags & IT_VALUE == 0) },
+        public: item_flag(if rust { flags == 1 } else { flags & 1 != 0 }),
+        restriction: if rust && flags > 1 { flags } else { 0 },
     })
     0
 }
@@ -291,7 +279,7 @@ priv fn fact_call(mut text: Vec<u8>, name: [u8], properties: u64) -> FactText ne
         while at > 0 && grammar_tail(name[at]) { at -= 1 }
         let b = name[at]
         if b < 128 {
-            if b != '_' && b != '$' && !grammar_alnum(b) { break }
+            if b != '_' && b != '$' && !std.text.is_ascii_alnum(b) { break }
         } else {
             let ch = std.text.from_utf8_slice(name[at..start]) catch {
                 std.Malformed { .. } => return fact_text(mut text, "…"),

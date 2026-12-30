@@ -43,13 +43,6 @@ extern service CrossSink {
     @indirect priv fn emit(callback: u64, context: u64, source: u64, slot: u64, target: u64, symbol: u64) -> u32;
 }
 
-priv fn cross_add(mut names: Map<str, Vec<CrossTarget>>, name: str, target: CrossTarget) {
-    let old = names.remove(name)
-    let list = match move old { .Some(ids) => ids, .None => Vec.new<CrossTarget>() }
-    list.push(target)
-    names.insert(name.clone(), move list)
-}
-
 priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
                     send: (u64, u64, u64, u64) -> bool) -> u32 {
     let bytes = binding_bytes(words.len(), 4)
@@ -76,8 +69,7 @@ priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
                 file_bytes = add_charge(file_bytes, 160)
                 scratch = std.num.max(scratch, file_bytes)
             },
-            5 => bytes = add_charge(bytes, 96),
-            6 => bytes = add_charge(bytes, 96),
+            5 | 6 => bytes = add_charge(bytes, 96),
             _ => return 0,
         }
         at = row.d
@@ -107,7 +99,7 @@ priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
         match row.tag {
             1 => {
                 let target = CrossTarget { file, symbol: files[file].symbols.len() }
-                cross_add(mut names, b, target)
+                names.push_entry(b.clone(), target)
                 if d == "impl" { impls.insert(a.clone()) }
                 let path: view str = c[rust_relative_start(c)..c.len()]
                 let alias = rust_method_alias(path)
@@ -171,7 +163,6 @@ priv fn cross_write(files: [CrossFile], decision: CrossDecision, source: u64, sl
     match decision {
         .Miss => true,
         .Interrupted => false,
-        .Ambiguous => send(source, slot, std.u64.MAX, std.u64.MAX),
         .Single(target) => send(source, slot, files[target.file].original, target.symbol),
         .Variants(targets) => {
             for target in targets {

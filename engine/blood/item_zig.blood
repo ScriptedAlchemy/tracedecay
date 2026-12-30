@@ -2,25 +2,18 @@ namespace engine
 
 priv fn zig_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    item_walk(s, node, ["function_declaration", "test_declaration"], { site, kind =>
-        if kind == "call_expression" {
-            let callee = cpp_field(site, "function")
-            if callee.id == 0 {
-                callee = cpp_named(site, 0)
-            } else if recovery_kind(callee, "builtin_function") {
-                let builtin = item_child(callee, "builtin_identifier")
-                if builtin.id != 0 { callee = builtin }
-            }
-            callee.id == 0 || item_call(s, site, cpp_text(source, callee))
-        } else { true }
+    item_calls(s, source, node, ["function_declaration", "test_declaration"], "call_expression", { site =>
+        let callee = cpp_field(site, "function")
+        let builtin = item_child(callee, "builtin_identifier")
+        if callee.id == 0 { cpp_named(site, 0) }
+        else if recovery_kind(callee, "builtin_function") && builtin.id != 0 { builtin }
+        else { callee }
     })
 }
 
-priv fn zig_public(source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } {
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
-        let named = child
-        if SyntaxWalkTree.node_named(move named) { break }
+priv fn zig_public(s: ItemSink, source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    for child in item_children(s, node) {
+        if SyntaxWalkTree.node_named(child) { break }
         let token = cpp_text(source, child)
         if token == "pub" { return true }
         if token == "fn" { break }
@@ -29,8 +22,7 @@ priv fn zig_public(source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } 
 }
 
 priv fn zig_function_signature(first_line: str) -> str {
-    let end = first_line.len()
-    while end > 0 && first_line.byte(end - 1) == '{' { end -= 1 }
+    let end = first_line.rskip_bytes(first_line.len()) { byte => byte == '{' }
     item_trim(first_line[0..end])
 }
 
@@ -38,7 +30,7 @@ priv fn zig_function(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let name = item_name(source, cpp_field(node, "name"))
     let signature = zig_function_signature(item_first_line(source, node))
-    let flags: u32 = if zig_public(source, node) { 0 } else { IT_PRIVATE }
+    let flags: u32 = if zig_public(s, source, node) { 0 } else { IT_PRIVATE }
     if !signature.is_empty() { flags |= IT_SIGNATURE }
     item_emit(s, node, kind, flags, name, signature, "") &&
         zig_calls(s, source, node)
@@ -46,18 +38,15 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn zig_members(s: ItemSink, source: [u8], body: TSNode, kind: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    for i in 0..cpp_count(body).to_u64() {
-        let child = cpp_child(body, i.to_u32())
+    for child in item_children(s, body) {
         if kind == IT_STRUCT && recovery_kind(child, "function_declaration") {
             if !zig_function(s, source, child, IT_METHOD) { return false }
         } else if recovery_kind(child, "container_field") {
             let name = item_name(source, cpp_field(child, "name"))
             if kind == IT_ENUM {
                 if !item_emit(s, child, IT_VARIANT, 0, name, "", "") { return false }
-            } else {
-                let flags = IT_SIGNATURE
-                let signature = item_trim(cpp_text(source, child))
-                if !item_emit(s, child, IT_FIELD, flags, name, signature, "") { return false }
+            } else if !item_emit(s, child, IT_FIELD, IT_SIGNATURE, name, item_text(source, child), "") {
+                return false
             }
         }
     }
@@ -89,21 +78,16 @@ needs { SyntaxWalkTree, ItemOutput } {
         let content = item_child(item_child(args, "string"), "string_content")
         let module_name = cpp_text(source, content)
         if !module_name.is_empty() { name = move module_name }
-        return item_emit(s, node, IT_USE, IT_PRIVATE | IT_SIGNATURE, name,
-                         item_trim(cpp_text(source, node)), "")
+        return item_emit(s, node, IT_USE, IT_PRIVATE | IT_SIGNATURE, name, item_text(source, node), "")
     }
 
-    let flags: u32 = 0
     let kind = if recovery_kind(value, "struct_declaration") { IT_STRUCT }
                else if recovery_kind(value, "enum_declaration") { IT_ENUM }
                else { IT_CONST }
     if kind == IT_CONST {
-        return item_emit(s, node, kind, flags | IT_PRIVATE | IT_SIGNATURE, name,
-                         item_trim(cpp_text(source, node)), "")
+        return item_emit(s, node, kind, IT_PRIVATE | IT_SIGNATURE, name, item_text(source, node), "")
     }
-    let signature = item_first_line(source, node)
-    if !signature.is_empty() { flags |= IT_SIGNATURE }
-    item_emit(s, node, kind, flags | IT_SCOPE, name, signature, "") &&
+    item_emit_line(s, source, node, kind, IT_SCOPE, name) &&
         zig_members(s, source, value, kind) && item_close(s, node)
 }
 
@@ -116,7 +100,8 @@ needs { SyntaxWalkTree, ItemOutput } {
             let content = item_child(item_child(node, "string"), "string_content")
             let name = if content.id == 0 { "<anonymous test>" } else { cpp_text(source, content) }
             let signature = item_first_line(source, node)
-            item_qualified(s, node, IT_FUNCTION, IT_PRIVATE | IT_SIGNATURE, name, signature, "", "test::$name") && zig_calls(s, source, node)
+            item_qualified(s, node, IT_FUNCTION, IT_PRIVATE | IT_SIGNATURE, name, signature, "", "test::$name") &&
+                zig_calls(s, source, node)
         },
         _ => true,
     }

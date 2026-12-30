@@ -8,30 +8,23 @@ priv struct DottedSite {
     simple: str
 }
 
-priv struct FileDuplicates {
-    sites: Set<DottedSite>
-}
-
 priv fn dotted_site(reference: FileRef, simple: str) -> DottedSite {
     DottedSite { node: reference.node.clone(), line: reference.line, column: reference.column,
                  simple: simple.clone() }
 }
 
-priv fn file_duplicates(refs: [FileRef]) -> FileDuplicates {
+priv fn file_duplicates(refs: [FileRef]) -> Set<DottedSite> {
     let sites = Set.new<DottedSite>()
     for reference in refs {
-        let start = reference.name.len()
-        while start > 0 && reference.name.byte(start - 1) != '.' { start -= 1 }
-        if start > 0 {
-            let simple: view str = reference.name[start..reference.name.len()]
-            sites.insert(dotted_site(reference, simple.to_owned()))
-        }
+        let dot = std.text.rfind(reference.name, ".") catch { std.NotFound { .. } => continue, }
+        let simple: view str = reference.name[dot + 1..reference.name.len()]
+        sites.insert(dotted_site(reference, simple.to_owned()))
     }
-    FileDuplicates { sites: move sites }
+    sites
 }
 
-priv fn file_duplicate(duplicates: FileDuplicates, reference: FileRef) -> bool {
-    duplicates.sites.len() != 0 && duplicates.sites.contains(dotted_site(reference, reference.name))
+priv fn file_duplicate(duplicates: Set<DottedSite>, reference: FileRef) -> bool {
+    !duplicates.is_empty() && duplicates.contains(dotted_site(reference, reference.name))
 }
 
 priv fn file_path_kind(path: str) -> u32 {

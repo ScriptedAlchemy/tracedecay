@@ -15,7 +15,7 @@ pub struct AccountEdge {
 }
 
 // Accounting needs the kind even when the authority excludes a public walk.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct AccountSpan {
     start: u64
     end: u64
@@ -24,7 +24,7 @@ pub struct AccountSpan {
 
 // A zero target is an unresolved import. Other targets are one-based. A zero
 // address is an import that binds no local name.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct AccountImport {
     file: u64
     start: u64
@@ -52,7 +52,7 @@ pub struct AccountHost {
 // The lengths a transfer fills, and what the reader learned about the text.
 // A zero slot is text outside the index, which has no evidence and declares
 // nothing.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct AccountReading {
     slot: u64
     path: u64
@@ -86,7 +86,7 @@ priv fn index_accounts(mut rows: Vec<AccountEdge>, mut locals: Vec<ReportText>, 
                        spans: (u64, mut [AccountSpan]) -> u32, imports: (mut [AccountImport]) -> u64) -> bool
 requires rows.len() == 0 && locals.len() == 0
 {
-    let batch = [AccountSpan { start: 0, end: 0, kind: 0 }; 128]
+    let batch = [AccountSpan.default(); 128]
     let first = 0u64
     while first < pairs.len() {
         if spans(first, mut batch) != 1 { return false }
@@ -108,8 +108,7 @@ requires rows.len() == 0 && locals.len() == 0
         }
         first += count
     }
-    let bound = [AccountImport { file: 0, start: 0, end: 0, target: 0,
-        local: ReportText { address: 0, length: 0 } }; 128]
+    let bound = [AccountImport.default(); 128]
     loop {
         let count = imports(mut bound)
         if count > bound.len() { return false }
@@ -155,16 +154,20 @@ priv fn same_local(binding: u64, name: u64, slot: u64, broken: bool, locals: [Re
         group = site.group
     }
     if group > ends.len() { return 0 }
-    let start = if group == 1 { 0u64 } else { ends[group - 2] }
-    match_local(local, words[start..ends[group - 1]])
+    match_local(local, group_word(words, ends, group - 1))
 }
 
-priv fn account_file(rows: [AccountEdge], file: u64,
-                     visit: ([AccountEdge], [AccountEdge]) -> u32) -> bool {
+// The relations of one file, then its imports.
+priv struct FileEdges {
+    edges: [AccountEdge]
+    imports: [AccountEdge]
+}
+
+priv fn account_file(rows: [AccountEdge], file: u64) -> FileEdges {
     let start = std.slice.partition_point(rows, { row => row.file < file })
     let end = std.slice.partition_point(rows, { row => row.file <= file })
     let split = start + std.slice.partition_point(rows[start..end], { row => row.binding == 0 })
-    visit(rows[start..split], rows[split..end]) == 1
+    FileEdges { edges: rows[start..split], imports: rows[split..end] }
 }
 
 priv fn account_targets(symbols: u64, pairs: [u64], classes: [u8],
@@ -180,24 +183,18 @@ priv fn account_targets(symbols: u64, pairs: [u64], classes: [u8],
     true
 }
 
-// Keep at most 64 file readings live across the ordered render.
-// Each successful load joins all workers and transfers the initialized
-// prefix to this scope, including when rendering stops on cancellation.
-priv fn reading_count(remaining: u64) -> u64
-requires remaining > 0
-ensures { n => n > 0 && n <= remaining && n <= 64 }
-{
-    std.num.min(remaining, 64u64)
-}
+// Keep at most this many file readings live across the ordered render. Each
+// successful load joins all workers and transfers the initialized prefix to
+// this scope, including when rendering stops on cancellation.
+priv const READING_WINDOW: u64 = 64
 
 priv fn publish_places(places: [OpenSite], file: u64, words: [u8], ends: [u64], host: AccountHost) -> u32
 needs { AccountProvider } {
     for row in places {
         if row.name >= ends.len() { return 0 }
-        let start = if row.name == 0 { 0u64 } else { ends[row.name - 1] }
         let .Some(form) = place_form(row.form) else { return 0 }
-        if AccountProvider.place(host.place, host.context, file, row.line, words[start..ends[row.name]],
-                                 std.bytes.of_str(form)) != 1 { return 0 }
+        if AccountProvider.place(host.place, host.context, file, row.line, group_word(words, ends, row.name),
+                                 form) != 1 { return 0 }
     }
     1
 }
@@ -238,15 +235,14 @@ needs { AccountProvider, Graph, IndexMemory, std.Unsafe } {
     let omitted = 0u32
     if files == 0 { return .Some(omitted) }
     let stride = host.stride
-    if stride == 0 || stride > std.i64.MAX.to_u64() / 64 { return .None }
-    let address = IndexMemory.zeroed(reading_count(files), stride)
+    if stride == 0 || stride > std.i64.MAX.to_u64() / READING_WINDOW { return .None }
+    let address = IndexMemory.zeroed(std.num.min(files, READING_WINDOW), stride)
     if address == 0 { return .None }
     defer IndexMemory.release(address)
-    let row = [AccountReading { slot: 0, path: 0, text: 0, sites: 0, modules: 0,
-        data: false, broken: false, parsed: false, open_import: false }; 1]
+    let row = [AccountReading.default(); 1]
     let start = 0u64
     while start < files {
-        let count = reading_count(files - start)
+        let count = std.num.min(files - start, READING_WINDOW)
         if AccountProvider.load(host.load, host.context, address, start, count, words, ends) != 1 { return .None }
         defer AccountProvider.discard(host.discard, address, count)
         for offset in 0..count {
@@ -257,12 +253,10 @@ needs { AccountProvider, Graph, IndexMemory, std.Unsafe } {
             if state != 2 { return .None }
             let reading = row[0]
             set_account_homes(mut names, homes, reading.slot, true)
-            if !account_file(rows, reading.slot, { edges, imports =>
-                let .Some(more) = observe_account(reading, cell, file, calls, words, ends, names, edges,
-                                                  imports, locals, host) else { return 0 }
-                omitted += std.num.min(more, std.u32.MAX - omitted)
-                1
-            }) { return .None }
+            let known = account_file(rows, reading.slot)
+            let .Some(more) = observe_account(reading, cell, file, calls, words, ends, names, known.edges,
+                                              known.imports, locals, host) else { return .None }
+            omitted += std.num.min(more, std.u32.MAX - omitted)
             set_account_homes(mut names, homes, reading.slot, false)
         }
         start += count

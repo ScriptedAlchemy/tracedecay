@@ -176,8 +176,7 @@ priv fn parser_grammar(language: str, path: [u8]) -> str {
         "quickbasic" => "qbasic",
         "vb.net" => "vbnet",
         "typescript" => {
-            let start = path.len()
-            while start > 0 && path[start - 1] != '.' { start -= 1 }
+            let start = if std.bytes.rfind_byte(path, '.') is .Some(dot) { dot + 1 } else { 0u64 }
             let extension = std.text.from_utf8_slice(path[start..path.len()]) ?? ""
             let folded = std.text.ascii_lower_str(extension)
             match folded {

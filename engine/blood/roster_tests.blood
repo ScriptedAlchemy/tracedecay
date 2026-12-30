@@ -30,29 +30,27 @@ priv fn correct_roster(encoded: u64) -> bool {
         readable: 0,
         retained,
     }
+    let flags = [9u8; 2]
     let code = encoded
     let count = 0u64
     let spent = 0u64
     let readable = 0u32
     while code > 1 {
         let bytes = code % 4
-        let charge = 3u64 - bytes
+        let statements = 3u64 - bytes
         let supported = bytes != 1
-        let expected = count < 2 && spent + bytes <= 2
-        let admitted = true
-        let next = admit_file(state, bytes, supported, charge) catch {
-            RosterError.InvalidStorage => return false,
-            RosterError.Full => { admitted = false; state },
-            RosterError.SourceLimit => { admitted = false; state },
-        }
-        if expected != admitted { return false }
-        if expected {
+        let expected = if count == 2 { 0u32 } else if spent + bytes > 2 { 2 } else { 1 }
+        let file = FileAdmission { bytes, readable: supported, statements }
+        if append_file(mut state, mut flags, file, false) != expected { return false }
+        if expected == 1 {
             count += 1
             spent += bytes
-            if supported { readable += 1 }
-            retained += charge
+            retained += statements
+            if supported {
+                readable += 1
+                retained += bytes
+            }
         }
-        state = next
         if state.count != count || state.remaining != 2 - spent || state.readable != readable || state.retained != retained {
             return false
         }

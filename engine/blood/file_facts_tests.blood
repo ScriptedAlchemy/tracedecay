@@ -9,7 +9,7 @@ test "file IDs use the target path and declaration IDs distinguish same-line col
 test "canonical order preserves ordinals and removes relations to empty names" {
     let f = file_facts()
     let node = ItemNode {
-        kind: IT_FUNCTION, id_line: 3, id_column: ITEM_ABSENT, by_signature: false,
+        kind: IT_FUNCTION, id_line: 3, id_column: ITEM_ABSENT,
         line: 3, attrs: 3, end: 4, column: 0, end_column: 0, visibility: 0,
         async_fn: false, signed: false, parent: ITEM_ABSENT,
     }

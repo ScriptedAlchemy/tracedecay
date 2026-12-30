@@ -47,17 +47,16 @@ pub fn generation_sequence(parent: [u8], repository: [u8], mut sequence: [u64]) 
 pub fn generation_identity(repository: [u8], sequence: u64, invalidation: [u8], mut identity: [u8]) -> u32 {
     if identity.len() != IDENTITY_BYTES || sequence == 0 || sequence > LAST_SEQUENCE ||
        !tagged_digest(repository) || !tagged_digest(invalidation) { return 0 }
-    let scheme = std.bytes.of_str("generation.v1.")
-    for i in 0..14 { identity[i] = scheme[i] }
-    for i in 0..8 { identity[14 + i] = repository[7 + i] }
-    identity[22] = 46u8
+    std.slice.copy_bytes(mut identity[0..14], std.bytes.of_str("generation.v1."))
+    std.slice.copy_bytes(mut identity[14..22], repository[7..15])
+    identity[22] = '.'
     let value = sequence
     for i in 0..8 {
         identity[30 - i] = 48u8 + (value % 10).to_u8()
         value /= 10
     }
-    identity[31] = 46u8
-    for i in 0..64 { identity[32 + i] = invalidation[7 + i] }
+    identity[31] = '.'
+    std.slice.copy_bytes(mut identity[32..96], invalidation[7..71])
     1
 }
 

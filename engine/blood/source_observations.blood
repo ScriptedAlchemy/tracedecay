@@ -43,8 +43,7 @@ pub fn source_scan(text: [u8], words: [u8], ends: [u64], data: bool) -> u32 {
         if next_mention(text, words[start..end], 0) < text.len() {
             if data || text.len() > 1048576 { return 2 }
             if text.len() > 4096 {
-                let lines = 1u64
-                for b in text { if b == 10 { lines += 1 } }
+                let lines = std.bytes.count_byte(text, '\n') + 1
                 if text.len() / lines > 400 { return 2 }
             }
             return 3
@@ -84,9 +83,7 @@ requires start <= text.len()
     }
     if mode.broken { return 7 }
     if !mode.parsed { return 8 }
-    let line = start
-    while line > 0 && text[line - 1] != 10 { line -= 1 }
-    let before = text[line..start]
+    let before = text[recovery_line_start(text, start)..start]
     let first = skip_source_space(before, 0)
     if first < before.len() && (before[first] == 42 || before[first] == 35) { return 9 }
     let i = first
@@ -182,7 +179,7 @@ requires pos.pass < names.len() || pos.cursor < sites.len()
         m.top = site.top
         if !alias && !script && m.role == 7 {
             let at = skip_source_space(text, end)
-            m.renamed = std.bytes.starts_with(text[at..text.len()], [97u8, 115u8, 32u8])
+            m.renamed = std.bytes.starts_with(text[at..], b"as ")
         }
         m.declared_here = local && !m.original && index.declared.contains(site.group) &&
             !index.imported.contains(site.group)
@@ -219,14 +216,11 @@ priv fn scan_source(text: [u8], path: str, words: [u8], ends: [u64], names: [Acc
         steps += 1
         let step = observation(mut pos, text, words, ends, names, sites, modules, mode, index, script, scoped, local)
         if step is .Skip { continue }
-        let .Found(input, slot) = step else { return false }
-        let m = input
-        let name = input.name
-        let start = input.start
+        let .Found(m, slot) = step else { return false }
         if !join_account(mut m, edges, imports, slot, same) { return false }
         let .Some(reason) = explain(m, mode.calls) else { return false }
         if reason != .Open { continue }
-        retain_place(mut selected, count, OpenSite { start: start, name: name, line: 0, form: if slot == 0 { 0 } else { sites[slot - 1].role } })
+        retain_place(mut selected, count, OpenSite { start: m.start, name: m.name, line: 0, form: if slot == 0 { 0 } else { sites[slot - 1].role } })
         if count < selected.len() { count += 1 }
         else if omitted < std.u32.MAX { omitted += 1 }
     }

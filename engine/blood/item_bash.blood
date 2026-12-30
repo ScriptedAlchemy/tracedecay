@@ -2,20 +2,9 @@ namespace engine
 
 priv fn bash_import(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let root = node
-    ItemOutput.reset(s.cursor, move root)
-    if !SyntaxWalkTree.first_child(s.cursor) { return true }
-    loop {
-        if SyntaxWalkTree.current_field_name(s.cursor) is .Some(field) {
-            let key = field.to_str() catch { std.Malformed { .. } => return false, }
-            if key == "argument" {
-                let argument = SyntaxWalkTree.current_node(s.cursor)
-                return item_emit(s, node, IT_USE, IT_FILE | IT_SIGNATURE, cpp_text(source, argument),
-                                 item_trim_bytes(source[cpp_start(node)..cpp_end(node)]), "")
-            }
-        }
-        if !SyntaxWalkTree.next_sibling(s.cursor) { return true }
-    }
+    let argument = cpp_field(node, "argument")
+    argument.id == 0 || item_emit(s, node, IT_USE, IT_FILE | IT_SIGNATURE, cpp_text(source, argument),
+                                  item_trim_bytes(source[cpp_start(node)..cpp_end(node)]), "")
 }
 
 priv fn item_bash(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -24,13 +13,8 @@ needs { SyntaxWalkTree, ItemOutput } {
     let function = kind == "function_definition"
     let call_flags = if function { IT_RAW } else { IT_PARENT | IT_RAW }
     if function {
-        let name = item_name(source, cpp_field(node, "name"))
-        let signature = item_first_line(source, node)
-        let flags = IT_FILE | IT_PARENT_ID
-        if !signature.is_empty() { flags |= IT_SIGNATURE }
-        if !item_emit(s, node, IT_FUNCTION, flags, name, signature, "") {
-            return false
-        }
+        if !item_emit_line(s, source, node, IT_FUNCTION, IT_FILE | IT_PARENT_ID,
+                           item_name(source, cpp_field(node, "name"))) { return false }
     } else if kind == "declaration_command" {
         let text = source[cpp_start(node)..cpp_end(node)]
         if token_starts(text, 0, text.len(), "readonly") {

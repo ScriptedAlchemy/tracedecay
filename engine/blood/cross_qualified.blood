@@ -15,11 +15,6 @@ priv fn cross_named_import(file: CrossFile, name: str) -> CrossNamedImport {
     found
 }
 
-priv fn cross_named(file: CrossFile, name: str) -> Option<u64> {
-    if cross_named_import(file, name) is .Unique(row) { return .Some(row) }
-    .None
-}
-
 priv fn cross_relative_head(head: str) -> bool {
     head == "crate" || head == "self" || head == "super"
 }
@@ -100,9 +95,9 @@ priv fn cross_walk_relative(index: CrossIndex, files: [CrossFile], access: u64,
     let .Some(module) = cross_relative_module(index, prefix, files[scope].path) else { return [] }
     let path = Vec.new<str>()
     for part in module.split("/") {
-        if !part.is_empty() { cross_push_segment(mut path, part) }
+        if !part.is_empty() { path.push(part.clone()) }
     }
-    for i in count..segments.len() { cross_push_segment(mut path, segments[i]) }
+    for i in count..segments.len() { path.push(segments[i].clone()) }
     cross_walk_segments(index, files, access, access, path, false)
 }
 
@@ -121,8 +116,8 @@ priv fn cross_walk(index: CrossIndex, files: [CrossFile], access: u64, name: str
             let row = files[scope].imports[ordinal]
             let .Some(imported) = row.imported else { return [] }
             let expanded = row.specifier.split("::")
-            cross_push_segment(mut expanded, imported)
-            for i in 1..segments.len() { cross_push_segment(mut expanded, segments[i]) }
+            expanded.push(imported.clone())
+            for i in 1..segments.len() { expanded.push(segments[i].clone()) }
             if cross_relative_head(expanded[0]) {
                 return cross_walk_relative(index, files, access, scope, expanded)
             }

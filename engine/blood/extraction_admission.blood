@@ -6,7 +6,8 @@ priv const IMPORT_ROW_BYTES: u64 = 512
 // The common path needs only UTF-8 byte counts and row counts.
 @export("td_admit_file_facts")
 pub fn admit_file_facts(text: u64, declarations: u64, edges: u64, imports: u64, calls: u64) -> u32 {
-    file_facts_fit(text + FACT_ROW_BYTES * (declarations + edges + calls) + IMPORT_ROW_BYTES * imports)
+    let total = text + FACT_ROW_BYTES * (declarations + edges + calls) + IMPORT_ROW_BYTES * imports
+    if total <= MAX_FILE_FACTS_BYTES { 1 } else { 2 }
 }
 
 @repr(C) @derive(Copy)
@@ -65,11 +66,10 @@ priv fn select_file_facts(nodes: [ExtractionSite], edges: [ExtractionBudgetEdge]
         extraction_site_order(calls, a.ordinal, b.ordinal)
     }) catch { Stop.Refused => return 3 }
     if check() == 0 { return 3 }
-    let status = fit_file_facts(declarations, edges, names, references,
+    fit_extraction_budget(MAX_FILE_FACTS_BYTES, declarations, edges, names, references,
         mut node_decisions, mut edge_decisions, mut import_decisions, mut call_decisions)
-    if status != 2 { return status }
     for i in 0..nodes.len() { node_decisions[i] = node_decisions[nodes[i].source] }
-    status
+    2
 }
 
 @export("td_select_file_facts")

@@ -137,6 +137,10 @@ use_repo(npm, "npm")
 bazel_dep(name = "rules_cc", version = "0.2.17")
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
+BLOOD_VERSION = "0.0.25"
+
+BLOOD_RELEASE = "https://github.com/anomalyco/blood/releases/download/v" + BLOOD_VERSION + "/blood-" + BLOOD_VERSION + "-"
+
 BLOOD_HOSTS = {
     "macos-arm64": "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566",
     "linux-x86_64": "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84",
@@ -146,7 +150,7 @@ BLOOD_HOSTS = {
 [
     http_archive(
         name = "blood_" + host.replace("-", "_"),
-        urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-" + host + ".tar.gz"],
+        urls = [BLOOD_RELEASE + host + ".tar.gz"],
         sha256 = digest,
         build_file_content = """filegroup(name = "compiler", srcs = ["blood"] + glob(["std-store/**"]), visibility = ["//visibility:public"])""",
     )
@@ -155,16 +159,16 @@ BLOOD_HOSTS = {
 
 http_archive(
     name = "blood_windows_x86_64",
-    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip"],
+    urls = [BLOOD_RELEASE + "windows-x86_64.zip"],
     sha256 = "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914",
     build_file_content = """filegroup(name = "compiler", srcs = ["bin/blood.exe"] + glob(["share/blood/std-store/**"]), visibility = ["//visibility:public"])""",
 )
 
 http_archive(
     name = "blood_verify",
-    urls = ["https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v0.0.25"],
+    urls = ["https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v" + BLOOD_VERSION],
     type = "tar.gz",
-    strip_prefix = "blood-0.0.25/pkg/verify",
+    strip_prefix = "blood-" + BLOOD_VERSION + "/pkg/verify",
     sha256 = "26bbe6ab2fc277aca02817b9020e592d89e1af0b32552dfbc6a0aa7e460205ca",
     build_file_content = """filegroup(name = "sources", srcs = glob(["*.blood"]), visibility = ["//visibility:public"])""",
 )

@@ -10,8 +10,7 @@ priv fn python_binding_names(s: ItemSink, source: [u8], root: TSNode, pattern: b
                              mut names: Set<str>) -> bool needs { SyntaxWalkTree, ItemOutput } {
     let pending = Vec.new<PythonBindingNode>()
     pending.push(PythonBindingNode { node: root, pattern })
-    while !pending.is_empty() {
-        let step = pending.pop() catch { std.NotFound { .. } => return false, }
+    while pending.try_pop() is .Some(step) {
         let node = step.node
         if node.id == 0 { continue }
         let kind = complexity_child_kind(node)
@@ -43,12 +42,11 @@ priv fn python_binding_names(s: ItemSink, source: [u8], root: TSNode, pattern: b
             }
         }
         if cpp_named_count(node) == 0 { continue }
-        ItemOutput.reset(s.cursor, move node)
+        ItemOutput.reset(s.cursor, node)
         if !SyntaxWalkTree.first_child(s.cursor) { return false }
         loop {
             let child = SyntaxWalkTree.current_node(s.cursor)
-            let named = child
-            if SyntaxWalkTree.node_named(move named) {
+            if SyntaxWalkTree.node_named(child) {
                 pending.push(PythonBindingNode { node: child, pattern: step.pattern })
             }
             if !SyntaxWalkTree.next_sibling(s.cursor) { break }
@@ -58,10 +56,7 @@ priv fn python_binding_names(s: ItemSink, source: [u8], root: TSNode, pattern: b
 }
 
 priv fn python_bound(scopes: Vec<Set<str>>, name: str) -> bool {
-    for i in 0..scopes.len() {
-        if scopes[i].contains(name) { return true }
-    }
-    false
+    scopes.any { names => names.contains(name) }
 }
 
 priv fn python_call(s: ItemSink, source: [u8], root: TSNode, callee: TSNode, imports: Set<str>,
@@ -97,8 +92,7 @@ priv fn python_calls(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>,
     let scopes = Vec.new<Set<str>>()
     let pending = Vec.new<PythonCallStep>()
     pending.push(.Visit(root, false))
-    while !pending.is_empty() {
-        let step = pending.pop() catch { std.NotFound { .. } => return false, }
+    while pending.try_pop() is .Some(step) {
         match step {
             .Visit(node, instance) => {
                 let kind = complexity_child_kind(node)
@@ -113,13 +107,8 @@ priv fn python_calls(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>,
                     }
                 }
                 if cpp_named_count(node) == 0 { continue }
-                let children = item_children(s, node)
-                let i = children.len()
-                while i > 0 {
-                    i -= 1
-                    let child = children[i]
-                    let named = child
-                    if child.id != body_id && SyntaxWalkTree.node_named(move named) {
+                for child in item_stacked(s, node) {
+                    if child.id != body_id && SyntaxWalkTree.node_named(child) {
                         pending.push(.Visit(child, instance))
                     }
                 }
@@ -139,9 +128,7 @@ priv fn python_calls(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>,
                 pending.push(.Leave)
                 pending.push(.Visit(body, method))
             },
-            .Leave => {
-                let _ = scopes.pop() catch { std.NotFound { .. } => return false, }
-            },
+            .Leave => scopes.truncate(scopes.len() - 1),
         }
     }
     true

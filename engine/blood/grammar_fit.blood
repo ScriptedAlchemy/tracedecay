@@ -9,18 +9,18 @@ priv fn grammar_line_end(source: [u8], from: u64) -> u64 {
     std.bytes.find_byte(source, from, source.len(), '\n')
 }
 
+// Past the `*/` that ends a comment, or the end of the source.
+priv fn grammar_comment_end(source: [u8], from: u64) -> u64
+requires from <= source.len()
+{
+    std.num.min(std.bytes.find(source, from, source.len(), "*/") + 2, source.len())
+}
+
 priv fn grammar_blank(mut output: [u8], start: u64, end: u64) {
     if output.len() == 0 { return }
     for at in start..end {
         if output[at] != '\r' && output[at] != '\n' { output[at] = ' ' }
     }
-}
-
-priv fn grammar_space(byte: u8) -> bool { token_ascii_space(byte) }
-
-priv fn grammar_alnum(byte: u8) -> bool {
-    (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') ||
-        (byte >= 'a' && byte <= 'z')
 }
 
 priv fn grammar_tail(byte: u8) -> bool { (byte & 0xc0) == 0x80 }
@@ -42,8 +42,5 @@ test "component masks reject partial or oversized buffers" {
 }
 
 test "grammar bytes follow ASCII whitespace, alphanumeric and UTF-8 boundaries" {
-    assert grammar_space(12) && !grammar_space(11)
-    assert grammar_alnum('0') && grammar_alnum('Z') && grammar_alnum('a')
-    assert !grammar_alnum('_') && !grammar_alnum(128)
     assert !grammar_tail(127) && grammar_tail(128) && grammar_tail(191) && !grammar_tail(192)
 }
