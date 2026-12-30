@@ -25,18 +25,17 @@ priv struct Mention {
 @derive(Copy, Eq)
 priv enum Explanation { Open, Module, Relation, Binding, Syntax }
 
-priv fn explain(m: Mention, calls: bool) -> Option<Explanation> {
-    if m.role > 9 { return .None }
+priv fn explain(m: Mention, calls: bool) -> Explanation {
     // Broken files have no trustworthy syntax or local binding information.
     if m.role == 9 {
-        if m.related_call || (!calls && m.related_use) { return .Some(.Relation) }
-        if m.resolved && (calls || !m.home) { return .Some(.Binding) }
-        return .Some(.Open)
+        if m.related_call || (!calls && m.related_use) { return .Relation }
+        if m.resolved && (calls || !m.home) { return .Binding }
+        return .Open
     }
-    if m.module_path { return .Some(.Module) }
-    if m.role == 0 || m.renamed { return .Some(.Open) }
+    if m.module_path { return .Module }
+    if m.role == 0 || m.renamed { return .Open }
     // A reference to the target as a value does not prove it was called.
-    if m.unrelated || m.related_call || (!calls && m.related_use) { return .Some(.Relation) }
+    if m.unrelated || m.related_call || (!calls && m.related_use) { return .Relation }
     let covered = match m.role {
         1 => !m.default_export || (m.top && !m.home),
         2 => m.scoped,
@@ -47,9 +46,9 @@ priv fn explain(m: Mention, calls: bool) -> Option<Explanation> {
         7 => m.resolved && (m.other || calls || !m.home),
         _ => false,
     }
-    if !covered { return .Some(.Open) }
-    if m.role == 4 || m.role == 6 || m.role == 7 { return .Some(.Binding) }
-    .Some(.Syntax)
+    if !covered { return .Open }
+    if m.role == 4 || m.role == 6 || m.role == 7 { return .Binding }
+    .Syntax
 }
 
 @derive(Copy)

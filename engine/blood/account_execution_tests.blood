@@ -54,14 +54,14 @@ priv fn account_run_correct(state: u64) -> bool {
             }
             if table.words.len() != letters { matched = false }
             for b in table.words { if b != 'f' { matched = false } }
-            !refused
+            if refused { .Stopped } else { .Complete }
         })
     release_sample(move sample)
-    if truncated { return status == ACCOUNT_TRUNCATED && checks == 0 && runs == 0 }
+    if truncated { return status == .Withheld && checks == 0 && runs == 0 }
     if cancel != 0 && cancel <= count + 1 {
-        return status == ACCOUNT_FAILED && checks == cancel && runs == 0
+        return status == .Stopped && checks == cancel && runs == 0
     }
-    runs == 1 && matched && checks == count + 1 && status == if refused { ACCOUNT_FAILED } else { ACCOUNT_COMPLETE }
+    runs == 1 && matched && checks == count + 1 && status == (if refused { AccountEnd.Stopped } else { AccountEnd.Complete })
 }
 
 test "a truncated or cancelled walk never starts accounting and a refusal never completes it" {
