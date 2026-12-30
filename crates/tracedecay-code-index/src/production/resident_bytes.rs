@@ -327,14 +327,10 @@ fn snapshot(footprint: &mut Footprint, snapshot: &CodeSnapshotV1) {
     footprint.bytes([
         snapshot.repository.as_str().len(),
         opt(snapshot.worktree.as_ref().map(|id| id.as_str())),
-        opt(snapshot.reference.as_ref().map(|id| id.as_str())),
         opt(snapshot.source_revision.as_ref().map(|id| id.as_str())),
         snapshot.content_identity.as_str().len(),
     ]);
     footprint.list(&snapshot.files, snapshot_file);
-    footprint.list(&snapshot.omitted_sources, |footprint, source| {
-        footprint.bytes([source.git_path.capacity()]);
-    });
 }
 
 pub(super) fn snapshot_heap_bytes(value: &CodeSnapshotV1) -> usize {

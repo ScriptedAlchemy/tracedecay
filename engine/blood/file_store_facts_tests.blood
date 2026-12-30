@@ -1,0 +1,425 @@
+namespace engine
+
+priv fn stored(facts: FileFacts, path: str, language: str, source: str) -> StoredFile fails { Stop, FileRefusal } {
+    store_facts(facts.clone(), sample_file_source(path, language, source), { => true })?
+}
+
+priv fn sample_file_source(path: view str, language: view str, source: view str) -> FileSource {
+    FileSource {
+        repository: "repo.fixture", path, occurrence: "file.fixture", digest: "sha256:00", language, source,
+        truncated: false, outcome: FILE_COMPLETE, reason: "", stable_members: true,
+    }
+}
+
+priv fn relate(mut f: FileFacts, owner: u32, target: u32, kind: u32) {
+    f.edges.push(EdgeFact { external: FactText { at: 0, len: 0 }, owner, target, kind, line: 0 })
+}
+
+priv fn relate_id(mut f: FileFacts, owner: u32, id: str, kind: u32) {
+    f.edges.push(EdgeFact { external: fact_text(mut f.text, id), owner, target: ITEM_ABSENT, kind, line: 0 })
+}
+
+priv fn refer(mut f: FileFacts, owner: u32, name: str, kind: u32, line: u32, column: u32) {
+    f.references.push(ReferenceFact {
+        external: FactText { at: 0, len: 0 }, name: fact_text(mut f.text, name), owner, kind, line, column,
+        glob: 0, counted: 0, arguments: 0,
+    })
+}
+
+priv fn type_fact(mut f: FileFacts, owner: u32, kind: u32, name: str, imported: str, start: u32, end: u32) {
+    f.types.push(TypeFact {
+        name: fact_text(mut f.text, name), imported: fact_text(mut f.text, imported), owner, kind, flag: 0, start, end,
+    })
+}
+
+priv fn symbol_called(file: StoredFile, ordinal: u32) -> str {
+    std.text.from_utf8_slice(fact_bytes(file.text, file.symbols[ordinal.to_u64()].qualified)) ?? ""
+}
+
+// Every relation as "from kind to start..end", in byte order.
+priv fn edge_rows(file: StoredFile) -> Vec<str> {
+    let rows = Vec.new<str>()
+    for edge in file.edges {
+        assert edge.authority == 1
+        rows.push("${symbol_called(file, edge.from)} ${kind_name(edge.kind)} ${symbol_called(file, edge.to)} ${edge.start}..${edge.end}")
+    }
+    rows.sort()
+    rows
+}
+
+// Every open reference as "from kind name start..end", in byte order.
+priv fn open_rows(file: StoredFile) -> Vec<str> {
+    let rows = Vec.new<str>()
+    for row in file.references {
+        let name = std.text.from_utf8_slice(fact_bytes(file.text, row.name)) ?? ""
+        let mark = if row.ambiguous { " ambiguous" } else { "" }
+        rows.push("${symbol_called(file, row.from)} ${kind_name(row.kind)} $name ${row.start}..${row.end}$mark")
+    }
+    rows.sort()
+    rows
+}
+
+// "source kind target", with "?" for a relation that the graph cannot hold.
+priv fn abstention_rows(file: StoredFile) -> Vec<str> {
+    let rows = Vec.new<str>()
+    for row in file.abstentions {
+        let source = std.text.from_utf8_slice(fact_bytes(file.text, row.source)) ?? ""
+        let target = std.text.from_utf8_slice(fact_bytes(file.text, row.target)) ?? ""
+        rows.push("$source ${fact_kind(row.kind)}${if row.unsupported { "?" } else { "" }} $target")
+    }
+    rows.sort()
+    rows
+}
+
+priv fn assert_ordered(file: StoredFile) {
+    let text = file.text.view_of()
+    for i in 1..file.symbols.len() {
+        assert fact_compare(text, file.symbols[i - 1].occurrence, file.symbols[i].occurrence) == .Less
+    }
+    for i in 1..file.edges.len() { assert edge_row_order(file.edges[i - 1], file.edges[i]) != .Greater }
+    for i in 1..file.references.len() { assert reference_order(text, file.references[i - 1], file.references[i]) == .Less }
+    for i in 1..file.arities.len() { assert file.arities[i - 1].symbol < file.arities[i].symbol }
+    for i in 1..file.methods.len() { assert file.methods[i - 1].symbol <= file.methods[i].symbol }
+    for i in 1..file.types.len() { assert file.types[i - 1].symbol <= file.types[i].symbol }
+}
+
+test "relations bind declarations, sort and record abstentions" {
+    let source = "\n".repeat(20)
+    source.push("abcdefghij")
+    let f = file_facts()
+    let alpha = declare(mut f, source, "node.alpha", "crate::alpha", IT_FUNCTION, 20, 30)
+    let beta = declare(mut f, source, "node.beta", "crate::beta", IT_FUNCTION, 4, 9)
+    let gamma = declare(mut f, source, "node.gamma", "crate::gamma", IT_FUNCTION, 10, 19)
+    relate(mut f, alpha, beta, IT_CALL)
+    relate(mut f, beta, gamma, IT_USES)
+    relate_id(mut f, alpha, "node.missing", IT_CALL)
+    relate(mut f, alpha, beta, IT_RECEIVES)
+    relate(mut f, alpha, beta, IT_DERIVES)
+    let file = stored(f, "src/lib.rs", "rust", source)?
+    assert edge_rows(file) == ["crate::alpha calls crate::beta 20..30", "crate::alpha receives crate::beta 20..30",
+                                   "crate::beta uses crate::gamma 4..9"]
+    assert abstention_rows(file) == ["node.alpha calls node.missing", "node.alpha derives_macro? node.beta"]
+    assert_ordered(file)
+}
+
+test "a shared ID abstains before kind checks and drops its rows" {
+    let source = "type A struct{}"
+    let f = file_facts()
+    let first = declare(mut f, source, "dup", "first", IT_FUNCTION, 0, source.len())
+    declare(mut f, source, "dup", "second", IT_FUNCTION, 0, source.len())
+    let unique = declare(mut f, source, "unique", "A", IT_FUNCTION, 0, source.len())
+    // The budget dropped this declaration.
+    let missing = declare(mut f, source, "missing", "gone", IT_FUNCTION, 0, source.len())
+    f.order.truncate(3)
+    relate(mut f, unique, first, IT_DERIVES)
+    relate(mut f, first, unique, IT_CALL)
+    let none = FactText { at: 0, len: 0 }
+    for owner in [unique, first, missing, unique] {
+        f.methods.push(FileMethod {
+            name: none, receiver: none, text: none, first: 0, limit: 0, owner, kind: IT_GO_NAMED, generic: 0, parameters: 0,
+        })
+    }
+    f.arities.push(ArityFact { owner: first, parameters: 1, variadic: 0 })
+    type_fact(mut f, first, IT_TS_INSTANCE, "", "", 0, 0)
+    let file = stored(f, "main.go", "go", source)?
+    assert file.edges.is_empty() && file.arities.is_empty() && file.types.is_empty()
+    assert abstention_rows(file) == ["dup calls unique", "unique derives_macro dup"]
+    assert file.methods.len() == 2
+    for row in file.methods {
+        assert symbol_called(file, row.symbol) == "A" && row.kind == IT_GO_NAMED
+        assert row.start == 0 && row.end == source.len()
+    }
+}
+
+test "the last arity selects the Java overload" {
+    let source = "work(1)"
+    let f = file_facts()
+    let caller = declare(mut f, source, "caller", "run", IT_FUNCTION, 0, source.len())
+    let varargs = declare(mut f, source, "varargs", "work", IT_FUNCTION, 0, source.len())
+    let fixed = declare(mut f, source, "fixed", "work", IT_METHOD, 0, source.len())
+    for row in [(varargs, 3u32, 0u32), (varargs, 2, 1), (fixed, 2, 0)] {
+        f.arities.push(ArityFact { owner: row.0, parameters: row.1, variadic: row.2 })
+    }
+    refer(mut f, caller, "work", IT_CALL, 0, 0)
+    f.references[0].counted = 1
+    f.references[0].arguments = 1
+    relate(mut f, fixed, caller, IT_USES)
+    let file = stored(f, "Worker.java", "java", source)?
+    assert file.arities.len() == 2
+    for row in file.arities {
+        let kind = std.text.from_utf8_slice(fact_bytes(file.text, file.symbols[row.symbol.to_u64()].kind)) ?? ""
+        assert row.parameters == 2 && row.variadic == (kind == "function")
+    }
+    assert file.references.is_empty()
+    assert edge_rows(file) == ["run calls work 0..4", "work uses run 0..7"]
+    assert_ordered(file)
+}
+
+test "only open calls keep receivers, in the order of their symbols" {
+    let source = "work()"
+    let f = file_facts()
+    let bound = declare(mut f, source, "bound", "work", IT_FUNCTION, 0, 4)
+    let open = declare(mut f, source, "open", "other", IT_FUNCTION, 0, 4)
+    refer(mut f, open, "Worker::work", IT_CALL, 0, 0)
+    refer(mut f, bound, "work", IT_CALL, 0, 0)
+    refer(mut f, bound, "Worker::work", IT_USES, 0, 0)
+    type_fact(mut f, open, IT_TS_NAMED, "Worker", "", 0, 4)
+    type_fact(mut f, bound, IT_TS_NAMED, "Worker", "", 0, 4)
+    type_fact(mut f, bound, IT_TS_INSTANCE, "", "", 0, 0)
+    type_fact(mut f, open, IT_TS_NAMED, "Worker", "", 1, 4)
+    type_fact(mut f, open, IT_TS_NAMED, "Worker", "", 0, 4)
+    f.order.clear()
+    order_facts(mut f)
+    let file = stored(f, "src/main.ts", "typescript", source)?
+    assert edge_rows(file) == ["work calls work 0..4"]
+    assert open_rows(file) == ["other calls Worker::work 0..4", "work uses Worker::work 0..4"]
+    assert file.types.len() == 2
+    for row in file.types {
+        if symbol_called(file, row.symbol) == "work" {
+            assert row.kind == IT_TS_INSTANCE && row.start == 0 && row.end == 0
+        } else {
+            assert row.kind == IT_TS_NAMED && row.start == 0 && row.end == 4
+            assert std.bytes.eq(fact_bytes(file.text, row.name), "Worker")
+        }
+    }
+    assert_ordered(file)
+}
+
+test "only an in-scope module export prevents a local call binding" {
+    for start in [1u64, 0] {
+        let source = "work()"
+        let f = file_facts()
+        let caller = declare(mut f, source, "caller", "run", IT_FUNCTION, start, 4)
+        declare(mut f, source, "local", "work", IT_FUNCTION, 0, 4)
+        refer(mut f, caller, "work", IT_CALL, 0, 0)
+        type_fact(mut f, caller, IT_TS_MODULE, "./worker", "work", 0, 4)
+        let file = stored(f, "src/main.ts", "typescript", source)?
+        if start == 1 {
+            assert edge_rows(file) == ["run calls work 0..4"]
+            assert file.references.is_empty() && file.types.is_empty()
+        } else {
+            assert file.edges.is_empty() && open_rows(file) == ["run calls work 0..4"]
+            assert file.types.len() == 1 && file.types[0].kind == IT_TS_MODULE
+            assert std.bytes.eq(fact_bytes(file.text, file.types[0].name), "./worker")
+            assert std.bytes.eq(fact_bytes(file.text, file.types[0].imported), "work")
+        }
+    }
+}
+
+test "a dotted duplicate covers only an exact site, even without a recursive edge" {
+    let source = "fn work() { item.work(); }"
+    let f = file_facts()
+    let work = declare(mut f, source, "node.work", "work", IT_FUNCTION, 0, source.len())
+    let exact = source.find("work();")?.to_u32()
+    for column in [exact, 0] {
+        refer(mut f, work, "item.work", IT_CALL, 0, column)
+        refer(mut f, work, "work", IT_CALL, 0, column)
+    }
+    let file = stored(f, "src/lib.rs", "rust", source)?
+    assert file.edges.is_empty()
+    assert open_rows(file) == ["work calls item.work 0..${source.len()}"]
+}
+
+test "qualified siblings keep their exact token spans" {
+    let source = "pub fn caller() { crate::target(); }\n"
+    let f = file_facts()
+    let caller = declare(mut f, source, "node.caller", "caller", IT_FUNCTION, 0, source.len())
+    let site = source.find("crate::target")?.to_u32()
+    refer(mut f, caller, "crate::target", IT_CALL, 0, site)
+    refer(mut f, caller, "target", IT_CALL, 0, site)
+    let file = stored(f, "src/lib.rs", "rust", source)?
+    assert file.edges.is_empty()
+    assert open_rows(file) == ["caller calls crate::target 18..31", "caller calls target 25..31"]
+}
+
+test "an implements reference rejects a leaf symbol but keeps the trait" {
+    let source = "pub struct Implementor;\npub enum Token { Default }\npub trait Default {}\nimpl Default for Implementor {}\n"
+    let f = file_facts()
+    let implementor = declare(mut f, source, "node.implementor", "Implementor", IT_FUNCTION, 0, 23)
+    declare(mut f, source, "node.variant.default", "Token::Default", IT_VARIANT, 42, 49)
+    declare(mut f, source, "node.trait.default", "Default", IT_TRAIT, 62, 69)
+    refer(mut f, implementor, "Default", IT_IMPLEMENTS, 3, 5)
+    let file = stored(f, "src/lib.rs", "rust", source)?
+    assert edge_rows(file) == ["Implementor implements Default 77..84"] && file.references.is_empty()
+}
+
+test "a qualified reference selects its namespace and a bare name stays ambiguous" {
+    let source = "namespace left { interface Base {} }\nnamespace right { interface Base {} }\ninterface Child extends right::Base {}\n"
+    let base = file_facts()
+    let child = declare(mut base, source, "node.child", "src/settings.ts::Child", IT_INTERFACE, 75, 113)
+    declare(mut base, source, "node.left.base", "src/settings.ts::left::Base", IT_INTERFACE, 27, 31)
+    declare(mut base, source, "node.right.base", "src/settings.ts::right::Base", IT_INTERFACE, 65, 69)
+    let right = base.clone()
+    refer(mut right, child, "right::Base", IT_EXTENDS, 2, 24)
+    let file = stored(right, "src/settings.ts", "rust", source)?
+    assert edge_rows(file) == ["src/settings.ts::Child extends src/settings.ts::right::Base 99..110"]
+    assert file.references.is_empty()
+
+    let missing = base.clone()
+    missing.order.truncate(2)
+    refer(mut missing, child, "other::Base", IT_EXTENDS, 2, 24)
+    assert stored(missing, "src/settings.ts", "rust", source)?.edges.is_empty()
+
+    refer(mut base, child, "Base", IT_EXTENDS, 2, 24)
+    let ambiguous = stored(base, "src/settings.ts", "rust", source)?
+    assert ambiguous.edges.is_empty()
+    assert open_rows(ambiguous) == ["src/settings.ts::Child extends Base 75..113 ambiguous"]
+}
+
+test "a computed callee keeps its member and the evidence of its call" {
+    let source = "function run() { make()?.go(1); }"
+    let f = file_facts()
+    let run = declare(mut f, source, "run", "a.ts::run", IT_FUNCTION, 0, source.len())
+    refer(mut f, run, "make()?.go", IT_CALL, 0, 17)
+    let row = f.references[0]
+    f.references[0] = ReferenceFact { glob: 2, counted: 1, arguments: 1, ..row }
+    f.references.push(f.references[0])
+    let file = stored(f, "a.ts", "typescript", source)?
+    // The repeated fact is kept once.
+    assert open_rows(file) == ["a.ts::run calls <computed>.go 25..27"]
+    assert file.references[0].unmodeled == 2 && file.references[0].arguments == .Some(1)
+}
+
+test "a symbol keeps its words, lines and source" {
+    let source = "#[test]\npub async fn run() {\n}\n\n"
+    let f = file_facts()
+    let run = declare(mut f, source, "run", "src/lib.rs::run", IT_FUNCTION, 8, 30).to_u64()
+    f.declarations[run].attrs = 0
+    f.declarations[run].visibility = IT_PUB_CRATE
+    f.declarations[run].async_fn = 1
+    f.declarations[run].signed = 1
+    f.declarations[run].signature = fact_text(mut f.text, "pub async fn run()")
+    let from = FileSource { truncated: true, outcome: FILE_PARTIAL, reason: "1 extraction error(s)",
+                            ..sample_file_source("src/lib.rs", "rust", source) }
+    let file = store_facts(move f, from, { => true })?
+    let text = file.text.view_of()
+    let symbol = file.symbols[0]
+    let c = canonical()
+    let path = file_identity(mut c, "repo.fixture", "src/lib.rs")
+    let identity = symbol_identity(mut c, path, "src/lib.rs::run", "function", 0)
+    assert std.bytes.eq(fact_bytes(text, symbol.identity), identity)
+    assert std.bytes.eq(fact_bytes(text, symbol.occurrence), symbol_occurrence_id(mut c, "file.fixture", identity))
+    assert std.bytes.eq(fact_bytes(text, symbol.qualified), "src/lib.rs::run")
+    assert std.bytes.eq(fact_bytes(text, symbol.name), "run")
+    assert std.bytes.eq(fact_bytes(text, symbol.kind), "function")
+    assert std.bytes.eq(fact_bytes(text, symbol.visibility), "pub_crate")
+    assert symbol.signature is .Some(key) && std.bytes.eq(fact_bytes(text, key), "pub async fn run()")
+    assert symbol.start_line == 1 && symbol.line_span == 2 && symbol.async_fn
+    // The attribute belongs to the symbol, and so does the blank line after it.
+    assert symbol.start == 0 && symbol.end == source.len()
+    assert std.bytes.eq(fact_bytes(text, file.path), "src/lib.rs") && std.bytes.eq(fact_bytes(text, file.language), "rust")
+    assert std.bytes.eq(fact_bytes(text, file.occurrence), "file.fixture")
+    assert std.bytes.eq(fact_bytes(text, file.digest), "sha256:00")
+    assert std.bytes.eq(fact_bytes(text, file.reason), "1 extraction error(s)")
+    assert file.truncated && file.outcome == FILE_PARTIAL
+}
+
+test "a file without declarations has no symbols" {
+    for source in ["", "   \n\n\t  \n", "// only a comment\n"] {
+        let f = file_facts()
+        declare(mut f, source, "file", "src/lib.rs", IT_FILE_ROOT, 0, source.len())
+        let file = stored(f, "src/lib.rs", "rust", source)?
+        assert file.symbols.is_empty() && file.outcome == FILE_COMPLETE && !file.truncated
+    }
+}
+
+// The enclosing job owns the time limit. Every stage over a long file has to
+// ask it, so a stop arrives within a few dozen declarations.
+test "a long file asks whether to stop as it goes" {
+    let source = "fn a() {}\n".repeat(3200)
+    let f = file_facts()
+    for i in 0..3200 { declare_line(mut f, i.to_u32()) }
+    let asked = 0u64
+    let file = store_facts(f.clone(), sample_file_source("src/long.rs", "rust", source), { => asked += 1; true })?
+    assert file.symbols.len() == 3200
+    // Planning reads 3,200 declarations and emits two pieces for each.
+    assert asked >= 3200 / 64 + 6400 / 64
+    for limit in [1u64, 11, 61, asked] {
+        let left = limit
+        let stopped = store_facts(f.clone(), sample_file_source("src/long.rs", "rust", source),
+                                  { => left -= 1; left != 0 }) catch { Stop.Refused => empty_file(), _ => ? }
+        assert left == 0 && stopped.symbols.is_empty()
+    }
+}
+
+priv fn declare_line(mut f: FileFacts, line: u32) {
+    let ordinal = f.declarations.len().to_u32()
+    let name = fact_text(mut f.text, "a")
+    f.declarations.push(DeclarationFact {
+        id: fact_text(mut f.text, "function:$line"), name, qualified: fact_text(mut f.text, "src/long.rs::a"),
+        signature: FactText { at: 0, len: 0 }, kind: IT_FUNCTION, parent: ITEM_ABSENT, line, column: 0, end: line,
+        end_column: 9, visibility: 0, async_fn: 0, signed: 0, attrs: line,
+    })
+    f.order.push(ordinal)
+}
+
+// Two imports, one function and its open call.
+priv fn sound_facts() -> FileFacts {
+    let f = file_facts()
+    let run = declare(mut f, sound_source(), "run", "src/lib.rs::run", IT_FUNCTION, 41, 59)
+    let word = fact_text(mut f.text, "std::fmt")
+    let name = fact_text(mut f.text, "Debug")
+    let row = ItemImportFact {
+        module: word, imported: name, local: name, scope: FactText { at: 0, len: 0 }, start: 4, end: 19, line: 0,
+        column: 4, namespace_id: 0, relative: 0, public: 0, restriction: 0, glob: 0,
+    }
+    f.imports.push(row)
+    f.imports.push(ItemImportFact { start: 25, end: 39, ..row })
+    refer(mut f, run, "go", IT_CALL, 2, 11)
+    f
+}
+
+priv fn sound_source() -> str { "use std::fmt::Debug;\nuse std::io::Write;\nfn run() { go(); }\n" }
+
+priv fn refusal_of(facts: FileFacts) -> str {
+    let _ = stored(facts, "src/lib.rs", "rust", sound_source()) catch {
+        Stop.Refused => return "stopped",
+        refusal => return refusal_word(refusal),
+    }
+    "stored"
+}
+
+// The parser decides these rows, so a bad one is refused before anything can
+// search or show it.
+test "damaged parser rows are refused by the rule they break" {
+    let none = FactText { at: 0, len: 0 }
+    let sound = sound_facts()
+    assert refusal_of(sound) == "stored"
+
+    let damaged = sound.clone()
+    damaged.imports[1] = damaged.imports[0]
+    assert refusal_of(damaged) == "import_unordered"
+    // The scope of a restricted export does not tell two rows apart.
+    damaged.imports[1].restriction = 2
+    assert refusal_of(damaged) == "import_unordered"
+
+    let cases = [
+        (ItemImportFact { module: none, ..sound.imports[0] }, "import_empty_path_or_specifier"),
+        (ItemImportFact { end: 4, ..sound.imports[0] }, "import_empty_source_span"),
+        (ItemImportFact { local: none, ..sound.imports[0] }, "import_empty_binding_name"),
+        (ItemImportFact { public: 1, restriction: 2, ..sound.imports[0] }, "import_authority_mismatch"),
+        (ItemImportFact { glob: 1, ..sound.imports[0] }, "import_namespace_mismatch"),
+        (ItemImportFact { end: std.u32.MAX, ..sound.imports[0] }, "import_exceeds_file_extent"),
+    ]
+    for row in cases {
+        let changed = sound.clone()
+        changed.imports[0] = row.0
+        assert refusal_of(changed) == row.1
+    }
+
+    // Only a call with a proven receiver can keep an empty name or span.
+    let unnamed = sound.clone()
+    unnamed.references[0].name = none
+    type_fact(mut unnamed, 0, IT_TS_MODULE, "./go", "go", 52, 52)
+    assert refusal_of(unnamed) == "unresolved_reference_empty_name"
+    let empty = sound.clone()
+    refer(mut empty, 0, "go.", IT_CALL, 2, 0)
+    assert refusal_of(empty) == "unresolved_reference_empty_span"
+
+    let reversed = sound.clone()
+    type_fact(mut reversed, 0, IT_TS_NAMED, "Worker", "", 55, 52)
+    assert refusal_of(reversed) == "file_graph_not_canonical"
+    let malformed = sound.clone()
+    malformed.text.push(255)
+    assert refusal_of(malformed) == "file_graph_not_canonical"
+}

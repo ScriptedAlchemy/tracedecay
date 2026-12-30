@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn item_r(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if recovery_kind(node, "binary_operator") {
         let lhs = cpp_child(node, 0)
         let operator_node = cpp_child(node, 1)
@@ -21,7 +21,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn r_function(s: ItemSink, source: [u8], assignment: TSNode, lhs: TSNode, rhs: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name_node = lhs
     if recovery_kind(lhs, "namespace_operator") && cpp_count(lhs) > 0 {
         let last = cpp_child(lhs, cpp_count(lhs) - 1)
@@ -48,7 +48,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn r_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     item_walk(s, node, ["function_definition"], { site, kind =>
         if kind == "call" {
             let callee = cpp_child(site, 0)

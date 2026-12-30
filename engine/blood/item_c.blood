@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn c_declaration_flags(s: ItemSink, source: [u8], node: TSNode) -> u32
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let flags = IT_SIGNATURE
     for child in item_children(s, node) {
         if recovery_kind(child, "storage_class_specifier") && cpp_text(source, child) == "static" {
@@ -12,7 +12,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn c_function(s: ItemSink, source: [u8], node: TSNode, declarator: TSNode, definition: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let ident = item_find_child(s, declarator, ["identifier"])
     if ident.id == 0 {
         let paren = item_find_child(s, declarator, ["parenthesized_declarator"])
@@ -35,7 +35,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn c_global(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let decl = cpp_field(node, "declarator")
     let end = cpp_end(node)
     if recovery_kind(decl, "init_declarator") {
@@ -52,13 +52,13 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn c_identifier_leaf(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_name(source, item_find_child(s, node, ["identifier"]))
     item_emit(s, node, kind, IT_SIGNATURE, name, item_trim(cpp_text(source, node)), "")
 }
 
 priv fn c_aggregate(s: ItemSink, source: [u8], spec: TSNode, typedef_name: Option<str>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let kind = match complexity_child_kind(spec) {
         "struct_specifier" => IT_STRUCT,
         "union_specifier" => IT_UNION,
@@ -90,7 +90,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn c_typedef_name(s: ItemSink, source: [u8], node: TSNode, aggregate: bool) -> str
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !aggregate {
         let decl = item_descendant(s.cursor, node, "function_declarator")
         let paren = item_find_child(s, decl, ["parenthesized_declarator"])
@@ -106,7 +106,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn c_typedef(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let spec = item_find_child(s, node, ["struct_specifier"])
     if spec.id == 0 { spec = item_find_child(s, node, ["union_specifier"]) }
     if spec.id == 0 { spec = item_find_child(s, node, ["enum_specifier"]) }
@@ -133,7 +133,7 @@ priv fn c_complete_definition(node: TSNode) -> bool needs { SyntaxWalkTree } {
 priv enum CStep { Expand(TSNode), Visit(TSNode), Global(TSNode) }
 
 priv fn c_expand(s: ItemSink, node: TSNode, damaged: bool, mut steps: Vec<CStep>)
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if damaged {
         let first = cpp_child(node, 0)
         if !recovery_kind(first, "#if") && !recovery_kind(first, "#ifdef") &&
@@ -155,7 +155,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_c(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let steps = Vec.new<CStep>()
     steps.push(.Expand(node))
     while !steps.is_empty() {

@@ -170,7 +170,7 @@ test "an import explains only the spelling it binds" {
     let ends = [4u64, 9u64]
     let text = std.bytes.of_str("alias")
     let site = SourceSite { start: 0, end: 5, group: 0, original: 1, role: 6, default_export: false,
-        top: false, spelling_start: 0, spelling_end: 5, root_start: 0, root_end: 0 }
+        top: false, spelling_start: 0, spelling_end: 5 }
     let sites = [site; 2]
     sites[1].group = 2
     provide { std.Unsafe } {

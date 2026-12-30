@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn fsharp_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     item_walk(s, node, ["function_or_value_defn", "type_definition"], { site, kind =>
         if kind == "application_expression" {
             let callee = cpp_child(site, 0)
@@ -11,7 +11,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn fsharp_binding(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..cpp_count(node).to_u64() {
         let left = cpp_child(node, i.to_u32())
         let kind = complexity_child_kind(left)
@@ -42,7 +42,7 @@ priv fn fsharp_open_name(text: str) -> str {
 }
 
 priv fn fsharp_children(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..cpp_count(node).to_u64() {
         if !item_fsharp(s, source, cpp_child(node, i.to_u32())) { return false }
     }
@@ -50,7 +50,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_fsharp(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     match kind {
         "function_or_value_defn" => fsharp_binding(s, source, node),

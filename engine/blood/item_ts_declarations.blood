@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn ts_signature(source: [u8], node: TSNode, callable: TSNode, arrow: bool) -> str
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let start = cpp_start(node)
     let end = cpp_end(node)
     if arrow {
@@ -18,7 +18,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn ts_function(s: ItemSink, source: [u8], node: TSNode, callable: TSNode,
                     kind: u32, name: str, visibility: u32, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let arrow = kind == IT_ARROW_FUNCTION
     let flags = visibility | IT_SIGNATURE
     if arrow { flags |= IT_END_BODY }
@@ -41,7 +41,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_callable_initializer(source: [u8], node: TSNode, ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let value = cpp_field(node, "value")
     if recovery_kind(value, "function_expression") || recovery_kind(value, "generator_function") {
         return true
@@ -64,7 +64,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_lexical(s: ItemSink, source: [u8], node: TSNode, initializer_owner: u32, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let constant = ts_has(s, node, "const")
     let visibility = if ctx.exported { 0u32 } else { IT_PRIVATE }
     for binding in item_children(s, node) {
@@ -94,7 +94,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_decorators(s: ItemSink, source: [u8], node: TSNode, owner: u32, class_level: bool,
-                      mut ctx: TsState) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                      mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
     let children = item_children(s, node)
     for child in children {
         if !recovery_kind(child, "decorator") { continue }
@@ -117,7 +117,7 @@ priv fn ts_decorators(s: ItemSink, source: [u8], node: TSNode, owner: u32, class
 }
 
 priv fn ts_base_types(s: ItemSink, source: [u8], clause: TSNode, owner: u32, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for site in item_children(s, clause) {
         let base = site
         while recovery_kind(base, "generic_type") { base = cpp_field(base, "name") }
@@ -133,7 +133,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_class_heritage(s: ItemSink, source: [u8], node: TSNode, owner: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let heritage = item_find_child(s, node, ["class_heritage"])
     for clause in item_children(s, heritage) {
         match complexity_child_kind(clause) {
@@ -154,7 +154,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_class_member(s: ItemSink, source: [u8], node: TSNode, method: bool, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = ts_name(source, item_find_child(s, node, ["property_identifier"]))
     let modifier = item_find_child(s, node, ["accessibility_modifier"])
     let visibility = match cpp_text(source, modifier) {
@@ -174,7 +174,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_members(s: ItemSink, source: [u8], body: TSNode, kind: u32, owner: u32, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for child in item_children(s, body) {
         let ok = match complexity_child_kind(child) {
             "method_definition" if kind == IT_CLASS => ts_class_member(s, source, child, true, mut ctx),
@@ -199,7 +199,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_declaration(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let visibility = if ctx.exported { 0u32 } else { IT_PRIVATE }
     let kind = match complexity_child_kind(node) {
         "function_declaration" | "generator_function_declaration" => {

@@ -3,7 +3,7 @@ Package {
     caps: [.Scheduler, .Stdio, .Fs, .Env]
     test_deps: [Dep { name: "verify" }]
     version: "0.1.0"
-    ffi: Ffi { symbols: ["td_*", "blood_last_trap_code", "malloc", "calloc", "realloc", "free", "ts_language_abi_version", "ts_language_is_parseable", "ts_parser_set_language", "ts_parser_new", "ts_parser_delete", "ts_parser_set_included_ranges", "ts_parser_parse_with_options", "ts_tree_delete",
+    ffi: Ffi { symbols: ["td_*", "blood_last_trap_code", "malloc", "calloc", "realloc", "free", "tree_sitter_markdown_inline", "ts_language_abi_version", "ts_language_is_parseable", "ts_parser_set_language", "ts_parser_new", "ts_parser_delete", "ts_parser_set_included_ranges", "ts_parser_parse_with_options", "ts_tree_delete",
         "ts_tree_root_node", "ts_tree_cursor_new", "ts_tree_cursor_delete",
         "ts_tree_cursor_reset", "ts_tree_cursor_current_node", "ts_tree_cursor_current_field_id", "ts_tree_cursor_current_field_name",
         "ts_tree_cursor_goto_first_child", "ts_tree_cursor_goto_next_sibling", "ts_tree_cursor_goto_parent",

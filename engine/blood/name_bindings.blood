@@ -49,12 +49,12 @@ needs { SyntaxWalkTree } {
         "catch_clause" | "arrow_function" => "parameter",
         "formal_parameters" | "closure_parameters" => "",
         _ if site_declares(kind) => "name",
-        _ => return SiteBinding { scope: .None, member: .None },
+        _ => return SiteBinding { scope: .None, member: false },
     }
     if !field.is_empty() && !site_field(binder, field, below) {
-        return SiteBinding { scope: .None, member: .None }
+        return SiteBinding { scope: .None, member: false }
     }
-    let member: Option<SiteRole> = .None
+    let member = false
     let scope: Option<ModuleSpan> = match kind {
         "let_declaration" => {
             if site_nearest(binder, { k => site_block(k) }) is .Some(block) {
@@ -74,8 +74,7 @@ needs { SyntaxWalkTree } {
         _ if field == "name" &&
              !kind.contains("method") && !kind.contains("field") && !kind.contains("property") => {
             if object_pattern && kind == "variable_declarator" {
-                let value = cpp_field(binder, "value")
-                if value.id != 0 { member = .Some(site_member(value)) }
+                member = cpp_field(binder, "value").id != 0
             }
             site_nearest(binder, { k => site_block(k) })
         },
@@ -108,5 +107,5 @@ priv fn site_binding(node: TSNode) -> SiteBinding needs { SyntaxWalkTree } {
         if !through { break }
         below = parent
     }
-    SiteBinding { scope: .None, member: .None }
+    SiteBinding { scope: .None, member: false }
 }

@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn cobol_program(s: ItemSink, source: [u8], division: TSNode, mut modules: u64) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_find_child(s, division, ["program_name"])
     if name.id == 0 { return true }
     modules += 1
@@ -18,7 +18,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cobol_storage(s: ItemSink, source: [u8], section: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let children = item_children(s, section)
     for i in 0..children.len() {
         let entry = children[i]
@@ -37,7 +37,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cobol_calls(s: ItemSink, source: [u8], body: [TSNode]) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let pending = Vec.new<TSNode>()
     let index: u64 = 0
     while index < body.len() || !pending.is_empty() {
@@ -75,7 +75,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cobol_procedure(s: ItemSink, source: [u8], children: [TSNode]) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let start: u64 = 0
     while start < children.len() {
         let header = children[start]
@@ -90,7 +90,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         let next = start + 1
         while next < children.len() && !recovery_kind(children[next], "paragraph_header") { next += 1 }
         let end = if recovery_kind(children[next - 1], "comment") { next - 1 } else { next }
-        if ItemOutput.send(IT_FUNCTION, flags, 0, [header, children[end - 1]],
+        if item_send(s, IT_FUNCTION, flags, 0, [header, children[end - 1]],
                            signature[0..length], signature, "", "", []) != 1 { return false }
         if !cobol_calls(s, source, children[start + 1..end]) { return false }
         start = next
@@ -99,7 +99,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_cobol(s: ItemSink, source: [u8], node: TSNode, mut modules: u64) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !recovery_kind(node, "program_definition") { return true }
     let divisions = item_children(s, node)
     for i in 0..divisions.len() {

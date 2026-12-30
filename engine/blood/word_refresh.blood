@@ -97,14 +97,18 @@ needs { std.Unsafe, LexicalMemory } {
     !generated_header(text, label_scalar) || scan_spelling(mut lane, mut row, std.bytes.of_str("generated header"), TOKEN_USES)
 }
 
-priv fn wide_source(bytes: [u8], little: bool) -> str {
+// The text behind a UTF-16 byte order mark.
+priv fn wide_source(bytes: [u8]) -> Option<str> {
+    if bytes.len() < 2 { return .None }
+    let little = bytes[0] == 0xff && bytes[1] == 0xfe
+    if !little && !(bytes[0] == 0xfe && bytes[1] == 0xff) { return .None }
     let units = Vec.new<u16>()
     for i in 1..(bytes.len() / 2) {
         let a = bytes[i * 2].to_u16()
         let b = bytes[i * 2 + 1].to_u16()
         units.push(if little { a | (b << 8) } else { (a << 8) | b })
     }
-    std.utf16.utf16_to_utf8_lossy(units)
+    .Some(std.utf16.utf16_to_utf8_lossy(units))
 }
 
 // Editor buffers are already text, including any embedded NUL. A byte
@@ -119,8 +123,7 @@ pub fn word_read(buffers: u64, row: WordRow, version: [u8], readable: bool, path
                 if readable {
                     if !raw {
                         if !scan_file(mut lane, mut file, path, text) { return 2 }
-                    } else if text.len() >= 2 && ((text[0] == 255 && text[1] == 254) || (text[0] == 254 && text[1] == 255)) {
-                        let decoded = wide_source(text, text[0] == 255)
+                    } else if wide_source(text) is .Some(decoded) {
                         if !scan_file(mut lane, mut file, path, std.bytes.of_str(decoded)) { return 2 }
                     } else if std.bytes.find_byte_opt(text, 0).is_some() {
                         file.row.flags |= 1

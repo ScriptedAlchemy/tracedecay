@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn zig_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     item_walk(s, node, ["function_declaration", "test_declaration"], { site, kind =>
         if kind == "call_expression" {
             let callee = cpp_field(site, "function")
@@ -35,7 +35,7 @@ priv fn zig_function_signature(first_line: str) -> str {
 }
 
 priv fn zig_function(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_name(source, cpp_field(node, "name"))
     let signature = zig_function_signature(item_first_line(source, node))
     let flags: u32 = if zig_public(source, node) { 0 } else { IT_PRIVATE }
@@ -45,7 +45,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn zig_members(s: ItemSink, source: [u8], body: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..cpp_count(body).to_u64() {
         let child = cpp_child(body, i.to_u32())
         if kind == IT_STRUCT && recovery_kind(child, "function_declaration") {
@@ -78,7 +78,7 @@ priv fn zig_value(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
 }
 
 priv fn zig_variable(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_name(source, item_child(node, "identifier"))
     let value = zig_value(node)
     let builtin = if recovery_kind(value, "field_expression") { cpp_field(value, "object") }
@@ -108,7 +108,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_zig(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "variable_declaration" => zig_variable(s, source, node),
         "function_declaration" => zig_function(s, source, node, IT_FUNCTION),

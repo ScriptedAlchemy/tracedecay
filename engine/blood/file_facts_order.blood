@@ -124,7 +124,7 @@ priv fn fact_method_order(text: [u8], nodes: [DeclarationFact], tokens: [u32], a
 
 // Keep the original ordinals as foreign keys, including for evidence whose
 // declaration is stripped. The visible order is an index over that table.
-priv fn order_facts(mut f: FileFacts, canonical_edges: bool) {
+priv fn order_facts(mut f: FileFacts) {
     let text = f.text.view_of()
     let nodes = f.declarations.view_of()
     let tokens = f.tokens.view_of()
@@ -147,17 +147,13 @@ priv fn order_facts(mut f: FileFacts, canonical_edges: bool) {
         let order = fact_node_order(text, nodes[i.to_u64()], nodes[j.to_u64()])
         if order == .Equal { i.cmp(j) } else { order }
     }
-    // Direct Markdown reads expose inline links before resolved references.
-    // The index orders both kinds together by location and endpoint.
-    if canonical_edges {
-        f.edges.sort_by { a, b =>
-            if a.line != b.line { return a.line.cmp(b.line) }
-            let source = fact_compare(text, nodes[a.owner.to_u64()].id, nodes[b.owner.to_u64()].id)
-            if source != .Equal { return source }
-            let target = fact_compare(text, fact_owner(nodes, a.target, a.external), fact_owner(nodes, b.target, b.external))
-            if target != .Equal { return target }
-            fact_kind(a.kind).cmp(fact_kind(b.kind))
-        }
+    f.edges.sort_by { a, b =>
+        if a.line != b.line { return a.line.cmp(b.line) }
+        let source = fact_compare(text, nodes[a.owner.to_u64()].id, nodes[b.owner.to_u64()].id)
+        if source != .Equal { return source }
+        let target = fact_compare(text, fact_owner(nodes, a.target, a.external), fact_owner(nodes, b.target, b.external))
+        if target != .Equal { return target }
+        fact_kind(a.kind).cmp(fact_kind(b.kind))
     }
     f.references.sort_by { a, b =>
         if a.line != b.line { return a.line.cmp(b.line) }
@@ -181,5 +177,5 @@ priv fn order_facts(mut f: FileFacts, canonical_edges: bool) {
     f.types.sort_by { a, b => fact_type_order(text, nodes, a, b) }
     f.types.dedup_by { a, b => fact_type_order(text, nodes, a, b) == .Equal }
     let removed = nodes.len() - f.order.len()
-    if removed > 0 { let _ = item_error(mut f, "stripped $removed node(s) with empty names") }
+    if removed > 0 { item_error(mut f, "stripped $removed node(s) with empty names") }
 }

@@ -6,7 +6,7 @@ priv enum RsUseStep {
     Restore(u64),
 }
 
-priv fn rs_import_module(ctx: RsContext, module: str) -> str needs { SyntaxWalkTree, ItemOutput } {
+priv fn rs_import_module(ctx: RsContext, module: str) -> str needs { SyntaxWalkTree } {
     if module.starts_with("::") { return module[2..module.len()].clone() }
     let end = std.bytes.find(module, 0, module.len(), "::")
     let first = module[0..end]
@@ -17,7 +17,7 @@ priv fn rs_import_module(ctx: RsContext, module: str) -> str needs { SyntaxWalkT
 }
 
 priv fn rs_named_binding(site: TSNode, path: str, move alias: Option<str>, ctx: RsContext) -> Option<RsBinding>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if path.is_empty() { return .None }
     let split = path.len()
     while split >= 2 && (path.byte(split - 2) != ':' || path.byte(split - 1) != ':') {
@@ -40,7 +40,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_bindings(s: ItemSink, source: [u8], argument: TSNode, ctx: RsContext) -> Vec<RsBinding>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let bindings = Vec.new<RsBinding>()
     let pending = Vec.new<RsUseStep>()
     let prefix = Vec.new<str>()
@@ -110,7 +110,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_reexport_visibility(s: ItemSink, source: [u8], node: TSNode) -> (u32, str)
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let text = cpp_text(source, item_find_child(s, node, ["visibility_modifier"]))
     match text {
         "pub" => (1, ""),
@@ -128,7 +128,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_use(s: ItemSink, source: [u8], node: TSNode, ctx: RsContext) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let text = cpp_text(source, node)
     let signature = item_trim(text)
     let path = if signature.starts_with("use ") { dart_strip_semicolons(signature[4..signature.len()]) }
