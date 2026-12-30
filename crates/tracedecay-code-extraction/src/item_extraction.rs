@@ -10,7 +10,6 @@ use tracedecay_domain::{SourceSpan, bounded_call_name, generate_node_id};
 use tree_sitter::ffi::{TSNode, TSTree, TSTreeCursor};
 use tree_sitter::{Node as TsNode, Range, Tree, TreeCursor};
 
-use crate::LanguageExtractor;
 use crate::common::{
     ExtractionState, clean_c_comment, docstring_from_preceding_comments, local_node_id,
 };
@@ -28,6 +27,9 @@ use crate::parsed_extraction::{
     ParsedTraversalMetrics,
 };
 use crate::types::{Edge, EdgeKind, NodeKind, UnmodeledImportShapeV1, Visibility};
+use crate::{
+    ExtractedTypeScriptTypeRowV1, LanguageExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1,
+};
 
 const IT_FUNCTION: u32 = 1;
 const IT_STRUCT: u32 = 2;
@@ -139,6 +141,14 @@ const IT_RS_ANNOTATION: u32 = 103;
 const IT_MACRO_INVOCATION: u32 = 104;
 const IT_RS_INCOMPLETE: u32 = 105;
 const IT_RS_DISCARD: u32 = 106;
+const IT_ARROW_FUNCTION: u32 = 107;
+const IT_EXPORT: u32 = 108;
+const IT_TS_INSTANCE: u32 = 109;
+const IT_TS_RETURN: u32 = 110;
+const IT_TS_NAMED: u32 = 111;
+const IT_TS_FACTORY: u32 = 112;
+const IT_TS_MODULE: u32 = 113;
+const IT_TS_LITERAL_ERROR: u32 = 114;
 const IT_RS_ATTRS: u32 = 33554432;
 const IT_BLOCK_GLOB: u32 = 67108864;
 const IT_MODULE_GLOB: u32 = 134217728;
@@ -225,6 +235,8 @@ enum ItemError {
 
 fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
     Ok(match kind {
+        IT_ARROW_FUNCTION => NodeKind::ArrowFunction,
+        IT_EXPORT => NodeKind::Export,
         IT_MACRO_INVOCATION => NodeKind::MacroInvocation,
         IT_PROTO_MESSAGE => NodeKind::ProtoMessage,
         IT_PROTO_SERVICE => NodeKind::ProtoService,
@@ -292,6 +304,7 @@ fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
 struct Evidence {
     imports: Vec<ExtractedImportEvidenceV1>,
     arities: Vec<ExtractedCallableArityV1>,
+    typescript_types: Vec<ExtractedTypeScriptTypeRowV1>,
     go_method_sets: Vec<ExtractedGoMethodSetRowV1>,
     schema: Option<ExtractedSchemaEvidenceV1>,
 }
@@ -501,6 +514,55 @@ impl Sink<'_, '_> {
         }
         let state = &mut *self.state;
         let latest = self.latest.and_then(|index| state.nodes.get(index));
+        if kind == IT_TS_LITERAL_ERROR {
+            let start = site.start_position();
+            state.errors.push(format!(
+                "TypeScript import literal at {}:{}: {name}",
+                start.row + 1,
+                start.column + 1
+            ));
+            return Ok(());
+        }
+        if (IT_TS_INSTANCE..=IT_TS_MODULE).contains(&kind) {
+            let owner = latest.ok_or(ItemError::Invalid("missing TypeScript call owner"))?;
+            let row = match kind {
+                IT_TS_INSTANCE if flags == 0 => TypeScriptTypeRowV1::InstanceMethod,
+                IT_TS_RETURN if flags <= 1 => TypeScriptTypeRowV1::CallableReturn {
+                    name: name.to_owned(),
+                    promise: flags == 1,
+                },
+                _ => {
+                    let receiver = match kind {
+                        IT_TS_NAMED if flags <= 1 => TypeScriptReceiverV1::Named {
+                            name: name.to_owned(),
+                            constructor: flags == 1,
+                        },
+                        IT_TS_FACTORY if flags == 0 => TypeScriptReceiverV1::AwaitedFactory {
+                            name: name.to_owned(),
+                        },
+                        IT_TS_MODULE if flags == 0 => TypeScriptReceiverV1::ModuleExport {
+                            module_specifier: name.to_owned(),
+                            imported_name: signature.to_owned(),
+                        },
+                        _ => return Err(ItemError::Invalid("TypeScript receiver")),
+                    };
+                    TypeScriptTypeRowV1::ReceiverCall {
+                        span: SourceSpan {
+                            start_byte: site.start_byte() as u64,
+                            end_byte: site.end_byte() as u64,
+                        },
+                        receiver,
+                    }
+                }
+            };
+            self.evidence
+                .typescript_types
+                .push(ExtractedTypeScriptTypeRowV1 {
+                    node_id: owner.id.clone(),
+                    row,
+                });
+            return Ok(());
+        }
         if kind == IT_RS_INCOMPLETE {
             if state.errors.is_empty() {
                 state.errors.push("incomplete Rust call target".to_owned());
@@ -560,6 +622,17 @@ impl Sink<'_, '_> {
             IT_IMPORT_NAMED | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT | IT_IMPORT_NAMESPACE
         ) {
             let (language, namespace) = match (self.dialect, kind, flags) {
+                (47 | 48, IT_IMPORT_SIDE_EFFECT, 0) => {
+                    ("typescript", ImportNamespaceV1::SideEffect)
+                }
+                (47 | 48, IT_IMPORT_NAMED | IT_IMPORT_GLOB, f) if f & !(IT_VALUE | 1) == 0 => (
+                    "typescript",
+                    if f & IT_VALUE == 0 {
+                        ImportNamespaceV1::Type
+                    } else {
+                        ImportNamespaceV1::Value
+                    },
+                ),
                 (46, IT_IMPORT_NAMED | IT_IMPORT_GLOB, 0..=5) => ("rust", ImportNamespaceV1::Value),
                 (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, 0) => ("java", ImportNamespaceV1::Type),
                 (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, IT_VALUE) => {
@@ -591,7 +664,9 @@ impl Sink<'_, '_> {
                 site,
             ) {
                 Ok(mut row) => {
-                    if self.dialect == 46 {
+                    if matches!(self.dialect, 47 | 48) {
+                        row.is_public = flags & 1 != 0;
+                    } else if self.dialect == 46 {
                         row.is_public = flags == 1;
                         row.reexport_scope = match flags {
                             0 | 1 => None,
@@ -925,6 +1000,9 @@ impl Sink<'_, '_> {
         if flags & IT_RS_ATTRS != 0 {
             node.attrs_start_line = detail;
         }
+        if node.kind == NodeKind::Export {
+            node.id = local_node_id(&state.file_path, state.source, &node.kind, signature, site);
+        }
         node.is_async = flags & IT_ASYNC != 0;
         if flags & IT_PARENT_ID != 0 {
             node.parent_id = Some(
@@ -1164,8 +1242,13 @@ unsafe extern "C" fn emit(
             return Ok(());
         }
         let site = TsNode::from_raw(sites[0]);
+        let typescript = matches!(sink.dialect, 47 | 48);
+        if !typescript && (IT_ARROW_FUNCTION..=IT_TS_LITERAL_ERROR).contains(&kind) {
+            return Err(ItemError::Invalid("foreign TypeScript event"));
+        }
         if sink.dialect != 46
-            && ((IT_TYPE_OF..=IT_RS_INCOMPLETE).contains(&kind)
+            && ((IT_RETURNS..=IT_RS_INCOMPLETE).contains(&kind)
+                || kind == IT_TYPE_OF && !typescript
                 || flags & (IT_RS_ATTRS | IT_BLOCK_GLOB | IT_MODULE_GLOB) != 0
                     && kind != IT_GO_MANIFEST)
         {
@@ -1250,6 +1333,28 @@ unsafe extern "C" fn emit(
                 None,
             );
         }
+        // Deferred references and parent-owned statements can follow nested declarations.
+        // Blood returns the original declaration's index in this document, never a graph ID.
+        let detail = if typescript
+            && (matches!(
+                kind,
+                IT_OPEN
+                    | IT_CALL
+                    | IT_USES
+                    | IT_TYPE_OF
+                    | IT_EXTENDS
+                    | IT_IMPLEMENTS
+                    | IT_DECORATOR
+            ) || (IT_TS_INSTANCE..=IT_TS_MODULE).contains(&kind))
+        {
+            if detail == 0 || detail as usize >= sink.state.nodes.len() {
+                return Err(ItemError::Invalid("TypeScript owner index"));
+            }
+            sink.latest = Some(detail as usize);
+            0
+        } else {
+            detail
+        };
         if flags & IT_END_LINE != 0 && kind != IT_MODULE {
             return Err(ItemError::Invalid("end line without module"));
         }
@@ -1274,6 +1379,7 @@ unsafe extern "C" fn emit(
             8 if matches!(
                 kind,
                 IT_FUNCTION
+                    | IT_ARROW_FUNCTION
                     | IT_STRUCT_METHOD
                     | IT_METHOD
                     | IT_CONSTRUCTOR
@@ -1301,6 +1407,12 @@ unsafe extern "C" fn emit(
         )
     }));
     sink.failure = Some(match result {
+        Ok(Ok(())) if matches!(sink.dialect, 47 | 48) && declaration_kind(kind).is_ok() => {
+            if let Some(index) = sink.latest.and_then(|i| u32::try_from(i).ok()) {
+                return index;
+            }
+            ItemError::Invalid("TypeScript declaration index")
+        }
         Ok(Ok(())) => return 1,
         Ok(Err(error)) => error,
         Err(_) => ItemError::Panicked,
@@ -1315,7 +1427,7 @@ extern "C" fn unicode_properties(codepoint: u32) -> u32 {
     })
 }
 
-fn extract_items(
+pub(crate) fn extract_items(
     file_path: &str,
     source: &str,
     tree: &Tree,
@@ -1343,7 +1455,7 @@ fn extract_items(
             ranges.extend([range.start_byte as u64, range.end_byte as u64]);
         }
     }
-    let mut counts = [0u64; 2];
+    let mut counts = [0u64; 3];
     let (status, trap) = crate::observe::measure_query(|| {
         let mut document = tree.walk().into_raw();
         let mut scratch = tree.walk().into_raw();
@@ -1375,6 +1487,11 @@ fn extract_items(
             (status, trap)
         }
     });
+    #[cfg(test)]
+    if matches!(dialect, 47 | 48) {
+        crate::typescript_extractor::SCOPE_LOOKUP_NODE_VISITS
+            .with(|visits| visits.set(counts[2] as usize));
+    }
     let failure = match (status, trap, sink.failure.take()) {
         (1 | 3, 0, None) if sink.state.node_stack.len() == 1 => None,
         (1 | 3, 0, None) => Some(ItemError::Invalid("unclosed scope")),
@@ -1391,6 +1508,7 @@ fn extract_items(
     let mut artifact =
         ExtractionArtifactV1::with_imports(state.into_result(start), evidence.imports);
     artifact.callable_arities = evidence.arities;
+    artifact.typescript_types = evidence.typescript_types;
     artifact.go_method_sets = evidence.go_method_sets;
     artifact.schema_evidence = evidence.schema.map(|mut schema| {
         if !schema.issues.is_empty() {

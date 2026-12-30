@@ -10,10 +10,9 @@ mod recovery;
 
 pub use recovery::syntax_recovery;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use tracedecay_domain::{ExtractionResult, NodeKind};
-use tree_sitter::{Node as TreeSitterNode, Tree};
 
 use crate::ExtractionArtifactV1;
 use crate::incremental::{ParseChangedRange, ParsePoint};
@@ -131,61 +130,6 @@ impl ParsedExtraction {
                 visited_bytes: source_bytes,
             },
         }
-    }
-}
-
-/// Visit direct root children selected by one full or changed extraction
-/// request. A top-level child is visited at most once even when ranges overlap.
-pub(crate) fn visit_root_children<'t>(
-    tree: &'t Tree,
-    scope: ParsedExtractionScope<'_>,
-    visit: impl FnMut(TreeSitterNode<'t>),
-) -> ParsedTraversalMetrics {
-    crate::observe::measure_query(|| visit_root_children_unmeasured(tree, scope, visit))
-}
-
-fn visit_root_children_unmeasured<'t>(
-    tree: &'t Tree,
-    scope: ParsedExtractionScope<'_>,
-    mut visit: impl FnMut(TreeSitterNode<'t>),
-) -> ParsedTraversalMetrics {
-    let root = tree.root_node();
-    let mut cursor = root.walk();
-    if !cursor.goto_first_child() {
-        return ParsedTraversalMetrics::default();
-    }
-
-    let mut selected = BTreeSet::new();
-    loop {
-        let child = cursor.node();
-        let include = match scope {
-            ParsedExtractionScope::FullDocument => true,
-            ParsedExtractionScope::ChangedRegions(regions) => {
-                regions.iter().any(|region| node_intersects(child, region))
-            }
-        };
-        if include {
-            selected.insert((child.start_byte(), child.end_byte()));
-            visit(child);
-        }
-        if !cursor.goto_next_sibling() {
-            break;
-        }
-    }
-
-    ParsedTraversalMetrics {
-        visited_top_level_nodes: selected.len(),
-        visited_bytes: selected.into_iter().fold(0usize, |total, (start, end)| {
-            total.saturating_add(end.saturating_sub(start))
-        }),
-    }
-}
-
-fn node_intersects(node: TreeSitterNode<'_>, region: &ParseChangedRange) -> bool {
-    if region.start_byte == region.end_byte {
-        node.start_byte() <= region.start_byte && node.end_byte() >= region.end_byte
-    } else {
-        node.start_byte() < region.end_byte && node.end_byte() > region.start_byte
     }
 }
 

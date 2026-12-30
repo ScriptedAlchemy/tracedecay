@@ -153,21 +153,3 @@ pub(crate) fn decode_metrics(
         analysis,
     })
 }
-
-macro_rules! body_complexity {
-    ($state:ident, $node:expr, $profile:ident) => {
-        match $crate::complexity::count_complexity(
-            $node,
-            $crate::complexity::ComplexityProfile::$profile,
-            $state.source,
-        ) {
-            Ok(metrics) => metrics,
-            Err(error) => {
-                $state.errors.push(error.to_string());
-                return;
-            }
-        }
-    };
-}
-
-pub(crate) use body_complexity;

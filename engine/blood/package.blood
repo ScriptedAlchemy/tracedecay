@@ -9,7 +9,7 @@ Package {
         "ts_node_is_extra", "ts_node_is_named", "ts_node_is_missing", "ts_node_type", "ts_node_start_point", "ts_node_end_point", "ts_node_start_byte", "ts_node_end_byte",
         "ts_node_is_error", "ts_node_has_error", "ts_node_child_count", "ts_node_child",
         "ts_node_named_child_count", "ts_node_named_child", "ts_node_child_by_field_name",
-        "ts_node_symbol", "ts_node_descendant_for_byte_range",
+        "ts_node_symbol", "ts_node_descendant_for_byte_range", "ts_node_child_with_descendant",
         "ts_node_parent", "ts_node_prev_sibling", "ts_node_next_sibling",
         "ts_node_prev_named_sibling", "ts_node_next_named_sibling",
         "@indirect", "fma", "log1p", "pow", "round"] }

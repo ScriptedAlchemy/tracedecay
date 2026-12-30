@@ -1,0 +1,440 @@
+namespace engine
+
+@derive(Eq, Hash)
+priv struct TsScopedName {
+    scope: u64
+    name: str
+}
+
+@derive(Copy)
+priv enum TsResolution {
+    Missing,
+    Blocked,
+    Declared(u64, TSNode),
+}
+
+priv struct TsRequiredExport {
+    module: str
+    imported: str
+}
+
+priv struct TsLookup {
+    root: TSNode
+    indexed: bool
+    visits: u64
+    bindings: Map<TsScopedName, TsResolution>
+    hoisted: Set<TsScopedName>
+    parameters: Set<TsScopedName>
+    local_requires: Map<str, Map<u64, Option<TsRequiredExport>>>
+}
+
+priv fn ts_lookup(root: TSNode) -> TsLookup needs { SyntaxWalkTree, ItemOutput } {
+    TsLookup {
+        root, indexed: false, visits: 0,
+        bindings: Map.new<TsScopedName, TsResolution>(),
+        hoisted: Set.new<TsScopedName>(),
+        parameters: Set.new<TsScopedName>(),
+        local_requires: Map.new<str, Map<u64, Option<TsRequiredExport>>>(),
+    }
+}
+
+priv fn ts_function_scope(kind: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    match kind {
+        "function_declaration" | "generator_function_declaration" | "function_expression" |
+        "generator_function" | "arrow_function" | "method_definition" => true,
+        _ => false,
+    }
+}
+
+priv fn ts_receiver_scope(kind: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    match kind {
+        "program" | "statement_block" | "catch_clause" | "for_statement" | "for_in_statement" |
+        "class" | "class_body" | "switch_body" => true,
+        _ => ts_function_scope(kind),
+    }
+}
+
+priv fn ts_resolve(site: TSNode, name: str, type_site: bool, lookup: TsLookup) -> TsResolution
+needs { SyntaxWalkTree, ItemOutput } {
+    let scope = lookup.root
+    let result: TsResolution = .Missing
+    while scope.id != 0 && scope.id != site.id {
+        if type_site && lookup.parameters.len() != 0 {
+            let params = cpp_field(scope, "type_parameters")
+            if params.id != 0 && lookup.parameters.contains(TsScopedName { scope: params.id, name: name.clone() }) {
+                return .Blocked
+            }
+        }
+        let kind = complexity_child_kind(scope)
+        if ts_receiver_scope(kind) {
+            let key = TsScopedName { scope: scope.id, name: name.clone() }
+            if lookup.bindings.lookup(key) is .Some(found) { result = found }
+            if lookup.hoisted.contains(key) {
+                let body = cpp_field(scope, "body")
+                if kind == "program" || (body.id != 0 && cpp_start(body) <= cpp_start(site) &&
+                    cpp_end(site) <= cpp_end(body)) {
+                    result = .Blocked
+                }
+            }
+        }
+        let ancestor = scope
+        let descendant = site
+        scope = SyntaxWalkTree.child_with_descendant(move ancestor, move descendant)
+    }
+    result
+}
+
+priv fn ts_pattern_names(s: ItemSink, source: [u8], pattern: TSNode, mut visits: u64) -> Set<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    let names = Set.new<str>()
+    let pending = Vec.new<TSNode>()
+    pending.push(pattern)
+    loop {
+        let node = pending.pop() catch { std.NotFound { .. } => break, }
+        if node.id == 0 { continue }
+        visits += 1
+        match complexity_child_kind(node) {
+            "identifier" | "shorthand_property_identifier_pattern" | "type_identifier" => {
+                let _ = names.insert(cpp_text(source, node))
+            },
+            "assignment_pattern" | "object_assignment_pattern" => pending.push(cpp_field(node, "left")),
+            "pair_pattern" => pending.push(cpp_field(node, "value")),
+            _ => {
+                for child in item_children(s, node) {
+                    let named = child
+                    if SyntaxWalkTree.node_named(move named) { pending.push(child) }
+                }
+            },
+        }
+    }
+    names
+}
+
+priv fn ts_bind_pattern(s: ItemSink, source: [u8], scope: u64, pattern: TSNode, declaration: TSNode,
+                        mut lookup: TsLookup, mut locals: Vec<TsScopedName>) needs { SyntaxWalkTree, ItemOutput } {
+    if pattern.id == 0 { return }
+    let names = ts_pattern_names(s, source, pattern, mut lookup.visits)
+    let damaged = cpp_damaged(declaration)
+    for name in names.items_view() {
+        let key = TsScopedName { scope, name: name.clone() }
+        let duplicate = lookup.bindings.contains(key)
+        if !duplicate { locals.push(TsScopedName { scope, name: name.clone() }) }
+        if damaged || duplicate {
+            lookup.bindings.insert(move key, .Blocked)
+        } else {
+            lookup.bindings.insert(move key, .Declared(scope, declaration))
+        }
+    }
+}
+
+priv struct TsWrites {
+    latest: Map<str, u64>
+    previous: Vec<u64>
+}
+
+priv fn ts_record_write(s: ItemSink, source: [u8], target: TSNode, mut visits: u64, mut writes: TsWrites)
+needs { SyntaxWalkTree, ItemOutput } {
+    if target.id == 0 || recovery_kind(target, "member_expression") ||
+       recovery_kind(target, "subscript_expression") { return }
+    let names = ts_pattern_names(s, source, target, mut visits)
+    for name in names.items_view() {
+        writes.previous.push(writes.latest.lookup_str(name) ?? 0)
+        writes.latest.insert(name.clone(), writes.previous.len())
+    }
+}
+
+// Scope exit sees even later declarations. Each shadow consumes only writes since its entry.
+priv fn ts_take_writes(name: str, start: u64, mut writes: TsWrites) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let last = writes.latest.lookup_str(name) ?? 0
+    if last <= start { return false }
+    while last > start { last = writes.previous[last - 1] }
+    writes.latest.insert(name.clone(), last)
+    true
+}
+
+@derive(Copy)
+priv struct TsScopeVisit {
+    node: TSNode
+    scope: u64
+    function: u64
+    body: bool
+}
+
+@derive(Copy)
+priv enum TsScopeStep {
+    Visit(TsScopeVisit),
+    LeaveScope(u64, u64),
+    LeaveBody(u64, u64),
+}
+
+priv fn ts_index(s: ItemSink, source: [u8], mut lookup: TsLookup) needs { SyntaxWalkTree, ItemOutput } {
+    if lookup.indexed || lookup.root.id == 0 { return }
+    let pending = Vec.new<TsScopeStep>()
+    let writes = TsWrites { latest: Map.new<str, u64>(), previous: Vec.new<u64>() }
+    let locals = Vec.new<TsScopedName>()
+    let vars = Vec.new<str>()
+    pending.push(.Visit(TsScopeVisit { node: lookup.root, scope: lookup.root.id, function: lookup.root.id, body: true }))
+    loop {
+        let step = pending.pop() catch { std.NotFound { .. } => break, }
+        let visit = match step {
+            .Visit(entry) => entry,
+            .LeaveScope(start, saved) => {
+                while locals.len() > saved {
+                    let key = locals.pop() catch { std.NotFound { .. } => break, }
+                    if ts_take_writes(key.name, start, mut writes) { lookup.bindings.insert(move key, .Blocked) }
+                }
+                continue
+            },
+            .LeaveBody(start, saved) => {
+                while vars.len() > saved {
+                    let name = vars.pop() catch { std.NotFound { .. } => break, }
+                    let _ = ts_take_writes(name, start, mut writes)
+                }
+                continue
+            },
+        }
+        lookup.visits += 1
+        let node = visit.node
+        let kind = complexity_child_kind(node)
+        let is_function = ts_function_scope(kind)
+        let function = if is_function { node.id } else { visit.function }
+        let body = if is_function { cpp_field(node, "body").id } else { 0u64 }
+        let opens_scope = ts_receiver_scope(kind)
+        let scope = if opens_scope { node.id } else { visit.scope }
+        match kind {
+            "variable_declarator" | "function_declaration" | "generator_function_declaration" |
+            "class_declaration" | "abstract_class_declaration" | "interface_declaration" |
+            "type_alias_declaration" => {
+                ts_bind_pattern(s, source, visit.scope, cpp_field(node, "name"), node, mut lookup, mut locals)
+            },
+            "catch_clause" => {
+                ts_bind_pattern(s, source, visit.scope, cpp_field(node, "parameter"), node, mut lookup, mut locals)
+            },
+            _ => (),
+        }
+        if visit.body { pending.push(.LeaveBody(writes.previous.len(), vars.len())) }
+        if opens_scope { pending.push(.LeaveScope(writes.previous.len(), locals.len())) }
+        match kind {
+            "required_parameter" | "optional_parameter" | "rest_parameter" => {
+                ts_bind_pattern(s, source, scope, cpp_field(node, "pattern"), node, mut lookup, mut locals)
+            },
+            "catch_clause" => {
+                ts_bind_pattern(s, source, scope, cpp_field(node, "parameter"), node, mut lookup, mut locals)
+            },
+            "import_specifier" => {
+                let alias = cpp_field(node, "alias")
+                let binding = if alias.id == 0 { cpp_field(node, "name") } else { alias }
+                ts_bind_pattern(s, source, scope, binding, node, mut lookup, mut locals)
+            },
+            "namespace_import" => ts_bind_pattern(s, source, scope, cpp_named(node, 0), node, mut lookup, mut locals),
+            "assignment_expression" | "augmented_assignment_expression" | "for_in_statement" => {
+                ts_record_write(s, source, cpp_field(node, "left"), mut lookup.visits, mut writes)
+            },
+            "update_expression" => {
+                ts_record_write(s, source, cpp_field(node, "argument"), mut lookup.visits, mut writes)
+            },
+            _ => (),
+        }
+        if is_function || kind == "class" {
+            ts_bind_pattern(s, source, scope, cpp_field(node, "name"), node, mut lookup, mut locals)
+            if is_function {
+                let parameter = cpp_field(node, "parameter")
+                ts_bind_pattern(s, source, scope, parameter, parameter, mut lookup, mut locals)
+            }
+        }
+        if cpp_named_count(node) == 0 { continue }
+        for child in item_children(s, node) {
+            let named = child
+            if !SyntaxWalkTree.node_named(move named) { continue }
+            match kind {
+                "formal_parameters" | "import_clause" => {
+                    let bare = match complexity_child_kind(child) {
+                        "identifier" => true,
+                        "object_pattern" | "array_pattern" | "rest_pattern" |
+                        "assignment_pattern" => kind == "formal_parameters",
+                        _ => false,
+                    }
+                    if bare { ts_bind_pattern(s, source, scope, child, child, mut lookup, mut locals) }
+                },
+                "variable_declaration" => {
+                    let pattern = cpp_field(child, "name")
+                    let names = ts_pattern_names(s, source, pattern, mut lookup.visits)
+                    for name in names.items_view() {
+                        if lookup.hoisted.insert(TsScopedName { scope: function, name: name.clone() }) {
+                            vars.push(name.clone())
+                        }
+                    }
+                },
+                "type_parameters" => {
+                    let name = cpp_field(child, "name")
+                    if name.id != 0 {
+                        let _ = lookup.parameters.insert(TsScopedName { scope: node.id, name: cpp_text(source, name) })
+                    }
+                },
+                _ => (),
+            }
+            pending.push(.Visit(TsScopeVisit { node: child, scope, function, body: child.id == body }))
+        }
+    }
+    lookup.indexed = true
+}
+
+priv fn ts_module_type(source: [u8], site: TSNode, lookup: TsLookup) -> Option<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    let node = site
+    let suffix = Vec.new<TSNode>()
+    while node.id != 0 {
+        match complexity_child_kind(node) {
+            "type_annotation" | "parenthesized_type" => { node = cpp_named(node, 0) },
+            "identifier" | "type_identifier" => {
+                let name = cpp_text(source, node)
+                match ts_resolve(site, name, true, lookup) {
+                    .Blocked => return .None,
+                    .Declared(scope, _) => { if scope != lookup.root.id { return .None } },
+                    .Missing => (),
+                }
+                let i = suffix.len()
+                while i != 0 {
+                    i -= 1
+                    name.push(".")
+                    name.push(cpp_text(source, suffix[i]))
+                }
+                return .Some(move name)
+            },
+            "nested_type_identifier" | "member_expression" => {
+                let right = cpp_field(node, "name")
+                if right.id == 0 { right = cpp_field(node, "property") }
+                if !recovery_kind(right, "type_identifier") && !recovery_kind(right, "identifier") &&
+                   !recovery_kind(right, "property_identifier") { return .None }
+                suffix.push(right)
+                let left = cpp_field(node, "module")
+                node = if left.id == 0 { cpp_field(node, "object") } else { left }
+            },
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+priv fn ts_unwrap_expression(expression: TSNode) -> TSNode needs { SyntaxWalkTree, ItemOutput } {
+    let node = expression
+    while recovery_kind(node, "parenthesized_expression") { node = cpp_named(node, 0) }
+    node
+}
+
+priv fn ts_member_proof(s: ItemSink, source: [u8], callee: TSNode, owner: u32, evidence: TSNode,
+                        receiver: TSNode, lookup: TsLookup) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let site = callee
+    let object = ts_unwrap_expression(receiver)
+    while recovery_kind(object, "identifier") {
+        let .Declared(_, declaration) = ts_resolve(site, cpp_text(source, object), false, lookup)
+            else { return true }
+        let variable = recovery_kind(declaration, "variable_declarator")
+        let pattern = if variable { cpp_field(declaration, "name") } else {
+            if !recovery_kind(declaration, "required_parameter") { return true }
+            cpp_field(declaration, "pattern")
+        }
+        if !recovery_kind(pattern, "identifier") { return true }
+        let parent = cpp_parent(declaration)
+        if variable && (recovery_kind(parent, "variable_declaration") ||
+                        cpp_end(declaration) > cpp_start(site)) { return true }
+        let annotation = cpp_field(declaration, "type")
+        if annotation.id != 0 {
+            let .Some(name) = ts_module_type(source, annotation, lookup) else { return true }
+            return ts_proof(s, evidence, owner, IT_TS_NAMED, name, "", false)
+        }
+        if !recovery_kind(parent, "lexical_declaration") || !ts_has(s, parent, "const") { return true }
+        site = cpp_field(declaration, "value")
+        object = ts_unwrap_expression(site)
+    }
+    if recovery_kind(object, "new_expression") {
+        let constructor = cpp_field(object, "constructor")
+        let .Some(name) = ts_module_type(source, constructor, lookup) else { return true }
+        return ts_proof(s, evidence, owner, IT_TS_NAMED, name, "", true)
+    }
+    if recovery_kind(object, "await_expression") {
+        let call = ts_unwrap_expression(cpp_named(object, 0))
+        if !recovery_kind(call, "call_expression") { return true }
+        let factory = cpp_field(call, "function")
+        if factory.id == 0 { factory = cpp_named(call, 0) }
+        if !recovery_kind(factory, "identifier") { return true }
+        let .Some(name) = ts_module_type(source, factory, lookup) else { return true }
+        return ts_proof(s, evidence, owner, IT_TS_FACTORY, name, "", false)
+    }
+    true
+}
+
+priv fn ts_register_require(s: ItemSink, source: [u8], node: TSNode, pattern: TSNode,
+                            specifier: str, mut lookup: TsLookup) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 || pattern.id == 0 { return false }
+    ts_index(s, source, mut lookup)
+    let .Missing = ts_resolve(node, "require", false, lookup) else { return false }
+    for child in item_children(s, pattern) {
+        let key = child
+        let local = child
+        if recovery_kind(child, "pair_pattern") {
+            key = cpp_field(child, "key")
+            local = cpp_field(child, "value")
+            if !recovery_kind(key, "property_identifier") || !recovery_kind(local, "identifier") { continue }
+        } else if !recovery_kind(child, "shorthand_property_identifier_pattern") {
+            continue
+        }
+        let name = cpp_text(source, local)
+        let existing = lookup.local_requires.remove(name)
+        let declarations = match move existing {
+            .Some(saved) => saved,
+            .None => Map.new<u64, Option<TsRequiredExport>>(),
+        }
+        if declarations.contains(node.id) {
+            declarations.insert(node.id, .None)
+        } else {
+            let exported = TsRequiredExport { module: specifier.clone(), imported: cpp_text(source, key) }
+            declarations.insert(node.id, .Some(move exported))
+        }
+        lookup.local_requires.insert(move name, move declarations)
+    }
+    true
+}
+
+priv fn ts_receiver(s: ItemSink, source: [u8], node: TSNode, owner: u32, mut lookup: TsLookup) -> u32
+needs { SyntaxWalkTree, ItemOutput } {
+    if !lookup.local_requires.is_empty() && recovery_kind(node, "identifier") {
+        let name = cpp_text(source, node)
+        let .Some(declarations) = lookup.local_requires.get_view_str(name) else { return 1 }
+        let .Declared(_, declaration) = ts_resolve(node, name, false, lookup) else { return 1 }
+        if cpp_end(declaration) > cpp_start(node) { return 1 }
+        let .Some(binding) = declarations.get_view(declaration.id) else { return 1 }
+        let .Some(required) = binding else { return 1 }
+        if !ts_proof(s, node, owner, IT_TS_MODULE, required.module, required.imported, false) { return 0 }
+        return 2
+    }
+    if !recovery_kind(node, "member_expression") || cpp_damaged(node) ||
+       ts_has(s, node, "optional_chain") { return 1 }
+    let property = cpp_field(node, "property")
+    let object = cpp_field(node, "object")
+    if !recovery_kind(property, "property_identifier") || object.id == 0 { return 1 }
+    let evidence = if recovery_kind(object, "identifier") { node } else { property }
+    ts_index(s, source, mut lookup)
+    if !ts_member_proof(s, source, node, owner, evidence, object, lookup) { return 0 }
+    1
+}
+
+priv fn ts_callable(s: ItemSink, source: [u8], node: TSNode, owner: u32, instance: bool,
+                    mut lookup: TsLookup) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 || cpp_damaged(node) { return true }
+    if instance && !ts_has(s, node, "static") && !ts_has(s, node, "get") && !ts_has(s, node, "set") {
+        if !ts_proof(s, node, owner, IT_TS_INSTANCE, "", "", false) { return false }
+    }
+    let ty = cpp_named(cpp_field(node, "return_type"), 0)
+    if ty.id == 0 { return true }
+    ts_index(s, source, mut lookup)
+    let promise = recovery_kind(ty, "generic_type") && cpp_text(source, cpp_field(ty, "name")) == "Promise"
+    if promise {
+        let .Missing = ts_resolve(ty, "Promise", true, lookup) else { return true }
+        let arguments = cpp_field(ty, "type_arguments")
+        if cpp_named_count(arguments) != 1 { return true }
+        ty = cpp_named(arguments, 0)
+    }
+    let .Some(name) = ts_module_type(source, ty, lookup) else { return true }
+    ts_proof(s, node, owner, IT_TS_RETURN, name, "", promise)
+}

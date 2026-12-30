@@ -25,7 +25,8 @@ pub mod name_sites;
 pub(crate) mod observe;
 pub mod parsed_extraction;
 pub mod syntax;
-pub(crate) mod traversal;
+#[cfg(test)]
+mod traversal_tests;
 pub mod ts_provider;
 
 // Full
@@ -47,9 +48,7 @@ pub use item_extraction::{
     PythonExtractor, RustExtractor, ScalaExtractor, SwiftExtractor,
 };
 pub use svelte_extractor::SvelteExtractor;
-pub use typescript_extractor::{
-    TypeScriptExtractor, TypeScriptModuleReferenceKind, is_test_framework_call_signature,
-};
+pub use typescript_extractor::{TypeScriptExtractor, is_test_framework_call_signature};
 
 // Medium
 #[cfg(feature = "lang-bash")]

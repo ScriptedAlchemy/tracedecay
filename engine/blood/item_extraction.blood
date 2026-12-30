@@ -110,6 +110,14 @@ priv const IT_RS_ANNOTATION: u32 = 103
 priv const IT_MACRO_INVOCATION: u32 = 104
 priv const IT_RS_INCOMPLETE: u32 = 105
 priv const IT_RS_DISCARD: u32 = 106
+priv const IT_ARROW_FUNCTION: u32 = 107
+priv const IT_EXPORT: u32 = 108
+priv const IT_TS_INSTANCE: u32 = 109
+priv const IT_TS_RETURN: u32 = 110
+priv const IT_TS_NAMED: u32 = 111
+priv const IT_TS_FACTORY: u32 = 112
+priv const IT_TS_MODULE: u32 = 113
+priv const IT_TS_LITERAL_ERROR: u32 = 114
 priv const IT_RS_ATTRS: u32 = 33554432
 priv const IT_BLOCK_GLOB: u32 = 67108864
 priv const IT_MODULE_GLOB: u32 = 134217728
@@ -228,6 +236,17 @@ needs { SyntaxWalkTree, ItemOutput } {
     let rust = RsContext { roots: Map.new<str, TSNode>(), crate_root,
                            files: Map.new<u64, Set<str>>(), bodies: Map.new<u64, RsBody>() }
     if s.dialect == 46 && !rs_roots(s, source, root, mut rust, true) { return false }
+    let typescript = s.dialect == 47 || s.dialect == 48
+    let start = path.len()
+    if typescript {
+        while start > 0 && path[start - 1] != '/' { start -= 1 }
+    }
+    let ts = TsState {
+        calls: s.dialect == 47, exported: false, depth: 0,
+        basename: std.text.from_utf8_slice(path[start..path.len()]) ?? "",
+        receivers: ts_lookup(root), imported: Set.new<str>(), effects: Set.new<str>(),
+        values: Set.new<str>(), scan: ts_scan(),
+    }
     let packages = if s.dialect == 45 { go_packages(s, source, document, root) } else { Set.new<str>() }
     let structs = Map.new<str, TSNode>()
     let script = s.dialect == 31
@@ -285,6 +304,8 @@ needs { SyntaxWalkTree, ItemOutput } {
                     46 => rs_visit(s, source, node, mut rust, RsFrame {
                         path: "", self_ty: "", method: false, trait_visibility: .None,
                     }),
+                    47 | 48 => ts_visit(s, source, node, mut ts) &&
+                               (!ts_unowned(s, source, node) || ts_module_calls(s, source, node, mut ts)),
                     _ => visit_item(s, source, node, properties),
                 }
                 if !ok { return false }
@@ -295,6 +316,10 @@ needs { SyntaxWalkTree, ItemOutput } {
             index += 1
             if !SyntaxWalkTree.next_sibling(document) { break }
         }
+    }
+    if typescript {
+        metrics[2] = ts.receivers.visits
+        return ts.depth == 0 && ts_finish(s, source, mut ts)
     }
     if s.dialect == 41 || s.dialect == 42 { return basic_finish(s, source, lines, properties) }
     if s.dialect == 38 { return quint_finish(s, root, mut quint) }
@@ -312,9 +337,10 @@ pub fn td_extract_document(document: u64, cursor: u64, dialect: u32, source: [u8
                            budget: u64, context: u64, properties: u64, parse: u64, emit: u64, full: u32,
                            ranges: [u64], mut metrics: [u64]) -> u32 {
     if document == 0 || cursor == 0 || document == cursor || context == 0 ||
-       properties == 0 || parse == 0 || emit == 0 || full > 1 || ranges.len() % 2 != 0 || metrics.len() != 2 { return 0 }
+       properties == 0 || parse == 0 || emit == 0 || full > 1 || ranges.len() % 2 != 0 || metrics.len() != 3 { return 0 }
     metrics[0] = 0
     metrics[1] = 0
+    metrics[2] = 0
     provide { std.Unsafe } {
         provide { SyntaxWalkTree, ItemOutput } {
             let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
@@ -420,6 +446,7 @@ priv fn item_annotation_prefix(dialect: u32, node: TSNode) -> bool needs { Synta
     let child = node
     if SyntaxWalkTree.node_extra(move child) { return true }
     match dialect {
+        47 | 48 => recovery_kind(node, "decorator"),
         26 => recovery_kind(node, "attribute_list") || recovery_kind(node, "preproc_if_in_attribute_list"),
         27 => recovery_kind(node, "marker_annotation") || recovery_kind(node, "annotation"),
         _ => recovery_kind(node, "annotation"),
@@ -498,26 +525,32 @@ needs { SyntaxWalkTree, ItemOutput } {
     item_qualified(s, node, kind, flags, name, signature, doc, "")
 }
 
-priv fn item_measured_as(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,
-                         signature: str, doc: str, measured: TSNode, profile: u32, suffix: str) -> bool
+priv fn item_measured_id(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,
+                         signature: str, doc: str, measured: TSNode, profile: u32, suffix: str) -> u32
 needs { SyntaxWalkTree, ItemOutput } {
-    if measured.id == 0 || node.id == 0 { return false }
+    if measured.id == 0 || node.id == 0 { return 0 }
     let root = measured
     ItemOutput.reset(s.cursor, move root)
     let metrics = [0u32; 8]
     let status = walk_complexity(s.cursor, profile, source, s.budget, mut metrics[0..7])
-    if status != 1 && status != 2 { return false }
+    if status != 1 && status != 2 { return 0 }
     metrics[7] = status
     if flags & IT_END_BODY != 0 {
         return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, measured],
-                               name, signature, doc, suffix, metrics) == 1
+                               name, signature, doc, suffix, metrics)
     }
     if flags & IT_ANNOTATED != 0 {
         return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, item_after_annotations(s, node)],
-                               name, signature, doc, suffix, metrics) == 1
+                               name, signature, doc, suffix, metrics)
     }
     let detail = if flags & IT_RS_ATTRS != 0 { rs_attrs(node) } else { 0u32 }
-    ItemOutput.send(s.emit, s.context, kind, flags, detail, [node], name, signature, doc, suffix, metrics) == 1
+    ItemOutput.send(s.emit, s.context, kind, flags, detail, [node], name, signature, doc, suffix, metrics)
+}
+
+priv fn item_measured_as(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,
+                         signature: str, doc: str, measured: TSNode, profile: u32, suffix: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_measured_id(s, source, node, kind, flags, name, signature, doc, measured, profile, suffix) == 1
 }
 
 priv fn item_measured(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,

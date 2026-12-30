@@ -21,9 +21,7 @@ pub(crate) fn unix_timestamp_secs() -> u64 {
         .as_secs()
 }
 
-/// Traversal state shared by the extractors. `language` holds what only one
-/// language tracks.
-pub(crate) struct ExtractionState<'s, L = ()> {
+pub(crate) struct ExtractionState<'s> {
     pub(crate) nodes: Vec<Node>,
     pub(crate) edges: Vec<Edge>,
     pub(crate) unresolved_refs: Vec<UnresolvedRef>,
@@ -35,18 +33,10 @@ pub(crate) struct ExtractionState<'s, L = ()> {
     /// of one small item pay for the full file.
     pub(crate) source: &'s [u8],
     pub(crate) timestamp: u64,
-    pub(crate) language: L,
 }
 
-impl<'s, L> ExtractionState<'s, L> {
-    pub(crate) fn new(file_path: &str, source: &'s str) -> Self
-    where
-        L: Default,
-    {
-        Self::with_language(file_path, source, L::default())
-    }
-
-    pub(crate) fn with_language(file_path: &str, source: &'s str, language: L) -> Self {
+impl<'s> ExtractionState<'s> {
+    pub(crate) fn new(file_path: &str, source: &'s str) -> Self {
         Self {
             nodes: Vec::new(),
             edges: Vec::new(),
@@ -56,7 +46,6 @@ impl<'s, L> ExtractionState<'s, L> {
             file_path: file_path.to_string(),
             source: source.as_bytes(),
             timestamp: unix_timestamp_secs(),
-            language,
         }
     }
 
@@ -235,12 +224,6 @@ impl<'s, L> ExtractionState<'s, L> {
     pub(crate) fn parent_node_id(&self) -> Option<&str> {
         self.node_stack.last().map(|(_, id)| id.as_str())
     }
-
-    /// The source text of `node`. It borrows the source, not `self`, so callers
-    /// can hold it while they change the state.
-    pub(crate) fn node_text(&self, node: TsNode<'_>) -> &'s str {
-        node.utf8_text(self.source).unwrap_or("<invalid utf8>")
-    }
 }
 
 /// The canonical `File` root shared by every tree-sitter adapter.
@@ -356,33 +339,6 @@ pub(crate) fn local_node_id(
     }
 }
 
-/// The `(start_line, start_column)` where a declaration's own syntax begins,
-/// past the leading `prefix_kinds` children (annotations, decorators,
-/// attribute lists) and comments, including those inside a leading `modifiers`
-/// node. `node`'s own start row is its `attrs_start_line`, as a Rust item is
-/// kept apart from its preceding attributes.
-pub(crate) fn declaration_start(node: TsNode<'_>, prefix_kinds: &[&str]) -> (u32, u32) {
-    let is_prefix = |child: &TsNode<'_>| child.is_extra() || prefix_kinds.contains(&child.kind());
-    let mut cursor = node.walk();
-    let mut start = node.start_position();
-    for child in node.children(&mut cursor) {
-        if is_prefix(&child) {
-            continue;
-        }
-        if child.kind() == "modifiers" {
-            let mut modifiers = child.walk();
-            match child.children(&mut modifiers).find(|m| !is_prefix(m)) {
-                Some(modifier) => start = modifier.start_position(),
-                None => continue,
-            }
-        } else {
-            start = child.start_position();
-        }
-        break;
-    }
-    (start.row as u32, start.column as u32)
-}
-
 /// Whether only blanks precede `node` on its first line.
 fn begins_line(source: &[u8], node: TsNode<'_>) -> bool {
     let start_byte = node.start_byte().min(source.len());
@@ -393,58 +349,6 @@ fn begins_line(source: &[u8], node: TsNode<'_>) -> bool {
     source[line_start..start_byte]
         .iter()
         .all(|byte| matches!(byte, b' ' | b'\t' | b'\r'))
-}
-
-/// The owner of one module-scope statement's calls, and its `Contains` edge
-/// from the file. The statement runs when the module loads, inside no named
-/// symbol, so it becomes a `<module>` init block the way a Java static
-/// initializer owns its block. Callers add it only when the statement has
-/// calls, leaving call-free statements to the file's unowned chunks.
-pub(crate) fn module_scope_init_block(
-    file_path: &str,
-    source: &[u8],
-    file_node_id: &str,
-    statement: TsNode<'_>,
-    updated_at: u64,
-) -> (Node, Edge) {
-    const NAME: &str = "<module>";
-    let start = statement.start_position();
-    let end = statement.end_position();
-    let id = local_node_id(file_path, source, &NodeKind::InitBlock, NAME, statement);
-    let text = node_text(source, statement);
-    let node = Node {
-        id: id.clone(),
-        kind: NodeKind::InitBlock,
-        name: NAME.to_owned(),
-        qualified_name: format!("{file_path}::{NAME}"),
-        file_path: file_path.to_owned(),
-        start_line: start.row as u32,
-        attrs_start_line: start.row as u32,
-        end_line: end.row as u32,
-        start_column: start.column as u32,
-        end_column: end.column as u32,
-        signature: text.lines().next().map(|line| line.trim().to_owned()),
-        docstring: None,
-        visibility: Visibility::Private,
-        is_async: false,
-        branches: 0,
-        loops: 0,
-        returns: 0,
-        max_nesting: 0,
-        unsafe_blocks: 0,
-        unchecked_calls: 0,
-        assertions: 0,
-        complexity_analysis: ComplexityAnalysisV1::Complete,
-        updated_at,
-        parent_id: None,
-    };
-    let edge = Edge {
-        source: file_node_id.to_owned(),
-        target: id,
-        kind: EdgeKind::Contains,
-        line: Some(start.row as u32),
-    };
-    (node, edge)
 }
 
 /// Strip comment markers from a single C-style comment text: `//` and `///`

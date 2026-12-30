@@ -1,0 +1,239 @@
+namespace engine
+
+@export("td_ts_test_signature")
+pub fn td_ts_test_signature(signature: [u8]) -> u32 {
+    let end: u64 = 0
+    while end < signature.len() && token_part(signature[end]) { end += 1 }
+    if end == signature.len() || (signature[end] != '(' && signature[end] != '.') { return 0 }
+    if token_test_call(token_word(signature, TokenSpan { start: 0, end })) { 1 } else { 0 }
+}
+
+priv fn ts_test_root(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree, ItemOutput } {
+    let callee = cpp_named(node, 0)
+    while callee.id != 0 {
+        match complexity_child_kind(callee) {
+            "identifier" => return cpp_text(source, callee),
+            "member_expression" | "call_expression" => callee = cpp_named(callee, 0),
+            _ => break,
+        }
+    }
+    ""
+}
+
+priv fn ts_test_call(_s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    token_test_call(ts_test_root(source, node))
+}
+
+priv fn ts_test_truncate(text: [u8]) -> str needs { SyntaxWalkTree, ItemOutput } {
+    let start = token_trim_start(text, 0, text.len())
+    let stop = token_trim_end(text, start, text.len())
+    let end = start
+    let count: u64 = 0
+    while end < stop && count < 120 {
+        end = scalar_end(text, end)
+        count += 1
+    }
+    std.text.from_utf8_slice(text[start..end]) ?? "<invalid utf8>"
+}
+
+priv fn ts_test_title(text: [u8], template: bool) -> str needs { SyntaxWalkTree, ItemOutput } {
+    let start = token_trim_start(text, 0, text.len())
+    let end = token_trim_end(text, start, text.len())
+    for quote in ["'", "\"", "`"] {
+        if template && quote != "`" { continue }
+        while start < end && text[start] == quote.byte(0) { start += 1 }
+        while end > start && text[end - 1] == quote.byte(0) { end -= 1 }
+    }
+    ts_test_truncate(text[start..end])
+}
+
+@derive(Copy)
+priv enum TsTestStep {
+    Call(TSNode),
+    Statement(TSNode, u32),
+    Close(TSNode, TSNode, u32),
+}
+
+priv fn ts_test_enter(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState, mut pending: Vec<TsTestStep>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let args = item_find_child(s, node, ["arguments"])
+    if args.id == 0 { return true }
+    let title: Option<str> = .None
+    let callback: Option<TSNode> = .None
+    for child in item_children(s, args) {
+        let kind = complexity_child_kind(child)
+        match kind {
+            "string" | "template_string" if title.is_none() => {
+                let text = source[cpp_start(child)..cpp_end(child)]
+                title = .Some(ts_test_title(text, kind == "template_string"))
+            },
+            "arrow_function" | "function_expression" | "function" => callback = .Some(child),
+            _ => (),
+        }
+    }
+    let name = ts_clean(title ?? ts_test_root(source, node))
+    let start = cpp_start(node)
+    let end = std.bytes.find_byte(source, start, cpp_end(node), '\n')
+    let signature = ts_test_truncate(source[start..end])
+    let flags = IT_SIGNATURE
+    if callback is .Some(site) {
+        if ts_has(s, site, "async") { flags |= IT_ASYNC }
+    }
+    let owner = ts_decl(s, source, node, IT_FUNCTION, flags, name, signature, "", callback, mut ctx)
+    if owner == 0 { return false }
+    let .Some(site) = callback else { return true }
+    if !ts_open(s, node, owner, mut ctx) { return false }
+    pending.push(.Close(node, site, owner))
+    let body = item_find_child(s, site, ["statement_block"])
+    if body.id == 0 { return ts_calls(s, source, site, owner, .None, mut ctx) }
+    let children = item_children(s, body)
+    let index = children.len()
+    while index > 0 {
+        index -= 1
+        pending.push(.Statement(children[index], owner))
+    }
+    true
+}
+
+priv fn ts_test(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let pending = Vec.new<TsTestStep>()
+    pending.push(.Call(node))
+    while !pending.is_empty() {
+        let step = pending.pop() catch { std.NotFound { .. } => return false, }
+        match step {
+            .Call(call) => {
+                if !ts_test_enter(s, source, call, mut ctx, mut pending) { return false }
+            },
+            .Statement(stmt, owner) => {
+                let kind = complexity_child_kind(stmt)
+                if kind == "expression_statement" {
+                    let call = item_find_child(s, stmt, ["call_expression"])
+                    if call.id != 0 && ts_test_call(s, source, call) {
+                        pending.push(.Call(call))
+                        continue
+                    }
+                }
+                if kind == "lexical_declaration" || kind == "variable_declaration" {
+                    if !ts_lexical(s, source, stmt, owner, mut ctx) { return false }
+                    continue
+                }
+                if !ts_visit(s, source, stmt, mut ctx) { return false }
+                match kind {
+                    "function_declaration" | "generator_function_declaration" |
+                    "class_declaration" | "abstract_class_declaration" => (),
+                    _ => if !ts_calls(s, source, stmt, owner, .None, mut ctx) { return false },
+                }
+            },
+            .Close(call, callback, owner) => {
+                if !ts_suppress_test(s, source, callback, owner, mut ctx) ||
+                   !ts_close(s, call, mut ctx) { return false }
+            },
+        }
+    }
+    true
+}
+
+priv struct TsLiteralError {
+    message: str
+}
+
+priv fn ts_escape_hex(digits: str, message: str) -> u32
+needs { SyntaxWalkTree, ItemOutput } fails { TsLiteralError } {
+    let .Some(value) = (try std.num.parse_u64_radix(digits, 16)).ok() else {
+        fail TsLiteralError { message: message.clone() }
+    }
+    if value > std.u32.MAX.to_u64() { fail TsLiteralError { message: message.clone() } }
+    value.to_u32()
+}
+
+priv fn ts_escape(text: str, following_digit: bool, mut units: Vec<u16>)
+needs { SyntaxWalkTree, ItemOutput } fails { TsLiteralError } {
+    if !text.starts_with("\\") { fail TsLiteralError { message: "escape token has no backslash" } }
+    let escape = text[1..text.len()]
+    if escape.is_empty() { fail TsLiteralError { message: "empty string escape" } }
+    let point: u32 = match escape {
+        "\n" | "\r" | "\r\n" | "\u{2028}" | "\u{2029}" => return (),
+        "b" => 8,
+        "t" => 9,
+        "n" => 10,
+        "v" => 11,
+        "f" => 12,
+        "r" => 13,
+        "0" if !following_digit => 0,
+        _ if std.text.is_ascii_digit(escape.byte(0)) =>
+            fail TsLiteralError { message: "legacy octal and decimal string escapes are unsupported" },
+        _ if escape.starts_with("x") && escape.len() == 3 =>
+            ts_escape_hex(escape[1..3], "invalid hexadecimal string escape")?,
+        _ if escape.starts_with("u{") && escape.ends_with("}") =>
+            ts_escape_hex(escape[2..escape.len() - 1], "invalid Unicode code point escape")?,
+        _ if escape.starts_with("u") && escape.len() == 5 =>
+            ts_escape_hex(escape[1..5], "invalid Unicode string escape")?,
+        _ => {
+            if escape == "x" || escape == "u" || scalar_end(escape, 0) != escape.len() {
+                fail TsLiteralError { message: "invalid string escape" }
+            }
+            std.text.decode_char(escape, 0).c
+        },
+    }
+    if point <= 0xFFFF {
+        units.push(point.to_u16())
+    } else if point <= 0x10FFFF {
+        std.utf16.utf8_to_utf16_into(std.text.from_scalar(point), mut units)
+    } else {
+        fail TsLiteralError { message: "Unicode string escape exceeds the code point range" }
+    }
+}
+
+priv fn ts_literal_value(s: ItemSink, source: [u8], node: TSNode) -> Option<str>
+needs { SyntaxWalkTree, ItemOutput } fails { TsLiteralError } {
+    let template = recovery_kind(node, "template_string")
+    if !template && !recovery_kind(node, "string") { return .None }
+    if cpp_damaged(node) || cpp_missing(node) {
+        fail TsLiteralError { message: "string literal contains syntax errors" }
+    }
+    let children = item_children(s, node)
+    if template {
+        for child in children {
+            if recovery_kind(child, "template_substitution") { return .None }
+        }
+    }
+    let units = Vec.new<u16>()
+    for child in children {
+        let named = child
+        if !SyntaxWalkTree.node_named(move named) { continue }
+        let end = cpp_end(child)
+        let text = std.text.from_utf8_slice(source[cpp_start(child)..end]) catch {
+            std.Malformed { at } => fail TsLiteralError { message: "string literal is not UTF-8: invalid byte at $at" },
+        }
+        let kind = complexity_child_kind(child)
+        match kind {
+            "string_fragment" => {
+                if template && text.contains("\r") {
+                    text = text.replace("\r\n", "\n").replace("\r", "\n")
+                }
+                std.utf16.utf8_to_utf16_into(text, mut units)
+            },
+            "escape_sequence" => {
+                let digit = end < source.len() && std.text.is_ascii_digit(source[end])
+                ts_escape(text, digit, mut units)?
+            },
+            _ => fail TsLiteralError { message: "unsupported string literal syntax: $kind" },
+        }
+    }
+    let value = std.utf16.utf16_to_utf8_strict(units) catch {
+        std.Malformed { .. } => fail TsLiteralError { message: "string literal contains an unpaired UTF-16 surrogate" },
+    }
+    .Some(move value)
+}
+
+priv fn ts_literal(s: ItemSink, source: [u8], node: TSNode) -> Option<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    ts_literal_value(s, source, node) catch {
+        TsLiteralError { message } => {
+            let _ = ts_literal_error(s, node, message)
+            .None
+        },
+    }
+}
