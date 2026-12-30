@@ -1,7 +1,47 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use tracedecay_domain::test_fixtures::{id, repeated_sha256_text as digest};
+use tracedecay_domain::{CodeSnapshotFileV1, SnapshotFileDispositionV1};
+use tracedecay_process_resources::resident_memory::{
+    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
+};
 
 use super::*;
-use crate::chunks::tests::index_source;
+use crate::intake::content_digest;
+use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
+use crate::production::{CodeIndexInterruptionV1, UninterruptibleCodeIndexControlV1};
+
+/// Index `source` as the only file of a snapshot.
+pub(crate) fn index_with(
+    memory: &Arc<ProcessResidentMemoryV1>,
+    path: &str,
+    language: &str,
+    source: &str,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
+    let registry = StaticLanguageRegistry::try_new().unwrap();
+    let descriptor = registry.descriptor(&id::<LanguageId>(language)).unwrap();
+    let file = CodeSnapshotFileV1 {
+        file_occurrence_id: id("file.fixture"),
+        logical_path: path.to_owned(),
+        language: Some(descriptor.language.clone()),
+        content_digest: content_digest(source.as_bytes()),
+        disposition: SnapshotFileDispositionV1::Present,
+    };
+    let operation = memory.begin_operation();
+    let repository = id("repo.fixture");
+    StoredFile::index(&repository, &file, source, descriptor, &operation, control)?.rows()
+}
+
+fn index_rust(
+    source: &str,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
+    let memory = Arc::new(ProcessResidentMemoryV1::new(
+        detected_process_resident_memory_limit_v1(),
+    ));
+    index_with(&memory, "src/lib.rs", "rust", source, control)
+}
 
 fn span(start_byte: u64, end_byte: u64) -> SourceSpan {
     SourceSpan {
@@ -336,10 +376,53 @@ fn every_column_is_read_where_blood_writes_it() {
     assert_eq!(read(&[WORDS, &[0]].concat()), None);
 }
 
+/// Cancels at the check after this many.
+pub(crate) struct StopAfter(pub(crate) AtomicUsize);
+
+impl CodeIndexExecutionControlV1 for StopAfter {
+    fn is_cancelled(&self) -> bool {
+        let left = self.0.load(Ordering::Relaxed);
+        self.0.store(left.saturating_sub(1), Ordering::Relaxed);
+        left == 0
+    }
+
+    fn is_deadline_exceeded(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_stopped_or_refused_file_reports_why() {
+    let source = "use std::fmt::Debug;\nfn a() {}\n";
+    for checks in [0, 1, 2] {
+        let stopped = index_rust(source, &StopAfter(AtomicUsize::new(checks)));
+        assert!(matches!(
+            stopped,
+            Err(CodeIndexProductionErrorV1::Interrupted(
+                CodeIndexInterruptionV1::Cancelled
+            ))
+        ));
+    }
+    // Rust cannot edit what Blood parsed, so these two only have their texts here.
+    let refused = ChunkingFailureV1::Refused("import_empty_path_or_specifier".to_owned());
+    for (error, text) in [
+        (
+            CodeIndexProductionErrorV1::from(refused),
+            "file indexing failed: file evidence is not canonical: import_empty_path_or_specifier",
+        ),
+        (
+            CodeIndexProductionErrorV1::Parse("Tree-sitter parsing was stopped".to_owned()),
+            "Tree-sitter parsing failed: Tree-sitter parsing was stopped",
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+    }
+}
+
 #[test]
 fn a_generation_keeps_its_files_after_their_owner_releases_them() {
     let source = "use std::fmt::Debug;\nuse std::io::Write;\nfn a() { b(); }\nfn b() {}\n";
-    let file = index_source("src/lib.rs", "rust", source);
+    let file = index_rust(source, &UninterruptibleCodeIndexControlV1).unwrap();
     assert!(file.stored.bytes() > source.len());
     let row = |name: &str| {
         let mut names = file.symbols.iter().map(|symbol| &symbol.simple_name);

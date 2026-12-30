@@ -10,43 +10,30 @@ priv struct ParsePlan {
 // complete leading blank lines, preserving the first token's indentation.
 priv fn leading_blank_lines(source: [u8]) -> u64 {
     let at = 0u64
-    while at < source.len() && (source[at] == ' ' || source[at] == '\t' ||
-                                source[at] == '\r' || source[at] == '\n') { at += 1 }
+    while at < source.len() && (source[at] is ' ' | '\t' | '\r' | '\n') { at += 1 }
     recovery_line_start(source, at)
 }
 
-// The row and column of `end`, counting from a position on a known row.
-priv fn edit_end_point(source: [u8], start: u64, end: u64,
-                       start_row: u64, line_start: u64) -> (u64, u64) {
-    let row = start_row
-    let line = line_start
-    let at = start
-    while at < end {
-        let newline = std.bytes.find_byte(source, at, end, '\n')
-        if newline == end { break }
-        row += 1
-        at = newline + 1
-        line = at
+priv fn text_point(source: [u8], at: u64) -> TSPoint {
+    TSPoint {
+        row: std.bytes.count_byte(source[0..at], '\n').to_u32(),
+        column: (at - recovery_line_start(source, at)).to_u32(),
     }
-    (row, end - line)
 }
 
 // The work a document may spend, and the range to parse when not all of it.
 // There is no plan for a source its grammar cannot parse within the limit.
 priv fn plan_parse(kind: GrammarKind, source: [u8], max_depth: u64) -> Option<ParsePlan> {
     if source.len() > std.u32.MAX.to_u64() { return .None }
-    if kind == .ObjectiveC && td_objc_depth(source, max_depth) != 1 { return .None }
+    if kind == .ObjectiveC && !objc_fits(source, max_depth) { return .None }
     // Scanner refills spend fuel too: one token can scan the file repeatedly
     // without returning to the parser's progress callback.
     let plan = ParsePlan { fuel: 4096 + source.len() / 2, range: .None }
     if kind != .Elixir { return .Some(plan) }
     let skip = leading_blank_lines(source)
     if skip == 0 { return .Some(plan) }
-    let (row, _) = edit_end_point(source, 0, skip, 0, 0)
-    let (end_row, end_column) = edit_end_point(source, skip, source.len(), row, skip)
     plan.range = .Some(TSRange {
-        start_point: TSPoint { row: row.to_u32(), column: 0 },
-        end_point: TSPoint { row: end_row.to_u32(), column: end_column.to_u32() },
+        start_point: text_point(source, skip), end_point: text_point(source, source.len()),
         start_byte: skip.to_u32(), end_byte: source.len().to_u32(),
     })
     .Some(plan)

@@ -18,8 +18,6 @@ impl verify.Model<u64, u64> for SelectionCases {
     }
 }
 
-priv fn picked(limit: u64, members: bool) -> Picked { nothing_picked(result_storage(limit, members)) }
-
 priv fn call_edge(source: u64, target: u64, ordinal: u64) -> GraphEdge {
     GraphEdge { source, target, evidence: RELATION_EVIDENCE, ordinal, start: 0, name: absent_text() }
 }
@@ -38,7 +36,7 @@ priv fn selection_case(input: u64) -> bool {
     let sources = [0u64, 2, 4, 4, 2]
     let targets = [2u64, 4, 4, 0, 6]
     let anchors = one_file(4, 3)
-    let out = picked(limit, false)
+    let out = nothing_picked(limit)
     for _ in 0..3 {
         let id = digits % 5
         digits /= 5
@@ -53,7 +51,7 @@ priv fn selection_case(input: u64) -> bool {
 }
 
 priv fn shows_edge(out: Picked, id: u64) -> bool {
-    for edge in out.relations {
+    for edge in out.relations.values_view() {
         if edge.ordinal == id { return true }
     }
     false
@@ -63,12 +61,13 @@ priv fn sound_selection(out: Picked, limit: u64, sources: [u64], targets: [u64])
     if out.files.len() > 1 || out.nodes.len() > limit || out.relations.len() > limit { return false }
     if out.symbols.len() != out.nodes.len() { return false }
     let nodes = Set.new<u64>()
-    for i in 0..out.nodes.len() {
+    let listed = out.nodes.items_view()
+    for i in 0..listed.len() {
         // Symbol 3 is hidden, and every node cites its declaration.
-        if out.nodes[i] == 6 || out.symbols[i] * 2 != out.nodes[i] || !nodes.insert(out.nodes[i]) { return false }
+        if listed[i] == 6 || out.symbols.items_view()[i] * 2 != listed[i] || !nodes.insert(listed[i]) { return false }
     }
     let shown = Set.new<u64>()
-    for edge in out.relations {
+    for edge in out.relations.values_view() {
         if !shown.insert(edge.ordinal) { return false }
         if !nodes.contains(sources[edge.ordinal]) || !nodes.contains(targets[edge.ordinal]) { return false }
     }
@@ -80,14 +79,88 @@ test "admitted evidence is complete, unique, bounded and reports every cap" {
     assert space.is_exhausted() && space.states_len() == 376
 }
 
+// Three keys include symbol zero, file zero and symbol one. Enumerate
+// chains, self loops, shared endpoints, duplicate edges and a hidden target.
+@derive(Copy)
+priv struct AdmissionCases {}
+
+impl verify.Model<u64, u64> for AdmissionCases {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for input in 1..376 { out.push(input) } }
+    }
+    fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state != 0 && !admission_case(state - 1) {
+            broken.push(verify.FailureId.invariant("query", .Custom("incorrect evidence membership or emission")))
+        }
+    }
+}
+
+priv fn admission_case(input: u64) -> bool {
+    let limit = 1 + input / 125
+    let digits = input % 125
+    let out = nothing_picked(limit)
+    let nodes = Set.new<u64>()
+    let edges = Set.new<u64>()
+    let anchors = one_file(4, 3)
+    let sources = [0u64, 1, 2, 2, 1]
+    let targets = [1u64, 2, 2, 0, 6]
+    for _ in 0..3 {
+        let edge = digits % 5
+        digits /= 5
+        let a = sources[edge]
+        let b = targets[edge]
+        let known = out.relations.contains(edge)
+        let had_source = out.nodes.contains(a)
+        let had_target = out.nodes.contains(b)
+        let shown = connect(edge, call_edge(a, b, edge), anchors, mut out) catch { Stop.Refused => return false }
+        let decision = if known { 1u32 } else if shown { 2 } else { 3 }
+        if !had_source && out.nodes.contains(a) { decision |= 4 }
+        if a != b && !had_target && out.nodes.contains(b) { decision |= 8 }
+        let expected = 3u32
+        if edges.contains(edge) { expected = 1 }
+        else if edges.len() < limit {
+            if !nodes.contains(a) && nodes.len() < limit {
+                nodes.insert(a)
+                expected |= 4
+            }
+            if nodes.contains(a) && b != 6 && !nodes.contains(b) && nodes.len() < limit {
+                nodes.insert(b)
+                expected |= 8
+            }
+            if nodes.contains(a) && nodes.contains(b) {
+                edges.insert(edge)
+                expected -= 1
+            }
+        }
+        if decision != expected { return false }
+        for key in [0u64, 1, 2, 6] {
+            if out.nodes.contains(key) != nodes.contains(key) { return false }
+        }
+    }
+    true
+}
+
+test "result admission matches direct membership for three consecutive edges" {
+    let space = verify.spec<AdmissionCases, u64, u64>(AdmissionCases {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 376
+}
+
+// A walk from symbol 0 that found each later symbol from the one before it.
+priv fn chain(count: u64) -> Map<u64, Discovery> {
+    let seen = Map.new<u64, Discovery>()
+    seen.insert(0, Discovery { parent: 0, edge: std.u64.MAX, hops: 0 })
+    for i in 1..count { seen.insert(i * 2, Discovery { parent: (i - 1) * 2, edge: i - 1, hops: i.to_u32() }) }
+    seen
+}
+
 test "a route that does not fit publishes no path result" {
     let anchors = one_file(2, 9)
     for limit in [1u64, 2] {
-        let out = picked(limit, false)
-        let status = admit_path(0, false, 2, [WalkRoute { key: 2, start: 0, end: 1 }], [0u64],
-            { id => .Some(call_edge(0, 2, id)) }, anchors, mut out)?
-        assert status == (if limit == 1 { 2u32 } else { 1u32 })
-        assert out.path.is_some() == (limit == 2)
+        let out = nothing_picked(limit)
+        let shown = admit_path(0, 2, chain(2), false, { id => call_edge(0, 2, id) }, anchors, mut out)?
+        assert shown == (limit == 2) && out.path.is_some() == (limit == 2)
         assert out.truncated == (limit == 1)
     }
 }
@@ -95,17 +168,14 @@ test "a route that does not fit publishes no path result" {
 // Symbol 2 calls symbol 1, which calls the seed. Both are tests, and only
 // the longer route fails to fit two nodes.
 test "a group lists direct callers first and only tests whose whole route fits" {
-    let empty = Vec.new<u64>()
-    let callers = [0u64]
-    let steps = [0u64, 0, 1]
-    let routes = [WalkRoute { key: 2, start: 0, end: 1 }, WalkRoute { key: 4, start: 1, end: 3 }]
     let anchors = one_file(3, 9)
+    let callers = [0u64]
     for limit in [2u64, 3] {
         for direct in [false, true] {
-            let out = picked(limit, false)
-            let status = admit_walk(.Tests, 0, direct, false, 3, empty, routes, steps, callers,
-                { id => .Some(call_edge((id + 1) * 2, id * 2, id)) }, anchors, mut out)?
-            assert status == 1 && out.groups.len() == 1 && out.groups[0].symbol == 0
+            let out = nothing_picked(limit)
+            admit_group(0, callers[0..if direct { 1u64 } else { 0u64 }], chain(3), [6u64],
+                { id => call_edge((id + 1) * 2, id * 2, id) }, anchors, mut out)?
+            assert out.groups.len() == 1 && out.groups[0].symbol == 0
             assert out.groups[0].callers.len() == (if direct { 1u64 } else { 0u64 })
             if direct { assert out.groups[0].callers[0] == 2 }
             assert out.groups[0].tests.len() == limit - 1 && out.groups[0].tests[0] == 2
@@ -117,73 +187,50 @@ test "a group lists direct callers first and only tests whose whole route fits" 
 
 test "only calls count as direct callers and each is listed once" {
     let anchors = one_file(3, 9)
-    let out = picked(5, false)
-    let empty = Vec.new<u64>()
+    let out = nothing_picked(5)
     // Two sites in symbol 1, an import of the seed, then symbol 2.
-    let _status = admit_walk(.Tests, 0, true, false, 3, empty, [], empty, [0u64, 1, 2, 3], { id =>
+    admit_group(0, [0u64, 1, 2, 3], chain(1), [], { id =>
         let edge = call_edge(if id == 3 { 4 } else { 2 }, 0, id)
         if id == 2 { edge.evidence = IMPORT_EVIDENCE }
-        .Some(edge)
+        edge
     }, anchors, mut out)?
     assert out.groups[0].callers == [2u64, 4] && out.relations.len() == 3
 }
 
-test "an empty route reaches its own seed and a reach report is refused" {
-    let empty = Vec.new<u64>()
-    let anchors = one_file(1, 9)
-    for kind in [Report.Path, Report.Reach] {
-        let out = picked(1, false)
-        let status = admit_walk(kind, 0, false, false, 1, empty, [WalkRoute { key: 0, start: 0, end: 0 }], empty, empty,
-            { _ => .None }, anchors, mut out) catch { Stop.Refused => 0 }
-        assert status == (if kind == .Path { 1u32 } else { 0u32 })
-        if out.path is .Some(path) { assert kind == .Path && path.found && path.visited == 1 && !path.truncated }
-        else { assert kind == .Reach }
-    }
+test "an empty route reaches its own seed" {
+    let out = nothing_picked(1)
+    assert admit_path(0, 0, chain(1), false, { _ => fail Stop.Refused }, one_file(1, 9), mut out)?
+    let .Some(path) = out.path else { assert false; return }
+    assert path.found && path.visited == 1 && !path.truncated && path.open is .None
 }
 
 test "evidence outside the graph refuses the whole report" {
-    let empty = Vec.new<u64>()
-    let anchors = one_file(1, 9)
-    let out = picked(5, false)
-    let status = admit_walk(.Edges, 0, false, false, 1, [7u64], [], empty, empty,
-        { _ => .None }, anchors, mut out) catch { Stop.Refused => 0 }
-    assert status == 0 && out.relations.len() == 0
+    let out = nothing_picked(5)
+    let refused = try admit_path(0, 2, chain(2), false, { _ => fail Stop.Refused }, one_file(2, 9), mut out)
+    assert refused.is_err() && out.relations.len() == 0 && out.path is .None
 }
 
 test "one hidden candidate withholds an endpoint and a cap keeps the total" {
     let anchors = one_file(4, 3)
-    let out = picked(2, false)
-    let reply = [0u64; 2]
-    let hidden = [1u32, 3]
-    assert consume_candidates(SOURCE, std.u32.MAX, 2, hidden, 2, anchors, mut reply, mut out)? == 2
-    assert reply[0] == 0 && out.candidates.len() == 0 && !out.truncated
-    let shown = [1u32, 2]
-    assert consume_candidates(SOURCE, std.u32.MAX, 2, shown, 5, anchors, mut reply, mut out)? == 1
-    assert reply[0] == 5 && reply[1] == 1
-    assert out.candidates == [1u64, 2] && out.truncated
+    let out = nothing_picked(2)
+    assert resolve_endpoint([1u32, 3], 2, anchors, mut out)? is .Refused(.Unavailable)
+    assert out.candidates.len() == 0 && out.symbols.len() == 0
+    assert resolve_endpoint([1u32, 2], 5, anchors, mut out)? is .Refused(.Ambiguous)
+    assert out.candidates == [1u64, 2]
+    let .Selected(only) = resolve_endpoint([2u32], 1, anchors, mut out)? else { assert false; return }
+    assert only == 2 && out.candidates == [2u64]
+    assert resolve_endpoint([], 0, anchors, mut out)? is .Refused(.Missing)
+    assert out.candidates.len() == 0
 }
 
-test "a listed file stays visible without a matching declaration" {
-    let out = picked(2, false)
-    let reply = [0u64; 2]
-    let none = Vec.new<u32>()
-    assert consume_candidates(LIST, 4, 2, none, 0, one_file(1, 9), mut reply, mut out)? == 1
-    assert out.files == [4u64] && out.nodes.len() == 0 && !out.truncated
-}
-
-test "each traversal mode names one view and unknown modes are refused" {
-    for mode in 0..16u64 {
-        for depth in 1..3u32 {
-            let known = mode == 1 || mode == 2 || mode == 3 || mode == 5 || mode == 9
-            let .Some(plan) = walk_plan(mode, depth) else {
-                assert !known
-                continue
-            }
-            assert known && plan.graph.incoming == (mode != 5) && plan.graph.near == (depth == 1)
-            let follow = if mode == 2 { FOLLOW_DEPENDENCIES } else if mode == 3 { FOLLOW_REFERENCES } else { FOLLOW_CALLS }
-            assert plan.graph.follow == follow
-            assert plan.graph.imports == (mode == 2 || mode == 3) && plan.graph.modules == (mode == 2)
-            assert plan.report == (if mode == 9 { Report.Tests } else if mode == 2 { .Dependencies } else { .Edges })
+test "each operation follows its own view" {
+    for depth in 1..3u32 {
+        for op in [Operation.Callers, .Callees, .References, .Impact, .Tests] {
+            let plan = walk_plan(op, depth)
+            assert plan.incoming == (op != .Callees) && plan.near == (depth == 1)
+            let follow = if op == .Impact { FOLLOW_DEPENDENCIES } else if op == .References { FOLLOW_REFERENCES } else { FOLLOW_CALLS }
+            assert plan.follow == follow
+            assert plan.imports == (op == .Impact || op == .References) && plan.modules == (op == .Impact)
         }
     }
 }
@@ -228,7 +275,7 @@ test "member calls match the receiver pattern and list each source once" {
         let slots = [std.u64.MAX, 2, 2, 2, 3, 2, 4]
         let call = literal(c"box.run", 7)
         let other = literal(c"box.runs", 8)
-        let out = picked(2, true)
+        let out = nothing_picked(2)
         collect_members(slots, anchors, call, literal(c"_box.run", 8), mut out, { ordinals =>
             let rows = Vec.new<ReferenceRecord>()
             for ordinal in ordinals {
@@ -238,10 +285,10 @@ test "member calls match the receiver pattern and list each source once" {
                     else if ordinal == 6 { member_row(literal(c"my_box.run", 10), RELATION_CALLS, 10) }
                     else { member_row(call, RELATION_CALLS, 10) })
             }
-            .Some(move rows)
+            rows
         }, { => 1 })?
-        assert out.member_sources == [1u64, 3] && out.files == [1u64, 2] && !out.members_truncated
-        assert apply_result(mut out.seen, 8, 2, 2, 0, 0) == 3 && apply_result(mut out.seen, 8, 3, 2, 0, 0) == 2
+        assert out.member_sources.items_view() == [1u64, 3] && out.files.items_view() == [1u64, 2] && !out.members_truncated
+        assert out.member_sites.contains(2) && !out.member_sites.contains(3)
     }
 }
 
@@ -250,16 +297,16 @@ test "member calls stop at their cap and at a refused read" {
         let anchors = [sited(1)]
         let call = literal(c"box.run", 7)
         let slots = Vec.filled(201, 1u64)
-        let out = picked(1, true)
+        let out = nothing_picked(1)
         collect_members(slots, anchors, call, call, mut out,
-            { ordinals => .Some(Vec.filled(ordinals.len(), member_row(call, RELATION_CALLS, 10))) }, { => 1 })?
-        assert out.members_truncated && out.member_sources == [0u64]
+            { ordinals => Vec.filled(ordinals.len(), member_row(call, RELATION_CALLS, 10)) }, { => 1 })?
+        assert out.members_truncated && out.member_sources.items_view() == [0u64]
         for lent in [false, true] {
-            let empty = picked(1, true)
+            let empty = nothing_picked(1)
             let refused = false
             collect_members(slots, anchors, call, call, mut empty, { ordinals =>
-                if !lent { return .None }
-                .Some(Vec.filled(ordinals.len(), member_row(call, RELATION_CALLS, 10)))
+                if !lent { fail Stop.Refused }
+                Vec.filled(ordinals.len(), member_row(call, RELATION_CALLS, 10))
             }, { => if lent { 0 } else { 1 } }) catch { Stop.Refused => { refused = true } }
             assert refused && empty.member_sources.len() == 0
         }

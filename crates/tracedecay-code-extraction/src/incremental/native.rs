@@ -77,7 +77,6 @@ pub(crate) fn refusal(label: &str, status: u32, detail: u64, trap: i32) -> Parse
         5 => ParseError::ParseFailed,
         6 => ParseError::TimedOut,
         7 => ParseError::WorkLimit,
-        8 => ParseError::RecoveryFailed { status, trap },
         9 => ParseError::DepthWalkFailed { status, trap },
         _ => rejected(format!("invalid Blood parser status ({status})")),
     }

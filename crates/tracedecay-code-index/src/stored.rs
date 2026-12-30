@@ -886,4 +886,4 @@ unsafe extern "C" fn lend<F: FnOnce(&SealedTables<'_>) -> R, R>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

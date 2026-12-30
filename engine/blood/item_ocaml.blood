@@ -1,15 +1,5 @@
 namespace engine
 
-priv fn ocaml_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree } {
-    item_walk(s, node, ["let_binding", "fun_expression"], { site, kind =>
-        if kind == "application_expression" {
-            let callee = cpp_child(site, 0)
-            callee.id == 0 || item_call(s, site, cpp_text(source, callee))
-        } else { true }
-    })
-}
-
 priv fn ocaml_binding(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let pattern = cpp_field(node, "pattern")
@@ -21,30 +11,24 @@ needs { SyntaxWalkTree } {
 
     let name = cpp_text(source, ident)
     let signature = item_first_line(source, node)
-    let flags: u32 = if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
     let body = cpp_field(node, "body")
     if cpp_field(node, "parameters").id == 0 &&
        !recovery_kind(body, "fun_expression") && !recovery_kind(body, "function_expression") {
-        return item_emit(s, node, IT_CONST, flags, name, signature, "")
+        return item_emit(s, node, IT_CONST, item_spelled(node), name, signature, "")
     }
-    if !item_emit(s, node, IT_FUNCTION, flags, name, signature, "") {
-        return false
-    }
-    ocaml_calls(s, source, body)
+    item_emit(s, node, IT_FUNCTION, item_spelled(node), name, signature, "") &&
+        item_calls(s, source, body, ["let_binding", "fun_expression"],
+                   "application_expression", { site => cpp_child(site, 0) })
 }
 
 priv fn ocaml_children(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    for i in 0..cpp_count(node).to_u64() {
-        if !item_ocaml(s, source, cpp_child(node, i.to_u32())) { return false }
-    }
-    true
+    item_each_child(node) { child => item_ocaml(s, source, child) }
 }
 
 priv fn ocaml_open_name(text: str) -> str {
     let word = item_word(text, 1) ?? "?"
-    let end = word.len()
-    while end > 0 && word.byte(end - 1) == ';' { end -= 1 }
+    let end = word.rskip_bytes(word.len()) { byte => byte == ';' }
     word[0..end].clone()
 }
 
@@ -64,8 +48,7 @@ needs { SyntaxWalkTree } {
         },
         _ => return true,
     }
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
+    for child in item_children(s, node) {
         if !recovery_kind(child, binding) { continue }
         if binding == "let_binding" {
             if !ocaml_binding(s, source, child) { return false }
@@ -75,14 +58,10 @@ needs { SyntaxWalkTree } {
         if ident.id == 0 { continue }
         let name = cpp_text(source, ident)
         if binding == "module_binding" {
-            if !item_emit(s, child, IT_MODULE, IT_SCOPE, name, "", "") { return false }
-            if !ocaml_children(s, source, cpp_field(child, "body")) { return false }
-            if !item_close(s, child) { return false }
-        } else {
-            let flags: u32 = if cpp_start(child) < cpp_end(child) { IT_SIGNATURE } else { 0 }
-            if !item_emit(s, child, IT_CLASS, flags, name, item_first_line(source, child), "") {
-                return false
-            }
+            if !item_emit(s, child, IT_MODULE, IT_SCOPE, name, "", "") ||
+               !ocaml_children(s, source, cpp_field(child, "body")) || !item_close(s, child) { return false }
+        } else if !item_emit(s, child, IT_CLASS, item_spelled(child), name, item_first_line(source, child), "") {
+            return false
         }
     }
     true

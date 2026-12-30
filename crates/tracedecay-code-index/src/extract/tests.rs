@@ -7,11 +7,11 @@ use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use super::*;
 use crate::chunks::IndexedFileV1;
-use crate::chunks::tests::{StopAfter, index_source, index_with};
 use crate::production::{
     CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
     UninterruptibleCodeIndexControlV1,
 };
+use crate::stored::tests::{StopAfter, index_with};
 
 fn ledger(limit: u64) -> Arc<ProcessResidentMemoryV1> {
     Arc::new(ProcessResidentMemoryV1::new(
@@ -24,6 +24,11 @@ fn rust(
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
     index_with(&ledger(1 << 30), "src/lib.rs", "rust", source, control)
+}
+
+fn typescript(source: &str) -> IndexedFileV1 {
+    let control = &UninterruptibleCodeIndexControlV1;
+    index_with(&ledger(1 << 30), "a.ts", "typescript", source, control).unwrap()
 }
 
 /// Its facts take more than one file may add.
@@ -62,7 +67,7 @@ fn an_oversized_file_is_admitted_before_its_facts_are_selected() {
 
 #[test]
 fn a_file_over_its_facts_budget_keeps_a_consistent_prefix() {
-    let file = index_source("a.ts", "typescript", &oversized());
+    let file = typescript(&oversized());
     assert_eq!(
         file.parse_outcome,
         ParseOutcomeV1::Partial {
@@ -92,7 +97,7 @@ fn a_file_over_its_facts_budget_keeps_a_consistent_prefix() {
         6000
     );
 
-    let small = index_source("a.ts", "typescript", "export function one() { two(); }");
+    let small = typescript("export function one() { two(); }");
     assert_eq!(small.parse_outcome, ParseOutcomeV1::Complete);
     assert_eq!(small.unresolved_references.len(), 1);
 }

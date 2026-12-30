@@ -13,6 +13,8 @@ test "JSON comments become spaces while strings, newlines and offsets stay" {
                         "{\n      \n \"url\": \"http://x/é\",     \n      \"n\": 1\n}")
     assert json_blanked("\"esc\\\" // still\"", "\"esc\\\" // still\"")
     assert json_blanked("/*é*/1", "      1")
+    assert json_blanked("/*/1*/2", "      2")
+    assert json_blanked("/**/1 /*/", "    1    ")
     assert json_blanked("\"open\\", "\"open\\")
     assert json_blanked("1 / 2 /", "1 / 2 /")
     assert json_blanked("", "")

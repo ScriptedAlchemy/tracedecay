@@ -16,19 +16,13 @@ impl verify.Model<u64, u64> for ImpactOrder {
 
     fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
         if state >= 768 || !correct_order(state) {
-            broken.push(verify.FailureId.invariant("order", .Custom("wrong retained rows, overflow or refusal")))
+            broken.push(verify.FailureId.invariant("order", .Custom("wrong retained rows or overflow")))
         }
     }
 }
 
 priv fn order_key(id: u64) -> u64 {
     if id <= 2 { 1 } else { id }
-}
-
-priv fn compare_ids(a: u64, b: u64) -> u32 {
-    let left = order_key(a)
-    let right = order_key(b)
-    if left < right { 1 } else if left == right { 2 } else { 3 }
 }
 
 priv fn correct_order(state: u64) -> bool {
@@ -55,34 +49,12 @@ priv fn correct_order(state: u64) -> bool {
     let distinct = expected.len()
     let overflow = distinct > cap
     let retained = if overflow { cap } else { distinct }
-    let expected_count = if overflow { cap + 1 } else { distinct }
 
-    let cursor = 0u64
-    let rows = Vec.filled(cap, unlabeled(0))
-    let count = display_rows(mut rows, { =>
-        if cursor == 4 { 0 } else {
-            cursor += 1
-            values[cursor - 1]
-        }
-    }, { slot => unlabeled(slot) }, { a, b => compare_ids(a.slot, b.slot) })
-    if count != expected_count { return false }
-    for i in 0..cap {
-        let want = if i < retained { expected[i] } else { 0 }
-        if rows[i].slot != want { return false }
-    }
-
-    // A refusal sentinel after any prefix must stop the stream with the
-    // sentinel rather than returning a partial count.
-    for prefix in 0..5 {
-        let refused_cursor = 0u64
-        let refused = Vec.filled(cap, unlabeled(0))
-        let refused_count = display_rows(mut refused, { =>
-            if refused_cursor == prefix { std.u64.MAX } else {
-                refused_cursor += 1
-                values[refused_cursor - 1]
-            }
-        }, { slot => unlabeled(slot) }, { a, b => compare_ids(a.slot, b.slot) })
-        if refused_count != std.u64.MAX { return false }
+    let listing = no_entries()
+    for id in values { list_slot(mut listing, id, cap, { a, b => order_key(a).cmp(order_key(b)) }) }
+    if listing.limited != overflow || listing.slots.len() != retained { return false }
+    for i in 0..retained {
+        if listing.slots[i] != expected[i] { return false }
     }
     true
 }

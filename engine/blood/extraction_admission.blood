@@ -206,12 +206,7 @@ needs { std.Unsafe, HostTree } fails { ParseRefusal } {
     } else {
         extract_facts(document.tree, language.dialect, path, document.script)
     }
-    let incomplete = incomplete_reason(language.id, document, facts) catch {
-        refusal => {
-            close_file(move document)
-            fail refusal
-        },
-    }
+    let incomplete = incomplete_reason(language.id, document, facts)
     close_file(move document)
     admit_facts(move facts, path.len(), parsed, source.len(), move incomplete, admit)
 }

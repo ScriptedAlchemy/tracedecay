@@ -102,6 +102,10 @@ bool td_property(napi_env env, napi_value object, const char *name, napi_valuety
 bool td_array_length(napi_env env, napi_value array, uint32_t *length, TdFailure *failure);
 bool td_element(napi_env env, napi_value array, uint32_t index, napi_value *value, TdFailure *failure);
 
+// Blood moves the one-byte state cells that threads share through these.
+uint32_t td_node_load_byte(uint64_t address);
+uint32_t td_node_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired);
+
 // Consumes request on every path. Only run executes on a worker. On the
 // owner thread convert returns 1 to resolve, 2 to reject, or 0 on failure.
 // Release follows conversion or runs alone if setup or execution failed.

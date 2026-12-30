@@ -3,15 +3,15 @@ namespace engine
 @derive(Copy)
 priv struct SiteRole {
     tag: u8
-    default_export: bool
-    top: bool
+    default_export: bool = false
+    top: bool = false
 }
 
 // `member` is a name that a pattern takes out of another value.
 @derive(Copy)
 priv struct SiteBinding {
-    scope: Option<ModuleSpan>
-    member: bool
+    scope: Option<ModuleSpan> = .None
+    member: bool = false
 }
 
 priv struct SiteOutput {
@@ -20,11 +20,7 @@ priv struct SiteOutput {
     open_import: bool
 }
 
-priv fn site_output() -> SiteOutput {
-    SiteOutput { sites: Vec.new<SourceSite>(), modules: Vec.new<ModuleSpan>(), open_import: false }
-}
-
-priv fn site_role(tag: u8) -> SiteRole { SiteRole { tag, default_export: false, top: false } }
+priv fn site_output() -> SiteOutput { SiteOutput { sites: [], modules: [], open_import: false } }
 
 priv fn site_empty() -> TSNode {
     TSNode { context0: 0, context1: 0, context2: 0, context3: 0, id: 0, tree: 0 }
@@ -35,10 +31,7 @@ priv fn site_field(parent: TSNode, field: str, child: TSNode) -> bool needs { Sy
 }
 
 priv fn site_has(node: TSNode, kind: str) -> bool needs { SyntaxWalkTree } {
-    for index in 0..cpp_count(node).to_u64() {
-        if recovery_kind(cpp_child(node, index.to_u32()), kind) { return true }
-    }
-    false
+    item_child(node, kind).id != 0
 }
 
 // What the syntax of one file says about the followed names. A file that no

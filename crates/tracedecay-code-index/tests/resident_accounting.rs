@@ -22,12 +22,10 @@ use tracedecay_domain::{
 struct CountingAllocator;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
-        PEAK.fetch_max(live, Ordering::Relaxed);
+        LIVE.fetch_add(layout.size(), Ordering::Relaxed);
         unsafe { System.alloc(layout) }
     }
 
@@ -37,13 +35,8 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        if size >= layout.size() {
-            let live =
-                LIVE.fetch_add(size - layout.size(), Ordering::Relaxed) + size - layout.size();
-            PEAK.fetch_max(live, Ordering::Relaxed);
-        } else {
-            LIVE.fetch_sub(layout.size() - size, Ordering::Relaxed);
-        }
+        LIVE.fetch_add(size, Ordering::Relaxed);
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
         unsafe { System.realloc(pointer, layout, size) }
     }
 }
@@ -51,7 +44,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-/// The counters are process-wide, so measurements run one at a time.
+/// The counter is process-wide, so measurements run one at a time.
 static MEASUREMENT: Mutex<()> = Mutex::new(());
 
 struct Active;
@@ -104,7 +97,7 @@ fn request(files: usize) -> CodeIndexBuildRequestV1 {
         });
     }
     CodeIndexBuildRequestV1 {
-        resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
+        resident_memory: Arc::new(ProcessResidentMemoryV1::new(
             detected_process_resident_memory_limit_v1(),
         )),
         snapshot: CodeSnapshotV1 {

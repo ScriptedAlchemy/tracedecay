@@ -19,12 +19,12 @@ priv struct SiteScopes {
 
 priv fn site_record(mut scopes: SiteScopes, name: str, scope: Option<ModuleSpan>,
                     tag: u8, row: u64, start: u64) {
-    let candidate = tag != 2 && tag != 7 && tag != 8
+    let candidate = !(tag is 2 | 7 | 8)
     if !candidate && scope.is_none() { return }
     let slot = scopes.spellings.lookup_str(name) ?? scopes.locals.len()
     if slot == scopes.locals.len() {
         scopes.spellings.insert(name.clone(), slot)
-        scopes.locals.push(SiteLocals { scopes: Vec.new<ModuleSpan>(), uses: Vec.new<SiteUse>() })
+        scopes.locals.push(SiteLocals { scopes: [], uses: [] })
     }
     if scope is .Some(span) { scopes.locals[slot].scopes.push(span) }
     if candidate { scopes.locals[slot].uses.push(SiteUse { row, start, hidden_until: 0 }) }
@@ -83,8 +83,7 @@ needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     let text = kind.contains("string") || kind.contains("comment") || kind.contains("template") ||
                kind.contains("jsx_text") || kind.contains("char_literal")
-    let named = node
-    if !text && !SyntaxWalkTree.node_named(move named) { return }
+    if !text && !SyntaxWalkTree.node_named(node) { return }
     let start = cpp_start(node)
     let end = cpp_end(node)
     if start > end || end > source.len() { return }
@@ -104,7 +103,7 @@ needs { SyntaxWalkTree } {
         let .Some(imported) = aliases.lookup_str(name) else { return }
         original = imported
     } else if group == 0 { return }
-    let role = site_role(6)
+    let role = SiteRole { tag: 6 }
     if text {
         let above = cpp_parent(node)
         while above.id != 0 && !complexity_child_kind(above).contains("attribute_item") {
@@ -114,10 +113,10 @@ needs { SyntaxWalkTree } {
     } else {
         let binding = site_binding(node)
         if binding.scope.is_some() && !binding.member {
-            role = site_role(2)
+            role = SiteRole { tag: 2 }
         } else {
             role = site_classify(source, node, name, group, original, mut aliases)
-            if binding.member { role = site_role(8) }
+            if binding.member { role = SiteRole { tag: 8 } }
         }
         site_record(mut scopes, name, binding.scope, role.tag, output.sites.len(), start)
     }
@@ -134,15 +133,12 @@ priv fn site_walk(cursor: u64, source: [u8], wanted: Map<str, u64>, mut output: 
     for alias in [false, true] {
         if alias && aliases.len() == 0 { break }
         let longest = 0u64
-        if alias {
-            for word in aliases.keys_view() { longest = std.num.max(longest, word.len()) }
-        } else {
-            for word in wanted.keys_view() { longest = std.num.max(longest, word.len()) }
+        for word in (if alias { aliases.keys_view() } else { wanted.keys_view() }) {
+            longest = std.num.max(longest, word.len())
         }
-        let scopes = SiteScopes { spellings: Map.new<str, u64>(), locals: Vec.new<SiteLocals>() }
+        let scopes = SiteScopes { spellings: Map.new(), locals: [] }
         let visited = 0u64
-        let walking = true
-        while walking {
+        loop {
             if visited % 1024 == 0 && !check() { return false }
             visited += 1
             let node = SyntaxWalkTree.current_node(cursor)
@@ -150,19 +146,15 @@ priv fn site_walk(cursor: u64, source: [u8], wanted: Map<str, u64>, mut output: 
                 if !alias {
                     let kind = complexity_child_kind(node)
                     if kind == "wildcard_import" { output.open_import = true }
-                    if kind == "import_statement" || kind == "export_statement" {
+                    if kind is "import_statement" | "export_statement" {
                         let path = cpp_field(node, "source")
-                        if path.id != 0 {
-                            output.modules.push(ModuleSpan { start: cpp_start(path), end: cpp_end(path) })
-                        }
+                        if path.id != 0 { output.modules.push(site_binding_span(path)) }
                     }
                 }
                 continue
             }
             site_leaf(source, node, wanted, alias, longest, mut aliases, mut scopes, mut output)
-            while !SyntaxWalkTree.next_sibling(cursor) {
-                if !SyntaxWalkTree.parent(cursor) { walking = false; break }
-            }
+            if !recovery_step(cursor, false) { break }
         }
         if !site_apply_scopes(mut scopes, mut output.sites, check) { return false }
     }

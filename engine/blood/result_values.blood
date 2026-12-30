@@ -2,7 +2,7 @@ namespace engine
 
 // Turns a tape into JavaScript values on the thread that owns the environment.
 // The table matches `answer_values` in node_api.c. Each call answers with a
-// napi_status, and the first failure ends the conversion.
+// napi_status.
 @repr(C)
 pub struct AnswerValues {
     text: u64
@@ -32,100 +32,93 @@ extern service AnswerApi {
 // handle for each of its values.
 priv const HANDLE_PAGE: u64 = 256
 
-// The key handles belong to the scope of the whole conversion.
-priv struct ShapeKeys {
-    handles: Vec<u64>
-    spans: Vec<RowSpan>
+// The first status that is not zero ends the conversion.
+@derive(Copy)
+priv struct NodeRefusal { status: i32 }
+
+priv fn accept(status: i32) fails { NodeRefusal } {
+    if status != 0 { fail NodeRefusal { status } }
 }
 
-priv fn load_keys(api: AnswerValues, env: u64, mut keys: ShapeKeys) -> i32 needs { AnswerApi } {
+// Property names by shape. The handles belong to the scope of the whole conversion.
+priv fn load_keys(api: AnswerValues, env: u64) -> Vec<Vec<u64>> needs { AnswerApi } fails { NodeRefusal } {
+    let keys = Vec.new<Vec<u64>>()
     for shape in 0..SHAPE_COUNT {
-        let start = keys.handles.len()
+        let handles = Vec.new<u64>()
         for name in shape_keys(shape) {
             let handle = 0u64
-            let status = AnswerApi.text(api.text, env, name, mut handle)
-            if status != 0 { return status }
-            keys.handles.push(handle)
+            accept(AnswerApi.text(api.text, env, name, mut handle))?
+            handles.push(handle)
         }
-        keys.spans.push(RowSpan { start, end: keys.handles.len() })
+        keys.push(move handles)
     }
-    0
+    keys
 }
 
-priv fn cell_value(api: AnswerValues, env: u64, keys: ShapeKeys, tape: Tape, cells: [u64],
-                   mut at: u64, mut out: u64) -> i32 needs { AnswerApi } {
+// An absent cell has no value, so its handle is zero.
+priv fn cell_value(api: AnswerValues, env: u64, keys: [Vec<u64>], tape: Tape, cells: [u64], mut at: u64) -> u64
+needs { AnswerApi } fails { NodeRefusal } {
     let cell = cells[at]
     at += 1
     let body = cell >> 3
+    let out = 0u64
     match cell & 7 {
-        0 => {
-            out = 0
-            0
-        },
+        0 => {},
         1 => {
-            let span = keys.spans[body]
-            let count = span.end - span.start
+            let count = keys[body].len()
             let values = [0u64; 14]
-            for i in 0..count {
-                let value = 0u64
-                let status = cell_value(api, env, keys, tape, cells, mut at, mut value)
-                if status != 0 { return status }
-                values[i] = value
-            }
-            AnswerApi.record(api.record, env, keys.handles[span.start..span.end], values[0..count], mut out)
+            for i in 0..count { values[i] = cell_value(api, env, keys, tape, cells, mut at)? }
+            accept(AnswerApi.record(api.record, env, keys[body], values[0..count], mut out))?
         },
-        2 => list_value(api, env, keys, tape, tape.lists[body], mut out),
+        2 => out = list_value(api, env, keys, tape, tape.lists[body])?,
         3 => {
             let start = body >> TEXT_BITS
             let length = body & ((1u64 << TEXT_BITS) - 1)
-            AnswerApi.text(api.text, env, tape.text[start..start + length], mut out)
+            accept(AnswerApi.text(api.text, env, tape.text[start..start + length], mut out))?
         },
-        4 => AnswerApi.number(api.number, env, body.to_u32(), mut out),
-        5 => AnswerApi.flag(api.flag, env, body != 0, mut out),
+        4 => accept(AnswerApi.number(api.number, env, body.to_u32(), mut out))?,
+        5 => accept(AnswerApi.flag(api.flag, env, body != 0, mut out))?,
         6 => AnswerApi.words(api.words, env, tape.words[body], true, mut out),
-        _ => -1,
+        _ => fail NodeRefusal { status: -1 },
     }
+    out
 }
 
-priv fn page_values(api: AnswerValues, env: u64, keys: ShapeKeys, tape: Tape, list: TapeList, array: u64,
-                    first: u64, last: u64, mut at: u64) -> i32 needs { AnswerApi } {
+priv fn fill_page(api: AnswerValues, env: u64, keys: [Vec<u64>], tape: Tape, list: TapeList, array: u64,
+                  first: u64, last: u64, mut at: u64) needs { AnswerApi } fails { NodeRefusal } {
     for i in first..last {
-        let value = 0u64
-        let status = cell_value(api, env, keys, tape, list.cells, mut at, mut value)
-        if status != 0 { return status }
-        let stored = AnswerApi.element(api.element, env, array, i, value)
-        if stored != 0 { return stored }
+        let value = cell_value(api, env, keys, tape, list.cells, mut at)?
+        accept(AnswerApi.element(api.element, env, array, i, value))?
     }
-    0
 }
 
 // Node aborts when a scope stays open, so each one closes on failure as well.
-priv fn list_value(api: AnswerValues, env: u64, keys: ShapeKeys, tape: Tape, list: TapeList,
-                   mut out: u64) -> i32 needs { AnswerApi } {
-    let status = AnswerApi.list(api.list, env, list.count, mut out)
-    if status != 0 { return status }
+priv fn list_value(api: AnswerValues, env: u64, keys: [Vec<u64>], tape: Tape, list: TapeList) -> u64
+needs { AnswerApi } fails { NodeRefusal } {
+    let array = 0u64
+    accept(AnswerApi.list(api.list, env, list.count, mut array))?
     let at = 0u64
     let first = 0u64
     while first < list.count {
         let last = std.num.min(first + HANDLE_PAGE, list.count)
         let scope = 0u64
-        let opened = AnswerApi.open(api.open, env, mut scope)
-        if opened != 0 { return opened }
-        let filled = page_values(api, env, keys, tape, list, out, first, last, mut at)
+        accept(AnswerApi.open(api.open, env, mut scope))?
+        let filled = try fill_page(api, env, keys, tape, list, array, first, last, mut at)
         let closed = AnswerApi.close(api.close, env, scope)
-        if filled != 0 { return filled }
-        if closed != 0 { return closed }
+        if filled is .Err(refusal) { fail refusal }
+        accept(closed)?
         first = last
     }
-    0
+    array
 }
 
 priv fn tape_value(api: AnswerValues, env: u64, tape: Tape, mut out: u64) -> i32 needs { AnswerApi } {
-    let keys = ShapeKeys { handles: Vec.new(), spans: Vec.new() }
-    let status = load_keys(api, env, mut keys)
-    if status != 0 { return status }
     let at = 0u64
-    cell_value(api, env, keys, tape, tape.root, mut at, mut out)
+    out = try {
+        let keys = load_keys(api, env)?
+        cell_value(api, env, keys, tape, tape.root, mut at)?
+    } catch { NodeRefusal { status } => return status }
+    0
 }
 
 priv fn publish_tape(move tape: Tape) -> u64 {

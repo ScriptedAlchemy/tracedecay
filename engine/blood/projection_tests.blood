@@ -33,23 +33,16 @@ priv fn correct_projection(state: u64) -> bool {
                    evidence_class(1, 3), evidence_class(4, 1), 1u8, 1u8]
     for kind in 1..4 {
         let view = GraphView { reference: if restricted { 1 } else { 2 }, near: if restricted { 1 } else { 0 }, kind: kind.to_u32(), incoming, anchored }
-        let membership = [99u64]
-        let ids = select_relations(view, pairs, classes, anchors, mut membership, { => 1u32 }) catch {
-            ProjectionError.InvalidEndpoint => return false,
-            ProjectionError.InvalidView => return false,
-            ProjectionError.Interrupted => return false,
-        }
+        let selected: Option<Projection> = try select_relations(view, pairs, classes, anchors, { => 1u32 })
+        let .Some(found) = selected else { return false }
         let visible = kind == 3 && incoming && anchored && present(state, if restricted { 0 } else { 1 })
         let parent = !restricted && present(state, 0)
-        if membership[0] != (if visible && !parent { 1u64 } else { 0 }) { return false }
+        if found.member_file != (if visible && !parent { 1u64 } else { 0 }) { return false }
         let expected = Vec.new<u32>()
         if eligible && (!restricted || !incoming) { expected.push(0) }
         if eligible && (!restricted || incoming) && kind >= 2 { expected.push(1) }
         if eligible && (!restricted || !incoming) && kind == 3 { expected.push(2) }
-        if ids.len() != expected.len() { return false }
-        for i in 0..ids.len() {
-            if ids[i] != expected[i] { return false }
-        }
+        if found.relations != expected { return false }
     }
     true
 }
@@ -102,14 +95,16 @@ impl verify.Model<u64, u64> for ImportChoices {
         let binding = present(state, 0) && !present(state, 1)
         let module = present(state, 0) && present(state, 4)
         let expected = (if binding { 2u64 } else { 0 }) + (if module { 1u64 } else { 0 })
-        let written = import_links(rows, { i, link =>
-            if link.source != 1 { return false }
-            if module && i == (if binding { 1u64 } else { 0 }) {
-                return link.target == 3 && link.ordinal == 0 && !link.named && !link.forwards
-            }
-            link.target == 0 && link.named && link.ordinal == (if i == 0 { 0u64 } else { 1 })
-        }, { => 1u32 })
-        if written != .Some(expected) || !valid || rows[0].binding != binding || rows[1].binding != binding ||
+        let links = import_links(rows, { => 1u32 }) ?? []
+        let sound = links.len() == expected
+        for i in 0..links.len() {
+            let link = links[i]
+            let right = if module && i == (if binding { 1u64 } else { 0 }) {
+                link.target == 3 && link.ordinal == 0 && !link.named && !link.forwards
+            } else { link.target == 0 && link.named && link.ordinal == (if i == 0 { 0u64 } else { 1 }) }
+            if link.source != 1 || !right { sound = false }
+        }
+        if !sound || !valid || rows[0].binding != binding || rows[1].binding != binding ||
             rows[0].module != module || rows[1].module || rows[0].show_module ||
             rows[0].forwards != (present(state, 2) || present(state, 3)) {
             broken.push(verify.FailureId.invariant("imports", .Custom("binding or module mismatch")))

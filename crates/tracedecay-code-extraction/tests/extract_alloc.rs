@@ -97,14 +97,10 @@ fn push_padded_statement(source: &mut String, statement: &str, comment_marker: &
     source.push('\n');
 }
 
-fn regional_fixture(trailing_item: &str) -> String {
-    regional_fixture_padded(" ", trailing_item)
-}
-
-/// Like [`regional_fixture`] but each padding line starts with `line_prefix`
-/// (a line-comment marker for grammars whose scanner is super-linear over a
-/// megabyte of bare blank space).
-fn regional_fixture_padded(line_prefix: &str, trailing_item: &str) -> String {
+/// One small item after a megabyte of padding. Each padding line starts with
+/// `line_prefix`, a line-comment marker for grammars whose scanner is
+/// super-linear over that much bare blank space.
+fn regional_fixture(line_prefix: &str, trailing_item: &str) -> String {
     let padding_line = format!(
         "{line_prefix}{}\n",
         " ".repeat(PAD_WIDTH - line_prefix.len())
@@ -244,7 +240,7 @@ fn call_bindings(result: &ExtractionResult) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// Drive `extract` and `extract_parsed` (full document) on the same source,
+/// Drive `extract_artifact` and `extract_parsed` on the same source,
 /// assert both walks agree on every signature string, and return the parsed
 /// walk plus the bytes it allocated.
 fn extract_both_and_compare(
@@ -361,7 +357,7 @@ fn python_hot_walk_owns_only_signature_prefixes() {
 
 #[test]
 fn bash_script_walk_borrows_source_and_binds_top_level_calls() {
-    let source = regional_fixture("kept() { echo kept; }\nkept\ntiny() { echo tiny; }\n");
+    let source = regional_fixture(" ", "kept() { echo kept; }\nkept\ntiny() { echo tiny; }\n");
     let extractor = LanguageRegistry.extractor_for_file("region.sh").unwrap();
     let cold = extractor.extract_artifact("region.sh", &source).result;
     let tree = parse_with_grammar("bash", &source);
@@ -713,7 +709,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
 fn parsed_walks_preserve_canonical_rows_and_borrow_source() {
     let mut failures = Vec::new();
     for case in MIGRATED_LANGUAGE_CASES {
-        let source = regional_fixture_padded(case.line_prefix, case.trailing_item);
+        let source = regional_fixture(case.line_prefix, case.trailing_item);
         assert!(
             (1_000_000..=2_000_000).contains(&source.len()),
             "{} fixture must remain 1–2 MiB, got {} bytes",
