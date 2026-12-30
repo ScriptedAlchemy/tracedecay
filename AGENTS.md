@@ -33,6 +33,11 @@ unauthorized external action after completing independent, authorized work.
 - Keep commands and maintained instructions repo-relative. Put machine-local
   build caches and host settings in local configuration, not mandatory
   repository guidance.
+- Never run whole-disk searches, including `find /`, or recursively scan
+  home directories, mounted volumes or unrelated checkouts. Start with
+  `git ls-files` or `rg --files` in the checkout. For external tools, use
+  `command -v` or the tool's configuration to locate the specific directory
+  to search. Pass these limits to every delegated agent.
 - Multiple agents may work concurrently in a checkout; preserve peer edits and
   stage only the paths owned by the current task.
 
