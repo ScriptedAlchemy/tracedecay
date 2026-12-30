@@ -1,0 +1,230 @@
+namespace engine
+
+priv struct FileSymbol {
+    node: str
+    occurrence: str
+    name: str
+    qualified: str
+    kind: str
+    nominal: str
+    alias: str
+    signature: str
+    start: u64
+    end: u64
+    parent: u64
+    arity: u64
+    variadic: bool
+    compatible: u64
+    constant: bool
+}
+
+priv struct FileRef {
+    node: str
+    name: str
+    kind: u64
+    line: u64
+    column: u64
+    arguments: u64
+    path: u32
+    blocked: bool
+    project_blocked: bool
+    member: bool
+    computed: u64
+    elided: bool
+}
+
+priv struct FileImport {
+    name: str
+    start: u64
+    end: u64
+    space: u32
+}
+
+priv struct FileReceiver {
+    occurrence: str
+    start: u64
+    end: u64
+    scoped: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct FileDecision {
+    input: u64
+    caller: u64
+    target: u64
+    start: u64
+    end: u64
+    member: u64
+    ambiguous: bool
+}
+
+// Byte ends refer to the same UTF-8 buffer, in row and field order.
+@repr(C)
+pub struct BindingSymbol {
+    node: u64
+    occurrence: u64
+    name: u64
+    qualified: u64
+    kind: u64
+    nominal: u64
+    alias: u64
+    signature: u64
+    start: u64
+    end: u64
+    parent: u64
+    arity: u64
+    compatible: u64
+    variadic: bool
+    constant: bool
+}
+
+@repr(C)
+pub struct BindingRef {
+    node: u64
+    name: u64
+    kind: u64
+    line: u64
+    column: u64
+    arguments: u64
+    computed: u64
+    path: u32
+    blocked: bool
+    project_blocked: bool
+    member: bool
+    elided: bool
+}
+
+@repr(C)
+pub struct BindingImport {
+    name: u64
+    start: u64
+    end: u64
+    space: u32
+}
+
+@repr(C)
+pub struct BindingReceiver {
+    occurrence: u64
+    start: u64
+    end: u64
+    scoped: bool
+}
+
+extern service FileResolution {
+    @indirect priv fn finish(callback: u64, context: u64, edges: [FileDecision], retained: [FileDecision]) -> u32;
+}
+
+priv struct FileBindings {
+    edges: Vec<FileDecision>
+    retained: Vec<FileDecision>
+}
+
+priv fn file_resolve(language: u32, source: [u8], offsets: [u64], symbols: [FileSymbol],
+                     refs: [FileRef], imports: [FileImport], receivers: [FileReceiver],
+                     mut keep: [u8]) -> Option<FileBindings> {
+    let index = file_candidates(language, symbols)
+    let spans = file_spans(source, offsets, refs)
+    let imported = file_imports(language, imports)
+    let duplicates = file_duplicates(refs)
+    let proofs = file_proofs(symbols, receivers)
+    let edges = Vec.new<FileDecision>()
+    let retained = Vec.new<FileDecision>()
+    let scratch = file_selection()
+    if spans.len() != refs.len() { return .None }
+    for input in 0..refs.len() {
+        let reference = refs[input]
+        if reference.kind == 9 { continue }
+        let .Some(caller) = file_caller(index, reference.node) else { continue }
+        let from = symbols[caller]
+        let exact = spans[input].exact
+        if reference.kind == REFERENCE_CALL && exact is .Some(site) && file_scoped(proofs, caller, site) {
+            retained.push(FileDecision { input, caller, target: std.u64.MAX, start: site.start,
+                                          end: site.end, member: 0, ambiguous: false })
+            continue
+        }
+        let bucket = file_bucket(index, reference.name)
+        let candidates = index.buckets[bucket]
+        let decision = file_select(language, symbols, index.groups, candidates, caller, reference,
+                                   spans[input].leading_dot, imported, mut scratch)
+        if decision == 1 || decision == 2 {
+            if file_retain(reference, input, caller, from, exact, decision == 2, imported.names, index.roots)
+               is .Some(candidate) { retained.push(candidate) }
+            continue
+        }
+        if decision != 3 || scratch.keep.len() != candidates.len() { return .None }
+        // A dotted self-edge can be suppressed while still covering the exact
+        // receiver site. A fallback declaration span never covers another call.
+        if exact is .Some(site) { file_cover(mut proofs, caller, reference.kind, site) }
+        let evidence = exact ?? ModuleSpan { start: from.start, end: from.end }
+        for i in 0..candidates.len() {
+            if scratch.keep[i] == 0 { continue }
+            let target = candidates[i]
+            if symbols[target].node == reference.node && file_duplicate(duplicates, reference) { continue }
+            edges.push(FileDecision { input, caller, target, start: evidence.start, end: evidence.end,
+                                       member: 0, ambiguous: false })
+        }
+    }
+    let .Some(filtered) = file_filter(proofs, refs, retained, mut keep) else { return .None }
+    .Some(FileBindings { edges: move edges, retained: move filtered })
+}
+
+priv fn file_word(text: [u8], mut at: u64, end: u64) -> Option<str> {
+    if end < at || end > text.len() { return .None }
+    let word = std.text.from_utf8_slice(text[at..end]) catch { std.Malformed { .. } => return .None }
+    at = end
+    .Some(move word)
+}
+
+@export("td_file_resolution")
+pub fn td_file_resolution(language: u32, source: [u8], offsets: [u64], text: [u8],
+                          declarations: [BindingSymbol], sites: [BindingRef], bindings: [BindingImport],
+                          types: [BindingReceiver], mut keep: [u8], context: u64, finish: u64) -> u32 {
+    if context == 0 || finish == 0 || language > LOCAL_GO_OR_PHP || types.len() != keep.len() { return 0 }
+    let symbols = Vec.with_capacity<FileSymbol>(declarations.len())
+    let refs = Vec.with_capacity<FileRef>(sites.len())
+    let imports = Vec.with_capacity<FileImport>(bindings.len())
+    let receivers = Vec.with_capacity<FileReceiver>(types.len())
+    let at = 0u64
+    for row in declarations {
+        if row.start > row.end { return 0 }
+        let .Some(node) = file_word(text, mut at, row.node) else { return 0 }
+        let .Some(occurrence) = file_word(text, mut at, row.occurrence) else { return 0 }
+        let .Some(name) = file_word(text, mut at, row.name) else { return 0 }
+        let .Some(qualified) = file_word(text, mut at, row.qualified) else { return 0 }
+        let .Some(kind) = file_word(text, mut at, row.kind) else { return 0 }
+        let .Some(nominal) = file_word(text, mut at, row.nominal) else { return 0 }
+        let .Some(alias) = file_word(text, mut at, row.alias) else { return 0 }
+        let .Some(signature) = file_word(text, mut at, row.signature) else { return 0 }
+        symbols.push(FileSymbol { node: move node, occurrence: move occurrence, name: move name,
+            qualified: move qualified, kind: move kind, nominal: move nominal, alias: move alias,
+            signature: move signature, start: row.start, end: row.end, parent: row.parent,
+            arity: row.arity, compatible: row.compatible, variadic: row.variadic, constant: row.constant })
+    }
+    for row in sites {
+        let .Some(node) = file_word(text, mut at, row.node) else { return 0 }
+        let .Some(name) = file_word(text, mut at, row.name) else { return 0 }
+        if row.kind > 9 || row.path > 5 || row.computed > name.len() { return 0 }
+        refs.push(FileRef { node: move node, name: move name, kind: row.kind, line: row.line,
+            column: row.column, arguments: row.arguments, computed: row.computed,
+            path: row.path, blocked: row.blocked, project_blocked: row.project_blocked,
+            member: row.member, elided: row.elided })
+    }
+    for row in bindings {
+        let .Some(name) = file_word(text, mut at, row.name) else { return 0 }
+        if row.space > 2 { return 0 }
+        imports.push(FileImport { name: move name, start: row.start, end: row.end, space: row.space })
+    }
+    for row in types {
+        let .Some(occurrence) = file_word(text, mut at, row.occurrence) else { return 0 }
+        if row.start > row.end { return 0 }
+        receivers.push(FileReceiver { occurrence: move occurrence, start: row.start, end: row.end, scoped: row.scoped })
+    }
+    if at != text.len() { return 0 }
+    let .Some(result) = file_resolve(language, source, offsets, symbols, refs, imports, receivers, mut keep)
+        else { return 0 }
+    provide { std.Unsafe } {
+        provide { FileResolution } {
+            FileResolution.finish(finish, context, result.edges, result.retained)
+        }
+    }
+}

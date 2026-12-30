@@ -1,0 +1,62 @@
+namespace engine
+
+priv fn candidate_symbol(node: str, name: str, qualified: str, kind: str) -> FileSymbol {
+    FileSymbol { node: node.clone(), occurrence: node.clone(), name: name.clone(),
+                 qualified: qualified.clone(), kind: kind.clone(), nominal: "", alias: "", signature: "",
+                 start: 0, end: 1, parent: std.u64.MAX, arity: std.u64.MAX, variadic: false,
+                 compatible: 1, constant: false }
+}
+
+test "file candidates separate simple names, relative paths and Rust cfg variants" {
+    let symbols = [
+        candidate_symbol("a", "run", "lib.rs::one::run", "function"),
+        candidate_symbol("b", "run", "lib.rs::one::run", "method"),
+        candidate_symbol("c", "run", "lib.rs::two::run", "function"),
+        candidate_symbol("d", "run", "lib.rs::one::run", "function"),
+        candidate_symbol("e", "one::run", "lib.rs::other", "function"),
+    ]
+    let index = file_candidates(LOCAL_RUST, symbols)
+    assert file_caller(index, "a") == .Some(0)
+    assert file_caller(index, "absent").is_none()
+    assert index.buckets[file_bucket(index, "run")] == [0u64, 1, 2, 3]
+    assert index.buckets[file_bucket(index, "one::run")] == [0u64, 1, 3]
+    assert index.buckets[file_bucket(index, "other")].is_empty()
+    assert index.groups[0] == index.groups[3]
+    assert index.groups[0] != index.groups[1] && index.groups[0] != index.groups[2]
+}
+
+test "trait aliases share an ordered path by node and yield to a later generic inherent method" {
+    let first = candidate_symbol("a", "run", "lib.rs::inner::<Job as A>::run", "method")
+    first.alias = "inner::Job::run"
+    let second = candidate_symbol("b", "run", "lib.rs::inner::<Job as B>::run", "method")
+    second.alias = "inner::Job::run"
+    let symbols = Vec.new<FileSymbol>()
+    symbols.push(first.clone())
+    symbols.push(move second)
+    symbols.push(move first)
+    let traits = file_candidates(LOCAL_RUST, symbols)
+    assert traits.buckets[file_bucket(traits, "Job::run")] == [0u64, 1]
+
+    let inherent = candidate_symbol("c", "run", "lib.rs::Job<T>::run", "method")
+    inherent.nominal = "Job::run"
+    symbols.push(move inherent)
+    let index = file_candidates(LOCAL_RUST, symbols)
+    assert file_caller(index, "a").is_none()
+    assert index.buckets[file_bucket(index, "inner::Job::run")] == [0u64, 1]
+    assert index.buckets[file_bucket(index, "Job::run")] == [3u64]
+    assert index.buckets[file_bucket(index, "Job<T>::run")] == [3u64]
+    assert index.buckets[file_bucket(index, "inner::<Job as A>::run")] == [0u64, 2]
+}
+
+test "only Rust modules declared at the file root establish project paths" {
+    let symbols = [
+        candidate_symbol("root", "one", "lib.rs::one", "module"),
+        candidate_symbol("nested", "two", "lib.rs::one::two", "module"),
+        candidate_symbol("missing", "three", "three", "module"),
+        candidate_symbol("f", "four", "lib.rs::four", "function"),
+    ]
+    let rust = file_candidates(LOCAL_RUST, symbols)
+    assert rust.roots.len() == 1 && rust.roots.contains("one")
+    let other = file_candidates(LOCAL_JAVA, symbols)
+    assert other.roots.is_empty()
+}

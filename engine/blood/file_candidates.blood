@@ -1,0 +1,107 @@
+namespace engine
+
+priv struct FileCandidates {
+    callers: Map<str, Option<u64>>
+    names: Map<str, u64>
+    buckets: Vec<Vec<u64>>
+    groups: Vec<u64>
+    roots: Set<str>
+}
+
+@derive(Eq, Hash)
+priv struct FileSymbolGroup {
+    qualified: str
+    kind: str
+}
+
+priv fn file_caller(index: FileCandidates, node: str) -> Option<u64> {
+    index.callers.lookup_str(node) ?? .None
+}
+
+priv fn file_bucket(index: FileCandidates, name: str) -> u64 {
+    index.names.lookup_str(name) ?? 0
+}
+
+priv fn file_candidate_slot(mut index: FileCandidates, name: str) -> u64 {
+    if index.names.lookup_str(name) is .Some(slot) { return slot }
+    let slot = index.buckets.len()
+    index.names.insert(name.clone(), slot)
+    index.buckets.push(Vec.new<u64>())
+    slot
+}
+
+priv fn file_symbol_group(mut ranks: Map<FileSymbolGroup, u64>, symbol: FileSymbol) -> u64 {
+    let key = FileSymbolGroup { qualified: symbol.qualified.clone(), kind: symbol.kind.clone() }
+    if ranks.lookup(key) is .Some(rank) { return rank }
+    let rank = ranks.len()
+    ranks.insert(move key, rank)
+    rank
+}
+
+priv fn file_add_alias(mut index: FileCandidates, symbols: [FileSymbol], row: u64, alias: str) {
+    let slot = file_candidate_slot(mut index, alias)
+    for existing in index.buckets[slot] {
+        if symbols[existing].alias.is_empty() || symbols[existing].node == symbols[row].node { return }
+    }
+    index.buckets[slot].push(row)
+}
+
+priv fn file_add_aliases(mut index: FileCandidates, symbols: [FileSymbol], row: u64, alias: str) {
+    file_add_alias(mut index, symbols, row, alias)
+    let end = alias.len()
+    let method = false
+    while end >= 2 {
+        if alias.byte(end - 2) == ':' && alias.byte(end - 1) == ':' {
+            if method {
+                let short: view str = alias[end..alias.len()]
+                file_add_alias(mut index, symbols, row, short.to_owned())
+                return
+            }
+            method = true
+            end -= 2
+        } else {
+            end -= 1
+        }
+    }
+}
+
+priv fn file_candidates(language: u32, symbols: [FileSymbol]) -> FileCandidates {
+    let index = FileCandidates {
+        callers: Map.new<str, Option<u64>>(), names: Map.new<str, u64>(),
+        buckets: Vec.new<Vec<u64>>(), groups: Vec.with_capacity<u64>(symbols.len()),
+        roots: Set.new<str>(),
+    }
+    index.buckets.push(Vec.new<u64>())
+    let ranks = Map.new<FileSymbolGroup, u64>()
+    let aliases = Vec.new<u64>()
+    let rust = language == LOCAL_RUST
+    for symbol in symbols {
+        let row = index.groups.len()
+        index.groups.push(if rust { file_symbol_group(mut ranks, symbol) } else { 0 })
+        let duplicate = index.callers.contains(symbol.node)
+        index.callers.insert(symbol.node.clone(), if duplicate { .None } else { .Some(row) })
+
+        // Only a spelling containing :: can select a file-relative path.
+        if !symbol.name.contains("::") {
+            let slot = file_candidate_slot(mut index, symbol.name)
+            index.buckets[slot].push(row)
+        }
+        let split = std.bytes.find(symbol.qualified, 0, symbol.qualified.len(), "::")
+        let start = if split == symbol.qualified.len() { 0 } else { split + 2 }
+        let relative: view str = symbol.qualified[start..symbol.qualified.len()]
+        if relative.contains("::") {
+            let slot = file_candidate_slot(mut index, relative.to_owned())
+            index.buckets[slot].push(row)
+        } else if rust && symbol.kind == "module" && start != 0 {
+            index.roots.insert(relative.to_owned())
+        }
+        if rust && !symbol.nominal.is_empty() {
+            let slot = file_candidate_slot(mut index, symbol.nominal)
+            index.buckets[slot].push(row)
+        }
+        if !symbol.alias.is_empty() { aliases.push(row) }
+    }
+    // An inherent declaration wins even when it follows the trait impl.
+    for row in aliases { file_add_aliases(mut index, symbols, row, symbols[row].alias) }
+    index
+}

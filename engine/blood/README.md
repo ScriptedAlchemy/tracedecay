@@ -154,23 +154,19 @@ Applying the occurrence permutation resets each ordinal to its own
 position. Blood reuses the same buffer for the identity check. Rust
 compares the typed keys and swaps the existing record handles.
 
-Rust looks up same-file candidates by name and computes source spans.
-The [local target selector](local_targets.blood) applies each language's
-rules to the import, scope, kind, and arity facts that Rust supplies.
-Blood reports whether the reference is bound, unbound, or ambiguous and
-marks the selected targets in a mask. For Rust references with multiple
-candidates, the host assigns a group ID to each distinct pair of qualified
-name and symbol kind. Only the Rust `#[cfg]` rule compares these IDs.
-It binds all eligible variants if they share one ID. Other languages
-ignore the group ID. Rust validates the mask and emits edges in candidate
-order.
+[Same-file resolution](file_resolution.blood) indexes declarations and
+import scopes once per file. Blood selects candidates in declaration order
+and computes exact source spans. Rust impl aliases yield to inherent methods.
+Eligible Rust cfg variants bind together only when they share a qualified
+name and symbol kind.
 
 [Reference filtering](reference_sites.blood) suppresses a cross-file
 candidate only when a resolved reference has the same caller occurrence,
-relation kind, and exact byte span. Blood keeps a TypeScript `ReceiverCall`
-row only if an unresolved call remains at that caller and span. Rust
-validates and applies both row masks before cross-file resolution.
-Other TypeScript rows stay unchanged.
+relation kind, and exact byte span. A fallback declaration span cannot
+prove a call. Blood keeps a TypeScript receiver row only if an unresolved
+call remains at that caller and span. The host supplies the shared sealing
+predicates, validates the returned ordinals and receiver mask, and binds
+the canonical identities before modifying any type rows.
 
 [Call-site evidence](call_sites.blood) combines references and bound calls
 at the same caller and byte span. A receiver requires one qualified

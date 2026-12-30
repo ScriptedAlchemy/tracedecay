@@ -1,7 +1,9 @@
 namespace engine
 
 @export("td_ts_test_signature")
-pub fn td_ts_test_signature(signature: [u8]) -> u32 {
+pub fn td_ts_test_signature(signature: [u8]) -> u32 { ts_test_signature(signature) }
+
+priv fn ts_test_signature(signature: [u8]) -> u32 {
     let end: u64 = 0
     while end < signature.len() && token_part(signature[end]) { end += 1 }
     if end == signature.len() || (signature[end] != '(' && signature[end] != '.') { return 0 }

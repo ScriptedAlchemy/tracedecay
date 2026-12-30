@@ -1,0 +1,80 @@
+namespace engine
+
+priv fn retention_caller() -> FileSymbol {
+    FileSymbol { node: "caller", occurrence: "occ", name: "run", qualified: "file::run",
+                 kind: "function", nominal: "", alias: "", signature: "", start: 2, end: 60,
+                 parent: std.u64.MAX, arity: std.u64.MAX, variadic: false, compatible: 0, constant: false }
+}
+
+priv fn retention_call(name: str, path: u32) -> FileRef {
+    FileRef { node: "caller", name: name.clone(), kind: REFERENCE_CALL, line: 4, column: 6,
+              arguments: 0, path, blocked: false, project_blocked: false, member: false,
+              computed: 0, elided: false }
+}
+
+test "a dotted sibling suppresses only the final name at that caller and position" {
+    let duplicates = file_duplicates([retention_call("self.rows.push", 1)])
+    let call = retention_call("push", 1)
+    assert file_duplicate(duplicates, call)
+    assert !file_duplicate(duplicates, retention_call("rows.push", 1))
+    call.kind = 1
+    assert file_duplicate(duplicates, call)
+    call.column = 7
+    assert !file_duplicate(duplicates, call)
+    call.column = 6
+    call.node = "other"
+    assert !file_duplicate(duplicates, call)
+}
+
+test "computed calls retain the final UTF-8 token unless receiver text was elided" {
+    let empty = Set.new<str>()
+    let call = retention_call("make().é", 5)
+    call.computed = 2
+    let .Some(token) = file_retain(call, 7, 3, retention_caller(), .Some(ModuleSpan { start: 10, end: 19 }),
+                                   true, empty, empty) else { assert false; return }
+    assert token.input == 7 && token.caller == 3 && token.target == std.u64.MAX && token.ambiguous
+    assert token.start == 17 && token.end == 19 && token.member == 2
+    call.name = "….é"
+    call.elided = true
+    let .Some(elided) = file_retain(call, 7, 3, retention_caller(), .Some(ModuleSpan { start: 10, end: 16 }),
+                                    false, empty, empty) else { assert false; return }
+    assert elided.start == 2 && elided.end == 60 && elided.member == 2 && !elided.ambiguous
+    call.kind = 1
+    assert file_retain(call, 7, 3, retention_caller(), .None, false, empty, empty).is_none()
+}
+
+test "declared Rust roots relax owner blocking only for project paths" {
+    let roots = Set.new<str>()
+    let call = retention_call("model::Vec::new", 1)
+    call.blocked = true
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_none()
+    roots.insert("model")
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_some()
+    call.name = "crate::Vec::new"
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_some()
+    call.name = "crate::Self::new"
+    call.project_blocked = true
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_none()
+}
+
+test "explicit imports rescue bare names but cannot turn a dotted use into a call" {
+    let names = Set.new<str>()
+    let call = retention_call("parse", 5)
+    call.blocked = true
+    call.project_blocked = true
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
+    names.insert("parse")
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_some()
+    call.path = 3
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_some()
+    call.path = 2
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
+    call.path = 5
+    call.name = "parse.run"
+    call.member = true
+    call.blocked = false
+    call.project_blocked = false
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_some()
+    call.kind = 1
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
+}

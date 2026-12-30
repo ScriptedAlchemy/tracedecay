@@ -9,7 +9,7 @@
 //! and mutable line numbers cannot affect `CodeSearchChunkId`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, OnceLock},
 };
 
@@ -17,17 +17,16 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracedecay_code_extraction::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
-    ExtractedImportEvidenceV1, ExtractedTypeScriptTypeRowV1, ExtractionArtifactV1,
-    ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
+    ExtractedTypeScriptTypeRowV1, ExtractionArtifactV1, TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{
     BoundedChunkText, CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision,
     CodeGenerationId, CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId,
-    CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, ELIDED_CALL_TEXT, Edge,
-    EdgeAuthorityV1, EdgeKind, ExactTechnicalTermKindV1, ExactTechnicalTermV1, FileIdentityDigest,
-    FileOccurrenceId, LanguageDescriptorV1, Node, NodeKind, RelationEdgeKindV1, RepositoryId,
-    SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId, UnresolvedRef, ValidatedCodeFileV1,
-    canonical_sha256, classify_technical_token, split_subtokens, technical_tokens,
+    CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, Edge, EdgeAuthorityV1, EdgeKind,
+    ExactTechnicalTermKindV1, ExactTechnicalTermV1, FileIdentityDigest, FileOccurrenceId,
+    LanguageDescriptorV1, Node, NodeKind, RelationEdgeKindV1, RepositoryId, SourceSpan,
+    SymbolIdentityDigest, SymbolOccurrenceId, UnresolvedRef, ValidatedCodeFileV1, canonical_sha256,
+    classify_technical_token, split_subtokens, technical_tokens,
 };
 
 use super::{
@@ -39,15 +38,14 @@ use crate::extract::{ExtractionBatchV1, ParseOutcomeV1};
 
 mod artifacts;
 mod error_terms;
+mod file_resolution;
 mod fold;
-mod local_targets;
 mod plan;
 mod prefix;
-mod reference_sites;
 mod symbols;
 
+use file_resolution::resolve_file_references;
 use fold::attribute_whitespace_only_windows;
-use local_targets::Selection;
 
 pub use artifacts::{
     CodeFileIndexArtifactsV1, CodeIndexCallableArityV1, CodeIndexEdgeAbstentionReasonV1,
@@ -1625,15 +1623,6 @@ pub(crate) fn cross_file_reference_name_is_blocklisted(
         || (!path_head_is_project && CROSS_FILE_REFERENCE_BLOCKLIST.contains(&owner))
 }
 
-/// Whether a qualified Rust path starts at project code the referencing file
-/// itself attests: a `crate`/`self`/`super` path or a module the file
-/// declares at its root.
-fn rust_path_head_is_declared(reference_name: &str, root_modules: &HashSet<&str>) -> bool {
-    reference_name.split_once("::").is_some_and(|(head, _)| {
-        matches!(head, "crate" | "self" | "super") || root_modules.contains(head)
-    })
-}
-
 pub(crate) fn rust_ufcs_impl_type_name(owner: &str) -> Option<&str> {
     let body = owner.strip_prefix('<')?.strip_suffix('>')?;
     let mut depth = 0_i32;
@@ -1721,482 +1710,6 @@ pub(crate) fn rust_qualified_name_is_ufcs_trait_impl(qualified_name: &str) -> bo
         .is_some_and(|(_, relative)| rust_type_path_alias_for_trait_impl_method(relative).is_some())
 }
 
-/// Resolve same-file symbol references (calls and other extractor reference
-/// kinds) into relation edges, and retain the references this file cannot
-/// bind as typed cross-file candidates. Only an UNAMBIGUOUS kind-compatible
-/// name match against this file's own symbol table resolves; ambiguous or
-/// unmatched references stay unresolved rather than guessing. Cross-file
-/// resolution requires the whole generation's symbol set and runs at sealing.
-fn reference_name_suffix_start(candidate: &str, reference_name: &str) -> Option<usize> {
-    let prefix = candidate.strip_suffix(reference_name)?;
-    (prefix.is_empty() || prefix.ends_with('.') || prefix.ends_with("::")).then_some(prefix.len())
-}
-
-fn reference_start(offsets: &[u64], reference: &UnresolvedRef) -> Option<usize> {
-    let line_start = *offsets.get(reference.line as usize)?;
-    usize::try_from(line_start.checked_add(u64::from(reference.column))?).ok()
-}
-
-fn reference_evidence_span(
-    source: &str,
-    offsets: &[u64],
-    references_by_site: &HashMap<(&str, EdgeKind, u32, u32), Vec<&UnresolvedRef>>,
-    reference: &UnresolvedRef,
-) -> Option<SourceSpan> {
-    let site_start = reference_start(offsets, reference)?;
-    let raw_source_at_site = source.get(site_start..)?;
-    if reference.file_path.ends_with(".swift")
-        && reference.reference_kind == EdgeKind::Calls
-        && let Some(suffix) = raw_source_at_site.strip_prefix('.')
-    {
-        let member = suffix.trim_start();
-        let start = source.len() - member.len();
-        return member
-            .starts_with(&reference.reference_name)
-            .then(|| SourceSpan {
-                start_byte: start as u64,
-                end_byte: (start + reference.reference_name.len()) as u64,
-            });
-    }
-    // Typed receiver references name `Type::method`, while the source spells
-    // `receiver.method`. Both forms must identify the parser-observed method
-    // token so a sealed edge can discharge the same site's limitation.
-    let rust_call = matches!(reference.reference_kind, EdgeKind::Calls | EdgeKind::TypeOf)
-        && reference.file_path.ends_with(".rs");
-    let source_at_site = raw_source_at_site;
-    if reference.file_path.ends_with(".py")
-        && reference.reference_kind == EdgeKind::Calls
-        && let Some((_, member)) = reference.reference_name.rsplit_once("::")
-        && !member.is_empty()
-        && source_at_site.starts_with(member)
-    {
-        return Some(SourceSpan {
-            start_byte: site_start as u64,
-            end_byte: site_start.checked_add(member.len())? as u64,
-        });
-    }
-    if rust_call {
-        let token = if source_at_site.starts_with(&reference.reference_name) {
-            reference.reference_name.as_str()
-        } else if source_at_site
-            .strip_prefix("Self")
-            .is_some_and(|tail| tail.starts_with([':', '<', '(', ' ', '\t', '\r', '\n', '/']))
-        {
-            "Self"
-        } else {
-            reference.reference_name.rsplit(['.', ':']).next()?
-        };
-        if source_at_site.starts_with(token) {
-            return Some(SourceSpan {
-                start_byte: u64::try_from(site_start).ok()?,
-                end_byte: u64::try_from(site_start.checked_add(token.len())?).ok()?,
-            });
-        }
-    }
-    references_by_site
-        .get(&(
-            reference.from_node_id.as_str(),
-            reference.reference_kind,
-            reference.line,
-            reference.column,
-        ))?
-        .iter()
-        .filter_map(|candidate| {
-            let suffix =
-                reference_name_suffix_start(&candidate.reference_name, &reference.reference_name)?;
-            source_at_site
-                .starts_with(&candidate.reference_name)
-                .then_some((candidate.reference_name.len(), suffix))
-        })
-        .min_by_key(|(candidate_len, _)| *candidate_len)
-        .and_then(|(_, suffix)| {
-            let start = site_start.checked_add(suffix)?;
-            let end = start.checked_add(reference.reference_name.len())?;
-            Some(SourceSpan {
-                start_byte: u64::try_from(start).ok()?,
-                end_byte: u64::try_from(end).ok()?,
-            })
-        })
-}
-
-fn resolve_file_references(
-    language: &str,
-    source: &str,
-    offsets: &[u64],
-    unresolved: &[UnresolvedRef],
-    symbols: &[SymbolRow],
-    imports: &[ExtractedImportEvidenceV1],
-    typescript_types: &mut Vec<CodeIndexTypeScriptTypeRowV1>,
-) -> Result<
-    (
-        Vec<CanonicalRelationEdgeV1>,
-        Vec<CodeIndexUnresolvedReferenceV1>,
-    ),
-    ChunkingFailureV1,
-> {
-    const CALLS: u32 = 1;
-    const BARE_NAME: u32 = 2;
-    const LEADING_DOT: u32 = 4;
-    const PYTHON_FUNCTION_IMPORT: u32 = 8;
-    const TYPESCRIPT_VALUE_IMPORT: u32 = 16;
-    const TYPESCRIPT_NAMED_IMPORT: u32 = 32;
-
-    // Cross-file lookup needs every local spelling. Same-file selection also
-    // needs the scope of Python imports and the namespaces of TypeScript imports.
-    let mut imported_locals = HashSet::new();
-    let mut python_imports: HashMap<&str, Vec<SourceSpan>> = HashMap::new();
-    let mut typescript_imports: HashMap<&str, u32> = HashMap::new();
-    let typescript = is_typescript_family(language);
-    for binding in imports.iter().filter(|binding| !binding.is_public) {
-        let Some(local) = binding.local_name.as_deref() else {
-            continue;
-        };
-        imported_locals.insert(local);
-        if language == "python" {
-            python_imports.entry(local).or_default().push(binding.span);
-        } else if typescript && binding.namespace != ImportNamespaceV1::SideEffect {
-            let facts = typescript_imports.entry(local).or_default();
-            *facts |= TYPESCRIPT_NAMED_IMPORT;
-            if binding.namespace == ImportNamespaceV1::Value {
-                *facts |= TYPESCRIPT_VALUE_IMPORT;
-            }
-        }
-    }
-    let scoped_calls = typescript_types
-        .iter()
-        .filter_map(|row| match &row.row {
-            TypeScriptTypeRowV1::ReceiverCall {
-                span,
-                receiver: TypeScriptReceiverV1::ModuleExport { .. },
-            } => Some((&row.occurrence, *span)),
-            _ => None,
-        })
-        .collect::<HashSet<_>>();
-    let mut by_name: BTreeMap<&str, Vec<&SymbolRow>> = BTreeMap::new();
-    let mut by_file_relative_name: BTreeMap<String, Vec<&SymbolRow>> = BTreeMap::new();
-    let mut type_path_aliases: Vec<(String, &SymbolRow)> = Vec::new();
-    for symbol in symbols {
-        by_name
-            .entry(symbol.name.as_str())
-            .or_default()
-            .push(symbol);
-        let relative_name = symbol
-            .qualified_name
-            .split_once("::")
-            .map_or(symbol.qualified_name.as_str(), |(_, name)| name);
-        by_file_relative_name
-            .entry(relative_name.to_owned())
-            .or_default()
-            .push(symbol);
-        // Generic impl declarations retain their written type parameters;
-        // invocation paths name the nominal owner instead.
-        if language == "rust"
-            && symbol.kind == NodeKind::Method.as_str()
-            && let Some((owner, method)) = relative_name.rsplit_once("::")
-            && let Some(nominal) = nominal_rust_impl_owner(owner)
-            && nominal != owner
-        {
-            by_file_relative_name
-                .entry(format!("{nominal}::{method}"))
-                .or_default()
-                .push(symbol);
-        }
-        // Dual-index `<Type as Trait>::method` under `Type::method` so
-        // type-path calls bind without renaming the definition. Collected
-        // first so an inherent `Type::method` already in the map keeps the
-        // path and trait-impl aliases do not steal it.
-        if let Some(alias) = rust_type_path_alias_for_trait_impl_method(relative_name) {
-            type_path_aliases.push((alias.clone(), symbol));
-            if let Some((type_name, method)) = alias.rsplit_once("::")
-                && let Some(simple) = type_name.rsplit("::").next()
-                && simple != type_name
-            {
-                type_path_aliases.push((format!("{simple}::{method}"), symbol));
-            }
-        }
-    }
-    for (alias, symbol) in type_path_aliases {
-        let bucket = by_file_relative_name.entry(alias).or_default();
-        if bucket.iter().any(|existing| {
-            let relative = existing
-                .qualified_name
-                .split_once("::")
-                .map_or(existing.qualified_name.as_str(), |(_, name)| name);
-            rust_type_path_alias_for_trait_impl_method(relative).is_none()
-        }) {
-            continue;
-        }
-        if bucket
-            .iter()
-            .any(|existing| existing.node_id == symbol.node_id)
-        {
-            continue;
-        }
-        bucket.push(symbol);
-    }
-    let mut references_by_site: HashMap<(&str, EdgeKind, u32, u32), Vec<&UnresolvedRef>> =
-        HashMap::new();
-    for reference in unresolved {
-        references_by_site
-            .entry((
-                reference.from_node_id.as_str(),
-                reference.reference_kind,
-                reference.line,
-                reference.column,
-            ))
-            .or_default()
-            .push(reference);
-    }
-    // A node id normally identifies one symbol row; duplicates abstain rather
-    // than anchoring retained evidence to an arbitrary row.
-    let mut by_node_id: BTreeMap<&str, Option<&SymbolRow>> = BTreeMap::new();
-    for symbol in symbols {
-        by_node_id
-            .entry(symbol.node_id.as_str())
-            .and_modify(|entry| *entry = None)
-            .or_insert(Some(symbol));
-    }
-    // A dotted call used to also emit its method's simple name
-    // (`self.rows.push(row)` → `self.rows.push` + `push`) so an in-file method
-    // could match. That duplicate binds the enclosing symbol when the names
-    // coincide, which is a receiver call, not recursion. Rust extraction no
-    // longer emits it; keep the skip so a duplicate cannot invent one.
-    let dotted_duplicate_sites = unresolved
-        .iter()
-        .filter(|reference| reference.reference_name.contains('.'))
-        .filter_map(|reference| {
-            let simple = reference.reference_name.rsplit('.').next()?;
-            (simple != reference.reference_name).then_some((
-                reference.from_node_id.as_str(),
-                reference.line,
-                reference.column,
-                simple,
-            ))
-        })
-        .collect::<BTreeSet<_>>();
-    let rust_root_modules = if language == "rust" {
-        symbols
-            .iter()
-            .filter(|symbol| symbol.kind == NodeKind::Module.as_str())
-            .filter_map(|symbol| symbol.qualified_name.split_once("::"))
-            .map(|(_, relative)| relative)
-            .filter(|relative| !relative.contains("::"))
-            .collect::<HashSet<&str>>()
-    } else {
-        HashSet::new()
-    };
-    let mut resolved = Vec::new();
-    let mut resolved_sites = reference_sites::ResolvedSites::default();
-    let mut retained = Vec::new();
-    let mut targets = local_targets::Scratch::default();
-    for reference in unresolved {
-        let from = by_node_id
-            .get(reference.from_node_id.as_str())
-            .copied()
-            .flatten();
-        // This exact call has a module binding. A same-named local in another
-        // callback and the name-only blocklist must not steal or discard it.
-        if !scoped_calls.is_empty()
-            && reference.reference_kind == EdgeKind::Calls
-            && let Some(from) = from
-            && let Some(span) =
-                reference_evidence_span(source, offsets, &references_by_site, reference)
-            && scoped_calls.contains(&(&from.occurrence, span))
-        {
-            retained.push(CodeIndexUnresolvedReferenceV1 {
-                from_occurrence: from.occurrence.clone(),
-                reference_name: reference.reference_name.clone(),
-                kind: RelationEdgeKindV1::Calls,
-                evidence_span: span,
-                unmodeled_import: reference.unmodeled_import,
-                argument_count: reference.argument_count,
-                ambiguous_local: false,
-            });
-            continue;
-        }
-        let name = reference.reference_name.as_str();
-        let mut facts = 0;
-        let candidates = if name.contains("::") {
-            by_file_relative_name.get(name)
-        } else {
-            facts = typescript_imports.get(name).copied().unwrap_or_default();
-            by_name.get(name)
-        };
-        let candidates = candidates.map(Vec::as_slice).unwrap_or_default();
-        if reference.reference_kind == EdgeKind::Calls {
-            facts |= CALLS;
-        }
-        if !name.contains(['.', ':']) {
-            facts |= BARE_NAME;
-        }
-        if reference_start(offsets, reference)
-            .is_some_and(|start| source.as_bytes().get(start) == Some(&b'.'))
-        {
-            facts |= LEADING_DOT;
-        }
-        if let Some(from) = from
-            && from.kind != NodeKind::File.as_str()
-            && let Some(spans) = python_imports.get(name)
-            && spans.iter().any(|span| {
-                from.span.start_byte <= span.start_byte && span.end_byte <= from.span.end_byte
-            })
-        {
-            facts |= PYTHON_FUNCTION_IMPORT;
-        }
-        let selection = targets.select(
-            language,
-            facts,
-            reference,
-            candidates,
-            symbols,
-            from.map(|row| row.span),
-        )?;
-        match selection {
-            Selection::Bound => {
-                let Some(from) = from else {
-                    continue;
-                };
-                let Some(kind) = canonical_relation_kind(&reference.reference_kind) else {
-                    continue;
-                };
-                let site = reference_evidence_span(source, offsets, &references_by_site, reference);
-                if let Some(span) = site {
-                    resolved_sites.record(&from.occurrence, kind, span);
-                }
-                let evidence_span = site.unwrap_or(from.span);
-                for (index, target) in candidates.iter().enumerate() {
-                    if !targets.selected(index) {
-                        continue;
-                    }
-                    if target.node_id == reference.from_node_id
-                        && dotted_duplicate_sites.contains(&(
-                            reference.from_node_id.as_str(),
-                            reference.line,
-                            reference.column,
-                            reference.reference_name.as_str(),
-                        ))
-                    {
-                        continue;
-                    }
-                    resolved.push(CanonicalRelationEdgeV1 {
-                        from_occurrence: from.occurrence.clone(),
-                        to_occurrence: target.occurrence.clone(),
-                        kind,
-                        authority: EdgeAuthorityV1::SyntaxExact,
-                        evidence_span,
-                    });
-                }
-            }
-            Selection::Unbound | Selection::Ambiguous => {
-                if let Some(mut candidate) = cross_file_reference_candidate(
-                    source,
-                    offsets,
-                    &references_by_site,
-                    reference,
-                    &by_node_id,
-                    &imported_locals,
-                    &rust_root_modules,
-                ) {
-                    candidate.ambiguous_local = matches!(selection, Selection::Ambiguous);
-                    retained.push(candidate);
-                }
-            }
-        }
-    }
-    // The parser may describe one invocation both as a receiver expression
-    // and as a type-qualified call. A proved edge covers that exact call site;
-    // keeping the receiver form would falsely report a missing caller there.
-    // Sites whose name was not found in the text have no span to compare.
-    reference_sites::filter(resolved_sites, &mut retained, typescript_types)?;
-    Ok((resolved, retained))
-}
-
-/// The retained cross-file form of one reference the file could not bind, or
-/// `None` when the reference can never bind cross-file: blocklisted names,
-/// relation kinds outside the canonical graph contract, and references whose
-/// enclosing symbol is not uniquely identified. Rust and TypeScript receiver
-/// calls remain as limitation evidence; Python, Go, Java, and Ruby qualified calls remain for
-/// import-module binding at sealing; a dotted name never grants edge
-/// authority by itself.
-fn cross_file_reference_candidate(
-    source: &str,
-    offsets: &[u64],
-    references_by_site: &HashMap<(&str, EdgeKind, u32, u32), Vec<&UnresolvedRef>>,
-    reference: &UnresolvedRef,
-    by_node_id: &BTreeMap<&str, Option<&SymbolRow>>,
-    imported_locals: &HashSet<&str>,
-    rust_root_modules: &HashSet<&str>,
-) -> Option<CodeIndexUnresolvedReferenceV1> {
-    let rust = reference.file_path.ends_with(".rs");
-    let typescript = typescript_family_path(&reference.file_path);
-    let module_import = module_import_language_path(&reference.file_path);
-    let explicitly_imported = (typescript || module_import)
-        && imported_locals.contains(reference.reference_name.as_str());
-    // `ns.f()` through an imported module namespace binds at sealing, where
-    // the namespace's module is known.
-    let imported_member_call = typescript
-        && reference.reference_kind == EdgeKind::Calls
-        && typescript_member_call_path(&reference.reference_name)
-            .is_some_and(|(head, _)| imported_locals.contains(head));
-    let computed_member = (typescript && reference.reference_kind == EdgeKind::Calls)
-        .then(|| typescript_computed_member(&reference.reference_name))
-        .flatten();
-    // A call on a local, `this`, global, or computed receiver binds nothing
-    // by name, so it stays as limitation evidence.
-    let receiver_call = reference.reference_kind == EdgeKind::Calls
-        && reference.reference_name.contains('.')
-        && (rust
-            || computed_member.is_some()
-            || (typescript
-                && typescript_member_call_path(&reference.reference_name)
-                    .is_some_and(|(head, _)| !imported_locals.contains(head))));
-    // A qualified call in an import-module language binds at sealing
-    // through the file's imports, its package, or its loaded files; one the
-    // seal cannot bind remains a disclosed caller gap.
-    let module_member_call = module_import
-        && reference.reference_kind == EdgeKind::Calls
-        && reference.reference_name.contains('.');
-    if !receiver_call
-        && !imported_member_call
-        && !module_member_call
-        && (reference.reference_name.contains('.')
-            || (!explicitly_imported
-                && cross_file_reference_name_is_blocklisted(
-                    &reference.reference_name,
-                    rust && rust_path_head_is_declared(
-                        &reference.reference_name,
-                        rust_root_modules,
-                    ),
-                )))
-    {
-        return None;
-    }
-    let kind = canonical_relation_kind(&reference.reference_kind)?;
-    let from = (*by_node_id.get(reference.from_node_id.as_str())?)?;
-    Some(CodeIndexUnresolvedReferenceV1 {
-        from_occurrence: from.occurrence.clone(),
-        reference_name: computed_member.map_or_else(
-            || reference.reference_name.clone(),
-            |member| format!("{TYPESCRIPT_COMPUTED_RECEIVER}{member}"),
-        ),
-        kind,
-        evidence_span: reference_evidence_span(source, offsets, references_by_site, reference)
-            .map_or(from.span, |span| match computed_member {
-                // An elided receiver has no source spelling to measure from,
-                // so the evidence stays the enclosing declaration.
-                Some(_) if reference.reference_name.starts_with(ELIDED_CALL_TEXT) => from.span,
-                Some(member) => SourceSpan {
-                    start_byte: span.end_byte - member.len() as u64,
-                    ..span
-                },
-                None => span,
-            }),
-        unmodeled_import: reference.unmodeled_import,
-        argument_count: reference.argument_count,
-        ambiguous_local: false,
-    })
-}
-
 /// `(local name, member path)` of a TypeScript member call `a.b.c`, whose
 /// segments are all plain identifiers; `None` for a bare name or any other
 /// callee expression (calls, indexing, optional chaining).
@@ -2208,14 +1721,11 @@ pub(crate) fn typescript_member_call_path(reference_name: &str) -> Option<(&str,
 
 const TYPESCRIPT_COMPUTED_RECEIVER: &str = "<computed>.";
 
-/// The member a TypeScript call invokes on an expression receiver rather
+/// After excluding plain paths, the member a call invokes on an expression receiver rather
 /// than an identifier path (`[1, 2].map`, `make().run`, `rows[0].save`,
 /// `x?.y`). Its gap is retained as `<computed>.member` at the member token,
 /// because the receiver text is unbounded.
-fn typescript_computed_member(reference_name: &str) -> Option<&str> {
-    if typescript_member_call_path(reference_name).is_some() {
-        return None;
-    }
+fn typescript_expression_member(reference_name: &str) -> Option<&str> {
     let (_, member) = reference_name.rsplit_once('.')?;
     typescript_identifier(member).then_some(member)
 }
@@ -2232,23 +1742,6 @@ fn typescript_identifier(segment: &str) -> bool {
 /// produced import bindings for.
 pub(crate) fn typescript_family_path(path: &str) -> bool {
     path_has_extension(path, &["ts", "tsx", "js", "jsx", "astro", "svelte"])
-}
-
-/// The structural compatibility matrix between a reference's edge kind and a
-/// candidate target's node kind. Deliberately conservative where the edge
-/// kind constrains the target shape: `Implements`/`Extends`/`DerivesMacro`
-/// must bind a trait-shaped target, `Calls` a callable one, and `TypeOf` an
-/// actual type declaration. Otherwise a same-named value or implementation
-/// block can make a valid declaration look ambiguous. Everything else stays
-/// permissive.
-fn reference_target_kind_is_compatible(reference_kind: EdgeKind, target_kind: &str) -> bool {
-    match canonical_relation_kind(&reference_kind) {
-        Some(kind) => relation_target_kind_is_compatible(kind, target_kind),
-        // `DerivesMacro` has no canonical relation kind (it abstains at
-        // canonicalization) but still binds trait-shaped targets only, so the
-        // abstention names a plausible endpoint rather than a name collision.
-        None => relation_target_kind_is_compatible(RelationEdgeKindV1::Implements, target_kind),
-    }
 }
 
 /// Whether a path is a Python, Go, Java, or Ruby source, whose calls bind
@@ -2277,28 +1770,7 @@ pub(crate) fn is_module_constant(kind: &str, qualified_name: &str) -> bool {
     kind == NodeKind::Const.as_str() && qualified_name.matches("::").count() == 1
 }
 
-/// Whether `target` is declared directly in a function-like scope whose span
-/// contains the referencing symbol's span.
-fn encloses_in_function_scope(symbols: &[SymbolRow], target: &SymbolRow, from: SourceSpan) -> bool {
-    target
-        .parent
-        .and_then(|parent| symbols.get(parent))
-        .is_some_and(|scope| {
-            matches!(
-                NodeKind::from_str(&scope.kind),
-                Some(
-                    NodeKind::Function
-                        | NodeKind::Method
-                        | NodeKind::Constructor
-                        | NodeKind::ArrowFunction
-                )
-            ) && scope.span.start_byte <= from.start_byte
-                && from.end_byte <= scope.span.end_byte
-        })
-}
-
-/// [`reference_target_kind_is_compatible`] over the canonical relation kinds,
-/// shared with generation sealing's cross-file resolution.
+/// Target shapes accepted by both file resolution and generation sealing.
 pub(crate) fn relation_target_kind_is_compatible(
     kind: RelationEdgeKindV1,
     target_kind: &str,
@@ -2487,6 +1959,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use tracedecay_code_extraction::TypeScriptReceiverV1;
     use tracedecay_domain::MAX_CHUNK_TEXT_BYTES;
 
     std::thread_local! {
@@ -4965,6 +4438,105 @@ pub fn real_symbol() {}
                 ..type_edges[0].evidence_span.end_byte as usize],
             "Doubler"
         );
+    }
+
+    fn named_receiver(caller: &str, span: SourceSpan) -> CodeIndexTypeScriptTypeRowV1 {
+        CodeIndexTypeScriptTypeRowV1 {
+            occurrence: SymbolOccurrenceId::new(caller).unwrap(),
+            row: TypeScriptTypeRowV1::ReceiverCall {
+                span,
+                receiver: TypeScriptReceiverV1::Named {
+                    name: "Worker".into(),
+                    constructor: false,
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn only_unresolved_calls_keep_receivers_in_type_order() {
+        let source = "work()";
+        let span = SourceSpan {
+            start_byte: 0,
+            end_byte: 4,
+        };
+        let bound = fixture_function_row(source, "bound", "sym.bound", "work", 'a', span);
+        let open = fixture_function_row(source, "open", "sym.open", "other", 'b', span);
+        let reference = |node: &str, name: &str, kind| UnresolvedRef {
+            from_node_id: node.into(),
+            reference_name: name.into(),
+            reference_kind: kind,
+            line: 0,
+            column: 0,
+            file_path: "src/main.ts".into(),
+            unmodeled_import: None,
+            argument_count: None,
+        };
+        let references = [
+            reference("open", "Worker::work", EdgeKind::Calls),
+            reference("bound", "work", EdgeKind::Calls),
+            reference("bound", "Worker::work", EdgeKind::Uses),
+        ];
+        let method = CodeIndexTypeScriptTypeRowV1 {
+            occurrence: bound.occurrence.clone(),
+            row: TypeScriptTypeRowV1::InstanceMethod,
+        };
+        let matching = named_receiver("sym.open", span);
+        let mut types = vec![
+            named_receiver("sym.bound", span),
+            method.clone(),
+            matching.clone(),
+            named_receiver("sym.absent", span),
+            matching.clone(),
+        ];
+        let (edges, retained) = resolve_file_references(
+            "typescript",
+            source,
+            &[0],
+            &references,
+            &[bound, open],
+            &[],
+            &mut types,
+        )
+        .unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(
+            retained
+                .iter()
+                .map(|r| (r.from_occurrence.as_str(), r.kind))
+                .collect::<Vec<_>>(),
+            [
+                ("sym.open", RelationEdgeKindV1::Calls),
+                ("sym.bound", RelationEdgeKindV1::Uses)
+            ]
+        );
+        assert_eq!(types, [method, matching.clone(), matching]);
+    }
+
+    #[test]
+    fn rejected_receiver_leaves_types_unchanged() {
+        let rows = [
+            named_receiver(
+                "sym.valid",
+                SourceSpan {
+                    start_byte: 0,
+                    end_byte: 4,
+                },
+            ),
+            named_receiver(
+                "sym.invalid",
+                SourceSpan {
+                    start_byte: 4,
+                    end_byte: 0,
+                },
+            ),
+        ];
+        let mut types = rows.to_vec();
+        assert!(matches!(
+            resolve_file_references("typescript", "work()", &[0], &[], &[], &[], &mut types),
+            Err(ChunkingFailureV1::Contract(_))
+        ));
+        assert_eq!(types, rows);
     }
 
     #[test]

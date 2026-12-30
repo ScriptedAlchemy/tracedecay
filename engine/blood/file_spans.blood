@@ -1,0 +1,118 @@
+namespace engine
+
+@derive(Copy)
+priv struct FileSpan {
+    exact: Option<ModuleSpan>
+    leading_dot: bool
+}
+
+@derive(Copy, Eq, Hash)
+priv struct SpellingSite { line: u64, column: u64, kind: u64 }
+
+priv fn spelling_site(reference: FileRef) -> SpellingSite {
+    SpellingSite { line: reference.line, column: reference.column, kind: reference.kind }
+}
+
+priv fn file_token(source: [u8], start: u64, name: str) -> Option<ModuleSpan>
+requires start <= source.len()
+{
+    if !token_starts(source, start, source.len(), name) { return .None }
+    .Some(ModuleSpan { start, end: start + name.len() })
+}
+
+priv fn file_direct_span(source: [u8], start: u64, reference: FileRef) -> Option<ModuleSpan>
+requires start <= source.len()
+{
+    let name = reference.name
+    if reference.path == 3 && reference.kind == REFERENCE_CALL {
+        let member = name.len()
+        while member >= 2 && (name.byte(member - 2) != ':' || name.byte(member - 1) != ':') {
+            member -= 1
+        }
+        if member >= 2 && member < name.len() &&
+           file_token(source, start, name[member..name.len()]) is .Some(span) {
+            return .Some(span)
+        }
+    }
+    if file_token(source, start, name) is .Some(span) { return .Some(span) }
+    if reference.path != 1 || (reference.kind != REFERENCE_CALL && reference.kind != 2) {
+        return .None
+    }
+    if source.len() - start > 4 && token_starts(source, start, source.len(), "Self") {
+        let next = source[start + 4]
+        if next == ':' || next == '<' || next == '(' || next == ' ' || next == '\t' ||
+           next == '\r' || next == '\n' || next == '/' {
+            return .Some(ModuleSpan { start, end: start + 4 })
+        }
+    }
+    let member = name.len()
+    while member > 0 && name.byte(member - 1) != '.' && name.byte(member - 1) != ':' {
+        member -= 1
+    }
+    if member == 0 { return .None }
+    file_token(source, start, name[member..name.len()])
+}
+
+priv fn file_sibling_span(source: [u8], start: u64, reference: FileRef,
+                          refs: [FileRef], first: u64, next: [u64]) -> Option<ModuleSpan>
+requires start <= source.len()
+{
+    let shortest = std.u64.MAX
+    let i = first
+    while i < refs.len() {
+        let candidate = refs[i]
+        i = next[i]
+        let length = candidate.name.len()
+        if length >= shortest || length <= reference.name.len() || candidate.node != reference.node ||
+           !candidate.name.ends_with(reference.name) { continue }
+        let prefix = length - reference.name.len()
+        if candidate.name.byte(prefix - 1) != '.' &&
+           !(prefix >= 2 && candidate.name.byte(prefix - 2) == ':' && candidate.name.byte(prefix - 1) == ':') {
+            continue
+        }
+        if token_starts(source, start, source.len(), candidate.name) { shortest = length }
+    }
+    if shortest == std.u64.MAX { return .None }
+    let end = start + shortest
+    .Some(ModuleSpan { start: end - reference.name.len(), end })
+}
+
+priv fn file_reference_start(source: [u8], offsets: [u64], reference: FileRef) -> Option<u64> {
+    if reference.line >= offsets.len() { return .None }
+    let line = offsets[reference.line]
+    if line > source.len() || reference.column > source.len() - line { return .None }
+    let start = line + reference.column
+    if char_boundary(source, start) { .Some(start) } else { .None }
+}
+
+priv fn file_spans(source: [u8], offsets: [u64], refs: [FileRef]) -> Vec<FileSpan> {
+    // A direct match is already the shortest possible spelling. Only qualified
+    // names can supply missing evidence for a sibling at the same site.
+    let heads = Map.new<SpellingSite, u64>()
+    let next = Vec.filled(refs.len(), std.u64.MAX)
+    for i in 0..refs.len() {
+        if !refs[i].name.contains(".") && !refs[i].name.contains("::") { continue }
+        let site = spelling_site(refs[i])
+        next[i] = heads.lookup(site) ?? std.u64.MAX
+        heads.insert(site, i)
+    }
+    let spans = Vec.with_capacity<FileSpan>(refs.len())
+    for reference in refs {
+        let .Some(start) = file_reference_start(source, offsets, reference) else {
+            spans.push(FileSpan { exact: .None, leading_dot: false })
+            continue
+        }
+        let leading_dot = start < source.len() && source[start] == '.'
+        let exact: Option<ModuleSpan> = if leading_dot && reference.path == 2 && reference.kind == REFERENCE_CALL {
+            file_token(source, token_trim_start(source, start + 1, source.len()), reference.name)
+        } else if file_direct_span(source, start, reference) is .Some(span) {
+            .Some(span)
+        } else if heads.lookup(spelling_site(reference)) is .Some(first) {
+            file_sibling_span(source, start, reference, refs, first, next)
+        } else {
+            .None
+        }
+        spans.push(FileSpan { exact, leading_dot })
+    }
+    spans
+}

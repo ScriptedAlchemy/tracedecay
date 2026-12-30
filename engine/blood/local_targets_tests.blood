@@ -6,9 +6,9 @@ test "Rust binds every cfg variant of one tuple constructor but abstains across 
     let tuple = LocalTarget { group: std.u64.MAX, flags: unit.flags | TARGET_HAS_ARITY }
     let other = LocalTarget { group: 1, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
     let keep = [2u8; 3]
-    assert td_local_targets(LOCAL_RUST, call, [tuple, unit, tuple], mut keep) == 3
+    assert local_targets(LOCAL_RUST, call, [tuple, unit, tuple], mut keep) == 3
     assert keep == [1u8, 0, 1]
-    assert td_local_targets(LOCAL_RUST, call, [tuple, other, tuple], mut keep) == 2
+    assert local_targets(LOCAL_RUST, call, [tuple, other, tuple], mut keep) == 2
     assert keep == [0u8, 0, 0]
 }
 
@@ -18,12 +18,12 @@ test "TypeScript value imports shadow calls except inside an enclosing local sco
     let type_import = LOCAL_BARE_NAME | LOCAL_NAMED_IMPORT
     let value_import = type_import | LOCAL_VALUE_IMPORT
     let one = [2u8]
-    assert td_local_targets(LOCAL_TYPESCRIPT, LOCAL_CALL | type_import, [outer], mut one) == 3
+    assert local_targets(LOCAL_TYPESCRIPT, LOCAL_CALL | type_import, [outer], mut one) == 3
     assert one[0] == 1
-    assert td_local_targets(LOCAL_TYPESCRIPT, type_import, [outer], mut one) == 1
+    assert local_targets(LOCAL_TYPESCRIPT, type_import, [outer], mut one) == 1
     assert one[0] == 0
     let keep = [2u8; 2]
-    assert td_local_targets(LOCAL_TYPESCRIPT, LOCAL_CALL | value_import, [outer, inner], mut keep) == 3
+    assert local_targets(LOCAL_TYPESCRIPT, LOCAL_CALL | value_import, [outer, inner], mut keep) == 3
     assert keep == [0u8, 1]
 }
 
@@ -32,7 +32,7 @@ test "TypeScript calls can bind a module constant but never a test framework fun
     let framework = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_FUNCTION | TARGET_TEST_SIGNATURE }
     let constant = LocalTarget { group: 1, flags: TARGET_MODULE_CONSTANT }
     let keep = [2u8; 2]
-    assert td_local_targets(LOCAL_TYPESCRIPT, call, [framework, constant], mut keep) == 3
+    assert local_targets(LOCAL_TYPESCRIPT, call, [framework, constant], mut keep) == 3
     assert keep == [0u8, 1]
 }
 
@@ -40,9 +40,9 @@ test "Swift member spelling leaves a gap even with a unique free function" {
     let call = LOCAL_CALL | LOCAL_BARE_NAME
     let free = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
     let keep = [2u8]
-    assert td_local_targets(LOCAL_SWIFT, call, [free], mut keep) == 3
+    assert local_targets(LOCAL_SWIFT, call, [free], mut keep) == 3
     assert keep[0] == 1
-    assert td_local_targets(LOCAL_SWIFT, call | LOCAL_LEADING_DOT, [free], mut keep) == 2
+    assert local_targets(LOCAL_SWIFT, call | LOCAL_LEADING_DOT, [free], mut keep) == 2
     assert keep[0] == 0
 }
 
@@ -52,9 +52,9 @@ test "Java rejects incompatible arity and leaves remaining overloads for cross-f
     let matching = LocalTarget { group: 0, flags: unknown.flags | TARGET_HAS_ARITY }
     let wrong = LocalTarget { group: 0, flags: matching.flags | TARGET_ARITY_MISMATCH }
     let keep = [2u8; 2]
-    assert td_local_targets(LOCAL_JAVA, call, [wrong, matching], mut keep) == 3
+    assert local_targets(LOCAL_JAVA, call, [wrong, matching], mut keep) == 3
     assert keep == [0u8, 1]
-    assert td_local_targets(LOCAL_JAVA, call, [unknown, matching], mut keep) == 1
+    assert local_targets(LOCAL_JAVA, call, [unknown, matching], mut keep) == 1
     assert keep == [0u8, 0]
 }
 
@@ -63,19 +63,19 @@ test "Python bare calls skip methods and a function import hides the remaining f
     let method = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_METHOD }
     let free = LocalTarget { group: 1, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
     let keep = [2u8; 2]
-    assert td_local_targets(LOCAL_PYTHON, call, [method, free], mut keep) == 3
+    assert local_targets(LOCAL_PYTHON, call, [method, free], mut keep) == 3
     assert keep == [0u8, 1]
-    assert td_local_targets(LOCAL_PYTHON, call | LOCAL_FUNCTION_IMPORT, [method, free], mut keep) == 1
+    assert local_targets(LOCAL_PYTHON, call | LOCAL_FUNCTION_IMPORT, [method, free], mut keep) == 1
     assert keep == [0u8, 0]
     let one = [2u8]
-    assert td_local_targets(LOCAL_PYTHON, LOCAL_CALL, [method], mut one) == 3
+    assert local_targets(LOCAL_PYTHON, LOCAL_CALL, [method], mut one) == 3
     assert one[0] == 1
 }
 
 test "a singleton binds with a sparse group key outside its bucket" {
     let target = LocalTarget { group: 1, flags: TARGET_COMPATIBLE }
     let keep = [2u8]
-    assert td_local_targets(LOCAL_RUST, 0, [target], mut keep) == 3
+    assert local_targets(LOCAL_RUST, 0, [target], mut keep) == 3
     assert keep == [1u8]
 }
 
@@ -84,11 +84,103 @@ test "local target selection distinguishes an empty bucket from invalid input" {
     let target = LocalTarget { group: 0, flags: TARGET_COMPATIBLE }
     let invalid = LocalTarget { group: 1, flags: 512 }
     let keep = [2u8; 2]
-    assert td_local_targets(0, 0, [], mut empty) == 1
-    assert td_local_targets(0, 0, [target], mut empty) == 0
-    assert td_local_targets(0, 0, [target], mut keep) == 0
-    assert td_local_targets(7, 0, [target, target], mut keep) == 0
-    assert td_local_targets(0, 64, [target, target], mut keep) == 0
-    assert td_local_targets(0, 0, [target, invalid], mut keep) == 0
+    assert local_targets(0, 0, [], mut empty) == 1
+    assert local_targets(0, 0, [target], mut empty) == 0
+    assert local_targets(0, 0, [target], mut keep) == 0
+    assert local_targets(7, 0, [target, target], mut keep) == 0
+    assert local_targets(0, 64, [target, target], mut keep) == 0
+    assert local_targets(0, 0, [target, invalid], mut keep) == 0
     assert keep == [2u8, 2]
+}
+
+priv fn selection_symbol(kind: str, start: u64, end: u64) -> FileSymbol {
+    FileSymbol {
+        node: "n", occurrence: "n", name: "work", qualified: "file::work", kind: kind.clone(),
+        nominal: "", alias: "", signature: "", start, end, parent: std.u64.MAX, arity: std.u64.MAX,
+        variadic: false, compatible: 1, constant: false
+    }
+}
+
+priv fn selection_call() -> FileRef {
+    FileRef {
+        node: "n", name: "work", kind: 0, line: 0, column: 0, arguments: std.u64.MAX,
+        path: 0, blocked: false, project_blocked: false, member: false, computed: 0, elided: false
+    }
+}
+
+test "Python imports hide calls only in a non-file caller containing the whole import" {
+    let imports = file_imports(LOCAL_PYTHON, [
+        FileImport { name: "work", start: 0, end: 4, space: 1 },
+        FileImport { name: "work", start: 10, end: 18, space: 1 }
+    ])
+    let symbols = Vec.new<FileSymbol>()
+    symbols.push(selection_symbol("file", 0, 30))
+    symbols.push(selection_symbol("function", 10, 18))
+    symbols.push(selection_symbol("function", 12, 24))
+    let scratch = file_selection()
+    let call = selection_call()
+    assert file_select(LOCAL_PYTHON, symbols, [0, 1, 2], [2], 1, call, false, imports, mut scratch) == 1
+    assert file_select(LOCAL_PYTHON, symbols, [0, 1, 2], [2], 2, call, false, imports, mut scratch) == 3
+    assert file_select(LOCAL_PYTHON, symbols, [0, 1, 2], [2], 0, call, false, imports, mut scratch) == 3
+}
+
+test "a TypeScript import yields only to the immediate function scope enclosing the caller" {
+    let imports = file_imports(LOCAL_TYPESCRIPT, [
+        FileImport { name: "work", start: 0, end: 4, space: 1 },
+        FileImport { name: "work", start: 6, end: 8, space: 2 }
+    ])
+    let symbols = Vec.new<FileSymbol>()
+    symbols.push(selection_symbol("arrow_function", 10, 80))
+    symbols.push(selection_symbol("class", 20, 70))
+    symbols[1].parent = 0
+    symbols.push(selection_symbol("function", 30, 45))
+    symbols[2].parent = 1
+    symbols.push(selection_symbol("function", 50, 60))
+    let scratch = file_selection()
+    let call = selection_call()
+    let groups = [0u64, 1, 2, 3]
+    assert file_select(LOCAL_TYPESCRIPT, symbols, groups, [2], 3, call, false, imports, mut scratch) == 1
+    symbols[2].parent = 0
+    assert file_select(LOCAL_TYPESCRIPT, symbols, groups, [2], 3, call, false, imports, mut scratch) == 3
+    symbols[2].signature = "test.only('work')"
+    assert file_select(LOCAL_TYPESCRIPT, symbols, groups, [2], 3, call, false, imports, mut scratch) == 1
+}
+
+test "Java variadics accept an empty tail and unknown argument counts leave overloads unresolved" {
+    let imports = file_imports(LOCAL_JAVA, [])
+    let symbols = Vec.new<FileSymbol>()
+    symbols.push(selection_symbol("method", 0, 20))
+    symbols.push(selection_symbol("method", 30, 50))
+    symbols[0].arity = 2
+    symbols[1].arity = 2
+    symbols[1].variadic = true
+    let call = selection_call()
+    let scratch = file_selection()
+    assert file_select(LOCAL_JAVA, symbols, [0, 1], [1, 0], 0, call, false, imports, mut scratch) == 1
+    call.arguments = 1
+    assert file_select(LOCAL_JAVA, symbols, [0, 1], [1, 0], 0, call, false, imports, mut scratch) == 3
+    assert scratch.keep.len() == 2 && scratch.keep[0] == 1 && scratch.keep[1] == 0
+    call.arguments = 0
+    assert file_select(LOCAL_JAVA, symbols, [0, 1], [1], 0, call, false, imports, mut scratch) == 1
+    assert scratch.keep.len() == 1 && scratch.keep[0] == 0
+}
+
+test "TypeScript type imports hide uses but side effects only retain the import spelling" {
+    let imports = file_imports(LOCAL_TYPESCRIPT, [
+        FileImport { name: "work", start: 0, end: 4, space: 2 },
+        FileImport { name: "setup", start: 5, end: 9, space: 0 }
+    ])
+    assert imports.names.contains("setup")
+    let symbols = Vec.new<FileSymbol>()
+    symbols.push(selection_symbol("function", 10, 20))
+    symbols.push(selection_symbol("function", 30, 50))
+    symbols[1].compatible = 3
+    let reference = selection_call()
+    let scratch = file_selection()
+    assert file_select(LOCAL_TYPESCRIPT, symbols, [0, 1], [1], 0, reference, false, imports, mut scratch) == 3
+    reference.kind = 1
+    assert file_select(LOCAL_TYPESCRIPT, symbols, [0, 1], [1], 0, reference, false, imports, mut scratch) == 1
+    reference.name = "setup"
+    assert file_select(LOCAL_TYPESCRIPT, symbols, [0, 1], [0, 1], 0, reference, false, imports, mut scratch) == 3
+    assert scratch.keep[0] == 0 && scratch.keep[1] == 1
 }

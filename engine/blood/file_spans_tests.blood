@@ -1,0 +1,60 @@
+namespace engine
+
+priv fn span_reference(name: str, path: u32, column: u64) -> FileRef {
+    FileRef { node: "caller", name: name.clone(), kind: REFERENCE_CALL, line: 0, column,
+              arguments: 0, path, blocked: false, project_blocked: false, member: false,
+              computed: 0, elided: false }
+}
+
+test "Swift member spans skip Unicode whitespace and preserve a dot even when the name differs" {
+    let spans = file_spans("é. \n go()", [0u64], [span_reference("go", 2, 2), span_reference("no", 2, 2)])
+    let .Some(go) = spans[0].exact else { assert false; return }
+    assert spans[0].leading_dot && go.start == 7 && go.end == 9
+    assert spans[1].leading_dot && spans[1].exact.is_none()
+}
+
+test "an invalid offset cannot prove even an empty token but EOF can" {
+    let overflow = span_reference("", 0, 1)
+    overflow.line = 1
+    let missing = span_reference("", 0, 0)
+    missing.line = 2
+    let spans = file_spans("é", [0u64, std.u64.MAX],
+                           [span_reference("", 0, 1), span_reference("", 0, 3), overflow, missing,
+                            span_reference("", 0, 2)])
+    assert spans.len() == 5
+    for i in 0..4 { assert spans[i].exact.is_none() && !spans[i].leading_dot }
+    let .Some(eof) = spans[4].exact else { assert false; return }
+    assert eof.start == 2 && eof.end == 2
+}
+
+test "only siblings of the same caller and kind can prove the shortest qualified suffix" {
+    let other = span_reference("a::go", 0, 0)
+    other.node = "other"
+    let other_kind = span_reference("a::go", 0, 0)
+    other_kind.kind = 1
+    let spans = file_spans("a::go.go.go()", [0u64],
+                           [span_reference("go", 0, 0), other, other_kind, span_reference("a::go.go", 0, 0),
+                            span_reference("a::go.go.go", 0, 0), span_reference("o", 0, 0),
+                            span_reference("go.go.go", 0, 0)])
+    let .Some(shortest) = spans[0].exact else { assert false; return }
+    assert shortest.start == 6 && shortest.end == 8
+    assert spans[5].exact.is_none()
+    let .Some(qualified) = spans[6].exact else { assert false; return }
+    assert qualified.start == 3 && qualified.end == 11
+}
+
+test "Rust Self and typed Rust and Python members use the written token" {
+    let typed = span_reference("Rows", 1, 0)
+    typed.kind = 2
+    let spans = file_spans("Self::go Selfish go()", [0u64],
+                           [typed, span_reference("Self::go", 1, 0), span_reference("Rows", 1, 9),
+                            span_reference("Rows::go", 1, 17), span_reference("pkg::Rows::go", 3, 17)])
+    let .Some(owner) = spans[0].exact else { assert false; return }
+    let .Some(full) = spans[1].exact else { assert false; return }
+    assert owner.start == 0 && owner.end == 4 && full.start == 0 && full.end == 8
+    assert spans[2].exact.is_none()
+    for i in 3..5 {
+        let .Some(member) = spans[i].exact else { assert false; return }
+        assert member.start == 17 && member.end == 19
+    }
+}
