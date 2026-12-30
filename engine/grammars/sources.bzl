@@ -99,8 +99,10 @@ def _sources(ctx):
         archive = root + ".tar.gz"
         ctx.extract(archive, root, prefix)
         ctx.delete(archive)
+    # Copies, because this repository can outlive the checkout that it was made from.
     wgsl = ctx.attr.wgsl
-    ctx.symlink(ctx.path(wgsl).dirname, "wgsl")
+    for name in ["LICENSE", "src/parser.c", "src/scanner.c", "src/tree_sitter/parser.h"]:
+        ctx.file("wgsl/" + name, ctx.read(ctx.path(wgsl).dirname.get_child(name)), executable = False)
     components["wgsl"] = {"path": wgsl.package + "/" + wgsl.name.rpartition("/")[0]}
 
     # The release inventory reads which archive fills each directory.
