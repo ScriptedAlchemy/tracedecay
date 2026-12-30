@@ -11,12 +11,9 @@ priv fn ts_probe(modules: TsModules, candidate: str) -> Option<u64> {
     if modules.sources.lookup_str(candidate) is .Some(id) { return .Some(id) }
     for suffix in [".js", ".jsx", ".mjs", ".cjs"] {
         if !candidate.ends_with(suffix) { continue }
-        let end = candidate.len() - suffix.len()
-        if end > 0 && candidate.byte(end - 1) == '/' { break }
-        if ts_extensions(modules.sources, candidate[0..end], ["ts", "tsx", "mts", "cts"]) is .Some(id) {
-            return .Some(id)
-        }
-        break
+        let stem: view str = candidate[0..candidate.len() - suffix.len()]
+        if stem.ends_with("/") { break }
+        if ts_extensions(modules.sources, stem, ["ts", "tsx", "mts", "cts"]) is .Some(id) { return .Some(id) }
     }
     let extensions = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "d.ts"]
     if ts_extensions(modules.sources, candidate, extensions) is .Some(id) { return .Some(id) }
@@ -26,29 +23,18 @@ priv fn ts_probe(modules: TsModules, candidate: str) -> Option<u64> {
     ts_extensions(modules.sources, stem, extensions)
 }
 
-priv fn ts_within(dir: str, path: str) -> bool {
-    dir.is_empty() || path == dir ||
-        (path.len() > dir.len() && path.starts_with(dir) && path.byte(dir.len()) == '/')
-}
-
 priv fn ts_declared_source(modules: TsModules, published: str) -> Option<u64> {
     if modules.mappings.is_empty() { return .None }
     // The deepest package containing the output also enforces every ancestor's boundary.
     let boundary: u64 = 0
     for pkg in modules.packages {
-        if pkg.dir.len() > boundary && ts_within(pkg.dir, published) { boundary = pkg.dir.len() }
+        if pkg.dir.len() > boundary && path_within(pkg.dir, published) { boundary = pkg.dir.len() }
     }
     for mapping in modules.mappings {
-        if !ts_within(mapping.output, published) || !ts_within(published[0..boundary], mapping.dir) {
+        if !path_within(mapping.output, published) || !path_within(published[0..boundary], mapping.dir) {
             continue
         }
-        let start = mapping.output.len()
-        if start > 0 && start < published.len() { start += 1 }
-        let source = mapping.source.clone()
-        if start < published.len() {
-            if !source.is_empty() { source.push("/") }
-            source.push(published[start..published.len()])
-        }
+        let source = module_join(mapping.source, published[mapping.output.len()..].clone())
         if source != published && ts_probe(modules, source) is .Some(id) { return .Some(id) }
     }
     .None
@@ -62,7 +48,7 @@ priv fn ts_package_path(modules: TsModules, dir: str, entry: str) -> Option<u64>
     if slash == entry.len() { return .None }
     match entry[start..slash] {
         "dist" | "lib" | "build" | "out" | "es" | "esm" | "cjs" =>
-            ts_probe(modules, module_join(module_join(dir, "src"), entry[slash + 1..entry.len()].clone())),
+            ts_probe(modules, module_join(dir, "src/${entry[slash + 1..]}")),
         _ => .None,
     }
 }

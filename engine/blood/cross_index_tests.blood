@@ -48,12 +48,6 @@ priv fn fixture_file(path: str, language: str) -> StoredFile {
     file
 }
 
-priv fn fixture_function(path: str, language: str, name: str) -> StoredFile {
-    let file = fixture_file(path, language)
-    let _ = fixture_symbol(mut file, name, name, "function")
-    file
-}
-
 priv fn share_files(move rows: Vec<StoredFile>) -> Vec<Shared<StoredFile>> {
     let files = Vec.new_linear<Shared<StoredFile>>()
     for file in move rows { files.push_linear(Shared.new(move file)) }
@@ -71,7 +65,11 @@ test "Rust crate identities exclude siblings, binary crates, and the other entry
     let paths = ["src/alpha/mod.rs", "src/outer/beta/mod.rs", "crates/one/src/alpha/mod.rs",
                  "crates/two/src/beta/mod.rs", "src/bin/tool.rs", "src/beta/mod.rs", "src/main.rs", "src/lib.rs"]
     let rows = Vec.new<StoredFile>()
-    for path in paths { rows.push(fixture_function(path, "rust", "run")) }
+    for path in paths {
+        let file = fixture_file(path, "rust")
+        let _ = fixture_symbol(mut file, "run", "run", "function")
+        rows.push(move file)
+    }
     let files = share_files(move rows)
     let index = rust_index(files.view_linear())
     let cases = [("outer::beta::run", 0u64, 1u64, true), ("beta::run", 2, 3, false), ("beta::run", 4, 5, false),

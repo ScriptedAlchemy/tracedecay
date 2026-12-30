@@ -15,10 +15,9 @@ priv fn ruby_index(world: ModuleWorld, admit: u64 -> bool) -> Option<RubyIndex> 
     let index = RubyIndex { sources: Map.new(), load_path: Map.new() }
     for file in 0..world.files.len() {
         if file % 64 == 0 && !admit(0) { return .None }
-        if world.scopes[file].language == 0 { continue }
+        if world.scopes[file].language != MODULE_RUBY { continue }
         let path = world.scopes[file].path
         if path.ends_with(".rb") { index.sources.insert(path.clone(), file) }
-        if world.scopes[file].language != MODULE_RUBY { continue }
         if ruby_load_start(path) is .Some(start) {
             insert_unique(mut index.load_path, path[start..path.len()].clone(), file)
         }

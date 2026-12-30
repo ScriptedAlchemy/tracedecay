@@ -44,14 +44,10 @@ priv fn python_index(files: [ModuleScope], admit: u64 -> bool) -> Option<PythonI
     }
     for i in 0..files.len() {
         if i % 64 == 0 && !admit(0) { return .None }
-        if files[i].language != MODULE_PYTHON { continue }
         let path = files[i].path
-        if path == "__init__.py" || (index.sources.lookup_str(path) ?? std.u64.MAX) != i { continue }
-        if python_init(path) {
-            python_roots(mut index, packages, files[i].dir, .Some(i))
-        } else {
-            python_roots(mut index, packages, path[0..path.len() - 3].clone(), .Some(i))
-        }
+        if path == "__init__.py" || !index.sources.contains(path) { continue }
+        let module = if python_init(path) { files[i].dir.clone() } else { path[0..path.len() - 3].clone() }
+        python_roots(mut index, packages, module, .Some(i))
         let dir = files[i].dir.clone()
         while !dir.is_empty() {
             if !packages.contains(dir) {
@@ -109,7 +105,7 @@ priv fn python_module(index: PythonIndex, world: ModuleWorld, file: u64, row: u6
         dots += 1
     }
     if dots < specifier.len() {
-        base = module_join(base, specifier[dots..specifier.len()].clone().replace(".", "/"))
+        base = module_join(base, specifier[dots..].clone().replace(".", "/"))
     }
     python_exact_module(index, base)
 }
@@ -138,9 +134,11 @@ priv fn python_member(index: PythonIndex, world: ModuleWorld, module: ModuleTarg
     let .File(file) = module else { return module.clone() }
     let source = world.scopes[file]
     if module_member(world, file, source.path, name, .None) is .Some(found) { return found }
-    let rows = module_named(world, file, name)
-    if rows.len() > 1 { return .Missing }
-    if rows.len() == 1 { return python_row_target(index, world, file, rows[0], depth, mut steps, admit)? }
+    match module_named(world, file, name) {
+        .Unique(row) => return python_row_target(index, world, file, row, depth, mut steps, admit)?,
+        .Ambiguous => return .Missing,
+        .Absent => {},
+    }
     if python_init(source.path) {
         let child = python_exact_module(index, module_join(source.dir, name))
         if !(child is .Missing) { return child }
@@ -196,12 +194,13 @@ priv fn python_module_call(index: PythonIndex, world: ModuleWorld, file: u64, se
     let end = head.len()
     let split = segments.len()
     while split > 0 {
-        let bound = head[0..end].clone()
-        let rows = module_named(world, file, bound)
-        if rows.len() > 1 { return .Missing }
-        if rows.len() == 1 {
-            let start = python_row_target(index, world, file, rows[0], 0, mut steps, admit)?
-            return python_walk(index, world, move start, segments[split..segments.len()], mut steps, admit)?
+        match module_named(world, file, head[0..end].clone()) {
+            .Unique(row) => {
+                let start = python_row_target(index, world, file, row, 0, mut steps, admit)?
+                return python_walk(index, world, move start, segments[split..], mut steps, admit)?
+            },
+            .Ambiguous => return .Missing,
+            .Absent => {},
         }
         split -= 1
         if split > 0 { end -= segments[split].len() + 1 }

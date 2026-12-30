@@ -39,11 +39,8 @@ priv fn go_package_index(files: [Shared<StoredFile>], admit: u64 -> bool) -> Opt
 // The project directory that an import path names, if it holds Go files.
 priv fn go_import_dir(index: GoPackageIndex, specifier: str) -> Option<str> {
     for module in index.modules {
-        if !specifier.starts_with(module.path) { continue }
-        let end = module.path.len()
-        if end < specifier.len() && specifier.byte(end) != '/' { continue }
-        let dir = if end == specifier.len() { module.dir.clone() }
-                  else { module_join(module.dir, specifier[end + 1..specifier.len()].clone()) }
+        if !path_within(module.path, specifier) { continue }
+        let dir = module_join(module.dir, specifier[module.path.len()..].clone())
         return if index.dirs.contains(dir) { .Some(move dir) } else { .None }
     }
     .None
@@ -84,9 +81,8 @@ priv fn go_module_call(index: GoPackageIndex, world: ModuleWorld, file: u64, seg
         return found
     }
     if segments.len() != 2 { return .None }
-    let rows = module_named(world, file, segments[0])
-    if rows.len() != 1 { return .None }
-    let specifier = module_text(world, file, module_import(world, file, rows[0]).specifier)
+    let .Unique(row) = module_named(world, file, segments[0]) else { return .None }
+    let specifier = module_text(world, file, module_import(world, file, row).specifier)
     let .Some(dir) = go_import_dir(index, specifier) else { return .None }
     go_package_function(index, world, dir, .None, segments[1])
 }

@@ -1,20 +1,5 @@
 namespace engine
 
-@derive(Copy)
-priv enum CrossNamedImport { Absent, Unique(u64), Ambiguous }
-
-priv fn cross_named_import(file: StoredFile, name: str) -> CrossNamedImport {
-    let found: CrossNamedImport = .Absent
-    for i in 0..file.imports.len() {
-        let row = file.imports[i]
-        if !row.glob && stored_is(file, row.local, name) {
-            if found is .Unique(_) { return .Ambiguous }
-            found = .Unique(i)
-        }
-    }
-    found
-}
-
 priv fn cross_relative_head(head: str) -> bool {
     head == "crate" || head == "self" || head == "super"
 }
@@ -36,7 +21,7 @@ priv fn cross_qualified_head(index: CrossIndex, files: [Shared<StoredFile>], sco
 
 priv fn cross_scope_head(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, scope: u64,
                          head: str) -> Option<CrossQualifiedHead> {
-    let binding = cross_named_import(file, head)
+    let binding = named_import(file, head, { _ => true })
     if binding is .Unique(row) { return .Some(.Imported(scope, row)) }
     if cross_crate(index, head) is .Some(root) { return .Some(.Workspace(root)) }
     if cross_relative_module(index, "self::$head", scope) is .Some(module) &&
@@ -94,10 +79,7 @@ priv fn cross_walk_relative(index: CrossIndex, files: [Shared<StoredFile>], acce
     }
     if count == 0 { prefix = "self" }
     let .Some(module) = cross_relative_module(index, prefix, scope) else { return [] }
-    let path = Vec.new<str>()
-    for part in module.split("/") {
-        if !part.is_empty() { path.push(part.clone()) }
-    }
+    let path = module.split("/").filter { part => !part.is_empty() }
     for i in count..segments.len() { path.push(segments[i].clone()) }
     cross_walk_segments(index, files, access, access, path, false)
 }
@@ -136,8 +118,5 @@ priv fn cross_walk(index: CrossIndex, files: [Shared<StoredFile>], access: u64, 
 
 priv fn cross_walk_matches(index: CrossIndex, files: [Shared<StoredFile>], chains: [Vec<CrossHop>],
                            target: CrossTarget) -> bool {
-    for chain in chains {
-        if cross_chain_matches(index, files, chain, target) { return true }
-    }
-    false
+    chains.any({ chain => cross_chain_matches(index, files, chain, target) })
 }

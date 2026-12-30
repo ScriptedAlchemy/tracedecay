@@ -65,7 +65,7 @@ priv fn ts_declarations(world: TsWorld, file: u64, name: str, mut walk: TsExport
 
 priv fn ts_imported(world: TsWorld, file: u64, row: u64) -> Option<str> {
     Shared.with(world.files[file], { source =>
-        match source.imports[row].imported { .Some(name) => .Some(stored_word(source, name)), .None => .None }
+        source.imports[row].imported.map({ move name => stored_word(source, name) })
     })
 }
 

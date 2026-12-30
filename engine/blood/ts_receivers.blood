@@ -40,8 +40,7 @@ priv fn ts_member(world: TsWorld, file: u64, parent: str, name: str, kind: Optio
 
 priv fn ts_shadowed(world: TsWorld, file: u64, name: str) -> bool {
     Shared.with(world.files[file], { source =>
-        for row in source.imports { if !row.public && stored_is(source, row.local, name) { return true } }
-        false
+        source.imports.any({ row => !row.public && stored_is(source, row.local, name) })
     })
 }
 
@@ -63,8 +62,7 @@ priv fn ts_receiver_declaration(world: TsWorld, file: u64, name: str, kind: u64,
         return if top { .Some(bound) } else { .None }
     }
     if dot != name.len() || ts_shadowed(world, file, name) { return .None }
-    let path = Shared.with(world.files[file], { source => stored_word(source, source.path) })
-    ts_member(world, file, path, name, .Some(kind))
+    ts_member(world, file, stored_path(world.files, file), name, .Some(kind))
 }
 
 // The declared result of a function and whether it is a promise.

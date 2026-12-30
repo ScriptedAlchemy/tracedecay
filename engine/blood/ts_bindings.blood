@@ -16,8 +16,6 @@ priv struct TsScope {
 @derive(Copy)
 priv struct TsWorld { files: [Shared<StoredFile>], scopes: [TsScope] }
 
-priv const TS_IMPORT_SIDE_EFFECT: u32 = 2
-
 priv fn ts_scope() -> TsScope {
     TsScope { targets: [], required: Map.new(), names: [], exports: [], globs: [] }
 }
@@ -50,18 +48,9 @@ priv fn ts_constant(file: StoredFile, symbol: StoredSymbol) -> bool {
     stored_is(file, .Some(symbol.kind), "const") && stored_word(file, symbol.qualified).split("::").len() == 2
 }
 
-// The only import that binds `name` in the file.
+// The only import that binds `name` in the file. A call reaches no type.
 priv fn ts_local(file: StoredFile, name: str, kind: u64) -> Option<u64> {
-    let found: Option<u64> = .None
-    for i in 0..file.imports.len() {
-        let row = file.imports[i]
-        if row.public || row.space == TS_IMPORT_SIDE_EFFECT || (kind == RELATION_CALLS && row.space != 0) { continue }
-        if stored_is(file, row.local, name) {
-            if found.is_some() { return .None }
-            found = .Some(i)
-        }
-    }
-    found
+    unique_import(file, name, { row => !row.public && (kind != RELATION_CALLS || row.space == 0) })
 }
 
 priv fn ts_reference(world: TsWorld, file: u64, ordinal: u64, admit: u64 -> bool) -> BindingAnswer fails { BindingStop } {
@@ -94,13 +83,12 @@ priv fn ts_reference(world: TsWorld, file: u64, ordinal: u64, admit: u64 -> bool
 }
 
 priv fn ts_import_answer(world: TsWorld, file: u64, row: u64, admit: u64 -> bool) -> BindingAnswer fails { BindingStop } {
-    let module: Option<u32> = .None
-    if world.scopes[file].targets[row] is .Some(target) { module = .Some(target.to_u32()) }
+    let module = world.scopes[file].targets[row].map({ move target => target.to_u32() })
     BindingAnswer { module, symbol: ts_resolve_import(world, file, row, "", RELATION_USES, admit)?, settled: true }
 }
 
 priv fn typescript_bindings(files: [Shared<StoredFile>], imports: bool, admit: u64 -> bool) -> Option<BindingTable> {
-    let .Some(table) = binding_table(files, imports, { language => typescript_family(language) }, admit) else { return .None }
+    let .Some(table) = binding_table(files, imports, typescript_family, admit) else { return .None }
     if table.rows.is_empty() { return .Some(move table) }
     let base = binding_table_bytes(files.len(), table.rows.len())
     let .Some(scopes) = ts_module_scopes(files, imports, base, admit) else { return .None }

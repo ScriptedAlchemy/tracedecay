@@ -6,13 +6,6 @@ namespace engine
 @derive(Copy)
 priv struct ImportTarget { checked: bool, file: Option<u32>, symbol: Option<u32> }
 
-priv fn answer_import(answer: BindingAnswer, ordinals: SymbolOrdinals) -> ImportTarget {
-    let symbol: Option<u32> = if answer.symbol is .Some(row) {
-        .Some(symbol_ordinal(ordinals, row.file.to_u64(), row.row.to_u64()))
-    } else { .None }
-    ImportTarget { checked: true, file: answer.module, symbol }
-}
-
 // One row for each of `imports`, in the same order. References resolve
 // through the same module and name lookups.
 priv fn import_targets(files: [Shared<StoredFile>], symbols: [FileRow], imports: [FileRow],
@@ -30,10 +23,11 @@ priv fn import_targets(files: [Shared<StoredFile>], symbols: [FileRow], imports:
         let target = ImportTarget { checked: false, file: .None, symbol: .None }
         let answers = file_answers(binders, id)
         if answers.len() > 0 {
-            target = answer_import(answers[slot], ordinals)
+            let symbol = answers[slot].symbol.map({ move at => symbol_ordinal(ordinals, at.file.to_u64(), at.row.to_u64()) })
+            target = ImportTarget { checked: true, file: answers[slot].module, symbol }
         } else if binders.index.files[id].language == CROSS_RUST {
             let .Some(found) = cross_dependency(binders.index, files, id, slot, admit) else { return .None }
-            if found.get_cloned(0) is .Some(hit) {
+            if found is .Some(hit) {
                 target = ImportTarget { checked: true, file: .Some(hit.file.to_u32()),
                                         symbol: .Some(symbol_ordinal(ordinals, hit.file, hit.symbol)) }
             }

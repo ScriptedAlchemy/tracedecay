@@ -1,45 +1,40 @@
 namespace engine
 
+// A call reaches no type.
 priv fn cross_unique_import(file: StoredFile, name: str, kind: u64) -> Option<u64> {
-    let found: Option<u64> = .None
-    for i in 0..file.imports.len() {
-        let row = file.imports[i]
-        if !stored_is(file, row.local, name) || (kind == RELATION_CALLS && row.space != 0) { continue }
-        if found.is_some() { return .None }
-        found = .Some(i)
-    }
-    found
+    unique_import(file, name, { row => kind != RELATION_CALLS || row.space == 0 })
 }
 
-priv fn cross_import_matches(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, access: u64,
+// Whether the import `row` of `file`, the record of `scope`, leads to the
+// target. A bare path starts in the declaring module, but visibility is
+// checked from `access`, the file that imported the glob around it.
+priv fn cross_import_matches(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, access: u64, scope: u64,
                              row: StoredImport, target: CrossTarget) -> bool {
-    if row.relative { return cross_project_matches(index, files, file, access, access, row, target) }
-    cross_bare_matches(index, files, file, access, access, row, target)
+    if row.relative { return cross_project_matches(index, files, file, scope, scope, row, target) }
+    cross_bare_matches(index, files, file, access, scope, row, target)
 }
 
 // The one declaration that a Rust import names, if any. A glob names none.
 // `.None` means that `admit` stopped the search.
 priv fn cross_dependency(index: CrossIndex, files: [Shared<StoredFile>], access: u64, slot: u64,
-                         admit: u64 -> bool) -> Option<Vec<CrossTarget>> {
-    Shared.with(files[access], { file => cross_import_target(index, files, file, access, file.imports[slot], admit) })
-}
-
-priv fn cross_import_target(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, access: u64,
-                            row: StoredImport, admit: u64 -> bool) -> Option<Vec<CrossTarget>> {
-    let hits = Vec.new<CrossTarget>()
-    let .Some(name) = row.imported else { return .Some(move hits) }
-    let .Some(candidates) = index.names.get_view_str(stored_word(file, name)) else { return .Some(move hits) }
-    if row.glob { return .Some(move hits) }
-    for i in 0..candidates.len() {
-        if i % 64 == 0 && !admit(0) { return .None }
-        let target = candidates[i]
-        let home = index.files[target.file]
-        if home.language != CROSS_RUST || home.symbols[target.symbol].mask & RELATION_USES == 0 ||
-           !cross_import_matches(index, files, file, access, row, target) { continue }
-        if !hits.is_empty() { return .Some([]) }
-        hits.push(target)
-    }
-    .Some(move hits)
+                         admit: u64 -> bool) -> Option<Option<CrossTarget>> {
+    Shared.with(files[access], { file =>
+        let row = file.imports[slot]
+        let .Some(name) = row.imported else { return .Some(.None) }
+        if row.glob { return .Some(.None) }
+        let .Some(candidates) = index.names.get_view_str(stored_word(file, name)) else { return .Some(.None) }
+        let found: Option<CrossTarget> = .None
+        for i in 0..candidates.len() {
+            if i % 64 == 0 && !admit(0) { return .None }
+            let target = candidates[i]
+            let home = index.files[target.file]
+            if home.language != CROSS_RUST || home.symbols[target.symbol].mask & RELATION_USES == 0 ||
+               !cross_import_matches(index, files, file, access, access, row, target) { continue }
+            if found.is_some() { return .Some(.None) }
+            found = .Some(target)
+        }
+        .Some(found)
+    })
 }
 
 priv fn cross_glob_matches(index: CrossIndex, files: [Shared<StoredFile>], access: u64, parents: [u64],
@@ -58,17 +53,10 @@ priv fn cross_scope_matches(index: CrossIndex, files: [Shared<StoredFile>], file
     let .Some(slot) = cross_unique_import(file, name, kind) else {
         return cross_glob_matches(index, files, scope, index.files[scope].parents, name, kind, target)
     }
-    let row = file.imports[slot]
-    // A bare path starts in the declaring module, but visibility
-    // is checked from the file that imported the glob.
-    if row.relative { return cross_project_matches(index, files, file, scope, scope, row, target) }
-    cross_bare_matches(index, files, file, access, scope, row, target)
+    cross_import_matches(index, files, file, access, scope, file.imports[slot], target)
 }
 
-priv fn cross_selection_tail(path: str) -> str {
-    let split = std.text.rfind(path, "::") catch { std.NotFound { .. } => return path.clone(), }
-    path[split + 2..path.len()].clone()
-}
+priv fn cross_selection_tail(path: str) -> str { path[after_last(path, "::")..].clone() }
 
 // The simple name that candidates for a qualified name must carry.
 priv fn cross_member_name(index: CrossIndex, files: [Shared<StoredFile>], access: u64, name: str, split: u64) -> Option<str> {
@@ -89,8 +77,7 @@ priv fn cross_probe_names(move simple: str, chains: [Vec<CrossHop>]) -> Vec<str>
     for chain in chains {
         for hop in chain {
             if !hop.member.is_empty() { continue }
-            let alias = if hop.imported is .Some(path) { cross_selection_tail(path) }
-                        else { cross_selection_tail(hop.name) }
+            let alias = cross_selection_tail(hop.imported ?? hop.name)
             if !probes.contains(alias) { probes.push(move alias) }
         }
     }
@@ -162,7 +149,7 @@ priv fn cross_select(index: CrossIndex, files: [Shared<StoredFile>], file: Store
         let simple = stored_word(file, imported)
         if simple.is_empty() || reference_blocked(simple) { return .Some([]) }
         return cross_hits(index, files, access, [move simple], kind,
-                          { target => cross_import_matches(index, files, file, access, row, target) }, admit)
+                          { target => cross_import_matches(index, files, file, access, access, row, target) }, admit)
     }
     if index.files[access].parents.is_empty() || cross_declares(index, access, name, kind) { return .Some([]) }
     cross_hits(index, files, access, [name.clone()], kind, { target =>

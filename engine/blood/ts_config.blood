@@ -7,7 +7,7 @@ priv fn ts_add_config(mut modules: TsModules, dir: str) -> u64 {
     let id = modules.directories.lookup_str(dir) ?? modules.configs.len()
     if id == modules.configs.len() {
         modules.directories.insert(dir.clone(), id)
-        modules.configs.push(TsConfig { parents: Vec.new(), aliases: Vec.new(), base: .None })
+        modules.configs.push(TsConfig { parents: [], aliases: [], base: .None })
     }
     id
 }
@@ -63,11 +63,9 @@ priv fn ts_nearest(modules: TsModules, dir: str) -> Option<u64> {
     let end = dir.len()
     loop {
         if modules.directories.lookup_str(dir[0..end]) is .Some(id) { return .Some(id) }
-        if end == 0 { break }
-        while end > 0 && dir.byte(end - 1) != '/' { end -= 1 }
-        if end > 0 { end -= 1 }
+        if end == 0 { return .None }
+        end = std.bytes.rfind_byte(dir[0..end], '/') ?? 0
     }
-    .None
 }
 
 priv fn ts_search_configs(modules: TsModules, config: u64, probe: TsConfig -> Option<u64>) -> Option<u64> {

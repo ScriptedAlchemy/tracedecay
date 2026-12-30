@@ -36,23 +36,16 @@ priv fn cross_crate_name(layout: CrossLayout, root: str) -> Option<str> {
 
 // module_join clamps excess parent components. Project paths must reject them.
 priv fn cross_project_path(source: str, specifier: str) -> Option<str> {
-    if source.is_empty() || source.starts_with("/") || specifier.starts_with("/") { return .None }
-    if specifier.starts_with("\\") { return .None }
-    if specifier.len() >= 2 && specifier.byte(1) == ':' {
-        let drive = specifier.byte(0)
-        if (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z') { return .None }
-    }
+    if specifier.starts_with("/") || specifier.starts_with("\\") || drive_path(specifier) { return .None }
     let dir = module_parent(source)
-    if specifier.contains("..") {
-        let depth = if dir.is_empty() { 0u64 } else { dir.split("/").len() }
-        for part in specifier.split("/") {
-            if part.is_empty() || part == "." { continue }
-            if part == ".." {
-                if depth == 0 { return .None }
-                depth -= 1
-            } else {
-                depth += 1
-            }
+    let depth = if dir.is_empty() { 0u64 } else { dir.split("/").len() }
+    for part in specifier.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if depth == 0 { return .None }
+            depth -= 1
+        } else {
+            depth += 1
         }
     }
     .Some(module_join(dir, specifier))
@@ -122,7 +115,7 @@ priv fn cross_roots(mut index: CrossIndex, files: [Shared<StoredFile>], admit: u
         let .Some(dir) = cross_source_root(layout, path) else { continue }
         let relative: view str = path[dir.len() + 1..path.len()]
         let root = roots.ensure(dir.clone(), true)
-        let module = cross_file_module(relative.to_owned())
+        let module = cross_file_module(relative)
         index.files[i].root = .Some(root)
         index.files[i].binary = relative.starts_with("bin/")
         index.files[i].module = module.clone()
@@ -156,7 +149,7 @@ priv fn cross_crate(index: CrossIndex, name: str) -> Option<u64> {
 // The module that `specifier` names in a Rust file, as a path with slashes.
 priv fn cross_relative_module(index: CrossIndex, specifier: str, file: u64) -> Option<str> {
     if specifier == "crate" { return .Some("") }
-    if specifier.starts_with("crate::") { return .Some(specifier[7..specifier.len()].clone().replace("::", "/")) }
+    if specifier.starts_with("crate::") { return .Some(specifier[7..].clone().replace("::", "/")) }
     let parts = specifier.split("::")
     if parts[0] != "self" && parts[0] != "super" { return .None }
     let .Some(source) = index.files[file].module else { return .None }
@@ -188,7 +181,7 @@ priv fn cross_parents(index: CrossIndex, file: StoredFile, id: u64) -> Vec<u64> 
     for row in file.imports {
         if !row.glob { continue }
         let .Some(module) = cross_relative_module(index, stored_word(file, row.specifier), id) else { continue }
-        if module == own || (!module.is_empty() && !own.starts_with("$module/")) { continue }
+        if module == own || !path_within(module, own) { continue }
         if cross_module(index, id, module) is .Some(parent) { ids.push(parent) }
     }
     ids

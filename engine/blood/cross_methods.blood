@@ -40,20 +40,20 @@ priv fn cross_crate_matches(index: CrossIndex, files: [Shared<StoredFile>], refe
     cross_spells(reference, home.prefix, alias[stem + 2..alias.len()])
 }
 
-priv fn cross_filename_start(path: str) -> u64 {
-    let slash = std.text.rfind(path, "/") catch { std.NotFound { .. } => return 0, }
-    slash + 1
+// Where the part after the last `mark` starts, or 0 without one.
+priv fn after_last(text: [u8], mark: [u8]) -> u64 {
+    if std.bytes.rfind(text, mark) is .Some(at) { at + mark.len() } else { 0 }
 }
 
 // Outside Rust a qualified name starts with the file name of its declaration.
 priv fn cross_file_matches(reference: str, path: str, declared: [u8]) -> bool {
     let dot = std.text.rfind(path, ".") catch { std.NotFound { .. } => return false, }
-    let start = cross_filename_start(path)
+    let start = after_last(path, "/")
     dot >= start && reference.len() > declared.len() && cross_spells(reference, "${path[start..dot]}::", declared)
 }
 
 priv fn cross_scope_type(index: CrossIndex, files: [Shared<StoredFile>], hop: CrossHop) -> Option<CrossTarget> {
-    let type_path = cross_scope_name(hop.module, hop.name)
+    let type_path = hop.qualified[0..hop.qualified.len() - hop.member.len()].clone()
     for symbol in 0..index.files[hop.scope].symbols.len() {
         let target = CrossTarget { file: hop.scope, symbol }
         if index.files[hop.scope].symbols[symbol].mask & RELATION_TYPE_OF != 0 &&
@@ -76,14 +76,13 @@ priv fn cross_member(index: CrossIndex, files: [Shared<StoredFile>], hop: CrossH
 priv fn cross_method(index: CrossIndex, files: [Shared<StoredFile>], hop: CrossHop, target: CrossTarget) -> bool {
     let owner = fact_bytes(index.text, index.files[target.file].symbols[target.symbol].owner)
     if hop.member.is_empty() || owner.len() == 0 { return false }
-    let last = std.bytes.rfind(owner, "::")
-    let start = if last is .Some(at) { at + 2 } else { 0 }
+    let start = after_last(owner, "::")
     if !std.bytes.eq(owner[start..owner.len()], hop.name) || !cross_member(index, files, hop, target) ||
        !cross_same_crate(index, hop.origin, target.file) { return false }
     Shared.with(files[target.file], { file =>
         // A local type shadows the imported owner even if its method has the same name.
         !cross_declares_type(index, file, target.file, hop.name) &&
-            cross_method_owner(index, files, file, hop, target, if last.is_some() { std.text.from_utf8_lossy(owner) } else { "" })
+            cross_method_owner(index, files, file, hop, target, if start > 0 { std.text.from_utf8_lossy(owner) } else { "" })
     })
 }
 
@@ -106,7 +105,7 @@ priv fn cross_method_owner(index: CrossIndex, files: [Shared<StoredFile>], file:
         return cross_walk_matches(index, files, walk, definition)
     }
     if target.file == hop.scope { return true }
-    if cross_named_import(file, hop.name) is .Unique(slot) {
+    if named_import(file, hop.name, { _ => true }) is .Unique(slot) {
         let row = file.imports[slot]
         return row.relative && cross_project_matches(index, files, file, hop.origin, target.file, row, definition)
     }

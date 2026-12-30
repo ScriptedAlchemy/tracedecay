@@ -73,19 +73,19 @@ priv fn cross_language(file: StoredFile, language: str, imports: bool) -> bool {
 // The number of each file's language, where one of its files needs a lookup.
 priv fn cross_languages(files: [Shared<StoredFile>], imports: bool, admit: u64 -> bool) -> Option<Vec<u64>> {
     let known = Map.new<str, u64>()
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        Shared.with(files[i], { file =>
+            let language = stored_word(file, file.language)
+            if known.contains(language) || !cross_language(file, language, imports) { return }
+            let id = if language == "rust" { CROSS_RUST } else { known.len() + 2 }
+            known.insert(move language, id)
+        })
+    }
     let ids = Vec.with_capacity<u64>(files.len())
-    for pass in 0..2 {
-        for i in 0..files.len() {
-            if i % 64 == 0 && !admit(0) { return .None }
-            let language = Shared.with(files[i], { file => stored_word(file, file.language) })
-            if pass == 1 {
-                ids.push(known.lookup_str(language) ?? CROSS_NONE)
-            } else if !known.contains(language) &&
-                      Shared.with(files[i], { file => cross_language(file, language, imports) }) {
-                let id = if language == "rust" { CROSS_RUST } else { known.len() + 2 }
-                known.insert(move language, id)
-            }
-        }
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        ids.push(Shared.with(files[i], { file => known.lookup_str(stored_word(file, file.language)) }) ?? CROSS_NONE)
     }
     .Some(move ids)
 }
@@ -112,11 +112,6 @@ priv fn cross_index_bytes(files: [Shared<StoredFile>], languages: [u64], admit: 
         })
     }
     .Some(add_charge(bytes, answers))
-}
-
-priv fn cross_file() -> CrossFile {
-    CrossFile { language: CROSS_NONE, root: .None, module: .None, prefix: "", binary: false,
-                parents: Vec.new(), symbols: Vec.new() }
 }
 
 // A Rust struct is callable only as a tuple struct, and only an impl block
@@ -159,13 +154,13 @@ priv fn cross_declare(mut index: CrossIndex, id: u64, file: StoredFile, rust: bo
 }
 
 priv fn cross_index(files: [Shared<StoredFile>], languages: [u64], admit: u64 -> bool) -> Option<CrossIndex> {
-    let index = CrossIndex { files: Vec.with_capacity<CrossFile>(files.len()), text: Vec.new(), names: Map.new(),
+    let index = CrossIndex { files: Vec.with_capacity<CrossFile>(files.len()), text: [], names: Map.new(),
                              crates: Map.new(), modules: Map.new() }
     for i in 0..files.len() {
         if i % 64 == 0 && !admit(0) { return .None }
-        index.files.push(cross_file())
+        index.files.push(CrossFile { language: languages[i], root: .None, module: .None, prefix: "", binary: false,
+                                     parents: [], symbols: [] })
         if languages[i] == CROSS_NONE { continue }
-        index.files[i].language = languages[i]
         Shared.with(files[i], { file => cross_declare(mut index, i, file, languages[i] == CROSS_RUST) })
     }
     if languages.any({ id => id == CROSS_RUST }) && !cross_roots(mut index, files, admit) { return .None }

@@ -3,7 +3,6 @@ namespace engine
 priv struct CrossHop {
     origin: u64
     scope: u64
-    module: str
     name: str
     member: str
     qualified: str
@@ -43,19 +42,14 @@ priv fn cross_reexport_visible(index: CrossIndex, file: StoredFile, row: StoredI
         5 => stored_word(file, row.scope),
         _ => return false,
     }
-    container.is_empty() || from == container || from.starts_with("$container/")
+    path_within(container, from)
 }
 
 priv fn cross_export_path(index: CrossIndex, file: u64, qualified: str) -> Option<CrossExport> {
-    let split = std.text.rfind(qualified, "::") catch {
-        std.NotFound { .. } => {
-            let .Some(scope) = cross_module(index, file, "") else { return .None }
-            return .Some(CrossExport { scope, name: qualified.clone() })
-        },
-    }
-    let module = qualified[0..split].clone().replace("::", "/")
+    let start = after_last(qualified, "::")
+    let module = if start == 0 { "" } else { qualified[0..start - 2].clone().replace("::", "/") }
     let .Some(scope) = cross_module(index, file, module) else { return .None }
-    .Some(CrossExport { scope, name: qualified[split + 2..qualified.len()].clone() })
+    .Some(CrossExport { scope, name: qualified[start..].clone() })
 }
 
 // Follow `specifier::name` as written in `file`, where the first segment is a
@@ -71,7 +65,7 @@ priv fn cross_bare_chain(index: CrossIndex, files: [Shared<StoredFile>], file: u
     }
     let scope = origin
     if specifier.len() - end > 2 {
-        let module = specifier[end + 2..specifier.len()].clone().replace("::", "/")
+        let module = specifier[end + 2..].clone().replace("::", "/")
         let .Some(next) = cross_module(index, origin, module) else { return }
         scope = next
     }
@@ -91,7 +85,7 @@ priv fn cross_exports(index: CrossIndex, files: [Shared<StoredFile>], origin: u6
     let .Some(module) = index.files[scope].module else { return }
     let qualified = cross_scope_name(module, name)
     trace.hops.push(CrossHop {
-        origin, scope, module: module.clone(), name: name.clone(), member: trace.member.clone(),
+        origin, scope, name: name.clone(), member: trace.member.clone(),
         qualified: "$qualified${trace.member}", imported: .None, public_target,
     })
     Shared.with(files[scope], { file =>
@@ -102,14 +96,11 @@ priv fn cross_exports(index: CrossIndex, files: [Shared<StoredFile>], origin: u6
 // A named re-export hides the declarations and globs of its module.
 priv fn cross_forwards(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, origin: u64, scope: u64,
                        name: str, public_target: bool, mut seen: Set<CrossExport>, mut trace: CrossTrace) {
-    let named: Option<StoredImport> = .None
-    for row in file.imports {
-        if stored_is(file, row.local, name) && cross_reexport_visible(index, file, row, trace.access, scope) {
-            if named.is_some() { return }
-            named = .Some(row)
-        }
-    }
-    if named is .Some(row) {
+    let access = trace.access
+    let named = named_import(file, name, { row => cross_reexport_visible(index, file, row, access, scope) })
+    if named is .Ambiguous { return }
+    if named is .Unique(slot) {
+        let row = file.imports[slot]
         let .Some(key) = row.imported else { return }
         let imported = stored_word(file, key)
         let specifier = stored_word(file, row.specifier)
@@ -128,7 +119,7 @@ priv fn cross_forwards(index: CrossIndex, files: [Shared<StoredFile>], file: Sto
         if symbol.path.len == name.len() && stored_is(file, .Some(symbol.path), name) { return }
     }
     for row in file.imports {
-        if !row.glob || !cross_reexport_visible(index, file, row, trace.access, scope) { continue }
+        if !row.glob || !cross_reexport_visible(index, file, row, access, scope) { continue }
         let specifier = stored_word(file, row.specifier)
         if !row.relative {
             cross_bare_chain(index, files, scope, specifier, name, mut seen, mut trace)
