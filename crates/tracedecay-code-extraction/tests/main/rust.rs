@@ -1883,3 +1883,32 @@ fn rust_call_argument_evidence_retains_each_caller_and_site() {
         ]
     );
 }
+
+#[test]
+fn cfg_file_module_still_qualifies_direct_and_aliased_calls() {
+    let source = r#"#[cfg(unix)] mod backend;
+#[cfg(windows)] mod backend { pub fn run() {} }
+fn entry() { use self::backend::run as go; self::backend::run(); go(); }"#;
+    let result = RustExtractor.extract_artifact("lib.rs", source).result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(
+        calls_by_owner(&result),
+        [(
+            "function",
+            "entry",
+            2,
+            vec!["self::backend::run", "self::backend::run"]
+        )]
+    );
+}
+
+#[test]
+fn shorthand_struct_pattern_shadows_the_parameter_receiver() {
+    let source = "fn f(x: A, b: B) { let B { x } = b; x.run(); }";
+    let result = RustExtractor.extract_artifact("lib.rs", source).result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(
+        calls_by_owner(&result),
+        [("function", "f", 0, vec!["x.run"])]
+    );
+}

@@ -102,6 +102,17 @@ priv const IT_GO_RECEIVER: u32 = 94
 priv const IT_GO_METHOD: u32 = 95
 priv const IT_GO_PROMOTES: u32 = 96
 priv const IT_GO_EMBEDS: u32 = 97
+priv const IT_TYPE_OF: u32 = 99
+priv const IT_RETURNS: u32 = 100
+priv const IT_DERIVES: u32 = 101
+priv const IT_RS_USE: u32 = 102
+priv const IT_RS_ANNOTATION: u32 = 103
+priv const IT_MACRO_INVOCATION: u32 = 104
+priv const IT_RS_INCOMPLETE: u32 = 105
+priv const IT_RS_DISCARD: u32 = 106
+priv const IT_RS_ATTRS: u32 = 33554432
+priv const IT_BLOCK_GLOB: u32 = 67108864
+priv const IT_MODULE_GLOB: u32 = 134217728
 priv const IT_PARENT_ID: u32 = 8388608
 priv const IT_END_LINE: u32 = 16777216
 priv const IT_VALUE: u32 = 2097152
@@ -134,6 +145,7 @@ priv struct ItemSink {
     cursor: u64
     context: u64
     emit: u64
+    parse: u64
     budget: u64
     dialect: u32
     flake: bool
@@ -141,6 +153,7 @@ priv struct ItemSink {
 }
 
 extern service ItemOutput {
+    @indirect priv fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32;
     @indirect priv fn properties(callback: u64, codepoint: u32) -> u32;
     @indirect priv fn send(callback: u64, context: u64, kind: u32, flags: u32, detail: u32, sites: [TSNode],
                            name: [u8], signature: [u8], doc: [u8], suffix: [u8], metrics: [u32]) -> u32;
@@ -209,6 +222,12 @@ needs { SyntaxWalkTree, ItemOutput } {
                        std.bytes.ends_with(path, "/go.mod")
         return !manifest || go_manifest(s, source, root)
     }
+    let crate_root = s.dialect == 46 && ((path.len() == 6 && std.bytes.ends_with(path, "lib.rs")) ||
+        (path.len() == 7 && std.bytes.ends_with(path, "main.rs")) ||
+        std.bytes.ends_with(path, "/lib.rs") || std.bytes.ends_with(path, "/main.rs"))
+    let rust = RsContext { roots: Map.new<str, TSNode>(), crate_root,
+                           files: Map.new<u64, Set<str>>(), bodies: Map.new<u64, RsBody>() }
+    if s.dialect == 46 && !rs_roots(s, source, root, mut rust, true) { return false }
     let packages = if s.dialect == 45 { go_packages(s, source, document, root) } else { Set.new<str>() }
     let structs = Map.new<str, TSNode>()
     let script = s.dialect == 31
@@ -263,6 +282,9 @@ needs { SyntaxWalkTree, ItemOutput } {
                     43 => item_proto(s, source, node, mut package_name),
                     44 => item_sql(s, source, node, mut order),
                     45 => item_go(s, source, node, properties, packages, mut structs),
+                    46 => rs_visit(s, source, node, mut rust, RsFrame {
+                        path: "", self_ty: "", method: false, trait_visibility: .None,
+                    }),
                     _ => visit_item(s, source, node, properties),
                 }
                 if !ok { return false }
@@ -287,17 +309,17 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 @export("td_extract_document")
 pub fn td_extract_document(document: u64, cursor: u64, dialect: u32, source: [u8], path: [u8],
-                           budget: u64, context: u64, properties: u64, emit: u64, full: u32,
+                           budget: u64, context: u64, properties: u64, parse: u64, emit: u64, full: u32,
                            ranges: [u64], mut metrics: [u64]) -> u32 {
     if document == 0 || cursor == 0 || document == cursor || context == 0 ||
-       properties == 0 || emit == 0 || full > 1 || ranges.len() % 2 != 0 || metrics.len() != 2 { return 0 }
+       properties == 0 || parse == 0 || emit == 0 || full > 1 || ranges.len() % 2 != 0 || metrics.len() != 2 { return 0 }
     metrics[0] = 0
     metrics[1] = 0
     provide { std.Unsafe } {
         provide { SyntaxWalkTree, ItemOutput } {
             let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
             let package_json = dialect == 35 && std.bytes.ends_with(path, "package.json")
-            let s = ItemSink { cursor, context, emit, budget, dialect, flake, package_json }
+            let s = ItemSink { cursor, context, emit, parse, budget, dialect, flake, package_json }
             // Scopes, pending declarations and ordered schema evidence can span root siblings.
             let reset = match dialect {
                 31 | 32 | 33 | 38 | 39 | 40 | 41 | 42 | 43 | 44 => full == 0,
@@ -494,7 +516,8 @@ needs { SyntaxWalkTree, ItemOutput } {
         return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, item_after_annotations(s, node)],
                                name, signature, doc, suffix, metrics) == 1
     }
-    ItemOutput.send(s.emit, s.context, kind, flags, 0, [node], name, signature, doc, suffix, metrics) == 1
+    let detail = if flags & IT_RS_ATTRS != 0 { rs_attrs(node) } else { 0u32 }
+    ItemOutput.send(s.emit, s.context, kind, flags, detail, [node], name, signature, doc, suffix, metrics) == 1
 }
 
 priv fn item_measured(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,

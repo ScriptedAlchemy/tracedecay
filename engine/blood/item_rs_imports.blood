@@ -1,0 +1,166 @@
+namespace engine
+
+@derive(Copy)
+priv enum RsUseStep {
+    Visit(TSNode),
+    Restore(u64),
+}
+
+priv fn rs_import_module(ctx: RsContext, module: str) -> str needs { SyntaxWalkTree, ItemOutput } {
+    if module.starts_with("::") { return module[2..module.len()].clone() }
+    let end = std.bytes.find(module, 0, module.len(), "::")
+    let first = module[0..end]
+    if first == "crate" || first == "self" || first == "super" || ctx.roots.lookup_str(first).is_none() {
+        return module.clone()
+    }
+    rs_join("self", module)
+}
+
+priv fn rs_named_binding(site: TSNode, path: str, move alias: Option<str>, ctx: RsContext) -> Option<RsBinding>
+needs { SyntaxWalkTree, ItemOutput } {
+    if path.is_empty() { return .None }
+    let split = path.len()
+    while split >= 2 && (path.byte(split - 2) != ':' || path.byte(split - 1) != ':') {
+        split -= 1
+    }
+    let module = if split < 2 {
+        if ctx.roots.lookup_str(path).is_none() { return .None }
+        split = 0
+        "self"
+    } else {
+        if split == 2 { return .None }
+        rs_import_module(ctx, path[0..split - 2].clone())
+    }
+    let imported = path[split..path.len()].clone()
+    let local = match move alias {
+        .Some(name) => name,
+        .None => imported.clone(),
+    }
+    .Some(RsBinding { site, module: move module, imported: move imported, local: move local, glob: false })
+}
+
+priv fn rs_bindings(s: ItemSink, source: [u8], argument: TSNode, ctx: RsContext) -> Vec<RsBinding>
+needs { SyntaxWalkTree, ItemOutput } {
+    let bindings = Vec.new<RsBinding>()
+    let pending = Vec.new<RsUseStep>()
+    let prefix = Vec.new<str>()
+    pending.push(.Visit(argument))
+    loop {
+        let step = pending.pop() catch { std.NotFound { .. } => break, }
+        let site = match step {
+            .Visit(node) => node,
+            .Restore(depth) => {
+                prefix.truncate(depth)
+                continue
+            },
+        }
+        if site.id == 0 { continue }
+        let kind = complexity_child_kind(site)
+        if kind == "use_list" {
+            let children = item_children(s, site)
+            let i = children.len()
+            while i > 0 {
+                i -= 1
+                let child = children[i]
+                let named = child
+                if SyntaxWalkTree.node_named(move named) { pending.push(.Visit(child)) }
+            }
+            continue
+        }
+        if kind == "use_wildcard" {
+            let path = cpp_field(site, "path")
+            let raw = if path.id != 0 { cpp_text(source, path) }
+                      else if !prefix.is_empty() { std.text.join(prefix, "::") }
+                      else {
+                          let text = cpp_text(source, site)
+                          if !text.ends_with("::*") { continue }
+                          text[0..text.len() - 3].clone()
+                      }
+            let module = rs_import_module(ctx, raw)
+            bindings.push(RsBinding { site, module: move module, imported: "*", local: "", glob: true })
+            continue
+        }
+        let scoped = kind == "scoped_use_list"
+        let aliased = kind == "use_as_clause"
+        let path = if scoped || aliased { cpp_field(site, "path") } else { site }
+        let alias: Option<str> = .None
+        if aliased {
+            let local = cpp_field(site, "alias")
+            if path.id == 0 || local.id == 0 { continue }
+            alias = .Some(cpp_text(source, local))
+        }
+        let depth = prefix.len()
+        if path.id != 0 {
+            let part = cpp_text(source, path)
+            if (depth == 0 && !part.is_empty()) || (depth > 0 && part != "self") {
+                prefix.push(move part)
+            }
+        }
+        if scoped {
+            pending.push(.Restore(depth))
+            pending.push(.Visit(cpp_field(site, "list")))
+            continue
+        }
+        let full = std.text.join(prefix, "::")
+        prefix.truncate(depth)
+        let .Some(binding) = rs_named_binding(site, full, move alias, ctx) else { continue }
+        bindings.push(move binding)
+    }
+    bindings
+}
+
+priv fn rs_reexport_visibility(s: ItemSink, source: [u8], node: TSNode) -> (u32, str)
+needs { SyntaxWalkTree, ItemOutput } {
+    let text = cpp_text(source, item_find_child(s, node, ["visibility_modifier"]))
+    match text {
+        "pub" => (1, ""),
+        "pub(crate)" | "pub(in crate)" => (2, ""),
+        "pub(super)" | "pub(in super)" => (3, ""),
+        "pub(self)" | "pub(in self)" => (4, ""),
+        _ => {
+            let prefix = "pub(in crate::"
+            if text.starts_with(prefix) && text.ends_with(")") && text.len() > prefix.len() + 1 {
+                return (5, text[prefix.len()..text.len() - 1].clone().replace("::", "/"))
+            }
+            (0, "")
+        },
+    }
+}
+
+priv fn rs_use(s: ItemSink, source: [u8], node: TSNode, ctx: RsContext) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let text = cpp_text(source, node)
+    let signature = item_trim(text)
+    let path = if signature.starts_with("use ") { dart_strip_semicolons(signature[4..signature.len()]) }
+               else { dart_strip_semicolons(text) }
+    let flags = IT_SIGNATURE | rs_visibility(s, source, node)
+    let bindings = Vec.new<RsBinding>()
+    if recovery_kind(cpp_parent(node), "source_file") {
+        bindings = rs_bindings(s, source, cpp_field(node, "argument"), ctx)
+        let (visibility, restricted) = rs_reexport_visibility(s, source, node)
+        for binding in bindings {
+            if !rs_import(s, binding, visibility, restricted) { return false }
+        }
+    }
+    if !rs_declare(s, source, node, IT_USE, flags, path, signature, "") { return false }
+    if (bindings.is_empty() || path.contains("*")) && !rs_ref(s, node, IT_USES, path, .None, 0) {
+        return false
+    }
+    for binding in bindings {
+        if binding.glob { continue }
+        let anchor: Option<str> = if binding.module == "self" { .Some(binding.imported.clone()) }
+            else if binding.module.starts_with("self::") {
+                let end = std.bytes.find(binding.module, 6, binding.module.len(), "::")
+                .Some(binding.module[6..end].clone())
+            } else { .None }
+        if anchor is .Some(name) {
+            if ctx.roots.lookup_str(name) is .Some(declaration) {
+                if binding.module == "self" && binding.imported == binding.local { continue }
+                if !rs_module_use(s, binding.site, declaration, name, binding.local) { return false }
+                continue
+            }
+        }
+        if !rs_ref(s, binding.site, IT_USES, binding.local, .None, 0) { return false }
+    }
+    true
+}

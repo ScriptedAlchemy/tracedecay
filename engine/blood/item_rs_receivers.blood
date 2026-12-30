@@ -1,0 +1,222 @@
+namespace engine
+
+priv struct RsReceivers {
+    by_name: Map<str, Option<str>>
+}
+
+@derive(Eq)
+priv enum RsBound { Unbound, Unique(str), Ambiguous }
+
+priv fn rs_empty_receivers() -> RsReceivers needs { SyntaxWalkTree, ItemOutput } {
+    RsReceivers { by_name: Map.new<str, Option<str>>() }
+}
+
+priv fn rs_typed_method(source: [u8], callee: TSNode, receivers: RsReceivers) -> Option<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    if !recovery_kind(callee, "field_expression") { return .None }
+    let value = cpp_field(callee, "value")
+    let field = cpp_field(callee, "field")
+    if !recovery_kind(field, "field_identifier") ||
+       !(recovery_kind(value, "identifier") || recovery_kind(value, "self")) { return .None }
+    let name = cpp_text(source, value)
+    let .Some(binding) = receivers.by_name.get_view_str(name) else { return .None }
+    let .Some(path) = binding else { return .None }
+    .Some("${path}::${cpp_text(source, field)}")
+}
+
+priv fn rs_stated_path(s: ItemSink, source: [u8], ty: TSNode, self_ty: str) -> Option<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    let node = ty
+    while node.id != 0 {
+        match complexity_child_kind(node) {
+            "type_identifier" | "scoped_type_identifier" => {
+                let path = cpp_text(source, node)
+                if path != "Self" { return .Some(move path) }
+                if self_ty.is_empty() { return .None }
+                return .Some(self_ty.clone())
+            },
+            "reference_type" | "generic_type" | "higher_ranked_trait_bound" => {
+                node = cpp_field(node, "type")
+            },
+            "dynamic_type" | "abstract_type" => { node = cpp_field(node, "trait") },
+            "bounded_type" => {
+                let head: Option<TSNode> = .None
+                for child in item_children(s, node) {
+                    let named = child
+                    if !SyntaxWalkTree.node_named(move named) || recovery_kind(child, "lifetime") ||
+                       recovery_kind(child, "use_bounds") { continue }
+                    if head.is_some() { return .None }
+                    head = .Some(child)
+                }
+                let .Some(inner) = head else { return .None }
+                node = inner
+            },
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+priv fn rs_bound_clause(s: ItemSink, source: [u8], clause: TSNode, self_ty: str) -> RsBound
+needs { SyntaxWalkTree, ItemOutput } {
+    let bound: RsBound = .Unbound
+    for child in item_children(s, clause) {
+        let named = child
+        if !SyntaxWalkTree.node_named(move named) { continue }
+        match complexity_child_kind(child) {
+            "lifetime" | "use_bounds" | "removed_trait_bound" => continue,
+            _ => (),
+        }
+        if bound is .Unique(_) { return .Ambiguous }
+        let .Some(path) = rs_stated_path(s, source, child, self_ty) else { return .Ambiguous }
+        bound = .Unique(move path)
+    }
+    bound
+}
+
+priv fn rs_trait_bounds(s: ItemSink, source: [u8], root: TSNode, self_ty: str) -> Map<str, RsBound>
+needs { SyntaxWalkTree, ItemOutput } {
+    let owners = Vec.new<TSNode>()
+    owners.push(root)
+    let parent = cpp_parent(root)
+    while parent.id != 0 {
+        match complexity_child_kind(parent) {
+            "function_item" | "function_signature_item" => break,
+            "impl_item" | "trait_item" => owners.push(parent),
+            _ => (),
+        }
+        parent = cpp_parent(parent)
+    }
+    let bounds = Map.new<str, RsBound>()
+    loop {
+        let owner = owners.pop() catch { std.NotFound { .. } => break, }
+        for param in item_children(s, cpp_field(owner, "type_parameters")) {
+            if !recovery_kind(param, "type_parameter") { continue }
+            let name = cpp_field(param, "name")
+            if name.id == 0 { continue }
+            let clause = cpp_field(param, "bounds")
+            bounds.insert(cpp_text(source, name), rs_bound_clause(s, source, clause, self_ty))
+        }
+        let predicates = item_find_child(s, owner, ["where_clause"])
+        for predicate in item_children(s, predicates) {
+            if !recovery_kind(predicate, "where_predicate") { continue }
+            let left = cpp_field(predicate, "left")
+            if !recovery_kind(left, "type_identifier") { continue }
+            let name = cpp_text(source, left)
+            let .Some(previous) = bounds.lookup_str(name) else { continue }
+            let clause = cpp_field(predicate, "bounds")
+            let next = rs_bound_clause(s, source, clause, self_ty)
+            if next is .Unbound || previous == next { continue }
+            if previous is .Unbound {
+                bounds.insert(move name, move next)
+            } else {
+                bounds.insert(move name, .Ambiguous)
+            }
+        }
+    }
+    bounds
+}
+
+priv fn rs_binding_path(s: ItemSink, source: [u8], node: TSNode, kind: str,
+                        self_ty: str, bounds: Map<str, RsBound>) -> Option<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    if kind != "parameter" && kind != "let_declaration" { return .None }
+    let ty = cpp_field(node, "type")
+    if ty.id == 0 {
+        if kind != "let_declaration" { return .None }
+        let value = cpp_field(node, "value")
+        while recovery_kind(value, "try_expression") { value = cpp_child(value, 0) }
+        if !recovery_kind(value, "struct_expression") { return .None }
+        return rs_stated_path(s, source, cpp_field(value, "name"), self_ty)
+    }
+    while recovery_kind(ty, "reference_type") { ty = cpp_field(ty, "type") }
+    let .Some(path) = rs_stated_path(s, source, ty, self_ty) else { return .None }
+    let .Some(bound) = bounds.get_view_str(path) else { return .Some(move path) }
+    if recovery_kind(ty, "type_identifier") && cpp_text(source, ty) == "Self" {
+        return .Some(move path)
+    }
+    match bound {
+        .Ambiguous => .None,
+        .Unique(trait_path) => .Some(trait_path.clone()),
+        .Unbound => .Some(move path),
+    }
+}
+
+priv fn rs_record_receiver(mut receivers: RsReceivers, move name: str, move path: Option<str>)
+needs { SyntaxWalkTree, ItemOutput } {
+    if receivers.by_name.lookup_str(name) is .Some(previous) {
+        if previous != path { receivers.by_name.insert(move name, .None) }
+    } else {
+        receivers.by_name.insert(move name, move path)
+    }
+}
+
+priv fn rs_record_pattern(s: ItemSink, source: [u8], pattern: TSNode, move path: Option<str>,
+                          mut receivers: RsReceivers) needs { SyntaxWalkTree, ItemOutput } {
+    if recovery_kind(pattern, "identifier") || recovery_kind(pattern, "self") {
+        rs_record_receiver(mut receivers, cpp_text(source, pattern), move path)
+        return
+    }
+    let pending = Vec.new<TSNode>()
+    pending.push(pattern)
+    loop {
+        let node = pending.pop() catch { std.NotFound { .. } => break, }
+        for child in item_children(s, node) {
+            if recovery_kind(child, "identifier") || recovery_kind(child, "self") ||
+               recovery_kind(child, "shorthand_field_identifier") {
+                rs_record_receiver(mut receivers, cpp_text(source, child), .None)
+            } else if cpp_count(child) != 0 {
+                pending.push(child)
+            }
+        }
+    }
+}
+
+priv fn rs_receivers(s: ItemSink, source: [u8], root: TSNode, self_ty: str) -> RsReceivers
+needs { SyntaxWalkTree, ItemOutput } {
+    let receivers = rs_empty_receivers()
+    let bounds = rs_trait_bounds(s, source, root, self_ty)
+    let pending = Vec.new<TSNode>()
+    pending.push(root)
+    loop {
+        let node = pending.pop() catch { std.NotFound { .. } => break, }
+        if node.id == 0 { continue }
+        let kind = complexity_child_kind(node)
+        match kind {
+            "function_item" => {
+                if node.id != root.id { continue }
+            },
+            "self_parameter" => {
+                if !self_ty.is_empty() {
+                    rs_record_receiver(mut receivers, "self", .Some(self_ty.clone()))
+                }
+            },
+            "parameter" | "let_declaration" | "let_condition" | "match_arm" | "for_expression" => {
+                let pattern = cpp_field(node, "pattern")
+                if pattern.id != 0 {
+                    let path = rs_binding_path(s, source, node, kind, self_ty, bounds)
+                    rs_record_pattern(s, source, pattern, move path, mut receivers)
+                }
+            },
+            "closure_parameters" => {
+                for child in item_children(s, node) {
+                    let named = child
+                    if SyntaxWalkTree.node_named(move named) && !recovery_kind(child, "parameter") {
+                        rs_record_pattern(s, source, child, .None, mut receivers)
+                    }
+                }
+            },
+            _ => (),
+        }
+        let anchor = node
+        ItemOutput.reset(s.cursor, move anchor)
+        if SyntaxWalkTree.first_child(s.cursor) {
+            loop {
+                let child = SyntaxWalkTree.current_node(s.cursor)
+                if cpp_count(child) != 0 { pending.push(child) }
+                if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+            }
+        }
+    }
+    receivers
+}

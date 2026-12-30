@@ -12,7 +12,6 @@ mod types;
 // Lite. Always available (no cfg needed)
 mod astro_extractor;
 mod item_extraction;
-mod rust_extractor;
 mod svelte_extractor;
 mod typescript_extractor;
 
@@ -45,9 +44,8 @@ pub use extraction_artifact::{
 };
 pub use item_extraction::{
     CExtractor, CSharpExtractor, CppExtractor, GoExtractor, JavaExtractor, KotlinExtractor,
-    PythonExtractor, ScalaExtractor, SwiftExtractor,
+    PythonExtractor, RustExtractor, ScalaExtractor, SwiftExtractor,
 };
-pub use rust_extractor::RustExtractor;
 pub use svelte_extractor::SvelteExtractor;
 pub use typescript_extractor::{
     TypeScriptExtractor, TypeScriptModuleReferenceKind, is_test_framework_call_signature,

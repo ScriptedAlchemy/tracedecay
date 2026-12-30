@@ -1,0 +1,413 @@
+namespace engine
+
+priv struct RsCallRef {
+    site: TSNode
+    kind: u32
+    name: str
+    count: Option<u32>
+}
+
+@derive(Copy)
+priv struct RsShadow {
+    start: u64
+    end: u64
+}
+
+priv struct RsCallScan {
+    refs: Vec<RsCallRef>
+    shadows: Map<str, Vec<RsShadow>>
+    blocks: Vec<TSNode>
+    macros: Set<u64>
+}
+
+priv struct RsUseScope {
+    start: u64
+    end: u64
+    paths: Map<str, Option<str>>
+    globs: Vec<str>
+    shape: u32
+}
+
+priv fn rs_glob_exempt(head: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    match head {
+        "crate" | "self" | "super" | "Self" | "std" | "core" | "alloc" | "Some" | "None" |
+        "Ok" | "Err" | "Box" | "Vec" | "String" | "Option" | "Result" | "Default" | "drop" |
+        "bool" | "char" | "str" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" |
+        "i16" | "i32" | "i64" | "i128" | "isize" | "f32" | "f64" => true,
+        _ => false,
+    }
+}
+
+priv fn rs_external_path(ctx: RsContext, tree: u64, path: str, depth: u64) -> Option<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    let normalized = path.clone()
+    if depth != 0 {
+        if path == "self" || path.starts_with("self::") { return .None }
+        if path == "super" || path.starts_with("super::") {
+            let prefix = "super::"
+            let at: u64 = 0
+            while token_starts(path, at, path.len(), prefix) { at += prefix.len() }
+            let supers = at / prefix.len()
+            if supers < depth || path[at..path.len()] == "super" { return .None }
+            normalized = if supers == depth { "self::${path[at..path.len()]}" }
+                         else { path[depth * prefix.len()..path.len()].clone() }
+        }
+    }
+    let split = std.bytes.find(normalized, 0, normalized.len(), "::")
+    let head: view str = normalized[0..split]
+    if head == "self" || (head == "crate" && ctx.crate_root) {
+        if split == normalized.len() { return .None }
+        let end = std.bytes.find(normalized, split + 2, normalized.len(), "::")
+        let .Some(files) = ctx.files.get_view(tree) else { return .None }
+        if !files.contains(normalized[split + 2..end]) { return .None }
+    }
+    .Some(move normalized)
+}
+
+priv fn rs_use_scope(s: ItemSink, source: [u8], ctx: RsContext, container: TSNode,
+                     depth: u64, shape: u32, mut scopes: Vec<RsUseScope>)
+needs { SyntaxWalkTree, ItemOutput } {
+    let paths = Map.new<str, Option<str>>()
+    let globs = Vec.new<str>()
+    for child in item_children(s, container) {
+        if !recovery_kind(child, "use_declaration") { continue }
+        let argument = cpp_field(child, "argument")
+        if argument.id == 0 { continue }
+        for binding in rs_bindings(s, source, argument, ctx) {
+            if binding.glob {
+                let .Some(module) = rs_external_path(ctx, container.tree, binding.module, depth) else { continue }
+                let end = std.bytes.find(module, 0, module.len(), "::")
+                let project = match module[0..end] {
+                    "crate" | "self" | "super" => true,
+                    _ => false,
+                }
+                if project { globs.push(move module) }
+            } else {
+                let full = "${binding.module}::${binding.imported}"
+                let path = rs_external_path(ctx, container.tree, full, depth)
+                paths.insert(binding.local.clone(), move path)
+            }
+        }
+    }
+    if !paths.is_empty() || !globs.is_empty() {
+        scopes.push(RsUseScope { start: cpp_start(container), end: cpp_end(container),
+                                 paths: move paths, globs: move globs, shape })
+    }
+}
+
+priv fn rs_scoped_ref(s: ItemSink, ctx: RsContext, scan: RsCallScan, scopes: Vec<RsUseScope>,
+                      depth: u64, reference: RsCallRef) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let at = cpp_start(reference.site)
+    let call = reference.kind == IT_CALL
+    let name = reference.name.clone()
+    if call {
+        if scan.shadows.get_view_str(name) is .Some(ranges) {
+            for span in ranges {
+                if span.start <= at && at < span.end { return true }
+            }
+        }
+    }
+    if name.contains(".") || (scopes.is_empty() && !name.contains("::")) {
+        return rs_ref(s, reference.site, reference.kind, name, reference.count, 0)
+    }
+    let end = std.bytes.find(name, 0, name.len(), "::")
+    let head = name[0..end].clone()
+    let relative = call && end < name.len() &&
+        (head == "self" || head == "super" || head == "crate") &&
+        rs_external_path(ctx, reference.site.tree, name, depth).is_none()
+    let candidate = call && !scan.macros.contains(at) && !rs_glob_exempt(head) &&
+        ctx.roots.lookup_str(head).is_none()
+    let qualified: str = name.clone()
+    let shape: u32 = 0
+    let i = scopes.len()
+    while i > 0 {
+        i -= 1
+        if at < scopes[i].start || at >= scopes[i].end { continue }
+        if scopes[i].paths.get_view_str(head) is .Some(binding) {
+            if binding is .Some(path) { qualified = "${path}${name[end..name.len()]}" }
+            break
+        }
+        if candidate && !scopes[i].globs.is_empty() {
+            if scopes[i].globs.len() == 1 { qualified = "${scopes[i].globs[0]}::$name" }
+            shape = scopes[i].shape
+            break
+        }
+    }
+    if relative {
+        let segments = qualified.split("::")
+        if segments.len() > 1 { qualified = segments[segments.len() - 1].clone() }
+    }
+    rs_ref(s, reference.site, reference.kind, qualified, reference.count, shape)
+}
+
+priv fn rs_shadow(s: ItemSink, source: [u8], root: TSNode, node: TSNode, parent: TSNode,
+                  kind: str, mut shadows: Map<str, Vec<RsShadow>>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let scope = node
+    let start: u64 = 0
+    let field = match kind {
+        "parameter" => {
+            scope = cpp_parent(parent)
+            if scope.id != root.id && !recovery_kind(scope, "function_item") { return true }
+            start = cpp_start(scope)
+            "pattern"
+        },
+        "function_item" => {
+            scope = parent
+            start = cpp_start(parent)
+            "name"
+        },
+        "let_declaration" => {
+            scope = parent
+            start = cpp_end(node)
+            "pattern"
+        },
+        "for_expression" => {
+            let body = cpp_field(node, "body")
+            start = if body.id != 0 { cpp_start(body) } else { cpp_start(node) }
+            "pattern"
+        },
+        "closure_expression" => {
+            start = cpp_start(node)
+            "parameters"
+        },
+        _ => return true,
+    }
+    let pattern = cpp_field(node, field)
+    if pattern.id == 0 { return true }
+    ItemOutput.reset(s.cursor, move pattern)
+    let names = Set.new<str>()
+    if !item_binding_pattern(s.cursor, source, mut names) { return false }
+    for name in names.items_view() {
+        let existing = shadows.remove(name)
+        let spans = match move existing {
+            .Some(previous) => previous,
+            .None => Vec.new<RsShadow>(),
+        }
+        spans.push(RsShadow { start, end: cpp_end(scope) })
+        shadows.insert(name.clone(), move spans)
+    }
+    true
+}
+
+priv fn rs_argument_count(s: ItemSink, call: TSNode) -> Option<u32>
+needs { SyntaxWalkTree, ItemOutput } {
+    let args = cpp_field(call, "arguments")
+    if args.id == 0 || cpp_damaged(args) { return .None }
+    let count: u32 = 0
+    for child in item_children(s, args) {
+        let named = child
+        let extra = child
+        if SyntaxWalkTree.node_named(move named) && !SyntaxWalkTree.node_extra(move extra) {
+            count += 1
+        }
+    }
+    .Some(count)
+}
+
+priv struct RsCallee {
+    name: str
+    site: TSNode
+}
+
+priv fn rs_callee_path(source: [u8], callee: TSNode, self_ty: str) -> Option<RsCallee>
+needs { SyntaxWalkTree, ItemOutput } {
+    let pending = Vec.new<TSNode>()
+    let current = callee
+    let path = ""
+    while current.id != 0 {
+        match complexity_child_kind(current) {
+            "generic_function" => current = cpp_field(current, "function"),
+            "generic_type" => current = cpp_field(current, "type"),
+            "scoped_identifier" | "scoped_type_identifier" => {
+                pending.push(cpp_field(current, "name"))
+                current = cpp_field(current, "path")
+            },
+            "identifier" | "type_identifier" | "self" | "super" | "crate" => {
+                let segment = cpp_text(source, current)
+                if segment == "Self" {
+                    if self_ty.is_empty() { return .None }
+                    path.push(self_ty)
+                } else { path.push(segment) }
+                if pending.is_empty() { return .Some(RsCallee { name: move path, site: current }) }
+                path.push("::")
+                current = pending.pop() catch { std.NotFound { .. } => return .None, }
+            },
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+priv fn rs_expression(s: ItemSink, source: [u8], call: TSNode, self_ty: str, receivers: RsReceivers,
+                      nested: bool, mut refs: Vec<RsCallRef>) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let callee = cpp_field(call, "function")
+    if callee.id == 0 || cpp_damaged(callee) || cpp_missing(callee) {
+        return rs_incomplete_call(s, call)
+    }
+    let member = callee
+    if recovery_kind(callee, "generic_function") {
+        let inner = cpp_field(callee, "function")
+        if inner.id != 0 { member = inner }
+    }
+    let value = cpp_field(member, "value")
+    let field = cpp_field(member, "field")
+    let target = if recovery_kind(member, "field_expression") && value.id != 0 &&
+                    recovery_kind(field, "field_identifier") {
+        RsCallee { name: item_member_name(source, value, cpp_text(source, field)), site: field }
+    } else {
+        let path = rs_callee_path(source, callee, self_ty)
+        match move path {
+            .Some(resolved) => resolved,
+            .None => RsCallee { name: cpp_text(source, callee), site: call },
+        }
+    }
+    let count = rs_argument_count(s, call)
+    refs.push(RsCallRef { site: target.site, kind: IT_CALL, name: target.name.clone(), count })
+    if rs_callee_path(source, cpp_field(member, "path"), self_ty) is .Some(owner) {
+        refs.push(RsCallRef { site: owner.site, kind: IT_TYPE_OF, name: owner.name.clone(), count: .None })
+    }
+    if !nested {
+        let .Some(typed) = rs_typed_method(source, member, receivers) else { return true }
+        refs.push(RsCallRef { site: target.site, kind: IT_CALL, name: move typed, count })
+    }
+    true
+}
+
+priv fn rs_token_callee(source: [u8], children: Vec<TSNode>, index: u64) -> RsCallee
+needs { SyntaxWalkTree, ItemOutput } {
+    let first = index
+    while first >= 2 && recovery_kind(children[first - 1], "::") {
+        match complexity_child_kind(children[first - 2]) {
+            "identifier" | "self" | "super" | "crate" => first -= 2,
+            _ => break,
+        }
+    }
+    let name = cpp_text(source, children[first])
+    if first < index {
+        let next = first + 2
+        while next <= index {
+            name.push("::")
+            name.push(cpp_text(source, children[next]))
+            next += 2
+        }
+    } else if index >= 2 && recovery_kind(children[index - 1], ".") {
+        name = "${cpp_text(source, children[index - 2])}.$name"
+    }
+    RsCallee { site: children[first], name: move name }
+}
+
+priv enum RsCallStep {
+    Visit(TSNode, TSNode, bool),
+    Token(RsCallee),
+}
+
+priv fn rs_scan_calls(s: ItemSink, source: [u8], root: TSNode, self_ty: str, receivers: RsReceivers,
+                      function: bool) -> Option<RsCallScan> needs { SyntaxWalkTree, ItemOutput } {
+    if root.id == 0 { return .None }
+    let scan = RsCallScan {
+        refs: Vec.new<RsCallRef>(), shadows: Map.new<str, Vec<RsShadow>>(),
+        blocks: Vec.new<TSNode>(), macros: Set.new<u64>(),
+    }
+    let pending = Vec.new<RsCallStep>()
+    pending.push(.Visit(root, root, false))
+    while !pending.is_empty() {
+        let step = pending.pop() catch { std.NotFound { .. } => return .None, }
+        match move step {
+            .Token(target) => {
+                scan.refs.push(RsCallRef { site: target.site, kind: IT_CALL,
+                                           name: target.name.clone(), count: .None })
+            },
+            .Visit(node, parent, nested) => {
+                let kind = complexity_child_kind(node)
+                if function && node.id != root.id &&
+                   !rs_shadow(s, source, root, node, parent, kind, mut scan.shadows) { return .None }
+                match kind {
+                    "call_expression" => {
+                        if !rs_expression(s, source, node, self_ty, receivers, nested, mut scan.refs) {
+                            return .None
+                        }
+                    },
+                    "macro_invocation" => {
+                        if function && !nested { scan.macros.insert(cpp_start(node)) }
+                        if !recovery_kind(parent, "token_tree") {
+                            let ident = cpp_field(node, "macro")
+                            let name = if ident.id == 0 {
+                                let start = cpp_start(node)
+                                let end = std.bytes.find_byte(source, start, cpp_end(node), '!')
+                                item_trim_bytes(source[start..end])
+                            } else { cpp_text(source, ident) }
+                            scan.refs.push(RsCallRef { site: node, kind: IT_CALL,
+                                                       name: move name, count: .None })
+                        }
+                    },
+                    _ => (),
+                }
+                if cpp_count(node) == 0 { continue }
+                let children = item_children(s, node)
+                let inner = nested || (kind == "function_item" && node.id != root.id)
+                let block = function && !nested && kind == "block"
+                let i = children.len()
+                while i > 0 {
+                    i -= 1
+                    let child = children[i]
+                    if kind == "token_tree" {
+                        if recovery_kind(child, "token_tree") || recovery_kind(child, "macro_invocation") {
+                            pending.push(.Visit(child, node, true))
+                        } else if i + 1 < children.len() && recovery_kind(child, "identifier") &&
+                                  recovery_kind(children[i + 1], "token_tree") {
+                            pending.push(.Token(rs_token_callee(source, children, i)))
+                        }
+                    } else {
+                        if block && recovery_kind(child, "use_declaration") {
+                            scan.blocks.push(node)
+                            block = false
+                        }
+                        if cpp_count(child) != 0 || recovery_kind(child, "call_expression") ||
+                           recovery_kind(child, "macro_invocation") {
+                            pending.push(.Visit(child, node, inner))
+                        }
+                    }
+                }
+            },
+        }
+    }
+    .Some(move scan)
+}
+
+priv fn rs_unscoped_refs(s: ItemSink, scan: RsCallScan) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    for reference in scan.refs {
+        if !rs_ref(s, reference.site, reference.kind, reference.name, reference.count, 0) { return false }
+    }
+    true
+}
+
+priv fn rs_token_calls(s: ItemSink, source: [u8], body: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let .Some(scan) = rs_scan_calls(s, source, body, "", rs_empty_receivers(), false) else { return false }
+    rs_unscoped_refs(s, scan)
+}
+
+priv fn rs_calls(s: ItemSink, source: [u8], node: TSNode, ctx: RsContext, frame: RsFrame,
+                 function: bool) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let receivers = if function { rs_receivers(s, source, node, frame.self_ty) } else { rs_empty_receivers() }
+    let .Some(scan) = rs_scan_calls(s, source, node, frame.self_ty, receivers, function) else { return false }
+    if !function || scan.refs.is_empty() { return rs_unscoped_refs(s, scan) }
+    let ancestor = cpp_parent(node)
+    let depth: u64 = 0
+    let scopes = Vec.new<RsUseScope>()
+    let body: Option<TSNode> = .None
+    while ancestor.id != 0 {
+        if recovery_kind(ancestor, "mod_item") {
+            if depth == 0 { body = .Some(cpp_field(ancestor, "body")) }
+            depth += 1
+        }
+        ancestor = cpp_parent(ancestor)
+    }
+    if body is .Some(module) { rs_use_scope(s, source, ctx, module, depth, 2, mut scopes) }
+    for block in scan.blocks { rs_use_scope(s, source, ctx, block, depth, 1, mut scopes) }
+    for reference in scan.refs {
+        if !rs_scoped_ref(s, ctx, scan, scopes, depth, reference) { return false }
+    }
+    true
+}

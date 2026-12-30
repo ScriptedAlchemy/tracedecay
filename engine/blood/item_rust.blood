@@ -1,0 +1,211 @@
+namespace engine
+
+priv struct RsContext {
+    // The last declaration anchors imports, but any file module under cfg
+    // can take a relative call outside the current tree.
+    roots: Map<str, TSNode>
+    files: Map<u64, Set<str>>
+    crate_root: bool
+    bodies: Map<u64, RsBody>
+}
+
+priv struct RsFrame {
+    path: str
+    self_ty: str
+    method: bool
+    trait_visibility: Option<u32>
+}
+
+priv struct RsBinding {
+    site: TSNode
+    module: str
+    imported: str
+    local: str
+    glob: bool
+}
+
+priv fn rs_join(prefix: str, name: str) -> str {
+    if prefix.is_empty() { name.clone() } else { "${prefix}::${name}" }
+}
+
+priv fn rs_declare(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32,
+                   name: str, signature: str, doc: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    if kind == IT_FUNCTION || kind == IT_METHOD {
+        return item_measured(s, source, node, kind, flags | IT_RS_ATTRS, name, signature, doc, node, 1)
+    }
+    ItemOutput.send(s.emit, s.context, kind, flags | IT_RS_ATTRS, rs_attrs(node), [node],
+                    name, signature, doc, "", []) == 1
+}
+
+priv fn rs_ref(s: ItemSink, site: TSNode, kind: u32, name: str, count: Option<u32>, shape: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let flags = if shape == 1 { IT_BLOCK_GLOB } else if shape == 2 { IT_MODULE_GLOB } else { 0u32 }
+    if count is .Some(n) {
+        return kind == IT_CALL && ItemOutput.send(s.emit, s.context, IT_COUNTED_CALL, flags, n,
+                                                 [site], name, "", "", "", []) == 1
+    }
+    item_emit(s, site, kind, flags | IT_RAW, name, "", "")
+}
+
+priv fn rs_import(s: ItemSink, binding: RsBinding, visibility: u32, restricted: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let kind = if binding.glob { IT_IMPORT_GLOB } else { IT_IMPORT_NAMED }
+    item_qualified(s, binding.site, kind, visibility, binding.module, binding.imported,
+                   binding.local, restricted)
+}
+
+priv fn rs_module_use(s: ItemSink, site: TSNode, declaration: TSNode, module_name: str, local: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_spanned(s, site, declaration, IT_RS_USE, 0, local, module_name, "")
+}
+
+priv fn rs_annotation(s: ItemSink, source: [u8], node: TSNode, name: str, signature: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if cpp_end(node) > source.len() { return false }
+    ItemOutput.send(s.emit, s.context, IT_RS_ANNOTATION, IT_RS_ATTRS, rs_attrs(node), [node],
+                    name, signature, "", "", []) == 1
+}
+
+priv fn rs_arity(s: ItemSink, node: TSNode, count: u32) -> bool needs { ItemOutput } {
+    ItemOutput.send(s.emit, s.context, IT_ARITY, 0, count, [node], "", "", "", "", []) == 1
+}
+
+priv fn rs_incomplete_call(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    item_emit(s, site, IT_RS_INCOMPLETE, 0, "", "", "")
+}
+
+priv fn rs_item_list(s: ItemSink, root: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    if cpp_damaged(root) { return false }
+    for node in item_children(s, root) {
+        let named = node
+        if !SyntaxWalkTree.node_named(move named) { continue }
+        let kind = complexity_child_kind(node)
+        if kind.ends_with("_item") { continue }
+        match kind {
+            "use_declaration" | "extern_crate_declaration" | "macro_invocation" |
+            "macro_definition" | "line_comment" | "block_comment" | "empty_statement" => {},
+            _ => return false,
+        }
+    }
+    true
+}
+
+@derive(Copy)
+priv enum RsBody {
+    Empty,
+    Items(TSNode),
+    Tokens,
+    Failed,
+}
+
+priv fn rs_body(s: ItemSink, body: TSNode) -> RsBody needs { SyntaxWalkTree, ItemOutput } {
+    let count = cpp_count(body)
+    if count < 2 { return .Tokens }
+    let open = cpp_child(body, 0)
+    let close = cpp_child(body, count - 1)
+    if open.id == 0 || close.id == 0 || open.id == close.id { return .Tokens }
+    if cpp_end(open) >= cpp_start(close) { return .Empty }
+    let result = [body]
+    match ItemOutput.parse(s.parse, s.context, [open, close], mut result) {
+        1 => {
+            if rs_item_list(s, result[0]) { return .Items(result[0]) }
+            ItemOutput.reset(s.cursor, move body)
+            if !item_emit(s, result[0], IT_RS_DISCARD, 0, "", "", "") { return .Failed }
+            .Tokens
+        },
+        2 => .Tokens,
+        _ => .Failed,
+    }
+}
+
+// Imports can precede a module declaration, including one inside an item macro.
+// Share the parse with the main visitor, even when the body contains only tokens.
+priv fn rs_roots(s: ItemSink, source: [u8], root: TSNode, mut ctx: RsContext, anchors: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let files = Set.new<str>()
+    for node in item_children(s, root) {
+        if recovery_kind(node, "mod_item") {
+            let name = cpp_field(node, "name")
+            if name.id == 0 { continue }
+            let key = cpp_text(source, name)
+            if cpp_field(node, "body").id == 0 { files.insert(key.clone()) }
+            if anchors { ctx.roots.insert(move key, node) }
+        } else if anchors && recovery_kind(node, "macro_invocation") {
+            let body = item_find_child(s, node, ["token_tree"])
+            if body.id == 0 { continue }
+            let parsed = rs_body(s, body)
+            match parsed {
+                .Failed => return false,
+                .Items(inner) => if !rs_roots(s, source, inner, mut ctx, true) { return false },
+                _ => {},
+            }
+            ctx.bodies.insert(body.id, move parsed)
+        }
+    }
+    ctx.files.insert(root.tree, move files)
+    true
+}
+
+priv fn rs_macro(s: ItemSink, source: [u8], node: TSNode, mut ctx: RsContext, frame: RsFrame) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let target = cpp_field(node, "macro")
+    let name = if target.id != 0 { cpp_text(source, target) } else {
+        let start = cpp_start(node)
+        item_trim_bytes(source[start..std.bytes.find(source, start, cpp_end(node), "!")])
+    }
+    if !item_emit(s, node, IT_CALL, IT_RAW | IT_PARENT, name, "", "") { return false }
+    let body = item_find_child(s, node, ["token_tree"])
+    if body.id == 0 { return true }
+    let parsed = if ctx.bodies.lookup(body.id) is .Some(cached) { cached } else { rs_body(s, body) }
+    match parsed {
+        .Failed => false,
+        .Empty => true,
+        .Items(inner) => {
+            if ctx.files.get_view(inner.tree).is_none() && !rs_roots(s, source, inner, mut ctx, false) {
+                return false
+            }
+            rs_children(s, source, inner, mut ctx, frame)
+        },
+        .Tokens => {
+            let label = "$name!"
+            rs_declare(s, source, node, IT_MACRO_INVOCATION, IT_SIGNATURE | IT_PRIVATE,
+                       label, label, "") && rs_token_calls(s, source, body)
+        },
+    }
+}
+
+priv fn rs_visit(s: ItemSink, source: [u8], root: TSNode, mut ctx: RsContext, frame: RsFrame) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let pending = Vec.new<TSNode>()
+    pending.push(root)
+    loop {
+        let node = pending.pop() catch { std.NotFound { .. } => break, }
+        match complexity_child_kind(node) {
+            "function_item" | "function_signature_item" | "struct_item" | "enum_item" |
+            "trait_item" | "impl_item" | "const_item" | "static_item" | "type_item" | "mod_item" => {
+                if !rs_declaration(s, source, node, mut ctx, frame) { return false }
+            },
+            "use_declaration" => if !rs_use(s, source, node, ctx) { return false },
+            "macro_invocation" => if !rs_macro(s, source, node, mut ctx, frame) { return false },
+            _ => {
+                if cpp_count(node) == 0 { continue }
+                let children = item_children(s, node)
+                let i = children.len()
+                while i > 0 {
+                    i -= 1
+                    let child = children[i]
+                    if cpp_count(child) != 0 { pending.push(child) }
+                }
+            },
+        }
+    }
+    true
+}
+
+priv fn rs_children(s: ItemSink, source: [u8], container: TSNode, mut ctx: RsContext, frame: RsFrame) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for child in item_children(s, container) {
+        if !rs_visit(s, source, child, mut ctx, frame) { return false }
+    }
+    true
+}

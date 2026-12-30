@@ -1,0 +1,128 @@
+namespace engine
+
+priv fn rs_visibility(s: ItemSink, source: [u8], node: TSNode) -> u32
+needs { SyntaxWalkTree, ItemOutput } {
+    let modifier = item_find_child(s, node, ["visibility_modifier"])
+    if modifier.id == 0 { return IT_PRIVATE }
+    let text = cpp_text(source, modifier)
+    if text.contains("crate") { return IT_PUB_CRATE }
+    if text.contains("super") { return IT_PUB_SUPER }
+    0
+}
+
+priv fn rs_previous_metadata(node: TSNode) -> Option<TSNode> needs { SyntaxWalkTree, ItemOutput } {
+    let prev = item_prev_named(node)
+    if prev.id == 0 { return .None }
+    match complexity_child_kind(prev) {
+        "attribute_item" | "line_comment" | "block_comment" => .Some(prev),
+        _ => .None,
+    }
+}
+
+priv fn rs_attrs(node: TSNode) -> u32 needs { SyntaxWalkTree, ItemOutput } {
+    let first = node
+    loop {
+        let .Some(prev) = rs_previous_metadata(first) else { break }
+        first = prev
+    }
+    SyntaxWalkTree.node_start_point(move first).row
+}
+
+priv fn rs_clean_comment(text: str) -> str needs { SyntaxWalkTree, ItemOutput } {
+    if text.starts_with("//") {
+        let start: u64 = if text.starts_with("///") || text.starts_with("//!") { 3 } else { 2 }
+        if start < text.len() && text.byte(start) == ' ' { start += 1 }
+        return text[start..text.len()].clone()
+    }
+    if text.len() < 4 || !text.starts_with("/*") || !text.ends_with("*/") { return text.clone() }
+    let cleaned = ""
+    for raw in text[2..text.len() - 2].lines() {
+        let line = item_trim(raw)
+        let start: u64 = if line.starts_with("* ") { 2 } else if line.starts_with("*") { 1 } else { 0 }
+        cleaned.push(line[start..line.len()])
+        cleaned.push("\n")
+    }
+    item_trim(cleaned)
+}
+
+priv fn rs_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree, ItemOutput } {
+    let comments = Vec.new<str>()
+    let current = node
+    loop {
+        let .Some(prev) = rs_previous_metadata(current) else { break }
+        current = prev
+        if recovery_kind(prev, "attribute_item") { continue }
+        let text = item_trim_bytes(source[cpp_start(prev)..cpp_end(prev)])
+        comments.push(rs_clean_comment(text))
+    }
+    if comments.is_empty() { return .None }
+    let doc = ""
+    for i in 0..comments.len() {
+        if i != 0 { doc.push("\n") }
+        doc.push(comments[comments.len() - 1 - i])
+    }
+    let trimmed = item_trim(doc)
+    if trimmed.is_empty() { .None } else { .Some(move trimmed) }
+}
+
+priv fn rs_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let current = node
+    loop {
+        let .Some(prev) = rs_previous_metadata(current) else { return true }
+        current = prev
+        if !recovery_kind(prev, "attribute_item") { continue }
+        let signature = item_trim_bytes(source[cpp_start(prev)..cpp_end(prev)])
+        if signature.contains("derive") { continue }
+        let closed = signature.ends_with("]")
+        let start: u64 = if closed && signature.starts_with("#[") { 2 } else { 0 }
+        let end = if closed { signature.len() - 1 } else { signature.len() }
+        let stop = std.bytes.find_byte(signature, start, end, '(')
+        let name = item_trim(signature[start..stop])
+        if !rs_annotation(s, source, prev, name, signature) { return false }
+    }
+}
+
+priv fn rs_derives(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let current = node
+    loop {
+        let .Some(prev) = rs_previous_metadata(current) else { return true }
+        current = prev
+        if !recovery_kind(prev, "attribute_item") { continue }
+        let text = cpp_text(source, prev)
+        let offset = std.bytes.find(text, 0, text.len(), "derive(")
+        if offset == text.len() { continue }
+        let start = offset + 7
+        let end = std.bytes.find_byte(text, start, text.len(), ')')
+        if end == text.len() { continue }
+        while start < end {
+            let stop = std.bytes.find_byte(text, start, end, ',')
+            let name = item_trim(text[start..stop])
+            if !name.is_empty() && !rs_ref(s, prev, IT_DERIVES, name, .None, 0) { return false }
+            start = stop + 1
+        }
+    }
+}
+
+priv fn rs_type_refs(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 { return true }
+    let root = node
+    ItemOutput.reset(s.cursor, move root)
+    loop {
+        let site = SyntaxWalkTree.current_node(s.cursor)
+        let tag = complexity_child_kind(site)
+        let scoped = tag == "scoped_type_identifier"
+        if scoped || tag == "type_identifier" || tag == "primitive_type" {
+            let name = std.text.from_utf8_slice(source[cpp_start(site)..cpp_end(site)]) ?? "<invalid utf8>"
+            if !rs_ref(s, site, kind, name, .None, 0) { return false }
+        }
+        if !scoped && SyntaxWalkTree.first_child(s.cursor) { continue }
+        if site.id == node.id { return true }
+        while !SyntaxWalkTree.next_sibling(s.cursor) {
+            if !SyntaxWalkTree.parent(s.cursor) { return false }
+            if SyntaxWalkTree.current_node(s.cursor).id == node.id { return true }
+        }
+    }
+}

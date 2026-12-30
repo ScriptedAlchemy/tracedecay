@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -7,7 +8,7 @@ use std::time::Instant;
 use thiserror::Error;
 use tracedecay_domain::{SourceSpan, bounded_call_name, generate_node_id};
 use tree_sitter::ffi::{TSNode, TSTree, TSTreeCursor};
-use tree_sitter::{Node as TsNode, Tree, TreeCursor};
+use tree_sitter::{Node as TsNode, Range, Tree, TreeCursor};
 
 use crate::LanguageExtractor;
 use crate::common::{
@@ -18,14 +19,15 @@ use crate::extraction_artifact::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
     ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedSchemaFactV1,
     ExtractionArtifactV1, GoMethodSetRowV1, GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1,
-    ImportBindingV1, ImportNamespaceV1, SchemaEvidenceIssueV1, SchemaEvidenceLanguageV1,
-    SchemaEvidenceStatusV1, SqlSchemaActionV1, SqlSchemaObjectKindV1,
+    ImportBindingV1, ImportNamespaceV1, ImportReexportScopeV1, SchemaEvidenceIssueV1,
+    SchemaEvidenceLanguageV1, SchemaEvidenceStatusV1, SqlSchemaActionV1, SqlSchemaObjectKindV1,
 };
+use crate::incremental::{ParseGrammar, native};
 use crate::parsed_extraction::{
     ParsedExtractionArtifactV1, ParsedExtractionResetReason, ParsedExtractionScope,
     ParsedTraversalMetrics,
 };
-use crate::types::{Edge, EdgeKind, NodeKind, Visibility};
+use crate::types::{Edge, EdgeKind, NodeKind, UnmodeledImportShapeV1, Visibility};
 
 const IT_FUNCTION: u32 = 1;
 const IT_STRUCT: u32 = 2;
@@ -129,6 +131,17 @@ const IT_GO_METHOD: u32 = 95;
 const IT_GO_PROMOTES: u32 = 96;
 const IT_GO_EMBEDS: u32 = 97;
 const IT_GO_TYPE_LIMIT: u32 = 98;
+const IT_TYPE_OF: u32 = 99;
+const IT_RETURNS: u32 = 100;
+const IT_DERIVES: u32 = 101;
+const IT_RS_USE: u32 = 102;
+const IT_RS_ANNOTATION: u32 = 103;
+const IT_MACRO_INVOCATION: u32 = 104;
+const IT_RS_INCOMPLETE: u32 = 105;
+const IT_RS_DISCARD: u32 = 106;
+const IT_RS_ATTRS: u32 = 33554432;
+const IT_BLOCK_GLOB: u32 = 67108864;
+const IT_MODULE_GLOB: u32 = 134217728;
 const IT_PARENT_ID: u32 = 8388608;
 const IT_END_LINE: u32 = 16777216;
 const IT_VALUE: u32 = 2097152;
@@ -168,6 +181,7 @@ unsafe extern "C" {
         budget: u64,
         context: *mut c_void,
         properties: extern "C" fn(u32) -> u32,
+        parse: unsafe extern "C" fn(*mut c_void, *const TSNode, usize, *mut TSNode, usize) -> u32,
         emit: unsafe extern "C" fn(
             *mut c_void,
             u32,
@@ -211,6 +225,7 @@ enum ItemError {
 
 fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
     Ok(match kind {
+        IT_MACRO_INVOCATION => NodeKind::MacroInvocation,
         IT_PROTO_MESSAGE => NodeKind::ProtoMessage,
         IT_PROTO_SERVICE => NodeKind::ProtoService,
         IT_PROTO_RPC => NodeKind::ProtoRpc,
@@ -456,12 +471,17 @@ struct Sink<'a, 's> {
     evidence: &'a mut Evidence,
     state: &'a mut ExtractionState<'s>,
     tree: *const TSTree,
+    embedded: HashMap<*const TSTree, Tree>,
     dialect: u32,
     latest: Option<usize>,
     failure: Option<ItemError>,
 }
 
 impl Sink<'_, '_> {
+    fn owns(&self, site: &TSNode) -> bool {
+        !site.id.is_null() && (site.tree == self.tree || self.embedded.contains_key(&site.tree))
+    }
+
     fn record(
         &mut self,
         kind: u32,
@@ -481,6 +501,24 @@ impl Sink<'_, '_> {
         }
         let state = &mut *self.state;
         let latest = self.latest.and_then(|index| state.nodes.get(index));
+        if kind == IT_RS_INCOMPLETE {
+            if state.errors.is_empty() {
+                state.errors.push("incomplete Rust call target".to_owned());
+            }
+            return Ok(());
+        }
+        if kind == IT_RS_USE {
+            let declaration = span.ok_or(ItemError::Invalid("missing module declaration"))?;
+            let id = local_node_id(
+                &state.file_path,
+                self.source.as_bytes(),
+                &NodeKind::Module,
+                signature,
+                declaration,
+            );
+            state.push_reference(&id, name, EdgeKind::Uses, site);
+            return Ok(());
+        }
         if kind == IT_GO_MANIFEST {
             let mut node = state.declaration(NodeKind::Module, name, site);
             node.id = generate_node_id(&state.file_path, &node.kind, name, flags);
@@ -522,6 +560,7 @@ impl Sink<'_, '_> {
             IT_IMPORT_NAMED | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT | IT_IMPORT_NAMESPACE
         ) {
             let (language, namespace) = match (self.dialect, kind, flags) {
+                (46, IT_IMPORT_NAMED | IT_IMPORT_GLOB, 0..=5) => ("rust", ImportNamespaceV1::Value),
                 (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, 0) => ("java", ImportNamespaceV1::Type),
                 (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, IT_VALUE) => {
                     ("java", ImportNamespaceV1::Value)
@@ -551,7 +590,22 @@ impl Sink<'_, '_> {
                 namespace,
                 site,
             ) {
-                Ok(row) => self.evidence.imports.push(row),
+                Ok(mut row) => {
+                    if self.dialect == 46 {
+                        row.is_public = flags == 1;
+                        row.reexport_scope = match flags {
+                            0 | 1 => None,
+                            2 => Some(ImportReexportScopeV1::Crate),
+                            3 => Some(ImportReexportScopeV1::Super),
+                            4 => Some(ImportReexportScopeV1::SelfModule),
+                            5 if !suffix.is_empty() => {
+                                Some(ImportReexportScopeV1::Module(suffix.to_owned()))
+                            }
+                            _ => return Err(ItemError::Invalid("Rust import visibility")),
+                        };
+                    }
+                    self.evidence.imports.push(row);
+                }
                 Err(error) => state.errors.push(error),
             }
             return Ok(());
@@ -614,7 +668,11 @@ impl Sink<'_, '_> {
             let owner = latest.ok_or(ItemError::Invalid("arity without a declaration"))?;
             if !matches!(
                 owner.kind,
-                NodeKind::Method | NodeKind::AbstractMethod | NodeKind::Constructor
+                NodeKind::Function
+                    | NodeKind::Struct
+                    | NodeKind::Method
+                    | NodeKind::AbstractMethod
+                    | NodeKind::Constructor
             ) || !matches!(flags, 0 | IT_VARIADIC)
             {
                 return Err(ItemError::Invalid("callable arity"));
@@ -630,9 +688,8 @@ impl Sink<'_, '_> {
         }
         if kind == IT_OPEN {
             let owner = latest.ok_or(ItemError::Invalid("scope without a declaration"))?;
-            state
-                .node_stack
-                .push((owner.name.clone(), owner.id.clone()));
+            let scope = if name.is_empty() { &owner.name } else { name };
+            state.node_stack.push((scope.to_owned(), owner.id.clone()));
             return Ok(());
         }
         if kind == IT_ANNOTATION {
@@ -643,7 +700,11 @@ impl Sink<'_, '_> {
         }
         if matches!(
             kind,
-            IT_ATTRIBUTE | IT_LOOSE_ATTRIBUTE | IT_DECORATOR | IT_LOOSE_DECORATOR
+            IT_ATTRIBUTE
+                | IT_LOOSE_ATTRIBUTE
+                | IT_DECORATOR
+                | IT_LOOSE_DECORATOR
+                | IT_RS_ANNOTATION
         ) {
             let decorator = matches!(kind, IT_DECORATOR | IT_LOOSE_DECORATOR);
             let usage_kind = if decorator {
@@ -659,7 +720,7 @@ impl Sink<'_, '_> {
             usage.signature = Some(signature.to_owned());
             let target = if kind == IT_LOOSE_DECORATOR {
                 None
-            } else if matches!(kind, IT_ATTRIBUTE | IT_DECORATOR) {
+            } else if matches!(kind, IT_ATTRIBUTE | IT_DECORATOR | IT_RS_ANNOTATION) {
                 Some(
                     latest
                         .ok_or(ItemError::Invalid("attribute without a declaration"))?
@@ -681,6 +742,11 @@ impl Sink<'_, '_> {
                     _ => return Err(ItemError::Invalid("attribute target")),
                 }
             };
+            if kind == IT_RS_ANNOTATION {
+                usage.visibility = Visibility::Private;
+                usage.attrs_start_line = detail;
+                state.push_reference(&usage.id, name, EdgeKind::Annotates, site);
+            }
             if let Some(target) = target {
                 state.edges.push(Edge {
                     source: usage.id.clone(),
@@ -712,8 +778,19 @@ impl Sink<'_, '_> {
                 | IT_USES
                 | IT_IMPLEMENTS
                 | IT_RECEIVES
+                | IT_TYPE_OF
+                | IT_RETURNS
+                | IT_DERIVES
         ) {
-            if flags & !(IT_RAW | IT_PARENT | IT_ZERO_COLUMNS | IT_OWNER_LINE) != 0 {
+            if flags
+                & !(IT_RAW
+                    | IT_PARENT
+                    | IT_ZERO_COLUMNS
+                    | IT_OWNER_LINE
+                    | IT_BLOCK_GLOB
+                    | IT_MODULE_GLOB)
+                != 0
+            {
                 return Err(ItemError::Invalid("reference flags"));
             }
             let owner = if kind == IT_INCLUDE || flags & IT_PARENT != 0 {
@@ -725,6 +802,9 @@ impl Sink<'_, '_> {
             .to_owned();
             let edge = match kind {
                 IT_INCLUDE | IT_USES => EdgeKind::Uses,
+                IT_TYPE_OF => EdgeKind::TypeOf,
+                IT_RETURNS => EdgeKind::Returns,
+                IT_DERIVES => EdgeKind::DerivesMacro,
                 IT_RECEIVES => EdgeKind::Receives,
                 IT_IMPLEMENTS => EdgeKind::Implements,
                 IT_EXTENDS => EdgeKind::Extends,
@@ -779,6 +859,17 @@ impl Sink<'_, '_> {
                 });
             }
             state.push_reference_at(owner, name, edge, line, column, argument_count);
+            if flags & (IT_BLOCK_GLOB | IT_MODULE_GLOB) != 0 {
+                let reference = state
+                    .unresolved_refs
+                    .last_mut()
+                    .ok_or(ItemError::Invalid("missing glob reference"))?;
+                reference.unmodeled_import = Some(match flags & (IT_BLOCK_GLOB | IT_MODULE_GLOB) {
+                    IT_BLOCK_GLOB => UnmodeledImportShapeV1::BlockGlob,
+                    IT_MODULE_GLOB => UnmodeledImportShapeV1::InlineModuleGlob,
+                    _ => return Err(ItemError::Invalid("conflicting glob scopes")),
+                });
+            }
             return Ok(());
         }
         let script = kind == IT_SCRIPT;
@@ -791,6 +882,7 @@ impl Sink<'_, '_> {
                 | IT_ANNOTATED
                 | IT_PARENT_ID
                 | IT_END_LINE
+                | IT_RS_ATTRS
                 | IT_SCOPE
                 | IT_SIGNATURE
                 | IT_COMMENT
@@ -830,6 +922,9 @@ impl Sink<'_, '_> {
             Some(metrics) => state.measured_declaration(kind, name, site, metrics),
             None => state.declaration(kind, name, site),
         };
+        if flags & IT_RS_ATTRS != 0 {
+            node.attrs_start_line = detail;
+        }
         node.is_async = flags & IT_ASYNC != 0;
         if flags & IT_PARENT_ID != 0 {
             node.parent_id = Some(
@@ -957,6 +1052,71 @@ unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, ItemError> {
         .map_err(|_| ItemError::Invalid("non-UTF-8 text"))
 }
 
+unsafe extern "C" fn parse_rust_body(
+    context: *mut c_void,
+    sites: *const TSNode,
+    count: usize,
+    out: *mut TSNode,
+    capacity: usize,
+) -> u32 {
+    // SAFETY: Only the synchronous document walk holds this sink and the two slices.
+    let Some(sink) = (unsafe { context.cast::<Sink<'_, '_>>().as_mut() }) else {
+        return 0;
+    };
+    if sink.failure.is_some() {
+        return 0;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if sink.dialect != 46
+            || count != 2
+            || capacity != 1
+            || sites.is_null()
+            || !sites.is_aligned()
+            || out.is_null()
+            || !out.is_aligned()
+        {
+            return Err(ItemError::Invalid("macro parse slices"));
+        }
+        // SAFETY: The visitor supplied two live delimiters in original file coordinates.
+        let sites = unsafe { std::slice::from_raw_parts(sites, count) };
+        if sites[0].tree != sites[1].tree || !sites.iter().all(|node| sink.owns(node)) {
+            return Err(ItemError::Invalid("foreign macro delimiter"));
+        }
+        // SAFETY: Both nodes belong to trees held for this document.
+        let (open, close) = unsafe { (TsNode::from_raw(sites[0]), TsNode::from_raw(sites[1])) };
+        let range = Range {
+            start_byte: open.end_byte(),
+            end_byte: close.start_byte(),
+            start_point: open.end_position(),
+            end_point: close.start_position(),
+        };
+        if range.start_byte >= range.end_byte || range.end_byte > sink.source.len() {
+            return Err(ItemError::Invalid("macro parse range"));
+        }
+        let grammar = ParseGrammar::new("rust", crate::ts_provider::rust_grammar::LANGUAGE);
+        match native::parse_embedded(grammar, sink.source.as_bytes(), range) {
+            Ok(Some(tree)) => {
+                let root = tree.root_node().into_raw();
+                sink.embedded.insert(root.tree, tree);
+                // SAFETY: The output slot is exclusive and the tree outlives both cursors.
+                unsafe { out.write(root) };
+                Ok(1)
+            }
+            Ok(None) => Ok(2),
+            Err(error) => {
+                sink.state.errors.push(error.to_string());
+                Ok(2)
+            }
+        }
+    }));
+    sink.failure = Some(match result {
+        Ok(Ok(status)) => return status,
+        Ok(Err(error)) => error,
+        Err(_) => ItemError::Panicked,
+    });
+    0
+}
+
 unsafe extern "C" fn emit(
     context: *mut c_void,
     kind: u32,
@@ -989,10 +1149,28 @@ unsafe extern "C" fn emit(
             return Err(ItemError::Invalid("site slice"));
         }
         let sites = std::slice::from_raw_parts(sites, site_count);
-        if sites.iter().any(|s| s.id.is_null() || s.tree != sink.tree) {
+        if !sites.iter().all(|site| sink.owns(site)) {
             return Err(ItemError::Invalid("foreign or missing site"));
         }
+        if kind == IT_RS_DISCARD {
+            // The scratch cursor has left this rejected body. No retained module
+            // anchor or document cursor can refer to it.
+            if sink.dialect != 46
+                || site_count != 1
+                || sink.embedded.remove(&sites[0].tree).is_none()
+            {
+                return Err(ItemError::Invalid("foreign macro body"));
+            }
+            return Ok(());
+        }
         let site = TsNode::from_raw(sites[0]);
+        if sink.dialect != 46
+            && ((IT_TYPE_OF..=IT_RS_INCOMPLETE).contains(&kind)
+                || flags & (IT_RS_ATTRS | IT_BLOCK_GLOB | IT_MODULE_GLOB) != 0
+                    && kind != IT_GO_MANIFEST)
+        {
+            return Err(ItemError::Invalid("foreign Rust event"));
+        }
         if (IT_GO_PACKAGE..=IT_GO_TYPE_LIMIT).contains(&kind) && sink.dialect != 45 {
             return Err(ItemError::Invalid("foreign Go event"));
         }
@@ -1076,7 +1254,7 @@ unsafe extern "C" fn emit(
             return Err(ItemError::Invalid("end line without module"));
         }
         if detail != 0
-            && flags & IT_END_LINE == 0
+            && flags & (IT_END_LINE | IT_RS_ATTRS) == 0
             && !matches!(
                 kind,
                 IT_ARITY | IT_COUNTED_CALL | IT_LOOSE_ATTRIBUTE | IT_FIELD_FACT | IT_SQL_CHANGE
@@ -1153,6 +1331,7 @@ fn extract_items(
         evidence: &mut evidence,
         state: &mut state,
         tree: tree.root_node().into_raw().tree,
+        embedded: HashMap::new(),
         dialect,
         latest: None,
         failure: None,
@@ -1182,6 +1361,7 @@ fn extract_items(
                 TRAVERSAL_BUDGET as u64,
                 std::ptr::from_mut(&mut sink).cast(),
                 unicode_properties,
+                parse_rust_body,
                 emit,
                 u32::from(matches!(scope, ParsedExtractionScope::FullDocument)),
                 ranges.as_ptr(),
@@ -1404,3 +1584,5 @@ item_extractor!(ProtoExtractor, 43, "Protobuf", &["proto"]);
 item_extractor!(SqlExtractor, 44, "SQL", &["sql"]);
 
 item_extractor!(GoExtractor, 45, "Go", &["go", "mod"]);
+
+item_extractor!(RustExtractor, 46, "Rust", &["rs"]);

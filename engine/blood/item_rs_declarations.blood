@@ -1,0 +1,231 @@
+namespace engine
+
+priv fn rs_first_line(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree, ItemOutput } {
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    let stop = std.bytes.find_byte(source, start, end, '\n')
+    if stop < end && stop > start && source[stop - 1] == '\r' { stop -= 1 }
+    std.text.from_utf8_slice(source[start..stop]) ?? "<invalid utf8>"
+}
+
+priv fn rs_header(source: [u8], node: TSNode, body: TSNode, function: bool) -> str
+needs { SyntaxWalkTree, ItemOutput } {
+    let start = cpp_start(node)
+    if body.id != 0 { return item_trim_bytes(source[start..cpp_start(body)]) }
+    let end = cpp_end(node)
+    let brace = std.bytes.find_byte(source, start, end, '{')
+    if brace < end { return item_trim_bytes(source[start..brace]) }
+    if !function { return item_first_line(source, node) }
+    while end > start && source[end - 1] == ';' { end -= 1 }
+    item_trim_bytes(source[start..end])
+}
+
+priv fn rs_function_arity(s: ItemSink, node: TSNode, parameters: TSNode, children: [TSNode]) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if parameters.id == 0 || cpp_damaged(parameters) { return true }
+    let count: u32 = 0
+    for child in children {
+        let named = child
+        let extra = child
+        if !SyntaxWalkTree.node_named(move named) || SyntaxWalkTree.node_extra(move extra) { continue }
+        if !recovery_kind(child, "parameter") { return true }
+        count += 1
+    }
+    rs_arity(s, node, count)
+}
+
+priv fn rs_function_refs(s: ItemSink, source: [u8], node: TSNode, ctx: RsContext, frame: RsFrame) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let parameters = cpp_field(node, "parameters")
+    let children = item_children(s, parameters)
+    if !frame.method && !rs_function_arity(s, node, parameters, children) { return false }
+    if !rs_calls(s, source, node, ctx, frame, true) || !rs_annotations(s, source, node) { return false }
+    for child in children {
+        let ty = cpp_field(child, "type")
+        if ty.id != 0 && !rs_type_refs(s, source, ty, IT_TYPE_OF) { return false }
+    }
+    let result = cpp_field(node, "return_type")
+    result.id == 0 || rs_type_refs(s, source, result, IT_RETURNS)
+}
+
+priv fn rs_tuple_arity(s: ItemSink, node: TSNode, body: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if !recovery_kind(body, "ordered_field_declaration_list") || cpp_damaged(body) { return true }
+    let root = body
+    ItemOutput.reset(s.cursor, move root)
+    let count: u32 = 0
+    if SyntaxWalkTree.first_child(s.cursor) {
+        loop {
+            if SyntaxWalkTree.current_field_name(s.cursor) is .Some(field) {
+                let key = field.to_str() catch { std.Malformed { .. } => return false, }
+                if key == "type" { count += 1 }
+            }
+            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+        }
+    }
+    rs_arity(s, node, count)
+}
+
+priv fn rs_members(s: ItemSink, source: [u8], body: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let field = kind == IT_STRUCT
+    let tag = if field { "field_declaration" } else { "enum_variant" }
+    for child in item_children(s, body) {
+        if !recovery_kind(child, tag) { continue }
+        let name = item_name(source, cpp_field(child, "name"))
+        let text = item_trim_bytes(source[cpp_start(child)..cpp_end(child)])
+        let end = text.len()
+        while end > 0 && text.byte(end - 1) == ',' { end -= 1 }
+        if field {
+            let flags = IT_SIGNATURE | rs_visibility(s, source, child)
+            end = token_trim_end(text, 0, end)
+            if !rs_declare(s, source, child, IT_FIELD, flags, name, text[0..end].clone(), "") { return false }
+            let ty = cpp_field(child, "type")
+            if ty.id != 0 && !rs_type_refs(s, source, ty, IT_TYPE_OF) { return false }
+        } else {
+            let doc = rs_doc(source, child)
+            let flags = if doc.is_some() { IT_SIGNATURE | IT_DOC } else { IT_SIGNATURE }
+            if !rs_declare(s, source, child, IT_VARIANT, flags, name, text[0..end].clone(), doc ?? "") {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn rs_supertraits(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for bound in item_children(s, cpp_field(node, "bounds")) {
+        let ty = bound
+        while recovery_kind(ty, "higher_ranked_trait_bound") { ty = cpp_field(ty, "type") }
+        if ty.id == 0 { continue }
+        let name = ty
+        match complexity_child_kind(ty) {
+            "type_identifier" => {},
+            "scoped_type_identifier" | "generic_type" => {
+                name.id = 0
+                for child in item_children(s, ty) {
+                    if recovery_kind(child, "type_identifier") { name = child }
+                }
+            },
+            _ => continue,
+        }
+        if name.id != 0 && !rs_ref(s, bound, IT_EXTENDS, cpp_text(source, name), .None, 0) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn rs_impl_owner_type_name(owner: str) -> str needs { SyntaxWalkTree, ItemOutput } {
+    if owner.starts_with("<") {
+        let depth: u64 = 0
+        for i in 1..owner.len() {
+            match owner.byte(i) {
+                '<' => { depth += 1 },
+                '>' => {
+                    if depth == 0 { break }
+                    depth -= 1
+                },
+                ' ' if depth == 0 && token_starts(owner, i, owner.len(), " as ") => {
+                    return item_trim(owner[1..i])
+                },
+                _ => {},
+            }
+        }
+    }
+    owner.clone()
+}
+
+priv fn rs_receiver_path(path: str, name: str) -> str needs { SyntaxWalkTree, ItemOutput } {
+    match name {
+        "" | "Self" | "<unknown>" | "<anonymous>" => "",
+        _ => rs_join(path, name),
+    }
+}
+
+priv fn rs_scope(s: ItemSink, source: [u8], node: TSNode, body: TSNode, mut ctx: RsContext,
+                 frame: RsFrame) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    body.id == 0 || (item_open(s, node) && rs_children(s, source, body, mut ctx, frame) && item_close(s, node))
+}
+
+priv fn rs_impl(s: ItemSink, source: [u8], node: TSNode, mut ctx: RsContext, frame: RsFrame) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let ty = cpp_field(node, "type")
+    let name = if ty.id == 0 { "<unknown>" } else { cpp_text(source, ty) }
+    let target = cpp_field(node, "trait")
+    let trait_name = cpp_text(source, target)
+    let signature = if target.id == 0 { "impl $name" } else { "impl $trait_name for $name" }
+    if !rs_declare(s, source, node, IT_IMPL, IT_SIGNATURE | IT_PRIVATE, name, signature, "") {
+        return false
+    }
+    if target.id != 0 && !rs_ref(s, node, IT_IMPLEMENTS, trait_name, .None, 0) { return false }
+    if !rs_annotations(s, source, node) { return false }
+    let owner = if target.id == 0 { name.clone() } else { "<$name as $trait_name>" }
+    let child = RsFrame {
+        path: rs_join(frame.path, owner),
+        self_ty: rs_receiver_path(frame.path, rs_impl_owner_type_name(owner)),
+        method: true,
+        trait_visibility: .None,
+    }
+    let body = cpp_field(node, "body")
+    body.id == 0 || (item_emit(s, node, IT_OPEN, 0, owner, "", "") &&
+                     rs_children(s, source, body, mut ctx, child) && item_close(s, node))
+}
+
+priv fn rs_declaration(s: ItemSink, source: [u8], node: TSNode, mut ctx: RsContext, frame: RsFrame) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 { return false }
+    let kind = match complexity_child_kind(node) {
+        "function_item" | "function_signature_item" => if frame.method { IT_METHOD } else { IT_FUNCTION },
+        "struct_item" => IT_STRUCT,
+        "enum_item" => IT_ENUM,
+        "trait_item" => IT_TRAIT,
+        "impl_item" => return rs_impl(s, source, node, mut ctx, frame),
+        "const_item" => IT_CONST,
+        "static_item" => IT_STATIC,
+        "type_item" => IT_ALIAS,
+        "mod_item" => IT_MODULE,
+        _ => return false,
+    }
+    let function = kind == IT_FUNCTION || kind == IT_METHOD
+    let name = item_name(source, cpp_field(node, "name"))
+    let visibility = if frame.trait_visibility is .Some(inherited) && function {
+        inherited
+    } else { rs_visibility(s, source, node) }
+    let body = cpp_field(node, "body")
+    let signature = if function || kind == IT_STRUCT { rs_header(source, node, body, function) }
+        else if kind == IT_TRAIT { "trait $name" }
+        else if kind == IT_MODULE { "mod $name" }
+        else if kind == IT_ALIAS { item_trim_bytes(source[cpp_start(node)..cpp_end(node)]) }
+        else { rs_first_line(source, node) }
+    let doc = rs_doc(source, node)
+    let flags = IT_SIGNATURE | visibility
+    if doc.is_some() { flags |= IT_DOC }
+    if function {
+        let end = cpp_end(node)
+        let start = token_trim_start(source, cpp_start(node), end)
+        if token_starts(source, start, end, "async ") || token_starts(source, start, end, "pub async ") ||
+           token_starts(source, start, end, "pub(crate) async ") ||
+           token_starts(source, start, end, "pub(super) async ") { flags |= IT_ASYNC }
+    }
+    if !rs_declare(s, source, node, kind, flags, name, signature, doc ?? "") { return false }
+    if function { return rs_function_refs(s, source, node, ctx, frame) }
+    if kind == IT_CONST || kind == IT_STATIC { return rs_calls(s, source, node, ctx, frame, false) }
+    if kind == IT_ALIAS { return true }
+    if kind == IT_STRUCT || kind == IT_ENUM {
+        if kind == IT_STRUCT && !rs_tuple_arity(s, node, body) { return false }
+        if !rs_derives(s, source, node) || !rs_annotations(s, source, node) { return false }
+        return body.id == 0 || (item_open(s, node) && rs_members(s, source, body, kind) && item_close(s, node))
+    }
+    if !rs_annotations(s, source, node) { return false }
+    let is_trait = kind == IT_TRAIT
+    if is_trait && !rs_supertraits(s, source, node) { return false }
+    let child = RsFrame {
+        path: rs_join(frame.path, name),
+        self_ty: if is_trait { rs_receiver_path(frame.path, name) } else { frame.self_ty.clone() },
+        method: is_trait || frame.method,
+        trait_visibility: if is_trait { .Some(visibility) } else { .None },
+    }
+    rs_scope(s, source, node, body, mut ctx, child)
+}
