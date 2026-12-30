@@ -12,6 +12,8 @@ priv fn operation_bytes(ledger: ProcessLedger, id: u64) -> u64 {
     ledger.operations[slot].bytes
 }
 
+priv fn ledger_used(handle: u64) -> u64 { read_ledger(handle, { ledger => ledger.used }) }
+
 priv fn boxed_charge(handle: u64, bytes: u64) -> Result<u64, MemoryRefusal> {
     match move retain_memory(handle, bytes) {
         .Ok(reservation) => match move std.hot.try_box_new_shared<Reservation>(move reservation) {

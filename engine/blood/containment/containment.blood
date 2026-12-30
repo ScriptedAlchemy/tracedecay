@@ -93,5 +93,5 @@ pub fn probe_jobs(count: u64, workers: u64, period: u64, telemetry: u64, ordinal
         let .Some(.Some(seen)) = result else { return false }
         if seen.ordinal != ordinal || seen.finished != finished || seen.trap != trap { return false }
     }
-    ledger != 0 && ledger_used(ledger) == 0
+    ledger != 0 && read_ledger(ledger, { state => state.used }) == 0
 }

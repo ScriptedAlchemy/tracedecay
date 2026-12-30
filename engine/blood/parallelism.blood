@@ -5,32 +5,17 @@ namespace engine
 priv const WORKER_SCRATCH_BYTES: u64 = 128 * 1024 * 1024
 priv const WORKER_HEADROOM_FLOOR: u64 = 512 * 1024 * 1024
 
-priv fn automatic_width(total_cores: u64) -> u64 {
-    if total_cores <= 8 { std.num.max(total_cores, 1) } else { total_cores / 2 }
-}
-
 priv fn memory_safe_worker_count(available_bytes: u64) -> u64 {
     let headroom = std.num.max(WORKER_HEADROOM_FLOOR, available_bytes / 4)
-    std.u64.saturating_sub(available_bytes, headroom) / WORKER_SCRATCH_BYTES
+    available_bytes.saturating_sub(headroom) / WORKER_SCRATCH_BYTES
 }
 
-// How many files one job may index at once, or why it may not index at all.
-// An automatic width shrinks to fit the memory. An exact one is refused.
-priv fn index_width(exact: Option<u64>, logical_cpus: u64, available_bytes: u64) -> Result<u64, str> {
-    if exact is .Some(workers) && workers == 0 {
-        return .Err("exact code-index worker count must be positive, got 0")
-    }
-    let cpus = std.num.max(logical_cpus, 1)
+// How many of the workers that the engine grants a job fit the memory, or why
+// not even one does.
+priv fn index_width(granted: u64, available_bytes: u64) -> Result<u64, str> {
     let capacity = memory_safe_worker_count(available_bytes)
     if capacity == 0 {
         return .Err("code-index worker admission needs $WORKER_SCRATCH_BYTES scratch bytes after non-worker headroom, but only $available_bytes total bytes are available")
     }
-    let .Some(workers) = exact else { return .Ok(std.num.min(automatic_width(cpus), capacity)) }
-    if workers > cpus {
-        return .Err("explicit code-index width $workers exceeds the $cpus available logical CPUs")
-    }
-    if workers > capacity {
-        return .Err("explicit code-index width $workers exceeds the memory-safe width $capacity")
-    }
-    .Ok(workers)
+    .Ok(std.num.min(granted, capacity))
 }

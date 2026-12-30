@@ -2,39 +2,24 @@ namespace engine
 
 priv const MIB: u64 = 1024 * 1024
 
-priv fn width_refusal(exact: Option<u64>, cpus: u64, bytes: u64) -> str {
-    index_width(exact, cpus, bytes).err().unwrap_or("")
+priv fn width_refusal(granted: u64, bytes: u64) -> str { index_width(granted, bytes).err().unwrap_or("") }
+
+test "a job keeps its granted workers while their scratch fits the memory" {
+    assert index_width(1, 640 * MIB).ok() == .Some(1)
+    assert index_width(2, 65536 * MIB).ok() == .Some(2)
+    assert index_width(4, 1024 * MIB).ok() == .Some(4)
+    assert index_width(4, 768 * MIB).ok() == .Some(2)
+    assert index_width(4, std.u64.MAX).ok() == .Some(4)
 }
 
-test "automatic width keeps small hosts intact and rounds half cores down" {
-    assert automatic_width(0) == 1 && automatic_width(1) == 1
-    assert automatic_width(4) == 4 && automatic_width(8) == 8
-    assert automatic_width(9) == 4 && automatic_width(20) == 10 && automatic_width(128) == 64
-    assert index_width(.None, 0, 640 * MIB).ok() == .Some(1)
-    assert index_width(.None, 2, 65536 * MIB).ok() == .Some(2)
-    assert index_width(.None, 8, 1536 * MIB).ok() == .Some(8)
-    assert index_width(.None, 9, 1024 * MIB).ok() == .Some(4)
-}
-
-test "quarter headroom limits automatic work and refuses an unsafe exact width" {
-    assert index_width(.None, 9, 768 * MIB).ok() == .Some(2)
-    assert index_width(.None, 64, 4096 * MIB).ok() == .Some(24)
-    assert index_width(.Some(24), 64, 4096 * MIB).ok() == .Some(24)
-    assert index_width(.Some(9), 16, std.u64.MAX).ok() == .Some(9)
-    assert width_refusal(.Some(25), 64, 4096 * MIB) == "explicit code-index width 25 exceeds the memory-safe width 24"
-    assert width_refusal(.Some(9), 128, 1536 * MIB) == "explicit code-index width 9 exceeds the memory-safe width 8"
-}
-
-test "exact admission refuses zero before memory and CPU before width limits" {
-    assert width_refusal(.Some(0), 0, 0) == "exact code-index worker count must be positive, got 0"
-    assert width_refusal(.Some(0), 8, 1024 * MIB) == "exact code-index worker count must be positive, got 0"
-    assert width_refusal(.Some(3), 2, 0) == "code-index worker admission needs 134217728 scratch bytes after non-worker headroom, but only 0 total bytes are available"
-    assert width_refusal(.Some(2), 1, 640 * MIB - 1) == "code-index worker admission needs 134217728 scratch bytes after non-worker headroom, but only 671088639 total bytes are available"
-    assert width_refusal(.None, 4, 512 * MIB) == "code-index worker admission needs 134217728 scratch bytes after non-worker headroom, but only 536870912 total bytes are available"
-    assert width_refusal(.Some(3), 2, 640 * MIB) == "explicit code-index width 3 exceeds the 2 available logical CPUs"
-    assert width_refusal(.Some(17), 8, 4096 * MIB) == "explicit code-index width 17 exceeds the 8 available logical CPUs"
-}
-
-test "scratch capacity stays exact at the maximum host size" {
+test "headroom is a quarter of the memory and at least 512 MiB" {
+    assert memory_safe_worker_count(1536 * MIB) == 8
+    assert memory_safe_worker_count(4096 * MIB) == 24
     assert memory_safe_worker_count(std.u64.MAX) == 103079215104
+}
+
+test "a job without room for one worker is refused with the figures" {
+    assert width_refusal(4, 512 * MIB) == "code-index worker admission needs 134217728 scratch bytes after non-worker headroom, but only 536870912 total bytes are available"
+    assert width_refusal(1, 640 * MIB - 1) == "code-index worker admission needs 134217728 scratch bytes after non-worker headroom, but only 671088639 total bytes are available"
+    assert width_refusal(1, 0) == "code-index worker admission needs 134217728 scratch bytes after non-worker headroom, but only 0 total bytes are available"
 }
