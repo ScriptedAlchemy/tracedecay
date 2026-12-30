@@ -1,36 +1,36 @@
 //! Exercise the same source, diagnostics and graph that an indexer receives.
 use crate::syntax_read::{SyntaxRead, read_syntax};
-use tracedecay_code_extraction::incremental::{ParsedFile, parse_and_extract};
+use tracedecay_code_extraction::ExtractionArtifactV1;
 use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind};
 
-const TS: (&str, &str) = ("example.ts", "typescript");
-const C: (&str, &str) = ("example.c", "c");
-const CPP: (&str, &str) = ("example.cc", "cpp");
+const TS: &str = "example.ts";
+const C: &str = "example.c";
+const CPP: &str = "example.cc";
 
-fn extract((path, language): (&str, &str), source: &str) -> ParsedFile {
-    parse_and_extract(crate::extractor_for(path), language, path, source, 0).unwrap()
+fn read(path: &str, source: &str) -> (ExtractionArtifactV1, Option<String>) {
+    crate::extractor_for(path).read(path, source, 0).unwrap()
 }
 
 #[track_caller]
-fn complete(file: (&str, &str), source: &str) -> ExtractionResult {
-    let parsed = extract(file, source);
-    assert_eq!(parsed.incomplete, None, "{source}");
-    parsed.artifact.result
+fn complete(file: &str, source: &str) -> ExtractionResult {
+    let (artifact, lost) = read(file, source);
+    assert_eq!(lost, None, "{source}");
+    artifact.result
 }
 
 /// The first site that the reason names, as callers read it, with its position.
 #[track_caller]
-fn partial(file: (&str, &str), source: &str) -> (String, ExtractionResult) {
-    let parsed = extract(file, source);
-    let reason = parsed.incomplete.expect("a partial parse has a reason");
+fn partial(file: &str, source: &str) -> (String, ExtractionResult) {
+    let (artifact, lost) = read(file, source);
+    let reason = lost.expect("a partial parse has a reason");
     let site = reason
         .strip_prefix("retained parse incomplete: [SyntaxErrors]; first ")
         .unwrap_or_else(|| panic!("missing diagnostic in {reason:?} for {source}"));
-    (site.to_owned(), parsed.artifact.result)
+    (site.to_owned(), artifact.result)
 }
 
 #[track_caller]
-fn syntax_error(file: (&str, &str), source: &str) -> String {
+fn syntax_error(file: &str, source: &str) -> String {
     partial(file, source).0
 }
 

@@ -1,6 +1,5 @@
 use tracedecay_code_extraction::{ImportModuleKindV1, ImportReexportScopeV1};
 use tracedecay_domain::*;
-use tree_sitter::Parser;
 
 include!("support/edges.rs");
 include!("support/calls.rs");
@@ -22,16 +21,11 @@ fn destructure(context: Context) {
     let _ = (live, test_runtime);
 }
 "#;
-    let mut parser = Parser::new();
-    parser
-        .set_language(
-            &tracedecay_code_extraction::ts_provider::try_language("rust")
-                .expect("bundled Rust grammar"),
-        )
-        .expect("configure Rust parser");
-    let tree = parser.parse(source, None).expect("parse Rust source");
-    assert!(
-        !tree.root_node().has_error(),
+    let (_, lost) = crate::extractor_for("test.rs")
+        .read("test.rs", source, 0)
+        .expect("parse Rust source");
+    assert_eq!(
+        lost, None,
         "the Rust grammar must accept attributes on struct-pattern fields"
     );
 }

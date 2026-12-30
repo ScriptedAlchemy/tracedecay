@@ -40,6 +40,8 @@ test "a refusal names its cause, and the language when the grammar is at fault" 
         "parser work limit exceeded",
         "Tree-sitter rejected the bundled grammar for rust: invalid Blood parser status (8)",
         "Blood syntax depth walk failed (status 9, trap 0)",
+        "Tree-sitter rejected the bundled grammar for rust: invalid Blood parser status (10)",
+        "no bundled Tree-sitter grammar is available for language rust",
     ]
     for i in 0..expected.len() {
         let refusal = ParseRefusal { status: PARSE_VERSION + i.to_u32(), detail: 9 }

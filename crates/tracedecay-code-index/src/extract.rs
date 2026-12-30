@@ -4,7 +4,7 @@ mod budget;
 
 use budget::{fit_file_budget, parse_outcome};
 
-use tracedecay_code_extraction::ExtractionArtifactV1;
+use tracedecay_code_extraction::{ExtractionArtifactV1, Language, LanguageExtractor};
 use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1, LanguageId};
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
@@ -113,7 +113,7 @@ impl TreeSitterExtractor {
         &self,
         file: &CodeSnapshotFileV1,
         descriptor: &LanguageDescriptorV1,
-    ) -> Result<&dyn tracedecay_code_extraction::LanguageExtractor, ExtractionFailureV1> {
+    ) -> Result<&Language, ExtractionFailureV1> {
         if let Some(declared) = &file.language
             && declared != &descriptor.language
         {

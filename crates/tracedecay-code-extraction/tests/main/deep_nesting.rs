@@ -3,7 +3,6 @@
 
 use crate::syntax_read::{SyntaxRead, read_syntax};
 use tracedecay_code_extraction::LanguageRegistry;
-use tracedecay_code_extraction::incremental::{ParseError, parse_and_extract};
 
 /// The stack that Blood gives an indexing thread. At the nesting limit the Rust
 /// extractor uses close to 3 MiB, more than a default thread has.
@@ -28,15 +27,10 @@ fn on_a_quarter_of_a_worker_stack<T: Send + 'static>(
 }
 
 fn incomplete(source: &str) -> Option<String> {
-    parse_and_extract(
-        crate::extractor_for("src/deep.rs"),
-        "rust",
-        "src/deep.rs",
-        source,
-        0,
-    )
-    .expect("parse")
-    .incomplete
+    crate::extractor_for("src/deep.rs")
+        .read("src/deep.rs", source, 0)
+        .expect("parse")
+        .1
 }
 
 /// Source around one deep expression, with a declaration after it.
@@ -188,11 +182,12 @@ fn a_cut_keeps_every_offset_and_the_declarations_beside_it() {
         ")".repeat(MAX_TREE_DEPTH)
     );
     let source = format!("fn deep() {{\r\n    let α = {nested};\r\n}}\r\nfn after() {{}}\r\n");
-    let parsed = parse_and_extract(crate::extractor_for("a.rs"), "rust", "a.rs", &source, 0)
+    let (artifact, lost) = crate::extractor_for("a.rs")
+        .read("a.rs", &source, 0)
         .expect("a cut parse");
     // No syntax error: the literal in place of the deep part is valid Rust.
-    assert_eq!(parsed.incomplete.as_deref(), Some(CUT));
-    let spans: Vec<_> = parsed.artifact.result.nodes[1..]
+    assert_eq!(lost.as_deref(), Some(CUT));
+    let spans: Vec<_> = artifact.result.nodes[1..]
         .iter()
         .map(|node| {
             (
@@ -225,10 +220,11 @@ fn a_syntax_read_names_its_state_and_stops_where_the_document_does() {
     // Every newline inside the run scans the rest of it.
     let run = format!("a\n{}b\n", "  \n".repeat(16_384));
     for (language, path, source) in [("objc", "a.m", &blocks), ("elixir", "a.ex", &run)] {
-        let refused = SyntaxRead::Refused("parser work limit exceeded".to_owned());
-        assert_eq!(read_syntax(Some((language, source)), 0), refused);
-        let document = parse_and_extract(crate::extractor_for(path), language, path, source, 0);
-        assert_eq!(document.err(), Some(ParseError::WorkLimit), "{language}");
+        let limit = "parser work limit exceeded".to_owned();
+        let document = crate::extractor_for(path).read(path, source, 0);
+        assert_eq!(document.err(), Some(limit.clone()), "{language}");
+        let syntax = read_syntax(Some((language, source)), 0);
+        assert_eq!(syntax, SyntaxRead::Refused(limit));
     }
 }
 
