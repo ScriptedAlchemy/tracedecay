@@ -154,16 +154,22 @@ test "every column is written in the order of the record" {
 }
 
 test "a file stays stored until its last generation releases it" {
-    let handle = file_handle(bridge_file())
+    let handle = file_handle(calling_file("a.rs", ["1", "2"]))
     assert handle != 0
     let stored = [0u64; 2]
     let symbols = [FileRow { file: 0, row: 0 }; 2]
     assert td_order_symbols([handle], mut symbols) == 1 && symbols[1].row == 1
-    assert td_store_generation("generation.a", [handle], symbols, [], mut stored)
+    let boxed = with_files([handle], { files =>
+        match move relate_generation("generation.a", files, symbols, { _ => true }, { => true }) {
+            .Some(generation) => box_generation(move generation, mut stored),
+            .None => false,
+        }
+    })
+    assert boxed is .Some(true)
     td_release_file(handle)
     assert with_files([handle], { files => files.len() }).is_none()
     let kept = with_generation(stored[0], { generation =>
-        assert generation.abstentions == 2 && stored[1] == stored_generation_bytes(generation)
+        assert generation.abstentions == 1 && stored[1] == stored_generation_bytes(generation)
         let file = generation.files.view_linear()[0]
         assert file.strong_count() == 1
         Shared.with(file, { rows => rows.symbols.len() })

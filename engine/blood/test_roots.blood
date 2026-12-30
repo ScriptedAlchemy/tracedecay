@@ -1,0 +1,132 @@
+namespace engine
+
+// How many symbols the tests of one generation may reach, summed over the
+// tests. The largest of 107 samples from three repositories reached 12,801.
+priv const MAX_TEST_REACH: u64 = 128 * 1024
+
+// Tests as bits by symbol ordinal. When the tests reach too far to confirm
+// their coverage, the bits are potential tests: everything a test file
+// declares and everything a test marker annotates. Those select no route.
+priv struct TestRoots { limited: bool, words: Vec<u64> }
+
+@derive(Copy)
+priv struct SymbolRole { callable: bool, marker: bool }
+
+priv fn symbol_role(file: StoredFile, row: u32) -> SymbolRole {
+    let symbol = file.symbols[row.to_u64()]
+    let kind = fact_bytes(file.text, symbol.kind)
+    if std.bytes.eq(kind, "annotation_usage") {
+        return SymbolRole { callable: false, marker: test_annotation(fact_bytes(file.text, symbol.name)) }
+    }
+    for word in ["function", "method", "struct_method", "abstract_method", "constructor", "arrow_function", "procedure"] {
+        if std.bytes.eq(kind, word) { return SymbolRole { callable: true, marker: false } }
+    }
+    SymbolRole { callable: false, marker: false }
+}
+
+// Whether the tests together reach at most `limit` symbols, each counting
+// itself. The limit is checked before a symbol is queued. None is interrupted.
+priv fn coverage_fits(nodes: u64, edges: [StoredEdge], tests: [u64], limit: u64, check: () -> bool) -> Option<bool> {
+    if tests.is_empty() { return .Some(true) }
+    if tests.len() > limit { return .Some(false) }
+    // Edges are ordered by their source, so each source owns one run of them.
+    let first = Vec.filled(nodes + 1, 0u64)
+    for i in 0..edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        first[edges[i].from.to_u64() + 1] = i + 1
+    }
+    for node in 0..nodes {
+        if node % 1024 == 0 && !check() { return .None }
+        first[node + 1] = std.num.max(first[node], first[node + 1])
+    }
+    // A symbol is visited when it carries the one-based position of the test.
+    let visited = Vec.filled(nodes, 0u64)
+    let covered = Vec.new<u64>()
+    let left = limit
+    for position in 0..tests.len() {
+        if left == 0 { return .Some(false) }
+        covered.clear()
+        covered.push(tests[position])
+        visited[tests[position]] = position + 1
+        let cursor = 0u64
+        while cursor < covered.len() {
+            if !check() { return .None }
+            let node = covered[cursor]
+            cursor += 1
+            for i in first[node]..first[node + 1] {
+                if i % 1024 == 0 && !check() { return .None }
+                let next = edges[i].to.to_u64()
+                if visited[next] == position + 1 { continue }
+                if covered.len() == left { return .Some(false) }
+                visited[next] = position + 1
+                covered.push(next)
+            }
+        }
+        left -= covered.len()
+    }
+    .Some(true)
+}
+
+// None means that `check` answered false.
+priv fn test_roots(generation: StoredGeneration, limit: u64, check: () -> bool) -> Option<TestRoots> {
+    let files = generation.files.view_linear()
+    let in_test_file = Vec.with_capacity<bool>(files.len())
+    for i in 0..files.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        in_test_file.push(Shared.with(files[i], { file => test_file(fact_bytes(file.text, file.path)) }))
+    }
+    let count = generation.symbols.len()
+    let roles = Vec.with_capacity<SymbolRole>(count)
+    let tested = Vec.with_capacity<bool>(count)
+    for i in 0..count {
+        if i % 1024 == 0 && !check() { return .None }
+        let at = generation.symbols[i]
+        roles.push(Shared.with(files[at.file.to_u64()], { file => symbol_role(file, at.row) }))
+        tested.push(in_test_file[at.file.to_u64()])
+    }
+    for i in 0..generation.edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let edge = generation.edges[i]
+        if edge.kind == RELATION_ANNOTATES && roles[edge.from.to_u64()].marker { tested[edge.to.to_u64()] = true }
+    }
+    let tests = Vec.new<u64>()
+    for i in 0..count { if tested[i] && roles[i].callable { tests.push(i) } }
+    let .Some(fits) = coverage_fits(count, generation.edges, tests, limit, check) else { return .None }
+    let words = Vec.filled(word_count(count), 0u64)
+    for i in 0..count {
+        if tested[i] && (roles[i].callable || !fits) { words[i / 64] = mark(words[i / 64], i) }
+    }
+    .Some(TestRoots { limited: !fits, words: move words })
+}
+
+// Whether some evidence of an indexed file is missing.
+priv fn incomplete_generation(generation: StoredGeneration) -> bool {
+    if generation.abstentions != 0 { return true }
+    for i in 0..generation.files.view_linear().len() {
+        if Shared.with(generation.files.view_linear()[i], { file => file.truncated || file.outcome == FILE_PARTIAL }) { return true }
+    }
+    false
+}
+
+// Only confirmed tests fill `words`. 1 is confirmed, 2 interrupted, 3 limited
+// and 0 refused. `limit` can only tighten the reach.
+@export("td_test_roots")
+pub fn td_test_roots(generation: u64, limit: u64, context: u64, check: u64, mut words: [u64]) -> u32 {
+    if context == 0 || check == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { Graph } {
+            with_generation<u32>(generation, { rows =>
+                let .Some(roots) = test_roots(rows, std.num.min(limit, MAX_TEST_REACH), { => Graph.check(check, context) == 1 }) else { return 2 }
+                if roots.limited { return 3 }
+                if words.len() != roots.words.len() { return 0 }
+                for i in 0..words.len() { words[i] = roots.words[i] }
+                1
+            }) ?? 0
+        }
+    }
+}
+
+@export("td_incomplete_generation")
+pub fn td_incomplete_generation(generation: u64) -> bool {
+    with_generation(generation, { rows => incomplete_generation(rows) }) ?? true
+}

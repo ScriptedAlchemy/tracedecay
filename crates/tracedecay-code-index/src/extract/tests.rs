@@ -62,7 +62,7 @@ fn an_oversized_file_is_admitted_before_its_facts_are_selected() {
         ));
     }
     let file = index(1 << 30, &UninterruptibleCodeIndexControlV1).unwrap();
-    assert!(file.is_incomplete());
+    assert!(matches!(file.parse_outcome, ParseOutcomeV1::Partial { .. }));
 }
 
 #[test]

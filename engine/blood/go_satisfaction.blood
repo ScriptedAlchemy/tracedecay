@@ -12,8 +12,10 @@ priv struct GoImplementors {
 
 priv fn go_implementors(world: GoWorld, expansions: [Vec<u64>]) -> GoImplementors {
     let index = GoImplementors {
-        candidates: Vec.new<GoCandidate>(), holders: Vec.filled(world.selectors.len(), Vec.new<u64>()),
+        candidates: Vec.new<GoCandidate>(),
+        holders: Vec.with_capacity<Vec<u64>>(world.selectors.len()),
     }
+    while index.holders.len() < world.selectors.len() { index.holders.push(Vec.new<u64>()) }
     for owner in 0..world.owners.len() {
         if world.owners[owner].own.len() == 0 && world.owners[owner].promotes.is_empty() { continue }
         let slot = index.candidates.len()
@@ -31,23 +33,54 @@ priv fn go_covers(methods: Set<u64>, required: [u64]) -> bool {
     true
 }
 
-priv fn go_satisfy(world: GoWorld, expansions: [Vec<u64>], emit: (u64, u64) -> bool) -> bool {
-    if expansions.len() == 0 { return true }
+// Every type that carries all methods of an interface implements it.
+priv fn go_satisfy(world: GoWorld, expansions: [Vec<u64>], held: u64, admit: u64 -> bool) -> Option<Vec<StoredEdge>> {
+    let edges = Vec.new<StoredEdge>()
+    if expansions.is_empty() { return .Some(move edges) }
     let index = go_implementors(world, expansions)
+    let room = 0u64
     for i in 0..expansions.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
         if expansions[i].is_empty() { continue }
-        let row = world.interfaces[i].row
         let rarest = expansions[i][0]
         for method in expansions[i] {
             if index.holders[method].len() < index.holders[rarest].len() { rarest = method }
         }
         for slot in index.holders[rarest] {
             if !go_covers(index.candidates[slot].methods, expansions[i]) { continue }
-            let owner = index.candidates[slot].owner
-            for site in world.owners[owner].sites {
-                if !emit(row, site) { return false }
+            for site in world.owners[index.candidates[slot].owner].sites {
+                if edges.len() == room {
+                    // The rows being replaced live until the wider ones are filled.
+                    let wider = std.num.max(4u64, room * 2)
+                    if !admit(held + (room + wider) * std.mem.size_of<StoredEdge>()) { return .None }
+                    edges.reserve(wider - room)
+                    room = wider
+                }
+                edges.push(StoredEdge { from: site.symbol, to: world.interfaces[i].symbol, kind: RELATION_IMPLEMENTS,
+                                        authority: 2, start: site.start, end: site.end })
             }
         }
     }
-    true
+    .Some(move edges)
+}
+
+// The Go interfaces that types of the generation satisfy, over the ordinals of
+// its symbols and in any order.
+priv fn go_implements(files: [Shared<StoredFile>], ordinals: SymbolOrdinals, admit: u64 -> bool) -> Option<Vec<StoredEdge>> {
+    let held = go_package_bytes(files)
+    if !admit(held) { return .None }
+    let .Some(packages) = go_package_index(files, admit) else { return .None }
+    go_satisfaction(files, { file, row => symbol_ordinal(ordinals, file, row.to_u64()) },
+                    { path => go_import_dir(packages, path) }, { bytes => admit_above(held, bytes, admit) })
+}
+
+// Each Go file adds its number to the entry of its directory.
+priv fn go_package_bytes(files: [Shared<StoredFile>]) -> u64 {
+    let bytes = 0u64
+    for i in 0..files.len() {
+        bytes += Shared.with(files[i], { file =>
+            if stored_is(file, .Some(file.language), "go") { 192 + 2 * file.path.len } else { 0 }
+        })
+    }
+    bytes
 }
