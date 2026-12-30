@@ -81,8 +81,3 @@ priv fn test_provider(generation: StoredGeneration, sources: [Shared<SourceFile>
 priv fn drop_report(handle: u64) {
     if handle != 0 { std.hot.box_drop<GenerationReport>(handle) }
 }
-
-@export("td_release_report")
-pub fn release_report(handle: u64) {
-    drop_report(handle)
-}

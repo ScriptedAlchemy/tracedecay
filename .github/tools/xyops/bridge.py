@@ -70,8 +70,6 @@ REPOSITORIES = {
                     ".github/actions/setup-pnpm/**",
                     "crates/tracedecay-engine-node/**",
                     "engine/**",
-                    "crates/tracedecay-process-resources/**",
-                    "crates/tracedecay-code-index/**",
                     "crates/tracedecay-code-extraction/**",
                     "dashboard/src/workspaces/agents/**",
                     "dashboard/scripts/bramblewick-*/**",

@@ -424,7 +424,8 @@ another bundled worker, to compare two versions on one machine.
 
 Set `TRACEDECAY_ENGINE_ADDON` to the built addon. `TD_LOAD_ROUNDS` defaults to
 ten. `TD_LOAD_SAMPLE` names a directory that receives the files the reader
-indexed. Pass that directory to the `index_build` benchmark as
+indexed. Pass that directory to the
+[index benchmark](../../benchmark_data/index-bench/README.md) as
 `INDEX_BUILD_BENCH_CORPUS` to time a build and one-file update on the same bytes.
 
 The run fails if an unchanged read indexes, if one save starts more than one

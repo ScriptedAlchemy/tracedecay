@@ -29,3 +29,38 @@ needs { std.Unsafe, GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWal
     }
     .Ok(syntax_tape(move read, source.digest))
 }
+
+// The source at `path`, if the index may show it. The parse holds a reference
+// of its own, so a trap in it leaves no box of the generation claimed.
+priv fn shown_source(row: Generation, path: [u8]) -> Option<Shared<SourceFile>> {
+    let found = std.hot.with_box<SourceRoster, Option<u64>>(row.roster, { held => source_ordinal(held.files.view_linear(), path) })
+    let .Some(file) = found else { return .None }
+    if row.sealed == 0 { return .None }
+    if !(with_sealed<bool>(row.sealed, { view => file_shown(view.files, file) }) ?? false) { return .None }
+    .Some(std.hot.with_box<SourceRoster, Shared<SourceFile>>(row.roster, { held => held.files.view_linear()[file].share() }))
+}
+
+priv fn path_syntax(row: Generation, path: [u8], job: u64) -> Result<Tape, str> needs { std.Unsafe, HostTree } {
+    let .Some(source) = shown_source(row, path) else { return .Ok(syntax_tape(syntax_unread("not-indexed"), [])) }
+    let read = Shared.with(source, { file => source_syntax(file, job) })
+    Shared.release(move source)
+    read
+}
+
+@export("td_job_syntax")
+pub fn job_syntax(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    let read = provide { std.Unsafe } {
+        provide { HostTree } {
+            path_syntax(std.ffi.Ptr.from_raw<Generation>(grant.source).read(), copy_report_span(request.source.path), grant.control)
+        }
+    }
+    match move read {
+        .Ok(tape) => answer = publish_tape(move tape),
+        // A stopped job leaves nothing, and its settlement finds out why.
+        .Err(reason) => {
+            if !reason.is_empty() { answer = publish_failure(GENERIC_FAILURE, reason) }
+            return false
+        },
+    }
+    answer != 0
+}

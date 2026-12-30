@@ -64,6 +64,12 @@ priv fn order_symbols(files: [Shared<StoredFile>], admit: u64 -> bool) -> Symbol
     .Ordered(move rows)
 }
 
+priv fn import_count(files: [Shared<StoredFile>]) -> u64 {
+    let count = 0u64
+    for file in files { count += Shared.with(file, { row => row.imports.len() }) }
+    count
+}
+
 // Files by path, then the rows of each file. Paths are distinct.
 priv fn order_imports(files: [Shared<StoredFile>]) -> Vec<FileRow> {
     let order = Vec.with_capacity<u64>(files.len())
@@ -73,7 +79,7 @@ priv fn order_imports(files: [Shared<StoredFile>]) -> Vec<FileRow> {
             std.bytes.cmp(fact_bytes(left.text, left.path), fact_bytes(right.text, right.path))
         }) })
     }
-    let rows = Vec.new<FileRow>()
+    let rows = Vec.with_capacity<FileRow>(import_count(files))
     for i in order {
         let count = Shared.with(files[i], { file => file.imports.len() })
         for row in 0..count { rows.push(FileRow { file: i.to_u32(), row: row.to_u32() }) }

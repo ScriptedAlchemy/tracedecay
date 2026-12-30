@@ -15,8 +15,6 @@ on:
       - ".github/actions/setup-pnpm/**"
       - "crates/tracedecay-engine-node/**"
       - "engine/**"
-      - "crates/tracedecay-process-resources/**"
-      - "crates/tracedecay-code-index/**"
       - "crates/tracedecay-code-extraction/**"
       - "dashboard/src/workspaces/agents/**"
       - "dashboard/scripts/bramblewick-*/**"
@@ -111,8 +109,8 @@ jobs:
           # Releases ship this engine, so a dispatched run builds it optimized.
           profile: ${{ github.event_name == 'workflow_dispatch' && 'dist' || 'ci' }}
           setup-bazel-key: td-remote-t3-engine-macos
-          # Only macOS compiles some of this crate.
-          test: //crates/tracedecay-process-resources:unit_test
+          # Only macOS compiles some of the memory readings that this links.
+          test: //engine/blood:containment_test
 
       - name: Verify the native engine contract
         env:

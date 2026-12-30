@@ -20,10 +20,6 @@ priv fn failure_tape(code: [u8], message: [u8]) -> Tape {
 // Zero when there is no memory for it, which settles as an inconsistent job.
 priv fn publish_failure(code: str, message: str) -> u64 { publish_tape(failure_tape(code, message)) }
 
-// The failure of an entry that is still Rust.
-@export("td_lend_failure")
-pub fn lend_failure(code: [u8], message: [u8]) -> u64 { publish_tape(failure_tape(code, message)) }
-
 // `status` is a result of `execute`. Only these two leave a tape behind.
 priv fn leaves_tape(status: u32) -> bool { status == 1 || status == 4 }
 

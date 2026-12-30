@@ -152,13 +152,6 @@ priv struct StoredGeneration {
     abstentions: u64
 }
 
-priv fn empty_generation(id: [u8]) -> StoredGeneration {
-    StoredGeneration {
-        id: std.slice.to_vec(id), files: Vec.new_linear<Shared<StoredFile>>(),
-        symbols: [], edges: [], imports: [], abstentions: 0,
-    }
-}
-
 priv fn release_generation(move generation: StoredGeneration) {
     let StoredGeneration { files, .. } = move generation
     release_files(move files)

@@ -68,11 +68,3 @@ test "a boxed answer is taken once" {
     assert std.hot.try_box_into_inner<Vec<u64>>(handle).unwrap_or([]).len() == 1
     assert std.hot.try_box_into_inner<Vec<u64>>(handle).is_none()
 }
-
-test "a host without callbacks or workers is refused" {
-    assert !run_index_root(0, 1)
-    assert !run_index_root(1, 0)
-    assert !run_index_units(1, 1, 0, 1)
-    assert !run_index_units(1, 1, 1, 0)
-    assert !run_index_units(1, 0, 1, 1)
-}

@@ -38,10 +38,3 @@ test "exact admission refuses zero before memory and CPU before width limits" {
 test "scratch capacity stays exact at the maximum host size" {
     assert memory_safe_worker_count(std.u64.MAX) == 103079215104
 }
-
-test "a host receives the width or the length of its refusal" {
-    let text = [0u8; 256]
-    assert host_index_width(0, 4, 1024 * MIB, mut text) == 4
-    assert host_index_width(3, 2, 1024 * MIB, mut text) == -64
-    assert std.text.from_utf8_slice(text[0..64])? == "explicit code-index width 3 exceeds the 2 available logical CPUs"
-}

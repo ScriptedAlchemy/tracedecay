@@ -49,35 +49,33 @@ reflect machine load or allocator behavior.
 ## Ownership
 
 [Engine admission](lifecycle.blood) allocates a lifecycle handle and a
-separate engine block. The [Node bridge](../../crates/tracedecay-engine-node/src/blood.rs)
-initializes the aligned provider payload with the project scope. Only the owning JavaScript thread admits work, samples, signals,
-finalizes or retires a job. The [Node-API queue](../node/node_api.c) lends the
-worker exclusive access to the engine and a separate atomic cancellation
-cell. Rust supplies the typed operation and converts its result on the
-JavaScript thread. The queue releases the request there after settlement
-or on setup failure. Word refresh uses the same queue with a separate
-ticket directory so multiple refreshes can wait on a shared index.
+separate engine block with the project scope behind it. Only the owning
+JavaScript thread admits work, samples, signals, finalizes or retires a job. The
+[Node-API queue](../node/node_api.c) lends the worker exclusive access to the
+engine and a separate atomic cancellation cell. The queue releases the request
+there after settlement or on setup failure. Word refresh uses the same queue
+with a separate ticket directory so multiple refreshes can wait on a shared
+index.
 
 The [Blood dispatcher](engine.blood) allocates storage for a candidate, lends
-the provider the current generation and asks it to initialize the new payload.
-The provider writes only on success. The linear candidate distinguishes an
-uninitialized allocation from a ready generation. After the atomic claim,
-a linear settlement identifies exactly what must be released. Blood calls
-the Rust destructor only for initialized payloads and frees the allocation
-through the same C allocator that created it. Addresses never leave the
-native engine or serve as snapshot identities.
+the entry the current generation and asks it to fill the new
+[header](generation.blood). An entry writes only on success. The linear
+candidate distinguishes an uninitialized allocation from a ready generation.
+After the atomic claim, a linear settlement identifies exactly what must be
+released. A header names three Blood boxes: the roster, the sealed generation
+with its index and charge, and the report. Addresses never leave the native
+engine or serve as snapshot identities.
 
 A sample holds navigation aside. Cancellation and failed builds leave both
 live generations unchanged. Ending a sample restores navigation before
-releasing the sample. Rust owns the canonical extraction records inside
-each generation and supplies the destructors for those records.
+releasing the sample.
 
 Explicit close blocks admission and signals an active worker. Garbage
 collection also closes admission but lets a pending promise finish even
 if its caller has released the engine object. Blood detaches an idle
 engine immediately. Otherwise retirement releases the cell and detaches
-the closed engine. Detachment releases both generations, drops the
-provider payload and frees the engine block exactly once. The lifecycle
+the closed engine. Detachment releases both generations and frees the engine
+block exactly once. The lifecycle
 handle survives explicit close until both finalization and retirement.
 
 The finite model covers the four combinations of worker presence and
@@ -89,8 +87,8 @@ repeated close during a replacement with both generation slots occupied.
 [Job control](cancellation.blood) allocates a state byte and a start time per
 job and retires them when the last worker or abort listener releases its handle.
 Blood decides which transitions may compete and interprets the result.
-The caller supplies an atomic acquire load and an acquire-release
-compare-exchange, from Rust for engine jobs and the C host for ranking.
+The C host supplies an atomic acquire load and an acquire-release
+compare-exchange.
 Blood reads the monotonic clock itself and checks a queued job before its
 provider runs. [Settlement](jobs.blood) claims completion before the final
 clock sample for both generation work and ranking. Blood refuses publication
@@ -100,15 +98,26 @@ The decision model checks three job states and two invalid codes with and
 without expiry. The competing-task test uses Blood atomics. Node tests
 exercise the actual host callbacks. Neither verifies every thread schedule.
 
-[Generation materialization](materialization.blood) decides reuse from parent
-identity observations, plans extraction windows, allocates and sorts the file
-table, seals the symbol table and then resolves relations. Blood tracks the
-initialized prefix and requests charges for retained and temporary bytes.
-The Rust host supplies the snapshot, typed records and destructors.
-The [record allocator](records.blood) reserves each table before filling it
-and releases only initialized values if a producer stops early. An unchanged
-file shares its records with its parent. Changed files are parsed from their
-new bytes. No parse tree is stored in a published generation.
+[Building a generation](generation_build.blood) shares every file whose
+occurrence and language the parent has and reads the others in windows as wide
+as the job. The first failed file in the order of the roster is the error, and
+a trap names the file, its digest and its place. The build then orders the
+files, seals the symbols, resolves relations across all files and orders the
+imports. It states all bytes that it holds before each step that grows them. It
+never changes the parent, and a refusal releases whatever it made. No parse
+tree is kept in a published generation.
+
+[One file](generation_unit.blood) is one export, because only an export contains
+a trap. Everything that crosses it is flat. Its reservation pays for the
+selection of its facts and ends with it.
+
+The [generation job](generation_job.blood) plans the identity, opens the
+construction charge, builds, seals the index and takes the charge that the
+published generation keeps until it retires. Answers read a shared reference, so
+no box stays claimed while they run. The [index entries](index_entries.blood)
+capture the files, run the job on a thread of its own and fill the header last,
+because nothing after that may refuse the job. An outline reads the same files
+without resolving them and publishes nothing.
 
 [Fact admission](extraction_admission.blood) parses at most the first MiB of a
 source and admits up to four MiB of facts per file. Only an oversized file
@@ -120,21 +129,19 @@ it and checks for cancellation every 1,024 rows. Blood states the outcome and
 its reason from the errors, the cut and the extent of the parse. One call takes
 a file from its source to the record that generations share: it parses,
 extracts, admits and [stores](file_store_facts.blood). The job's control cell
-stops the parse, and the host answers for the reservation.
+stops the parse.
 
 The [language registry](language_registry.blood) derives a descriptor for each
 compiled parser and hashes the whole set into the revision that generations
 record. Tests check every row of the table for canonical and unambiguous names,
 so a registry is only refused for an unknown or repeated ordinal.
-[Snapshot intake](snapshot_intake.blood) refuses repeated, unordered and
-noncanonical files, then present files without a registered language.
 
 [File facts](file_facts.blood) collects declarations, calls, edges, imports,
 arities, Go method sets and TypeScript evidence in one record. The
 [document walk](item_extraction.blood) sends every visitor's findings to one
 graph. It parses Rust macro bodies and the inline text of Markdown blocks
 itself, and a refused parse keeps its place among the document's errors. Blood
-[orders and deduplicates the rows](file_facts_order.blood) before Rust reads them.
+[orders and deduplicates the rows](file_facts_order.blood).
 [Storing a file](file_store_facts.blood) turns the facts of one file into the
 [record](file_store.blood) that generations share, or refuses them with the
 [first rule they break](file_refusal.blood). Names and IDs stay views into the
@@ -147,12 +154,10 @@ and each physical occurrence to the source bytes. The record lists symbols by
 occurrence, and every other table names them by ordinal in that list.
 
 A generation [orders the symbols of all files](generation_seal.blood) by
-occurrence, rejects a repeated one, and orders imports by path. Rust still
-hands over parser rows and reads typed records, so a [bridge](file_bridge.blood)
-takes each file's facts, lends its record back,
-[seals the generation](generation_store.blood) with relations that name symbols
-by ordinal, and lends the sealed order. A generation is charged for both
-copies.
+occurrence, rejects a repeated one, and orders imports by path. Its relations
+name symbols by ordinal. A [stored generation](generation_store.blood) is
+charged for its tables and for every file, shared ones included, so releasing
+either of two generations leaves the other covered.
 
 [Same-file resolution](file_resolution.blood) indexes the spellings of
 [declarations](file_candidates.blood) and the file's imports once. An ID that
@@ -251,8 +256,8 @@ keeps. Each reservation is a linear value that is released once. A job's
 reservations share an operation, and ending the operation returns whatever a
 trapped unit still held. A published generation has a charge of its own.
 [Platform sampling](memory_platform.blood) reads process and container limits
-through the C host. [Footprint](footprint.blood) totals retained allocations
-using element layouts from the host.
+through the C host. [Charges](footprint.blood) saturate, so one that cannot be
+stated is refused.
 
 [Telemetry](telemetry.blood) serves every native crate through the
 [domain host](../../crates/tracedecay-domain/src/telemetry.rs). Set
@@ -271,39 +276,12 @@ while a step runs, so a trap in it only loses its own close line.
 
 [Generation planning](generation_planning.blood) identifies the languages
 present in a snapshot, checks the repository prefix and sequence number of
-its parent and hashes the inputs of the next identity. [Intake](snapshot_intake.blood)
-checks and hashes the snapshot rows that Rust lends. The selector receives a
-generation identifier only after assembly succeeds.
-
-[Generation assembly](assembly.blood) selects reuse or fresh extraction,
-allocates the prepared index and reservation slots, and charges the index
-plus the roster with saturating arithmetic. The [generation
-header](generation.blood) is a typed borrowed header carrying the roster
-handle, `IndexStorage` and the report handle. Rust supplies canonical extraction,
-index population and the shared process memory service. Rust owns the staging
-destructors and nested provider records. A provider returns success only after
-writing its slot. Blood destroys initialized values and releases storage in
-reverse allocation order on refusal. At retirement, Blood calls the destructor
-callback for a published index, drops the report and the roster and frees the
-index and reservation blocks.
+its parent and hashes the inputs of the next identity.
 
 [Generation report storage](generation_report.blood) copies the ID, provider,
 counts and omissions into a `std.hot` shared box. The stored copy is independent
 of returned JavaScript results. The [report renderer](report_render.blood)
 borrows that box during impact.
-
-The [assembly model](assembly_tests.blood) covers fresh and reusable scopes,
-ordinary and saturating charges, unread and invalid inputs, and failure at
-each provider or allocation step. It checks cleanup across two closes.
-The model assumes synchronous callbacks that honor the initialization
-contract. It cannot verify Rust destructors or pointer validity.
-
-The finite [retirement model](generation_model_tests.blood) covers sealed and
-unsealed headers with and without a roster. It checks one destructor callback
-for a sealed index, one report drop, one roster drop and one release per
-nonzero block in retirement order. It assumes matching C layouts and valid C lifetimes for the
-borrowed header and provider records. It excludes destructor bodies and raw
-pointer safety.
 
 [Word refresh](word_refresh.blood) schedules readers in batches of 32 files.
 Each reader scans straight into a row, combining evidence for repeated
@@ -389,9 +367,8 @@ The [file roster](roster.blood) holds the captured files with their ranks, the
 unread files with their reasons and the content identity of the snapshot.
 Generations share the source of an unchanged file, so replacing one keeps its
 text in place. New and retained files share one byte budget. The roster states
-the source and statement bytes that its generation is charged. Rust steps
-borrow the texts through [host rows](roster_host.blood). Outlines use the same
-roster.
+the source and statement bytes that its generation is charged. Outlines use the
+same roster.
 
 [Sealing](index_seal.blood) derives the tables that answers need beside the
 records of a generation. It joins each record to the roster by path and
@@ -426,9 +403,6 @@ The coverage walk follows the ordered edges and counts what every test
 reaches, summed over the tests. A generation over the limit is limited. Its
 bitmap then names potential tests, which select no route.
 
-- [Index planning](index.blood) uses canonical scope and file comparisons to
-  decide which files need extraction. The Rust index provider captures and
-  seals snapshots and holds the typed records for each file.
 - [Fact transfer](facts.blood) charges a fixed cost for each row and every text
   in it, and admits complete files in increasing byte order. Canonical file
   order breaks ties. [Fact answers](fact_answer.blood) write the rows of the
@@ -720,13 +694,13 @@ model.
 
 The claim model checks 19 schedule prefixes for cancellation and completion
 with scripted loads and an indivisible compare-exchange. The invalidation
-model checks 2,916 revision chains using supplied identity and scope facts.
-It assumes correct identity comparisons. Further models check stable rows
+model plans two files over 162 parents that kept, edited, added or dropped them
+and checks which of them are shared. Further models check stable rows
 for 256 interleaved adjacency streams, declaration order for 512 input
 combinations, 1,296 packed word streams and 121 collision histories for
 the spelling index. These small inputs exercise insertion and reuse.
 They do not cover arbitrary table growth.
 
-The models do not prove the Rust memory model, C pointer lifetimes,
+The models do not prove C pointer lifetimes,
 unbounded graphs, parser correctness or scheduling fairness. The addon
 conformance tests exercise these interfaces with actual Node workers.

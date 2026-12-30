@@ -1,41 +1,7 @@
 // A retained build must publish exactly what a build from nothing publishes.
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
-const { readdirSync, readFileSync } = require('node:fs');
-const { join, resolve } = require('node:path');
 const { test } = require('node:test');
-
-const addon = process.env.TRACEDECAY_ENGINE_ADDON;
-assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
-const { CodeEngine } = require(resolve(addon));
-
-const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex');
-const retain = ({ path, source }) => ({ path, digest: digest(source) });
-
-function open(t) {
-  const engine = new CodeEngine('fixture.generations', 'fixture.worktree');
-  t.after(() => engine.close());
-  return engine;
-}
-
-/** Supply only what differs from `before`, and compare with a full build of `after`. */
-async function edit(engine, cold, before, after) {
-  const held = new Map(before.map(file => [file.path, file.source]));
-  const kept = after.filter(file => held.get(file.path) === file.source);
-  const changed = after.filter(file => held.get(file.path) !== file.source);
-  await engine.indexRetained(changed, kept.map(retain));
-  await cold.index(after);
-  const facts = await engine.facts(true);
-  assert.deepEqual(facts, await cold.facts(true));
-  return facts;
-}
-
-/** Build `before` from nothing, then `after` on top of it. */
-async function increment(t, before, after) {
-  const engine = open(t);
-  await engine.index(before);
-  return edit(engine, open(t), before, after);
-}
+const { edit, files, fixture, increment, open, retain } = require('./support/graph.cjs');
 
 const symbol = (facts, qualified) => {
   const rows = facts.symbols.filter(row => row.qualifiedName === qualified);
@@ -56,7 +22,6 @@ const unbound = (facts, caller, name) => {
   return facts.unresolved.some(row => row.kind === 'calls' && row.source === id && row.name === name);
 };
 
-const files = rows => Object.entries(rows).map(([path, source]) => ({ path, source }));
 const units = (count, path, source) => files(Object.fromEntries(
   Array.from({ length: count }, (_, i) => [path(i), source(i)])));
 
@@ -251,22 +216,13 @@ test('an empty Python suite does not refuse the generation', async t => {
   symbol(facts, 'src/hooks.py::publish');
 });
 
-const FIXTURES = join(__dirname, '../../tracedecay-code-extraction/fixtures/cross-file-calls');
 const letters = '\\p{Alphabetic}\\p{N}_';
-
-function fixture(language) {
-  const root = join(FIXTURES, language);
-  return readdirSync(root, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
-    .map(entry => join(entry.parentPath, entry.name))
-    .map(path => ({ path: path.slice(root.length + 1).replaceAll('\\', '/'), source: readFileSync(path, 'utf8') }))
-    .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
-}
 
 for (const language of ['rust', 'typescript', 'python', 'go', 'java', 'ruby']) {
   test(`shifting a ${language} file or renaming any symbol in it matches a full build`, async t => {
     const engine = open(t);
     const cold = open(t);
-    const base = fixture(language);
+    const base = fixture('cross-file-calls/' + language);
     await engine.index(base);
     const facts = await engine.facts(true);
     let edits = 0;

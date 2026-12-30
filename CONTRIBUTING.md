@@ -11,7 +11,7 @@ Follow the [workspace instructions](AGENTS.md) for local verification.
 ```sh
 pnpm install
 bazel build //crates/tracedecay-engine-node:addon
-bazel test //crates/tracedecay-code-index:unit_test --test_output=errors
+bazel test //engine/blood:containment_test --test_output=errors
 ```
 
 Bazel manages the Rust toolchain and dependencies from `rust-toolchain.toml`,
@@ -49,7 +49,7 @@ Use [the caller matrix](plugin/t3/CALLER-MATRIX.md) to choose tests. Isolate
 checkout, home directory, history and sessions in disposable fixtures.
 
 The Node-API engine in `crates/tracedecay-engine-node` selects the shipped
-grammar features from `tracedecay-code-index` and `tracedecay-code-extraction`.
+grammar features from `tracedecay-code-extraction`.
 Use the [grammar guide](docs/GRAMMAR-PROFILE-QUALIFICATION.md) when changing
 a parser. Verify Rust changes with the owning test target and the workspace
 format and Clippy checks.

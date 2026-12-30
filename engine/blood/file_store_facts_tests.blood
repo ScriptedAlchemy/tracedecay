@@ -276,12 +276,15 @@ test "a computed callee keeps its member and the evidence of its call" {
     let run = declare(mut f, source, "run", "a.ts::run", IT_FUNCTION, 0, source.len())
     refer(mut f, run, "make()?.go", IT_CALL, 0, 17)
     let row = f.references[0]
-    f.references[0] = ReferenceFact { glob: 2, counted: 1, arguments: 1, ..row }
-    f.references.push(f.references[0])
-    let file = stored(f, "a.ts", "typescript", source)?
-    // The repeated fact is kept once.
-    assert open_rows(file) == ["a.ts::run calls <computed>.go 25..27"]
-    assert file.references[0].unmodeled == 2 && file.references[0].arguments == .Some(1)
+    f.references.push(row)
+    // No glob, one in a block and one in an inline module.
+    for glob in [0u32, 1, 2] {
+        for at in 0..2 { f.references[at] = ReferenceFact { glob, counted: 1, arguments: 1, ..row } }
+        let file = stored(f, "a.ts", "typescript", source)?
+        // The repeated fact is kept once.
+        assert open_rows(file) == ["a.ts::run calls <computed>.go 25..27"]
+        assert file.references[0].unmodeled == glob && file.references[0].arguments == .Some(1)
+    }
 }
 
 test "a symbol keeps its words, lines and source" {
@@ -426,4 +429,47 @@ test "damaged parser rows are refused by the rule they break" {
     let malformed = sound.clone()
     malformed.text.push(255)
     assert refusal_of(malformed) == "file_graph_not_canonical"
+}
+
+// `namespace_id` is 0 for a value, 1 for a type and 2 for a bare side effect.
+// Every other column that decides how a name binds is stored as it was read.
+test "a stored import keeps its names, namespace, module kind and glob" {
+    let source = "import type { Foo as Bar } from './m';\nimport * as all from 'pkg';\nimport 'side';\n"
+    let f = file_facts()
+    let row = ItemImportFact {
+        module: fact_text(mut f.text, "./m"), imported: fact_text(mut f.text, "Foo"), local: fact_text(mut f.text, "Bar"),
+        scope: FactText { at: 0, len: 0 }, start: 14, end: 24, line: 0, column: 14, namespace_id: 1, relative: 1,
+        public: 0, restriction: 0, glob: 0,
+    }
+    f.imports.push(row)
+    f.imports.push(ItemImportFact {
+        module: fact_text(mut f.text, "pkg"), imported: fact_text(mut f.text, "*"), local: fact_text(mut f.text, "all"),
+        start: 45, end: 53, line: 1, column: 7, namespace_id: 0, relative: 0, ..row
+    })
+    // A side effect names nothing, whatever the fact says.
+    f.imports.push(ItemImportFact {
+        module: fact_text(mut f.text, "side"), start: 66, end: 80, line: 2, column: 0, namespace_id: 2, relative: 0, ..row
+    })
+    let file = stored(f, "a.ts", "typescript", source)?
+    assert import_rows(file) == ["./m Foo as Bar type relative", "pkg * as all value bare", "side - as - effect bare"]
+
+    f.imports.truncate(2)
+    f.imports[1].glob = 1
+    let wide = stored(f, "a.ts", "typescript", source)?
+    assert import_rows(wide) == ["./m Foo as Bar type relative", "pkg * as - value bare glob"]
+}
+
+priv fn import_word(file: StoredFile, text: Option<FactText>) -> str {
+    if text is .Some(span) { std.text.from_utf8_lossy(fact_bytes(file.text, span)) } else { "-" }
+}
+
+priv fn import_rows(file: StoredFile) -> Vec<str> {
+    let rows = Vec.new<str>()
+    for row in file.imports {
+        let space = match row.space { 0 => "value", 1 => "type", 2 => "effect", _ => "unknown" }
+        let kind = if row.relative { "relative" } else { "bare" }
+        let names = "${import_word(file, row.imported)} as ${import_word(file, row.local)}"
+        rows.push("${import_word(file, .Some(row.specifier))} $names $space $kind${if row.glob { " glob" } else { "" }}")
+    }
+    rows
 }

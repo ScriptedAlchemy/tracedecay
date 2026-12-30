@@ -131,12 +131,12 @@ Verify the real workload with local fallback and cached results disabled:
 ```sh
 bazel test //scripts:rust_test_environment_probe --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
 bazel test //crates/tracedecay-code-extraction:unit_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
-bazel test //crates/tracedecay-code-index:index_build --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
+bazel test //engine/blood:containment_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
 ```
 
 The first target exercises isolated homes, declared Node, a real Rust Analyzer
 LSP request, and offline compiler tests and doctests. The second compiles and
-runs the native grammars. The third builds the committed corpus and checks that a one-file edit
-reuses unchanged symbol records.
+runs the native grammars. The third links Blood with the C
+host and checks that a trap in one file leaves the others.
 Use Bazel's execution log or the scheduler's worker metrics to confirm which
 machine executed actions; a remote cache hit alone does not prove execution.

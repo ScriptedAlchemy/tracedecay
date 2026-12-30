@@ -13,6 +13,4 @@ test = false
 doctest = false
 
 [dependencies]
-tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false, features = ["lite", "medium", "full"] }
 tracedecay-domain = { path = "../tracedecay-domain" }
-tracedecay-process-resources = { path = "../tracedecay-process-resources" }

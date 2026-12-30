@@ -1,0 +1,256 @@
+namespace engine
+
+priv fn build_source(path: str, occurrence: str, language: str) -> Shared<SourceFile> {
+    Shared.new(SourceFile {
+        path: std.bytes.of_str(path), text: std.bytes.of_str("text"), digest: std.bytes.of_str("sha256:$path"),
+        occurrence: std.bytes.of_str(occurrence), language: std.bytes.of_str(language), statements: [],
+    })
+}
+
+// The record a worker makes of a source: one symbol whose occurrence ends in
+// the digits of the file's.
+priv fn build_record(source: SourceFile) -> StoredFile {
+    let path = source.path.to_str() ?? ""
+    let file = named_file(path)
+    file.occurrence = fact_text(mut file.text, source.occurrence)
+    file.language = fact_text(mut file.text, source.language)
+    let digits = source.occurrence.to_str() ?? ""
+    let none = FactText { at: 0, len: 0 }
+    file.symbols.push(StoredSymbol {
+        occurrence: fact_text(mut file.text, "symbol.v1.sha256:$digits"), identity: none, qualified: none, name: none,
+        kind: none, visibility: none, signature: .None, line_span: 1, start_line: 0, async_fn: false, start: 0, end: 1,
+    })
+    file
+}
+
+// Paths and occurrences sort in opposite directions. The last file has no
+// language.
+priv fn build_roster(second: str) -> Vec<Shared<SourceFile>> {
+    let sources = Vec.new_linear<Shared<SourceFile>>()
+    sources.push_linear(build_source("a.rs", "00000009", "rust"))
+    sources.push_linear(build_source("b.rs", second, "rust"))
+    sources.push_linear(build_source("c.rs", "00000001", "rust"))
+    sources.push_linear(build_source("notes", "00000000", ""))
+    sources
+}
+
+priv fn drop_sources(move sources: Vec<Shared<SourceFile>>) {
+    std.Vec.drain_with(move sources, { move source => Shared.release(move source) })
+}
+
+priv fn read_all(sources: [Shared<SourceFile>], fresh: [FreshFile]) -> Vec<Result<StoredFile, FileStop>> {
+    let answers = Vec.new<Result<StoredFile, FileStop>>()
+    for job in fresh { answers.push(.Ok(Shared.with(sources[job.source], { source => build_record(source) }))) }
+    answers
+}
+
+priv enum BuildEnd { Built, Stopped, Refused(str) }
+
+// Run one build over `sources`. A failed one leaves an empty generation.
+priv fn run_build(sources: [Shared<SourceFile>], parent: [Shared<StoredFile>], workers: u64, mut end: BuildEnd,
+                  read: [FreshFile] -> Vec<Result<StoredFile, FileStop>>, admit: u64 -> bool, check: () -> bool) -> StoredGeneration {
+    end = .Built
+    build_generation_files(b"built", sources, parent, workers, read, admit, check) catch {
+        stop => {
+            end = match move stop {
+                .Stopped => .Stopped,
+                .Refused(reason) => .Refused(move reason),
+            }
+            empty_generation([])
+        },
+    }
+}
+
+priv fn build_parent(sources: [Shared<SourceFile>]) -> StoredGeneration {
+    let none = empty_generation([])
+    let end: BuildEnd = .Stopped
+    let first = run_build(sources, none.files.view_linear(), 1, mut end,
+        { fresh => read_all(sources, fresh) }, { _ => true }, { => true })
+    release_generation(move none)
+    first
+}
+
+priv fn file_is(file: Shared<StoredFile>, path: str) -> bool {
+    Shared.with(file, { row => std.bytes.eq(fact_bytes(row.text, row.path), path) })
+}
+
+test "a build orders files by occurrence and shares what did not change" {
+    let sources = build_roster("00000005")
+    let parent = build_parent(sources.view_linear())
+    let files = parent.files.view_linear()
+    assert files.len() == 3
+    assert file_is(files[0], "c.rs") && file_is(files[1], "b.rs") && file_is(files[2], "a.rs")
+    assert parent.symbols.len() == 3 && row_is(parent.symbols[0], 0, 0) && row_is(parent.symbols[2], 2, 0)
+
+    let edited = build_roster("00000004")
+    let read = Vec.new<u64>()
+    let end: BuildEnd = .Stopped
+    let child = run_build(edited.view_linear(), files, 2, mut end, { fresh =>
+        for job in fresh {
+            read.push(job.source)
+            read.push(job.place)
+        }
+        read_all(edited.view_linear(), fresh)
+    }, { _ => true }, { => true })
+    assert read.len() == 2 && read[0] == 1 && read[1] == 1
+    assert end is .Built
+    assert std.bytes.eq(child.id, "built") && child.files.len_linear() == 3
+    assert files[0].strong_count() == 2 && files[1].strong_count() == 1 && files[2].strong_count() == 2
+    release_generation(move child)
+    assert files[0].strong_count() == 1 && files[2].strong_count() == 1
+    release_generation(move parent)
+    drop_sources(move sources)
+    drop_sources(move edited)
+}
+
+test "another language under the same occurrence is read again" {
+    let sources = build_roster("00000005")
+    let parent = build_parent(sources.view_linear())
+    let changed = Vec.new_linear<Shared<SourceFile>>()
+    changed.push_linear(build_source("a.rs", "00000009", "ruby"))
+    changed.push_linear(build_source("c.rs", "00000001", "rust"))
+    let plan = plan_files(changed.view_linear(), parent.files.view_linear())
+    assert plan.len() == 2 && plan[0].shared.is_none() && plan[1].shared == .Some(0)
+    release_generation(move parent)
+    drop_sources(move sources)
+    drop_sources(move changed)
+}
+
+// Each case refuses one charge or checkpoint of an incremental build in turn.
+test "every refusal releases the build and leaves the parent as it was" {
+    let sources = build_roster("00000005")
+    let parent = build_parent(sources.view_linear())
+    let files = parent.files.view_linear()
+    let edited = build_roster("00000004")
+    let steps = 0u64
+    let finished = false
+    while !finished {
+        let left = steps
+        let checks = steps
+        let largest = 0u64
+        let end: BuildEnd = .Built
+        let child = run_build(edited.view_linear(), files, 2, mut end,
+            { fresh => read_all(edited.view_linear(), fresh) },
+            { bytes =>
+                largest = std.num.max(largest, bytes)
+                if left == 0 { return false }
+                left -= 1
+                true
+            }, { =>
+                if checks == 0 { return false }
+                checks -= 1
+                true
+            })
+        finished = end is .Built
+        assert if finished { largest >= generation_bytes(child) } else { end is .Stopped }
+        release_generation(move child)
+        for i in 0..3 { assert files[i].strong_count() == 1 }
+        steps += 1
+    }
+    assert steps > 6
+    release_generation(move parent)
+    drop_sources(move sources)
+    drop_sources(move edited)
+}
+
+test "the first failed file in input order names its path, digest and place" {
+    let sources = build_roster("00000005")
+    let parent = build_parent(sources.view_linear())
+    let files = parent.files.view_linear()
+    let edited = Vec.new_linear<Shared<SourceFile>>()
+    edited.push_linear(build_source("a.rs", "00000009", "rust"))
+    edited.push_linear(build_source("b\"c.rs", "00000007", "rust"))
+    edited.push_linear(build_source("d.rs", "00000006", "rust"))
+    let end: BuildEnd = .Built
+    let child = run_build(edited.view_linear(), files, 3, mut end, { fresh =>
+        assert fresh.len() == 2
+        let answers = Vec.new<Result<StoredFile, FileStop>>()
+        answers.push(.Err(.Trapped(9)))
+        answers.push(.Err(.Refused("later")))
+        answers
+    }, { _ => true }, { => true })
+    let expected = "code-index source file \"b\\\"c.rs\" (sha256:b\"c.rs) panicked: code-index parallel worker runtime failed: code-index worker unit 1 panicked: Blood trap 9"
+    release_generation(move child)
+    assert match end {
+        .Refused(reason) => reason == expected,
+        _ => false,
+    }
+    for i in 0..3 { assert files[i].strong_count() == 1 }
+    release_generation(move parent)
+    drop_sources(move sources)
+    drop_sources(move edited)
+}
+
+// Two files, each missing, with content A or with content B, before and after
+// an edit. The last bit withholds the parent, as another scope would.
+test "only a file that kept its content is shared, whatever the other one did" {
+    let contents = ["", "00000001", "00000002"]
+    for state in 0..162 {
+        let before = [state / 2 % 3, state / 6 % 3]
+        let after = [state / 18 % 3, state / 54 % 3]
+        let old = Vec.new_linear<Shared<SourceFile>>()
+        let new = Vec.new_linear<Shared<SourceFile>>()
+        for file in 0..2 {
+            let path = if file == 0 { "a.rs" } else { "b.rs" }
+            if before[file] != 0 { old.push_linear(build_source(path, "$file${contents[before[file]]}", "rust")) }
+            if after[file] != 0 { new.push_linear(build_source(path, "$file${contents[after[file]]}", "rust")) }
+        }
+        let parent = build_parent(old.view_linear())
+        let none = empty_generation([])
+        let known = if state % 2 == 0 { parent.files.view_linear() } else { none.files.view_linear() }
+        let plan = plan_files(new.view_linear(), known)
+        let next = 0u64
+        for file in 0..2 {
+            if after[file] == 0 { continue }
+            let kept = state % 2 == 0 && before[file] == after[file]
+            assert plan[next].source == next && plan[next].shared.is_some() == kept
+            if plan[next].shared is .Some(at) { assert file_is(known[at], if file == 0 { "a.rs" } else { "b.rs" }) }
+            next += 1
+        }
+        assert plan.len() == next
+        release_generation(move none)
+        release_generation(move parent)
+        drop_sources(move old)
+        drop_sources(move new)
+    }
+}
+
+// What a file with two short Rust functions stores: their symbols, the words
+// that name them and nine open references.
+priv fn small_record(source: SourceFile) -> StoredFile {
+    let file = build_record(source)
+    let first = file.symbols[0]
+    let named = fact_text(mut file.text, std.text.repeat("name", 65))
+    let last = fact_text(mut file.text, "symbol.v1.sha256:${source.occurrence.to_str() ?? ""}b")
+    file.symbols = [StoredSymbol { identity: named, ..first }, StoredSymbol { occurrence: last, identity: named, ..first }]
+    for i in 0..9u32 {
+        file.references.push(StoredReference {
+            from: i % 2, name: fact_text(mut file.text, "receiver.method"), kind: RELATION_CALLS, start: i.to_u64(),
+            end: i.to_u64() + 1, unmodeled: 0, arguments: .None, ambiguous: false,
+        })
+    }
+    for _ in 0..2 { file.abstentions.push(StoredAbstention { source: named, target: named, kind: IT_CALL, unsupported: false }) }
+    fit_file(mut file, [])
+    file
+}
+
+priv fn read_small(sources: [Shared<SourceFile>], fresh: [FreshFile]) -> Vec<Result<StoredFile, FileStop>> {
+    let answers = Vec.new<Result<StoredFile, FileStop>>()
+    for job in fresh { answers.push(.Ok(Shared.with(sources[job.source], { source => small_record(source) }))) }
+    answers
+}
+
+// Admission trusts the charge, so a wider row or another table shows here.
+test "five hundred small files stay within their budget" {
+    let sources = Vec.new_linear<Shared<SourceFile>>()
+    for i in 0..500 { sources.push_linear(build_source("src/module_$i.rs", "${10000000 + i}", "rust")) }
+    let end: BuildEnd = .Stopped
+    let none = empty_generation([])
+    let generation = run_build(sources.view_linear(), none.files.view_linear(), 8, mut end,
+        { fresh => read_small(sources.view_linear(), fresh) }, { _ => true }, { => true })
+    assert end is .Built && generation.symbols.len() == 1000
+    assert generation_bytes(generation) <= 1000000
+    release_generation(move generation)
+    release_generation(move none)
+    drop_sources(move sources)
+}

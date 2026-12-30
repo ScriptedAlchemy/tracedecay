@@ -40,18 +40,15 @@ priv fn identify_source(mut c: Canonical, repository: [u8], move path: Vec<u8>, 
 // a language, so only the language itself needs another comparison.
 priv fn same_source(a: SourceFile, b: SourceFile) -> bool { a.occurrence == b.occurrence && a.language == b.language }
 
-priv fn list_source(mut roster: SourceRoster, mut remaining: u64, move file: Shared<SourceFile>, rank: u32,
-                    unchanged: bool) fails { CaptureRefusal } {
-    let (length, readable, charge) = Shared.with(file, { row =>
-        (row.text.len(), !row.language.is_empty(), source_charge(row))
-    })
+priv fn list_source(mut roster: SourceRoster, mut remaining: u64, move file: Shared<SourceFile>, rank: u32)
+fails { CaptureRefusal } {
+    let (length, charge) = Shared.with(file, { row => (row.text.len(), source_charge(row)) })
     if length > remaining {
         Shared.release(move file)
         fail .OverBudget
     }
     remaining -= length
     roster.bytes += charge
-    roster.plan.push((if readable { 1u8 } else { 0 }) | (if unchanged { 2u8 } else { 0 }))
     roster.ranks.push(rank)
     roster.files.push_linear(move file)
 }
@@ -76,7 +73,7 @@ fails { CaptureRefusal } {
         if kind == .Retained {
             let .Some(at) = prior else { fail .Stale }
             if !Shared.with(previous[at], { held => held.digest == text }) { fail .Stale }
-            list_source(mut roster, mut remaining, previous[at].share(), rank, true)?
+            list_source(mut roster, mut remaining, previous[at].share(), rank)?
             continue
         }
         let language = source_language(catalog, path)
@@ -92,9 +89,9 @@ fails { CaptureRefusal } {
         }
         let file = identify_source(mut c, repository, move path, move text, language, move statements)
         if prior is .Some(at) && Shared.with(previous[at], { held => same_source(held, file) }) {
-            list_source(mut roster, mut remaining, previous[at].share(), rank, true)?
+            list_source(mut roster, mut remaining, previous[at].share(), rank)?
         } else {
-            list_source(mut roster, mut remaining, Shared.new(move file), rank, false)?
+            list_source(mut roster, mut remaining, Shared.new(move file), rank)?
         }
     }
     if roster.unread.is_empty() && !readable_roster(roster.files.view_linear()) { fail .Empty }

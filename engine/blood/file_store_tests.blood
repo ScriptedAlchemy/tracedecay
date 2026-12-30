@@ -6,6 +6,13 @@ priv fn named_file(path: str) -> StoredFile {
     file
 }
 
+priv fn empty_generation(id: [u8]) -> StoredGeneration {
+    StoredGeneration {
+        id: std.slice.to_vec(id), files: Vec.new_linear<Shared<StoredFile>>(),
+        symbols: [], edges: [], imports: [], abstentions: 0,
+    }
+}
+
 test "generations share an unchanged file and the last one releases it" {
     let first = empty_generation("g1")
     first.files.push_linear(Shared.new(named_file("a.rs")))

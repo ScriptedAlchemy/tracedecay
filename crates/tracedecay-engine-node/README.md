@@ -1,6 +1,6 @@
 # In-process Node code engine
 
-The addon links the [Blood engine](../../engine/blood/README.md) and Rust extraction libraries. Build and run its conformance test from the TraceDecay root.
+The addon links the [Blood engine](../../engine/blood/README.md). Build and run its conformance test from the TraceDecay root.
 
 ```sh
 bazel build //crates/tracedecay-engine-node:addon
@@ -43,7 +43,7 @@ run().then(console.log, error => {
 - `cancel()` returns true when it accepts a cancellation request for active work. The rejected rebuild leaves the previous generation available. An instance accepts one asynchronous job at a time, with a 30-second cooperative work budget. The native boundary throws synchronously for invalid inputs, busy or closed instances, and rejects the promise for worker failures.
 - `close()` is idempotent. It cancels active work cooperatively and refuses new jobs. Each successful index replaces the previous generation in memory. The caller supplies source discovery and the optional HEAD label. Restarting the process requires indexing the roster again. Closing an engine that indexed also returns freed allocator pages to the kernel on glibc hosts. Otherwise an idle process would keep the memory of its largest build.
 
-Updates build privately after the code index checks checkout identity and parser compatibility. Unchanged files share immutable extraction artifacts with the active generation, even when the caller supplies all bodies through `index`. Rust resolves references against the new roster so a change to one file can update callers in other files.
+Updates build privately after the code index checks checkout identity and parser compatibility. Unchanged files share immutable extraction artifacts with the active generation, even when the caller supplies all bodies through `index`. The engine resolves references against the new roster so a change to one file can update callers in other files.
 
 The engine replaces the active generation only after validating the index, preparing query state, reserving resident memory and checking cancellation. A failed or cancelled candidate leaves the active generation intact. Closing the engine releases the retained index.
 
@@ -51,7 +51,7 @@ The engine replaces the active generation only after validating the index, prepa
 
 The standalone reader and hosted worker use the same Effect scope for discovery, sampling, admission, verification and cancellation. A scope retains up to two physical checkouts. Aliases share the engine and generation counter. A temporary map, place or lineage read borrows the checkout's idle engine. `beginSample()` sets aside its navigation generation and `endSample()` restores it. An interrupted read waits for its native job, then keeps the published generation. The owner records a successor's roster in the same settlement that reports its promotion. An engine whose first index never published is closed. A temporary read outside the retained set closes its engine after use.
 
-Rust parses changed bytes and joins edges against the sealed generation. In the 64-file, 498-node workload in `plugin/t3/test/code/nativeSelector.test.ts`, a direct caller query transferred two files, two symbols and one relation. An outline transferred one file and one symbol. Cold status returned a census with zero graph rows. After an equal-length edit, the next index received one source body and 63 retained digests.
+The engine parses changed bytes and joins edges against the sealed generation. In the 64-file, 498-node workload in `plugin/t3/test/code/nativeSelector.test.ts`, a direct caller query transferred two files, two symbols and one relation. An outline transferred one file and one symbol. Cold status returned a census with zero graph rows. After an equal-length edit, the next index received one source body and 63 retained digests.
 
 The worker decides when an unresolved Rust receiver is worth showing. If the member page overflows, it asks the native selector to narrow the original sites before truncation. A name match remains a heuristic candidate. Only resolved calls participate in traversal and reaching-test attribution.
 

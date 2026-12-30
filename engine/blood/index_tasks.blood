@@ -1,22 +1,11 @@
 namespace engine
 
-shareable extern service IndexTaskHost {
-    @indirect priv fn enter(callback: u64, context: u64);
-    @indirect priv fn run(callback: u64, context: u64, unit: u64);
-}
-
 shareable extern service TrapCode {
     priv fn last() -> i32 = "blood_last_trap_code";
 }
 
 // Extractors recurse once per nesting level, up to the parser's depth limit.
 priv const INDEX_STACK_BYTES: u64 = 16 * 1024 * 1024
-
-@derive(Copy)
-priv struct IndexCall {
-    callback: u64
-    context: u64
-}
 
 // Lanes also run on the thread that joins them, and an embedding host's thread
 // may be too small for an extractor. A whole job therefore gets a thread of
@@ -77,28 +66,5 @@ priv fn answer_unit<T: std.Portable + std.Storable>(move value: T, mut answer: u
             true
         },
         .Err(_) => false,
-    }
-}
-
-// The host contains its own unwinds and keeps each unit's result.
-@export("td_run_index_units")
-pub fn run_index_units(count: u64, workers: u64, run: u64, context: u64) -> bool {
-    if run == 0 || context == 0 || workers == 0 { return false }
-    provide { std.Unsafe } {
-        provide { IndexTaskHost, std.tasks.PoolTasks } {
-            let _ = index_units<()>(workers, count, { unit => IndexTaskHost.run(run, context, unit) })
-        }
-    }
-    true
-}
-
-@export("td_run_index_root")
-pub fn run_index_root(callback: u64, context: u64) -> bool {
-    if callback == 0 || context == 0 { return false }
-    provide { std.Unsafe } {
-        provide { IndexTaskHost, std.sys.Threads.Live } {
-            on_index_thread<IndexCall, ()>(IndexCall { callback, context },
-                { move job => IndexTaskHost.enter(job.callback, job.context) }).is_ok()
-        }
     }
 }

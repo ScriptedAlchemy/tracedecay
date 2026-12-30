@@ -158,8 +158,13 @@ test "generation and operation charges compete, shrink independently and release
     release_reservation(move b)
     end_operation(move scope)
     assert boxed_charge(handle, 1).err() == .Some(.Closed)
-    let unopened = MemoryOperation { ledger: 0, id: 0 }
-    assert host_begin_operation(handle, mut unopened) == 0 && unopened.id == 0
+    match move begin_operation(handle) {
+        .Ok(late) => {
+            end_operation(move late)
+            assert false
+        },
+        .Err(refusal) => { assert refusal == .Closed },
+    }
 }
 
 test "every reservation of an operation counts toward pressure, including after a missing reading" {
@@ -202,10 +207,9 @@ test "concurrent operations cannot overcommit the last available byte" {
         let leases = std.tasks.run_workers(8, { _ => boxed_charge(handle, 1).ok().unwrap_or(0) })
         let admitted = 0u64
         for lease in leases {
-            if lease != 0 {
-                admitted += 1
-                assert host_release_reservation(lease)
-            }
+            if lease == 0 { continue }
+            admitted += 1
+            release_reservation(std.hot.box_into_inner<Reservation>(lease))
         }
         assert admitted == 1
     }

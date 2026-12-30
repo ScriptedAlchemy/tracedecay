@@ -42,30 +42,3 @@ priv fn import_targets(files: [Shared<StoredFile>], symbols: [FileRow], imports:
     }
     .Some(move targets)
 }
-
-// The host's form of an `ImportTarget`. std.u32.MAX stands for an absent
-// ordinal.
-@repr(C) @derive(Copy)
-pub struct ImportAnswer { checked: u32, file: u32, symbol: u32 }
-
-// Fill one row for each import of a sealed generation. False means that
-// `admit` stopped the work, or that the handle or the table does not fit.
-@export("td_import_targets")
-pub fn td_import_targets(generation: u64, context: u64, admit: u64, mut answers: [ImportAnswer]) -> bool {
-    if context == 0 || admit == 0 { return false }
-    provide { std.Unsafe } {
-        provide { Materializer } {
-            with_generation(generation, { rows =>
-                if rows.imports.len() != answers.len() { return false }
-                let .Some(targets) = import_targets(rows.files.view_linear(), rows.symbols, rows.imports,
-                    { _ => Materializer.charge(admit, context, 0) == 1 }) else { return false }
-                for i in 0..targets.len() {
-                    answers[i] = ImportAnswer { checked: if targets[i].checked { 1 } else { 0 },
-                                                file: targets[i].file ?? std.u32.MAX,
-                                                symbol: targets[i].symbol ?? std.u32.MAX }
-                }
-                true
-            }) ?? false
-        }
-    }
-}

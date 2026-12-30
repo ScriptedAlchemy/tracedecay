@@ -6,4 +6,3 @@
 //! its module prefix.
 
 mod code_intelligence_types;
-mod typed_ids;

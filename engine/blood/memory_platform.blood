@@ -120,6 +120,7 @@ priv fn process_reading() -> Option<MemoryReading> needs { MemoryHost, std.sys.F
 
 // glibc keeps the pages that a job freed for later allocations, so an idle
 // host would hold its largest build until exit.
-priv fn trim_memory() {
+@export("td_memory_trim")
+pub fn trim_memory() {
     if std.os.linux() { let _ = std.mem.trim_heap() }
 }

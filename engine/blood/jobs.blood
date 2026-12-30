@@ -33,12 +33,6 @@ priv fn job_elapsed(address: u64) -> u64 needs { std.Unsafe } {
 // Whole milliseconds since admission.
 priv fn expired(elapsed: u64) -> bool { elapsed >= 30000 }
 
-@export("td_job_expired")
-pub fn job_expired(address: u64) -> bool {
-    if address == 0 { return true }
-    provide { std.Unsafe } { expired(job_elapsed(address)) }
-}
-
 priv fn job_checkpoint(address: u64, load: u64) -> u32 needs { ControlAtomics, std.Unsafe } {
     if address == 0 { return 0 }
     checkpoint_with({ => ControlAtomics.load(load, address) }, expired(job_elapsed(address)))

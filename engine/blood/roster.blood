@@ -23,9 +23,6 @@ priv linear struct SourceRoster {
     files: Vec<Shared<SourceFile>>
     // By file. Generations that share a file can rank it differently.
     ranks: Vec<u32>
-    // Bit 0 is a file with a language, bit 1 one that the previous generation
-    // holds unchanged. `plan` of index.blood turns these into its decisions.
-    plan: Vec<u8>
     unread: Vec<UnreadSource>
     // The content identity of the snapshot.
     identity: Vec<u8>
@@ -35,7 +32,7 @@ priv linear struct SourceRoster {
 
 priv fn empty_roster() -> SourceRoster {
     SourceRoster {
-        files: Vec.new_linear<Shared<SourceFile>>(), ranks: [], plan: [], unread: [], identity: [], bytes: 0,
+        files: Vec.new_linear<Shared<SourceFile>>(), ranks: [], unread: [], identity: [], bytes: 0,
     }
 }
 

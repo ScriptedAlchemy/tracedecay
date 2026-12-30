@@ -91,7 +91,7 @@ engine() {
     --repository_cache="$XYOPS_CACHE/bazel-repo")
   "${bazel[@]}" build "${options[@]}" --symlink_prefix=/ //crates/tracedecay-engine-node:addon
   "${bazel[@]}" test "${options[@]}" --symlink_prefix=/ --test_output=errors \
-    //crates/tracedecay-process-resources:unit_test
+    //engine/blood:containment_test
   local bin
   bin=$("${bazel[@]}" info --config=ci bazel-bin)
   mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"

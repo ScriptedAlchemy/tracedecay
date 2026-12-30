@@ -331,7 +331,7 @@ jobs:
           && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
             || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
             || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID))
-          && '["fleet"]' || '["code-index","workspace"]') }}
+          && '["fleet"]' || '["extraction","workspace"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -351,7 +351,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         shell: bash
         run: |
-          code_index=(//crates/tracedecay-code-extraction/... //crates/tracedecay-code-index/...)
+          extraction=(//crates/tracedecay-code-extraction/...)
           # Dashboard and Repository gates already run these on Linux.
           # Exclude only their targets so new packages still run by default.
           workspace=(//... -//dashboard:all
@@ -359,21 +359,22 @@ jobs:
             -//scripts:unused_tool_context_measure_test -//scripts:configure_ci_fleet_test)
           case "$SHARD" in
             fleet) targets=("${workspace[@]}") ;;
-            code-index) targets=("${code_index[@]}") ;;
-            workspace) targets=("${workspace[@]}" "${code_index[@]/#/-}") ;;
+            extraction) targets=("${extraction[@]}") ;;
+            workspace) targets=("${workspace[@]}" "${extraction[@]/#/-}") ;;
             *) echo "Unknown Linux test shard: $SHARD" >&2; exit 1 ;;
           esac
           # Filesystem durability tests need compilation to finish first.
-          if [[ "$SHARD" != code-index ]]; then
+          if [[ "$SHARD" != extraction ]]; then
             bazel build --config=ci -- "${targets[@]}"
           fi
           bazel test --config=ci -- "${targets[@]}"
 
       - name: Validate engine benchmark inputs on Linux
         if: matrix.shard != 'workspace' && inputs.benchmarks
-        run: >-
-          bazel test --config=ci --test_output=errors
-          //crates/tracedecay-code-index:index_build
+        run: |
+          bazel build --config=ci //crates/tracedecay-engine-node:addon
+          TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
+            node crates/tracedecay-engine-node/tests/support/index-benchmark.cjs
 
       - name: Upload failed test diagnostics
         if: failure()

@@ -10,23 +10,16 @@ priv fn lowercase_digest(text: [u8]) -> bool {
     true
 }
 
-// The texts that one generation identity commits to. A first build has no
-// parent. The identity of a parent already covers its snapshot and revisions.
-@repr(C) @derive(Copy)
-pub struct PlanScope {
-    project: ReportText
-    repository: ReportText
-    parent: ReportText
-    snapshot: ReportText
-    registry: ReportText
-    chunker: ReportText
-}
-
-@repr(C) @derive(Copy)
-pub struct PlanLanguage {
-    language: ReportText
-    grammar: ReportText
-    extractor: ReportText
+// What one generation identity commits to beside its languages. A first build
+// has no parent. The identity of a parent already covers its snapshot and
+// revisions.
+@derive(Copy)
+priv struct PlanScope {
+    project: [u8]
+    repository: [u8]
+    parent: [u8]
+    snapshot: [u8]
+    chunker: [u8]
 }
 
 priv const PLAN_MINTED: u32 = 1
@@ -41,46 +34,45 @@ priv fn repository_digest(mut c: Canonical, repository: [u8]) -> [u8; 71] {
     canonical_digest(mut c)
 }
 
-priv fn canonical_revisions(mut c: Canonical, languages: [PlanLanguage], grammar: bool) needs { std.Unsafe } {
+priv fn canonical_revisions(mut c: Canonical, languages: [CompiledLanguage], grammar: bool) {
     canonical_array(mut c)
     for row in languages {
         canonical_array(mut c)
-        canonical_text(mut c, copy_report_span(row.language))
-        canonical_text(mut c, copy_report_span(if grammar { row.grammar } else { row.extractor }))
+        canonical_text(mut c, row.language)
+        canonical_text(mut c, if grammar { row.grammar_revision } else { row.extractor_revision })
         canonical_array_end(mut c)
     }
     canonical_array_end(mut c)
 }
 
 // Two fields are always empty. They stay because every identity hashes them.
-priv fn invalidation_digest(mut c: Canonical, scope: PlanScope, languages: [PlanLanguage]) -> [u8; 71]
-needs { std.Unsafe } {
+priv fn invalidation_digest(mut c: Canonical, scope: PlanScope, registry: LanguageCatalog) -> [u8; 71] {
     canonical_object(mut c)
     canonical_key(mut c, "chunker_revision")
-    canonical_text(mut c, copy_report_span(scope.chunker))
+    canonical_text(mut c, scope.chunker)
     canonical_key(mut c, "domain")
     canonical_text(mut c, b"tracedecay.code-generation-invalidation.v1")
     canonical_key(mut c, "extractor_revisions")
-    canonical_revisions(mut c, languages, false)
+    canonical_revisions(mut c, registry.languages, false)
     canonical_key(mut c, "grammar_revisions")
-    canonical_revisions(mut c, languages, true)
+    canonical_revisions(mut c, registry.languages, true)
     canonical_key(mut c, "parent_generation")
-    if scope.parent.length == 0 { canonical_null(mut c) } else { canonical_text(mut c, copy_report_span(scope.parent)) }
+    canonical_optional(mut c, scope.parent)
     canonical_key(mut c, "parent_publication_fence")
     canonical_null(mut c)
     canonical_key(mut c, "planner")
     canonical_text(mut c, b"code-index-generation-planner.v1")
     canonical_key(mut c, "project_id")
-    canonical_text(mut c, copy_report_span(scope.project))
+    canonical_text(mut c, scope.project)
     canonical_key(mut c, "rebuild_triggers")
     canonical_array(mut c)
     canonical_array_end(mut c)
     canonical_key(mut c, "registry_revision")
-    canonical_text(mut c, copy_report_span(scope.registry))
+    canonical_text(mut c, registry.revision)
     canonical_key(mut c, "repository")
-    canonical_text(mut c, copy_report_span(scope.repository))
+    canonical_text(mut c, scope.repository)
     canonical_key(mut c, "snapshot_digest")
-    canonical_text(mut c, copy_report_span(scope.snapshot))
+    canonical_text(mut c, scope.snapshot)
     canonical_object_end(mut c)
     canonical_digest(mut c)
 }
@@ -126,36 +118,13 @@ requires identity.len() == IDENTITY_BYTES && sequence > 0 && sequence <= LAST_SE
     let _ = std.slice.copy_bytes(mut identity[32..96], invalidation[7..71])
 }
 
-priv fn plan_generation(scope: PlanScope, languages: [PlanLanguage], mut identity: [u8]) -> u32
-needs { std.Unsafe } {
+priv fn plan_generation(scope: PlanScope, registry: LanguageCatalog, mut identity: [u8]) -> u32
+requires identity.len() == IDENTITY_BYTES
+{
     let c = canonical()
-    let repository = repository_digest(mut c, copy_report_span(scope.repository))
+    let repository = repository_digest(mut c, scope.repository)
     let sequence = 0u64
-    let status = next_sequence(copy_report_span(scope.parent), repository, mut sequence)
-    if status != PLAN_MINTED { return status }
-    mint_identity(repository, sequence, invalidation_digest(mut c, scope, languages), mut identity)
-    PLAN_MINTED
-}
-
-@export("td_plan_generation")
-pub fn td_plan_generation(scope: PlanScope, languages: [PlanLanguage], mut identity: [u8]) -> u32 {
-    if identity.len() != IDENTITY_BYTES { return 0 }
-    provide { std.Unsafe } { plan_generation(scope, languages, mut identity) }
-}
-
-// Mark the registry in bounded batches. Repeated files need no extra storage.
-@export("td_generation_languages")
-pub fn generation_languages(registry: [ReportText], names: [ReportText], mut present: [u8]) -> u32 {
-    if registry.len() != present.len() { return 0 }
-    provide { std.Unsafe } {
-        for i in 0..names.len() {
-            let key = build_key(names[i])
-            let at = std.slice.partition_point(registry, { row => path_order(build_key(row), key) == .Less })
-            if at == registry.len() || !same_build_text(names[i], registry[at]) {
-                return 2
-            }
-            present[at] = 1
-        }
-    }
-    1
+    let status = next_sequence(scope.parent, repository, mut sequence)
+    if status == PLAN_MINTED { mint_identity(repository, sequence, invalidation_digest(mut c, scope, registry), mut identity) }
+    status
 }

@@ -298,10 +298,6 @@ priv fn parser_grammar(language: str, path: [u8]) -> str {
     }
 }
 
-extern service LanguageSink {
-    @indirect priv fn catalog(callback: u64, context: u64, json: [u8]) -> u32;
-}
-
 // Markup and data are read by their words alone.
 priv fn language_sites(name: str) -> bool {
     match name {
@@ -323,16 +319,6 @@ pub fn td_parser_language(ordinal: u32, mut text: [u8]) -> u64 {
     if lines.len() > text.len() { return 0 }
     for i in 0..lines.len() { text[i] = lines.byte(i) }
     lines.len()
-}
-
-@export("td_language_catalog")
-pub fn td_language_catalog(ordinals: [u32], context: u64, callback: u64) -> u32 {
-    if context == 0 || callback == 0 { return 0 }
-    let .Some(catalog) = language_catalog(ordinals) else { return 0 }
-    let json = std.json.encode(catalog)
-    provide { std.Unsafe } {
-        provide { LanguageSink } { LanguageSink.catalog(callback, context, json) }
-    }
 }
 
 // Relative module syntax follows the importing visitor. In particular, a

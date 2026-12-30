@@ -1,0 +1,35 @@
+namespace engine
+
+priv fn unit_source(source: view str) -> FileSource {
+    FileSource {
+        repository: b"repo.fixture", path: b"lib.rs", occurrence: b"file.fixture", digest: b"sha256:00", language: b"rust",
+        source, truncated: false, outcome: FILE_COMPLETE, reason: b"", stable_members: true,
+    }
+}
+
+priv fn unit_facts(move facts: FileFacts, parsed: u64) -> AdmittedFacts {
+    AdmittedFacts { facts: move facts, outcome: FILE_PARTIAL, reason: "cut short", parsed }
+}
+
+test "a stored file says how much of its source was read" {
+    let whole = store_admitted(unit_source("fn a() {}\n"), unit_facts(file_facts(), 10), { => true })?
+    assert !whole.truncated && whole.outcome == FILE_PARTIAL
+    assert std.bytes.eq(fact_bytes(whole.text, whole.reason), "cut short")
+    let part = store_admitted(unit_source("fn a() {}\n"), unit_facts(file_facts(), 4), { => true })?
+    assert part.truncated && std.bytes.eq(fact_bytes(part.text, part.path), "lib.rs")
+}
+
+test "a broken evidence rule and a stopped job are told apart" {
+    let facts = file_facts()
+    let none = FactText { at: 0, len: 0 }
+    // An import without a module.
+    facts.imports.push(ItemImportFact {
+        module: none, imported: none, local: none, scope: none, start: 0, end: 9, line: 0, column: 0,
+        namespace_id: 0, relative: 0, public: 0, restriction: 0, glob: 0,
+    })
+    let refused = try store_admitted(unit_source("fn a() {}\n"), unit_facts(facts.clone(), 10), { => true })
+    let .Err(.Refused(reason)) = refused else { assert false; return }
+    assert reason == "file indexing failed: file evidence is not canonical: import_empty_path_or_specifier"
+    let stopped = try store_admitted(unit_source("fn a() {}\n"), unit_facts(move facts, 10), { => false })
+    assert stopped is .Err(.Stopped)
+}

@@ -9,7 +9,7 @@ pub struct GrammarEntry {
 }
 
 // Only the addresses of these symbols are used. The first two are data.
-extern service GrammarTable {
+shareable extern service GrammarTable {
     @c_symbol("td_grammars") priv fn rows() -> std.ffi.CFn<fn() -> ()>;
     @c_symbol("td_grammar_count") priv fn count() -> std.ffi.CFn<fn() -> ()>;
     // Parses the text inside one block, so no file selects it by key.

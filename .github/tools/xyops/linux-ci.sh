@@ -255,6 +255,12 @@ standalone() {
     plugin/t3/test/release/standalonePackage.test.ts plugin/t3/test/release/npmPackages.test.ts
 }
 
+index_benchmark() {
+  build build //crates/tracedecay-engine-node:addon
+  TRACEDECAY_ENGINE_ADDON=$(build info bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node \
+    node crates/tracedecay-engine-node/tests/support/index-benchmark.cjs
+}
+
 stock_hosts() {
   local archive=$scratch/rust-cli.tar.gz rust_cli=$scratch/rust-cli
   local package=$scratch/fastbuild/tracedecay-standalone.tgz
@@ -305,8 +311,7 @@ step Dashboard dashboard
 if [[ ${draft:-false} != true ]]; then
   step "Test Linux" linux_tests
   if [[ ${benchmarks:-false} == true ]]; then
-    step "Validate engine benchmark inputs" build test \
-      //crates/tracedecay-code-index:index_build
+    step "Validate engine benchmark inputs" index_benchmark
   fi
   step Clippy build build --config=clippy //...
   step "Build debug CLI" standalone fastbuild

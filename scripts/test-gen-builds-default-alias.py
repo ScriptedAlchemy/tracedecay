@@ -20,7 +20,6 @@ from python.runfiles import runfiles
 
 SCRIPT = Path(__file__).resolve().parent / "bazel" / "gen_builds.py"
 ENGINE = "tracedecay-engine-node"
-GRAMMAR_PACKAGES = ("tracedecay-code-index", "tracedecay-code-extraction")
 
 
 def load_gen_builds():
@@ -36,11 +35,8 @@ def member_row(name, features="", root="/workspace"):
 
 
 def production_rows(root="/workspace"):
-    """The engine's resolved production closure: every grammar tier, nothing else."""
-    return [
-        member_row(ENGINE, root=root),
-        *(member_row(name, "lite,medium,full", root) for name in GRAMMAR_PACKAGES),
-    ]
+    """The engine's resolved production closure."""
+    return [member_row(ENGINE, root=root), member_row("tracedecay-domain", root=root)]
 
 
 def write_workspace(root):
@@ -73,7 +69,6 @@ def engine_package(root):
 
 class ProductionFeatureResolutionTests(unittest.TestCase):
     PRODUCTION = "\n".join(production_rows())
-    TIERS = {"lite", "medium", "full"}
 
     def setUp(self) -> None:
         self.gen = load_gen_builds()
@@ -86,7 +81,7 @@ class ProductionFeatureResolutionTests(unittest.TestCase):
     def test_clean_graph_projects_members_and_unions_repeated_rows(self) -> None:
         output = "\n".join([
             member_row(ENGINE),
-            member_row("tracedecay-code-index", "lite"),
+            member_row("tracedecay-code-extraction", "lite"),
             "serde v1.0.0|default,derive",
             "syn v2.0.0 (registry `alternate`)|full",
             "git-dep v1.2.3-beta.1+build (https://example.invalid/crates/git-dep?rev=main#01234567)|std",
@@ -96,15 +91,13 @@ class ProductionFeatureResolutionTests(unittest.TestCase):
             "path-derive v1.0.0 (proc-macro) (/vendor/path-derive)|derive",
             "registry-derive v1.0.0 (proc-macro) (registry `https://example.invalid/crates/index`)|derive",
             "tracedecay-macros v0.1.0 (proc-macro) (/workspace/crates/tracedecay-macros)|expand",
-            member_row("tracedecay-code-index", "medium,full") + " (*)",
-            member_row("tracedecay-code-extraction", "lite,medium,full"),
+            member_row("tracedecay-code-extraction", "medium,full") + " (*)",
             "tracedecay-empty v0.1.0 (/workspace/crates/tracedecay-empty)| (*)",
             "",
         ])
         self.assertEqual(self.resolve(output), {
             ENGINE: set(),
-            "tracedecay-code-index": self.TIERS,
-            "tracedecay-code-extraction": self.TIERS,
+            "tracedecay-code-extraction": {"lite", "medium", "full"},
             "tracedecay-macros": {"expand"},
             "tracedecay-empty": set(),
         })
@@ -170,45 +163,26 @@ class ProductionFeatureResolutionTests(unittest.TestCase):
             self.resolve(f"{daemon}\n", "tracedecay-daemon-service"),
         )
 
-    def test_production_requires_every_grammar_tier_in_both_grammar_packages(self) -> None:
-        for package in GRAMMAR_PACKAGES:
-            other = next(name for name in GRAMMAR_PACKAGES if name != package)
-            for tier in sorted(self.TIERS):
-                with self.subTest(package=package, missing=tier):
-                    output = "\n".join([
-                        member_row(ENGINE),
-                        member_row(other, "lite,medium,full"),
-                        member_row(package, ",".join(sorted(self.TIERS - {tier}))),
-                    ])
-                    with self.assertRaisesRegex(ValueError, "lost grammar tiers") as raised:
-                        self.resolve(output)
-                    self.assertIn(tier, str(raised.exception))
-                    self.assertIn(package, str(raised.exception))
-            with self.subTest(package=package, missing="package"):
-                output = "\n".join([member_row(ENGINE), member_row(other, "lite,medium,full")])
-                with self.assertRaisesRegex(ValueError, "lost grammar tiers"):
-                    self.resolve(output)
-
-    def test_other_contexts_need_neither_the_engine_root_nor_every_tier(self) -> None:
-        output = member_row("tracedecay-code-index", "lite") + "\n"
+    def test_other_contexts_do_not_need_the_engine_root(self) -> None:
+        output = member_row("tracedecay-code-extraction", "lite") + "\n"
         for context in (
-            ("tracedecay-code-index", "normal,build", ()),
-            ("tracedecay-code-index", "normal,build,dev", ()),
+            ("tracedecay-code-extraction", "normal,build", ()),
+            ("tracedecay-code-extraction", "normal,build,dev", ()),
             (ENGINE, "normal,build,dev", ()),
-            (None, "normal,build,dev", ("tracedecay-code-index/test-helpers",)),
+            (None, "normal,build,dev", ("tracedecay-code-extraction/test-helpers",)),
         ):
             with self.subTest(context=context):
                 self.assertEqual(
-                    self.resolve(output, *context), {"tracedecay-code-index": {"lite"}},
+                    self.resolve(output, *context), {"tracedecay-code-extraction": {"lite"}},
                 )
 
     def test_lean_context_preserves_empty_features_and_locked_request(self) -> None:
-        output = member_row("tracedecay-code-index") + "\n"
+        output = member_row("tracedecay-code-extraction") + "\n"
         query = mock.Mock(spec=self.gen.CargoQuery)
         query.run.return_value = output
         self.assertEqual(self.gen.feature_map(
-            query, "tracedecay-code-index", "normal,build", (self.gen.NO_DEFAULT_FEATURES,),
-        ), {"tracedecay-code-index": set()})
+            query, "tracedecay-code-extraction", "normal,build", (self.gen.NO_DEFAULT_FEATURES,),
+        ), {"tracedecay-code-extraction": set()})
         command = query.run.call_args.args[0]
         self.assertIn("--locked", command)
         self.assertIn("--no-default-features", command)
@@ -261,22 +235,22 @@ class TestFeatureSelectionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.gen = load_gen_builds()
         self.package = {
-            "name": "tracedecay-code-index",
+            "name": "tracedecay-code-extraction",
             "features": {"lite": [], "medium": [], "full": [], "test-helpers": []},
             "targets": [{
-                "name": "code_index_suite", "kind": ["test"],
+                "name": "extraction_suite", "kind": ["test"],
                 "required-features": ["test-helpers"],
             }],
-            "metadata": {"bazel": {"test_features": {"code_index_suite": {
+            "metadata": {"bazel": {"test_features": {"extraction_suite": {
                 "default-features": False, "features": ["lite", "medium"],
             }}}},
         }
 
     def test_selected_suite_preserves_required_features_without_workspace_unification(self) -> None:
-        selected = self.gen.test_feature_overrides(self.package)["code_index_suite"]
+        selected = self.gen.test_feature_overrides(self.package)["extraction_suite"]
         self.assertEqual(selected, {"lite", "medium", "test-helpers", self.gen.NO_DEFAULT_FEATURES})
         key = (self.package["name"], "normal,build,dev", selected)
-        shared = frozenset({"tracedecay-code-index/full"})
+        shared = frozenset({"tracedecay-code-extraction/full"})
         self.assertEqual(self.gen.feature_resolution_context(key, shared), key)
         default = (self.package["name"], "normal,build,dev", frozenset())
         self.assertEqual(
@@ -284,9 +258,9 @@ class TestFeatureSelectionTests(unittest.TestCase):
             (None, "normal,build,dev", shared),
         )
         query = mock.Mock(spec=self.gen.CargoQuery)
-        query.run.return_value = "tracedecay-code-index v0.1.0 (/workspace/crates/tracedecay-code-index)|lite,medium,test-helpers\n"
+        query.run.return_value = "tracedecay-code-extraction v0.1.0 (/workspace/crates/tracedecay-code-extraction)|lite,medium,test-helpers\n"
         self.assertEqual(self.gen.feature_map(query, *key), {
-            "tracedecay-code-index": {"lite", "medium", "test-helpers"},
+            "tracedecay-code-extraction": {"lite", "medium", "test-helpers"},
         })
         command = query.run.call_args.args[0]
         self.assertIn("--no-default-features", command)
@@ -296,11 +270,11 @@ class TestFeatureSelectionTests(unittest.TestCase):
     def test_invalid_or_unknown_feature_profiles_fail_closed(self) -> None:
         invalid = [
             {"unknown_suite": {"default-features": False, "features": ["lite"]}},
-            {"code_index_suite": {"default-features": True, "features": ["lite"]}},
-            {"code_index_suite": {"default-features": False, "features": ["missing"]}},
-            {"code_index_suite": {"default-features": False, "features": "lite"}},
-            {"code_index_suite": {"features": ["lite"]}},
-            {"code_index_suite": {"default-features": False, "features": [1]}},
+            {"extraction_suite": {"default-features": True, "features": ["lite"]}},
+            {"extraction_suite": {"default-features": False, "features": ["missing"]}},
+            {"extraction_suite": {"default-features": False, "features": "lite"}},
+            {"extraction_suite": {"features": ["lite"]}},
+            {"extraction_suite": {"default-features": False, "features": [1]}},
             [],
         ]
         for configured in invalid:
@@ -312,12 +286,12 @@ class TestFeatureSelectionTests(unittest.TestCase):
     def test_same_named_binary_or_benchmark_keeps_its_own_required_features(self) -> None:
         overrides = self.gen.test_feature_overrides(self.package)
         for kind in ("bin", "bench", "example"):
-            target = {"name": "code_index_suite", "kind": [kind], "required-features": ["full"]}
+            target = {"name": "extraction_suite", "kind": [kind], "required-features": ["full"]}
             with self.subTest(kind=kind):
                 self.assertEqual(self.gen.target_requested_features(target, overrides), {"full"})
         self.assertEqual(
             self.gen.target_requested_features(self.package["targets"][0], overrides),
-            overrides["code_index_suite"],
+            overrides["extraction_suite"],
         )
 
 
@@ -472,7 +446,6 @@ class BuildScriptFeatureTests(unittest.TestCase):
 
             query.run.side_effect = cargo_output
             with mock.patch.object(gen.CargoQuery, "from_bazel", return_value=query), \
-                    mock.patch.object(gen, "TEST_DATA", {}), \
                     mock.patch.object(sys, "argv", [str(SCRIPT)]), \
                     redirect_stdout(io.StringIO()):
                 gen.main()
@@ -762,7 +735,7 @@ class SharedPackageOwnershipTests(unittest.TestCase):
 
             query.run.side_effect = cargo_output
             with mock.patch.object(gen.CargoQuery, "from_bazel", return_value=query), \
-                    mock.patch.object(gen, "TEST_DATA", {}), redirect_stdout(io.StringIO()):
+                    redirect_stdout(io.StringIO()):
                 for arguments in ([], ["--check"]):
                     with self.subTest(arguments=arguments), \
                             mock.patch.object(sys, "argv", [str(SCRIPT), *arguments]):

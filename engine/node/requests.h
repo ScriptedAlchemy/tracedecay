@@ -50,11 +50,10 @@ _Static_assert(sizeof(engine_JobGrant) == 56, "grant layout");
 extern bool td_scope_repository(const uint8_t *, size_t, uint8_t *, size_t);
 extern bool td_open_engine(const engine_EngineScope *, uint64_t *);
 extern uint32_t td_admit_job(uint64_t, bool, uint64_t *, size_t);
-extern uint32_t td_signal_job(uint64_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t);
-extern void td_retire_job(uint64_t, uint64_t, uint64_t);
-extern uint32_t td_sample(uint64_t, bool, uint64_t);
-extern uint32_t td_execute(uint64_t, uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
-                           uint64_t);
+extern uint32_t td_signal_job(uint64_t, uint32_t, uint64_t, uint64_t, uint64_t);
+extern void td_retire_job(uint64_t, uint64_t);
+extern uint32_t td_sample(uint64_t, bool);
+extern uint32_t td_execute(uint64_t, uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 extern int32_t td_settle_job(const engine_AnswerValues *, uint64_t, uint32_t, uint64_t, bool *, uint64_t *);
 extern void td_release_answer(uint64_t);
 extern bool td_admit_query(const engine_EngineRequest *);

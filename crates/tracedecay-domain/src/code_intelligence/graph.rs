@@ -1,13 +1,16 @@
-//! Graph node, edge, and extraction contracts shared across the workspace.
-//!
-//! Traversal, search, and context-assembly shapes that only the root façade
-//! consumes live in `tracedecay::types` instead, so edits to them do not
-//! invalidate every crate that depends on this one.
+//! Graph node, edge, and extraction contracts of the extraction tests.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::canonical_text::encode_tagged_lowercase_hex;
+/// Byte range inside one source file.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(deny_unknown_fields)]
+#[repr(C)]
+pub struct SourceSpan {
+    pub start_byte: u64,
+    pub end_byte: u64,
+}
 
 /// Declares a graph vocabulary enum and its persistence spelling in one place.
 ///
@@ -260,7 +263,8 @@ pub struct ExtractionResult {
 pub fn generate_node_id(file_path: &str, kind: &NodeKind, name: &str, line: u32) -> String {
     let kind = kind.as_str();
     let hash = Sha256::digest(format!("{file_path}:{kind}:{name}:{line}"));
-    encode_tagged_lowercase_hex(&format!("{kind}:"), &hash[..16])
+    let hex = hash[..16].iter().map(|byte| format!("{byte:02x}"));
+    format!("{kind}:{}", hex.collect::<String>())
 }
 
 #[cfg(test)]

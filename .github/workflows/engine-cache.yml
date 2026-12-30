@@ -63,7 +63,7 @@ jobs:
             runner: '"macos-26"'
             profile: ci
             bazel-key: td-remote-t3-engine-macos
-            test: //crates/tracedecay-process-resources:unit_test
+            test: //engine/blood:containment_test
     steps:
       - if: matrix.linkopts
         shell: bash

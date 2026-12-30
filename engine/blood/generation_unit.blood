@@ -1,0 +1,104 @@
+namespace engine
+
+// The work on one file is one export, because only an export contains a trap.
+// Everything that crosses it is flat, and the caller keeps owning the source.
+shareable extern service FileUnits {
+    priv fn read(ordinal: u32, repository: [u8], path: [u8], occurrence: [u8], digest: [u8], source: [u8],
+                 job: u64, telemetry: u64, operation: MemoryOperation, mut answer: u64) -> bool = "td_read_source";
+}
+
+priv fn memory_stop(refusal: MemoryRefusal) -> str {
+    "building the generation exceeds the resident-memory budget: ${memory_refusal_text(refusal)}"
+}
+
+// Parse one source and fit its facts to the budget. The charge ends with the
+// selection it pays for. A stopped job and a denied charge both end the fit
+// without facts, so the cause is read afterwards.
+priv fn read_charged(language: ParserLanguage, path: str, source: [u8], job: u64, operation: MemoryOperation) -> AdmittedFacts
+needs { std.Unsafe, HostTree, MemoryHost, std.sys.Fs } fails { FileStop } {
+    let reservation = match move open_reservation(operation) {
+        .Ok(opened) => opened,
+        .Err(refusal) => fail .Refused(memory_stop(refusal)),
+    }
+    let denied: Option<MemoryRefusal> = .None
+    let read = try read_admitted(language, path, source, job, { bytes =>
+        if !job_running(job) { return false }
+        if bytes == 0 { return true }
+        match resize_reservation(mut reservation, bytes) {
+            .Ok(_) => true,
+            .Err(refusal) => {
+                denied = .Some(refusal)
+                false
+            },
+        }
+    })
+    release_reservation(move reservation)
+    let found = match move read {
+        .Ok(admitted) => admitted,
+        .Err(refusal) => fail .Refused("Tree-sitter parsing failed: ${refusal_text(language.id, refusal)}"),
+    }
+    if move found is .Some(facts) { return facts }
+    if denied is .Some(refusal) && job_running(job) { fail .Refused(memory_stop(refusal)) }
+    fail .Stopped
+}
+
+// `from` has the whole source and lacks what the parser and the budget say.
+priv fn store_admitted(from: FileSource, move admitted: AdmittedFacts, check: () -> bool) -> StoredFile fails { FileStop } {
+    let AdmittedFacts { facts, outcome, reason, parsed } = move admitted
+    let read = FileSource {
+        source: from.source[0..parsed], truncated: parsed < from.source.len(), outcome, reason, ..from
+    }
+    store_facts(move facts, read, check) catch {
+        Stop.Refused => fail .Stopped,
+        refusal => fail .Refused("file indexing failed: file evidence is not canonical: ${refusal_word(refusal)}"),
+    }
+}
+
+priv fn read_file(language: ParserLanguage, from: FileSource, job: u64, telemetry: u64, operation: MemoryOperation) -> StoredFile
+needs { std.Unsafe, HostTree, MemoryHost, std.sys.Fs, std.sys.Stdio } fails { FileStop } {
+    let admitted = read_charged(language, from.path.to_str() ?? "", from.source, job, operation)?
+    // The span's step may not move what it captures, so it takes the facts out.
+    let held: Option<AdmittedFacts> = .Some(move admitted)
+    timed(telemetry, "code_index.file.index", { =>
+        let .Some(facts) = std.mem.take(mut held) else { fail .Stopped }
+        store_admitted(from, move facts, { => job_running(job) })?
+    })?
+}
+
+@export("td_read_source")
+pub fn td_read_source(ordinal: u32, repository: [u8], path: [u8], occurrence: [u8], digest: [u8], source: [u8],
+                      job: u64, telemetry: u64, operation: MemoryOperation, mut answer: u64) -> bool {
+    let .Some(language) = parser_language(ordinal) else {
+        let reason = "code-index contract failed: admitted snapshot language has no descriptor"
+        return answer_unit<Result<StoredFile, FileStop>>(.Err(.Refused(reason)), mut answer)
+    }
+    let from = FileSource {
+        repository, path, occurrence, digest, language: language.id, source, truncated: false,
+        outcome: FILE_COMPLETE, reason: "", stable_members: language.members,
+    }
+    provide { std.Unsafe, std.sys.Host } {
+        provide { HostTree, MemoryHost } {
+            let read = try timed_sample(telemetry, "code_index.materialize.file", { => read_file(language, from, job, telemetry, operation)? })
+            answer_unit<Result<StoredFile, FileStop>>(move read, mut answer)
+        }
+    }
+}
+
+// Read one window. `parsers` has the registry ordinal of each roster file.
+priv fn read_window(sources: [Shared<SourceFile>], parsers: [u32], repository: [u8], fresh: [FreshFile], run: BuildRun,
+                    operation: MemoryOperation) -> Vec<Result<StoredFile, FileStop>>
+needs { FileUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio } {
+    index_units<Result<StoredFile, FileStop>>(run.workers, fresh.len(), { unit =>
+        let at = fresh[unit].source
+        let answer = Shared.with(sources[at], { file =>
+            contain<Result<StoredFile, FileStop>>({ mut answer =>
+                FileUnits.read(parsers[at], repository, file.path, file.occurrence, file.digest, file.text, run.job,
+                               run.telemetry, operation, mut answer)
+            })
+        })
+        match move answer {
+            .Ok(read) => read,
+            .Err(code) => .Err(.Trapped(code)),
+        }
+    })
+}

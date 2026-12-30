@@ -56,7 +56,7 @@ test "a stored report is released once" {
     let report = collect_report(b"g", "partial", 0, false, sample.sources.view_linear(), [],
         sample.generation.files.view_linear())
     let handle = std.hot.box_new_shared<GenerationReport>(move report)
-    release_report(handle)
+    drop_report(handle)
     assert !(std.hot.try_with_box<GenerationReport, bool>(handle, { _ => true }) ?? false)
 }
 

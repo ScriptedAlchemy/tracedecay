@@ -18,12 +18,7 @@ priv fn copy_report_span(span: ReportText) -> Vec<u8> needs { std.Unsafe } {
     bytes
 }
 
-// Generation is a borrowed header and must never duplicate its ownership
-// because it names the roster, the sealed index reservations and the
-// self-contained report allocation. The report contains no pointers into Rust.
+// A generation as its engine holds it. Each word is a box that this header alone
+// owns. `sealed` is zero when no file could be read.
 @repr(C) @derive(Copy)
-priv struct Generation {
-    roster: u64
-    sealed: IndexStorage
-    report: u64
-}
+priv struct Generation { roster: u64, sealed: u64, report: u64 }

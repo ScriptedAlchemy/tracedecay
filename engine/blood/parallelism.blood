@@ -5,9 +5,6 @@ namespace engine
 priv const WORKER_SCRATCH_BYTES: u64 = 128 * 1024 * 1024
 priv const WORKER_HEADROOM_FLOOR: u64 = 512 * 1024 * 1024
 
-@export("td_indexing_worker_target")
-pub fn indexing_worker_target(total_cores: u64) -> u64 { automatic_width(total_cores) }
-
 priv fn automatic_width(total_cores: u64) -> u64 {
     if total_cores <= 8 { std.num.max(total_cores, 1) } else { total_cores / 2 }
 }
@@ -36,15 +33,4 @@ priv fn index_width(exact: Option<u64>, logical_cpus: u64, available_bytes: u64)
         return .Err("explicit code-index width $workers exceeds the memory-safe width $capacity")
     }
     .Ok(workers)
-}
-
-// Zero workers ask for the automatic width. The answer is the width, or the
-// negative length of the refusal written to `text`.
-@export("td_index_width")
-pub fn host_index_width(workers: u64, logical_cpus: u64, available_bytes: u64, mut text: [u8]) -> i64 {
-    let exact: Option<u64> = if workers == 0 { .None } else { .Some(workers) }
-    match index_width(exact, logical_cpus, available_bytes) {
-        .Ok(width) => width.to_i64(),
-        .Err(refusal) => -host_refusal(refusal, mut text).to_i64(),
-    }
 }

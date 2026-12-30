@@ -1,0 +1,104 @@
+namespace engine
+
+priv fn tape_says(handle: u64, code: str, message: str) -> bool {
+    let expected = failure_tape(code, message)
+    let same = std.hot.with_box<Tape, bool>(handle, { tape => std.bytes.eq(tape.text, expected.text) && tape.root == expected.root })
+    let _ = std.hot.try_box_drop<Tape>(handle)
+    same
+}
+
+test "a stopped job leaves no tape and a refusal keeps its code" {
+    assert stop_tape(.Stopped) == 0
+    assert stop_tape(job_failure(.Stopped)) == 0
+    assert tape_says(stop_tape(.Invalid("bad path")), "InvalidArg", "bad path")
+    assert tape_says(stop_tape(job_failure(.Refused("no memory"))), "GenericFailure", "no memory")
+}
+
+// What a header names, over the files of `build_roster`. The index shows every
+// file but the second.
+priv fn published(ledger: u64) -> Generation {
+    let sources = build_roster("00000005")
+    let generation = build_parent(sources.view_linear())
+    let bytes = generation_bytes(generation)
+    let index = empty_index()
+    for record in [3u32, 0, 1, 0] { index.files.push(FileEntry { rank: 0, record }) }
+    let roster = empty_roster()
+    for source in sources.view_linear() { roster.files.push_linear(source.share()) }
+    drop_sources(move sources)
+    let report = unread_report(b"content", roster.files.view_linear(), [])
+    let sealed = match move retain_memory(ledger, bytes) {
+        .Ok(lease) => keep_boxed<SealedGeneration>(
+            SealedGeneration {
+                rows: Shared.new(SealedRows { generation: move generation, index: move index }), lease: move lease,
+            },
+            { move refused => release_sealed(move refused) }),
+        .Err(_) => {
+            release_generation(move generation)
+            0
+        },
+    }
+    Generation {
+        sealed, roster: keep_boxed<SourceRoster>(move roster, { move held => release_roster(move held) }),
+        report: keep_boxed<GenerationReport>(move report, { move _ => () }),
+    }
+}
+
+test "a build keeps the files of a generation that is dropped meanwhile" {
+    let ledger = open_ledger(resident_budget(1024 * 1024 * 1024))
+    let held = published(ledger)
+    assert held.roster != 0 && held.sealed != 0 && held.report != 0
+    assert ledger_used(ledger) > 0
+    assert with_sealed<u64>(held.sealed, { view => view.records.len() }) == .Some(3)
+    let previous = previous_build(held)
+    assert std.bytes.eq(previous.id, "built")
+    assert previous.sources.len_linear() == 4 && previous.records.len_linear() == 3
+    for file in previous.records.view_linear() { assert file.strong_count() == 2 }
+    drop_generation(held)
+    assert with_sealed<u64>(held.sealed, { view => view.records.len() }).is_none()
+    assert ledger_used(ledger) == 0
+    for file in previous.records.view_linear() { assert file.strong_count() == 1 }
+    for file in previous.sources.view_linear() { assert file.strong_count() == 1 }
+    release_previous(move previous)
+    assert close_ledger(ledger)
+}
+
+test "a generation without records lends only its sources" {
+    let none = previous_build(Generation { roster: 0, sealed: 0, report: 0 })
+    assert none.sources.len_linear() == 0 && none.records.len_linear() == 0 && none.id.is_empty()
+    release_previous(move none)
+    let roster = empty_roster()
+    roster.files.push_linear(build_source("notes", "00000000", ""))
+    let handle = keep_boxed<SourceRoster>(move roster, { move held => release_roster(move held) })
+    let held = Generation { roster: handle, sealed: 0, report: 0 }
+    let unread = previous_build(held)
+    assert unread.sources.len_linear() == 1 && unread.records.len_linear() == 0 && unread.id.is_empty()
+    release_previous(move unread)
+    drop_generation(held)
+}
+
+test "a thread that did not start and one that trapped are both failures" {
+    let missing = job_result<u64>(.None)
+    let .Err(.Failed(reason)) = missing else { assert false; return }
+    assert reason == NO_INDEX_THREAD
+    let trapped = job_result<u64>(.Some(.Err(9)))
+    let .Err(.Failed(text)) = trapped else { assert false; return }
+    assert text == trap_text(9)
+    assert job_result<u64>(.Some(.Ok(.Ok(5)))) is .Ok(5)
+    assert job_result<u64>(.Some(.Ok(.Err(.Stopped)))) is .Err(.Stopped)
+}
+
+priv fn shows(held: Generation, path: str) -> bool {
+    let .Some(source) = shown_source(held, path) else { return false }
+    let same = Shared.with(source, { file => std.bytes.eq(file.path, path) })
+    Shared.release(move source)
+    same
+}
+
+test "only a file that the index shows is lent for its syntax" {
+    let ledger = open_ledger(resident_budget(1024 * 1024 * 1024))
+    let held = published(ledger)
+    assert shows(held, "a.rs") && shows(held, "c.rs")
+    assert !shows(held, "b.rs") && !shows(held, "notes") && !shows(held, "missing")
+    drop_generation(held)
+    assert close_ledger(ledger)
+}

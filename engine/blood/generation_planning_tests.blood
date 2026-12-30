@@ -1,21 +1,5 @@
 namespace engine
 
-test "snapshot selection keeps registry order across duplicate and missing languages" {
-    provide { std.Unsafe } {
-        let bytes = c"abc"
-        let a = ReportText { address: bytes.as_ptr(), length: 1 }
-        let b = ReportText { address: bytes.as_ptr() + 1, length: 1 }
-        let c = ReportText { address: bytes.as_ptr() + 2, length: 1 }
-        let rows = [a, c]
-        let selected = [0u8; 2]
-        assert generation_languages(rows, [c, c], mut selected) == 1
-        assert selected[0] == 0 && selected[1] == 1
-        assert generation_languages(rows, [a], mut selected) == 1
-        assert selected[0] == 1 && selected[1] == 1
-        assert generation_languages(rows, [a, b], mut selected) == 2
-    }
-}
-
 test "a minted identity is canonical and admits exactly one successor" {
     let repository = std.bytes.of_str("sha256:0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9")
     let other = std.bytes.of_str("sha256:1a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9")
@@ -41,39 +25,4 @@ test "a minted identity is canonical and admits exactly one successor" {
 
     mint_identity(repository, LAST_SEQUENCE, digest, mut identity)
     assert next_sequence(identity, repository, mut sequence) == PLAN_EXHAUSTED && sequence == 0
-}
-
-priv fn plan_word(text: std.ffi.CStr, length: u64) -> ReportText { ReportText { address: text.as_ptr(), length } }
-
-// The expected identities come from another canonical JSON writer.
-test "an identity commits to its scope, revisions and parent" {
-    provide { std.Unsafe } {
-        let project = c"project.fixture"
-        let repository = c"repository.fixture"
-        let snapshot = c"sha256:snapshot"
-        let registry = c"registry.v1.0011"
-        let chunker = c"chunker.v1"
-        let first = c"generation.v1.4e39cb1f.00000001.7b3b857dff922619c125d7a0f8b67e56a238afb0e651e1e523f31b219dbc838b"
-        let second = "generation.v1.4e39cb1f.00000002.e4eeb4848f4919beedb7b58d6a313c54955826f6fc02f9df2bcd5f26cb6aafbf"
-        let names = [c"go", c"rust"]
-        let grammars = [c"grammar.go.v1", c"grammar.rust.v2"]
-        let extractors = [c"extractor.go.v3", c"extractor.rust.v4"]
-        let languages = [
-            PlanLanguage { language: plan_word(names[0], 2), grammar: plan_word(grammars[0], 13), extractor: plan_word(extractors[0], 15) },
-            PlanLanguage { language: plan_word(names[1], 4), grammar: plan_word(grammars[1], 15), extractor: plan_word(extractors[1], 17) },
-        ]
-        let scope = PlanScope {
-            project: plan_word(project, 15), repository: plan_word(repository, 18), parent: absent_text(),
-            snapshot: plan_word(snapshot, 15), registry: plan_word(registry, 16), chunker: plan_word(chunker, 10),
-        }
-        let identity = [0u8; 96]
-        assert td_plan_generation(scope, languages, mut identity) == PLAN_MINTED
-        assert std.bytes.eq(identity, copy_report_span(plan_word(first, 96)))
-        scope.parent = plan_word(first, 96)
-        assert td_plan_generation(scope, languages, mut identity) == PLAN_MINTED
-        assert std.bytes.eq(identity, second)
-        scope.repository = plan_word(project, 15)
-        assert td_plan_generation(scope, languages, mut identity) == PLAN_FOREIGN_PARENT
-        assert td_plan_generation(scope, languages, mut identity[0..95]) == 0
-    }
 }

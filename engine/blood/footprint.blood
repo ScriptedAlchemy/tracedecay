@@ -1,17 +1,8 @@
 namespace engine
 
-// One allocation, or one inline value, as a slot count and the slot width.
-@repr(C) @derive(Copy)
-pub struct OwnedBlock {
-    count: u64
-    stride: u64
-}
-
-@export("td_owned_bytes")
-pub fn owned_bytes(total: u64, blocks: [OwnedBlock]) -> u64
-ensures { bytes => bytes >= total }
+// Sums saturate, so a charge that cannot be stated is refused and never wraps.
+priv fn add_charge(retained: u64, bytes: u64) -> u64
+ensures { total => total >= retained }
 {
-    let bytes = total
-    for block in blocks { bytes = bytes.saturating_add(block.count.saturating_mul(block.stride)) }
-    bytes
+    retained + std.num.min(bytes, std.u64.MAX - retained)
 }

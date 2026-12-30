@@ -60,8 +60,7 @@ priv fn refused_first(move files: Vec<SourceInput>, reason: str) -> bool {
 
 test "a captured file carries the identities of its content, path and repository" {
     let roster = first_capture([supplied("notes é.txt", "plain", .Fresh), supplied("src/a.ts", "import './b';", .Fresh)])
-    assert roster.plan.len() == 2 && roster.plan[0] == 0 && roster.plan[1] == 1
-    assert roster.bytes == 13 + 16 && roster.ranks[0] == 0 && roster.ranks[1] == 1
+    assert roster.files.len() == 2 && roster.bytes == 13 + 16 && roster.ranks[0] == 0 && roster.ranks[1] == 1
     let c = canonical()
     Shared.with(roster.files.view_linear()[0], { notes =>
         assert notes.language.is_empty() && notes.statements.is_empty()
@@ -88,7 +87,6 @@ test "the roster identity covers every listed file in order" {
 test "an unchanged file is shared with the previous generation and a changed one is not" {
     let old = first_capture([supplied("a.rs", "one", .Fresh), supplied("b.rs", "two", .Fresh)])
     let next = next_capture([supplied("a.rs", "one", .Fresh), supplied("b.rs", "new", .Fresh)], old.files.view_linear())
-    assert next.plan[0] == 3 && next.plan[1] == 1
     assert old.files.view_linear()[0].strong_count() == 2 && old.files.view_linear()[1].strong_count() == 1
     release_roster(move old)
     assert next.files.view_linear()[0].strong_count() == 1
@@ -100,7 +98,7 @@ test "a retained digest must match the file held at its path" {
     let held = std.slice.to_vec(content_digest(b"one"))
     let same = next_capture([SourceInput { path: std.bytes.of_str("a.rs"), text: held.clone(), kind: .Retained, rank: .Some(9) }],
         old.files.view_linear())
-    assert same.plan[0] == 3 && same.ranks[0] == 9 && same.bytes == 3
+    assert old.files.view_linear()[0].strong_count() == 2 && same.ranks[0] == 9 && same.bytes == 3
     release_roster(move same)
     let stale = "retained path and digest do not match the active generation"
     for path in ["b.rs", "n.txt"] {
@@ -159,14 +157,14 @@ test "only listed files spend the budget and count towards the charge" {
                 path: [], text: Vec.filled(bytes, 'x'), digest: [], occurrence: [],
                 language: if readable { std.bytes.of_str("rust") } else { [] }, statements: [ModuleSpan { start: 0, end: 0 }],
             }
-            let accepted = (try list_source(mut roster, mut remaining, Shared.new(move file), 0, false)).is_ok()
+            let accepted = (try list_source(mut roster, mut remaining, Shared.new(move file), 0)).is_ok()
             assert accepted == (spent + bytes <= 2)
             if !accepted { continue }
             spent += bytes
             listed += 1
             charge += 16 + if readable { bytes } else { 0 }
         }
-        assert remaining == 2 - spent && roster.files.len() == listed && roster.bytes == charge && roster.plan.len() == listed
+        assert remaining == 2 - spent && roster.files.len() == listed && roster.bytes == charge
         release_roster(move roster)
     }
 }

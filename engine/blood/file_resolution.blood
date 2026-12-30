@@ -74,10 +74,3 @@ priv const AUTHORITY_SYNTAX: u32 = 1
 priv fn syntax_edge(from: u32, to: u32, kind: u64, span: ModuleSpan) -> StoredEdge {
     StoredEdge { from, to, kind, authority: AUTHORITY_SYNTAX, start: span.start, end: span.end }
 }
-
-priv fn file_word(text: [u8], mut at: u64, end: u64) -> Option<str> {
-    if end < at || end > text.len() { return .None }
-    let word = std.text.from_utf8_slice(text[at..end]) catch { std.Malformed { .. } => return .None }
-    at = end
-    .Some(move word)
-}

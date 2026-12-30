@@ -4,26 +4,7 @@ namespace engine
 // one tape. An entry whose job was stopped leaves nothing, because settlement
 // finds out why.
 
-// The boxes of one published generation. `index` is zero when no file could be
-// read. The Rust index begins with the handles of its records and its tables.
-@derive(Copy)
-priv struct ReadSource {
-    generation: u64
-    index: u64
-    roster: u64
-    report: u64
-}
-
-priv fn read_source(address: u64) -> ReadSource needs { std.Unsafe } {
-    let header = std.ffi.Ptr.from_raw<Generation>(address).read()
-    let source = ReadSource { generation: 0, index: 0, roster: header.roster, report: header.report }
-    if header.sealed.index != 0 {
-        let handles = std.ffi.Ptr.from_raw<u64>(header.sealed.index)
-        source.generation = handles.read_at(0)
-        source.index = handles.read_at(1)
-    }
-    source
-}
+priv fn read_header(address: u64) -> Generation needs { std.Unsafe } { std.ffi.Ptr.from_raw<Generation>(address).read() }
 
 priv fn lent_argument(text: ReportText) -> Option<Vec<u8>> needs { std.Unsafe } {
     if text.address == 0 { .None } else { .Some(copy_report_span(text)) }
@@ -90,14 +71,10 @@ priv fn read_view(ask: ReadAsk, view: SealedView, check: () -> bool) -> Option<T
 }
 
 priv fn read_job(ask: ReadAsk, grant: JobGrant, mut answer: u64) -> bool needs { std.Unsafe, JobCell } {
-    let source = read_source(grant.source)
+    let source = read_header(grant.source)
     let job = grant.control
-    if source.index == 0 { return leave_answer(.Some(vacant_tape(vacant_kind(ask))), QUERY_FAULT, job, mut answer) }
-    let .Ok(index) = share_handle<SealedIndex>(source.index) else { return leave_answer(.None, QUERY_FAULT, job, mut answer) }
-    let tape = with_generation(source.generation, { rows =>
-        Shared.with(index, { tables => read_view(ask, sealed_view(rows, tables), { => job_running(job) }) })
-    }) ?? .None
-    Shared.release(move index)
+    if source.sealed == 0 { return leave_answer(.Some(vacant_tape(vacant_kind(ask))), QUERY_FAULT, job, mut answer) }
+    let tape = with_sealed<Option<Tape>>(source.sealed, { view => read_view(ask, view, { => job_running(job) }) }) ?? .None
     leave_answer(move tape, QUERY_FAULT, job, mut answer)
 }
 
@@ -130,24 +107,19 @@ pub fn job_reached(grant: JobGrant, request: EngineRequest, mut answer: u64) -> 
 
 // The report answers for a generation without an index. This works on a copy,
 // so that no walk runs while the box of the report is claimed.
-priv fn impact_job(source: ReadSource, wanted: CodeSelector, job: u64) -> Option<Tape> needs { std.Unsafe, JobCell } {
+priv fn impact_job(source: Generation, wanted: CodeSelector, job: u64) -> Option<Tape> needs { std.Unsafe, JobCell } {
     let report = std.hot.try_with_box<GenerationReport, GenerationReport>(source.report, { held => held.clone() })?
-    if source.index == 0 { return (try impact_tape(report, .None, wanted, { => true })).ok() }
-    let .Ok(index) = share_handle<SealedIndex>(source.index) else { return .None }
-    let tape = with_generation(source.generation, { rows =>
-        Shared.with(index, { tables =>
-            (try impact_tape(report, .Some(sealed_view(rows, tables)), wanted, { => job_running(job) })).ok()
-        })
+    if source.sealed == 0 { return (try impact_tape(report, .None, wanted, { => true })).ok() }
+    with_sealed<Option<Tape>>(source.sealed, { view =>
+        (try impact_tape(report, .Some(view), wanted, { => job_running(job) })).ok()
     }) ?? .None
-    Shared.release(move index)
-    tape
 }
 
 @export("td_job_impact")
 pub fn job_impact(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
     provide { std.Unsafe } {
         provide { JobCell } {
-            let tape = impact_job(read_source(grant.source), lent_selector(request.source), grant.control)
+            let tape = impact_job(read_header(grant.source), lent_selector(request.source), grant.control)
             leave_answer(move tape, QUERY_FAULT, grant.control, mut answer)
         }
     }
@@ -155,7 +127,7 @@ pub fn job_impact(grant: JobGrant, request: EngineRequest, mut answer: u64) -> b
 
 // The supplied files leave their box here. The host then has nothing left to
 // release.
-priv fn account_job(source: ReadSource, query: CodeQuery, grant: JobGrant, request: EngineRequest) -> AccountResult
+priv fn account_job(source: Generation, query: CodeQuery, grant: JobGrant, request: EngineRequest) -> AccountResult
 needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapCode } {
     let .Some(inputs) = std.hot.try_box_into_inner<SourceInputs>(request.files) else { return no_account(QUERY_FAULT) }
     let others = lent_rows<ReportText>(request.others, request.other_count)
@@ -165,12 +137,7 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapC
     }) else { return no_account(QUERY_FAULT) }
     let root = copy_report_span(request.root)
     let given = AccountInputs { files, sources: inputs.files, root, available: std.num.max(grant.workers.to_u64(), 1) }
-    let .Ok(index) = share_handle<SealedIndex>(source.index) else { return no_account(QUERY_FAULT) }
-    let result = with_generation(source.generation, { rows =>
-        Shared.with(index, { tables => answer_account(query, sealed_view(rows, tables), given, grant.control) })
-    }) ?? no_account(QUERY_FAULT)
-    Shared.release(move index)
-    result
+    with_sealed<AccountResult>(source.sealed, { view => answer_account(query, view, given, grant.control) }) ?? no_account(QUERY_FAULT)
 }
 
 // Without an index nothing about any place is known.
@@ -178,9 +145,9 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapC
 pub fn job_account(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
     provide { std.Unsafe, std.sys.Host, std.tasks.PoolTasks } {
         provide { AccountUnits, JobCell, TrapCode } {
-            let source = read_source(grant.source)
+            let source = read_header(grant.source)
             let job = grant.control
-            if source.index == 0 { return leave_answer(.Some(withheld_account()), QUERY_FAULT, job, mut answer) }
+            if source.sealed == 0 { return leave_answer(.Some(withheld_account()), QUERY_FAULT, job, mut answer) }
             let .Some(query) = lent_query(request) else { return leave_answer(.None, QUERY_FAULT, job, mut answer) }
             let result = account_job(source, query, grant, request)
             leave_answer(move result.tape, result.fault, job, mut answer)

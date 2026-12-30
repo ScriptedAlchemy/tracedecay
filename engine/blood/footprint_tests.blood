@@ -1,10 +1,7 @@
 namespace engine
 
-test "owned blocks extend the running total and saturate" {
+test "a sum that does not fit stays at the largest charge" {
     let max = std.u64.MAX
-    assert owned_bytes(5, []) == 5
-    assert owned_bytes(5, [OwnedBlock { count: 3, stride: 8 }, OwnedBlock { count: 0, stride: 40 },
-                           OwnedBlock { count: 7, stride: 1 }]) == 36
-    assert owned_bytes(max - 1, [OwnedBlock { count: 2, stride: 1 }]) == max
-    assert owned_bytes(0, [OwnedBlock { count: max, stride: 2 }, OwnedBlock { count: 1, stride: 1 }]) == max
+    assert add_charge(5, 24) == 29
+    assert add_charge(max - 1, 2) == max && add_charge(max, max) == max
 }

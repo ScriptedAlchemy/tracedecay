@@ -1,9 +1,8 @@
 //! Process telemetry shared by the native crates.
 //!
-//! `TRACEDECAY_SPAN_TIMINGS=1` logs span closes and trace events to stderr.
-//! Errors are always logged. Blood owns the switch, the sampler, the clock, the
-//! totals and the log lines. Names must be literals so callers cannot create
-//! path- or generation-shaped cardinality.
+//! `TRACEDECAY_SPAN_TIMINGS=1` logs span closes to stderr. Blood owns the
+//! switch, the clock, the totals and the log lines. Names must be literals so
+//! callers cannot create path- or generation-shaped cardinality.
 
 use std::fmt::Arguments;
 use std::io::Write as _;
@@ -16,7 +15,6 @@ unsafe extern "C" {
         handle: *mut u64,
         handle_len: usize,
     ) -> u32;
-    fn td_telemetry_sample(handle: u64) -> u32;
     fn td_telemetry_now() -> u64;
     fn td_telemetry_close(
         handle: u64,
@@ -24,13 +22,6 @@ unsafe extern "C" {
         name_len: usize,
         started: u64,
         sampled: bool,
-    ) -> u32;
-    fn td_telemetry_event(
-        failed: bool,
-        name: *const u8,
-        name_len: usize,
-        message: *const u8,
-        message_len: usize,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -77,16 +68,14 @@ fn report_refusal(name: &str, message: Arguments<'_>, trap: i32) {
 pub struct Span {
     telemetry: u64,
     name: &'static str,
-    sampled: bool,
     started: u64,
 }
 
 impl Span {
-    fn start(telemetry: u64, name: &'static str, sampled: bool) -> Self {
+    fn start(telemetry: u64, name: &'static str) -> Self {
         Self {
             telemetry,
             name,
-            sampled,
             // SAFETY: the call takes no arguments and only reads the clock.
             started: unsafe { td_telemetry_now() },
         }
@@ -102,7 +91,7 @@ impl Drop for Span {
                 self.name.as_ptr(),
                 self.name.len(),
                 self.started,
-                self.sampled,
+                false,
             );
             (status, blood_last_trap_code())
         };
@@ -117,56 +106,5 @@ impl Drop for Span {
 #[inline]
 #[must_use = "dropping the span closes it"]
 pub fn span(name: &'static str) -> Option<Span> {
-    TELEMETRY.map(|telemetry| Span::start(telemetry, name, false))
-}
-
-/// Open a span if Blood picks this pass of a hot loop.
-#[inline]
-#[must_use = "dropping the span closes it"]
-pub fn sampled(name: &'static str) -> Option<Span> {
-    let telemetry = (*TELEMETRY)?;
-    // SAFETY: the shared handle remains valid for the process lifetime.
-    let (decision, trap) = unsafe {
-        let decision = td_telemetry_sample(telemetry);
-        (decision, blood_last_trap_code())
-    };
-    match (decision, trap) {
-        (1, 0) => Some(Span::start(telemetry, name, true)),
-        (2, 0) => None,
-        _ => {
-            report_refusal(name, format_args!("hot loop not sampled"), trap);
-            None
-        }
-    }
-}
-
-fn event(failed: bool, name: &'static str, value: Arguments<'_>) {
-    let message = value.to_string();
-    // SAFETY: the name and the message outlive the call.
-    let (status, trap) = unsafe {
-        let status = td_telemetry_event(
-            failed,
-            name.as_ptr(),
-            name.len(),
-            message.as_ptr(),
-            message.len(),
-        );
-        (status, blood_last_trap_code())
-    };
-    if (status, trap) != (1, 0) {
-        report_refusal(name, format_args!("{message}"), trap);
-    }
-}
-
-/// Log a trace event. The value is formatted only while timings are on.
-#[inline]
-pub fn trace(name: &'static str, value: Arguments<'_>) {
-    if TELEMETRY.is_some() {
-        event(false, name, value);
-    }
-}
-
-/// Log an error whether or not timings are on.
-pub fn error(name: &'static str, value: Arguments<'_>) {
-    event(true, name, value);
+    TELEMETRY.map(|telemetry| Span::start(telemetry, name))
 }

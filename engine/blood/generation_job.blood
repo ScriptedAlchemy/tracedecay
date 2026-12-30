@@ -1,0 +1,195 @@
+namespace engine
+
+// Changing it gives every generation another identity.
+priv const CHUNKER_REVISION: [u8; 15] = b"chunker.node.v1"
+
+// Whose generation this is, and when its files were captured. An empty text is
+// absent.
+@derive(Copy)
+priv struct BuildScope {
+    project: [u8]
+    repository: [u8]
+    worktree: [u8]
+    commit: [u8]
+    captured_at: u64
+}
+
+// The job behind a build. All of it is flat, so a worker can use it.
+@repr(C) @derive(Copy)
+pub struct BuildRun {
+    job: u64
+    telemetry: u64
+    ledger: u64
+    workers: u64
+}
+
+// What every answer reads. It is shared, so a reader holds a reference and
+// leaves the box of its generation free.
+priv struct SealedRows {
+    generation: StoredGeneration
+    index: SealedIndex
+}
+
+// A generation that can be published. The lease charges it until it retires.
+// Blood cannot share a lease, so it stays outside the rows.
+priv struct SealedGeneration {
+    rows: Shared<SealedRows>
+    lease: Reservation
+}
+
+priv fn release_rows(move rows: Shared<SealedRows>) {
+    Shared.release_with<SealedRows>(move rows, { move last =>
+        let SealedRows { generation, index: _ } = move last
+        release_generation(move generation)
+    })
+}
+
+priv fn release_sealed(move sealed: SealedGeneration) {
+    let SealedGeneration { rows, lease } = move sealed
+    release_rows(move rows)
+    release_reservation(move lease)
+}
+
+// Lend a published generation for one answer. None is a box that is not live.
+priv fn with_sealed<R>(sealed: u64, answer: SealedView -> R from {}) -> Option<R> {
+    let shared = std.hot.try_with_box<SealedGeneration, Shared<SealedRows>>(sealed, { held => held.rows.share() })
+    let .Some(rows) = move shared else { return .None }
+    let found = Shared.with<SealedRows, R>(rows, { held => answer(sealed_view(held.generation, held.index)) })
+    release_rows(move rows)
+    .Some(move found)
+}
+
+priv fn roster_digest(scope: BuildScope, roster: SourceRoster) -> [u8; 71] {
+    let c = canonical()
+    snapshot_open(mut c, scope.captured_at, roster.identity)
+    for file in roster.files.view_linear() {
+        Shared.with(file, { row => snapshot_file(mut c, row.path, row.occurrence, row.digest, row.language) })
+    }
+    snapshot_digest(mut c, scope.repository, scope.worktree, scope.commit)
+}
+
+// The parser of each listed file, or zero for a file that none reads. Capture
+// took every language from `catalog`.
+priv fn roster_parsers(roster: SourceRoster, catalog: LanguageCatalog) -> Vec<u32> {
+    let parsers = Vec.with_capacity<u32>(roster.files.len_linear())
+    for file in roster.files.view_linear() {
+        let row = Shared.with(file, { source => language_row(catalog, source.language) })
+        parsers.push(if row is .Some(at) { catalog.languages[at].ordinal } else { 0 })
+    }
+    parsers
+}
+
+// The registry of a generation holds only the languages of its files.
+priv fn roster_registry(parsers: [u32]) -> Option<LanguageCatalog> {
+    let ordinals = std.slice.to_vec(parsers)
+    ordinals.sort()
+    ordinals.dedup()
+    ordinals.retain { ordinal => ordinal != 0 }
+    language_catalog(ordinals)
+}
+
+priv fn plan_identity(scope: BuildScope, chunker: [u8], snapshot: [u8], parsers: [u32], parent: [u8]) -> [u8; 96]
+fails { BuildStop } {
+    let id = [0u8; 96]
+    let .Some(registry) = roster_registry(parsers) else {
+        fail .Refused("code-index contract failed: present snapshot language has no compiled descriptor")
+    }
+    let plan = PlanScope { project: scope.project, repository: scope.repository, parent, snapshot, chunker }
+    match plan_generation(plan, registry, mut id) {
+        PLAN_MINTED => id,
+        PLAN_FOREIGN_PARENT => {
+            fail .Refused("generation planning failed: the parent generation identity is foreign to this repository planner")
+        },
+        _ => fail .Refused("generation planning failed: contract violation: generation sequence overflow"),
+    }
+}
+
+// Build under one construction charge, which is gone when this returns. A
+// denied charge and a stopped job both end the build at a checkpoint, so the
+// cause is read afterwards.
+priv fn charged_build(id: [u8], scope: BuildScope, run: BuildRun, roster: SourceRoster, parsers: [u32],
+                      parent: [Shared<StoredFile>], operation: MemoryOperation) -> Result<StoredGeneration, BuildStop>
+needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    let reservation = match move open_reservation(operation) {
+        .Ok(opened) => opened,
+        .Err(refusal) => return .Err(.Refused(memory_stop(refusal))),
+    }
+    let denied: Option<MemoryRefusal> = .None
+    let sources = roster.files.view_linear()
+    let built = try build_generation_files(id, sources, parent, run.workers,
+        { fresh => read_window(sources, parsers, scope.repository, fresh, run, operation) },
+        { bytes =>
+            if !job_running(run.job) { return false }
+            if bytes == 0 { return true }
+            match resize_reservation(mut reservation, bytes) {
+                .Ok(_) => true,
+                .Err(refusal) => {
+                    denied = .Some(refusal)
+                    false
+                },
+            }
+        }, { => job_running(run.job) })
+    release_reservation(move reservation)
+    match move built {
+        .Ok(generation) => .Ok(move generation),
+        .Err(stop) => {
+            if !job_running(run.job) { .Err(.Stopped) }
+            else if denied is .Some(refusal) { .Err(.Refused(memory_stop(refusal))) }
+            else { .Err(move stop) }
+        },
+    }
+}
+
+// One sealed and charged generation from a captured roster that has readable
+// files. `parent` and `parent_id` are empty for a first build. The parent stays
+// as it is, and a failure keeps nothing.
+priv fn make_generation(scope: BuildScope, run: BuildRun, roster: SourceRoster, catalog: LanguageCatalog,
+                        parent: [Shared<StoredFile>], parent_id: [u8]) -> Result<SealedGeneration, BuildStop>
+needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    log_state(run.telemetry, "code_index_generation_state", if parent_id.len() == 0 { "value=\"initial\"" } else { "value=\"resume\"" })
+    let parsers = roster_parsers(roster, catalog)
+    let snapshot = timed(run.telemetry, "code_index.intake.admission", { => roster_digest(scope, roster) })
+    let planned = try timed(run.telemetry, "code_index.build.plan_generation", { =>
+        plan_identity(scope, CHUNKER_REVISION, snapshot, parsers, parent_id)?
+    })
+    let id = match planned {
+        .Ok(minted) => minted,
+        .Err(stop) => return .Err(stop.clone()),
+    }
+    let memory = match move begin_operation(run.ledger) {
+        .Ok(opened) => opened,
+        .Err(refusal) => return .Err(.Refused(memory_stop(refusal))),
+    }
+    let operation = memory.operation
+    let built = timed(run.telemetry, "code_index.build.materialize", { =>
+        charged_build(id, scope, run, roster, parsers, parent, operation)
+    })
+    end_operation(move memory)
+    match move built {
+        .Ok(generation) => index_generation(move generation, run, roster),
+        .Err(stop) => .Err(move stop),
+    }
+}
+
+priv fn index_generation(move generation: StoredGeneration, run: BuildRun, roster: SourceRoster)
+-> Result<SealedGeneration, BuildStop>
+needs { std.Unsafe, JobCell, std.sys.Stdio } {
+    let sealed = try seal_index(generation, roster.files.view_linear(), roster.ranks, run.telemetry, { => job_running(run.job) })
+    let index = match move sealed {
+        .Ok(tables) => tables,
+        .Err(error) => {
+            release_generation(move generation)
+            return .Err(if error is .Interrupted { .Stopped } else { .Refused(seal_reason(error)) })
+        },
+    }
+    let bytes = add_charge(add_charge(generation_bytes(generation), index_bytes(index)), roster.bytes)
+    match move retain_memory(run.ledger, bytes) {
+        .Ok(lease) => .Ok(SealedGeneration {
+            rows: Shared.new(SealedRows { generation: move generation, index: move index }), lease: move lease,
+        }),
+        .Err(refusal) => {
+            release_generation(move generation)
+            .Err(.Refused(memory_refusal_text(refusal)))
+        },
+    }
+}

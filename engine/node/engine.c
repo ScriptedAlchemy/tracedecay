@@ -8,7 +8,6 @@
 #include <string.h>
 
 // Provided by code that Rust still owns.
-extern void td_drop_generation(uint64_t index, uint64_t lease);
 extern uint64_t td_telemetry(void);
 
 extern uint32_t td_available_processors(void);
@@ -48,7 +47,7 @@ struct Job {
 
 static uint32_t signal_engine(uint64_t owner, uint32_t action) {
   return td_signal_job(owner, action, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte,
-                       (uint64_t)td_drop_generation, (uint64_t)td_memory_trim);
+                       (uint64_t)td_memory_trim);
 }
 
 // Turns one tape into the value or the error it holds. 0 records a failure.
@@ -404,8 +403,7 @@ static bool work(uint64_t context, const engine_JobGrant *grant) {
 static void run(void *data) {
   Job *job = data;
   job->status = td_execute(job->engine, job->method->operation, td_available_processors(), (uint64_t)job, (uint64_t)work,
-                           job->control, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte, (uint64_t)td_drop_generation,
-                           td_telemetry());
+                           job->control, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte, td_telemetry());
   if (!job->status) td_blood_ok(&job->failure);
   // glibc keeps the pages this job freed for later allocations. A failed build
   // frees as much as a published one.
@@ -426,7 +424,7 @@ static void retire(void *data) {
   Job *job = data;
   td_release_answer(job->answer);
   td_release_inputs(job->request.files);
-  if (job->control) td_retire_job(job->owner, (uint64_t)td_drop_generation, (uint64_t)td_memory_trim);
+  if (job->control) td_retire_job(job->owner, (uint64_t)td_memory_trim);
   while (job->blocks) {
     Block *next = job->blocks->next;
     free(job->blocks);
@@ -480,7 +478,7 @@ static napi_value sample(napi_env env, napi_callback_info info) {
   bool beginning = data != NULL;
   TdFailure failure = {0};
   if (!admit(owner, true, grant, &failure)) return td_throw(env, &failure);
-  uint32_t status = td_sample(grant[0], beginning, (uint64_t)td_drop_generation);
+  uint32_t status = td_sample(grant[0], beginning);
   if (td_blood_ok(&failure) && status != 1)
     td_fail(&failure, TD_GENERIC, beginning ? "expected a retained generation" : "no active sample");
   return failure.code ? td_throw(env, &failure) : NULL;
