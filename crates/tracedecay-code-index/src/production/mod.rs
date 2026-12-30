@@ -20,7 +20,7 @@ use super::{
         ChunkingFailureV1, CodeIndexEdgeAbstentionV1, CodeIndexImportEvidenceV1,
         CodeIndexUnresolvedReferenceV1, IndexedFileV1, is_typescript_family,
     },
-    extract::{DeclarationNames, ParseOutcomeV1, declaration_names},
+    extract::ParseOutcomeV1,
     generations::{GenerationPlanningErrorV1, plan_generation, registry_for_snapshot},
     intake::{AdmittedSnapshotV1, IntakeRejectionV1},
     languages::{LanguageRegistry, LanguageRegistryError, StaticLanguageRegistry},
@@ -228,17 +228,6 @@ pub struct CodeIndexFileOutlineV1 {
     /// `(annotation, declaration)` pairs within the file.
     pub annotated: Vec<(SymbolOccurrenceId, SymbolOccurrenceId)>,
     pub parse_outcome: ParseOutcomeV1,
-}
-
-/// Return discovery hints in source order without resolving or publishing a graph.
-pub fn discover_declarations(
-    files: &[(&str, &str)],
-    control: &dyn CodeIndexExecutionControlV1,
-) -> Result<Vec<Option<DeclarationNames>>, CodeIndexProductionErrorV1> {
-    collect_bounded_ordered(files, |(path, source)| {
-        checkpoint(control)?;
-        Ok(declaration_names(path, source))
-    })
 }
 
 /// Each file owns a CPU permit. Finish all claimed work, including files

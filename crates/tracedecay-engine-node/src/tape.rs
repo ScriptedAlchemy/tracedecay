@@ -38,7 +38,6 @@ pub(crate) enum Shape {
     Outline,
     Impact,
     Entry,
-    Discovery = 21,
 }
 
 /// What a generation without an indexed file answers.

@@ -362,8 +362,9 @@ over the budget from what it has seen, before the next value is read.
 its [import statements](source_imports.blood) and matches it with the roster of
 the previous generation. A stale retained digest refuses the job.
 
-[Discovery](discovery.blood) queues new sources for one parallel parse, then
-limits their names to a shared budget and marks files partial in roster order.
+[Discovery](discovery.blood) reads the declaration names of each supplied file
+on the shared task pool. A trap leaves only its own file without names. Blood
+then limits the names to a shared budget and marks files partial in path order.
 
 The [file roster](roster.blood) holds the captured files with their ranks, the
 unread files with their reasons and the content identity of the snapshot.

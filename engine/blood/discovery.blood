@@ -1,10 +1,13 @@
 namespace engine
 
-// Discovery parses every new source in one batch and then reports each file
-// in roster order. What one file leaves of the budget carries to later files.
+// Discovery reads the declaration names of every supplied file on its own task
+// and reports the files in the order of their paths. What one file leaves of
+// the budget carries to later files.
 
-// Names are measured in UTF-8 bytes plus the host's string that owns them. A
-// file stops at its first name that does not fit.
+// What each name costs besides its UTF-8 bytes.
+priv const NAME_OVERHEAD: u64 = 24
+
+// How many names fit. A file stops at its first name that does not.
 priv fn name_prefix(lengths: [u64], overhead: u64, mut remaining: u64) -> u64 {
     for i in 0..lengths.len() {
         if overhead > remaining || lengths[i] > remaining - overhead { return i }
@@ -13,10 +16,77 @@ priv fn name_prefix(lengths: [u64], overhead: u64, mut remaining: u64) -> u64 {
     lengths.len()
 }
 
-@export("td_name_prefix")
-pub fn td_name_prefix(lengths: [u64], overhead: u64, mut remaining: [u64]) -> u64 {
-    if remaining.len() != 1 { return 0 }
-    name_prefix(lengths, overhead, mut remaining[0])
+// The answer of `declarationNames()`. `found` has the names of each file, or
+// none for one that no parser reads and for an oversized one.
+priv fn discovery_tape(files: [SourceInput], found: [Option<DeclaredNames>]) -> Tape {
+    let tape = new_tape()
+    let rows = new_list()
+    let remaining = ROSTER_BYTES
+    for i in 0..files.len() {
+        let path = text_cell(mut tape, files[i].path)
+        let names = new_list()
+        let partial = files[i].kind == .Oversized
+        let language = CELL_ABSENT
+        if found[i] is .Some(declared) {
+            let lengths = Vec.with_capacity<u64>(declared.names.len())
+            for name in declared.names { lengths.push(name.len()) }
+            let accepted = name_prefix(lengths, NAME_OVERHEAD, mut remaining)
+            for at in 0..accepted { put_cell(mut names, word_cell(mut tape, declared.names[at])) }
+            partial = declared.partial || accepted < lengths.len()
+            language = word_cell(mut tape, declared.language)
+        }
+        put_record(mut rows, SHAPE_DISCOVERY, [path, list_cell(mut tape, move names), flag_cell(partial), language])
+    }
+    let root = list_cell(mut tape, move rows)
+    tape.root.push(root)
+    tape
+}
+
+// A trap ends only the export it happens in, so each file is read behind one.
+shareable extern service NameUnits {
+    priv fn declare(path: [u8], source: [u8], job: u64, mut answer: u64) -> bool = "td_declare_names";
+}
+
+// A stopped job reads nothing more.
+@export("td_declare_names")
+pub fn td_declare_names(path: [u8], source: [u8], job: u64, mut answer: u64) -> bool {
+    let name = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return false }
+    provide { std.Unsafe } {
+        provide { HostTree } {
+            answer_unit<Option<DeclaredNames>>(if job_running(job) { declared_names(name, source) } else { .None }, mut answer)
+        }
+    }
+}
+
+// A file whose parser trapped has a language and no names.
+priv fn trapped_names(path: [u8]) -> Option<DeclaredNames> {
+    let .Some(language) = language_for_path(path) else { return .None }
+    .Some(DeclaredNames { language: language.id.clone(), names: [], partial: true })
+}
+
+priv fn read_names(files: [SourceInput], workers: u64, job: u64) -> Vec<Option<DeclaredNames>>
+needs { NameUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio } {
+    index_units<Option<DeclaredNames>>(workers, files.len(), { i =>
+        if files[i].kind == .Oversized { return .None }
+        match move contain<Option<DeclaredNames>>({ mut answer => NameUnits.declare(files[i].path, files[i].text, job, mut answer) }) {
+            .Ok(names) => move names,
+            .Err(_) => trapped_names(files[i].path),
+        }
+    })
+}
+
+// False without an answer means that the job stopped.
+@export("td_answer_names")
+pub fn td_answer_names(inputs: u64, workers: u64, job: u64, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { NameUnits, TrapCode, JobCell, std.tasks.PoolTasks, std.sys.SystemStdio } {
+            std.hot.with_box<SourceInputs, ()>(inputs, { held =>
+                let found = read_names(held.files, workers, job)
+                if job_running(job) { answer = publish_tape(discovery_tape(held.files, found)) }
+            })
+        }
+    }
+    answer != 0
 }
 
 test "a file stops at its first name over the budget" {
