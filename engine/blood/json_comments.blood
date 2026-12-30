@@ -15,7 +15,7 @@ pub fn td_blank_json_comments(mut text: [u8]) -> u32 {
         } else if b == '"' {
             quoted = true
         } else if b == '/' && next is '/' | '*' {
-            let end = if next == '/' { grammar_line_end(text, at) } else { grammar_comment_end(text, at + 1) }
+            let end = if next == '/' { grammar_line_end(text, at) } else { grammar_comment_end(text, at + 2) }
             for i in at..end {
                 if text[i] != '\n' { text[i] = ' ' }
             }
