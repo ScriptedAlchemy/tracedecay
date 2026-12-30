@@ -3,115 +3,31 @@
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
+include!("support/fixtures.rs");
+include!("support/names.rs");
 
+/// Stages are modules, `ENV` and `ARG` are constants, and `EXPOSE` and `LABEL`
+/// are fields.
 #[test]
-fn test_dockerfile_file_node_is_root() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = crate::extract("sample.dockerfile", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let files: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::File)
-        .collect();
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0].name, "sample.dockerfile");
-}
-
-#[test]
-fn test_dockerfile_extract_from_stages() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = crate::extract("sample.dockerfile", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let modules: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Module)
-        .collect();
-    assert!(
-        modules.iter().any(|n| n.name == "builder"),
-        "should have 'builder' stage"
-    );
-    assert!(
-        modules.iter().any(|n| n.name == "runtime"),
-        "should have 'runtime' stage"
-    );
-}
-
-#[test]
-fn test_dockerfile_extract_env_vars() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = crate::extract("sample.dockerfile", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let consts: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Const)
-        .collect();
-    assert!(
-        consts.iter().any(|n| n.name == "CARGO_HOME"),
-        "consts: {:?}",
-        consts.iter().map(|n| &n.name).collect::<Vec<_>>()
-    );
-    assert!(consts.iter().any(|n| n.name == "APP_PORT"));
-    assert!(consts.iter().any(|n| n.name == "LOG_LEVEL"));
-}
-
-#[test]
-fn test_dockerfile_extract_arg_vars() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = crate::extract("sample.dockerfile", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let consts: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Const)
-        .collect();
-    assert!(
-        consts.iter().any(|n| n.name == "APP_VERSION"),
-        "ARG should be extracted as Const"
-    );
-}
-
-#[test]
-fn test_dockerfile_extract_expose_ports() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = crate::extract("sample.dockerfile", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    // EXPOSE -> Field node (port declaration)
-    let fields: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Field)
-        .collect();
-    assert!(
-        fields.iter().any(|n| n.name == "8080"),
-        "EXPOSE 8080 should create a Field node"
-    );
-}
-
-#[test]
-fn test_dockerfile_extract_labels() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = crate::extract("sample.dockerfile", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let fields: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Field)
-        .collect();
-    assert!(
-        fields.iter().any(|n| n.name == "maintainer"),
-        "LABEL maintainer should be Field node, got: {:?}",
-        fields.iter().map(|n| &n.name).collect::<Vec<_>>()
-    );
+fn test_dockerfile_declarations_by_kind() {
+    let result = extract_fixture("sample.dockerfile");
+    let expected: [(NodeKind, &[&str]); 4] = [
+        (NodeKind::File, &["sample.dockerfile"]),
+        (NodeKind::Module, &["builder", "runtime"]),
+        (
+            NodeKind::Const,
+            &["APP_VERSION", "CARGO_HOME", "APP_PORT", "LOG_LEVEL"],
+        ),
+        (NodeKind::Field, &["8080", "maintainer", "version"]),
+    ];
+    for (kind, expected) in expected {
+        assert_eq!(names(&result, kind), expected);
+    }
 }
 
 #[test]
 fn test_dockerfile_contains_edges() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = crate::extract("sample.dockerfile", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.dockerfile");
     assert_eq!(
         edge_pairs(&result, EdgeKind::Contains),
         [
@@ -130,9 +46,7 @@ fn test_dockerfile_contains_edges() {
 
 #[test]
 fn test_dockerfile_copy_from_creates_uses_edge() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = crate::extract("sample.dockerfile", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.dockerfile");
     let builder = result
         .nodes
         .iter()

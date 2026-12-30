@@ -41,25 +41,23 @@ priv fn reference_slot(input: u64) -> u64 {
     if choice == 3 { std.u64.MAX } else { choice }
 }
 
-// One row whose only string has this many bytes.
-priv fn fact_row(name: u64, slot: u64, admitted: bool) -> FactObservation {
-    FactObservation { slot: slot, name: name, qualifier: 0, detail: 0, target: 0, admitted: admitted }
+priv fn fact_row(text: u64, file: u64, admitted: bool) -> FactObservation {
+    FactObservation { text, file, admitted }
 }
 
 priv fn case_row(input: u64, kind: u32, ordinal: u64) -> FactObservation {
     let row = fact_row(1, 0, false)
     if kind == FACT_FILES {
         row.admitted = present(input, ordinal)
-        if ordinal == 0 && present(input, 2) { row.name = FACT_BUDGET }
+        if ordinal == 0 && present(input, 2) { row.text = FACT_BUDGET }
     }
     if kind == FACT_IMPORTS {
-        row.slot = if present(input, 3) { 2 - ordinal } else { 1 + ordinal }
+        row.file = if present(input, 3) { 2 - ordinal } else { 1 + ordinal }
     }
     row
 }
 
 priv fn read_case(input: u64, stop: u64) -> FactTrace {
-    let shape = FactShape { files: 2, symbols: 2, relations: 1, references: 2, imports: 2 }
     let anchors = [
         Anchor { file_slot: 1, start: 0, end: 0, site_slot: 0, after_last: 0 },
         Anchor { file_slot: 2, start: 0, end: 0, site_slot: 0, after_last: 0 },
@@ -68,9 +66,9 @@ priv fn read_case(input: u64, stop: u64) -> FactTrace {
     let slots = [reference_slot(input), 2u64]
     let calls = 0u64
     let rows = Vec.new<u64>()
-    let complete = transfer_facts(shape, anchors, pairs, slots, { call, mut page, ordinals =>
+    let read = try transfer_facts(2, 2, anchors, pairs, slots, { call, mut page, ordinals =>
         calls += 1
-        if calls == stop { return 0u32 }
+        if calls == stop { fail Stop.Refused }
         match call {
             .Check => rows.push(FACT_CHECKED),
             .Measure { kind, start } => {
@@ -81,9 +79,8 @@ priv fn read_case(input: u64, stop: u64) -> FactTrace {
                 for i in 0..ordinals.len() { rows.push(fact_rendered(kind, ordinals[i])) }
             },
         }
-        1u32
     })
-    FactTrace { complete: complete, calls: calls, rows: rows }
+    FactTrace { complete: read.is_ok(), calls: calls, rows: rows }
 }
 
 // Every call of a finished read, including each cancellation check, written
@@ -158,12 +155,11 @@ priv fn paged_read(symbols: u64, stop: u64) -> FactTrace {
     for i in 0..symbols {
         anchors.push(Anchor { file_slot: 1 + (i % 2).to_u32(), start: 0, end: 0, site_slot: 0, after_last: 0 })
     }
-    let shape = FactShape { files: 2, symbols: symbols, relations: 0, references: 0, imports: 0 }
     let calls = 0u64
     let rows = Vec.new<u64>()
-    let complete = transfer_facts(shape, anchors, [], [], { call, mut page, ordinals =>
+    let read = try transfer_facts(2, 0, anchors, [], [], { call, mut page, ordinals =>
         calls += 1
-        if calls == stop { return 0u32 }
+        if calls == stop { fail Stop.Refused }
         match call {
             .Check => rows.push(FACT_CHECKED),
             .Measure { kind, start } => {
@@ -176,9 +172,8 @@ priv fn paged_read(symbols: u64, stop: u64) -> FactTrace {
                 for i in 0..ordinals.len() { rows.push(fact_rendered(kind, ordinals[i])) }
             },
         }
-        1u32
     })
-    FactTrace { complete: complete, calls: calls, rows: rows }
+    FactTrace { complete: read.is_ok(), calls: calls, rows: rows }
 }
 
 test "fact pages keep every chosen ordinal in order across page boundaries" {
@@ -213,7 +208,6 @@ test "fact pages keep every chosen ordinal in order across page boundaries" {
 // bound or unanchored reference is billed to none.
 test "a fact file fits at exactly the budget and is left out one byte past it" {
     let anchors = [Anchor { file_slot: 1, start: 0, end: 0, site_slot: 0, after_last: 0 }]
-    let shape = FactShape { files: 1, symbols: 1, relations: 0, references: 3, imports: 1 }
     let path: u64 = 10
     // Row charges, then the path for the file, its symbol and its import.
     let fixed = 128 + 256 + 160 + 192 + 3 * path
@@ -222,7 +216,7 @@ test "a fact file fits at exactly the budget and is left out one byte past it" {
             let rest = FACT_BUDGET - fixed + excess
             let kept = 0u64
             let left = 0u64
-            let complete = transfer_facts(shape, anchors, [], [1u64, std.u64.MAX, 0], { call, mut page, ordinals =>
+            let read = try transfer_facts(1, 1, anchors, [], [1u64, std.u64.MAX, 0], { call, mut page, ordinals =>
                 match call {
                     .Check => (),
                     .Measure { kind, .. } => {
@@ -242,41 +236,52 @@ test "a fact file fits at exactly the budget and is left out one byte past it" {
                         if kind == FACT_LEFT_OUT { left += ordinals.len() }
                     },
                 }
-                1u32
             })
-            assert complete && kept == 1 - excess && left == excess
+            assert read.is_ok() && kept == 1 - excess && left == excess
         }
     }
 }
 
-// Symbols and imports have several strings, and each one is charged in full.
-test "every string of a fact row counts against the budget" {
-    let anchors = [Anchor { file_slot: 1, start: 0, end: 0, site_slot: 0, after_last: 0 }]
-    let shape = FactShape { files: 1, symbols: 1, relations: 0, references: 0, imports: 1 }
-    let rest = FACT_BUDGET - 128 - 256 - 192
-    for grown in [FACT_SYMBOLS, FACT_IMPORTS] {
-        for column in 0..4u64 {
-            for excess in 0..2u64 {
-                let kept = 0u64
-                let complete = transfer_facts(shape, anchors, [], [], { call, mut page, ordinals =>
-                    match call {
-                        .Check => (),
-                        .Measure { kind, .. } => {
-                            let row = fact_row(0, 1, true)
-                            if kind == grown {
-                                if column == 0 { row.name = rest + excess }
-                                if column == 1 { row.qualifier = rest + excess }
-                                if column == 2 { row.detail = rest + excess }
-                                if column == 3 { row.target = rest + excess }
-                            }
-                            for i in 0..page.len() { page[i] = row }
-                        },
-                        .Emit(kind) => { if kind == FACT_FILES { kept += ordinals.len() } },
-                    }
-                    1u32
-                })
-                assert complete && kept == 1 - excess
-            }
+extern service RecordHost {
+    @c_symbol("td_test_symbols") priv fn symbols() -> std.ffi.CFn<fn(u64, u64, u64, std.ffi.MutPtr<SymbolRecord>, u64) -> u32>;
+    @c_symbol("td_test_imports") priv fn imports() -> std.ffi.CFn<fn(u64, u64, u64, std.ffi.MutPtr<ImportRecord>, u64) -> u32>;
+}
+
+// The context is the length of one text. No measurement reads its bytes.
+@c_fn("td_test_symbols")
+priv fn host_symbols(context: u64, _ordinals: u64, _count: u64, rows: std.ffi.MutPtr<SymbolRecord>, _len: u64) -> u32 {
+    provide { std.Unsafe } {
+        rows.write(SymbolRecord { signature: ReportText { address: 1, length: context }, ..SymbolRecord.default() })
+    }
+    1
+}
+
+@c_fn("td_test_imports")
+priv fn host_imports(context: u64, _ordinals: u64, _count: u64, rows: std.ffi.MutPtr<ImportRecord>, _len: u64) -> u32 {
+    provide { std.Unsafe } {
+        rows.write(ImportRecord { file: 3, name: ReportText { address: 1, length: context },
+            specifier: ReportText { address: 1, length: context * 2 },
+            target_path: ReportText { address: 1, length: context * 4 },
+            target: ReportText { address: 1, length: context * 8 }, ..ImportRecord.default() })
+    }
+    1
+}
+
+test "a measured row counts every string that it shows" {
+    provide { std.Unsafe } {
+        provide { RecordCalls, RecordHost } {
+            let label = SymbolLabel { simple: ReportText { address: 1, length: 40 },
+                qualified: ReportText { address: 1, length: 200 }, ..SymbolLabel.default() }
+            let records = SealedRecords { context: 7, symbols: RecordHost.symbols().raw(),
+                imports: RecordHost.imports().raw(), ..silent_records() }
+            let view = SealedView { files: [], declarations: [], labels: [label], anchors: [], pairs: [], classes: [],
+                slots: [], tests: [], limited: false, imports: 1, records }
+            let rows = no_facts(view)
+            let page = [fact_row(0, 0, false)]
+            measure_facts(view, mut rows, FACT_SYMBOLS, 0, mut page)?
+            assert page[0].text == 40 + 200 + 7
+            measure_facts(view, mut rows, FACT_IMPORTS, 0, mut page)?
+            assert page[0].text == 15 * 7 && page[0].file == 3 && rows.pending.len() == 1
         }
     }
 }
@@ -284,12 +289,9 @@ test "every string of a fact row counts against the budget" {
 test "inconsistent fact evidence renders nothing" {
     let anchors = [Anchor { file_slot: 1, start: 0, end: 0, site_slot: 0, after_last: 0 }]
     let unanchored = [Anchor { file_slot: 0, start: 0, end: 0, site_slot: 0, after_last: 0 }]
-    let shape = FactShape { files: 1, symbols: 1, relations: 0, references: 1, imports: 1 }
-    let short = FactShape { files: 1, symbols: 1, relations: 0, references: 0, imports: 1 }
-    for fault in 0..4 {
+    for fault in 1..4 {
         let emitted = 0u64
-        let complete = transfer_facts(if fault == 0 { short } else { shape },
-            if fault == 1 { unanchored } else { anchors }, [],
+        let read = try transfer_facts(1, 1, if fault == 1 { unanchored } else { anchors }, [],
             [if fault == 2 { 2u64 } else { 1u64 }], { call, mut page, _ =>
                 match call {
                     .Check => (),
@@ -300,8 +302,7 @@ test "inconsistent fact evidence renders nothing" {
                     },
                     .Emit(_) => { emitted += 1 },
                 }
-                1u32
             })
-        assert !complete && emitted == 0
+        assert read.is_err() && emitted == 0
     }
 }

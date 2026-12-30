@@ -1,7 +1,7 @@
 namespace engine
 
-@repr(C) @derive(Copy)
-pub struct GraphView {
+@derive(Copy)
+priv struct GraphView {
     near: u64
     reference: u64
     kind: u32
@@ -9,34 +9,41 @@ pub struct GraphView {
     anchored: bool
 }
 
+// Evidence that no query of a sound generation meets.
 @derive(Copy)
-priv enum ProjectionError { InvalidView, InvalidEndpoint, Interrupted }
+priv enum GraphFault { InvalidView, InvalidEndpoint, Unanchored }
+
+// File membership is display evidence only and never enters the walk. The
+// member file is one-based, and zero when it stays hidden.
+priv struct Projection {
+    relations: Vec<u32>
+    member_file: u64
+}
 
 // A near slot of zero means unrestricted. File impact can cross published
 // symbols without source sites, but project-code queries require both anchors.
 priv fn select_relations(view: GraphView, pairs: [u64], classes: [u8], anchors: [Anchor],
-                         mut membership: [u64], check: () -> u32) -> Vec<u32> fails { ProjectionError } {
+                         check: () -> u32) -> Projection fails { Stop, GraphFault } {
     let mask = relations(view.kind)
     if mask == 0 || pairs.len() != classes.len() || pairs.len() > std.u32.MAX.to_u64() ||
-        view.near > anchors.len() || membership.len() != 1 || view.reference > anchors.len() { fail .InvalidView }
-    // File membership is display evidence only. It never enters the walk.
-    membership[0] = 0
-    if view.reference != 0 && view.kind == 3 && view.incoming && view.anchored {
-        membership[0] = anchors[view.reference - 1].file_slot.to_u64()
+        view.near > anchors.len() || view.reference > anchors.len() { fail GraphFault.InvalidView }
+    let member_file = 0u64
+    if view.reference != 0 && view.kind == FOLLOW_REFERENCES && view.incoming && view.anchored {
+        member_file = anchors[view.reference - 1].file_slot.to_u64()
     }
     let ids = Vec.new<u32>()
     for i in 0..pairs.len() {
-        if i % 1024 == 0 && check() == 0 { fail .Interrupted }
+        if i % 1024 == 0 && check() == 0 { fail Stop.Refused }
         if classes[i] & mask == 0 { continue }
         let source = pairs[i] & 0xffffffffu64
         let target = pairs[i] >> 32
         if source == 0 || target == 0 { continue }
-        if source > anchors.len() || target > anchors.len() { fail .InvalidEndpoint }
+        if source > anchors.len() || target > anchors.len() { fail GraphFault.InvalidEndpoint }
         let start = if view.incoming { target } else { source }
         if view.near != 0 && view.near != start { continue }
         if view.anchored && (anchors[source - 1].file_slot == 0 || anchors[target - 1].file_slot == 0) { continue }
-        if classes[i] & 4 != 0 && target == view.reference { membership[0] = 0 }
+        if classes[i] & 4 != 0 && target == view.reference { member_file = 0 }
         ids.push(i.to_u32())
     }
-    move ids
+    Projection { relations: move ids, member_file }
 }

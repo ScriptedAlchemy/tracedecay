@@ -3,52 +3,27 @@
 //! These are storage-neutral logical records. Generations, extraction and
 //! symbol records belong to `tracedecay-code-index`.
 
-use serde::{Deserialize, Serialize};
-
-use crate::research::id::{CommitId, RefId, RepositoryId, WorktreeId};
-use crate::research::time::UtcMicros;
-
 use super::identity::{
-    ContentDigest, FileOccurrenceId, LanguageId, SourceSpan, SymbolOccurrenceId,
+    CommitId, ContentDigest, FileOccurrenceId, LanguageId, RepositoryId, SourceSpan,
+    SymbolOccurrenceId, WorktreeId,
 };
 use super::language::EdgeAuthorityV1;
 
-/// One repository snapshot, the only legal intake. Carries repository, checkout,
-/// worktree, ref, source revision, and content identity.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+/// One repository snapshot, the only legal intake. Carries repository, worktree,
+/// source revision and content identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeSnapshotV1 {
     pub repository: RepositoryId,
     pub worktree: Option<WorktreeId>,
-    pub reference: Option<RefId>,
     pub source_revision: Option<CommitId>,
     pub content_identity: ContentDigest,
-    pub captured_at: UtcMicros,
+    /// Microseconds since 1970.
+    pub captured_at: u64,
     pub files: Vec<CodeSnapshotFileV1>,
-    /// Sources the capture saw but does not index, ordered by Git path.
-    pub omitted_sources: Vec<OmittedCodeSourceV1>,
-}
-
-/// One source a snapshot captured but does not index. The raw Git path
-/// bytes are kept because an unrepresentable path has no logical path.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct OmittedCodeSourceV1 {
-    pub git_path: Vec<u8>,
-    pub reason: CodeSourceOmissionReasonV1,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CodeSourceOmissionReasonV1 {
-    /// Not UTF-8, or fails [`validate_code_logical_path`]: no snapshot row
-    /// can name it.
-    UnrepresentablePath,
 }
 
 /// One file inside a snapshot.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeSnapshotFileV1 {
     pub file_occurrence_id: FileOccurrenceId,
     pub logical_path: String,
@@ -57,25 +32,17 @@ pub struct CodeSnapshotFileV1 {
     pub disposition: SnapshotFileDispositionV1,
 }
 
-/// Explicit handling of deletions, renames, ignored, binary, generated, and
-/// unsupported-language files.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "snake_case")]
+/// Whether a listed file is indexed. No parser reads an unsupported one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotFileDispositionV1 {
     Present,
-    Deleted,
-    Renamed,
-    Ignored,
-    Binary,
-    Generated,
     UnsupportedLanguage,
 }
 
 /// One recorded relationship edge with its authority class. Every graph path
 /// preserves its weakest edge authority; unresolved dispatch cannot become
 /// semantic fact.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanonicalRelationEdgeV1 {
     pub from_occurrence: SymbolOccurrenceId,
     pub to_occurrence: SymbolOccurrenceId,
@@ -84,8 +51,7 @@ pub struct CanonicalRelationEdgeV1 {
     pub evidence_span: SourceSpan,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RelationEdgeKindV1 {
     Calls,
     Uses,
@@ -99,8 +65,7 @@ pub enum RelationEdgeKindV1 {
 }
 
 impl RelationEdgeKindV1 {
-    /// The `snake_case` serde spelling as a borrowed string, for read models
-    /// that carry the kind as text without allocating through `serde_json`.
+    /// How answers spell the kind.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Calls => "calls",
@@ -133,15 +98,6 @@ mod tests {
             (RelationEdgeKindV1::Returns, "returns"),
             (RelationEdgeKindV1::Receives, "receives"),
         ] {
-            assert_eq!(
-                serde_json::to_value(kind).expect("serialize"),
-                serde_json::json!(wire)
-            );
-            assert_eq!(
-                serde_json::from_value::<RelationEdgeKindV1>(serde_json::json!(wire))
-                    .expect("deserialize"),
-                kind
-            );
             assert_eq!(kind.as_str(), wire);
         }
     }

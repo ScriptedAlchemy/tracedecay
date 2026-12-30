@@ -9,18 +9,5 @@ repository = "https://github.com/ScriptedAlchemy/tracedecay"
 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
-# `float_roundtrip`: observation identities and payload digests are derived
-# from values before they cross a JSON boundary and re-derived after. Without
-# it serde_json's default float parser does not reproduce every f64 (about
-# one in eight SQLite REAL timestamps), so the two derivations disagree
-# and the record is refused as an identity mismatch. Every binary that links
-# this crate inherits the feature through unification.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2.workspace = true
 thiserror.workspace = true
-
-[dev-dependencies]
-# Canonical serialization must stay byte-identical to `serde_json::to_value`
-# even for the private `RawValue` struct token, which needs the feature on to
-# exercise.
-serde_json = { workspace = true, features = ["raw_value"] }

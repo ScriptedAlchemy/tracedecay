@@ -2,9 +2,7 @@ namespace engine
 
 priv fn md_level(node: TSNode) -> u32 needs { SyntaxWalkTree } {
     for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
-        if child.id == 0 { continue }
-        match complexity_child_kind(child) {
+        match complexity_child_kind(cpp_child(node, i.to_u32())) {
             "atx_h1_marker" | "setext_h1_underline" => return 1,
             "atx_h2_marker" | "setext_h2_underline" => return 2,
             "atx_h3_marker" => return 3,
@@ -28,11 +26,8 @@ needs { SyntaxWalkTree } {
     if title.is_empty() { return true }
 
     let level = md_level(node)
-    let parent = md_owner(doc)
-    while parent != 0 && doc.headings[parent - 1].level >= level {
-        let _ = doc.stack.pop() catch { std.NotFound { .. } => return false, }
-        parent = md_owner(doc)
-    }
+    let parent = doc.owner
+    while parent != 0 && doc.headings[parent - 1].level >= level { parent = doc.headings[parent - 1].parent }
     let qualified = if parent == 0 { path.clone() } else { doc.headings[parent - 1].qualified.clone() }
     qualified.push(" > ")
     qualified.push(title)
@@ -41,15 +36,13 @@ needs { SyntaxWalkTree } {
     signature.push(" ")
     signature.push(title)
 
-    let site = node
-    let point = SyntaxWalkTree.node_start_point(move site)
+    let point = item_start(node)
     doc.headings.push(MdHeading {
         site: node, parent, level, title: move title, qualified: move qualified,
         signature: move signature, last: point.row, column: point.column,
     })
-    let ordinal = doc.headings.len()
-    doc.stack.push(ordinal)
-    doc.events.push(.Heading(ordinal))
+    doc.owner = doc.headings.len()
+    doc.events.push(.Heading(doc.owner))
     true
 }
 
@@ -80,7 +73,7 @@ priv fn md_spans(source: [u8], mut doc: MdDocument) -> bool needs { SyntaxWalkTr
             let end = newline
             if newline < source.len() && end > offset && source[end - 1] == '\r' { end -= 1 }
             let pos = offset
-            while pos < end && token_ascii_space(source[pos]) { pos += 1 }
+            while pos < end && std.text.is_ascii_space(source[pos]) { pos += 1 }
             if pos < end || row == doc.headings[i].last.to_u64() {
                 previous = row
                 width = end - offset

@@ -19,28 +19,26 @@ priv struct FileCost {
 
 // Smaller files go first. Canonical file order breaks ties. A rejected
 // file must never contribute half a symbol census to name resolution.
-priv fn fit_files(costs: [u64], budget: u64, mut fits: [u8])
-requires costs.len() == fits.len()
-{
+priv fn fit_files(costs: [u64], budget: u64) -> Vec<u8> {
     let order = Vec.new<FileCost>()
     for i in 0..costs.len() {
-        fits[i] = 0
         if costs[i] > 0 { order.push(FileCost { bytes: costs[i], file: i }) }
     }
     order.sort_by { a, b =>
         if a.bytes != b.bytes { a.bytes.cmp(b.bytes) } else { a.file.cmp(b.file) }
     }
+    let fits = Vec.filled(costs.len(), 0u8)
     let left = budget
     for row in order {
         if row.bytes > left { break }
         left -= row.bytes
         fits[row.file] = 1
     }
+    fits
 }
 
-priv fn plan_facts(files: [FactInput], pairs: [u64], anchors: [Anchor], mut fits: [u8],
-                   check: () -> u32) -> bool {
-    if files.len() != fits.len() { return false }
+priv fn plan_facts(files: [FactInput], pairs: [u64], anchors: [Anchor], check: () -> () fails E) -> Vec<u8>
+fails { Stop, E } {
     let costs = Vec.filled(files.len(), 0u64)
     for i in 0..files.len() {
         let row = files[i]
@@ -48,26 +46,24 @@ priv fn plan_facts(files: [FactInput], pairs: [u64], anchors: [Anchor], mut fits
         costs[i] = 128 + row.text + 256 * row.symbols + 160 * row.references + 192 * row.imports
     }
     for i in 0..pairs.len() {
-        if i % 1024 == 0 && check() == 0 { return false }
+        if i % 1024 == 0 { check()? }
         let source = pairs[i] & 0xffffffffu64
         let target = pairs[i] >> 32
         if source == 0 || target == 0 { continue }
-        if source > anchors.len() || target > anchors.len() { return false }
+        if source > anchors.len() || target > anchors.len() { fail Stop.Refused }
         let slot = anchors[source - 1].file_slot.to_u64()
         if slot == 0 || anchors[target - 1].file_slot == 0 { continue }
-        if slot > costs.len() { return false }
+        if slot > costs.len() { fail Stop.Refused }
         if costs[slot - 1] != 0 { costs[slot - 1] += 256 }
     }
-    fit_files(costs, 8 * 1024 * 1024, mut fits)
-    true
+    fit_files(costs, 8 * 1024 * 1024)
 }
 
 test "each admitted file fits after every cheaper file and earlier tie" {
     for code in 0..64 {
         let costs = [code % 4, (code / 4) % 4, code / 16]
         for budget in 0..10 {
-            let fits = [9u8; 3]
-            fit_files(costs, budget, mut fits)
+            let fits = fit_files(costs, budget)
             for i in 0..3 {
                 let through = costs[i]
                 for j in 0..3 {
@@ -79,40 +75,36 @@ test "each admitted file fits after every cheaper file and earlier tie" {
     }
 }
 
-// The source text shown for a checked import. An import inside a function has
-// no enclosing top-level statement. A side-effect import binds no name, so in
-// the TypeScript family its own span already covers the whole statement.
-priv const NO_STATEMENT: u32 = 0
-priv const ENCLOSING_STATEMENT: u32 = 1
-priv const OWN_STATEMENT: u32 = 2
-
-priv fn import_statement(enclosed: bool, side_effect: bool, language: str) -> u32 {
-    if enclosed { return ENCLOSING_STATEMENT }
-    if !side_effect { return NO_STATEMENT }
-    match language {
-        "typescript" | "tsx" | "javascript" | "astro" | "svelte" => OWN_STATEMENT,
-        _ => NO_STATEMENT,
-    }
-}
-
-// Replace the enclosing statement that the host lent by the one to show.
+// An import inside a function has no enclosing top-level statement to show. A
+// side-effect import binds no name, so in the TypeScript family its own span
+// already covers the whole statement.
 priv fn settle_statement(mut row: ImportRecord) needs { std.Unsafe } {
-    let language = if row.side_effect { copy_report_span(row.language).to_str() ?? "" } else { "" }
-    let shown = import_statement(row.statement, row.side_effect, language)
-    row.statement = shown != NO_STATEMENT
-    if shown == OWN_STATEMENT {
-        row.statement_start = row.start
-        row.statement_end = row.end
+    if row.statement || !row.side_effect { return }
+    match copy_report_span(row.language).to_str() ?? "" {
+        "typescript" | "tsx" | "javascript" | "astro" | "svelte" => {
+            row.statement = true
+            row.statement_start = row.start
+            row.statement_end = row.end
+        },
+        _ => {},
     }
 }
 
 test "only an unenclosed side-effect import stands as its own statement" {
-    for language in ["typescript", "tsx", "javascript", "astro", "svelte", "python", "rust", ""] {
-        let script = language != "python" && language != "rust" && language != ""
-        for enclosed in [false, true] {
-            for side_effect in [false, true] {
-                let expected = if enclosed { 1u32 } else if side_effect && script { 2u32 } else { 0u32 }
-                assert import_statement(enclosed, side_effect, language) == expected
+    provide { std.Unsafe } {
+        for name in [c"typescript", c"tsx", c"javascript", c"astro", c"svelte", c"python", c"rust", c""] {
+            let language = ReportText { address: name.as_ptr(), length: name.len() }
+            let script = name.to_str()? != "python" && name.to_str()? != "rust" && name.len() != 0
+            for enclosed in [false, true] {
+                for side_effect in [false, true] {
+                    let row = ImportRecord { language, side_effect, statement: enclosed, start: 5, end: 9,
+                        statement_start: 2, statement_end: 20, ..ImportRecord.default() }
+                    settle_statement(mut row)
+                    let own = !enclosed && side_effect && script
+                    assert row.statement == (enclosed || own)
+                    assert row.statement_start == (if own { 5u64 } else { 2u64 })
+                    assert row.statement_end == (if own { 9u64 } else { 20u64 })
+                }
             }
         }
     }
@@ -134,47 +126,30 @@ priv fn fact_visible(slot: u64, anchors: [Anchor], fits: [u8]) -> Option<bool> {
     .Some(file != 0 && fits[file - 1] == 1)
 }
 
-// A bounded page preserves the sealed order without materializing a second
-// graph. Symbol pages borrow their own anchor range. Edge and reference
-// pages carry packed generation evidence and borrow the entire anchor table.
-// A bound reference has the separate MAX sentinel and is never unresolved.
-priv fn select_fact_rows(kind: u32, evidence: [u64], anchors: [Anchor], fits: [u8], mut selected: [u8]) -> bool {
-    if kind == 1 {
-        if selected.len() != anchors.len() || evidence.len() != 0 { return false }
-    } else if (kind != 2 && kind != 3) || selected.len() != evidence.len() { return false }
-    for i in 0..selected.len() {
-        let source = i + 1
-        if kind == 2 { source = evidence[i] & 0xffffffffu64 }
-        if kind == 3 {
-            source = evidence[i]
-            if source == std.u64.MAX { source = 0 }
-        }
-        let .Some(visible) = fact_visible(source, anchors, fits) else { return false }
-        let keep = visible
-        if kind == 2 {
-            let .Some(target) = fact_visible(evidence[i] >> 32, anchors, fits) else { return false }
-            keep = keep && target
-        }
-        selected[i] = if keep { 1 } else { 0 }
-    }
-    true
+// Whether a fact row is shown, or none for invalid evidence. A symbol or a
+// reference is known by its symbol slot, and a relation packs both of its ends.
+// A reference that some relation explains holds MAX and is never unresolved.
+priv fn fact_shown(kind: u32, word: u64, anchors: [Anchor], fits: [u8]) -> Option<bool> {
+    if kind != FACT_RELATIONS { return fact_visible(if word == std.u64.MAX { 0 } else { word }, anchors, fits) }
+    let .Some(source) = fact_visible(word & 0xffffffffu64, anchors, fits) else { return .None }
+    let .Some(target) = fact_visible(word >> 32, anchors, fits) else { return .None }
+    .Some(source && target)
 }
 
-test "fact pages retain both endpoints or neither and omit resolved references" {
+test "relations keep both endpoints or neither and explained references are omitted" {
     let a = Anchor { file_slot: 1, start: 0, end: 1, site_slot: 0, after_last: 0 }
     let b = Anchor { file_slot: 2, start: 0, end: 1, site_slot: 0, after_last: 0 }
-    let selected = [9u8; 2]
-    for x in 0..2 {
-        for y in 0..2 {
-            let flags = [x.to_u8(), y.to_u8()]
-            assert select_fact_rows(1, [], [a,b], flags, mut selected)
-            assert selected[0] == flags[0] && selected[1] == flags[1]
-            assert select_fact_rows(2, [0x200000001u64, 0x100000002u64], [a,b], flags, mut selected)
-            assert selected[0] == (flags[0] & flags[1]) && selected[1] == selected[0]
-            assert select_fact_rows(3, [std.u64.MAX, 2u64], [a,b], flags, mut selected)
-            assert selected[0] == 0 && selected[1] == flags[1]
+    for x in [false, true] {
+        for y in [false, true] {
+            let fits = [if x { 1u8 } else { 0u8 }, if y { 1u8 } else { 0u8 }]
+            assert fact_shown(FACT_SYMBOLS, 1, [a, b], fits) == .Some(x)
+            assert fact_shown(FACT_SYMBOLS, 2, [a, b], fits) == .Some(y)
+            for word in [0x200000001u64, 0x100000002] { assert fact_shown(FACT_RELATIONS, word, [a, b], fits) == .Some(x && y) }
+            assert fact_shown(FACT_REFERENCES, std.u64.MAX, [a, b], fits) == .Some(false)
+            assert fact_shown(FACT_REFERENCES, 2, [a, b], fits) == .Some(y)
         }
     }
-    assert !select_fact_rows(2, [0u64, 0x300000001u64], [a,b], [1u8,1u8], mut selected)
-    assert !select_fact_rows(3, [0u64, 2u64], [a,b], [1u8], mut selected)
+    assert fact_shown(FACT_RELATIONS, 0, [a, b], [1u8, 1]) == .Some(false)
+    assert fact_shown(FACT_RELATIONS, 0x300000001u64, [a, b], [1u8, 1]) is .None
+    assert fact_shown(FACT_REFERENCES, 2, [a, b], [1u8]) is .None
 }

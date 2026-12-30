@@ -7,11 +7,7 @@ priv fn display_key(slot: u64) -> u64 {
     if id == 1 { 0 } else if id == 4 { 3 } else { id }
 }
 
-priv fn by_display(a: u64, b: u64) -> u32 {
-    let left = display_key(a)
-    let right = display_key(b)
-    if left < right { 1 } else if left == right { 2 } else { 3 }
-}
+priv fn by_display(a: u64, b: u64) -> Ordering { display_key(a).cmp(display_key(b)) }
 
 priv fn anchored(count: u64) -> Vec<Anchor> {
     let anchors = Vec.new<Anchor>()
@@ -65,8 +61,7 @@ priv fn deliver(named: bool, seeds: [u32], pairs: [u64], anchors: [Anchor], limi
     let callers = Vec.new<u64>()
     let tests = Vec.new<u64>()
     let status = run_impact(named, seeds, pairs, classes, anchors, [(1u64 << 6) | (1u64 << 7)], limit,
-        { slot => unlabeled(slot) },
-        { a, b => by_display(a.slot, b.slot) },
+        { a, b => by_display(a, b) },
         { =>
             checks += 1
             if checks > allowed { 0 } else { 1 }
@@ -150,7 +145,7 @@ test "interruption at any projection, walk or listing check delivers nothing" {
 test "invalid views, broken endpoints and unanchored callers preserve rejection" {
     let checks = 0u64
     let invalid = run_impact(false, [0], [call(1, 0)], [], anchored(2), [], 256,
-        { slot => unlabeled(slot) }, { a, b => by_display(a.slot, b.slot) }, { => 1 }, { _, _, _, _, _ => 1 })
+        { a, b => by_display(a, b) }, { => 1 }, { _, _, _, _, _ => 1 })
     assert invalid == 4
     let outside = deliver(false, [0], [call(8, 0)], anchored(8), 256, std.u64.MAX, mut checks)
     assert outside.status == 2 && outside.deliveries == 0
@@ -179,49 +174,29 @@ test "labels order by file, then name bytes, then line" {
         labels[1].simple.length = 2
         labels[1].start = 4
         labels[2].simple.address = at + 1
-        labels[2].start = std.u32.MAX
-        let a = load_label(labels, anchors, 1)
-        let ab = load_label(labels, anchors, 2)
-        let b = load_label(labels, anchors, 3)
-        assert a.line == 9 && ab.line == 5 && b.line == std.u32.MAX.to_u64()
-        assert display_order(a, ab) == 1 && display_order(ab, a) == 3
-        assert display_order(b, ab) == 3
+        assert display_order(1, 2, labels, anchors) == .Less && display_order(2, 1, labels, anchors) == .Greater
+        assert display_order(3, 2, labels, anchors) == .Greater
         // Equal names at different addresses fall back to the line.
-        let same_name = DisplayRow { slot: 4, file: 2, address: at + 2, length: 2, line: 5 }
-        assert display_order(ab, same_name) == 2
-        same_name.line = 6
-        assert display_order(ab, same_name) == 1 && display_order(same_name, ab) == 3
+        labels[2] = SymbolLabel { simple: ReportText { address: at + 2, length: 2 }, ..labels[1] }
+        assert display_order(2, 3, labels, anchors) == .Equal
+        labels[2].start = 5
+        assert display_order(2, 3, labels, anchors) == .Less && display_order(3, 2, labels, anchors) == .Greater
         // The file decides before the name.
-        let earlier = DisplayRow { slot: 5, file: 1, address: at + 1, length: 1, line: 9 }
-        assert display_order(earlier, a) == 1 && display_order(a, earlier) == 3
+        anchors[1].file_slot = 1
+        assert display_order(2, 1, labels, anchors) == .Less && display_order(1, 2, labels, anchors) == .Greater
     }
 }
 
-test "a listing loads each candidate once and a refused label delivers nothing" {
-    // 300 declarations of one file arrive in reverse order, past a limit of 256.
+test "a long reversed file lists its first declarations in display order" {
     let seeds = Vec.new<u32>()
     for i in 0u32..300 { seeds.push(299 - i) }
-    for refused in [0u64, 1, 300] {
-        let loads = 0u64
-        let delivered = 0u64
-        let limited = false
-        let status = run_impact(true, seeds, [], [], anchored(300), [], 256,
-            { slot =>
-                loads += 1
-                if slot == refused { unlabeled(0) } else { unlabeled(slot) }
-            },
-            { a, b => if a.slot < b.slot { 1 } else if a.slot == b.slot { 2 } else { 3 } },
-            { => 1 },
-            { _, cut, symbols, _, _ =>
-                delivered = symbols.len()
-                limited = cut
-                1
-            })
-        if refused == 0 {
-            assert status == 1 && loads == 300 && delivered == 256 && limited
-        } else {
-            assert status == 0 && delivered == 0
-            assert loads == 301 - refused
-        }
-    }
+    let listed = Vec.new<u64>()
+    let limited = false
+    let status = run_impact(true, seeds, [], [], anchored(300), [], 256, { a, b => a.cmp(b) }, { => 1 },
+        { _, cut, symbols, _, _ =>
+            listed = copy_rows(symbols)
+            limited = cut
+            1
+        })
+    assert status == 1 && limited && listed == ordinal_range(1, 257)
 }

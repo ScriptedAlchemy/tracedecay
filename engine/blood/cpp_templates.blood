@@ -46,10 +46,8 @@ priv fn cpp_negated(source: [u8], node: TSNode, mut edits: Vec<CppEdit>)
 needs { SyntaxWalkTree } {
     let count = cpp_count(node)
     if count == 0 { return }
-    let index: u32 = 0
-    while index < count {
+    for index in 0..count {
         if !recovery_kind(cpp_child(node, index), "!") { return }
-        index += 1
     }
     let list = cpp_parent(node)
     if !recovery_kind(list, "parameter_list") || !recovery_kind(cpp_prev(node), "(") ||

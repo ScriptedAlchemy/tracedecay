@@ -15,12 +15,11 @@ priv struct GoHiddenPackage {
 
 priv fn go_call_bindings(s: ItemSink, source: [u8], root: TSNode, packages: Set<str>,
                          mut bare: Set<str>, mut hidden: Vec<GoHiddenPackage>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let pending = Vec.new<GoBindingScope>()
     let has_switch_alias = false
     pending.push(GoBindingScope { node: root, end: cpp_end(root), bare: true })
-    while !pending.is_empty() {
-        let scope = pending.pop() catch { std.NotFound { .. } => return false, }
+    while pending.try_pop() is .Some(scope) {
         let node = scope.node
         let kind = complexity_child_kind(node)
         let binds_bare = scope.bare && kind != "function_type"
@@ -32,8 +31,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             "type_switch_statement" => "alias",
             _ => "",
         }
-        let anchor = node
-        ItemOutput.reset(s.cursor, move anchor)
+        SyntaxWalkTree.reset(s.cursor, node)
         if !field.is_empty() {
             let names = Set.new<str>()
             if !item_record_field(s.cursor, source, field, mut names) { return false }
@@ -61,8 +59,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         // Pushing siblings in source order visits declarations in descending end-byte order.
         loop {
             let child = SyntaxWalkTree.current_node(s.cursor)
-            let named = child
-            if SyntaxWalkTree.node_named(move named) && cpp_count(child) != 0 {
+            if SyntaxWalkTree.node_named(child) && cpp_count(child) != 0 {
                 pending.push(GoBindingScope { node: child, end, bare: binds_bare })
             }
             if !SyntaxWalkTree.next_sibling(s.cursor) { break }
@@ -74,7 +71,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn go_call(s: ItemSink, source: [u8], site: TSNode, bare: Set<str>,
                 mut hidden: Vec<GoHiddenPackage>, mut hidden_until: Map<str, u64>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let callee = cpp_named(site, 0)
     if callee.id == 0 || recovery_kind(callee, "func_literal") { return true }
     if cpp_end(callee) - cpp_start(callee) > 1024 {
@@ -96,7 +93,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn go_calls(s: ItemSink, source: [u8], root: TSNode, packages: Set<str>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let initializer = recovery_kind(root, "var_spec")
     let body = if initializer { root } else { item_find_child(s, root, ["block"]) }
     if body.id == 0 { return true }

@@ -37,10 +37,6 @@ impl AdmittedSnapshotV1 {
         registry: &StaticLanguageRegistry,
     ) -> Result<Self, IntakeRejectionV1> {
         let _span = tracedecay_domain::telemetry::span("code_index.intake.admission");
-        // Blood hashes only what a capture fills in.
-        if !snapshot.omitted_sources.is_empty() || snapshot.reference.is_some() {
-            return Err(IntakeRejectionV1::InvalidSnapshot);
-        }
         let scope = SnapshotScope {
             repository: snapshot.repository.as_str().into(),
             worktree: snapshot.worktree.as_ref().map(WorktreeId::as_str).into(),
@@ -48,8 +44,7 @@ impl AdmittedSnapshotV1 {
                 .map(CommitId::as_str)
                 .into(),
             content: snapshot.content_identity.as_str().into(),
-            captured_at: u64::try_from(snapshot.captured_at.0)
-                .map_err(|_| IntakeRejectionV1::InvalidSnapshot)?,
+            captured_at: snapshot.captured_at,
         };
         let rows = snapshot
             .files

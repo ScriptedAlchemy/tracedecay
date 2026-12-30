@@ -42,9 +42,9 @@ priv fn correct_discovery(state: u64) -> bool {
             }
         }
     }
-    let head = name_prefix(lengths[0..split], budget, overhead)
-    let rest = name_prefix(lengths[split..3], head.remaining, overhead)
-    head.accepted == best_first && rest.accepted == best_second
+    let remaining = budget
+    name_prefix(lengths[0..split], overhead, mut remaining) == best_first &&
+        name_prefix(lengths[split..3], overhead, mut remaining) == best_second
 }
 
 test "discovery limits match lexicographically maximal feasible prefixes" {

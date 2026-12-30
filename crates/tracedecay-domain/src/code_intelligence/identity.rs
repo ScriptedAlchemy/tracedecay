@@ -13,9 +13,16 @@ use sha2::{Digest, Sha256};
 
 use crate::canonical_text::{
     encode_tagged_lowercase_hex, text_newtype, validate_canonical_identity,
-    validate_integrity_digest,
+    validate_canonical_string, validate_integrity_digest,
 };
-use crate::research::DomainError;
+
+text_newtype!(
+    validate_canonical_string;
+    RepositoryId,
+    ProjectId,
+    WorktreeId,
+    CommitId,
+);
 
 text_newtype!(
     validate_canonical_identity;
@@ -32,6 +39,7 @@ text_newtype!(
 text_newtype!(
     validate_integrity_digest;
     ContentDigest,
+    ManifestDigest,
     SymbolIdentityDigest,
 );
 
@@ -58,23 +66,4 @@ impl ContentDigest {
 pub struct SourceSpan {
     pub start_byte: u64,
     pub end_byte: u64,
-}
-
-impl SourceSpan {
-    pub fn validate(&self) -> Result<(), DomainError> {
-        if self.start_byte > self.end_byte {
-            return Err(DomainError::NonCanonical {
-                field: "source span byte range",
-            });
-        }
-        Ok(())
-    }
-
-    pub const fn len(&self) -> u64 {
-        self.end_byte.saturating_sub(self.start_byte)
-    }
-
-    pub const fn is_empty(&self) -> bool {
-        self.start_byte == self.end_byte
-    }
 }

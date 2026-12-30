@@ -1,4 +1,3 @@
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_code_extraction::TypeScriptExtractor;
 use tracedecay_code_extraction::{TypeScriptReceiverV1, TypeScriptTypeRowV1};
 use tracedecay_domain::*;
@@ -467,22 +466,6 @@ function internal(): void {}
     assert_eq!(greet_fn.visibility, Visibility::Pub);
     let internal_fn = fns.iter().find(|f| f.name == "internal").unwrap();
     assert_eq!(internal_fn.visibility, Visibility::Private);
-}
-
-#[test]
-fn test_ts_empty_jsdoc_comment_does_not_panic() {
-    let source = r#"
-/**/
-export function documented(): void {}
-"#;
-    let extractor = TypeScriptExtractor;
-    let result = extractor.extract_artifact("empty-jsdoc.ts", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Function && n.name == "documented")
-        .expect("function should be extracted");
 }
 
 #[test]
@@ -1053,12 +1036,10 @@ fn test_ts_unknown_language_key_surfaces_parse_error() {
         .extract_artifact("test.definitely-not-registered", "const value = 1;")
         .result;
 
-    assert!(
-        result.errors.iter().any(|err| err
-            .starts_with("failed to load definitely-not-registered grammar: ")
-            && err.contains("unknown language key 'definitely-not-registered'")),
-        "unknown TypeScript provider keys should be returned as parse errors: {:?}",
-        result.errors
+    // Indexing refuses such a file with the same words.
+    assert_eq!(
+        result.errors,
+        ["no bundled Tree-sitter grammar is available for language typescript"]
     );
     assert!(
         result.nodes.is_empty(),

@@ -5,7 +5,6 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, OnceLock};
 
 use thiserror::Error;
-use tracedecay_code_extraction::incremental::ParseError;
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
     ContentDigest, FileOccurrenceId, ProjectId, RelationEdgeKindV1, RepositoryId,
@@ -19,14 +18,14 @@ use tracedecay_process_resources::resident_memory::{
 use super::{
     chunks::{
         ChunkingFailureV1, CodeIndexEdgeAbstentionV1, CodeIndexImportEvidenceV1,
-        CodeIndexUnresolvedReferenceV1, IndexedFileV1, index_file, is_typescript_family,
+        CodeIndexUnresolvedReferenceV1, IndexedFileV1, is_typescript_family,
     },
-    extract::{DeclarationNames, ExtractionFailureV1, ParseOutcomeV1, TreeSitterExtractor},
+    extract::{DeclarationNames, ParseOutcomeV1, declaration_names},
     generations::{GenerationPlanningErrorV1, plan_generation, registry_for_snapshot},
     intake::{AdmittedSnapshotV1, IntakeRejectionV1},
     languages::{LanguageRegistry, LanguageRegistryError, StaticLanguageRegistry},
     lineage::{GenerationSymbolIndexV1, LineageSymbolRecordV1, SymbolOrderErrorV1},
-    stored::StoredGeneration,
+    stored::{StoredFile, StoredGeneration},
 };
 
 mod binding_facts;
@@ -34,9 +33,7 @@ mod cross_bindings;
 mod go_satisfaction;
 mod helpers;
 mod materialization;
-mod module_facts;
 mod module_resolution;
-mod parser_artifacts;
 mod records;
 pub(crate) mod resident_bytes;
 mod resolution_view;
@@ -46,7 +43,6 @@ use cross_bindings::CrossBindings;
 use helpers::captured_files;
 use materialization::Materialization;
 use module_resolution::{BindingIndex, Group};
-pub(crate) use parser_artifacts::parse_for_indexing;
 pub(crate) use records::Records;
 pub use test_roots::PublishedTestRootsV1;
 
@@ -109,6 +105,12 @@ pub struct CodeIndexPresealWorkV1 {
 pub trait CodeIndexExecutionControlV1: Sync {
     fn is_cancelled(&self) -> bool;
     fn is_deadline_exceeded(&self) -> bool;
+
+    /// The address of the job's control cell, for Blood code that checks it
+    /// without asking this host. Zero is a caller whose work nothing stops.
+    fn job(&self) -> usize {
+        0
+    }
 
     /// Reports progress to a caller that tracks it. The default ignores it.
     fn observed_preseal_work(&self, _work: CodeIndexPresealWorkV1) {}
@@ -202,15 +204,6 @@ impl ConstructionMemoryV1 {
     }
 }
 
-/// Hashing a snapshot leaves scratch as large as its rows on this thread.
-struct CanonicalScratch;
-
-impl Drop for CanonicalScratch {
-    fn drop(&mut self) {
-        tracedecay_domain::research::release_thread_canonical_scratch();
-    }
-}
-
 pub(super) fn checkpoint(
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<(), CodeIndexProductionErrorV1> {
@@ -242,10 +235,9 @@ pub fn discover_declarations(
     files: &[(&str, &str)],
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<Vec<Option<DeclarationNames>>, CodeIndexProductionErrorV1> {
-    let extractor = TreeSitterExtractor::new();
     collect_bounded_ordered(files, |(path, source)| {
         checkpoint(control)?;
-        Ok(extractor.declaration_names(path, source))
+        Ok(declaration_names(path, source))
     })
 }
 
@@ -388,14 +380,15 @@ impl CodeIndexPublishedGenerationV1 {
         CodeIndexProductionErrorV1,
     > {
         checkpoint(control)?;
-        let typescript = BindingIndex::imports(&self.files, Group::TypeScript, control)?;
+        let imports = |group| BindingIndex::resolve(&self.files, group, &mut |_| Ok(()), control);
+        let typescript = imports(Group::TypeScriptImports)?;
         let rust = CrossBindings::resolve(&self.files, true, &mut |_| Ok(()), control)?;
-        let python = BindingIndex::imports(&self.files, Group::Modules, control)?;
+        let python = imports(Group::PythonImports)?;
         Ok(ordered_imports(&self.files).map(move |(index, ordinal)| {
             checkpoint(control)?;
             let language = self.files[index].language.as_str();
             if language == "rust" {
-                let Some((target, symbol)) = rust.targets(index, ordinal).next().flatten() else {
+                let Some((target, symbol)) = rust.targets(index, ordinal).next() else {
                     return Ok(None);
                 };
                 let file = &self.files[target];
@@ -405,15 +398,14 @@ impl CodeIndexPublishedGenerationV1 {
                 }));
             }
             let answer = match language {
-                "python" => python.import(index, ordinal)?,
-                language if is_typescript_family(language) => typescript.import(index, ordinal)?,
+                "python" => python.row(index, ordinal)?,
+                language if is_typescript_family(language) => typescript.row(index, ordinal)?,
                 _ => return Ok(None),
             };
-            let path = self
-                .files
-                .get(answer.target as usize)
+            let path = answer
+                .module(&self.files)
                 .map(|file| file.logical_path.as_str());
-            let symbol = answer.occurrence(&self.files)?;
+            let symbol = answer.occurrence(&self.files);
             Ok(Some(ResolvedImport { path, symbol }))
         }))
     }
@@ -493,10 +485,8 @@ pub enum CodeIndexProductionErrorV1 {
     Generation(#[from] GenerationPlanningErrorV1),
     #[error("language registry construction failed: {0}")]
     LanguageRegistry(#[from] LanguageRegistryError),
-    #[error("language extraction failed: {0:?}")]
-    Extraction(ExtractionFailureV1),
     #[error("Tree-sitter parsing failed: {0}")]
-    Parse(#[from] ParseError),
+    Parse(String),
     #[error("file indexing failed: {0}")]
     Chunk(#[from] ChunkingFailureV1),
     #[error("symbol ordering failed: {0}")]
@@ -588,14 +578,12 @@ impl CodeIndexProductionOwnerV1 {
         control: &'a dyn CodeIndexExecutionControlV1,
     ) -> Result<CodeIndexBuildPlanV1<'a>, CodeIndexProductionErrorV1> {
         let _span = tracedecay_domain::telemetry::span("code_index.build");
-        let _scratch = CanonicalScratch;
         let operation = request.resident_memory.begin_operation();
         checkpoint(control)?;
         let parent = previous.filter(|prior| {
             let (old, new) = (&prior.snapshot, &request.snapshot);
             prior.project_id == self.config.project_id
                 && old.repository == new.repository
-                && old.reference == new.reference
                 && old.worktree == new.worktree
         });
         let state = if parent.is_some() {
@@ -634,12 +622,10 @@ impl CodeIndexProductionOwnerV1 {
         request: CodeIndexBuildRequestV1,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Vec<CodeIndexFileOutlineV1>, CodeIndexProductionErrorV1> {
-        let _scratch = CanonicalScratch;
         checkpoint(control)?;
         let (registry, snapshot) = admit(request.snapshot, control)?;
         let snapshot = snapshot.snapshot();
         let captured_files = captured_files(snapshot, request.captured_files, control)?;
-        let extractor = TreeSitterExtractor::new();
         let present = snapshot
             .files
             .iter()
@@ -653,7 +639,6 @@ impl CodeIndexProductionOwnerV1 {
                 let file = extract_file(
                     &self.config,
                     &registry,
-                    &extractor,
                     file,
                     &captured_files,
                     &operation,
@@ -695,7 +680,6 @@ fn admit(
 fn extract_file(
     config: &CodeIndexProductionConfigV1,
     registry: &StaticLanguageRegistry,
-    extractor: &TreeSitterExtractor,
     file: &CodeSnapshotFileV1,
     captured_files: &BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>,
     operation: &ResidentMemoryOperationV1,
@@ -717,16 +701,15 @@ fn extract_file(
                     "admitted snapshot language has no descriptor".to_owned(),
                 )
             })?;
-        let extraction =
-            parse_for_indexing(extractor, file, source, descriptor, operation, control)?;
-        index_file(
+        StoredFile::index(
             &config.repository,
             file,
             source,
-            extraction,
             descriptor,
+            operation,
             control,
-        )
+        )?
+        .rows()
     })
 }
 

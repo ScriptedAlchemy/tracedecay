@@ -1,86 +1,20 @@
 namespace engine
 
-@repr(C) @derive(Copy)
-pub struct SpanSymbol {
-    start: u64
-    end: u64
-    parent: u64
-    occurrence: ReportText
-}
-
-// A symbol's published span covers all of its folded pieces. 0 refuses a
-// symbol without one, 1 succeeds and 2 cancels.
-priv fn cover_symbols(pieces: Vec<SpanPiece>, mut published: [u64], check: () -> u32) -> u32 {
-    let count = published.len() / 2
-    for i in 0..count {
-        published[i * 2] = std.u64.MAX
-        published[i * 2 + 1] = 0
-    }
+// Decide the source shown for each symbol. It covers all of the symbol's
+// pieces once the blank gaps are folded into them. False means cancelled.
+priv fn show_symbols(source: [u8], lines: [u32], mut symbols: [FileSymbol], stable_members: bool,
+                     check: () -> bool) -> bool {
+    if symbols.is_empty() { return true }
+    let pieces = Vec.with_capacity<SpanPiece>(symbols.len() * 2)
+    if !plan_pieces(source, lines, symbols, stable_members, check, mut pieces) { return false }
+    if !fold_pieces(source, mut pieces, check) { return false }
     for i in 0..pieces.len() {
-        if i % 1024 == 0 && check() == 0 { return 2 }
+        if i % 1024 == 0 && !check() { return false }
         let piece = pieces[i]
         if piece.symbol == std.u64.MAX { continue }
-        if piece.symbol >= count { return 0 }
-        published[piece.symbol * 2] = std.num.min(published[piece.symbol * 2], piece.start)
-        published[piece.symbol * 2 + 1] = std.num.max(published[piece.symbol * 2 + 1], piece.end)
+        let shown = symbols[piece.symbol].shown
+        symbols[piece.symbol].shown = ModuleSpan { start: std.num.min(shown.start, piece.start),
+                                                   end: std.num.max(shown.end, piece.end) }
     }
-    for i in 0..count {
-        if published[i * 2] >= published[i * 2 + 1] { return 0 }
-    }
-    1
-}
-
-// `order` lists the symbols by occurrence, the order in which a file keeps them.
-priv fn order_occurrences(symbols: [SpanSymbol], mut order: [u64], check: () -> u32) -> u32 needs { std.Unsafe } {
-    let rows = Vec.with_capacity<SourcePath>(symbols.len())
-    for i in 0..symbols.len() {
-        let id = symbols[i].occurrence
-        if id.length == 0 || !valid_report_span(id) { return 0 }
-        rows.push(SourcePath { address: id.address, length: id.length, input: i })
-    }
-    let refusal = Stop.Refused
-    let comparisons = 0u64
-    rows.sort_by({ a, b =>
-        comparisons += 1
-        if comparisons % 1024 == 0 && check() == 0 { fail refusal }
-        path_order(a, b)
-    }) catch { Stop.Refused => return 2 }
-    for i in 0..rows.len() { order[i] = rows[i].input }
-    1
-}
-
-priv fn symbol_spans(source: [u8], lines: [u64], symbols: [SpanSymbol], stable_members: bool, check: () -> u32,
-                     mut published: [u64], mut order: [u64]) -> u32 needs { std.Unsafe } {
-    if published.len() != symbols.len() * 2 || order.len() != symbols.len() { return 0 }
-    let spans = Vec.with_capacity<u64>(symbols.len() * 2)
-    let parents = Vec.with_capacity<u64>(symbols.len())
-    for symbol in symbols {
-        spans.push(symbol.start)
-        spans.push(symbol.end)
-        parents.push(symbol.parent)
-    }
-    let pieces = Vec.with_capacity<SpanPiece>(symbols.len() * 2)
-    let planned = plan_pieces(source, lines, spans, parents, stable_members, check,
-        { symbol, start, end, gap =>
-            pieces.push(SpanPiece { symbol, start, end, gap })
-            true
-        })
-    if planned != 1 { return planned }
-    let folded = fold_pieces(source, mut pieces, check)
-    if folded != 1 { return folded }
-    let covered = cover_symbols(pieces, mut published, check)
-    if covered != 1 { return covered }
-    order_occurrences(symbols, mut order, check)
-}
-
-@export("td_symbol_spans")
-pub fn td_symbol_spans(source: [u8], lines: [u64], symbols: [SpanSymbol], stable_members: bool,
-                       context: u64, check: u64, mut published: [u64], mut order: [u64]) -> u32 {
-    if context == 0 || check == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { Graph } {
-            symbol_spans(source, lines, symbols, stable_members, { => Graph.check(check, context) },
-                mut published, mut order)
-        }
-    }
+    true
 }

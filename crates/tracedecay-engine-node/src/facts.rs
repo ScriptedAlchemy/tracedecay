@@ -2,73 +2,13 @@
 //! Byte spans refer exclusively to the file digest returned with them.
 
 use tracedecay_code_index::chunks::CodeIndexImportEvidenceV1;
-use tracedecay_code_index::extract::{SyntaxFailure, read_syntax};
-use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_domain::{CodeSnapshotFileV1, SourceSpan, SymbolOccurrenceId};
 
 use crate::capture::Roster;
 use crate::selector::GenerationIndex;
-use crate::tape::{ABSENT, Answer, Rows, Shape, Tape, flag, number, record};
+use crate::tape::{ABSENT, Answer, Shape, Tape, flag, number, record};
 use crate::{Control, Result, native_error, production_error};
-
-pub(crate) fn catalog() -> Result<Answer> {
-    let registry = StaticLanguageRegistry::try_new().map_err(native_error)?;
-    let mut tape = Tape::default();
-    let mut languages = Rows::default();
-    for descriptor in registry.descriptors() {
-        let name = tape.text(descriptor.language.as_str());
-        let extensions = tape.texts(&descriptor.extensions);
-        languages.push(&record(Shape::Language, &[name, extensions]));
-    }
-    let revision = tape.text(registry.registry_revision().as_str());
-    let languages = tape.list(&languages);
-    tape.publish(&record(Shape::Catalog, &[revision, languages]))
-}
-
-/// The parsed tree of one indexed file. `nodes` holds five numbers per node in
-/// preorder: `kind * 2 + named`, field, start byte, end byte and the row after
-/// the subtree. Kinds and fields index `names`. A state other than `rows`
-/// carries no nodes. `indexed` is the position in the roster of a file that the
-/// index admits.
-pub(crate) fn syntax(
-    prepared: &Roster,
-    indexed: Option<usize>,
-    control: &Control,
-) -> Result<Answer> {
-    let files = prepared.files()?;
-    let indexed =
-        indexed.and_then(|file| Some((&files[file], files[file].file.language.as_ref()?)));
-    let file = match indexed {
-        Some((row, language)) => Some((
-            language.as_str(),
-            std::str::from_utf8(row.source).map_err(native_error)?,
-        )),
-        None => None,
-    };
-    let admitted = || control.checkpoint().is_ok();
-    let read = read_syntax(file, &admitted).map_err(|failure| match failure {
-        SyntaxFailure::Interrupted => control
-            .checkpoint()
-            .err()
-            .unwrap_or_else(|| native_error("syntax read stopped without a refusal")),
-        SyntaxFailure::Parse(error) => native_error(error),
-        SyntaxFailure::Failed(reason) => native_error(reason),
-    })?;
-    let digest = match (&read.rows, indexed) {
-        (Some(_), Some((row, ..))) => Some(row.file.content_digest.as_str()),
-        _ => None,
-    };
-    let rows = read.rows.unwrap_or_default();
-    let mut tape = Tape::default();
-    let cells = [
-        tape.text(&read.state),
-        tape.texts(&rows.names),
-        tape.words(rows.nodes),
-        tape.optional(digest),
-    ];
-    tape.publish(&record(Shape::Syntax, &cells))
-}
 
 pub(crate) fn file(tape: &mut Tape, row: &CodeSnapshotFileV1) -> Result<Vec<u64>> {
     let language = row

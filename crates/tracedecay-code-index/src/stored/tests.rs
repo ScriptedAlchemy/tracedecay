@@ -1,11 +1,47 @@
-use tracedecay_code_extraction::{CallableArityV1, GoMethodSignatureV1};
-use tracedecay_domain::CanonicalRelationEdgeV1;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use tracedecay_domain::test_fixtures::{id, repeated_sha256_text as digest};
+use tracedecay_domain::{CodeSnapshotFileV1, SnapshotFileDispositionV1};
+use tracedecay_process_resources::resident_memory::{
+    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
+};
 
 use super::*;
-use crate::chunks::{
-    CodeIndexCallableArityV1, CodeIndexEdgeAbstentionV1, CodeIndexUnresolvedReferenceV1,
-};
+use crate::intake::content_digest;
+use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
+use crate::production::{CodeIndexInterruptionV1, UninterruptibleCodeIndexControlV1};
+
+/// Index `source` as the only file of a snapshot.
+pub(crate) fn index_with(
+    memory: &Arc<ProcessResidentMemoryV1>,
+    path: &str,
+    language: &str,
+    source: &str,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
+    let registry = StaticLanguageRegistry::try_new().unwrap();
+    let descriptor = registry.descriptor(&id::<LanguageId>(language)).unwrap();
+    let file = CodeSnapshotFileV1 {
+        file_occurrence_id: id("file.fixture"),
+        logical_path: path.to_owned(),
+        language: Some(descriptor.language.clone()),
+        content_digest: content_digest(source.as_bytes()),
+        disposition: SnapshotFileDispositionV1::Present,
+    };
+    let operation = memory.begin_operation();
+    let repository = id("repo.fixture");
+    StoredFile::index(&repository, &file, source, descriptor, &operation, control)?.rows()
+}
+
+fn index_rust(
+    source: &str,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
+    let memory = Arc::new(ProcessResidentMemoryV1::new(
+        detected_process_resident_memory_limit_v1(),
+    ));
+    index_with(&memory, "src/lib.rs", "rust", source, control)
+}
 
 fn span(start_byte: u64, end_byte: u64) -> SourceSpan {
     SourceSpan {
@@ -328,22 +364,74 @@ const WORDS: &[u64] = &[
     1, 113, 0, 388, 3, 391, 3, 35, 36,
 ];
 
-/// file_bridge_tests.blood reads the same text and words column by column.
+/// file_bridge_tests.blood writes the same words from the same rows.
 #[test]
-fn every_column_is_written_where_blood_reads_it() {
-    let rows = Rows::file(&every_row());
-    assert_eq!(String::from_utf8(rows.text).unwrap(), TEXT);
-    assert_eq!(rows.words, WORDS);
+fn every_column_is_read_where_blood_writes_it() {
+    let read = |words: &[u64]| {
+        let words = words.iter();
+        Columns { text: TEXT, words }.file(Arc::default())
+    };
+    assert_eq!(read(WORDS), Some(every_row()));
+    assert_eq!(read(&WORDS[..WORDS.len() - 1]), None);
+    assert_eq!(read(&[WORDS, &[0]].concat()), None);
+}
+
+/// Cancels at the check after this many.
+pub(crate) struct StopAfter(pub(crate) AtomicUsize);
+
+impl CodeIndexExecutionControlV1 for StopAfter {
+    fn is_cancelled(&self) -> bool {
+        let left = self.0.load(Ordering::Relaxed);
+        self.0.store(left.saturating_sub(1), Ordering::Relaxed);
+        left == 0
+    }
+
+    fn is_deadline_exceeded(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_stopped_or_refused_file_reports_why() {
+    let source = "use std::fmt::Debug;\nfn a() {}\n";
+    for checks in [0, 1, 2] {
+        let stopped = index_rust(source, &StopAfter(AtomicUsize::new(checks)));
+        assert!(matches!(
+            stopped,
+            Err(CodeIndexProductionErrorV1::Interrupted(
+                CodeIndexInterruptionV1::Cancelled
+            ))
+        ));
+    }
+    // Rust cannot edit what Blood parsed, so these two only have their texts here.
+    let refused = ChunkingFailureV1::Refused("import_empty_path_or_specifier".to_owned());
+    for (error, text) in [
+        (
+            CodeIndexProductionErrorV1::from(refused),
+            "file indexing failed: file evidence is not canonical: import_empty_path_or_specifier",
+        ),
+        (
+            CodeIndexProductionErrorV1::Parse("Tree-sitter parsing was stopped".to_owned()),
+            "Tree-sitter parsing failed: Tree-sitter parsing was stopped",
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+    }
 }
 
 #[test]
 fn a_generation_keeps_its_files_after_their_owner_releases_them() {
-    let mut file = every_row();
-    file.stored = StoredFile::new(&file).unwrap();
-    assert!(file.stored.bytes() > TEXT.len());
+    let source = "use std::fmt::Debug;\nuse std::io::Write;\nfn a() { b(); }\nfn b() {}\n";
+    let file = index_rust(source, &UninterruptibleCodeIndexControlV1).unwrap();
+    assert!(file.stored.bytes() > source.len());
+    let row = |name: &str| {
+        let mut names = file.symbols.iter().map(|symbol| &symbol.simple_name);
+        names.position(|symbol| symbol == name).unwrap()
+    };
+    let (a, b) = (row("a"), row("b"));
     let across = CrossEdge::new(
-        FileRow::new(0, 1),
-        FileRow::new(0, 0),
+        FileRow::new(0, b),
+        FileRow::new(0, a),
         RelationEdgeKindV1::Uses,
         EdgeAuthorityV1::NameResolved,
         span(37, 38),
@@ -367,35 +455,28 @@ fn a_generation_keeps_its_files_after_their_owner_releases_them() {
             (edges.collect::<Vec<_>>(), rows(tables.imports))
         })
         .unwrap();
-    assert_eq!(imports, [(0, 0), (0, 1), (0, 2)]);
-    assert_eq!(
-        edges,
-        [
-            (
-                [0, 1],
-                RelationEdgeKindV1::Calls,
-                EdgeAuthorityV1::SyntaxExact,
-                span(11, 12)
-            ),
-            (
-                [1, 0],
-                RelationEdgeKindV1::Uses,
-                EdgeAuthorityV1::NameResolved,
-                span(37, 38)
-            ),
-            (
-                [1, 0],
-                RelationEdgeKindV1::Receives,
-                EdgeAuthorityV1::NameResolved,
-                span(31, 32)
-            ),
-        ]
-    );
+    assert_eq!(imports, [(0, 0), (0, 1)]);
+    let mut expected = [
+        (
+            [a, b],
+            RelationEdgeKindV1::Calls,
+            EdgeAuthorityV1::SyntaxExact,
+            span(50, 51),
+        ),
+        (
+            [b, a],
+            RelationEdgeKindV1::Uses,
+            EdgeAuthorityV1::NameResolved,
+            span(37, 38),
+        ),
+    ];
+    expected.sort_by_key(|edge| edge.0);
+    assert_eq!(edges, expected);
     let panic = std::panic::catch_unwind(AssertUnwindSafe(|| {
         sealed.read::<()>(|_| panic!("reader stopped"))
     }))
     .unwrap_err();
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"reader stopped"));
     // The handle still answers after a reader unwound.
-    assert_eq!(sealed.read(|tables| tables.edges.len()).unwrap(), 3);
+    assert_eq!(sealed.read(|tables| tables.edges.len()).unwrap(), 2);
 }

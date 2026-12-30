@@ -4,85 +4,68 @@ namespace engine
 // without passing it back to Tree-sitter, which dereferences the node id.
 priv fn cpp_child(node: TSNode, index: u32) -> TSNode needs { SyntaxWalkTree } {
     if node.id == 0 { return node }
-    let current = node
-    SyntaxWalkTree.node_child(move current, index)
+    SyntaxWalkTree.node_child(node, index)
 }
 
 priv fn cpp_field(node: TSNode, name: str) -> TSNode needs { SyntaxWalkTree } {
     if node.id == 0 { return node }
-    let current = node
-    if name.len() > std.u32.MAX.to_u64() {
-        current.id = 0
-        return current
-    }
-    SyntaxWalkTree.node_field(move current, name, name.len().to_u32())
+    SyntaxWalkTree.node_field(node, name, name.len().to_u32())
 }
 
 priv fn cpp_named(node: TSNode, index: u32) -> TSNode needs { SyntaxWalkTree } {
     if node.id == 0 { return node }
-    let current = node
-    SyntaxWalkTree.node_named_child(move current, index)
+    SyntaxWalkTree.node_named_child(node, index)
 }
 
 priv fn cpp_named_count(node: TSNode) -> u32 needs { SyntaxWalkTree } {
     if node.id == 0 { return 0 }
-    let current = node
-    SyntaxWalkTree.node_named_count(move current)
+    SyntaxWalkTree.node_named_count(node)
 }
 
 priv fn cpp_count(node: TSNode) -> u32 needs { SyntaxWalkTree } {
     if node.id == 0 { return 0 }
-    let current = node
-    SyntaxWalkTree.node_child_count(move current)
+    SyntaxWalkTree.node_child_count(node)
 }
 
 priv fn cpp_parent(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
     if node.id == 0 { return node }
-    let current = node
-    SyntaxWalkTree.node_parent(move current)
+    SyntaxWalkTree.node_parent(node)
 }
 
 // Recovery also matches punctuation such as '(' and ';' beside a node.
 priv fn cpp_next(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
     if node.id == 0 { return node }
-    let current = node
-    SyntaxWalkTree.node_next(move current)
+    SyntaxWalkTree.node_next(node)
 }
 
 priv fn cpp_prev(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
     if node.id == 0 { return node }
-    let current = node
-    SyntaxWalkTree.node_previous(move current)
+    SyntaxWalkTree.node_previous(node)
 }
 
 priv fn cpp_start(node: TSNode) -> u64 needs { SyntaxWalkTree } {
     if node.id == 0 { return 0 }
-    let current = node
-    SyntaxWalkTree.node_start(move current).to_u64()
+    SyntaxWalkTree.node_start(node).to_u64()
 }
 
 priv fn cpp_end(node: TSNode) -> u64 needs { SyntaxWalkTree } {
     if node.id == 0 { return 0 }
-    let current = node
-    SyntaxWalkTree.node_end(move current).to_u64()
+    SyntaxWalkTree.node_end(node).to_u64()
 }
 
 priv fn cpp_missing(node: TSNode) -> bool needs { SyntaxWalkTree } {
     if node.id == 0 { return false }
-    let current = node
-    SyntaxWalkTree.node_missing(move current)
+    SyntaxWalkTree.node_missing(node)
 }
 
 priv fn cpp_error(node: TSNode) -> bool needs { SyntaxWalkTree } {
     if node.id == 0 { return false }
-    let current = node
-    SyntaxWalkTree.node_error(move current)
+    SyntaxWalkTree.node_error(node)
 }
 
 priv fn cpp_damaged(node: TSNode) -> bool needs { SyntaxWalkTree } {
     if node.id == 0 { return false }
-    let current = node
-    SyntaxWalkTree.node_has_error(move current)
+    SyntaxWalkTree.node_has_error(node)
 }
 
 priv fn cpp_text(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
@@ -97,11 +80,10 @@ priv fn cpp_whitespace(source: [u8], start: u64, end: u64) -> bool {
 }
 
 priv fn cpp_macro_name(name: str) -> bool {
-    if name.len() == 0 || name.byte(0) < 'A' || name.byte(0) > 'Z' { return false }
+    if name.is_empty() || !std.text.is_ascii_upper(name.byte(0)) { return false }
     for i in 1..name.len() {
         let byte = name.byte(i)
-        if byte != '_' && !(byte >= '0' && byte <= '9') &&
-           !(byte >= 'A' && byte <= 'Z') { return false }
+        if byte != '_' && !std.text.is_ascii_digit(byte) && !std.text.is_ascii_upper(byte) { return false }
     }
     true
 }
@@ -109,11 +91,7 @@ priv fn cpp_macro_name(name: str) -> bool {
 priv fn cpp_in_scope(node: TSNode) -> bool needs { SyntaxWalkTree } {
     let owner = cpp_parent(node)
     if owner.id == 0 { return false }
-    let .Some(kind) = SyntaxWalkTree.node_type(move owner) else { return false }
-    let text = kind.to_str() catch {
-        std.Malformed { .. } => return false,
-    }
-    match text {
+    match complexity_child_kind(owner) {
         "translation_unit" | "declaration_list" | "preproc_if" | "preproc_ifdef" |
         "preproc_else" | "preproc_elif" | "preproc_elifdef" => true,
         _ => false,

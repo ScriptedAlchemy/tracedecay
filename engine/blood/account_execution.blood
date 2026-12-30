@@ -27,26 +27,3 @@ priv fn run_account(truncated: bool, mut reached: [u64], anchors: [Anchor], labe
     if !run(mut names) { return ACCOUNT_FAILED }
     ACCOUNT_COMPLETE
 }
-
-// Files are numbered in reading order. Omitted receives the count of places
-// beyond the listed ones, and only when the whole account is complete.
-@export("td_account_execute")
-pub fn account_execute(truncated: bool, calls: bool, mut reached: [u64], anchors: [Anchor], labels: [SymbolLabel],
-                       pairs: [u64], classes: [u8], files: u64, host: AccountHost, mut omitted: [u32]) -> u32 {
-    if omitted.len() != 1 { return ACCOUNT_FAILED }
-    provide { std.Unsafe } {
-        provide { Graph, AccountProvider, IndexMemory } {
-            let more = 0u32
-            let status = run_account(truncated, mut reached, anchors, labels,
-                { => Graph.check(host.check, host.control) },
-                { mut names =>
-                    let .Some(count) = account_evidence(files, calls, mut names, anchors, labels, pairs,
-                                                        classes, host) else { return false }
-                    more = count
-                    true
-                })
-            omitted[0] = more
-            status
-        }
-    }
-}

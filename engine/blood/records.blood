@@ -10,6 +10,15 @@ extern service RecordProvider {
 @derive(Copy, Eq)
 priv enum SealResult { Ready, Invalid, Allocation, Incomplete }
 
+priv fn seal_status(result: SealResult) -> u32 {
+    match result {
+        .Ready => 1,
+        .Invalid => 0,
+        .Allocation => 2,
+        .Incomplete => 3,
+    }
+}
+
 priv fn seal_records(count: u64, stride: u64, mut output: [u64],
                      allocate: u64 -> u64, fill: (u64, u64) -> u64,
                      destroy: (u64, u64) -> (), release: u64 -> ()) -> SealResult
@@ -36,17 +45,11 @@ pub fn store_records(count: u64, stride: u64, mut output: [u64],
     if output.len() != 1 || output[0] != 0 { return 0 }
     provide { std.Unsafe } {
         provide { Bridge, RecordProvider } {
-            let status = seal_records(count, stride, mut output,
+            seal_status(seal_records(count, stride, mut output,
                 { size => Bridge.allocate(size) },
                 { address, rows => RecordProvider.fill(fill, context, address, rows) },
                 { address, rows => RecordProvider.destroy(destroy, address, rows) },
-                { address => Bridge.free(address) })
-            match status {
-                .Ready => 1,
-                .Invalid => 0,
-                .Allocation => 2,
-                .Incomplete => 3,
-            }
+                { address => Bridge.free(address) }))
         }
     }
 }
@@ -63,22 +66,30 @@ pub fn release_records(address: u64, count: u64, destroy: u64) {
 }
 
 test "only a fully initialized table can escape sealing" {
-    for n in 0..5 {
-        for initialized in 0..(n + 1) {
-            let slot = [0u64; 1]
-            let bytes = 0u64
-            let dropped = 0u64
-            let freed = 0u64
-            let result = seal_records(n, 8, mut slot, { size =>
-                bytes = size
-                42
-            }, { _, _ => initialized }, { _, count => dropped += count }, { address => freed += address })
-            assert bytes == n * 8
-            if initialized == n {
-                assert result == .Ready && dropped == 0 && freed == 0
-                assert slot[0] == if n == 0 { 0 } else { 42 }
-            } else {
-                assert result == .Incomplete && dropped == initialized && freed == 42 && slot[0] == 0
+    for stride in [8u64, 24] {
+        for n in 0..5 {
+            for initialized in 0..(n + 1) {
+                let slot = [0u64; 1]
+                let bytes = 0u64
+                let dropped = 0u64
+                let freed = 0u64
+                let result = seal_records(n, stride, mut slot, { size =>
+                    bytes = size
+                    42
+                }, { address, count =>
+                    assert address == 42 && count == n
+                    initialized
+                }, { address, count =>
+                    assert address == 42
+                    dropped += count
+                }, { address => freed += address })
+                assert bytes == n * stride
+                if initialized == n {
+                    assert result == .Ready && dropped == 0 && freed == 0
+                    assert slot[0] == if n == 0 { 0 } else { 42 }
+                } else {
+                    assert result == .Incomplete && dropped == initialized && freed == 42 && slot[0] == 0
+                }
             }
         }
     }

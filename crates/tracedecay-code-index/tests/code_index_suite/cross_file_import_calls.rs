@@ -6,14 +6,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
 
-use tracedecay_code_index::production::{CodeIndexBuildRequestV1, CodeIndexPublishedGenerationV1};
+use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
 use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
 
 use crate::{
     production_orchestration::{ActiveControl, applying_owner},
-    support::{file_dependents, request, unbound_calls, unbound_calls_naming},
+    support::{
+        endpoint, file_dependents, fixture_files, publish, tree_request, unbound_calls,
+        unbound_calls_naming,
+    },
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/cross-file-calls";
@@ -183,107 +185,12 @@ fn typescript() -> BTreeMap<&'static str, &'static str> {
     ])
 }
 
-/// Every file under `root`, path-sorted, as `(root-relative path, source)`.
-pub(crate) fn fixture_files(root: &Path) -> Vec<(String, String)> {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
-        let mut entries = std::fs::read_dir(dir)
-            .expect("fixture directory")
-            .map(|entry| entry.expect("fixture entry").path())
-            .collect::<Vec<_>>();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                walk(root, &path, out);
-            } else {
-                let relative = path
-                    .strip_prefix(root)
-                    .expect("fixture path under root")
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                out.push((
-                    relative,
-                    std::fs::read_to_string(&path).expect("fixture source"),
-                ));
-            }
-        }
-    }
-    let mut files = Vec::new();
-    walk(root, root, &mut files);
-    assert!(!files.is_empty(), "fixture {} is present", root.display());
-    files
-}
-
-fn language_for(path: &str) -> &'static str {
-    match path.rsplit('.').next() {
-        Some("py") => "python",
-        Some("go" | "mod") => "go",
-        Some("java") => "java",
-        Some("rb") => "ruby",
-        Some("rs") => "rust",
-        Some("toml") => "toml",
-        Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs") => "typescript",
-        Some("json") => "json",
-        Some("kt") => "kotlin",
-        Some("swift") => "swift",
-        Some("scala") => "scala",
-        Some("php") => "php",
-        other => panic!("fixture file {path} has an unexpected extension {other:?}"),
-    }
-}
-
-/// Publish one generation of every file under `root` through the production
-/// owner, with identities derived from `tag`.
-pub(crate) fn publish_fixture_tree(root: &Path, tag: &str) -> Arc<CodeIndexPublishedGenerationV1> {
-    let files = fixture_files(root);
-    let changed = files.iter().map(|(path, _)| path.clone()).collect();
-    Arc::new(
-        applying_owner()
-            .build(
-                fixture_tree_request(tag, 1, &files, &changed),
-                None,
-                &ActiveControl,
-            )
-            .expect("fixture generation publishes"),
-    )
-}
-
-/// A build request for `files` in `round`, with identities derived from `tag`
-/// and each file's position. A file in `changed` past round 1 gets a fresh
-/// occurrence, as an edit does.
-pub(crate) fn fixture_tree_request(
-    tag: &str,
-    round: u32,
-    files: &[(String, String)],
-    changed: &BTreeSet<String>,
-) -> CodeIndexBuildRequestV1 {
-    let occurrences = files
-        .iter()
-        .enumerate()
-        .map(|(ordinal, (path, _))| {
-            if round > 1 && changed.contains(path) {
-                format!("file.{tag}.{ordinal:02}.{round}")
-            } else {
-                format!("file.{tag}.{ordinal:02}")
-            }
-        })
-        .collect::<Vec<_>>();
-    let rows = files
-        .iter()
-        .zip(&occurrences)
-        .map(|((path, source), occurrence)| (&**occurrence, &**path, language_for(path), &**source))
-        .collect::<Vec<_>>();
-    request(&rows)
-}
-
-fn published(language: &str) -> Arc<CodeIndexPublishedGenerationV1> {
-    publish_fixture_tree(
-        &Path::new(FIXTURE_ROOT).join(language),
-        &format!("calls-{language}"),
-    )
+fn published(language: &str) -> CodeIndexPublishedGenerationV1 {
+    publish(&fixture_files(&Path::new(FIXTURE_ROOT).join(language)))
 }
 
 struct CallGraphV1 {
-    generation: Arc<CodeIndexPublishedGenerationV1>,
+    generation: CodeIndexPublishedGenerationV1,
     roles: BTreeMap<&'static str, &'static str>,
 }
 
@@ -444,34 +351,26 @@ fn ruby_constant_calls_bind_through_require_relative_chains() {
 
 #[test]
 fn ruby_constant_calls_bind_through_each_callers_lexical_module() {
-    let tag = "ruby-lexical-scopes";
     let mut files = fixture_files(&Path::new(FIXTURE_ROOT).join("../ruby-lexical-scopes"));
 
     let owner = applying_owner();
-    let every = files.iter().map(|(path, _)| path.clone()).collect();
     let full = owner
-        .build(
-            fixture_tree_request(tag, 1, &files, &every),
-            None,
-            &ActiveControl,
-        )
+        .build(tree_request(&files, &[]), None, &ActiveControl)
         .expect("full build publishes");
     let edited = files
         .iter_mut()
         .find(|(path, _)| path == "lib/caller.rb")
         .expect("caller fixture");
     edited.1.insert_str(0, "\n\n");
-    let changed = BTreeSet::from([edited.0.clone()]);
     let edit = owner
         .build(
-            fixture_tree_request(tag, 2, &files, &changed),
+            tree_request(&files, &["lib/caller.rb"]),
             Some(&full),
             &ActiveControl,
         )
         .expect("edit publishes");
     assert!(edit.generation_id().as_str().contains(".00000002."));
-    let bindings = [full, edit].map(|published| {
-        let generation = Arc::new(published);
+    let bindings = [full, edit].map(|generation| {
         let graph = CallGraphV1 {
             generation,
             roles: BTreeMap::from([
@@ -525,10 +424,7 @@ fn typescript_and_rust_graphs_keep_their_bindings() {
 /// apart (equal arity, a variadic tail) leave the call a disclosed gap.
 #[test]
 fn java_calls_bind_the_overload_their_argument_count_selects() {
-    let generation = publish_fixture_tree(
-        &Path::new(FIXTURE_ROOT).join("../java-overloads"),
-        "java-overloads",
-    );
+    let generation = published("../java-overloads");
     let symbols = &generation.symbols().symbols;
     let at = |name: &str, line: u32| {
         symbols
@@ -673,40 +569,17 @@ fn bare_calls_never_bind_methods() {
             vec![("drop", "close"), ("hold", "make")],
         ),
     ] {
-        let files = [(path.to_owned(), source.to_owned())];
-        let changed = BTreeSet::from([path.to_owned()]);
-        let generation = Arc::new(
-            applying_owner()
-                .build(
-                    fixture_tree_request("bare-method", 1, &files, &changed),
-                    None,
-                    &ActiveControl,
-                )
-                .expect("generation publishes"),
-        );
-        let name = |occurrence: &SymbolOccurrenceId| {
-            generation
-                .symbols()
-                .symbols
-                .iter()
-                .find(|symbol| &symbol.occurrence == occurrence)
-                .map(|symbol| symbol.simple_name.clone())
-                .expect("endpoint symbol")
-        };
+        let generation = publish(&[(path, source)]);
         let calls = generation
             .edges()
             .iter()
             .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
-            .map(|edge| (name(&edge.from_occurrence), name(&edge.to_occurrence)))
+            .map(|edge| {
+                let name = |occurrence| endpoint(&generation, occurrence).simple_name.as_str();
+                (name(&edge.from_occurrence), name(&edge.to_occurrence))
+            })
             .collect::<BTreeSet<_>>();
-        assert_eq!(
-            calls,
-            expected
-                .into_iter()
-                .map(|(from, to)| (from.to_owned(), to.to_owned()))
-                .collect(),
-            "{path}"
-        );
+        assert_eq!(calls, expected.into_iter().collect(), "{path}");
     }
 }
 
@@ -715,7 +588,7 @@ fn bare_calls_never_bind_methods() {
 /// own parameter hides binds nothing at all.
 #[test]
 fn python_function_scope_bindings_hide_the_module_function() {
-    let files = [
+    let generation = publish(&[
         ("app/__init__.py", ""),
         ("app/pricing.py", "def price(x):\n    return x\n"),
         (
@@ -735,25 +608,8 @@ fn python_function_scope_bindings_hide_the_module_function() {
                 "    return price(3)\n",
             ),
         ),
-    ]
-    .map(|(path, source)| (path.to_owned(), source.to_owned()));
-    let changed = files.iter().map(|(path, _)| path.clone()).collect();
-    let generation = Arc::new(
-        applying_owner()
-            .build(
-                fixture_tree_request("calls-python-scope", 1, &files, &changed),
-                None,
-                &ActiveControl,
-            )
-            .expect("fixture generation publishes"),
-    );
-    let symbols = &generation.symbols().symbols;
-    let name = |occurrence: &SymbolOccurrenceId| {
-        symbols
-            .iter()
-            .find(|symbol| &symbol.occurrence == occurrence)
-            .map_or("<missing>", |symbol| symbol.qualified_name.as_str())
-    };
+    ]);
+    let name = |occurrence| endpoint(&generation, occurrence).qualified_name.as_str();
     let calls = generation
         .edges()
         .iter()
@@ -831,25 +687,8 @@ fn local_function_calls_publish_edges_from_the_enclosing_function() {
              saved()\n    }\n    local()\n    start()\n  }\n}\n",
         ),
     ] {
-        let files = [(path.to_owned(), source.to_owned())];
-        let changed = BTreeSet::from([path.to_owned()]);
-        let generation = Arc::new(
-            applying_owner()
-                .build(
-                    fixture_tree_request("local-function", 1, &files, &changed),
-                    None,
-                    &ActiveControl,
-                )
-                .expect("generation publishes"),
-        );
-        let symbols = &generation.symbols().symbols;
-        let name = |occurrence: &SymbolOccurrenceId| {
-            symbols
-                .iter()
-                .find(|symbol| &symbol.occurrence == occurrence)
-                .map(|symbol| symbol.simple_name.as_str())
-                .expect("endpoint symbol")
-        };
+        let generation = publish(&[(path, source)]);
+        let name = |occurrence| endpoint(&generation, occurrence).simple_name.as_str();
         let calls = generation
             .edges()
             .iter()

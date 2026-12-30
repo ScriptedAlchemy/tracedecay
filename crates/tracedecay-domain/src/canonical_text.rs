@@ -1,6 +1,15 @@
 //! Identity newtypes. Blood decides which texts they accept.
 
-use crate::research::DomainError;
+use thiserror::Error;
+
+/// Why a text was refused.
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum DomainError {
+    #[error("{field} must not be empty")]
+    Empty { field: &'static str },
+    #[error("{field} is not canonical")]
+    NonCanonical { field: &'static str },
+}
 
 #[repr(u32)]
 enum TextRule {
@@ -74,16 +83,15 @@ pub(crate) fn encode_tagged_lowercase_hex(tag: &str, bytes: &[u8]) -> String {
     encoded
 }
 
-/// Declare `#[serde(transparent)]` string newtypes that hold only what
-/// `$validate` accepts. A refusal names the type.
+/// Declare string newtypes that hold only what `$validate` accepts. A refusal
+/// names the type.
 ///
-/// The expansion expects `Serialize`, `Deserialize`, `Deserializer` and `fmt`
-/// in scope at the invocation site.
+/// The expansion expects `Deserialize`, `Deserializer` and `fmt` in scope at
+/// the invocation site.
 macro_rules! text_newtype {
     ($validate:path; $($name:ident),+ $(,)?) => {$(
         #[doc = concat!("Strongly typed canonical text: `", stringify!($name), "`.")]
-        #[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[serde(transparent)]
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(String);
 
         impl $name {

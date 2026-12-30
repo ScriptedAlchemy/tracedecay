@@ -1,50 +1,34 @@
 namespace engine
 
-@derive(Eq, Hash)
-priv struct DottedSite {
-    node: str
-    line: u64
-    column: u64
-    simple: str
-}
+// How a file spells its references, by the extension of its path.
+priv const PATH_RUST: u32 = 1
+priv const PATH_SWIFT: u32 = 2
+priv const PATH_PYTHON: u32 = 3
+priv const PATH_PACKAGES: u32 = 4
+priv const PATH_TYPESCRIPT: u32 = 5
 
-priv struct FileDuplicates {
-    sites: Set<DottedSite>
-}
-
-priv fn dotted_site(reference: FileRef, simple: str) -> DottedSite {
-    DottedSite { node: reference.node.clone(), line: reference.line, column: reference.column,
-                 simple: simple.clone() }
-}
-
-priv fn file_duplicates(refs: [FileRef]) -> FileDuplicates {
-    let sites = Set.new<DottedSite>()
-    for reference in refs {
-        let start = reference.name.len()
-        while start > 0 && reference.name.byte(start - 1) != '.' { start -= 1 }
-        if start > 0 {
-            let simple: view str = reference.name[start..reference.name.len()]
-            sites.insert(dotted_site(reference, simple.to_owned()))
-        }
-    }
-    FileDuplicates { sites: move sites }
-}
-
-priv fn file_duplicate(duplicates: FileDuplicates, reference: FileRef) -> bool {
-    duplicates.sites.len() != 0 && duplicates.sites.contains(dotted_site(reference, reference.name))
-}
-
-priv fn file_path_kind(path: str) -> u32 {
-    let dot = std.text.rfind(path, ".") catch { std.NotFound { .. } => path.len(), }
-    let start = if dot == path.len() { 0u64 } else { dot + 1 }
-    match path[start..path.len()] {
-        "rs" => if start != 0 { 1 } else { 0 },
-        "swift" => if start != 0 { 2 } else { 0 },
-        "py" => if start != 0 { 3 } else { 4 },
-        "go" | "java" | "rb" => 4,
-        "ts" | "tsx" | "js" | "jsx" | "astro" | "svelte" => 5,
+priv fn file_path_kind(path: [u8]) -> u32 {
+    let dot = std.bytes.rfind_byte(path, '.')
+    let start = if dot is .Some(at) { at + 1 } else { 0u64 }
+    match std.text.from_utf8_slice(path[start..]) ?? "" {
+        "rs" if start != 0 => PATH_RUST,
+        "swift" if start != 0 => PATH_SWIFT,
+        "py" if start != 0 => PATH_PYTHON,
+        "py" | "go" | "java" | "rb" => PATH_PACKAGES,
+        "ts" | "tsx" | "js" | "jsx" | "astro" | "svelte" => PATH_TYPESCRIPT,
         _ => 0,
     }
+}
+
+// Whether the last part of a dotted name at the same place is this name.
+priv fn dotted_sibling(siblings: [FileRef], reference: FileRef) -> bool {
+    for other in siblings {
+        if other.caller != reference.caller { continue }
+        let dot = std.text.rfind(other.name, ".") catch { std.NotFound { .. } => continue, }
+        let simple: view str = other.name[dot + 1..]
+        if simple == reference.name { return true }
+    }
+    false
 }
 
 priv fn reference_blocked(name: str) -> bool {
@@ -96,31 +80,41 @@ priv fn file_name_allowed(name: str, rust: bool, roots: Set<str>) -> bool {
     !reference_blocked(owner) || (rust && file_project_path(name, roots))
 }
 
-priv fn file_retain(reference: FileRef, input: u64, caller: u64, from: FileSymbol,
-                    exact: Option<ModuleSpan>, ambiguous: bool, imported: Set<str>,
-                    roots: Set<str>) -> Option<FileDecision> {
-    if reference.kind == 9 { return .None }
-    let rust = reference.path == 1
-    let module_import = reference.path == 3 || reference.path == 4
-    let typescript = reference.path == 5
+// A reference that the file leaves open. `member` is the length of the name
+// that ends a computed TypeScript callee, or 0.
+@derive(Copy)
+priv struct FileGap {
+    reference: u64
+    span: ModuleSpan
+    member: u64
+    ambiguous: bool
+}
+
+// Whether a reference without a local target can still name one in another
+// file. `at` is its row in the file's references.
+priv fn file_retain(path: u32, reference: FileRef, at: u64, caller: FileSymbol, exact: Option<ModuleSpan>,
+                    ambiguous: bool, imports: FileImports, roots: Set<str>) -> Option<FileGap> {
+    let module_import = path == PATH_PYTHON || path == PATH_PACKAGES
     let member = 0u64
     let dot = std.text.rfind(reference.name, ".") catch { std.NotFound { .. } => reference.name.len(), }
     if dot < reference.name.len() {
-        if reference.kind != REFERENCE_CALL || !(rust || module_import || typescript) { return .None }
-        if typescript && !ts_identifier_path(reference.name) {
-            let suffix: view str = reference.name[dot + 1..reference.name.len()]
+        if reference.kind != RELATION_CALLS || !(path == PATH_RUST || module_import || path == PATH_TYPESCRIPT) {
+            return .None
+        }
+        if path == PATH_TYPESCRIPT && !ts_identifier_path(reference.name) {
+            let suffix: view str = reference.name[dot + 1..]
             if !ts_identifier_path(suffix) { return .None }
             member = suffix.len()
         }
-    } else if !file_name_allowed(reference.name, rust, roots) &&
-              !((typescript || module_import) && imported.contains(reference.name)) {
+    } else if !file_name_allowed(reference.name, path == PATH_RUST, roots) &&
+              !((path == PATH_TYPESCRIPT || module_import) && imports.names.contains_str(reference.name)) {
         return .None
     }
 
-    let span = ModuleSpan { start: from.start, end: from.end }
+    let span = ModuleSpan { start: caller.start, end: caller.end }
     if exact is .Some(site) {
         if member == 0 { span = site }
         else if !reference.name.starts_with("…") { span = ModuleSpan { start: site.end - member, end: site.end } }
     }
-    .Some(FileDecision { input, caller, target: std.u64.MAX, start: span.start, end: span.end, member, ambiguous })
+    .Some(FileGap { reference: at, span, member, ambiguous })
 }

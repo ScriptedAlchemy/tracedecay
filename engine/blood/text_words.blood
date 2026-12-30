@@ -15,7 +15,7 @@ requires start <= end && end <= text.len()
     let first = start
     let at = start
     for ch in std.text.chars(value) {
-        let width = if ch < 128 { 1u64 } else if ch < 2048 { 2 } else if ch < 65536 { 3 } else { 4 }
+        let width = std.text.scalar_len(text[at])
         if ch != 95 && !std.text.is_alphanumeric(ch) {
             if first < at && at - first <= 512 && !emit(first, at) { return false }
             first = at + width

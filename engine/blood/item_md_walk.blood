@@ -1,7 +1,7 @@
 namespace engine
 
-priv fn md_walk(s: MdSink, cursor: u64, source: [u8], path: str, mut doc: MdDocument) -> bool
-needs { SyntaxWalkTree, MarkdownOutput } {
+priv fn md_walk(cursor: u64, source: [u8], mut g: ItemGraph, mut doc: MdDocument) -> bool
+needs { std.Unsafe, HostTree } {
     let depth: u64 = 0
     loop {
         let node = SyntaxWalkTree.current_node(cursor)
@@ -10,15 +10,15 @@ needs { SyntaxWalkTree, MarkdownOutput } {
             "" => return false,
             "minus_metadata" | "plus_metadata" => false,
             "atx_heading" | "setext_heading" => {
-                if !md_heading(source, path, node, mut doc) { return false }
+                if !md_heading(source, g.path, node, mut doc) { return false }
                 true
             },
             "link_reference_definition" => {
-                if !md_definition(s, source, node, mut doc) { return false }
+                md_definition(source, node, mut doc)
                 false
             },
             "inline" => {
-                if !md_inline(s, source, node, mut doc) { return false }
+                if !md_inline(source, node, mut g, mut doc) { return false }
                 false
             },
             _ => true,

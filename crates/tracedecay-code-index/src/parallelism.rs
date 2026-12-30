@@ -6,7 +6,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Mutex, PoisonError};
 
 use thiserror::Error;
-use tracedecay_domain::research::release_thread_canonical_scratch;
 
 // Blood targets 64-bit hosts.
 unsafe extern "C" {
@@ -181,10 +180,6 @@ unsafe extern "C" fn run_unit(context: usize, index: usize) {
     // joins. The closure contains its own unwinds.
     let unit = unsafe { &*(context as *const Unit<'_>) };
     unit(index);
-    // Pool threads outlive the job, so a unit leaves no hashing buffers there.
-    if !ON_INDEX_THREAD.with(Cell::get) {
-        release_thread_canonical_scratch();
-    }
 }
 
 /// Run every unit and return the results in index order. A panic resumes here
@@ -241,10 +236,9 @@ mod tests {
     #[test]
     fn every_indexing_thread_extracts_a_chain_just_below_the_nesting_limit() {
         use tracedecay_code_extraction::LanguageRegistry;
-        use tracedecay_code_extraction::depth::MAX_TREE_DEPTH;
         // At the top of a file the chain is recovered syntax, which an
         // extractor walks more deeply than a function body.
-        let source = format!("fn after() {{}}\n1{}\n", " + 1".repeat(MAX_TREE_DEPTH - 10));
+        let source = format!("fn after() {{}}\n1{}\n", " + 1".repeat(990));
         let extract = || {
             let registry = LanguageRegistry::new();
             let extractor = registry.extractor_for_file("deep.rs").expect("rust");

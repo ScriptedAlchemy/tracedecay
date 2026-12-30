@@ -11,13 +11,10 @@ priv struct CppNamespaceMarker {
 // Only the error immediately before the first declarator counts.
 priv fn cpp_has_displaced_return_after_specifiers(item: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let count = cpp_count(item)
-    let index: u32 = 0
-    while index < count {
+    for index in 0..cpp_count(item) {
         if recovery_kind(cpp_child(item, index), "function_declarator") {
             return index > 0 && cpp_error(cpp_child(item, index - 1))
         }
-        index += 1
     }
     false
 }
@@ -73,8 +70,7 @@ needs { SyntaxWalkTree } {
     let opening: Option<CppNamespaceMarker> = .None
     loop {
         let item = SyntaxWalkTree.current_node(cursor)
-        let named = item
-        if SyntaxWalkTree.node_named(move named) {
+        if SyntaxWalkTree.node_named(item) {
             if cpp_damaged(item) {
                 if recovery_kind(item, "preproc_if") || recovery_kind(item, "preproc_ifdef") ||
                    recovery_kind(item, "preproc_else") || recovery_kind(item, "preproc_elif") {
@@ -84,8 +80,7 @@ needs { SyntaxWalkTree } {
                         continue
                     }
                 } else if recovery_kind(item, "function_definition") {
-                    let current = item
-                    let following = SyntaxWalkTree.node_next_named(move current)
+                    let following = SyntaxWalkTree.node_next_named(item)
                     if cpp_function_wrappers(source, mut output, item, following) {
                         changed = true
                     }

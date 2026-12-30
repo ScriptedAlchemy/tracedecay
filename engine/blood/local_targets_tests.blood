@@ -1,186 +1,150 @@
 namespace engine
 
-test "Rust binds every cfg variant of one tuple constructor but abstains across identities" {
-    let call = LOCAL_CALL | LOCAL_BARE_NAME
-    let unit = LocalTarget { group: 1, flags: TARGET_COMPATIBLE | TARGET_STRUCT }
-    let tuple = LocalTarget { group: std.u64.MAX, flags: unit.flags | TARGET_HAS_ARITY }
-    let other = LocalTarget { group: 1, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
-    let keep = [2u8; 3]
-    assert local_targets(LOCAL_RUST, call, [tuple, unit, tuple], mut keep) == 3
-    assert keep == [1u8, 0, 1]
-    assert local_targets(LOCAL_RUST, call, [tuple, other, tuple], mut keep) == 2
-    assert keep == [0u8, 0, 0]
+priv fn selection_symbol(kind: u32, start: u64, end: u64) -> FileSymbol {
+    sample_symbol_row("work", "file::work", kind, start, end)
 }
 
-test "TypeScript value imports shadow calls except inside an enclosing local scope" {
-    let outer = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
-    let inner = LocalTarget { group: 1, flags: outer.flags | TARGET_ENCLOSING_SCOPE }
-    let type_import = LOCAL_BARE_NAME | LOCAL_NAMED_IMPORT
-    let value_import = type_import | LOCAL_VALUE_IMPORT
-    let one = [2u8]
-    assert local_targets(LOCAL_TYPESCRIPT, LOCAL_CALL | type_import, [outer], mut one) == 3
-    assert one[0] == 1
-    assert local_targets(LOCAL_TYPESCRIPT, type_import, [outer], mut one) == 1
-    assert one[0] == 0
-    let keep = [2u8; 2]
-    assert local_targets(LOCAL_TYPESCRIPT, LOCAL_CALL | value_import, [outer, inner], mut keep) == 3
-    assert keep == [0u8, 1]
+priv fn selection_call(caller: u32) -> FileRef {
+    FileRef { caller, name: "work", kind: RELATION_CALLS, line: 0, column: 0, arguments: .None, unmodeled: 0 }
+}
+
+// Imports of `name` at a span, with the namespace of `ItemImportFact`.
+priv fn selection_imports(language: u32, rows: [(str, u32, u32, u32)]) -> FileImports {
+    let f = file_facts()
+    for row in rows {
+        let name = fact_text(mut f.text, row.0)
+        f.imports.push(ItemImportFact {
+            module: name, imported: name, local: name, scope: name, start: row.1, end: row.2, line: 0, column: 0,
+            namespace_id: row.3, relative: 0, public: 0, restriction: 0, glob: 0,
+        })
+    }
+    file_imports(language, std.text.from_utf8_slice(f.text) ?? "", f.imports)
+}
+
+// What the first symbol's call binds among the others, or the reason it does not.
+priv fn selected(language: u32, symbols: [FileSymbol], candidates: [u32], call: FileRef, imports: FileImports) -> str {
+    let chosen = Vec.new<u32>()
+    match file_select(language, symbols, candidates, call, false, imports, mut chosen) {
+        .Missing => "missing",
+        .Ambiguous => "ambiguous",
+        .Bound => {
+            let rows = ""
+            for row in chosen { rows.push("$row ") }
+            rows
+        },
+    }
+}
+
+test "Rust binds every cfg variant of one tuple constructor but abstains across identities" {
+    let none = no_imports()
+    let symbols: Vec<FileSymbol> = [selection_symbol(IT_STRUCT, 0, 9), selection_symbol(IT_STRUCT, 10, 19),
+                                    selection_symbol(IT_STRUCT, 20, 29), selection_symbol(IT_FUNCTION, 30, 39)]
+    for tuple in [0u64, 2] {
+        symbols[tuple].arity = .Some(1)
+        symbols[tuple].group = 7
+    }
+    let call = selection_call(3)
+    assert selected(LOCAL_RUST, symbols, [0, 1, 2], call, none) == "0 2 "
+    assert selected(LOCAL_RUST, symbols, [0, 3, 2], call, none) == "ambiguous"
+    assert selected(LOCAL_RUST, symbols, [], call, none) == "missing"
 }
 
 test "TypeScript calls can bind a module constant but never a test framework function" {
-    let call = LOCAL_CALL | LOCAL_BARE_NAME
-    let framework = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_FUNCTION | TARGET_TEST_SIGNATURE }
-    let constant = LocalTarget { group: 1, flags: TARGET_MODULE_CONSTANT }
-    let keep = [2u8; 2]
-    assert local_targets(LOCAL_TYPESCRIPT, call, [framework, constant], mut keep) == 3
-    assert keep == [0u8, 1]
+    let symbols: Vec<FileSymbol> = [selection_symbol(IT_FUNCTION, 0, 9), selection_symbol(IT_CONST, 10, 19)]
+    symbols[0].flags = symbol_flags(LOCAL_TYPESCRIPT, IT_FUNCTION, "file::work", "it('works')")
+    assert symbols[0].flags & TARGET_TEST_SIGNATURE != 0
+    assert selected(LOCAL_TYPESCRIPT, symbols, [0, 1], selection_call(0), no_imports()) == "1 "
 }
 
 test "Swift member spelling leaves a gap even with a unique free function" {
-    let call = LOCAL_CALL | LOCAL_BARE_NAME
-    let free = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
-    let keep = [2u8]
-    assert local_targets(LOCAL_SWIFT, call, [free], mut keep) == 3
-    assert keep[0] == 1
-    assert local_targets(LOCAL_SWIFT, call | LOCAL_LEADING_DOT, [free], mut keep) == 2
-    assert keep[0] == 0
+    let symbols = [selection_symbol(IT_FUNCTION, 0, 9), selection_symbol(IT_METHOD, 10, 19)]
+    let chosen = Vec.new<u32>()
+    let none = no_imports()
+    let call = selection_call(0)
+    assert selected(LOCAL_SWIFT, symbols, [0], call, none) == "0 "
+    assert file_select(LOCAL_SWIFT, symbols, [0], call, true, none, mut chosen) == .Ambiguous
+    assert file_select(LOCAL_SWIFT, symbols, [1], call, true, none, mut chosen) == .Bound
+    call.kind = RELATION_USES
+    assert file_select(LOCAL_SWIFT, symbols, [0], call, true, none, mut chosen) == .Bound
 }
 
-test "Java rejects incompatible arity and leaves remaining overloads for cross-file resolution" {
-    let call = LOCAL_CALL | LOCAL_BARE_NAME
-    let unknown = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_METHOD }
-    let matching = LocalTarget { group: 0, flags: unknown.flags | TARGET_HAS_ARITY }
-    let wrong = LocalTarget { group: 0, flags: matching.flags | TARGET_ARITY_MISMATCH }
-    let keep = [2u8; 2]
-    assert local_targets(LOCAL_JAVA, call, [wrong, matching], mut keep) == 3
-    assert keep == [0u8, 1]
-    assert local_targets(LOCAL_JAVA, call, [unknown, matching], mut keep) == 1
-    assert keep == [0u8, 0]
+test "Python bare calls skip methods" {
+    let none = no_imports()
+    let symbols = [selection_symbol(IT_METHOD, 0, 9), selection_symbol(IT_FUNCTION, 10, 19)]
+    let call = selection_call(1)
+    assert selected(LOCAL_PYTHON, symbols, [0, 1], call, none) == "1 "
+    assert selected(LOCAL_PYTHON, symbols, [0], call, none) == "missing"
+    call.name = "Job::work"
+    assert selected(LOCAL_PYTHON, symbols, [0], call, none) == "0 "
 }
 
-test "Python bare calls skip methods and a function import hides the remaining function" {
-    let call = LOCAL_CALL | LOCAL_BARE_NAME
-    let method = LocalTarget { group: 0, flags: TARGET_COMPATIBLE | TARGET_METHOD }
-    let free = LocalTarget { group: 1, flags: TARGET_COMPATIBLE | TARGET_FUNCTION }
-    let keep = [2u8; 2]
-    assert local_targets(LOCAL_PYTHON, call, [method, free], mut keep) == 3
-    assert keep == [0u8, 1]
-    assert local_targets(LOCAL_PYTHON, call | LOCAL_FUNCTION_IMPORT, [method, free], mut keep) == 1
-    assert keep == [0u8, 0]
-    let one = [2u8]
-    assert local_targets(LOCAL_PYTHON, LOCAL_CALL, [method], mut one) == 3
-    assert one[0] == 1
-}
-
-test "a singleton binds with a sparse group key outside its bucket" {
-    let target = LocalTarget { group: 1, flags: TARGET_COMPATIBLE }
-    let keep = [2u8]
-    assert local_targets(LOCAL_RUST, 0, [target], mut keep) == 3
-    assert keep == [1u8]
-}
-
-test "local target selection distinguishes an empty bucket from invalid input" {
-    let empty = Vec.new<u8>()
-    let target = LocalTarget { group: 0, flags: TARGET_COMPATIBLE }
-    let invalid = LocalTarget { group: 1, flags: 512 }
-    let keep = [2u8; 2]
-    assert local_targets(0, 0, [], mut empty) == 1
-    assert local_targets(0, 0, [target], mut empty) == 0
-    assert local_targets(0, 0, [target], mut keep) == 0
-    assert local_targets(7, 0, [target, target], mut keep) == 0
-    assert local_targets(0, 64, [target, target], mut keep) == 0
-    assert local_targets(0, 0, [target, invalid], mut keep) == 0
-    assert keep == [2u8, 2]
-}
-
-priv fn selection_symbol(kind: str, start: u64, end: u64) -> FileSymbol {
-    FileSymbol {
-        node: "n", occurrence: "n", name: "work", qualified: "file::work", kind: kind.clone(),
-        nominal: "", alias: "", signature: "", start, end, parent: std.u64.MAX, arity: std.u64.MAX,
-        variadic: false, compatible: 1, constant: false
-    }
-}
-
-priv fn selection_call() -> FileRef {
-    FileRef {
-        node: "n", name: "work", kind: 0, line: 0, column: 0, arguments: std.u64.MAX,
-        path: 0
-    }
-}
-
-test "Python imports hide calls only in a non-file caller containing the whole import" {
-    let imports = file_imports(LOCAL_PYTHON, [
-        FileImport { name: "work", start: 0, end: 4, space: 1 },
-        FileImport { name: "work", start: 10, end: 18, space: 1 }
-    ])
-    let symbols = Vec.new<FileSymbol>()
-    symbols.push(selection_symbol("file", 0, 30))
-    symbols.push(selection_symbol("function", 10, 18))
-    symbols.push(selection_symbol("function", 12, 24))
-    let scratch = file_selection()
-    let call = selection_call()
-    assert file_select(LOCAL_PYTHON, symbols, [0, 1, 2], [2], 1, call, false, imports, mut scratch) == 1
-    assert file_select(LOCAL_PYTHON, symbols, [0, 1, 2], [2], 2, call, false, imports, mut scratch) == 3
-    assert file_select(LOCAL_PYTHON, symbols, [0, 1, 2], [2], 0, call, false, imports, mut scratch) == 3
+test "Python imports hide calls only in a caller containing the whole import" {
+    let imports = selection_imports(LOCAL_PYTHON, [("work", 0, 4, 0), ("work", 10, 18, 0)])
+    let symbols = [selection_symbol(IT_CLASS, 0, 3), selection_symbol(IT_FUNCTION, 10, 18), selection_symbol(IT_FUNCTION, 12, 24)]
+    assert selected(LOCAL_PYTHON, symbols, [2], selection_call(1), imports) == "missing"
+    assert selected(LOCAL_PYTHON, symbols, [2], selection_call(2), imports) == "2 "
+    assert selected(LOCAL_PYTHON, symbols, [2], selection_call(0), imports) == "2 "
 }
 
 test "a TypeScript import yields only to the immediate function scope enclosing the caller" {
-    let imports = file_imports(LOCAL_TYPESCRIPT, [
-        FileImport { name: "work", start: 0, end: 4, space: 1 },
-        FileImport { name: "work", start: 6, end: 8, space: 2 }
-    ])
-    let symbols = Vec.new<FileSymbol>()
-    symbols.push(selection_symbol("arrow_function", 10, 80))
-    symbols.push(selection_symbol("class", 20, 70))
-    symbols[1].parent = 0
-    symbols.push(selection_symbol("function", 30, 45))
-    symbols[2].parent = 1
-    symbols.push(selection_symbol("function", 50, 60))
-    let scratch = file_selection()
-    let call = selection_call()
-    let groups = [0u64, 1, 2, 3]
-    assert file_select(LOCAL_TYPESCRIPT, symbols, groups, [2], 3, call, false, imports, mut scratch) == 1
-    symbols[2].parent = 0
-    assert file_select(LOCAL_TYPESCRIPT, symbols, groups, [2], 3, call, false, imports, mut scratch) == 3
-    symbols[2].signature = "test.only('work')"
-    assert file_select(LOCAL_TYPESCRIPT, symbols, groups, [2], 3, call, false, imports, mut scratch) == 1
+    let imports = selection_imports(LOCAL_TYPESCRIPT, [("work", 0, 4, 0), ("work", 6, 8, 1)])
+    let symbols: Vec<FileSymbol> = [selection_symbol(IT_ARROW_FUNCTION, 10, 80), selection_symbol(IT_CLASS, 20, 70),
+                                    selection_symbol(IT_FUNCTION, 30, 45), selection_symbol(IT_FUNCTION, 50, 60)]
+    symbols[1].parent = .Some(0)
+    symbols[2].parent = .Some(1)
+    let call = selection_call(3)
+    assert selected(LOCAL_TYPESCRIPT, symbols, [2], call, imports) == "missing"
+    symbols[2].parent = .Some(0)
+    assert selected(LOCAL_TYPESCRIPT, symbols, [0, 2], call, imports) == "2 "
+    symbols[2].flags = symbol_flags(LOCAL_TYPESCRIPT, IT_FUNCTION, "file::work", "test.only('work')")
+    assert selected(LOCAL_TYPESCRIPT, symbols, [2], call, imports) == "missing"
 }
 
 test "Java variadics accept an empty tail and unknown argument counts leave overloads unresolved" {
-    let imports = file_imports(LOCAL_JAVA, [])
-    let symbols = Vec.new<FileSymbol>()
-    symbols.push(selection_symbol("method", 0, 20))
-    symbols.push(selection_symbol("method", 30, 50))
-    symbols[0].arity = 2
-    symbols[1].arity = 2
+    let none = no_imports()
+    let symbols: Vec<FileSymbol> = [selection_symbol(IT_METHOD, 0, 20), selection_symbol(IT_METHOD, 30, 50),
+                                    selection_symbol(IT_METHOD, 60, 80)]
+    symbols[0].arity = .Some(2)
+    symbols[1].arity = .Some(2)
     symbols[1].variadic = true
-    let call = selection_call()
-    let scratch = file_selection()
-    assert file_select(LOCAL_JAVA, symbols, [0, 1], [1, 0], 0, call, false, imports, mut scratch) == 1
-    call.arguments = 1
-    assert file_select(LOCAL_JAVA, symbols, [0, 1], [1, 0], 0, call, false, imports, mut scratch) == 3
-    assert scratch.keep.len() == 2 && scratch.keep[0] == 1 && scratch.keep[1] == 0
-    call.arguments = 0
-    assert file_select(LOCAL_JAVA, symbols, [0, 1], [1], 0, call, false, imports, mut scratch) == 1
-    assert scratch.keep.len() == 1 && scratch.keep[0] == 0
+    let call = selection_call(0)
+    assert selected(LOCAL_JAVA, symbols, [1, 0], call, none) == "missing"
+    call.arguments = .Some(1)
+    assert selected(LOCAL_JAVA, symbols, [1, 0], call, none) == "1 "
+    // An overload without a known arity stays a candidate.
+    assert selected(LOCAL_JAVA, symbols, [0, 2], call, none) == "2 "
+    assert selected(LOCAL_JAVA, symbols, [1, 2], call, none) == "missing"
+    call.arguments = .Some(0)
+    assert selected(LOCAL_JAVA, symbols, [1], call, none) == "missing"
 }
 
-test "TypeScript type imports hide uses but side effects only retain the import spelling" {
-    let imports = file_imports(LOCAL_TYPESCRIPT, [
-        FileImport { name: "work", start: 0, end: 4, space: 2 },
-        FileImport { name: "setup", start: 5, end: 9, space: 0 }
-    ])
-    assert imports.names.contains("setup")
-    let symbols = Vec.new<FileSymbol>()
-    symbols.push(selection_symbol("function", 10, 20))
-    symbols.push(selection_symbol("function", 30, 50))
-    symbols[1].compatible = 3
-    let reference = selection_call()
-    let scratch = file_selection()
-    assert file_select(LOCAL_TYPESCRIPT, symbols, [0, 1], [1], 0, reference, false, imports, mut scratch) == 3
-    reference.kind = 1
-    assert file_select(LOCAL_TYPESCRIPT, symbols, [0, 1], [1], 0, reference, false, imports, mut scratch) == 1
-    reference.name = "setup"
-    assert file_select(LOCAL_TYPESCRIPT, symbols, [0, 1], [0, 1], 0, reference, false, imports, mut scratch) == 3
-    assert scratch.keep[0] == 0 && scratch.keep[1] == 1
+test "TypeScript type imports hide uses but not calls" {
+    let imports = selection_imports(LOCAL_TYPESCRIPT, [("work", 0, 4, 1)])
+    let symbols = [selection_symbol(IT_FUNCTION, 10, 20), selection_symbol(IT_CLASS, 30, 50)]
+    let reference = selection_call(0)
+    assert selected(LOCAL_TYPESCRIPT, symbols, [1], reference, imports) == "1 "
+    reference.kind = RELATION_USES
+    assert selected(LOCAL_TYPESCRIPT, symbols, [1], reference, imports) == "missing"
+}
+
+test "only an import that binds a name for the file itself is kept" {
+    let f = file_facts()
+    let name = fact_text(mut f.text, "work")
+    let row = ItemImportFact {
+        module: name, imported: name, local: name, scope: name, start: 0, end: 4, line: 0, column: 0,
+        namespace_id: 0, relative: 0, public: 0, restriction: 0, glob: 0,
+    }
+    f.imports.push(ItemImportFact { public: 1, ..row })
+    f.imports.push(ItemImportFact { glob: 1, ..row })
+    f.imports.push(ItemImportFact { namespace_id: 2, ..row })
+    assert file_imports(LOCAL_PYTHON, "work", f.imports).names.is_empty()
+    f.imports.push(row)
+    let kept = file_imports(LOCAL_PYTHON, "work", f.imports)
+    assert kept.names.lookup_str("work") == .Some(LOCAL_NAMED_IMPORT | LOCAL_VALUE_IMPORT) && kept.python.len() == 1
+}
+
+test "a module constant is qualified by its file alone" {
+    assert symbol_flags(0, IT_CONST, "a.ts::LIMIT", "") == TARGET_MODULE_CONSTANT
+    assert symbol_flags(0, IT_CONST, "a.ts::Box::LIMIT", "") == 0
+    assert symbol_flags(0, IT_STATIC, "a.ts::LIMIT", "") == 0
 }

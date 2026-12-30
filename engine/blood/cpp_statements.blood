@@ -22,10 +22,10 @@ needs { SyntaxWalkTree } {
     let second = cpp_named(arguments, 1)
     if !recovery_kind(first, "identifier") || !recovery_kind(second, "identifier") { return }
     for argument in [first, second] {
-        let word = cpp_text(source, argument)
-        if word == "class" || word == "enum" || word == "struct" ||
-           word == "typename" || word == "union" {
-            edits.push(CppEdit { at: cpp_start(argument), byte: '_' })
+        match cpp_text(source, argument) {
+            "class" | "enum" | "struct" | "typename" | "union" =>
+                edits.push(CppEdit { at: cpp_start(argument), byte: '_' }),
+            _ => (),
         }
     }
 }

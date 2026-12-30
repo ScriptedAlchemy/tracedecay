@@ -4,8 +4,9 @@
 //! only `lang-metal` enabled must extract real Metal Shading Language through
 //! both its own parse and the one that indexing makes.
 
-use tracedecay_code_extraction::incremental::parse_and_extract;
 use tracedecay_domain::*;
+
+include!("support/names.rs");
 
 const SHADER: &str = r#"#include <metal_stdlib>
 using namespace metal;
@@ -41,15 +42,6 @@ fn extract() -> ExtractionResult {
     result
 }
 
-fn names(result: &ExtractionResult, kind: NodeKind) -> Vec<&str> {
-    result
-        .nodes
-        .iter()
-        .filter(|node| node.kind == kind)
-        .map(|node| node.name.as_str())
-        .collect()
-}
-
 #[test]
 fn metal_dispatches_on_its_extension() {
     let registry = tracedecay_code_extraction::LanguageRegistry::new();
@@ -57,7 +49,6 @@ fn metal_dispatches_on_its_extension() {
         .extractor_for_file("shaders/lit.metal")
         .expect("Metal extension registered");
     assert_eq!(extractor.language_name(), "Metal");
-    assert_eq!(extractor.grammar_key("shaders/lit.metal").unwrap(), "cpp");
 }
 
 #[test]
@@ -102,16 +93,11 @@ fn metal_extracts_cpp_structure_through_the_medium_bundle_grammar() {
 /// as an extraction that parses for itself.
 #[test]
 fn metal_indexes_the_rows_of_its_own_extraction() {
-    let parsed = parse_and_extract(
-        crate::extractor_for("shader.metal"),
-        "metal",
-        "shader.metal",
-        SHADER,
-        &|| true,
-    )
-    .expect("metal parses through the cpp grammar");
+    let (indexed, _) = crate::extractor_for("shader.metal")
+        .read("shader.metal", SHADER, 0)
+        .expect("metal parses through the cpp grammar");
     let mut own = extract();
-    let mut indexed = parsed.artifact.result;
+    let mut indexed = indexed.result;
     for result in [&mut own, &mut indexed] {
         result.duration_ms = 0;
     }

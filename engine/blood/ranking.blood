@@ -1,27 +1,12 @@
 namespace engine
 
 extern service Math {
-    priv fn fused(a: f64, b: f64, c: f64) -> f64 = "fma";
     priv fn log_one_plus(x: f64) -> f64 = "log1p";
     priv fn power(a: f64, b: f64) -> f64 = "pow";
-    priv fn rounded(x: f64) -> f64 = "round";
 }
 
 extern service RankControl {
     @indirect priv fn check(callback: u64, context: u64) -> u32;
-}
-
-// Ranking admission keeps one process-wide counter in a Blood allocation.
-// The host supplies narrow atomic load/CAS callbacks because Atomic cannot
-// cross the C ABI.
-extern service RankingMemory {
-    priv fn zeroed(count: u64, size: u64) -> u64 = "calloc";
-    priv fn release(address: u64) = "free";
-}
-
-extern service RankingAtomics {
-    @indirect priv fn load(callback: u64, address: u64) -> u64;
-    @indirect priv fn cas(callback: u64, address: u64, expected: u64, desired: u64) -> u32;
 }
 
 priv const DIMENSIONS: u64 = 2048
@@ -48,82 +33,50 @@ priv struct RankCandidate {
 @derive(Copy)
 priv enum RankError { InvalidInput, Interrupted }
 
-// A permit covers a full batch until Node settles the promise. The host
-// retries this decision if another worker wins the compare-exchange.
-priv fn permit(outstanding: u64, candidates: u32) -> u32
-ensures { status => status != 1 || (outstanding < 2 && candidates <= 32) }
-{
-    if candidates.to_u64() > MAX_CANDIDATES { return 3 }
-    if outstanding >= 2 { return 2 }
-    1
-}
-
-priv fn acquire_with(candidates: u32, load: () -> u64, cas: (u64, u64) -> u32) -> u32 {
-    let current = load()
+// A permit covers a full batch until Node settles the promise. The host keeps
+// the count of outstanding batches in one byte for the whole process.
+priv fn acquire_with(load: () -> u32, cas: (u32, u32) -> u32) -> bool {
     loop {
-        match permit(current, candidates) {
-            1 => {
-                if cas(current, current + 1) == 1 { return 1 }
-                current = load()
-            },
-            2 => return 2,
-            3 => return 3,
-            _ => return 0,
-        }
+        let current = load()
+        if current >= 2 { return false }
+        if cas(current, current + 1) == 1 { return true }
     }
 }
 
-priv fn release_with(load: () -> u64, cas: (u64, u64) -> u32) -> u32 {
-    let current = load()
+priv fn release_with(load: () -> u32, cas: (u32, u32) -> u32) -> bool {
     loop {
-        if current == 0 { return 0 }
-        if cas(current, current - 1) == 1 { return 1 }
-        current = load()
+        let current = load()
+        if current == 0 { return false }
+        if cas(current, current - 1) == 1 { return true }
     }
-}
-
-@export("td_rank_open")
-pub fn open_admission() -> u64 {
-    provide { RankingMemory } { RankingMemory.zeroed(1, 8) }
-}
-
-@export("td_rank_close")
-pub fn close_admission(address: u64) {
-    if address == 0 { return }
-    provide { RankingMemory } { RankingMemory.release(address) }
 }
 
 @export("td_rank_acquire")
-pub fn acquire_admission(address: u64, candidates: u32, load: u64, cas: u64) -> u32 {
-    if address == 0 { return 0 }
+pub fn acquire_admission(address: u64, load: u64, cas: u64) -> bool {
     provide { std.Unsafe } {
-        provide { RankingAtomics } {
-            acquire_with(candidates, { => RankingAtomics.load(load, address) },
-                { expected, desired => RankingAtomics.cas(cas, address, expected, desired) })
+        provide { ControlAtomics } {
+            acquire_with({ => ControlAtomics.load(load, address) },
+                { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
         }
     }
 }
 
 @export("td_rank_release")
-pub fn release_admission(address: u64, load: u64, cas: u64) -> u32 {
-    if address == 0 { return 0 }
+pub fn release_admission(address: u64, load: u64, cas: u64) -> bool {
     provide { std.Unsafe } {
-        provide { RankingAtomics } {
-            release_with({ => RankingAtomics.load(load, address) },
-                { expected, desired => RankingAtomics.cas(cas, address, expected, desired) })
+        provide { ControlAtomics } {
+            release_with({ => ControlAtomics.load(load, address) },
+                { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
         }
     }
 }
 
-priv fn deterministic_coefficients(label: str, check: () -> u32) -> Vec<f64>
-needs { Math } fails { RankError } {
+// Each digest yields four coefficients.
+priv fn deterministic_coefficients(label: str, check: () -> u32) -> Vec<f64> fails { RankError } {
     let coefficients = Vec.with_capacity<f64>(DIMENSIONS)
-    let counter = 0u64
     let max = std.u64.MAX.to_f64()
-    let iterations = 0u64
-    while coefficients.len() < DIMENSIONS {
-        if iterations % 64 == 0 && check() == 0 { fail .Interrupted }
-        iterations += 1
+    for counter in 0..DIMENSIONS / 4 {
+        if counter % 64 == 0 && check() == 0 { fail .Interrupted }
         let hasher = std.crypto.Sha256.new()
         hasher.update(label)
         let block = [0u8; 8]
@@ -131,12 +84,9 @@ needs { Math } fails { RankError } {
         hasher.update(block)
         let digest = hasher.finish()
         for i in 0..4 {
-            if coefficients.len() == DIMENSIONS { break }
-            let word = std.bytes.load_u64_le(digest, i * 8)
-            let unit = word.to_f64() / max
-            coefficients.push(Math.fused(unit, 2.0, -1.0))
+            let unit = std.bytes.load_u64_le(digest, i * 8).to_f64() / max
+            coefficients.push(std.f64.fma(unit, 2.0, -1.0))
         }
-        counter += 1
     }
     coefficients
 }
@@ -149,8 +99,7 @@ priv fn normalize_coefficients(move coefficients: Vec<f64>) -> Vec<f64> {
     coefficients
 }
 
-priv fn encode_atom(label: str, check: () -> u32) -> Vec<f64>
-needs { Math } fails { RankError } {
+priv fn encode_atom(label: str, check: () -> u32) -> Vec<f64> fails { RankError } {
     let coefficients = deterministic_coefficients(label, check)?
     normalize_coefficients(move coefficients)
 }
@@ -165,24 +114,12 @@ priv fn tokenize_text(text: str, check: () -> u32) -> Vec<str> fails { RankError
     for ch in std.text.chars(text) {
         if inspected % 256 == 0 && check() == 0 { fail .Interrupted }
         inspected += 1
-        let code = ch.to_u64()
-        if std.text.is_alphanumeric(ch) || code == 95 || code == 47 || code == 58 || code == 46 {
-            if code < 128 {
-                let lower = if code >= 65 && code <= 90 { code + 32 } else { code }
-                std.text.push_scalar(mut current, lower.to_u32())
-            } else if code == 0x130 {
-                std.text.push(mut current, "i\u{307}")
-            } else {
-                let lowered = std.text.lower(std.text.from_scalar(ch))
-                std.text.push(mut current, lowered)
-            }
-        } else if current.len() != 0 {
-            if current.len() >= 2 {
-                tokens.push(current)
-                current = ""
-            } else {
-                std.text.clear(mut current)
-            }
+        if std.text.is_alphanumeric(ch) || ch == 95 || ch == 47 || ch == 58 || ch == 46 {
+            if ch == 0x130 { current.push("i\u{307}") }
+            else { std.text.push_char(mut current, std.text.lower_char(ch)) }
+        } else {
+            if current.len() >= 2 { tokens.push(current) }
+            current = ""
         }
     }
     if current.len() >= 2 { tokens.push(current) }
@@ -202,14 +139,12 @@ priv fn finish_average(move accumulator: Vec<f64>, count: f64) -> Vec<f64> {
     normalize_coefficients(move accumulator)
 }
 
-priv fn encode_text(text: str, check: () -> u32) -> Vec<f64>
-needs { Math } fails { RankError } {
+priv fn encode_text(text: str, check: () -> u32) -> Vec<f64> fails { RankError } {
     let tokens = tokenize_text(text, check)?
     if tokens.len() == 0 { return encode_atom("text:__hrr_empty__", check)? }
     let first_label = std.text.concat("text:", tokens[0])
     let accumulator = encode_atom(first_label, check)?
     for i in 1..tokens.len() {
-        if check() == 0 { fail .Interrupted }
         let label = std.text.concat("text:", tokens[i])
         let component = encode_atom(label, check)?
         add_component(mut accumulator, component)
@@ -230,9 +165,9 @@ priv fn blank(value: str) -> bool {
 }
 
 priv fn encode_fact(content: str, entities: Vec<str>, role_content: [f64], role_entity: [f64],
-                    check: () -> u32) -> Vec<f64> needs { Math } fails { RankError } {
+                    check: () -> u32) -> Vec<f64> fails { RankError } {
     let raw_content = encode_text(content, check)?
-    let content_component = bind(move raw_content, role_content)
+    let accumulator = bind(move raw_content, role_content)
     let normalized = Vec.new<str>()
     for entity in entities {
         let lowered = std.text.ascii_lower_str(entity)
@@ -240,16 +175,12 @@ priv fn encode_fact(content: str, entities: Vec<str>, role_content: [f64], role_
     }
     normalized.sort()
     normalized.dedup()
-    let accumulator = content_component
-    let count = 1u64
     for entity in normalized {
-        if check() == 0 { fail .Interrupted }
         let raw = encode_text(entity, check)?
         let component = bind(move raw, role_entity)
         add_component(mut accumulator, component)
-        count += 1
     }
-    finish_average(move accumulator, count.to_f64())
+    finish_average(move accumulator, (normalized.len() + 1).to_f64())
 }
 
 priv fn norm_of(values: [f64]) -> f64 {
@@ -278,7 +209,7 @@ priv fn score_candidate(fts: f64, jaccard: f64, cosine: f64, trust: f64, updated
         std.num.clamp(Math.power(0.5, age / 86400000000.0 / 365.0), 0.1, 1.0)
     }
     let boost = 1.0 + std.num.min(0.02 * Math.log_one_plus(count.to_f64()), 0.5)
-    let relevance = Math.fused(fts, 0.4, Math.fused(jaccard, 0.3, midpoint * 0.3))
+    let relevance = std.f64.fma(fts, 0.4, std.f64.fma(jaccard, 0.3, midpoint * 0.3))
     let score = relevance * std.num.clamp(trust, 0.0, 1.0) * decay * boost
     let output = index * 5
     outputs[output] = cosine
@@ -286,22 +217,18 @@ priv fn score_candidate(fts: f64, jaccard: f64, cosine: f64, trust: f64, updated
     outputs[output + 2] = decay
     outputs[output + 3] = boost
     outputs[output + 4] = score
-    millionths[index] = Math.rounded(std.num.clamp(score, 0.0, 1.5) * 1000000.0).to_u32()
+    millionths[index] = std.f64.round(std.num.clamp(score, 0.0, 1.5) * 1000000.0).to_u32()
 }
 
 priv fn rank_all(query: RankText, candidates: [RankCandidate],
                  now: f64, check: () -> u32, mut outputs: [f64], mut millionths: [u32])
 needs { Math } fails { RankError } {
-    if candidates.len() > MAX_CANDIDATES || outputs.len() != candidates.len() * 5 ||
-        millionths.len() != candidates.len() {
-        fail .InvalidInput
-    }
+    if outputs.len() != candidates.len() * 5 || millionths.len() != candidates.len() { fail .InvalidInput }
     let role_content = encode_atom(ROLE_CONTENT, check)?
     let role_entity = encode_atom(ROLE_ENTITY, check)?
     let query_vector = encode_fact(query.content, query.entities, role_content, role_entity, check)?
     let query_norm = norm_of(query_vector)
     for i in 0..candidates.len() {
-        if check() == 0 { fail .Interrupted }
         let vector = encode_fact(candidates[i].text.content, candidates[i].text.entities, role_content, role_entity, check)?
         let cosine = similarity(query_vector, query_norm, vector)
         score_candidate(candidates[i].fts, candidates[i].jaccard, cosine, candidates[i].trust, candidates[i].updated,

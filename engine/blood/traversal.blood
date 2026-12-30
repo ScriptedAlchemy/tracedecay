@@ -1,14 +1,14 @@
 namespace engine
 
 // The evidence one query may follow. Node keys are even for symbols and odd
-// for files, so a zero member source means that no file membership is shown.
+// for files.
 priv struct QueryGraph {
     selected: Vec<u32>
     imports: Vec<ImportLink>
     // The sealed row behind each link, by ordinal.
     sealed: Vec<ImportRecord>
-    member_source: u64
-    member_target: u64
+    // The seed in its file. The walk never follows it.
+    member: Option<GraphEdge>
     incoming: bool
     dependencies: bool
     open_import: bool
@@ -32,80 +32,63 @@ priv fn admitted_slot(files: [FileEntry], slot: u64) -> u64 {
     if slot != 0 && files[slot - 1].admitted == 1 { slot } else { 0 }
 }
 
-priv fn read_imports(view: SealedView, mut sealed: Vec<ImportRecord>, mut batch: [ImportFact])
-needs { RecordCalls, std.Unsafe } fails { Stop } {
-    let start = sealed.len()
-    let rows = lend_imports(view.records, ordinal_range(start, start + batch.len()))?
-    for i in 0..batch.len() {
-        let row = rows[i]
-        batch[i] = ImportFact {
-            source: admitted_slot(view.files, row.file), file: admitted_slot(view.files, row.target_file),
-            symbol: row.symbol, start: if row.statement { row.statement_start } else { 0 },
-            units: text_units(row.name), module_units: text_units(row.specifier),
-            statement: row.statement, public_binding: row.public_binding, type_only: row.type_only,
-            binding: false, module: false, forwards: false, show_module: false,
-        }
-        sealed.push(row)
-    }
-}
-
 priv fn join_graph_imports(view: SealedView, modules: bool, mut graph: QueryGraph)
 needs { RecordCalls, std.Unsafe } fails { Stop } {
     if view.imports == 0 { return }
-    let facts = Vec.filled(view.imports, ImportFact { source: 0, file: 0, symbol: 0, start: 0,
-        units: 0, module_units: 0, statement: false, public_binding: false, type_only: false,
-        binding: false, module: false, forwards: false, show_module: false })
-    let sealed = Vec.with_capacity<ImportRecord>(view.imports)
-    let joined = prepare_imports(mut facts, view.anchors, modules,
-        { mut batch =>
-            read_imports(view, mut sealed, mut batch) catch { Stop.Refused => return 0 }
-            1
-        },
-        { => alive(view.records) })
-    if !joined { fail .Refused }
-    for row in sealed {
-        if row.target_path.address == 0 { graph.open_import = true }
+    let facts = Vec.with_capacity<ImportFact>(view.imports)
+    while facts.len() < view.imports {
+        keep_alive(view.records)?
+        let end = std.num.min(facts.len() + RECORD_PAGE, view.imports)
+        for row in lend_imports(view.records, ordinal_range(facts.len(), end))? {
+            facts.push(ImportFact {
+                source: admitted_slot(view.files, row.file), file: admitted_slot(view.files, row.target_file),
+                symbol: row.symbol, start: if row.statement { row.statement_start } else { 0 },
+                units: text_units(row.name), module_units: text_units(row.specifier),
+                statement: row.statement, public_binding: row.public_binding, type_only: row.type_only,
+                binding: false, module: false, forwards: false, show_module: false,
+            })
+            if row.target_path.address == 0 { graph.open_import = true }
+            graph.sealed.push(row)
+        }
     }
-    let links = Vec.new<ImportLink>()
-    let written = import_links(facts, { _at, link =>
-        links.push(link)
-        true
-    }, { => alive(view.records) })
-    if written is .None { fail .Refused }
+    if !join_imports(mut facts, view.anchors, modules, { => alive(view.records) }) { fail .Refused }
+    let .Some(links) = import_links(facts, { => alive(view.records) }) else { fail .Refused }
     graph.imports = move links
-    graph.sealed = move sealed
 }
 
 // `seed` is the symbol that a near view or a reference view belongs to.
 priv fn open_graph(view: SealedView, plan: GraphPlan, seed: u64) -> QueryGraph
-needs { RecordCalls, std.Unsafe } fails { Stop, ProjectionError } {
+needs { RecordCalls, std.Unsafe } fails { Stop, GraphFault } {
     let scope = GraphView {
         near: if plan.near { seed + 1 } else { 0 },
         reference: if plan.follow == FOLLOW_REFERENCES { seed + 1 } else { 0 },
         kind: plan.follow, incoming: plan.incoming, anchored: true,
     }
-    let membership = [0u64; 1]
-    let selected = select_relations(scope, view.pairs, view.classes, view.anchors, mut membership,
-        { => alive(view.records) })?
-    let graph = QueryGraph {
-        selected: move selected, imports: Vec.new(), sealed: Vec.new(),
-        member_source: 0, member_target: 0, incoming: plan.incoming,
-        dependencies: relations(plan.follow) & 2 != 0, open_import: false,
+    let found = select_relations(scope, view.pairs, view.classes, view.anchors, { => alive(view.records) })?
+    let member = if found.member_file == 0 { Option<GraphEdge>.None } else {
+        Option<GraphEdge>.Some(GraphEdge { source: (found.member_file - 1) * 2 + 1, target: seed * 2,
+            evidence: MEMBER_EVIDENCE, ordinal: 0, start: 0, name: absent_text() })
     }
-    if membership[0] != 0 {
-        graph.member_source = (membership[0] - 1) * 2 + 1
-        graph.member_target = seed * 2
-    }
+    let graph = QueryGraph { selected: move found.relations, imports: [], sealed: [], member,
+        incoming: plan.incoming, dependencies: plan.follow != FOLLOW_CALLS, open_import: false }
     if plan.imports { join_graph_imports(view, plan.modules, mut graph)? }
     graph
 }
 
-priv fn graph_rows(view: SealedView, graph: QueryGraph) -> Option<Adjacency> needs { RecordCalls } {
-    relation_rows(graph.incoming, view.pairs, graph.selected, graph.imports, { => alive(view.records) })
+priv fn graph_rows(view: SealedView, graph: QueryGraph) -> Adjacency needs { RecordCalls } fails { Stop } {
+    let .Some(rows) = relation_rows(graph.incoming, view.pairs, graph.selected, graph.imports,
+        { => alive(view.records) }) else { fail .Refused }
+    rows
+}
+
+// The evidence that shares one node, in its current order.
+priv fn node_edges(rows: Adjacency, node: u64) -> [u64] {
+    let span = row_span(node, rows.base, rows.offsets) ?? RowSpan { start: 0, end: 0 }
+    rows.ids[span.start..span.end]
 }
 
 // Fill in the ranks, sites and authorities that order one adjacency row.
-priv fn describe_edges(view: SealedView, graph: QueryGraph, mut rows: [EdgeKey]) -> u32
+priv fn describe_edges(view: SealedView, graph: QueryGraph, mut rows: [EdgeKey])
 needs { RecordCalls } fails { Stop } {
     let ordinals = Vec.with_capacity<u64>(rows.len())
     for i in 0..rows.len() {
@@ -122,7 +105,6 @@ needs { RecordCalls } fails { Stop } {
         rows[i].authority = relations[at].authority
         at += 1
     }
-    1
 }
 
 priv const RELATION_EVIDENCE: u32 = 1
@@ -141,26 +123,16 @@ priv struct GraphEdge {
     name: ReportText
 }
 
-// Membership follows all walk evidence and never consumes a visit.
-priv fn membership_edge(graph: QueryGraph) -> Option<u64> {
-    if graph.member_source == 0 { return .None }
-    .Some(graph.selected.len() + graph.imports.len())
-}
-
-priv fn graph_edge(id: u64, pairs: [u64], graph: QueryGraph) -> Option<GraphEdge> {
-    if membership_edge(graph) == .Some(id) {
-        return .Some(GraphEdge { source: graph.member_source, target: graph.member_target,
-            evidence: MEMBER_EVIDENCE, ordinal: 0, start: 0, name: absent_text() })
-    }
-    let .Some(link) = evidence_link(id, pairs, graph.selected, graph.imports) else { return .None }
+priv fn graph_edge(id: u64, pairs: [u64], graph: QueryGraph) -> GraphEdge fails { Stop } {
+    let .Some(link) = evidence_link(id, pairs, graph.selected, graph.imports) else { fail .Refused }
     if id < graph.selected.len() {
-        return .Some(GraphEdge { source: link.source, target: link.target, evidence: RELATION_EVIDENCE,
-            ordinal: graph.selected[id].to_u64(), start: 0, name: absent_text() })
+        return GraphEdge { source: link.source, target: link.target, evidence: RELATION_EVIDENCE,
+            ordinal: graph.selected[id].to_u64(), start: 0, name: absent_text() }
     }
     let import = graph.imports[id - graph.selected.len()]
     let row = graph.sealed[import.ordinal]
     // An importing statement names its module, and a binding names itself.
     let name = if !link.module { row.name } else if import.named { row.specifier } else { absent_text() }
-    .Some(GraphEdge { source: link.source, target: link.target, evidence: IMPORT_EVIDENCE, ordinal: import.ordinal,
-        start: if link.module { import.start } else { row.start }, name })
+    GraphEdge { source: link.source, target: link.target, evidence: IMPORT_EVIDENCE, ordinal: import.ordinal,
+        start: if link.module { import.start } else { row.start }, name }
 }

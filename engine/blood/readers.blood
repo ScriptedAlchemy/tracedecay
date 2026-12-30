@@ -1,10 +1,5 @@
 namespace engine
 
-shareable extern service Reader {
-    @indirect priv fn admit(callback: u64, context: u64) -> u32;
-    @indirect priv fn run(callback: u64, context: u64, lane: u64, start: u64, end: u64) -> u32;
-}
-
 priv fn width(files: u64, available: u64, chunk: u64) -> u64
 requires available > 0 && chunk > 0
 ensures { n => n >= 1 && n <= 8 && n <= available }
@@ -30,38 +25,4 @@ priv fn consume(next: Atomic<u64>, files: u64, chunk: u64, admit: () -> u32,
         let end = std.num.min(start + chunk, files)
         if read(start, end) != 1 { return .Failed }
     }
-}
-
-// Name-site parsing has uneven costs, so readers claim one file at a time.
-@export("td_readers")
-pub fn readers(files: u64, available: u64, context: u64,
-               admit: u64, callback: u64, mut checked: [u64]) -> u32 {
-    if available == 0 || checked.len() != 1 || files > std.u64.MAX - 256 { return 0 }
-    let chunk = 1u64
-    let n = width(files, available, chunk)
-    let next = Atomic.new(0u64)
-    provide { std.Unsafe } {
-        provide { Reader } {
-            if n == 1 {
-                let exit = consume(next, files, chunk, { => Reader.admit(admit, context) },
-                    { start, end => Reader.run(callback, context, 0, start, end) })
-                if exit == .Failed { return 0 }
-                checked[0] = std.num.min(files, next.load(.Relaxed))
-                return 1
-            }
-            let lanes = Vec.new<u64>()
-            for i in 0..n { lanes.push(i) }
-            provide { std.tasks.PoolTasks } {
-                let results = std.tasks.par_map(lanes, { lane =>
-                    consume(next, files, chunk, { => Reader.admit(admit, context) },
-                        { start, end => Reader.run(callback, context, lane, start, end) })
-                })
-                for status in results {
-                    if status == .Failed { return 0 }
-                }
-            }
-        }
-    }
-    checked[0] = std.num.min(files, next.load(.Relaxed))
-    1
 }

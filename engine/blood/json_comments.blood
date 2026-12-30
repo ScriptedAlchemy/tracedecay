@@ -7,34 +7,20 @@ priv fn json_blank_comments(mut text: [u8]) {
     let quoted = false
     while at < text.len() {
         let b = text[at]
-        if quoted {
-            if b == '\\' { at += 2; continue }
-            if b == '"' { quoted = false }
-            at += 1
-            continue
-        }
         let next = grammar_at(text, at + 1)
-        if b == '/' && next == '/' {
-            while at < text.len() && text[at] != '\n' {
-                text[at] = ' '
-                at += 1
+        if quoted {
+            if b == '\\' { at += 1 }
+            if b == '"' { quoted = false }
+        } else if b == '"' {
+            quoted = true
+        } else if b == '/' && next is '/' | '*' {
+            let end = if next == '/' { grammar_line_end(text, at) } else { grammar_comment_end(text, at + 2) }
+            for i in at..end {
+                if text[i] != '\n' { text[i] = ' ' }
             }
+            at = end
             continue
         }
-        if b == '/' && next == '*' {
-            text[at] = ' '
-            at += 1
-            let star = false
-            while at < text.len() {
-                let inner = text[at]
-                if inner != '\n' { text[at] = ' ' }
-                at += 1
-                if star && inner == '/' { break }
-                star = inner == '*'
-            }
-            continue
-        }
-        if b == '"' { quoted = true }
         at += 1
     }
 }

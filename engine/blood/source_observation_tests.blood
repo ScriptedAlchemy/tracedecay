@@ -41,14 +41,14 @@ priv fn source_case(mask: u64) -> bool {
     let names = [AccountName { callable: true, home: present(mask, 3) }; 1]
     let sites = Vec.new<SourceSite>()
     if present(mask, 0) {
-        sites.push(SourceSite { spelling_start: 0, spelling_end: 1, root_start: 0, root_end: 0,
+        sites.push(SourceSite { spelling_start: 0, spelling_end: 1,
         start: 0, end: 1, role: 1, group: 1, original: 0, default_export: false, top: true })
     }
     if present(mask, 1) {
-        sites.push(SourceSite { spelling_start: 1, spelling_end: 2, root_start: 0, root_end: 0,
+        sites.push(SourceSite { spelling_start: 1, spelling_end: 2,
         start: 1, end: 2, role: 7, group: 1, original: 0, default_export: false, top: false })
     }
-    sites.push(SourceSite { spelling_start: 4, spelling_end: 5, root_start: 0, root_end: 0,
+    sites.push(SourceSite { spelling_start: 4, spelling_end: 5,
         start: 4, end: 5, role: 6, group: if alias { 0 } else { 1 },
         original: if alias { 1 } else { 0 }, default_export: false, top: false })
     let mode = SourceMode { calls: true, data: false, broken: false, indexed: true,
@@ -65,12 +65,11 @@ priv fn source_case(mask: u64) -> bool {
     let hidden = local || (!alias && present(mask, 5)) || present(mask, 6)
     let delivered = false
     let ok = scan_source(text, "a.ts", [120u8], [1u64], names, sites, spans, mode, edges, imports,
-        { => 1 }, { _binding, _name, _site, _broken => 0 }, { rows, omitted =>
-            if delivered || omitted != 0 { return 0 }
+        { => true }, { _binding, _name, _site, _broken => 0 }, { rows, omitted =>
+            if delivered || omitted != 0 { return false }
             delivered = true
-            if hidden && rows.len() == 0 { return 1 }
-            if !hidden && rows.len() == 1 && rows[0].line == 2 && rows[0].start == 4 && rows[0].form == 6 { return 1 }
-            0
+            if hidden { return rows.is_empty() }
+            rows.len() == 1 && rows[0].line == 2 && rows[0].start == 4 && rows[0].form == 6
         })
     ok && delivered
 }
@@ -91,8 +90,8 @@ test "interruption before the last word withholds the entire source result" {
     let delivered = false
     let checks = 0u64
     let ok = scan_source(text, "notes", [120u8], [1u64], names, sites, spans, mode, edges, edges,
-        { => checks += 1; if checks == 1 { 1 } else { 0 } },
+        { => checks += 1; checks == 1 },
         { _binding, _name, _site, _broken => 0 },
-        { _rows, _omitted => delivered = true; 1 })
+        { _rows, _omitted => delivered = true; true })
     assert !ok && !delivered && checks == 2
 }

@@ -1,12 +1,47 @@
 namespace engine
 
-@derive(Eq, Hash)
-priv struct CrossModuleKey { root: str, module: str }
+@derive(Copy)
+priv struct CrossTarget { file: u64, symbol: u64 }
 
-priv struct CrossRoots {
-    binaries: Map<str, Option<u64>>
-    modules: Map<CrossModuleKey, Option<u64>>
+// `mask` holds the relations that may end at the symbol. `path` is its
+// qualified name without the file, as a span of the file's text. `alias` is
+// the path of a trait method under its implementing type, and `owner` the type
+// whose impl block holds the method. Both are texts of the index. An absent
+// text is empty.
+@derive(Copy)
+priv struct CrossSymbol { mask: u64, visible: bool, path: FactText, alias: FactText, owner: FactText }
+
+// A file as cross-file lookup sees it. `module` is the path of a Rust file
+// under its source root, such as `a/b`, and `prefix` puts it before a name,
+// such as `a::b::`. `parents` are the modules around it whose names it takes
+// in with a glob.
+priv struct CrossFile {
+    language: u64
+    root: Option<u64>
+    module: Option<str>
+    prefix: str
+    binary: bool
+    parents: Vec<u64>
+    symbols: Vec<CrossSymbol>
+}
+
+@derive(Eq, Hash)
+priv struct CrossModuleKey { root: u64, module: str }
+
+// A name that two files claim keeps no file.
+priv struct CrossIndex {
+    files: Vec<CrossFile>
+    text: Vec<u8>
+    names: Map<str, Vec<CrossTarget>>
     crates: Map<str, Option<u64>>
+    modules: Map<CrossModuleKey, Option<u64>>
+}
+
+priv const CROSS_NONE: u64 = 0
+priv const CROSS_RUST: u64 = 1
+
+priv fn stored_path(files: [Shared<StoredFile>], id: u64) -> str {
+    Shared.with(files[id], { file => stored_word(file, file.path) })
 }
 
 priv fn cross_insert_unique<K: std.Eq + std.Hash>(mut map: Map<K, Option<u64>>, move key: K, file: u64) {
@@ -14,146 +49,130 @@ priv fn cross_insert_unique<K: std.Eq + std.Hash>(mut map: Map<K, Option<u64>>, 
     map.insert(move key, if duplicate { .None } else { .Some(file) })
 }
 
-priv fn cross_src(path: str) -> Option<str> {
-    if path.starts_with("src/") { return .Some("src") }
-    let marker = std.text.rfind(path, "/src/") catch { std.NotFound { .. } => return .None, }
-    .Some(path[0..marker + 4].clone())
+// Whether lookup by name can bind a reference of the file.
+priv fn cross_reference(file: StoredFile, typescript: bool, row: StoredReference) -> bool {
+    if row.ambiguous { return false }
+    if !typescript { return true }
+    let name = fact_bytes(file.text, row.name)
+    std.bytes.find(name, 0, name.len(), "::") < name.len()
 }
 
-priv fn cross_source_root(roots: CrossRoots, path: str) -> Option<str> {
-    let conventional = cross_src(path)
-    if conventional.is_some() || roots.binaries.is_empty() { return conventional }
-    let end = path.len()
-    while end > 0 {
-        end -= 1
-        if path.byte(end) != '/' { continue }
-        if roots.binaries.lookup_str(path[0..end]) is .Some(entry) {
-            if entry.is_none() { return .None }
-            let dir: view str = path[0..end]
-            return .Some(dir.to_owned())
-        }
-    }
-    .None
-}
-
-priv fn cross_crate_name(files: [CrossFile], paths: Map<str, u64>, root: str) -> Option<str> {
-    let dir = module_parent(root)
-    if paths.lookup_str(module_join(dir, "Cargo.toml")) is .Some(manifest) &&
-       files[manifest].package is .Some(name) {
-        return .Some(name.replace("-", "_"))
-    }
-    if dir.is_empty() { return .None }
-    let name = std.path.file_name(dir) catch { std.NotFound { .. } => return .None, }
-    .Some(name.replace("-", "_"))
-}
-
-priv fn cross_record_path(mut paths: Map<str, u64>, path: str, file: u64) {
-    if path == "Cargo.toml" || path.ends_with("/Cargo.toml") || path.ends_with("/main.rs") {
-        paths.insert(path.clone(), file)
+priv fn typescript_family(language: str) -> bool {
+    match language {
+        "typescript" | "tsx" | "javascript" | "astro" | "svelte" => true,
+        _ => false,
     }
 }
 
-priv fn cross_roots(files: [CrossFile], admit: u64 -> bool) -> Option<CrossRoots> {
-    let roots = CrossRoots { binaries: Map.new(), modules: Map.new(), crates: Map.new() }
-    let paths = Map.new<str, u64>()
-    for i in 0..files.len() {
-        if i % 64 == 0 && !admit(0) { return .None }
-        cross_record_path(mut paths, files[i].path, i)
+// Module resolution covers Python, Go, Java and Ruby completely.
+priv fn cross_language(file: StoredFile, language: str, imports: bool) -> bool {
+    match language {
+        "rust" => if imports { return !file.imports.is_empty() },
+        "python" | "go" | "java" | "ruby" => return false,
+        _ => if imports { return false },
     }
-    for i in 0..files.len() {
-        if i % 64 == 0 && !admit(0) { return .None }
-        for j in 0..files[i].binaries.len() {
-            if j > 0 && j % 64 == 0 && !admit(0) { return .None }
-            let .Some(path) = cross_project_path(files[i].path, files[i].binaries[j]) else { continue }
-            if !path.ends_with("/main.rs") || cross_src(path).is_some() { continue }
-            let .Some(id) = paths.lookup_str(path) else { continue }
-            if files[id].language != "rust" { continue }
-            cross_insert_unique(mut roots.binaries, module_parent(path), id)
-        }
-    }
-    for i in 0..files.len() {
-        if i % 64 == 0 && !admit(0) { return .None }
-        if files[i].language != "rust" { continue }
-        let path = files[i].path
-        let .Some(root) = cross_source_root(roots, path) else { continue }
-        if path[root.len() + 1..path.len()] == "lib.rs" {
-            if roots.binaries.contains(root) { continue }
-            if cross_crate_name(files, paths, root) is .Some(name) {
-                cross_insert_unique(mut roots.crates, move name, i)
+    let typescript = typescript_family(language)
+    file.references.any({ row => cross_reference(file, typescript, row) })
+}
+
+// The number of each file's language, where one of its files needs a lookup.
+priv fn cross_languages(files: [Shared<StoredFile>], imports: bool, admit: u64 -> bool) -> Option<Vec<u64>> {
+    let known = Map.new<str, u64>()
+    let ids = Vec.with_capacity<u64>(files.len())
+    for pass in 0..2 {
+        for i in 0..files.len() {
+            if i % 64 == 0 && !admit(0) { return .None }
+            let language = Shared.with(files[i], { file => stored_word(file, file.language) })
+            if pass == 1 {
+                ids.push(known.lookup_str(language) ?? CROSS_NONE)
+            } else if !known.contains(language) &&
+                      Shared.with(files[i], { file => cross_language(file, language, imports) }) {
+                let id = if language == "rust" { CROSS_RUST } else { known.len() + 2 }
+                known.insert(move language, id)
             }
         }
-        if cross_export_module(path, root) is .Some(module) {
-            cross_insert_unique(mut roots.modules, CrossModuleKey { root: move root, module: move module }, i)
+    }
+    .Some(move ids)
+}
+
+// The bytes that the index of the covered files can take, with the answers
+// remembered for the widest file. A trait method keeps up to two more texts.
+priv fn cross_index_bytes(files: [Shared<StoredFile>], languages: [u64], admit: u64 -> bool) -> Option<u64> {
+    let bytes = binding_bytes(files.len(), std.mem.size_of<CrossFile>() + 8)
+    let answers = 0u64
+    let symbol = std.mem.size_of<CrossSymbol>() + 3 * std.mem.size_of<CrossTarget>() + 256
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        if languages[i] == CROSS_NONE { continue }
+        Shared.with(files[i], { file =>
+            // Roots, module names and the maps that find them.
+            bytes = add_charge(bytes, 512 + 4 * file.path.len)
+            for row in file.symbols {
+                bytes = add_charge(bytes, symbol + 2 * row.name.len + 4 * row.qualified.len)
+            }
+            for row in file.imports { if row.glob { bytes = add_charge(bytes, 16) } }
+            let kept = 0u64
+            for row in file.references { kept = add_charge(kept, 160 + row.name.len) }
+            answers = std.num.max(answers, kept)
+        })
+    }
+    .Some(add_charge(bytes, answers))
+}
+
+priv fn cross_file() -> CrossFile {
+    CrossFile { language: CROSS_NONE, root: .None, module: .None, prefix: "", binary: false,
+                parents: Vec.new(), symbols: Vec.new() }
+}
+
+// A Rust struct is callable only as a tuple struct, and only an impl block
+// makes its members methods.
+priv fn cross_declare(mut index: CrossIndex, id: u64, file: StoredFile, rust: bool) {
+    let tuples = Vec.filled(file.symbols.len(), false)
+    let members = Vec.filled(file.symbols.len(), false)
+    if rust {
+        for row in file.arities { tuples[row.symbol.to_u64()] = true }
+        for edge in file.edges {
+            if edge.kind == RELATION_CONTAINS && stored_is(file, .Some(file.symbols[edge.from.to_u64()].kind), "impl") {
+                members[edge.to.to_u64()] = true
+            }
         }
     }
-    .Some(move roots)
-}
-
-priv fn cross_root(index: CrossIndex, path: str) -> Option<str> {
-    cross_source_root(index.roots, path)
-}
-
-priv fn cross_module(index: CrossIndex, path: str, module: str) -> Option<u64> {
-    let .Some(root) = cross_root(index, path) else { return .None }
-    index.roots.modules.lookup(CrossModuleKey { root: move root, module: module.clone() }) ?? .None
-}
-
-priv fn cross_crate(index: CrossIndex, name: str) -> Option<u64> {
-    index.roots.crates.lookup_str(name) ?? .None
-}
-
-priv fn cross_file_module(relative: str) -> Option<str> {
-    if relative == "lib.rs" || relative == "main.rs" { return .Some("") }
-    if relative.ends_with("/mod.rs") { return .Some(relative[0..relative.len() - 7].clone()) }
-    if relative.ends_with(".rs") { return .Some(relative[0..relative.len() - 3].clone()) }
-    .None
-}
-
-priv fn cross_own_module(index: CrossIndex, path: str) -> Option<str> {
-    let .Some(root) = cross_root(index, path) else { return .None }
-    cross_export_module(path, root)
-}
-
-priv fn cross_push_segment(mut segments: Vec<str>, part: str) {
-    segments.push(part.clone())
-}
-
-priv fn cross_relative_module(index: CrossIndex, specifier: str, path: str) -> Option<str> {
-    if specifier == "crate" { return .Some("") }
-    if specifier.starts_with("crate::") { return .Some(specifier[7..specifier.len()].clone().replace("::", "/")) }
-    let parts = specifier.split("::")
-    if parts.is_empty() || (parts[0] != "self" && parts[0] != "super") { return .None }
-    let .Some(source) = cross_own_module(index, path) else { return .None }
-    let segments = source.split("/").filter { part => !part.is_empty() }
-    let ascend = parts[0] == "super"
-    for i in 0..parts.len() {
-        if i == 0 && !ascend { continue }
-        let part = parts[i]
-        if part == "super" && ascend {
-            let _ = segments.pop() catch { std.NotFound { .. } => return .None, }
-        } else if part == "self" || part == "super" {
-            return .None
-        } else if !part.is_empty() {
-            ascend = false
-            cross_push_segment(mut segments, part)
+    let none = FactText { at: 0, len: 0 }
+    let symbols = Vec.with_capacity<CrossSymbol>(file.symbols.len())
+    for i in 0..file.symbols.len() {
+        let row = file.symbols[i]
+        let kind = stored_word(file, row.kind)
+        let symbol = CrossSymbol { mask: relation_mask(kind), visible: stored_is(file, .Some(row.visibility), "public"),
+                                   path: none, alias: none, owner: none }
+        if rust && kind == "struct" && !tuples[i] { symbol.mask &= ~RELATION_CALLS }
+        let qualified = fact_bytes(file.text, row.qualified)
+        let start = file.path.len + 2
+        if qualified.len() > start && std.bytes.starts_with(qualified, fact_bytes(file.text, file.path)) &&
+           std.bytes.eq(qualified[start - 2..start], "::") {
+            symbol.path = FactText { at: row.qualified.at + start, len: row.qualified.len - start }
         }
+        if members[i] || std.bytes.find_byte(qualified, 0, qualified.len(), '<') < qualified.len() {
+            let name = stored_word(file, row.qualified)
+            let path: view str = name[rust_relative_start(name)..name.len()]
+            if rust_method_alias(path) is .Some(alias) { symbol.alias = fact_text(mut index.text, alias) }
+            if members[i] && rust_method_owner(path) is .Some(owner) { symbol.owner = fact_text(mut index.text, owner) }
+        }
+        index.names.push_entry(stored_word(file, row.name), CrossTarget { file: id, symbol: i })
+        symbols.push(symbol)
     }
-    .Some(std.text.join(segments, "/"))
+    index.files[id].symbols = move symbols
 }
 
-priv fn cross_import_path(index: CrossIndex, specifier: str, imported: str, path: str) -> Option<str> {
-    let .Some(module) = cross_relative_module(index, specifier, path) else { return .None }
-    .Some(cross_scope_name(module, imported))
-}
-
-priv fn cross_enclosing(index: CrossIndex, file: CrossFile) -> Vec<u64> {
-    let ids = Vec.new<u64>()
-    let .Some(own) = cross_own_module(index, file.path) else { return ids }
-    for row in file.imports {
-        if !row.glob { continue }
-        let .Some(module) = cross_relative_module(index, row.specifier, file.path) else { continue }
-        if module == own || (!module.is_empty() && !own.starts_with("$module/")) { continue }
-        if cross_module(index, file.path, module) is .Some(id) { ids.push(id) }
+priv fn cross_index(files: [Shared<StoredFile>], languages: [u64], admit: u64 -> bool) -> Option<CrossIndex> {
+    let index = CrossIndex { files: Vec.with_capacity<CrossFile>(files.len()), text: Vec.new(), names: Map.new(),
+                             crates: Map.new(), modules: Map.new() }
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        index.files.push(cross_file())
+        if languages[i] == CROSS_NONE { continue }
+        index.files[i].language = languages[i]
+        Shared.with(files[i], { file => cross_declare(mut index, i, file, languages[i] == CROSS_RUST) })
     }
-    ids
+    if languages.any({ id => id == CROSS_RUST }) && !cross_roots(mut index, files, admit) { return .None }
+    .Some(move index)
 }

@@ -1,147 +1,78 @@
 namespace engine
 
-priv struct FileSymbol {
-    node: str
-    occurrence: str
-    name: str
-    qualified: str
-    kind: str
-    nominal: str
-    alias: str
-    signature: str
-    start: u64
-    end: u64
-    parent: u64
-    arity: u64
-    variadic: bool
-    compatible: u64
-    constant: bool
-}
-
+// A reference of a known symbol. Rows keep the order of the facts, so those
+// that start at one place are adjacent.
+@derive(Copy)
 priv struct FileRef {
-    node: str
-    name: str
+    caller: u32
+    name: view str
+    // One RELATION_* bit, or 0 for a relation that the graph cannot hold.
     kind: u64
-    line: u64
-    column: u64
-    arguments: u64
-    path: u32
+    line: u32
+    column: u32
+    arguments: Option<u32>
+    // The code of `StoredReference.unmodeled`.
+    unmodeled: u32
 }
 
-priv struct FileImport {
-    name: str
-    start: u64
-    end: u64
-    space: u32
-}
-
-priv struct FileReceiver {
-    occurrence: str
-    start: u64
-    end: u64
-    scoped: bool
-}
-
-@repr(C) @derive(Copy)
-pub struct FileDecision {
-    input: u64
-    caller: u64
-    target: u64
-    start: u64
-    end: u64
-    member: u64
-    ambiguous: bool
-}
-
-// Byte ends refer to the same UTF-8 buffer, in row and field order.
-@repr(C)
-pub struct BindingSymbol {
-    node: u64
-    occurrence: u64
-    name: u64
-    qualified: u64
-    kind: u64
-    signature: u64
-    start: u64
-    end: u64
-    parent: u64
-    constant: bool
-}
-
-@repr(C)
-pub struct BindingRef {
-    node: u64
-    name: u64
-    path_index: u64
-    kind: u64
-    line: u64
-    column: u64
-    arguments: u64
-}
-
-@repr(C)
-pub struct BindingImport {
-    name: u64
-    start: u64
-    end: u64
-    space: u32
-}
-
-extern service FileResolution {
-    @indirect priv fn finish(callback: u64, context: u64, edges: [FileDecision], retained: [FileDecision]) -> u32;
-}
-
+// Both name symbols by their row in source order.
 priv struct FileBindings {
-    edges: Vec<FileDecision>
-    retained: Vec<FileDecision>
+    edges: Vec<StoredEdge>
+    gaps: Vec<FileGap>
 }
 
-priv fn file_resolve(language: u32, source: [u8], offsets: [u64], symbols: [FileSymbol],
-                     refs: [FileRef], imports: [FileImport], receivers: [FileReceiver],
-                     index: FileCandidates, mut keep: [u8]) -> Option<FileBindings> {
-    let spans = file_spans(source, offsets, refs)
-    let imported = file_imports(language, imports)
-    let duplicates = file_duplicates(refs)
-    let proofs = file_proofs(symbols, receivers)
-    let edges = Vec.new<FileDecision>()
-    let retained = Vec.new<FileDecision>()
-    let scratch = file_selection()
-    if spans.len() != refs.len() { return .None }
-    for input in 0..refs.len() {
-        let reference = refs[input]
-        if reference.kind == 9 { continue }
-        let .Some(caller) = file_caller(index, reference.node) else { continue }
-        let from = symbols[caller]
-        let exact = spans[input].exact
-        if reference.kind == REFERENCE_CALL && exact is .Some(site) && file_scoped(proofs, caller, site) {
-            retained.push(FileDecision { input, caller, target: std.u64.MAX, start: site.start,
-                                          end: site.end, member: 0, ambiguous: false })
+priv fn reference_site(caller: u32, kind: u64, span: ModuleSpan) -> ReferenceSite {
+    ReferenceSite { caller: caller.to_u64(), kind, start: span.start, end: span.end }
+}
+
+// Bind references to the file's own symbols. A call at one of the `scoped`
+// sites goes through a binding that its scope imports, so no symbol of the
+// file is its target.
+priv fn file_resolve(language: u32, path: u32, source: [u8], lines: [u32], symbols: [FileSymbol], refs: [FileRef],
+                     imports: FileImports, scoped: Set<ReferenceSite>) -> FileBindings {
+    let spans = file_spans(source, lines, path, refs)
+    let index = file_candidates(language == LOCAL_RUST, symbols)
+    let resolved = Set.new<ReferenceSite>()
+    let chosen = Vec.new<u32>()
+    let found = FileBindings { edges: [], gaps: [] }
+    for i in 0..refs.len() {
+        let reference = refs[i]
+        if reference.kind == 0 { continue }
+        let caller = symbols[reference.caller.to_u64()]
+        let exact = spans[i].exact
+        if exact is .Some(site) && scoped.contains(reference_site(reference.caller, reference.kind, site)) {
+            found.gaps.push(FileGap { reference: i, span: site, member: 0, ambiguous: false })
             continue
         }
-        let bucket = file_bucket(index, reference.name)
-        let candidates = index.buckets[bucket]
-        let decision = file_select(language, symbols, index.groups, candidates, caller, reference,
-                                   spans[input].leading_dot, imported, mut scratch)
-        if decision == 1 || decision == 2 {
-            if file_retain(reference, input, caller, from, exact, decision == 2, imported.names, index.roots)
-               is .Some(candidate) { retained.push(candidate) }
+        let candidates = file_bucket(index, reference.name)
+        let choice = file_select(language, symbols, candidates, reference, spans[i].leading_dot, imports, mut chosen)
+        if choice != .Bound {
+            if file_retain(path, reference, i, caller, exact, choice == .Ambiguous, imports, index.roots) is .Some(gap) {
+                found.gaps.push(gap)
+            }
             continue
         }
-        if decision != 3 || scratch.keep.len() != candidates.len() { return .None }
         // A dotted self-edge can be suppressed while still covering the exact
         // receiver site. A fallback declaration span never covers another call.
-        if exact is .Some(site) { file_cover(mut proofs, caller, reference.kind, site) }
-        let evidence = exact ?? ModuleSpan { start: from.start, end: from.end }
-        for i in 0..candidates.len() {
-            if scratch.keep[i] == 0 { continue }
-            let target = candidates[i]
-            if symbols[target].node == reference.node && file_duplicate(duplicates, reference) { continue }
-            edges.push(FileDecision { input, caller, target, start: evidence.start, end: evidence.end,
-                                       member: 0, ambiguous: false })
+        if exact is .Some(site) { resolved.insert(reference_site(reference.caller, reference.kind, site)) }
+        let evidence = exact ?? ModuleSpan { start: caller.start, end: caller.end }
+        for target in chosen {
+            if target == reference.caller && dotted_sibling(refs[spans[i].first..spans[i].end], reference) { continue }
+            found.edges.push(syntax_edge(reference.caller, target, reference.kind, evidence))
         }
     }
-    let .Some(filtered) = file_filter(proofs, refs, retained, mut keep) else { return .None }
-    .Some(FileBindings { edges: move edges, retained: move filtered })
+    found.gaps.retain { gap =>
+        let reference = refs[gap.reference]
+        !resolved.contains(reference_site(reference.caller, reference.kind, gap.span))
+    }
+    found
+}
+
+// `authority_word` spells it "syntax_exact".
+priv const AUTHORITY_SYNTAX: u32 = 1
+
+priv fn syntax_edge(from: u32, to: u32, kind: u64, span: ModuleSpan) -> StoredEdge {
+    StoredEdge { from, to, kind, authority: AUTHORITY_SYNTAX, start: span.start, end: span.end }
 }
 
 priv fn file_word(text: [u8], mut at: u64, end: u64) -> Option<str> {
@@ -149,67 +80,4 @@ priv fn file_word(text: [u8], mut at: u64, end: u64) -> Option<str> {
     let word = std.text.from_utf8_slice(text[at..end]) catch { std.Malformed { .. } => return .None }
     at = end
     .Some(move word)
-}
-
-@export("td_file_resolution")
-pub fn td_file_resolution(language: u32, source: [u8], offsets: [u64], text: [u8],
-                          declarations: [BindingSymbol], path_ends: [u64],
-                          sites: [BindingRef], bindings: [BindingImport],
-                          records: [BindingRecord], mut results: [BindingResult],
-                          context: u64, finish: u64) -> u32 {
-    if context == 0 || finish == 0 || language > LOCAL_GO_OR_PHP || records.len() != results.len() { return 0 }
-    let symbols = Vec.with_capacity<FileSymbol>(declarations.len())
-    let refs = Vec.with_capacity<FileRef>(sites.len())
-    let imports = Vec.with_capacity<FileImport>(bindings.len())
-    let at = 0u64
-    for row in declarations {
-        if row.start > row.end { return 0 }
-        let .Some(node) = file_word(text, mut at, row.node) else { return 0 }
-        let .Some(occurrence) = file_word(text, mut at, row.occurrence) else { return 0 }
-        let .Some(name) = file_word(text, mut at, row.name) else { return 0 }
-        let .Some(qualified) = file_word(text, mut at, row.qualified) else { return 0 }
-        let .Some(kind) = file_word(text, mut at, row.kind) else { return 0 }
-        let relative: view str = qualified[rust_relative_start(qualified)..qualified.len()]
-        let method = rust_method_alias(relative)
-        let nominal = if language == LOCAL_RUST && kind == "method" { rust_nominal_method(relative, method) } else { "" }
-        let alias = method ?? ""
-        let .Some(signature) = file_word(text, mut at, row.signature) else { return 0 }
-        let compatible = relation_mask(kind)
-        symbols.push(FileSymbol { node: move node, occurrence: move occurrence, name: move name,
-            qualified: move qualified, kind: move kind, nominal: move nominal, alias: move alias,
-            signature: move signature, start: row.start, end: row.end, parent: row.parent,
-            arity: std.u64.MAX, compatible, variadic: false, constant: row.constant })
-    }
-    if path_ends.len() > sites.len() { return 0 }
-    let paths = Vec.with_capacity<u32>(path_ends.len())
-    for end in path_ends {
-        let .Some(path) = file_word(text, mut at, end) else { return 0 }
-        paths.push(file_path_kind(path))
-    }
-    for row in sites {
-        let .Some(node) = file_word(text, mut at, row.node) else { return 0 }
-        let .Some(name) = file_word(text, mut at, row.name) else { return 0 }
-        if row.kind > 9 || row.path_index >= paths.len() { return 0 }
-        refs.push(FileRef { node: move node, name: move name, kind: row.kind, line: row.line,
-            column: row.column, arguments: row.arguments, path: paths[row.path_index] })
-    }
-    for row in bindings {
-        let .Some(name) = file_word(text, mut at, row.name) else { return 0 }
-        if row.space > 2 { return 0 }
-        imports.push(FileImport { name: move name, start: row.start, end: row.end, space: row.space })
-    }
-    let index = file_candidates(language, symbols)
-    let .Some(receivers) = file_bind_records(text, at, records, index, mut symbols, mut results)
-        else { return 0 }
-    let keep = Vec.filled(receivers.rows.len(), 0u8)
-    let .Some(result) = file_resolve(language, source, offsets, symbols, refs, imports, receivers.rows, index, mut keep)
-        else { return 0 }
-    for i in 0..keep.len() {
-        if keep[i] == 0 { results[receivers.inputs[i]].symbol = std.u64.MAX }
-    }
-    provide { std.Unsafe } {
-        provide { FileResolution } {
-            FileResolution.finish(finish, context, result.edges, result.retained)
-        }
-    }
 }

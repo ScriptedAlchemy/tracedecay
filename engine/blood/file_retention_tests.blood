@@ -1,87 +1,86 @@
 namespace engine
 
-priv fn retention_caller() -> FileSymbol {
-    FileSymbol { node: "caller", occurrence: "occ", name: "run", qualified: "file::run",
-                 kind: "function", nominal: "", alias: "", signature: "", start: 2, end: 60,
-                 parent: std.u64.MAX, arity: std.u64.MAX, variadic: false, compatible: 0, constant: false }
+priv fn retention_call(name: view str) -> FileRef {
+    FileRef { caller: 3, name, kind: RELATION_CALLS, line: 4, column: 6, arguments: .Some(0), unmodeled: 0 }
 }
 
-priv fn retention_call(name: str, path: u32) -> FileRef {
-    FileRef { node: "caller", name: name.clone(), kind: REFERENCE_CALL, line: 4, column: 6,
-              arguments: 0, path }
+// Retain one call of a caller that spans 2..60.
+priv fn retained(name: view str, path: str, exact: Option<ModuleSpan>, imports: FileImports, roots: Set<str>) -> Option<FileGap> {
+    file_retain(file_path_kind(path), retention_call(name), 7, sample_symbol_row("run", "file::run", IT_FUNCTION, 2, 60),
+                exact, true, imports, roots)
 }
 
-test "a dotted sibling suppresses only the final name at that caller and position" {
-    let duplicates = file_duplicates([retention_call("self.rows.push", 1)])
-    let call = retention_call("push", 1)
-    assert file_duplicate(duplicates, call)
-    assert !file_duplicate(duplicates, retention_call("rows.push", 1))
-    call.kind = 1
-    assert file_duplicate(duplicates, call)
-    call.column = 7
-    assert !file_duplicate(duplicates, call)
-    call.column = 6
-    call.node = "other"
-    assert !file_duplicate(duplicates, call)
+priv fn no_imports() -> FileImports { FileImports { names: Map.new(), python: Map.new() } }
+
+test "a dotted sibling suppresses only the final name of the same caller" {
+    let siblings = [retention_call("self.rows.push")]
+    let call = retention_call("push")
+    assert dotted_sibling(siblings, call)
+    assert !dotted_sibling(siblings, retention_call("rows.push"))
+    call.kind = RELATION_USES
+    assert dotted_sibling(siblings, call)
+    call.caller = 4
+    assert !dotted_sibling(siblings, call)
+}
+
+test "a path spells references by its last extension" {
+    let kinds = [
+        ("a/lib.rs", PATH_RUST), ("rs", 0), ("b.swift", PATH_SWIFT), ("swift", 0), ("c.py", PATH_PYTHON),
+        ("py", PATH_PACKAGES), ("d.go", PATH_PACKAGES), ("go", PATH_PACKAGES), ("e.java", PATH_PACKAGES),
+        ("f.rb", PATH_PACKAGES), ("g.d.ts", PATH_TYPESCRIPT), ("h.svelte", PATH_TYPESCRIPT), ("i.c", 0), ("none", 0),
+    ]
+    for row in kinds { assert file_path_kind(row.0) == row.1 }
 }
 
 test "computed calls retain the final UTF-8 token unless receiver text was elided" {
+    let none = no_imports()
     let empty = Set.new<str>()
-    let call = retention_call("make().é", file_path_kind("view.tsx"))
-    let .Some(token) = file_retain(call, 7, 3, retention_caller(), .Some(ModuleSpan { start: 10, end: 19 }),
-                                   true, empty, empty) else { assert false; return }
-    assert token.input == 7 && token.caller == 3 && token.target == std.u64.MAX && token.ambiguous
-    assert token.start == 17 && token.end == 19 && token.member == 2
-    call.name = "….é"
-    let .Some(elided) = file_retain(call, 7, 3, retention_caller(), .Some(ModuleSpan { start: 10, end: 16 }),
-                                    false, empty, empty) else { assert false; return }
-    assert elided.start == 2 && elided.end == 60 && elided.member == 2 && !elided.ambiguous
-    call.kind = 1
-    assert file_retain(call, 7, 3, retention_caller(), .None, false, empty, empty).is_none()
+    let .Some(token) = retained("make().é", "view.tsx", .Some(ModuleSpan { start: 10, end: 19 }), none, empty)
+        else { assert false; return }
+    assert token.reference == 7 && token.ambiguous
+    assert token.span.start == 17 && token.span.end == 19 && token.member == 2
+    let .Some(elided) = retained("….é", "view.tsx", .Some(ModuleSpan { start: 10, end: 16 }), none, empty)
+        else { assert false; return }
+    assert elided.span.start == 2 && elided.span.end == 60 && elided.member == 2
+    let used = retention_call("make().é")
+    used.kind = RELATION_USES
+    assert file_retain(PATH_TYPESCRIPT, used, 7, sample_symbol_row("run", "file::run", IT_FUNCTION, 2, 60), .None,
+                       false, none, empty).is_none()
 }
 
 test "declared Rust roots relax owner blocking only for project paths" {
+    let none = no_imports()
     let roots = Set.new<str>()
-    let call = retention_call("model::Vec::new", file_path_kind("lib.rs"))
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_none()
+    assert retained("model::Vec::new", "lib.rs", .None, none, roots).is_none()
     roots.insert("model")
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_some()
-    call.name = "crate::Vec::new"
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_some()
-    call.name = "crate::Self::new"
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_none()
+    assert retained("model::Vec::new", "lib.rs", .None, none, roots).is_some()
+    assert retained("crate::Vec::new", "lib.rs", .None, none, roots).is_some()
+    assert retained("crate::Self::new", "lib.rs", .None, none, roots).is_none()
 }
 
 test "explicit imports rescue bare names but cannot turn a dotted use into a call" {
-    let names = Set.new<str>()
-    let call = retention_call("parse", file_path_kind("page.astro"))
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
-    names.insert("parse")
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_some()
-    call.path = file_path_kind("module.py")
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_some()
-    call.path = file_path_kind("page.swift")
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
-    call.path = file_path_kind("component.svelte")
-    call.name = "parse.run"
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_some()
-    call.kind = 1
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
+    let imports = no_imports()
+    let roots = Set.new<str>()
+    assert retained("parse", "page.astro", .None, imports, roots).is_none()
+    imports.names.insert("parse", LOCAL_NAMED_IMPORT)
+    assert retained("parse", "page.astro", .None, imports, roots).is_some()
+    assert retained("parse", "module.py", .None, imports, roots).is_some()
+    assert retained("parse", "page.swift", .None, imports, roots).is_none()
+    assert retained("parse.run", "component.svelte", .None, imports, roots).is_some()
+    let used = retention_call("parse.run")
+    used.kind = RELATION_USES
+    assert file_retain(PATH_TYPESCRIPT, used, 0, sample_symbol_row("run", "file::run", IT_FUNCTION, 2, 60), .None,
+                       false, imports, roots).is_none()
 }
 
 test "TypeScript keeps Unicode paths intact and rejects invalid computed member names" {
-    let names = Set.new<str>()
-    let call = retention_call("é._item.值2", file_path_kind("view.d.ts"))
+    let none = no_imports()
+    let roots = Set.new<str>()
     let site = ModuleSpan { start: 1, end: 14 }
-    let .Some(path) = file_retain(call, 0, 0, retention_caller(), .Some(site), false, names, names)
-        else { assert false; return }
-    assert path.member == 0 && path.start == site.start && path.end == site.end
-    call.name = "item?.值2"
-    let .Some(token) = file_retain(call, 0, 0, retention_caller(), .Some(site), false, names, names)
-        else { assert false; return }
-    assert token.member == 4 && token.start == 10 && token.end == 14
-    call.name = "item.2bad"
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
-    call.name = "item."
-    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
+    let .Some(path) = retained("é._item.值2", "view.d.ts", .Some(site), none, roots) else { assert false; return }
+    assert path.member == 0 && path.span.start == site.start && path.span.end == site.end
+    let .Some(token) = retained("item?.值2", "view.d.ts", .Some(site), none, roots) else { assert false; return }
+    assert token.member == 4 && token.span.start == 10 && token.span.end == 14
+    assert retained("item.2bad", "view.d.ts", .None, none, roots).is_none()
+    assert retained("item.", "view.d.ts", .None, none, roots).is_none()
 }

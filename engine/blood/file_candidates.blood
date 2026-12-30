@@ -1,107 +1,64 @@
 namespace engine
 
+// The symbols that each spelling can name, in source order.
 priv struct FileCandidates {
-    callers: Map<str, Option<u64>>
-    names: Map<str, u64>
-    buckets: Vec<Vec<u64>>
-    groups: Vec<u64>
+    names: Map<str, Vec<u32>>
+    none: Vec<u32>
+    // The Rust modules declared at the file's root.
     roots: Set<str>
 }
 
-@derive(Eq, Hash)
-priv struct FileSymbolGroup {
-    qualified: str
-    kind: str
+priv fn file_bucket(index: FileCandidates, name: str) -> [u32] from { index } {
+    if index.names.get_view_str(name) is .Some(rows) { rows.view_of() } else { index.none.view_of() }
 }
 
-priv fn file_caller(index: FileCandidates, node: str) -> Option<u64> {
-    index.callers.lookup_str(node) ?? .None
+priv fn file_add_name(mut index: FileCandidates, name: view str, row: u32) {
+    let at = index.names.ensure_str(name, [])
+    index.names.push_at(at, row)
 }
 
-priv fn file_bucket(index: FileCandidates, name: str) -> u64 {
-    index.names.lookup_str(name) ?? 0
-}
-
-priv fn file_candidate_slot(mut index: FileCandidates, name: str) -> u64 {
-    if index.names.lookup_str(name) is .Some(slot) { return slot }
-    let slot = index.buckets.len()
-    index.names.insert(name.clone(), slot)
-    index.buckets.push(Vec.new<u64>())
-    slot
-}
-
-priv fn file_symbol_group(mut ranks: Map<FileSymbolGroup, u64>, symbol: FileSymbol) -> u64 {
-    let key = FileSymbolGroup { qualified: symbol.qualified.clone(), kind: symbol.kind.clone() }
-    if ranks.lookup(key) is .Some(rank) { return rank }
-    let rank = ranks.len()
-    ranks.insert(move key, rank)
-    rank
-}
-
-priv fn file_add_alias(mut index: FileCandidates, symbols: [FileSymbol], row: u64, alias: str) {
-    let slot = file_candidate_slot(mut index, alias)
-    for existing in index.buckets[slot] {
-        if symbols[existing].alias.is_empty() || symbols[existing].node == symbols[row].node { return }
+// A method of a trait impl is known by the path of its type, unless an inherent
+// declaration has that path. `aliases` has an empty text for other symbols.
+priv fn file_add_alias(mut index: FileCandidates, symbols: [FileSymbol], aliases: [str], row: u32, alias: view str) {
+    for existing in file_bucket(index, alias) {
+        if aliases[existing.to_u64()].is_empty() ||
+           symbols[existing.to_u64()].node == symbols[row.to_u64()].node { return }
     }
-    index.buckets[slot].push(row)
+    file_add_name(mut index, alias, row)
 }
 
-priv fn file_add_aliases(mut index: FileCandidates, symbols: [FileSymbol], row: u64, alias: str) {
-    file_add_alias(mut index, symbols, row, alias)
-    let end = alias.len()
-    let method = false
-    while end >= 2 {
-        if alias.byte(end - 2) == ':' && alias.byte(end - 1) == ':' {
-            if method {
-                let short: view str = alias[end..alias.len()]
-                file_add_alias(mut index, symbols, row, short.to_owned())
-                return
-            }
-            method = true
-            end -= 2
-        } else {
-            end -= 1
-        }
-    }
-}
-
-priv fn file_candidates(language: u32, symbols: [FileSymbol]) -> FileCandidates {
-    let index = FileCandidates {
-        callers: Map.new<str, Option<u64>>(), names: Map.new<str, u64>(),
-        buckets: Vec.new<Vec<u64>>(), groups: Vec.with_capacity<u64>(symbols.len()),
-        roots: Set.new<str>(),
-    }
-    index.buckets.push(Vec.new<u64>())
-    let ranks = Map.new<FileSymbolGroup, u64>()
-    let aliases = Vec.new<u64>()
-    let rust = language == LOCAL_RUST
-    for symbol in symbols {
-        let row = index.groups.len()
-        index.groups.push(if rust { file_symbol_group(mut ranks, symbol) } else { 0 })
-        let duplicate = index.callers.contains(symbol.node)
-        index.callers.insert(symbol.node.clone(), if duplicate { .None } else { .Some(row) })
-
+priv fn file_candidates(rust: bool, symbols: [FileSymbol]) -> FileCandidates {
+    let index = FileCandidates { names: Map.new(), none: [], roots: Set.new() }
+    let aliases = Vec.with_capacity<str>(symbols.len())
+    for i in 0..symbols.len() {
+        let row = i.to_u32()
+        let symbol = symbols[i]
         // Only a spelling containing :: can select a file-relative path.
-        if !symbol.name.contains("::") {
-            let slot = file_candidate_slot(mut index, symbol.name)
-            index.buckets[slot].push(row)
-        }
-        let split = std.bytes.find(symbol.qualified, 0, symbol.qualified.len(), "::")
-        let start = if split == symbol.qualified.len() { 0 } else { split + 2 }
-        let relative: view str = symbol.qualified[start..symbol.qualified.len()]
+        if !symbol.name.contains("::") { file_add_name(mut index, symbol.name, row) }
+        let start = rust_relative_start(symbol.qualified)
+        let relative: view str = symbol.qualified[start..]
         if relative.contains("::") {
-            let slot = file_candidate_slot(mut index, relative.to_owned())
-            index.buckets[slot].push(row)
-        } else if rust && symbol.kind == "module" && start != 0 {
-            index.roots.insert(relative.to_owned())
+            file_add_name(mut index, relative, row)
+        } else if rust && symbol.kind == IT_MODULE && start != 0 {
+            index.roots.insert_str_view(relative)
         }
-        if rust && !symbol.nominal.is_empty() {
-            let slot = file_candidate_slot(mut index, symbol.nominal)
-            index.buckets[slot].push(row)
+        let alias = rust_method_alias(relative)
+        if rust && symbol.kind == IT_METHOD {
+            let nominal = rust_nominal_method(relative, alias)
+            if !nominal.is_empty() { file_add_name(mut index, nominal, row) }
         }
-        if !symbol.alias.is_empty() { aliases.push(row) }
+        aliases.push(alias ?? "")
     }
     // An inherent declaration wins even when it follows the trait impl.
-    for row in aliases { file_add_aliases(mut index, symbols, row, symbols[row].alias) }
+    for i in 0..aliases.len() {
+        if aliases[i].is_empty() { continue }
+        let alias: view str = aliases[i]
+        file_add_alias(mut index, symbols, aliases, i.to_u32(), alias)
+        // A path of three or more parts is also known by its last two.
+        let method = std.text.rfind(alias, "::") catch { std.NotFound { .. } => continue, }
+        let owner: view str = alias[0..method]
+        let split = std.text.rfind(owner, "::") catch { std.NotFound { .. } => continue, }
+        file_add_alias(mut index, symbols, aliases, i.to_u32(), alias[split + 2..])
+    }
     index
 }

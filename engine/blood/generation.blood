@@ -10,7 +10,7 @@ pub struct ReportCounts {
     limited: bool
 }
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct ReportText {
     address: u64
     length: u64

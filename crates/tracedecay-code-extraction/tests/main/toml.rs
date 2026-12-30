@@ -1,24 +1,17 @@
 use tracedecay_domain::*;
 
+include!("support/names.rs");
+
 fn extract(source: &str) -> ExtractionResult {
     crate::extract("Cargo.toml", source).result
-}
-
-fn names_of(result: &ExtractionResult, kind: NodeKind) -> Vec<String> {
-    result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == kind)
-        .map(|n| n.name.clone())
-        .collect()
 }
 
 #[test]
 fn dotted_table_keeps_dotted_name() {
     let source = "[profile.release]\nopt-level = 3\n";
     let result = extract(source);
-    let modules = names_of(&result, NodeKind::Module);
-    assert_eq!(modules, vec!["profile.release".to_string()]);
+    let modules = names(&result, NodeKind::Module);
+    assert_eq!(modules, ["profile.release"]);
 }
 
 #[test]
@@ -99,8 +92,8 @@ fn inline_table_value_is_one_pair() {
     // top level (the inline table is its value, not its own pairs).
     let source = "clap = { version = \"4\", features = [\"derive\"] }\n";
     let result = extract(source);
-    let consts = names_of(&result, NodeKind::Const);
+    let consts = names(&result, NodeKind::Const);
     // Only `clap` is a top-level pair; the inline table's inner `version`
     // and `features` belong to that value, not the document.
-    assert!(consts.contains(&"clap".to_string()));
+    assert!(consts.contains(&"clap"));
 }

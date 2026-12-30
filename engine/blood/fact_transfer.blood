@@ -12,37 +12,18 @@ priv const FACT_RELATIONS: u32 = 4
 priv const FACT_REFERENCES: u32 = 5
 priv const FACT_IMPORTS: u32 = 6
 
-priv const FACT_PAGE: u64 = 256
-
-// The UTF-8 length of each string a row carries, zero when absent. A file has
-// only its path as `name`. An import adds its specifier as `qualifier`, its
-// target path as `detail` and its one-based file as `slot`. Its own path is
-// charged from the file. A file says whether indexing admitted it.
+// The UTF-8 bytes of the strings that a row carries. A file has only its path,
+// and says whether indexing admitted it. An import names its one-based file.
+// The path of a symbol or an import is charged from its file.
 @derive(Copy)
 priv struct FactObservation {
-    slot: u64
-    name: u64
-    qualifier: u64
-    detail: u64
-    target: u64
+    text: u64
+    file: u64
     admitted: bool
 }
 
-priv fn observed_text(row: FactObservation) -> u64 {
-    row.name + row.qualifier + row.detail + row.target
-}
-
-@derive(Copy)
-priv struct FactShape {
-    files: u64
-    symbols: u64
-    relations: u64
-    references: u64
-    imports: u64
-}
-
-// One call to the provider. A measurement fills the lent rows and a render
-// receives the chosen ordinals.
+// One call to the provider, which fails once the read is refused. A measurement
+// fills the lent rows and a render receives the chosen ordinals.
 @derive(Copy)
 priv enum FactCall {
     Check
@@ -51,146 +32,127 @@ priv enum FactCall {
 }
 
 priv fn fact_pages(count: u64) -> u64 {
-    count / FACT_PAGE + if count % FACT_PAGE == 0 { 0 } else { 1 }
+    count / RECORD_PAGE + if count % RECORD_PAGE == 0 { 0 } else { 1 }
 }
 
-priv fn check_facts(provider: (FactCall, mut [FactObservation], [u64]) -> u32) -> u32 {
+priv fn check_facts(provider: (FactCall, mut [FactObservation], [u64]) -> () fails E) fails E {
     let none = Vec.new<FactObservation>()
-    provider(.Check, mut none, [])
+    provider(.Check, mut none, [])?
 }
 
-// The rows observed for one page, or none once the read is refused.
+// Fill one page of rows and return how many it holds.
 priv fn observe_facts(kind: u32, page: u64, count: u64, mut rows: [FactObservation],
-                      provider: (FactCall, mut [FactObservation], [u64]) -> u32) -> Option<u64> {
-    let start = page * FACT_PAGE
-    let len = std.num.min(count - start, FACT_PAGE)
-    if check_facts(provider) == 0 || provider(.Measure { kind: kind, start: start }, mut rows[0..len], []) != 1 {
-        return .None
-    }
-    .Some(len)
+                      provider: (FactCall, mut [FactObservation], [u64]) -> () fails E) -> u64 fails E {
+    let start = page * RECORD_PAGE
+    let len = std.num.min(count - start, RECORD_PAGE)
+    check_facts(provider)?
+    provider(.Measure { kind, start }, mut rows[0..len], [])?
+    len
 }
 
 priv fn deliver_facts(kind: u32, ordinals: [u64],
-                      provider: (FactCall, mut [FactObservation], [u64]) -> u32) -> bool {
+                      provider: (FactCall, mut [FactObservation], [u64]) -> () fails E) fails E {
     let none = Vec.new<FactObservation>()
-    ordinals.len() == 0 || provider(.Emit(kind), mut none, ordinals) == 1
+    if ordinals.len() != 0 { provider(.Emit(kind), mut none, ordinals)? }
 }
 
 // Symbols, relations and references keep their sealed order.
-priv fn deliver_selected(kind: u32, selection: u32, evidence: [u64], anchors: [Anchor], fits: [u8],
-                         provider: (FactCall, mut [FactObservation], [u64]) -> u32) -> bool {
-    let count = if selection == 1 { anchors.len() } else { evidence.len() }
-    let page = Vec.filled(FACT_PAGE, 0u8)
+priv fn deliver_selected(kind: u32, evidence: [u64], anchors: [Anchor], fits: [u8],
+                         provider: (FactCall, mut [FactObservation], [u64]) -> () fails E) fails { Stop, E } {
+    let count = if kind == FACT_SYMBOLS { anchors.len() } else { evidence.len() }
     for p in 0..fact_pages(count) {
-        let start = p * FACT_PAGE
-        let len = std.num.min(count - start, FACT_PAGE)
-        if check_facts(provider) == 0 { return false }
-        let valid = if selection == 1 {
-            select_fact_rows(selection, [], anchors[start..start + len], fits, mut page[0..len])
-        } else {
-            select_fact_rows(selection, evidence[start..start + len], anchors, fits, mut page[0..len])
-        }
-        if !valid { return false }
+        let start = p * RECORD_PAGE
+        check_facts(provider)?
         let chosen = Vec.new<u64>()
-        for i in 0..len {
-            if page[i] == 1 { chosen.push(start + i) }
+        for i in start..start + std.num.min(count - start, RECORD_PAGE) {
+            let word = if kind == FACT_SYMBOLS { i + 1 } else { evidence[i] }
+            let .Some(shown) = fact_shown(kind, word, anchors, fits) else { fail Stop.Refused }
+            if shown { chosen.push(i) }
         }
-        if !deliver_facts(kind, chosen, provider) { return false }
+        deliver_facts(kind, chosen, provider)?
     }
-    true
 }
 
-// Every file is admitted or left out as a unit before any row is rendered.
-// False means the provider refused or the sealed evidence is inconsistent, and
-// the caller must discard whatever was rendered.
-priv fn transfer_facts(shape: FactShape, anchors: [Anchor], pairs: [u64], slots: [u64],
-                       provider: (FactCall, mut [FactObservation], [u64]) -> u32) -> bool {
-    if shape.symbols != anchors.len() || shape.relations != pairs.len() || shape.references != slots.len() {
-        return false
-    }
-    let page = Vec.filled(FACT_PAGE, FactObservation {
-        slot: 0, name: 0, qualifier: 0, detail: 0, target: 0, admitted: false
-    })
-    let files = Vec.filled(shape.files, FactInput {
+// Every file is admitted or left out as a unit before any row is rendered. A
+// failure means the provider refused or the sealed evidence is inconsistent,
+// and the caller must discard whatever was rendered.
+priv fn transfer_facts(file_count: u64, import_count: u64, anchors: [Anchor], pairs: [u64], slots: [u64],
+                       provider: (FactCall, mut [FactObservation], [u64]) -> () fails E) fails { Stop, E } {
+    let page = Vec.filled(RECORD_PAGE, FactObservation { text: 0, file: 0, admitted: false })
+    let files = Vec.filled(file_count, FactInput {
         text: 0, symbols: 0, references: 0, imports: 0, admitted: false
     })
-    let paths = Vec.filled(shape.files, 0u64)
-    for p in 0..fact_pages(shape.files) {
-        let .Some(len) = observe_facts(FACT_FILES, p, shape.files, mut page, provider) else { return false }
+    let paths = Vec.filled(file_count, 0u64)
+    for p in 0..fact_pages(file_count) {
+        let len = observe_facts(FACT_FILES, p, file_count, mut page, provider)?
         for i in 0..len {
-            let file = p * FACT_PAGE + i
-            paths[file] = observed_text(page[i])
-            files[file].text = paths[file]
+            let file = p * RECORD_PAGE + i
+            paths[file] = page[i].text
+            files[file].text = page[i].text
             files[file].admitted = page[i].admitted
         }
     }
-    for p in 0..fact_pages(shape.symbols) {
-        let .Some(len) = observe_facts(FACT_SYMBOLS, p, shape.symbols, mut page, provider) else { return false }
+    for p in 0..fact_pages(anchors.len()) {
+        let len = observe_facts(FACT_SYMBOLS, p, anchors.len(), mut page, provider)?
         for i in 0..len {
-            let .Some(file) = source_file(p * FACT_PAGE + i + 1, anchors, shape.files) else { return false }
             // Sealing gives every symbol a span, and with it a file.
-            if file == 0 { return false }
+            let file = source_file(p * RECORD_PAGE + i + 1, anchors, file_count) ?? 0
+            if file == 0 { fail Stop.Refused }
             files[file - 1].symbols += 1
-            files[file - 1].text += paths[file - 1] + observed_text(page[i])
+            files[file - 1].text += paths[file - 1] + page[i].text
         }
     }
-    for p in 0..fact_pages(shape.references) {
-        let .Some(len) = observe_facts(FACT_REFERENCES, p, shape.references, mut page, provider) else {
-            return false
-        }
+    for p in 0..fact_pages(slots.len()) {
+        let len = observe_facts(FACT_REFERENCES, p, slots.len(), mut page, provider)?
         for i in 0..len {
-            let slot = slots[p * FACT_PAGE + i]
+            let slot = slots[p * RECORD_PAGE + i]
             if slot == std.u64.MAX { continue }
-            let .Some(file) = source_file(slot, anchors, shape.files) else { return false }
+            let .Some(file) = source_file(slot, anchors, file_count) else { fail Stop.Refused }
             if file == 0 { continue }
             files[file - 1].references += 1
-            files[file - 1].text += observed_text(page[i])
+            files[file - 1].text += page[i].text
         }
     }
     let owners = Vec.new<u64>()
-    for p in 0..fact_pages(shape.imports) {
-        let .Some(len) = observe_facts(FACT_IMPORTS, p, shape.imports, mut page, provider) else {
-            return false
-        }
+    for p in 0..fact_pages(import_count) {
+        let len = observe_facts(FACT_IMPORTS, p, import_count, mut page, provider)?
         for i in 0..len {
-            let file = page[i].slot
-            if file == 0 || file > shape.files { return false }
+            let file = page[i].file
+            if file == 0 || file > file_count { fail Stop.Refused }
             files[file - 1].imports += 1
-            files[file - 1].text += paths[file - 1] + observed_text(page[i])
+            files[file - 1].text += paths[file - 1] + page[i].text
             owners.push(file)
         }
     }
 
-    let fits = Vec.filled(shape.files, 0u8)
-    if !plan_facts(files, pairs, anchors, mut fits, { => check_facts(provider) }) || check_facts(provider) == 0 {
-        return false
-    }
+    let fits = plan_facts(files, pairs, anchors, { => check_facts(provider)? })?
+    check_facts(provider)?
 
-    for p in 0..fact_pages(shape.files) {
-        let start = p * FACT_PAGE
-        if check_facts(provider) == 0 { return false }
+    for p in 0..fact_pages(file_count) {
+        let start = p * RECORD_PAGE
+        check_facts(provider)?
         let kept = Vec.new<u64>()
         let left = Vec.new<u64>()
-        for file in start..start + std.num.min(shape.files - start, FACT_PAGE) {
+        for file in start..start + std.num.min(file_count - start, RECORD_PAGE) {
             if fits[file] == 1 {
                 kept.push(file)
             } else if files[file].admitted {
                 left.push(file)
             }
         }
-        if !deliver_facts(FACT_FILES, kept, provider) || !deliver_facts(FACT_LEFT_OUT, left, provider) { return false }
+        deliver_facts(FACT_FILES, kept, provider)?
+        deliver_facts(FACT_LEFT_OUT, left, provider)?
     }
-    if !deliver_selected(FACT_SYMBOLS, 1, [], anchors, fits, provider) { return false }
-    if !deliver_selected(FACT_RELATIONS, 2, pairs, anchors, fits, provider) { return false }
-    if !deliver_selected(FACT_REFERENCES, 3, slots, anchors, fits, provider) { return false }
-    for p in 0..fact_pages(shape.imports) {
-        let start = p * FACT_PAGE
-        if check_facts(provider) == 0 { return false }
+    deliver_selected(FACT_SYMBOLS, [], anchors, fits, provider)?
+    deliver_selected(FACT_RELATIONS, pairs, anchors, fits, provider)?
+    deliver_selected(FACT_REFERENCES, slots, anchors, fits, provider)?
+    for p in 0..fact_pages(import_count) {
+        let start = p * RECORD_PAGE
+        check_facts(provider)?
         let chosen = Vec.new<u64>()
-        for i in start..start + std.num.min(shape.imports - start, FACT_PAGE) {
+        for i in start..start + std.num.min(import_count - start, RECORD_PAGE) {
             if fits[owners[i] - 1] == 1 { chosen.push(i) }
         }
-        if !deliver_facts(FACT_IMPORTS, chosen, provider) { return false }
+        deliver_facts(FACT_IMPORTS, chosen, provider)?
     }
-    true
 }

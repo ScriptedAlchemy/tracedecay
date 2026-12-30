@@ -2,7 +2,7 @@ namespace engine
 
 // Objective-C may repeatedly reduce the entire open block stack on a syntax
 // error. Check the limit before parsing, ignoring braces in comments and literals.
-priv fn td_objc_depth(source: [u8], max_depth: u64) -> u32 {
+priv fn objc_fits(source: [u8], max_depth: u64) -> bool {
     let at: u64 = 0
     let depth: u64 = 0
     while at < source.len() {
@@ -11,16 +11,8 @@ priv fn td_objc_depth(source: [u8], max_depth: u64) -> u32 {
         if byte == '/' && grammar_at(source, at) == '/' {
             at = grammar_line_end(source, at) + 1
         } else if byte == '/' && grammar_at(source, at) == '*' {
-            at += 1
-            while at < source.len() {
-                let part = source[at]
-                at += 1
-                if part == '*' && grammar_at(source, at) == '/' {
-                    at += 1
-                    break
-                }
-            }
-        } else if byte == '"' || byte == '\'' {
+            at = grammar_comment_end(source, at + 1)
+        } else if byte is '"' | '\'' {
             while at < source.len() {
                 let part = source[at]
                 at += 1
@@ -32,10 +24,10 @@ priv fn td_objc_depth(source: [u8], max_depth: u64) -> u32 {
             }
         } else if byte == '{' {
             depth += 1
-            if depth > max_depth { return 2 }
+            if depth > max_depth { return false }
         } else if byte == '}' && depth > 0 {
             depth -= 1
         }
     }
-    1
+    true
 }

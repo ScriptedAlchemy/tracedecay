@@ -9,6 +9,7 @@ use render::Rendered;
 use report::{Report, Row};
 use std::sync::Arc;
 
+use tracedecay_code_index::blood::Text;
 use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::is_test_marker;
 use tracedecay_code_index::production::{
@@ -18,7 +19,7 @@ use tracedecay_code_index::production::{
 use tracedecay_domain::{ChunkerRevision, CodeSnapshotV1, CommitId, SymbolOccurrenceId};
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
-use crate::accounts::{Account, HostedSource, account};
+use crate::accounts::{HostedSource, account};
 use crate::capture::{Capture, Inputs, Roster, capture};
 use crate::facts;
 use crate::selector::{Operation, Query};
@@ -355,7 +356,7 @@ impl Generation {
             .sealed
             .as_index()
             .and_then(|index| index.file(path).filter(|&file| index.admitted_file(file)));
-        facts::syntax(&self.prepared, indexed, control)
+        self.prepared.syntax(indexed, control)
     }
 
     pub(crate) fn select(&self, query: &Query<'_>, control: &Control) -> Result<Answer> {
@@ -377,13 +378,13 @@ impl Generation {
     pub(crate) fn account(
         &self,
         query: &Query<'_>,
-        sources: Vec<(String, String)>,
+        sources: &[(String, String)],
         root: &str,
-        others: &[&str],
-        hosted: Option<&[HostedSource<'_>]>,
+        others: &[Text],
+        hosted: Option<&[HostedSource]>,
         control: &Control,
     ) -> Result<Answer> {
-        let account = match self.sealed.as_index() {
+        match self.sealed.as_index() {
             Some(index) => account(
                 index,
                 &self.prepared,
@@ -393,12 +394,8 @@ impl Generation {
                 others,
                 hosted,
                 control,
-            )?,
-            None => Account {
-                truncated: true,
-                ..Account::default()
-            },
-        };
-        account.publish()
+            ),
+            None => Answer::vacant(Vacant::Account),
+        }
     }
 }

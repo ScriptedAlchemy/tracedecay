@@ -3,17 +3,12 @@ mod quickbasic_tests {
     use tracedecay_domain::*;
 
     include!("support/edges.rs");
-
-    fn extract_fixture() -> ExtractionResult {
-        let source = std::fs::read_to_string("../../tests/fixtures/sample.bi").unwrap();
-        let result = crate::extract("sample.bi", &source).result;
-        assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-        result
-    }
+    include!("support/fixtures.rs");
+    include!("support/names.rs");
 
     #[test]
     fn test_quickbasic_file_node() {
-        let result = extract_fixture();
+        let result = extract_fixture("sample.bi");
         let files: Vec<_> = result
             .nodes
             .iter()
@@ -25,19 +20,14 @@ mod quickbasic_tests {
 
     #[test]
     fn test_quickbasic_sub_functions() {
-        let result = extract_fixture();
-        let fns: Vec<&str> = result
-            .nodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::Function)
-            .map(|n| n.name.as_str())
-            .collect();
+        let result = extract_fixture("sample.bi");
+        let fns = names(&result, NodeKind::Function);
         assert_eq!(fns, ["InitSystem", "Shutdown", "GetStatus", "LogInit"]);
     }
 
     #[test]
     fn test_quickbasic_type_as_struct() {
-        let result = extract_fixture();
+        let result = extract_fixture("sample.bi");
         let structs: Vec<_> = result
             .nodes
             .iter()
@@ -49,7 +39,7 @@ mod quickbasic_tests {
 
     #[test]
     fn test_quickbasic_type_fields() {
-        let result = extract_fixture();
+        let result = extract_fixture("sample.bi");
         let fields: Vec<&str> = edge_pairs(&result, EdgeKind::Contains)
             .into_iter()
             .filter(|(parent, _)| *parent == "Config")
@@ -60,19 +50,14 @@ mod quickbasic_tests {
 
     #[test]
     fn test_quickbasic_const_nodes() {
-        let result = extract_fixture();
-        let consts: Vec<&str> = result
-            .nodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::Const)
-            .map(|n| n.name.as_str())
-            .collect();
+        let result = extract_fixture("sample.bi");
+        let consts = names(&result, NodeKind::Const);
         assert_eq!(consts, ["VERSION", "MAX_ITEMS"]);
     }
 
     #[test]
     fn test_quickbasic_call_sites() {
-        let result = extract_fixture();
+        let result = extract_fixture("sample.bi");
         let calls: Vec<_> = result
             .unresolved_refs
             .iter()
@@ -86,7 +71,7 @@ mod quickbasic_tests {
 
     #[test]
     fn test_quickbasic_contains_edges() {
-        let result = extract_fixture();
+        let result = extract_fixture("sample.bi");
         assert_eq!(
             edge_pairs(&result, EdgeKind::Contains),
             [

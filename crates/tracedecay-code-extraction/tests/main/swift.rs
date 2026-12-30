@@ -1,6 +1,7 @@
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
+include!("support/names.rs");
 
 #[test]
 fn test_swift_extract_imports() {
@@ -193,12 +194,7 @@ protocol Serializable {
     assert_eq!(ifaces[0].name, "Serializable");
 
     // Protocol functions should be methods.
-    let methods: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Method)
-        .map(|n| n.name.as_str())
-        .collect();
+    let methods = names(&result, NodeKind::Method);
     assert_eq!(methods, ["toJson", "toJsonString"]);
 }
 

@@ -33,15 +33,7 @@ test "assembled inputs reproduce the recorded fixture score" {
         let outputs = Vec.filled<f64>(5, 0.0)
         let millionths = Vec.filled<u32>(1, 0)
         let .Some(query) = inputs.query else { assert false; return }
-        let ranked = try {
-            rank_all(query, inputs.candidates, inputs.now,
-                { => 1 }, mut outputs, mut millionths)?
-            true
-        } catch {
-            RankError.InvalidInput => false,
-            RankError.Interrupted => false,
-        }
-        assert ranked
+        assert rank_status(query, inputs.candidates, inputs.now, { => 1 }, mut outputs, mut millionths) == 1
         assert outputs[0] == 0.8533974202512957
         assert outputs[1] == 0.9266987101256479
         assert outputs[2] == 0.5

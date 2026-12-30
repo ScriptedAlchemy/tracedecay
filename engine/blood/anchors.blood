@@ -27,7 +27,7 @@ priv struct SymbolInfo {
 
 // Every text is a span of the sealed generation or its captured sources, which
 // outlive the build. A zero address means the row has none.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct SealedFile {
     path: ReportText
     occurrence: ReportText
@@ -39,13 +39,13 @@ pub struct SealedFile {
     test_file: bool
 }
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct SealedCoverage {
     path: ReportText
     unread: bool
 }
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct SymbolLabel {
     simple: ReportText
     qualified: ReportText
@@ -54,7 +54,7 @@ pub struct SymbolLabel {
     test_callback: bool
 }
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct SealedSymbol {
     occurrence: ReportText
     label: SymbolLabel
@@ -63,7 +63,7 @@ pub struct SealedSymbol {
     marker: bool
 }
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct SealedSpan {
     file: ReportText
     start: u64
@@ -161,27 +161,13 @@ priv fn intern_occurrence(mut known: Occurrences, text: ReportText) -> Option<u6
 
 // A UTF-8 text has at most one UTF-16 unit per byte and at least one per
 // three bytes, so only lengths between those bounds need a count.
-priv fn utf16_fits(length: u64, limit: u64, byte: u64 -> u8) -> bool {
-    if length <= limit { return true }
-    if length > limit * 3 { return false }
-    let units = 0u64
-    for i in 0..length {
-        let b = byte(i)
-        if b & 0xc0 != 0x80 { units += if b >= 0xf0 { 2u64 } else { 1u64 } }
-    }
-    units <= limit
-}
-
 priv fn name_fits(text: ReportText, limit: u64) -> bool needs { std.Unsafe } {
-    let bytes = std.ffi.Ptr.from_raw<u8>(text.address)
-    utf16_fits(text.length, limit, { at => bytes.read_at(at) })
+    text.length <= limit || (text.length <= limit * 3 && text_units(text) <= limit)
 }
 
 priv fn read_sealed_files(count: u64, read: (mut [SealedFile]) -> u64, check: () -> u32) -> Vec<SealedFile>
 fails { SealError } {
-    let none = absent_text()
-    let files = Vec.filled(count, SealedFile { path: none, occurrence: none, language: none, source: none,
-        rank: 0, matches: false, present: false, test_file: false })
+    let files = Vec.filled(count, SealedFile.default())
     let start = 0u64
     while start < count {
         if check() == 0 { fail .Interrupted }
@@ -196,7 +182,7 @@ fails { SealError } {
 // Snapshot files are in path order.
 priv fn exclude_unread(mut files: [SealedFile], read: (mut [SealedCoverage]) -> u64, check: () -> u32)
 needs { std.Unsafe } fails { SealError } {
-    let batch = [SealedCoverage { path: absent_text(), unread: false }; 128]
+    let batch = [SealedCoverage.default(); 128]
     loop {
         if check() == 0 { fail .Interrupted }
         let count = read(mut batch)
@@ -236,10 +222,8 @@ needs { std.Unsafe } fails { SealError } {
 priv fn read_symbols(count: u64, labels_at: u64, limited: bool, mut known: Occurrences, mut symbols: Vec<SymbolInfo>,
                      mut flags: Vec<u8>, read: (mut [SealedSymbol]) -> u64, check: () -> u32)
 needs { std.Unsafe } fails { SealError } {
-    let none = absent_text()
     let labels = std.ffi.MutPtr.from_raw<SymbolLabel>(labels_at)
-    let empty = SymbolLabel { simple: none, qualified: none, kind: none, start: 0, test_callback: false }
-    let batch = [SealedSymbol { occurrence: none, label: empty, span: 0, declaration: false, marker: false }; 128]
+    let batch = [SealedSymbol.default(); 128]
     loop {
         if check() == 0 { fail .Interrupted }
         let rows = read(mut batch)
@@ -270,7 +254,7 @@ priv fn place_symbols(files: [SealedFile], paths: Occurrences, address: u64,
                       read: (mut [SealedSpan]) -> u64, check: () -> u32)
 needs { std.Unsafe } fails { SealError } {
     let anchors = std.ffi.MutPtr.from_raw<Anchor>(address)
-    let batch = [SealedSpan { file: absent_text(), start: 0, end: 0 }; 128]
+    let batch = [SealedSpan.default(); 128]
     let id = 0u64
     loop {
         if check() == 0 { fail .Interrupted }

@@ -10,9 +10,9 @@
 // Provided by code that Rust still owns.
 extern void td_drop_generation(uint64_t index, uint64_t lease);
 extern uint64_t td_telemetry(void);
+extern uint32_t td_available_processors(void);
 
 extern void td_trim_allocator(void);
-extern uint64_t words_parallelism(void);
 
 enum { MAX_PATH_BYTES = 4096, MAX_NAME_BYTES = 1536, DIGEST_BYTES = 71 };
 // Numbered by requests.blood, engine.blood and lifecycle.blood.
@@ -47,7 +47,7 @@ struct Job {
 };
 
 static uint32_t signal_engine(uint64_t owner, uint32_t action) {
-  return td_signal_job(owner, action, (uint64_t)td_load_byte, (uint64_t)td_exchange_byte,
+  return td_signal_job(owner, action, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte,
                        (uint64_t)td_drop_generation, (uint64_t)td_trim_allocator);
 }
 
@@ -393,7 +393,7 @@ static bool read_account(Job *job) {
          sources(job, arguments[2], count, NULL, 0);
 }
 
-static bool work(uint64_t context, const engine_JobGrant *grant) {
+static bool work(uint64_t context, const JobGrant *grant) {
   Job *job = (Job *)context;
   if (job->method->entry(grant, &job->request, &job->answer)) return true;
   // An entry that trapped could not store why it failed.
@@ -403,9 +403,8 @@ static bool work(uint64_t context, const engine_JobGrant *grant) {
 
 static void run(void *data) {
   Job *job = data;
-  uint64_t processors = job->method->operation == DISCOVER ? words_parallelism() : 1;
-  job->status = td_execute(job->engine, job->method->operation, (uint32_t)processors, (uint64_t)job, (uint64_t)work,
-                           job->control, (uint64_t)td_load_byte, (uint64_t)td_exchange_byte, (uint64_t)td_drop_generation,
+  job->status = td_execute(job->engine, job->method->operation, td_available_processors(), (uint64_t)job, (uint64_t)work,
+                           job->control, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte, (uint64_t)td_drop_generation,
                            td_telemetry());
   if (!job->status) td_blood_ok(&job->failure);
   // glibc keeps the pages this job freed for later allocations. A failed build

@@ -31,20 +31,21 @@ typedef struct {
 typedef struct {
   engine_ReportText project, repository, worktree;
 } engine_EngineScope;
+typedef struct engine_AnswerValues engine_AnswerValues;
+#endif
+// Records that no Blood export names yet, so the header has no copy.
+// JobGrant is in engine.blood, HostedSource in account_files.blood.
 typedef struct {
   uint64_t scope, source, destination, control, load, telemetry;
   uint32_t workers;
-} engine_JobGrant;
-typedef struct engine_AnswerValues engine_AnswerValues;
-#endif
-// HostedSource in requests.blood, which no export names.
+} JobGrant;
 typedef struct {
   engine_ReportText path, bytes;
 } HostedSource;
 _Static_assert(sizeof(engine_RequestSelector) == 40, "selector layout");
 _Static_assert(sizeof(engine_EngineRequest) == 224, "request layout");
 _Static_assert(sizeof(engine_EngineScope) == 48, "scope layout");
-_Static_assert(sizeof(engine_JobGrant) == 56, "grant layout");
+_Static_assert(sizeof(JobGrant) == 56, "grant layout");
 
 extern bool td_scope_repository(const uint8_t *, size_t, uint8_t *, size_t);
 extern bool td_open_engine(const engine_EngineScope *, uint64_t *);
@@ -61,7 +62,7 @@ extern bool td_admit_text(uint32_t, const uint8_t *, size_t, uint64_t *);
 
 // One entry per method. It stores a tape in the last argument, its answer when
 // it returns true and its failure otherwise. A stopped entry stores nothing.
-typedef bool EngineEntry(const engine_JobGrant *, const engine_EngineRequest *, uint64_t *);
+typedef bool EngineEntry(const JobGrant *, const engine_EngineRequest *, uint64_t *);
 extern EngineEntry td_job_index, td_job_outline, td_job_names, td_job_impact, td_job_facts, td_job_syntax,
     td_job_select, td_job_reached, td_job_account;
 extern bool td_catalog(uint64_t *answer);

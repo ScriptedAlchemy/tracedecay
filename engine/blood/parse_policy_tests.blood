@@ -25,8 +25,8 @@ test "parse plans refuse Objective-C blocks past the limit" {
 
 test "Objective-C depth ignores extra closers and resumes after an open string" {
     let source = std.bytes.of_str("} } { {/* { **/ // {\n'{' \"\\\"{\\\n{\" }{")
-    assert td_objc_depth(source, 2) == 1
-    assert td_objc_depth(std.bytes.of_str("{ {\"unterminated\n{"), 2) == 2
+    assert objc_fits(source, 2)
+    assert !objc_fits(std.bytes.of_str("{ {\"unterminated\n{"), 2)
 }
 
 test "only cut or hidden source is reported beside the tree" {

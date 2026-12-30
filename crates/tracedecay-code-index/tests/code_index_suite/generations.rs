@@ -55,7 +55,7 @@ fn an_increment_extracts_only_new_and_edited_present_files() {
         .unwrap();
     let edited = (D.0, D.1, D.2, "pub fn delta_edited() -> u32 { 40 }\n");
     let mut next = request(&[A, B, C, edited]);
-    next.snapshot.files[2].disposition = SnapshotFileDispositionV1::Ignored;
+    next.snapshot.files[2].disposition = SnapshotFileDispositionV1::UnsupportedLanguage;
     let mut without_edit = next.clone();
     capture_only(&mut without_edit, &[A.1, B.1]);
     assert!(matches!(

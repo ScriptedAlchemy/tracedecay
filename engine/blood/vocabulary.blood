@@ -54,10 +54,8 @@ requires lex.count < ID_LIMIT && word.len() <= TEXT_LIMIT - lex.bytes
         lex.ends = ends
         lex.capacity = slots
     }
-    if word.len() != 0 {
-        let target = std.ffi.MutPtr.from_raw<u8>(lex.text)
-        for i in 0..word.len() { target.write_at(lex.bytes + i, word[i]) }
-    }
+    let target = std.ffi.MutPtr.from_raw<u8>(lex.text)
+    for i in 0..word.len() { target.write_at(lex.bytes + i, word[i]) }
     let id = lex.count
     let offsets = std.ffi.MutPtr.from_raw<u32>(lex.ends)
     offsets.write_at(id, end.to_u32())
@@ -80,7 +78,6 @@ requires id < lex.count
     let ends = std.ffi.Ptr.from_raw<u32>(lex.ends)
     let start = if id == 0 { 0u64 } else { ends.read_at(id - 1).to_u64() }
     if ends.read_at(id).to_u64() != start + word.len() { return false }
-    if word.len() == 0 { return true }
     let text = std.ffi.Ptr.from_raw<u8>(lex.text)
     for i in 0..word.len() {
         if text.read_at(start + i) != word[i] { return false }
@@ -128,14 +125,12 @@ ensures { id => id.to_u64() < lex.count }
         let slots = std.num.max(8u64, lex.slots * 2)
         let index = allocate(slots)
         if index == 0 { fail .Allocation }
-        if lex.slots != 0 {
-            let old = std.ffi.Ptr.from_raw<u64>(lex.index)
-            for i in 0..lex.slots {
-                let entry = old.read_at(i)
-                if entry != 0 { place_word(index, slots, entry) }
-            }
-            LexicalMemory.release(lex.index)
+        let old = std.ffi.Ptr.from_raw<u64>(lex.index)
+        for i in 0..lex.slots {
+            let entry = old.read_at(i)
+            if entry != 0 { place_word(index, slots, entry) }
         }
+        LexicalMemory.release(lex.index)
         lex.index = index
         lex.slots = slots
     }
@@ -156,7 +151,6 @@ priv fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 needs { std.Unsafe, Lex
 priv fn spellings(lex: Lexicon, count: u64, visit: (u64, mut [u8]) -> bool) -> bool
 needs { std.Unsafe } {
     if count > lex.count { return false }
-    if count == 0 { return true }
     let text = std.ffi.Ptr.from_raw<u8>(lex.text)
     let ends = std.ffi.Ptr.from_raw<u32>(lex.ends)
     let word = Vec.new<u8>()
@@ -294,15 +288,13 @@ needs { std.Unsafe } {
     if !valid_phrase(phrase, ends) { return 0 }
     with_vocabulary(handle, { mut lex =>
         let complete = spellings(lex, marks.len(), { i, mut word =>
-            for byte in word {
-                if byte < 128 { continue }
+            if std.bytes.is_ascii(word) {
+                for j in 0..word.len() { word[j] = std.text.ascii_lower(word[j]) }
+                marks[i] = name_mark(word, phrase, ends, filter_only)
+            } else {
                 let source = std.text.from_utf8_slice(word) catch { std.Malformed { .. } => return false }
-                let expanded = lowercase_word(source)
-                marks[i] = name_mark(std.bytes.of_str(expanded), phrase, ends, filter_only)
-                return true
+                marks[i] = name_mark(std.bytes.of_str(lowercase_word(source)), phrase, ends, filter_only)
             }
-            for j in 0..word.len() { word[j] = std.text.ascii_lower(word[j]) }
-            marks[i] = name_mark(word, phrase, ends, filter_only)
             true
         })
         if complete { 1 } else { 0 }

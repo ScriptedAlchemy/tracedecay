@@ -3,10 +3,9 @@
 
 use tracedecay_code_index::chunks::content_digest;
 use tracedecay_code_index::production::{CodeIndexBuildRequestV1, CodeIndexPublishedGenerationV1};
-use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
 
 use crate::production_orchestration::{ActiveControl, applying_owner};
-use crate::support::{capture_only, request};
+use crate::support::{callers_of, capture_only, request, symbol};
 
 const ROOT: &str = "pub mod consumer;\npub mod util;\npub mod other;\npub mod sibling;\n\
                     pub mod caller0;\npub mod caller1;\npub mod caller2;\npub mod caller3;\n";
@@ -49,36 +48,16 @@ fn tree_request(util: &str) -> CodeIndexBuildRequestV1 {
     request(&rows)
 }
 
-fn symbol(generation: &CodeIndexPublishedGenerationV1, name: &str) -> SymbolOccurrenceId {
-    let matches = generation
-        .symbols()
-        .symbols
-        .iter()
-        .filter(|symbol| symbol.qualified_name == name)
-        .map(|symbol| symbol.occurrence.clone())
-        .collect::<Vec<_>>();
-    assert_eq!(matches.len(), 1, "fixture must have exactly one {name}");
-    matches[0].clone()
-}
-
 fn assert_unrelated_calls(generation: &CodeIndexPublishedGenerationV1) {
-    let target = symbol(generation, "src/other.rs::new");
-    for n in 0..4 {
-        let caller = symbol(generation, &format!("src/caller{n}.rs::caller{n}"));
-        assert_eq!(
-            generation
-                .edges()
-                .iter()
-                .filter(|edge| {
-                    edge.from_occurrence == caller
-                        && edge.to_occurrence == target
-                        && edge.kind == RelationEdgeKindV1::Calls
-                })
-                .count(),
-            1,
-            "caller{n} must bind the unrelated file"
-        );
-    }
+    assert_eq!(
+        callers_of(generation, &symbol(generation, "src/other.rs::new")),
+        [
+            "src/caller0.rs::caller0",
+            "src/caller1.rs::caller1",
+            "src/caller2.rs::caller2",
+            "src/caller3.rs::caller3",
+        ]
+    );
 }
 
 #[test]

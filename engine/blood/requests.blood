@@ -11,14 +11,6 @@ pub struct RequestSelector {
     has_line: bool
 }
 
-// A file that the host read for this job. Without an address its bytes were
-// withheld.
-@repr(C) @derive(Copy)
-pub struct HostedSource {
-    path: ReportText
-    bytes: ReportText
-}
-
 @repr(C) @derive(Copy)
 pub struct EngineRequest {
     // The supplied sources, or 0 for a method that takes none.

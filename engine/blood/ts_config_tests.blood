@@ -10,13 +10,13 @@ test "TypeScript wildcard aliases substitute the matching segment and claim only
     modules.sources.insert("star*.ts", 3)
     modules.sources.insert("backup/lib/x.ts", 4)
     modules.sources.insert("backup/only.ts", 5)
-    assert ts_resolve_path(modules, "apps/web/main.ts", "@app/lib/x") == 0
-    assert ts_resolve_path(modules, "apps/web/main.ts", "@app/only") == 5
-    assert ts_resolve_path(modules, "main.ts", "@other/x") == TS_EXTERNAL
-    assert ts_resolve_path(modules, "main.ts", "@app/missing") == TS_UNRESOLVED
-    assert ts_resolve_path(modules, "main.ts", "ui/é.js") == 1
-    assert ts_resolve_path(modules, "main.ts", "ui/é") == TS_EXTERNAL
-    assert ts_resolve_path(modules, "main.ts", "literal") == 3
+    assert ts_resolve_path(modules, "apps/web/main.ts", "@app/lib/x") == .Some(0)
+    assert ts_resolve_path(modules, "apps/web/main.ts", "@app/only") == .Some(5)
+    assert ts_resolve_path(modules, "main.ts", "@other/x") == .None
+    assert ts_resolve_path(modules, "main.ts", "@app/missing") == .None
+    assert ts_resolve_path(modules, "main.ts", "ui/é.js") == .Some(1)
+    assert ts_resolve_path(modules, "main.ts", "ui/é") == .None
+    assert ts_resolve_path(modules, "main.ts", "literal") == .Some(3)
 }
 
 test "TypeScript merges sibling configs with file-local alias bases and the first bare import base" {
@@ -32,13 +32,13 @@ test "TypeScript merges sibling configs with file-local alias bases and the firs
     modules.sources.insert("lib/second.ts", 1)
     modules.sources.insert("app/main.ts", 2)
     modules.sources.insert("lib/first.ts", 3)
-    assert ts_resolve_path(modules, "app/deep/main.ts", "local") == 0
-    assert ts_resolve_path(modules, "app/deep/main.ts", "shared") == 1
-    assert ts_resolve_path(modules, "app/deep/main.ts", "entry") == 2
-    assert ts_resolve_path(modules, "app/deep/main.ts", "first") == 0
-    assert ts_resolve_path(modules, "app/deep/main.ts", "second") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "app/deep/main.ts", "local") == .Some(0)
+    assert ts_resolve_path(modules, "app/deep/main.ts", "shared") == .Some(1)
+    assert ts_resolve_path(modules, "app/deep/main.ts", "entry") == .Some(2)
+    assert ts_resolve_path(modules, "app/deep/main.ts", "first") == .Some(0)
+    assert ts_resolve_path(modules, "app/deep/main.ts", "second") == .None
     declare_manifest(mut modules, "app/deep", false, [])
-    assert ts_resolve_path(modules, "app/deep/main.ts", "local") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "app/deep/main.ts", "local") == .None
 }
 
 test "TypeScript follows relative extends depth first and terminates cycles for both lookups" {
@@ -59,10 +59,10 @@ test "TypeScript follows relative extends depth first and terminates cycles for 
     modules.sources.insert("right/api.ts", 1)
     modules.sources.insert("right/other.ts", 2)
     modules.sources.insert("app/pkg/api.ts", 3)
-    assert ts_resolve_path(modules, "app/main.ts", "alias") == 0
-    assert ts_resolve_path(modules, "app/main.ts", "api") == 0
-    assert ts_resolve_path(modules, "app/main.ts", "other") == 2
-    assert ts_resolve_path(modules, "app/main.ts", "absent") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "app/main.ts", "alias") == .Some(0)
+    assert ts_resolve_path(modules, "app/main.ts", "api") == .Some(0)
+    assert ts_resolve_path(modules, "app/main.ts", "other") == .Some(2)
+    assert ts_resolve_path(modules, "app/main.ts", "absent") == .None
 }
 
 test "TypeScript only rewrites output paths for a single config that emits JavaScript" {
@@ -70,14 +70,14 @@ test "TypeScript only rewrites output paths for a single config that emits JavaS
     modules.sources.insert("app/src/file.ts", 0)
     declare_manifest(mut modules, "app", false, [r#""compilerOptions": { "rootDir": "src" }"#])
     declare_manifest(mut modules, "app", false, [r#""compilerOptions": { "outDir": "dist" }"#])
-    assert ts_resolve_path(modules, "app/main.ts", "./dist/file.js") == TS_UNRESOLVED
+    assert ts_resolve_path(modules, "app/main.ts", "./dist/file.js") == .None
     for flag in ["noEmit", "emitDeclarationOnly"] {
         let options = "\"compilerOptions\": { \"rootDir\": \"src\", \"outDir\": \"dist\", \"$flag\": true }"
         declare_manifest(mut modules, "app", false, [options])
-        assert ts_resolve_path(modules, "app/main.ts", "./dist/file.js") == TS_UNRESOLVED
+        assert ts_resolve_path(modules, "app/main.ts", "./dist/file.js") == .None
     }
     declare_manifest(mut modules, "app", false, [
         r#""compilerOptions": { "rootDir": "src", "outDir": "dist", "noEmit": "true", "emitDeclarationOnly": false }"#,
     ])
-    assert ts_resolve_path(modules, "app/main.ts", "./dist/file.js") == 0
+    assert ts_resolve_path(modules, "app/main.ts", "./dist/file.js") == .Some(0)
 }

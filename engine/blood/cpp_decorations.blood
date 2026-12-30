@@ -89,7 +89,6 @@ needs { SyntaxWalkTree } {
 
 priv fn cpp_replace_keyword(mut output: [u8], token: TSNode, keyword: str)
 needs { SyntaxWalkTree } {
-    if output.len() == 0 { return }
     let start = cpp_start(token)
     for i in 0..keyword.len() { output[start + i] = keyword.byte(i) }
     grammar_blank(mut output, start + keyword.len(), cpp_end(token))

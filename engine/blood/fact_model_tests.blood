@@ -42,8 +42,7 @@ priv fn fact_plan_correct(state: u64) -> bool {
     let pairs = Vec.new<u64>()
     if edge12 { pairs.push(1u64 | (2u64 << 32)) }
     if edge21 { pairs.push(2u64 | (1u64 << 32)) }
-    let fits = [9u8; 2]
-    if !plan_facts(files, pairs, anchors, mut fits, { => 1 }) { return false }
+    let fits = plan_facts(files, pairs, anchors, { => () }) catch { Stop.Refused => return false }
     let both_anchors = anchor0 && anchor1
     let charge0 = if both_anchors && edge12 { 256 } else { 0 }
     let charge1 = if both_anchors && edge21 { 256 } else { 0 }
@@ -58,18 +57,17 @@ priv fn fact_plan_correct(state: u64) -> bool {
     // calculation. Missing anchors cannot contribute rows even if a file fits.
     let visible0 = keep0 && anchor0
     let visible1 = keep1 && anchor1
-    let rows = [9u8; 2]
-    if !select_fact_rows(1, [], anchors, fits, mut rows) { return false }
-    if (rows[0] == 1) != visible0 || (rows[1] == 1) != visible1 { return false }
-    if !select_fact_rows(2, pairs, anchors, fits, mut rows[0..pairs.len()]) { return false }
-    for i in 0..pairs.len() {
-        if (rows[i] == 1) != (visible0 && visible1) { return false }
+    if fact_shown(FACT_SYMBOLS, 1, anchors, fits) != .Some(visible0) { return false }
+    if fact_shown(FACT_SYMBOLS, 2, anchors, fits) != .Some(visible1) { return false }
+    for pair in pairs {
+        if fact_shown(FACT_RELATIONS, pair, anchors, fits) != .Some(visible0 && visible1) { return false }
     }
     let refs = [1u64, 2u64, std.u64.MAX, 0u64]
-    let unresolved = [9u8; 4]
-    if !select_fact_rows(3, refs, anchors, fits, mut unresolved) { return false }
-    (unresolved[0] == 1) == visible0 && (unresolved[1] == 1) == visible1 &&
-        unresolved[2] == 0 && unresolved[3] == 0
+    let unresolved = [visible0, visible1, false, false]
+    for i in 0..4 {
+        if fact_shown(FACT_REFERENCES, refs[i], anchors, fits) != .Some(unresolved[i]) { return false }
+    }
+    true
 }
 
 test "fact transfer charges anchored cross edges and fits by total and minimum" {

@@ -4,35 +4,24 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
 
-use tracedecay_code_index::production::{
-    CodeIndexProductionOwnerV1, CodeIndexPublishedGenerationV1,
-};
-use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
+use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
+use tracedecay_domain::RelationEdgeKindV1;
 
 use crate::{
-    cross_file_import_calls::{fixture_files, fixture_tree_request, publish_fixture_tree},
-    production_orchestration::{ActiveControl, config},
+    production_orchestration::{ActiveControl, applying_owner},
+    support::{endpoint, fixture_files, publish, symbol, tree_request},
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/go-satisfaction";
 
-fn published() -> Arc<CodeIndexPublishedGenerationV1> {
-    publish_fixture_tree(Path::new(FIXTURE_ROOT), "go-satisfaction")
+fn published() -> CodeIndexPublishedGenerationV1 {
+    publish(&fixture_files(Path::new(FIXTURE_ROOT)))
 }
 
 /// Every `Implements` edge as `(implementor, interface)` qualified names.
 fn implements(generation: &CodeIndexPublishedGenerationV1) -> BTreeSet<(String, String)> {
-    let name = |occurrence: &SymbolOccurrenceId| {
-        generation
-            .symbols()
-            .symbols
-            .iter()
-            .find(|symbol| &symbol.occurrence == occurrence)
-            .map(|symbol| symbol.qualified_name.clone())
-            .expect("edge endpoint is a published symbol")
-    };
+    let name = |occurrence| endpoint(generation, occurrence).qualified_name.clone();
     generation
         .edges()
         .iter()
@@ -47,14 +36,8 @@ fn edge(from: &str, to: &str) -> (String, String) {
 
 /// The types with an `Implements` edge to `interface`.
 fn implementors(generation: &CodeIndexPublishedGenerationV1, interface: &str) -> Vec<String> {
-    assert!(
-        generation
-            .symbols()
-            .symbols
-            .iter()
-            .any(|symbol| symbol.qualified_name == interface),
-        "missing symbol {interface}"
-    );
+    // A renamed fixture type must fail rather than report no implementor.
+    symbol(generation, interface);
     implements(generation)
         .into_iter()
         .filter(|(_, to)| to == interface)
@@ -65,51 +48,20 @@ fn implementors(generation: &CodeIndexPublishedGenerationV1, interface: &str) ->
 /// Publishes the fixture, then `edits` as one increment over it (a path
 /// absent from the fixture adds a file). Returns the increment and a cold
 /// publish of the same tree.
-fn increment(
-    tag: &str,
-    edits: &[(&str, &str)],
-) -> (
-    Arc<CodeIndexPublishedGenerationV1>,
-    Arc<CodeIndexPublishedGenerationV1>,
-) {
-    let paths = |files: &[(String, String)]| files.iter().map(|(path, _)| path.clone()).collect();
+fn increment(edits: &[(&str, &str)]) -> [CodeIndexPublishedGenerationV1; 2] {
     let mut files = fixture_files(Path::new(FIXTURE_ROOT));
-    let incremental = CodeIndexProductionOwnerV1::new(config()).unwrap();
-    let parent = incremental
-        .build(
-            fixture_tree_request(tag, 1, &files, &paths(&files)),
-            None,
-            &ActiveControl,
-        )
-        .expect("parent publishes");
-    let mut changed = BTreeSet::new();
+    let parent = publish(&files);
     for (path, source) in edits {
         match files.iter_mut().find(|(existing, _)| existing == path) {
             Some(file) => (*source).clone_into(&mut file.1),
             None => files.push(((*path).to_owned(), (*source).to_owned())),
         }
-        changed.insert((*path).to_owned());
     }
-    let child = Arc::new(
-        incremental
-            .build(
-                fixture_tree_request(tag, 2, &files, &changed),
-                Some(&parent),
-                &ActiveControl,
-            )
-            .expect("increment publishes"),
-    );
-    let cold = Arc::new(
-        CodeIndexProductionOwnerV1::new(config())
-            .unwrap()
-            .build(
-                fixture_tree_request(&format!("{tag}-cold"), 1, &files, &paths(&files)),
-                None,
-                &ActiveControl,
-            )
-            .expect("cold tree publishes"),
-    );
-    (child, cold)
+    let edited = edits.iter().map(|(path, _)| *path).collect::<Vec<_>>();
+    let child = applying_owner()
+        .build(tree_request(&files, &edited), Some(&parent), &ActiveControl)
+        .expect("increment publishes");
+    [child, publish(&files)]
 }
 
 #[test]
@@ -169,13 +121,10 @@ fn go_generic_interface_gains_no_implementor() {
 
 #[test]
 fn go_increment_editing_an_implementor_recomputes_satisfaction() {
-    let (child, cold) = increment(
-        "go-sat-edit",
-        &[(
-            "calc/wrong.go",
-            "package calc\n\ntype Wrong struct{}\n\nfunc (Wrong) Add(a, b int) int {\n\treturn a + b\n}\n",
-        )],
-    );
+    let [child, cold] = increment(&[(
+        "calc/wrong.go",
+        "package calc\n\ntype Wrong struct{}\n\nfunc (Wrong) Add(a, b int) int {\n\treturn a + b\n}\n",
+    )]);
     let edges = implements(&child);
     assert!(edges.contains(&edge("calc/wrong.go::Wrong", "calc/adder.go::Adder")));
     assert!(edges.contains(&edge("calc/simple.go::Simple", "calc/adder.go::Adder")));
@@ -188,10 +137,7 @@ fn go_increment_editing_an_implementor_recomputes_satisfaction() {
 
 #[test]
 fn go_increment_removing_a_method_drops_the_edge() {
-    let (child, cold) = increment(
-        "go-sat-remove",
-        &[("calc/simple.go", "package calc\n\ntype Simple struct{}\n")],
-    );
+    let [child, cold] = increment(&[("calc/simple.go", "package calc\n\ntype Simple struct{}\n")]);
     let edges = implements(&child);
     assert!(!edges.contains(&edge("calc/simple.go::Simple", "calc/adder.go::Adder")));
     assert!(edges.contains(&edge("shapes/box.go::Box", "shapes/shape.go::Shape")));
@@ -200,10 +146,7 @@ fn go_increment_removing_a_method_drops_the_edge() {
 
 #[test]
 fn go_increment_without_go_edits_carries_satisfaction_forward() {
-    let (child, cold) = increment(
-        "go-sat-carry",
-        &[("notes/note.ts", "export const note = 1;\n")],
-    );
+    let [child, cold] = increment(&[("notes/note.ts", "export const note = 1;\n")]);
     let edges = implements(&child);
     assert_eq!(edges, implements(&published()));
     assert_eq!(edges, implements(&cold));
@@ -214,19 +157,16 @@ fn go_increment_without_go_edits_carries_satisfaction_forward() {
 
 #[test]
 fn go_embedded_fields_and_aliases_promote_methods() {
-    let (child, cold) = increment(
-        "go-sat-promote",
-        &[
-            (
-                "calc/wrapped.go",
-                "package calc\n\ntype Wrapped struct {\n\tSimple\n}\n\ntype PtrWrapped struct {\n\t*Simple\n}\n\ntype Deep struct {\n\tWrapped\n}\n\ntype Same = Simple\n\ntype Failer interface {\n\tError() string\n}\n\ntype Failure struct {\n\terror\n}\n",
-            ),
-            (
-                "shapes/framed.go",
-                "package shapes\n\nimport \"example.com/sat/calc\"\n\ntype Framed struct {\n\tcalc.Simple\n}\n",
-            ),
-        ],
-    );
+    let [child, cold] = increment(&[
+        (
+            "calc/wrapped.go",
+            "package calc\n\ntype Wrapped struct {\n\tSimple\n}\n\ntype PtrWrapped struct {\n\t*Simple\n}\n\ntype Deep struct {\n\tWrapped\n}\n\ntype Same = Simple\n\ntype Failer interface {\n\tError() string\n}\n\ntype Failure struct {\n\terror\n}\n",
+        ),
+        (
+            "shapes/framed.go",
+            "package shapes\n\nimport \"example.com/sat/calc\"\n\ntype Framed struct {\n\tcalc.Simple\n}\n",
+        ),
+    ]);
     let edges = implements(&cold);
     for implementor in [
         "calc/wrapped.go::Wrapped",
@@ -249,13 +189,10 @@ fn go_embedded_fields_and_aliases_promote_methods() {
 
 #[test]
 fn go_struct_embedding_an_external_type_implements_nothing_through_it() {
-    let (child, cold) = increment(
-        "go-sat-external-embed",
-        &[(
-            "buf/buf.go",
-            "package buf\n\nimport \"bytes\"\n\ntype Writer interface {\n\tWrite(p []byte) (int, error)\n}\n\ntype Tagged interface {\n\tWrite(p []byte) (int, error)\n\ttag()\n}\n\ntype Buf struct {\n\tbytes.Buffer\n}\n\ntype Outer struct {\n\tBuf\n}\n\nfunc (Outer) tag() {}\n",
-        )],
-    );
+    let [child, cold] = increment(&[(
+        "buf/buf.go",
+        "package buf\n\nimport \"bytes\"\n\ntype Writer interface {\n\tWrite(p []byte) (int, error)\n}\n\ntype Tagged interface {\n\tWrite(p []byte) (int, error)\n\ttag()\n}\n\ntype Buf struct {\n\tbytes.Buffer\n}\n\ntype Outer struct {\n\tBuf\n}\n\nfunc (Outer) tag() {}\n",
+    )]);
     for generation in [&child, &cold] {
         let edges = implements(generation);
         assert!(
@@ -270,13 +207,10 @@ fn go_struct_embedding_an_external_type_implements_nothing_through_it() {
 
 #[test]
 fn go_promotion_follows_selector_depth_and_ambiguity() {
-    let (child, cold) = increment(
-        "go-sat-promote-depth",
-        &[(
-            "calc/depth.go",
-            "package calc\n\ntype Left struct {\n\t*Right\n\tSimple\n}\n\ntype Right struct {\n\t*Left\n}\n\ntype Shadowed struct {\n\tSimple\n}\n\nfunc (Shadowed) Add(a, b int64) int { return int(a + b) }\n\ntype Twin struct{}\n\nfunc (Twin) Add(x, y int) int { return x + y }\n\ntype Both struct {\n\tSimple\n\tTwin\n}\n\ntype Picked struct {\n\tBoth\n\tSimple\n}\n\ntype ViaA struct {\n\tSimple\n}\n\ntype ViaB struct {\n\tSimple\n}\n\ntype Diamond struct {\n\tViaA\n\tViaB\n}\n",
-        )],
-    );
+    let [child, cold] = increment(&[(
+        "calc/depth.go",
+        "package calc\n\ntype Left struct {\n\t*Right\n\tSimple\n}\n\ntype Right struct {\n\t*Left\n}\n\ntype Shadowed struct {\n\tSimple\n}\n\nfunc (Shadowed) Add(a, b int64) int { return int(a + b) }\n\ntype Twin struct{}\n\nfunc (Twin) Add(x, y int) int { return x + y }\n\ntype Both struct {\n\tSimple\n\tTwin\n}\n\ntype Picked struct {\n\tBoth\n\tSimple\n}\n\ntype ViaA struct {\n\tSimple\n}\n\ntype ViaB struct {\n\tSimple\n}\n\ntype Diamond struct {\n\tViaA\n\tViaB\n}\n",
+    )]);
     let edges = implements(&cold);
     for implementor in ["Left", "Right", "Twin", "Picked", "ViaA", "ViaB"] {
         assert!(
@@ -301,19 +235,16 @@ fn go_promotion_follows_selector_depth_and_ambiguity() {
 
 #[test]
 fn a_shared_embedded_interface_ties_only_at_equal_depth() {
-    let (child, cold) = increment(
-        "go-sat-interface-paths",
-        &[(
-            "calc/paths.go",
-            "package calc
+    let [child, cold] = increment(&[(
+        "calc/paths.go",
+        "package calc
 
 type LeftPath struct { Adder }
 type RightPath struct { Adder }
 type Tied struct { LeftPath; RightPath }
 type Direct struct { Adder; LeftPath }
 ",
-        )],
-    );
+    )]);
     let edges = implements(&cold);
     let reaches = |owner: &str| {
         edges.contains(&edge(
@@ -328,10 +259,7 @@ type Direct struct { Adder; LeftPath }
 
 #[test]
 fn go_empty_interface_gains_no_implementor() {
-    let (child, cold) = increment(
-        "go-sat-empty",
-        &[("calc/any.go", "package calc\n\ntype Any interface{}\n")],
-    );
+    let [child, cold] = increment(&[("calc/any.go", "package calc\n\ntype Any interface{}\n")]);
     for generation in [&child, &cold] {
         assert_eq!(
             implementors(generation, "calc/any.go::Any"),
@@ -343,13 +271,10 @@ fn go_empty_interface_gains_no_implementor() {
 
 #[test]
 fn go_external_test_package_shares_a_dir_but_not_unexported_methods() {
-    let (child, cold) = increment(
-        "go-sat-external-test",
-        &[(
-            "priv/priv_ext_test.go",
-            "package priv_test\n\ntype Fake struct{}\n\nfunc (Fake) mark() {}\n",
-        )],
-    );
+    let [child, cold] = increment(&[(
+        "priv/priv_ext_test.go",
+        "package priv_test\n\ntype Fake struct{}\n\nfunc (Fake) mark() {}\n",
+    )]);
     for generation in [&child, &cold] {
         let edges = implements(generation);
         assert!(
@@ -362,13 +287,10 @@ fn go_external_test_package_shares_a_dir_but_not_unexported_methods() {
 
 #[test]
 fn go_fields_hide_and_tie_promoted_methods() {
-    let (child, cold) = increment(
-        "go-sat-fields",
-        &[(
-            "calc/fielded.go",
-            "package calc\n\ntype Fielded struct {\n\tSimple\n\tAdd int\n}\n\ntype Inner struct {\n\tAdd int\n}\n\ntype FieldTie struct {\n\tInner\n\tSimple\n}\n\ntype Add struct{}\n\ntype ByEmbed struct {\n\tSimple\n\tAdd\n}\n\ntype Kept struct {\n\tSimple\n\tname string\n}\n",
-        )],
-    );
+    let [child, cold] = increment(&[(
+        "calc/fielded.go",
+        "package calc\n\ntype Fielded struct {\n\tSimple\n\tAdd int\n}\n\ntype Inner struct {\n\tAdd int\n}\n\ntype FieldTie struct {\n\tInner\n\tSimple\n}\n\ntype Add struct{}\n\ntype ByEmbed struct {\n\tSimple\n\tAdd\n}\n\ntype Kept struct {\n\tSimple\n\tname string\n}\n",
+    )]);
     let edges = implements(&cold);
     for implementor in ["Fielded", "FieldTie", "ByEmbed"] {
         assert!(
@@ -388,13 +310,10 @@ fn go_fields_hide_and_tie_promoted_methods() {
 
 #[test]
 fn go_external_embedding_makes_same_depth_promotions_uncertain() {
-    let (child, cold) = increment(
-        "go-sat-external-tie",
-        &[(
-            "shapes/mixed.go",
-            "package shapes\n\nimport (\n\t\"bytes\"\n\n\t\"example.com/sat/geom\"\n)\n\ntype Mixed struct {\n\tbytes.Buffer\n\tBox\n}\n\ntype Owned struct {\n\tbytes.Buffer\n}\n\nfunc (Owned) Bounds() geom.Rect { return geom.Rect{} }\n\nfunc (Owned) Name() string { return \"owned\" }\n",
-        )],
-    );
+    let [child, cold] = increment(&[(
+        "shapes/mixed.go",
+        "package shapes\n\nimport (\n\t\"bytes\"\n\n\t\"example.com/sat/geom\"\n)\n\ntype Mixed struct {\n\tbytes.Buffer\n\tBox\n}\n\ntype Owned struct {\n\tbytes.Buffer\n}\n\nfunc (Owned) Bounds() geom.Rect { return geom.Rect{} }\n\nfunc (Owned) Name() string { return \"owned\" }\n",
+    )]);
     for generation in [&child, &cold] {
         let edges = implements(generation);
         assert!(
@@ -410,13 +329,10 @@ fn go_external_embedding_makes_same_depth_promotions_uncertain() {
 
 #[test]
 fn go_generic_type_decides_methods_whose_signature_ignores_its_type_parameters() {
-    let (child, cold) = increment(
-        "go-sat-generic-fixed",
-        &[(
-            "gen/gen.go",
-            "package gen\n\ntype U int\n\ntype Namer interface {\n\tName() string\n}\n\ntype Getter interface {\n\tGet() U\n}\n\ntype Box[T any] struct{ v T }\n\nfunc (b *Box[T]) Name() string { return \"box\" }\n\ntype Cell[T any] struct{}\n\nfunc (c Cell[U]) Get() U {\n\tvar v U\n\treturn v\n}\n\ntype Labeler interface {\n\tLabel() string\n}\n\nfunc (c Cell[string]) Label() string {\n\tvar v string\n\treturn v\n}\n",
-        )],
-    );
+    let [child, cold] = increment(&[(
+        "gen/gen.go",
+        "package gen\n\ntype U int\n\ntype Namer interface {\n\tName() string\n}\n\ntype Getter interface {\n\tGet() U\n}\n\ntype Box[T any] struct{ v T }\n\nfunc (b *Box[T]) Name() string { return \"box\" }\n\ntype Cell[T any] struct{}\n\nfunc (c Cell[U]) Get() U {\n\tvar v U\n\treturn v\n}\n\ntype Labeler interface {\n\tLabel() string\n}\n\nfunc (c Cell[string]) Label() string {\n\tvar v string\n\treturn v\n}\n",
+    )]);
     for generation in [&child, &cold] {
         let edges = implements(generation);
         assert!(
@@ -436,13 +352,10 @@ fn go_generic_type_decides_methods_whose_signature_ignores_its_type_parameters()
 
 #[test]
 fn go_instantiated_generic_embedding_is_undecided_not_matched() {
-    let (child, cold) = increment(
-        "go-sat-generic-embed",
-        &[(
-            "cells/cells.go",
-            "package cells\n\ntype T int\n\ntype Getter interface {\n\tGet() T\n}\n\ntype Cell[T any] struct{}\n\nfunc (Cell[T]) Get() T {\n\tvar v T\n\treturn v\n}\n\ntype Strings struct {\n\tCell[string]\n}\n",
-        )],
-    );
+    let [child, cold] = increment(&[(
+        "cells/cells.go",
+        "package cells\n\ntype T int\n\ntype Getter interface {\n\tGet() T\n}\n\ntype Cell[T any] struct{}\n\nfunc (Cell[T]) Get() T {\n\tvar v T\n\treturn v\n}\n\ntype Strings struct {\n\tCell[string]\n}\n",
+    )]);
     for generation in [&child, &cold] {
         let edges = implements(generation);
         assert!(

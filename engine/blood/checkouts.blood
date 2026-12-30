@@ -1,7 +1,7 @@
 namespace engine
 
 // Root names and hosted versions follow their fixed headers in the same
-// allocation. Only the pin for a shared word block crosses back into Rust.
+// allocation. Only the pin for a shared word block crosses back into the host.
 @repr(C) @derive(Copy)
 priv struct WordRoot {
     next: u64
@@ -51,18 +51,16 @@ needs { IndexMemory, WordPins } {
 priv fn discard_root(address: u64, release: u64) -> u64
 needs { IndexMemory, WordPins, std.Unsafe } {
     let root = std.ffi.Ptr.from_raw<WordRoot>(address).read()
-    if root.slots != 0 {
-        let buckets = std.ffi.Ptr.from_raw<u64>(root.buckets)
-        for i in 0..root.slots {
-            let at = buckets.read_at(i)
-            while at != 0 {
-                let row = std.ffi.Ptr.from_raw<CachedFile>(at).read()
-                discard_file(at, row.pin, release)
-                at = row.next
-            }
+    let buckets = std.ffi.Ptr.from_raw<u64>(root.buckets)
+    for i in 0..root.slots {
+        let at = buckets.read_at(i)
+        while at != 0 {
+            let row = std.ffi.Ptr.from_raw<CachedFile>(at).read()
+            discard_file(at, row.pin, release)
+            at = row.next
         }
-        IndexMemory.release(root.buckets)
     }
+    IndexMemory.release(root.buckets)
     IndexMemory.release(address)
     root.next
 }
@@ -143,41 +141,42 @@ priv fn cached_file(head: u64, key: u64) -> u64 needs { std.Unsafe } {
 // Read only while the source workers are active. A missing hosted version
 // never proves freshness, even when both files contain the same bytes.
 @export("td_checkout_known")
-pub fn checkout_known(head: u64, key: u64, hosted: bool, version: [u8], size: u64, stamp: u64) -> bool {
+pub fn version_known(head: u64, key: u64, version: [u8]) -> bool {
     provide { std.Unsafe } {
         let at = cached_file(head, key)
         if at == 0 { return false }
         let row = std.ffi.Ptr.from_raw<CachedFile>(at).read()
-        if hosted {
-            return row.flags & 8 != 0 && row.length == version.len() &&
-                same_tail(at + std.mem.size_of<CachedFile>(), version)
-        }
-        row.flags & 4 != 0 && row.size == size && row.stamp == stamp
+        row.flags & 8 != 0 && row.length == version.len() &&
+            same_tail(at + std.mem.size_of<CachedFile>(), version)
     }
+}
+
+priv fn stamp_known(head: u64, key: u64, size: u64, stamp: u64) -> bool needs { std.Unsafe } {
+    let at = cached_file(head, key)
+    if at == 0 { return false }
+    let row = std.ffi.Ptr.from_raw<CachedFile>(at).read()
+    row.flags & 4 != 0 && row.size == size && row.stamp == stamp
 }
 
 priv fn grow_files(mut root: WordRoot) -> bool
 needs { IndexMemory, std.Unsafe } {
     if root.count < root.slots { return true }
     let slots = std.num.max(8u64, root.slots * 2)
-    if slots > std.i64.MAX.to_u64() / 8 { return false }
     let address = IndexMemory.zeroed(slots, 8)
     if address == 0 { return false }
     let target = std.ffi.MutPtr.from_raw<u64>(address)
-    if root.slots != 0 {
-        let old = std.ffi.Ptr.from_raw<u64>(root.buckets)
-        for i in 0..root.slots {
-            let at = old.read_at(i)
-            while at != 0 {
-                let row = std.ffi.Ptr.from_raw<CachedFile>(at).read()
-                let bucket = row.key % slots
-                std.ffi.MutPtr.from_raw<u64>(at).write(target.read_at(bucket))
-                target.write_at(bucket, at)
-                at = row.next
-            }
+    let old = std.ffi.Ptr.from_raw<u64>(root.buckets)
+    for i in 0..root.slots {
+        let at = old.read_at(i)
+        while at != 0 {
+            let row = std.ffi.Ptr.from_raw<CachedFile>(at).read()
+            let bucket = row.key % slots
+            std.ffi.MutPtr.from_raw<u64>(at).write(target.read_at(bucket))
+            target.write_at(bucket, at)
+            at = row.next
         }
-        IndexMemory.release(root.buckets)
     }
+    IndexMemory.release(root.buckets)
     root.bytes += (slots - root.slots) * 8
     root.slots = slots
     root.buckets = address
@@ -229,25 +228,56 @@ needs { IndexMemory, WordPins, std.Unsafe } {
     true
 }
 
-// Three words for each file: its kind, its size and its pin. Only the completed
-// prefix of this refresh may reset the age of a row. The rest stays zero.
-priv fn view_files(head: u64, keys: [u64], checked: u64) -> Vec<u64> needs { std.Unsafe } {
-    let rows = Vec.with_capacity<u64>(keys.len() * 3)
+priv struct WordListing {
+    sizes: Vec<u32>
+    left_out: Vec<u32>
+    data: Vec<u32>
+    links: Vec<u32>
+    pins: Vec<u64>
+    pending: u64
+}
+
+priv fn empty_listing() -> WordListing {
+    WordListing {
+        sizes: Vec.new(), left_out: Vec.new(), data: Vec.new(), links: Vec.new(),
+        pins: Vec.new(), pending: 0
+    }
+}
+
+// A file that was never reached is pending. One that was reached without a
+// pin is left out of the answers.
+priv fn list_row(mut listing: WordListing, reached: Option<CachedFile>) {
+    let at = listing.pins.len().to_u32()
+    let .Some(file) = reached else {
+        listing.pending += 1
+        listing.pins.push(0)
+        listing.sizes.push(0)
+        return
+    }
+    let kind = file.flags & 3
+    if kind == 1 { listing.data.push(at) }
+    if kind == 2 { listing.links.push(at) }
+    if file.pin == 0 { listing.left_out.push(at) }
+    listing.pins.push(file.pin)
+    listing.sizes.push(std.num.min(file.size, std.u32.MAX.to_u64()).to_u32())
+}
+
+// Only the completed prefix of this refresh may reset the age of a row.
+priv fn list_files(head: u64, keys: [u64], checked: u64) -> WordListing needs { std.Unsafe } {
+    let listing = empty_listing()
     for i in 0..keys.len() {
         let at = if i < checked { cached_file(head, keys[i]) } else { 0u64 }
         if at == 0 {
-            for _ in 0..3 { rows.push(0) }
+            list_row(mut listing, .None)
             continue
         }
         let file = std.ffi.MutPtr.from_raw<CachedFile>(at)
         let row = file.read()
         row.age = 0
         file.write(row)
-        rows.push(1 + (row.flags & 3))
-        rows.push(row.size)
-        rows.push(row.pin)
+        list_row(mut listing, .Some(row))
     }
-    rows
+    listing
 }
 
 // Zero marks a file used in this refresh. One marks the start of the next

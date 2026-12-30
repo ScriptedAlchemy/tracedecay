@@ -19,7 +19,7 @@ impl verify.Model<u64, u64> for PlaceOrders {
             starts.push(code % 3)
             code = code / 3
         }
-        let valid = locate_places(std.num.min(starts.len(), 2u64), [10u8, 10u8], false, mut sites, { => 1 })
+        let valid = locate_places(std.num.min(starts.len(), 2u64), [10u8, 10u8], false, mut sites, { => true })
         for i in 0..starts.len() {
             let rank = 0u64
             for j in 0..starts.len() {
@@ -35,9 +35,9 @@ test "accounting preserves source order and ties when the file overflows" {
     let space = verify.spec<PlaceOrders, u64, u64>(PlaceOrders {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 40
     let sites = [OpenSite { start: 1, name: 0, line: 9, form: 0 }; 1]
-    assert locate_places(1, [10u8], true, mut sites, { => 1 }) && sites[0].line == 0
+    assert locate_places(1, [10u8], true, mut sites, { => true }) && sites[0].line == 0
     sites[0].start = 2
-    assert !locate_places(1, [10u8], false, mut sites, { => 1 })
+    assert !locate_places(1, [10u8], false, mut sites, { => true })
 }
 
 test "a use cannot explain a missing call and a renamed import stays visible" {
@@ -70,6 +70,6 @@ test "a stopped line scan never assigns a partial line number" {
     let text = [10u8; 3072]
     let sites = [OpenSite { start: 3072, name: 0, line: 0, form: 0 }; 1]
     let checks = 0u64
-    assert !locate_places(1, text, false, mut sites, { => checks += 1; if checks == 1 { 1 } else { 0 } })
+    assert !locate_places(1, text, false, mut sites, { => checks += 1; checks == 1 })
     assert checks == 2 && sites[0].line == 0
 }

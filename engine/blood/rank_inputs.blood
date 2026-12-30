@@ -212,6 +212,18 @@ pub fn rank_inputs_commit(handle: u64) -> u32 {
     }) ?? .Misuse)
 }
 
+// One ranked every candidate, two was interrupted and three refused the outputs.
+priv fn rank_status(query: RankText, candidates: [RankCandidate], now: f64, check: () -> u32,
+                    mut outputs: [f64], mut millionths: [u32]) -> u32 needs { Math } {
+    try {
+        rank_all(query, candidates, now, check, mut outputs, mut millionths)?
+        1
+    } catch {
+        RankError.InvalidInput => 3,
+        RankError.Interrupted => 2,
+    }
+}
+
 @export("td_rank_inputs_run")
 pub fn run_rank_inputs(handle: u64, context: u64, check: u64, mut outputs: [f64],
                        mut millionths: [u32]) -> u32 {
@@ -221,14 +233,8 @@ pub fn run_rank_inputs(handle: u64, context: u64, check: u64, mut outputs: [f64]
     if check == 0 { return 0 }
     provide { std.Unsafe } {
         provide { Math, RankControl } {
-            try {
-                rank_all(query, inputs.candidates, inputs.now, { => RankControl.check(check, context) },
-                    mut outputs, mut millionths)?
-                1
-            } catch {
-                RankError.InvalidInput => 3,
-                RankError.Interrupted => 2,
-            }
+            rank_status(query, inputs.candidates, inputs.now, { => RankControl.check(check, context) },
+                mut outputs, mut millionths)
         }
     }
 }

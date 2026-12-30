@@ -4,49 +4,48 @@ namespace engine
 // return before each bare line feed. The caller allocates the exact size and
 // falls back to disk unless the result matches it.
 @export("td_checkout_bytes")
-pub fn checkout_bytes(input: [u8], mut output: [u8]) -> u32 {
+pub fn checkout_bytes(input: [u8], mut output: [u8]) -> bool {
     let at = 0u64
     let before = 0u8
     for byte in input {
         if byte == 10u8 && before != 13u8 {
-            if at >= output.len() { return 0 }
+            if at >= output.len() { return false }
             output[at] = 13u8
             at += 1
         }
-        if at >= output.len() { return 0 }
+        if at >= output.len() { return false }
         output[at] = byte
         at += 1
         before = byte
     }
-    if at != output.len() { return 0 }
-    1
+    at == output.len()
 }
 
 test "bare line feeds gain a carriage return and existing bytes survive" {
     let input = [97u8, 10, 98]
     let exact = [0u8; 4]
-    assert checkout_bytes(input, mut exact) == 1
+    assert checkout_bytes(input, mut exact)
     assert exact[0] == 97 && exact[1] == 13 && exact[2] == 10 && exact[3] == 98
     let under = [0u8; 3]
-    assert checkout_bytes(input, mut under) == 0
+    assert !checkout_bytes(input, mut under)
     let over = [0u8; 5]
-    assert checkout_bytes(input, mut over) == 0
+    assert !checkout_bytes(input, mut over)
 }
 
 test "carriage returns and non-ASCII bytes are preserved" {
     let input = [97u8, 13, 10, 98, 13, 99, 13, 13, 10, 195, 169, 10, 226, 130, 172]
     let exact = [0u8; 16]
-    assert checkout_bytes(input, mut exact) == 1
+    assert checkout_bytes(input, mut exact)
     let expected = [97u8, 13, 10, 98, 13, 99, 13, 13, 10, 195, 169, 13, 10, 226, 130, 172]
     for i in 0..16 { assert exact[i] == expected[i] }
     let trimmed = [0u8; 15]
-    assert checkout_bytes(input, mut trimmed) == 0
+    assert !checkout_bytes(input, mut trimmed)
 }
 
 test "empty input needs an empty output" {
     let input = Vec.new<u8>()
     let exact = Vec.new<u8>()
-    assert checkout_bytes(input, mut exact) == 1
+    assert checkout_bytes(input, mut exact)
     let over = [0u8; 1]
-    assert checkout_bytes(input, mut over) == 0
+    assert !checkout_bytes(input, mut over)
 }

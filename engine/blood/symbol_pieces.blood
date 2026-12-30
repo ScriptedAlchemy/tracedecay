@@ -18,12 +18,6 @@ priv struct SpanPiece {
 }
 
 @derive(Copy)
-priv struct PlanSpan {
-    start: u64
-    end: u64
-}
-
-@derive(Copy)
 priv struct PlanMember {
     parent: u64
     start: u64
@@ -44,122 +38,82 @@ priv fn snap_down(source: [u8], offset: u64) -> u64 {
     at
 }
 
-// The final window always reaches the region end.
+// The final window always reaches the region end. False means cancelled.
 priv fn emit_windows(source: [u8], start: u64, end: u64, symbol: u64, gap: bool,
-                     checkpoint: () -> u32, emit: (u64, u64, u64, bool) -> bool) -> u32 {
-    if start > end { return 0 }
-    if end - start <= MAX_PIECE_BYTES { return if emit(symbol, start, end, gap) { 1 } else { 0 } }
+                     check: () -> bool, mut pieces: Vec<SpanPiece>) -> bool {
+    if end - start <= MAX_PIECE_BYTES {
+        pieces.push(SpanPiece { symbol, start, end, gap })
+        return true
+    }
     let cursor = start
-    while cursor < end {
-        if checkpoint() == 0 { return 2 }
-        let raw_end = if end - cursor <= WINDOW_BYTES { end } else { cursor + WINDOW_BYTES }
+    loop {
+        if !check() { return false }
+        let raw_end = std.num.min(end, cursor + WINDOW_BYTES)
         let window_end = snap_down(source, raw_end)
         if window_end <= cursor { window_end = raw_end }
-        if !emit(symbol, cursor, window_end, gap) { return 0 }
-        if window_end >= end { return 1 }
+        pieces.push(SpanPiece { symbol, start: cursor, end: window_end, gap })
+        if window_end >= end { return true }
         let next = snap_down(source, cursor + WINDOW_BYTES - WINDOW_OVERLAP_BYTES)
         cursor = if next > cursor { next } else { window_end }
     }
-    1
 }
 
 // The line table stores the byte after each newline. A symbol may start on a
 // preceding attribute line or in the middle of a long line.
-priv fn signature_end(source: [u8], lines: [u64], start: u64, end: u64) -> u64 {
+priv fn signature_end(source: [u8], lines: [u32], start: u64, end: u64) -> u64 {
     let after = std.slice.partition_point(lines, { line => line <= start })
     let cap = start + std.num.min(end - start, MAX_PIECE_BYTES)
-    let stop = if after < lines.len() { std.num.min(cap, lines[after] - 1) } else { cap }
+    let stop = if after < lines.len() { std.num.min(cap, lines[after].to_u64() - 1) } else { cap }
     snap_down(source, stop)
 }
 
-// Emit each symbol's body then its first line, the text before the first
-// symbol, and the gaps. Folding depends on this order. Spans are pairs of byte
-// offsets, and parents are symbol ordinals or `u64.MAX`. An oversized symbol
-// with stable members splits where they start. 0 refuses input or an
-// emission, 1 succeeds, 2 cancels.
-priv fn plan_pieces(source: [u8], lines: [u64], spans: [u64], parents: [u64], stable_members: bool,
-                    checkpoint: () -> u32, emit: (u64, u64, u64, bool) -> bool) -> u32
-ensures { result => result <= 2 }
-{
-    if lines.len() == 0 || lines[0] != 0 || spans.len() % 2 != 0 || parents.len() != spans.len() / 2 { return 0 }
-    if checkpoint() == 0 { return 2 }
+// Add each symbol's body then its first line, the text before the first
+// symbol, and the gaps in source order. Folding depends on this order. The
+// symbols are in source order and there is at least one. An oversized symbol
+// with stable members splits where they start. False means cancelled.
+priv fn plan_pieces(source: [u8], lines: [u32], symbols: [FileSymbol], stable_members: bool,
+                    check: () -> bool, mut pieces: Vec<SpanPiece>) -> bool {
     let none = std.u64.MAX
-    let count = parents.len()
-    let first_symbol = source.len()
-    let ordered = true
-    let previous = 0u64
-    for i in 0..count {
-        let start = spans[i * 2]
-        let end = spans[i * 2 + 1]
-        if i > 0 && i % 1024 == 0 && checkpoint() == 0 { return 2 }
-        if start >= end || !char_boundary(source, start) || !char_boundary(source, end) { return 0 }
-        if parents[i] != none && parents[i] >= count { return 0 }
-        if start < first_symbol { first_symbol = start }
-        if start < previous { ordered = false }
-        previous = start
-    }
-
-    // The cursor consumes each parent's sorted members once, in symbol order.
+    let count = symbols.len()
+    // The cursor consumes each parent's members once, in symbol order.
     let members = Vec.new<PlanMember>()
     if stable_members {
         for i in 0..count {
-            if i > 0 && i % 1024 == 0 && checkpoint() == 0 { return 2 }
-            let parent = parents[i]
-            if parent != none && spans[parent * 2 + 1] - spans[parent * 2] > MAX_PIECE_BYTES {
-                members.push(PlanMember { parent, start: spans[i * 2] })
+            if i % 1024 == 0 && !check() { return false }
+            let .Some(parent) = symbols[i].parent else { continue }
+            let around = symbols[parent.to_u64()]
+            if around.end - around.start > MAX_PIECE_BYTES {
+                members.push(PlanMember { parent: parent.to_u64(), start: symbols[i].start })
             }
         }
-        members.sort_by { a, b =>
-            if a.parent != b.parent { a.parent.cmp(b.parent) } else { a.start.cmp(b.start) }
-        }
+        members.sort_by { a, b => a.parent.cmp(b.parent) }
     }
     let member = 0u64
     for symbol in 0..count {
-        if symbol % 64 == 0 && checkpoint() == 0 { return 2 }
-        let start = spans[symbol * 2]
-        let end = spans[symbol * 2 + 1]
+        if symbol % 64 == 0 && !check() { return false }
+        let start = symbols[symbol].start
+        let end = symbols[symbol].end
         let cursor = start
         while member < members.len() && members[member].parent <= symbol {
-            if member % 64 == 0 && checkpoint() == 0 { return 2 }
+            if member % 64 == 0 && !check() { return false }
             let point = members[member].start
             if members[member].parent == symbol && point > cursor && point < end {
-                let status = emit_windows(source, cursor, point, symbol, false, checkpoint, emit)
-                if status != 1 { return status }
+                if !emit_windows(source, cursor, point, symbol, false, check, mut pieces) { return false }
                 cursor = point
             }
             member += 1
         }
-        let status = emit_windows(source, cursor, end, symbol, false, checkpoint, emit)
-        if status != 1 { return status }
+        if !emit_windows(source, cursor, end, symbol, false, check, mut pieces) { return false }
         let stop = signature_end(source, lines, start, end)
-        if stop > start && !emit(symbol, start, stop, false) { return 0 }
+        if stop > start { pieces.push(SpanPiece { symbol, start, end: stop, gap: false }) }
     }
-    if count > 0 && first_symbol > 0 {
-        let status = emit_windows(source, 0, first_symbol, none, false, checkpoint, emit)
-        if status != 1 { return status }
-    }
-
-    if checkpoint() == 0 { return 2 }
-    let covered = Vec.with_capacity<PlanSpan>(count)
-    for i in 0..count { covered.push(PlanSpan { start: spans[i * 2], end: spans[i * 2 + 1] }) }
-    if !ordered {
-        covered.sort_by { a, b =>
-            if a.start != b.start { a.start.cmp(b.start) } else { a.end.cmp(b.end) }
-        }
-    }
-    let cursor = if count == 0 { 0u64 } else { first_symbol }
+    let cursor = symbols[0].start
+    if cursor > 0 && !emit_windows(source, 0, cursor, none, false, check, mut pieces) { return false }
     for i in 0..count {
-        if i % 64 == 0 && checkpoint() == 0 { return 2 }
-        let range = covered[i]
-        if range.start > cursor {
-            let status = emit_windows(source, cursor, range.start, none, true, checkpoint, emit)
-            if status != 1 { return status }
-        }
-        if range.end > cursor { cursor = range.end }
+        if i % 64 == 0 && !check() { return false }
+        if symbols[i].start > cursor &&
+           !emit_windows(source, cursor, symbols[i].start, none, true, check, mut pieces) { return false }
+        cursor = std.num.max(cursor, symbols[i].end)
     }
-    if cursor < source.len() {
-        let status = emit_windows(source, cursor, source.len(), none, true, checkpoint, emit)
-        if status != 1 { return status }
-    }
-    1
+    cursor == source.len() || emit_windows(source, cursor, source.len(), none, true, check, mut pieces)
 }

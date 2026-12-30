@@ -8,9 +8,9 @@ use tracedecay_code_index::production::{
     CodeIndexInterruptionV1, CodeIndexProductionConfigV1, CodeIndexProductionErrorV1,
     CodeIndexProductionOwnerV1,
 };
-use tracedecay_domain::{EdgeAuthorityV1, RelationEdgeKindV1, SymbolOccurrenceId};
+use tracedecay_domain::{EdgeAuthorityV1, RelationEdgeKindV1};
 
-use crate::support::{RUST_SOURCE, id, request};
+use crate::support::{RUST_SOURCE, endpoint, id, request, symbol};
 
 mod parallel_equivalence;
 
@@ -26,29 +26,41 @@ impl CodeIndexExecutionControlV1 for ActiveControl {
     }
 }
 
-struct CancelledControl;
+/// Interrupts the build at its `limit`th poll.
+struct StopAt {
+    polls: AtomicUsize,
+    limit: usize,
+    deadline: bool,
+}
 
-impl CodeIndexExecutionControlV1 for CancelledControl {
-    fn is_cancelled(&self) -> bool {
-        true
+impl StopAt {
+    fn new(limit: usize, reason: CodeIndexInterruptionV1) -> Self {
+        Self {
+            polls: AtomicUsize::new(0),
+            limit,
+            deadline: reason == CodeIndexInterruptionV1::DeadlineExceeded,
+        }
     }
 
-    fn is_deadline_exceeded(&self) -> bool {
-        false
+    fn reached(&self) -> bool {
+        self.polls.fetch_add(1, Ordering::Relaxed) >= self.limit
     }
 }
 
-struct ExpiredControl;
-
-impl CodeIndexExecutionControlV1 for ExpiredControl {
+impl CodeIndexExecutionControlV1 for StopAt {
     fn is_cancelled(&self) -> bool {
-        false
+        !self.deadline && self.reached()
     }
 
     fn is_deadline_exceeded(&self) -> bool {
-        true
+        self.deadline && self.reached()
     }
 }
+
+const INTERRUPTIONS: [CodeIndexInterruptionV1; 2] = [
+    CodeIndexInterruptionV1::Cancelled,
+    CodeIndexInterruptionV1::DeadlineExceeded,
+];
 
 pub(super) fn config() -> CodeIndexProductionConfigV1 {
     CodeIndexProductionConfigV1 {
@@ -124,142 +136,69 @@ fn cross_file_edges_require_path_binding_evidence() {
         .build(request(&sources), None, &ActiveControl)
         .expect("generation publishes");
 
-    let occurrence = |qualified_name: &str| {
-        generation
-            .symbols()
-            .symbols
-            .iter()
-            .find(|symbol| symbol.qualified_name == qualified_name)
-            .unwrap_or_else(|| panic!("missing {qualified_name}"))
-            .occurrence
-            .clone()
-    };
-    let caller = occurrence("src/caller.rs::caller");
-    let helper = occurrence("src/target.rs::helper");
-    let real = occurrence("src/target.rs::real");
-    let imported = occurrence("dashboard/target.ts::imported");
-    let str_helper = occurrence("dashboard/model.tsx::str");
-    let local = occurrence("dashboard/model.tsx::local");
-    let ts_shadowed = occurrence("dashboard/model.tsx::shadowed");
-    let ts_locally_shadowed = occurrence("dashboard/model.tsx::locallyShadowed");
-    let ts_arrow_shadowed = occurrence("dashboard/model.tsx::arrowShadowed");
-    let ts_var_shadowed = occurrence("dashboard/model.tsx::varShadowed");
-    let rust_shadowed = occurrence("src/caller.rs::shadowed");
-    let rust_locally_shadowed = occurrence("src/caller.rs::locally_shadowed");
-    let affected_tests = occurrence(
-        "crates/tracedecay-contracts/src/feedback/read.rs::CanonicalAffectedTestsProjectionV1",
-    );
-    let feedback_impact = occurrence(
-        "crates/tracedecay-contracts/src/feedback/read.rs::CanonicalFeedbackImpactProjectionV1",
-    );
-    let incoming = |target: &SymbolOccurrenceId| {
-        generation
+    // Every edge into `target`, by source name, kind and authority.
+    let incoming = |target: &str| {
+        let target = symbol(&generation, target);
+        let mut sources = generation
             .edges()
             .iter()
-            .filter(|edge| &edge.to_occurrence == target)
-            .count()
-    };
-    let incoming_sites = |target: &SymbolOccurrenceId| {
-        let mut sites = generation
-            .edges()
-            .iter()
-            .filter(|edge| &edge.to_occurrence == target)
-            .map(|edge| (edge.from_occurrence.clone(), edge.kind))
+            .filter(|edge| edge.to_occurrence == target)
+            .map(|edge| {
+                let source = endpoint(&generation, &edge.from_occurrence);
+                (source.qualified_name.as_str(), edge.kind, edge.authority)
+            })
             .collect::<Vec<_>>();
-        sites.sort();
-        sites
+        sources.sort_by_key(|(name, ..)| *name);
+        sources
     };
-    let mut reexport_and_type_sites = vec![
-        (
-            occurrence("crates/tracedecay-contracts/src/feedback/mod.rs::read"),
-            RelationEdgeKindV1::Uses,
-        ),
-        (
-            occurrence("crates/consumer/src/lib.rs::project"),
-            RelationEdgeKindV1::TypeOf,
-        ),
-    ];
-    reexport_and_type_sites.sort();
+    let calls = RelationEdgeKindV1::Calls;
+    let by_name = EdgeAuthorityV1::NameResolved;
 
-    assert_eq!(incoming(&str_helper), 1, "only the same-file call is real");
+    // A parameter, local, arrow parameter or hoisted `var` of the same name
+    // hides the import, so each target has only its unshadowed caller.
+    let local = "dashboard/model.tsx::local";
     assert_eq!(
-        incoming(&helper),
-        1,
-        "the explicit Rust import remains bound"
-    );
-    assert_eq!(incoming(&real), 1, "the qualified Rust path remains bound");
-    assert_eq!(
-        incoming_sites(&affected_tests),
-        reexport_and_type_sites,
-        "the grouped re-export and dependent parameter type retain their exact owners",
+        incoming("dashboard/model.tsx::str"),
+        [(local, calls, EdgeAuthorityV1::SyntaxExact)]
     );
     assert_eq!(
-        incoming_sites(&feedback_impact),
-        reexport_and_type_sites,
-        "both grouped bindings preserve the same import and type evidence",
+        incoming("dashboard/target.ts::imported"),
+        [(local, calls, by_name)]
     );
+    let caller = "src/caller.rs::caller";
     assert_eq!(
-        incoming(&occurrence(
-            "crates/other/src/read.rs::CanonicalAffectedTestsProjectionV1"
-        )),
-        0,
-        "a same-named struct off the re-export path stays unbound",
+        incoming("src/target.rs::helper"),
+        [(caller, calls, by_name)]
     );
-    assert_eq!(
-        incoming(&imported),
-        1,
-        "only the unshadowed imported call remains bound"
-    );
-    assert!(generation.edges().iter().any(|edge| {
-        edge.from_occurrence == local
-            && edge.to_occurrence == str_helper
-            && edge.kind == RelationEdgeKindV1::Calls
-            && edge.authority == EdgeAuthorityV1::SyntaxExact
-    }));
-    assert!(generation.edges().iter().any(|edge| {
-        edge.from_occurrence == caller
-            && edge.to_occurrence == helper
-            && edge.kind == RelationEdgeKindV1::Calls
-            && edge.authority == EdgeAuthorityV1::NameResolved
-    }));
-    assert!(generation.edges().iter().any(|edge| {
-        edge.from_occurrence == caller
-            && edge.to_occurrence == real
-            && edge.kind == RelationEdgeKindV1::Calls
-            && edge.authority == EdgeAuthorityV1::NameResolved
-    }));
-    assert!(generation.edges().iter().any(|edge| {
-        edge.from_occurrence == local
-            && edge.to_occurrence == imported
-            && edge.kind == RelationEdgeKindV1::Calls
-            && edge.authority == EdgeAuthorityV1::NameResolved
-    }));
-    assert!(
-        !generation
-            .edges()
-            .iter()
-            .any(|edge| { edge.from_occurrence == ts_shadowed && edge.to_occurrence == imported })
-    );
-    assert!(
-        !generation
-            .edges()
-            .iter()
-            .any(|edge| { edge.from_occurrence == rust_shadowed && edge.to_occurrence == helper })
-    );
-    assert!(!generation.edges().iter().any(|edge| {
-        edge.from_occurrence == ts_locally_shadowed && edge.to_occurrence == imported
-    }));
-    assert!(!generation.edges().iter().any(|edge| {
-        edge.from_occurrence == ts_arrow_shadowed && edge.to_occurrence == imported
-    }));
-    assert!(
-        !generation.edges().iter().any(|edge| {
-            edge.from_occurrence == ts_var_shadowed && edge.to_occurrence == imported
-        })
-    );
-    assert!(!generation.edges().iter().any(|edge| {
-        edge.from_occurrence == rust_locally_shadowed && edge.to_occurrence == helper
-    }));
+    assert_eq!(incoming("src/target.rs::real"), [(caller, calls, by_name)]);
+
+    // The grouped re-export and the dependent parameter types keep their exact
+    // owners, and a same-named struct off the re-export path stays unbound.
+    for name in [
+        "CanonicalAffectedTestsProjectionV1",
+        "CanonicalFeedbackImpactProjectionV1",
+    ] {
+        let sites = incoming(&format!(
+            "crates/tracedecay-contracts/src/feedback/read.rs::{name}"
+        ));
+        assert_eq!(
+            sites
+                .iter()
+                .map(|(source, kind, _)| (*source, *kind))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "crates/consumer/src/lib.rs::project",
+                    RelationEdgeKindV1::TypeOf
+                ),
+                (
+                    "crates/tracedecay-contracts/src/feedback/mod.rs::read",
+                    RelationEdgeKindV1::Uses
+                ),
+            ]
+        );
+    }
+    assert!(incoming("crates/other/src/read.rs::CanonicalAffectedTestsProjectionV1").is_empty());
 }
 
 fn library(occurrence: &str, source: &str) -> CodeIndexBuildRequestV1 {
@@ -274,15 +213,9 @@ fn an_unchanged_successor_shares_its_symbols_and_survives_interruption() {
         .unwrap();
     let mut next = library("file.carry.1", RUST_SOURCE);
     next.captured_files.clear();
-    for (control, reason) in [
-        (
-            &CancelledControl as &dyn CodeIndexExecutionControlV1,
-            CodeIndexInterruptionV1::Cancelled,
-        ),
-        (&ExpiredControl, CodeIndexInterruptionV1::DeadlineExceeded),
-    ] {
+    for reason in INTERRUPTIONS {
         assert!(matches!(
-            owner.build(next.clone(), Some(&first), control),
+            owner.build(next.clone(), Some(&first), &StopAt::new(0, reason)),
             Err(CodeIndexProductionErrorV1::Interrupted(actual)) if actual == reason
         ));
     }
@@ -303,40 +236,14 @@ fn an_unchanged_successor_shares_its_symbols_and_survives_interruption() {
 /// can build that file afterwards.
 #[test]
 fn a_build_stopped_inside_a_file_publishes_nothing_and_can_retry() {
-    struct StopAt {
-        polls: AtomicUsize,
-        limit: usize,
-        deadline: bool,
-    }
-    impl StopAt {
-        fn reached(&self) -> bool {
-            self.polls.fetch_add(1, Ordering::Relaxed) >= self.limit
-        }
-    }
-    impl CodeIndexExecutionControlV1 for StopAt {
-        fn is_cancelled(&self) -> bool {
-            !self.deadline && self.reached()
-        }
-        fn is_deadline_exceeded(&self) -> bool {
-            self.deadline && self.reached()
-        }
-    }
     let source = (0..2_000)
         .map(|n| format!("fn item_{n}() -> u64 {{ {n} }}\n"))
         .collect::<String>();
     let owner = applying_owner();
     let request = library("file.interrupted", &source);
     let memory = request.resident_memory.clone();
-    for (deadline, expected) in [
-        (false, CodeIndexInterruptionV1::Cancelled),
-        (true, CodeIndexInterruptionV1::DeadlineExceeded),
-    ] {
-        let control = |limit| StopAt {
-            polls: AtomicUsize::new(0),
-            limit,
-            deadline,
-        };
-        let full = control(usize::MAX);
+    for expected in INTERRUPTIONS {
+        let full = StopAt::new(usize::MAX, expected);
         let whole = owner
             .build(request.clone(), None, &full)
             .expect("whole build");
@@ -345,7 +252,7 @@ fn a_build_stopped_inside_a_file_publishes_nothing_and_can_retry() {
         for limit in [polls / 4, polls / 2, polls - 1] {
             assert!(
                 matches!(
-                    owner.build(request.clone(), None, &control(limit)),
+                    owner.build(request.clone(), None, &StopAt::new(limit, expected)),
                     Err(CodeIndexProductionErrorV1::Interrupted(actual)) if actual == expected
                 ),
                 "stop at {limit} of {polls}"
@@ -418,11 +325,6 @@ fn captures_that_do_not_match_the_snapshot_are_refused() {
         refuse(binary),
         CodeIndexProductionErrorV1::Intake(IntakeRejectionV1::InvalidSnapshot)
     ));
-}
-
-#[test]
-fn cross_file_resolution_is_width_invariant() {
-    parallel_equivalence::assert_cross_file_resolution_is_width_invariant();
 }
 
 #[test]

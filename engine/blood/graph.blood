@@ -45,14 +45,8 @@ priv struct Adjacency {
     ids: Vec<u64>
 }
 
-// The key scratch buffer dies before the first walk. Only the row directory
-// and its permutation of the original evidence IDs survive across walks.
-priv fn build_rows(count: u64, supply: (mut [u64]) -> u32, check: () -> u32) -> Option<Adjacency> {
-    let keys = Vec.filled(count, 0u64)
-    if count != 0 && supply(mut keys) != 1 { return .None }
-    index_rows(keys, check)
-}
-
+// Only the row directory and its permutation of the original evidence IDs
+// survive across walks.
 priv fn index_rows(keys: [u64], check: () -> u32) -> Option<Adjacency> {
     let count = keys.len()
     let base = if count == 0 { 0u64 } else { keys[0] }

@@ -28,7 +28,7 @@ needs { std.Unsafe, LexicalMemory } {
         count += 1
         code = code / 3
     }
-    let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
+    let lex = empty_lexicon()
     let seen = Vec.new<u8>()
     let ok = true
     for position in 0..count {
@@ -66,9 +66,7 @@ needs { std.Unsafe, LexicalMemory } {
             if !present && lookup_word(lex, [other], 7) is .Some(_) { ok = false }
         }
     }
-    LexicalMemory.release(lex.text)
-    LexicalMemory.release(lex.ends)
-    LexicalMemory.release(lex.index)
+    release_lexicon(mut lex)
     ok
 }
 

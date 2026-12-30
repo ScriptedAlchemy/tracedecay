@@ -49,15 +49,14 @@ fn at_width<R>(
     read: impl FnOnce(&CodeIndexPublishedGenerationV1) -> R,
 ) -> R {
     parallelism::force_indexing_workers_for_test(width);
-
     let generation = applying_owner()
         .build(multi_file_request(file_count), None, &ActiveControl)
         .expect("equivalence generation publishes");
-
     let read = read(&generation);
     parallelism::clear_forced_indexing_workers_for_test();
     read
 }
+
 /// Every cross-file edge sealing bound, in the generation's own edge order.
 fn name_resolved_edges(generation: &CodeIndexPublishedGenerationV1) -> Vec<String> {
     generation
@@ -84,7 +83,8 @@ fn name_resolved_edges(generation: &CodeIndexPublishedGenerationV1) -> Vec<Strin
 /// must be identical at width 1 and at full machine width. The count is pinned
 /// so a fixture that stopped producing cross-file references cannot make this
 /// pass by comparing two empty vectors.
-pub(super) fn assert_cross_file_resolution_is_width_invariant() {
+#[test]
+fn cross_file_resolution_is_width_invariant() {
     const FILES: usize = 64;
 
     let sequential = at_width(1, FILES, name_resolved_edges);

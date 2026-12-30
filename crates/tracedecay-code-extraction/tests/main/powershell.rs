@@ -1,10 +1,10 @@
 use tracedecay_domain::*;
 
+include!("support/fixtures.rs");
+
 #[test]
 fn test_powershell_call_sites() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.ps1").unwrap();
-    let result = crate::extract("sample.ps1", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.ps1");
 
     let call_refs: Vec<_> = result
         .unresolved_refs

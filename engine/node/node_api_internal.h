@@ -78,8 +78,6 @@ bool words_host_register(napi_env env, napi_value exports);
 bool rank_host_register(napi_env env, napi_value exports);
 const void *td_node_values(void);
 const void *td_answer_values(void);
-uint32_t td_load_byte(uint64_t address);
-uint32_t td_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired);
 napi_status td_node_typed_array(napi_env, const void *, size_t, bool, napi_value *);
 napi_value td_node_error(napi_env env, const char *code, const char *message);
 void td_node_discard_promise(napi_env env, napi_deferred deferred);
@@ -118,6 +116,10 @@ bool td_element(napi_env env, napi_value array, uint32_t index, napi_value *valu
 uint64_t td_node_sources(napi_env env, napi_value files, uint32_t fresh, napi_value retained, uint32_t reused);
 // Does nothing for zero and for files that a job has taken.
 void td_release_inputs(uint64_t inputs);
+
+// Blood moves the one-byte state cells that threads share through these.
+uint32_t td_node_load_byte(uint64_t address);
+uint32_t td_node_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired);
 
 // Consumes request on every path. Only run executes on a worker. On the
 // owner thread convert returns 1 to resolve, 2 to reject, or 0 on failure.

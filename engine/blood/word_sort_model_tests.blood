@@ -54,7 +54,7 @@ priv fn word_stream_sorted_correct(state: u64) -> bool {
     let original = word_stream_encode(state)
     let sorted = Vec.new<u32>()
     for word in original { sorted.push(word) }
-    sort_words(mut sorted)
+    if !translate_words([0u32, 1, 2], mut sorted) { return false }
     if sorted.len() != 4 { return false }
     let original_counts = [0u64; 6]
     let sorted_counts = [0u64; 6]

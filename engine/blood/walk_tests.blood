@@ -1,63 +1,75 @@
 namespace engine
 
-// The graph contains three symbols in a chain and a file at the same
-// ordinal as the first symbol. Vary all attribution subsets and cut states.
-priv fn report_case(kind: Report, bits: u64, cut: bool) -> bool {
+// Three symbols in a chain and a file at the same ordinal as the first symbol.
+priv fn found_chain() -> Map<u64, Discovery> {
     let seen = Map.new<u64, Discovery>()
     seen.insert(0, Discovery { parent: 0, edge: std.u64.MAX, hops: 0 })
     seen.insert(1, Discovery { parent: 0, edge: 17, hops: 1 })
     seen.insert(2, Discovery { parent: 0, edge: 23, hops: 1 })
     seen.insert(4, Discovery { parent: 2, edge: 29, hops: 2 })
-    let q = WalkRequest { depth: 2, budget: 4, total: 1, stop: 0, incoming: true, follow_imports: false }
-    let empty = Vec.new<u64>()
-    let answer = report_walk(kind, q, seen, cut, [bits], empty, empty, { => 1 },
-        { truncated, count, visits, edges, paths, steps, direct =>
-            if truncated != cut || count != 4 || edges.len() != 0 || direct.len() != 0 { return 0 }
-            let v = 0u64
-            let p = 0u64
-            let s = 0u64
-            for id in 0..3 {
-                let marked = bits & (1u64 << id) != 0
-                if kind == .Reach || (kind == .Names && !cut && id < 2) {
-                    if v >= visits.len() || visits[v].key != id * 2 || visits[v].hops != id { return 0 }
-                    v += 1
-                }
-                if (kind == .Path && id == 0) || (kind == .Tests && marked && id > 0) {
-                    if p >= paths.len() || paths[p].key != id * 2 || paths[p].start != s || paths[p].end != s + id { return 0 }
-                    if id > 0 && steps[s] != 23 { return 0 }
-                    if id == 2 && steps[s + 1] != 29 { return 0 }
-                    s += id
-                    p += 1
-                }
-            }
-            if visits.len() == v && paths.len() == p && steps.len() == s { 1 } else { 0 }
-        })
-    answer == 1
+    seen
 }
 
-test "walk reports separate accounting, public reach and complete routes" {
-    for bits in 0..8 {
-        for cut in [false, true] {
-            for kind in [Report.Reach, Report.Names, Report.Tests, Report.Path] {
-                assert report_case(kind, bits, cut)
+test "every attributed test gets its complete route and a seed gets none" {
+    for bits in 0..8u64 {
+        let out = nothing_picked(9)
+        admit_group(0, [], found_chain(), [bits], { id => call_edge(if id == 29 { 4 } else { 2 }, if id == 29 { 2 } else { 0 }, id) },
+            one_file(3, 9), mut out)?
+        let tests = Vec.new<u64>()
+        for id in 1..3u64 { if bits & (1u64 << id) != 0 { tests.push(id * 2) } }
+        assert out.groups[0].tests == tests
+        assert out.relations.len() == (if bits & 4 != 0 { 2u64 } else if bits & 2 != 0 { 1u64 } else { 0u64 })
+    }
+    assert route_to(found_chain(), 0)?.len() == 0 && route_to(found_chain(), 1)? == [17u64]
+    assert route_to(found_chain(), 4)? == [23u64, 29]
+}
+
+test "a broken predecessor chain or an unknown node has no route" {
+    let seen = Map.new<u64, Discovery>()
+    seen.insert(2, Discovery { parent: 0, edge: 13, hops: 1 })
+    assert (try route_to(seen, 2)).is_err() && (try route_to(seen, 4)).is_err()
+}
+
+test "public reach keeps the boundary and names that explain uses do not" {
+    provide { std.Unsafe } {
+        provide { RecordCalls, TestHost } {
+            let names = [literal(c"a", 1), literal(c"b", 1), literal(c"c", 1)]
+            let view = SealedView { files: [FileEntry { rank: 0, admitted: 1 }],
+                declarations: [Declaration { id: 0, file: 0, start: 0, span: 1 }],
+                labels: [label_named(names[0]), label_named(names[1]), label_named(names[2])],
+                anchors: one_file(3, 9), pairs: [2u64 | (1u64 << 32), 3u64 | (2u64 << 32)], classes: [1u8, 1],
+                slots: [], tests: [], limited: false, imports: 0, records: checked_records(1) }
+            let plan = selection_plan(.Callers, 5, 2)
+            for boundary in [false, true] {
+                let reached = reach(boundary, plan, [window_named(names[0])], [], view)?
+                assert !reached.cut && reached.symbols.len() == (if boundary { 3u64 } else { 2u64 })
+                for i in 0..reached.symbols.len() {
+                    assert reached.symbols[i].id == i && reached.symbols[i].hops.to_u64() == i
+                }
             }
+            let refused = SealedView { records: checked_records(0), ..view }
+            let stopped: Option<Reached> = try reach(true, plan, [window_named(names[0])], [], refused)
+            assert stopped is .None
         }
     }
 }
 
-test "cancellation and broken predecessor chains withhold the entire report" {
-    let seen = Map.new<u64, Discovery>()
-    seen.insert(2, Discovery { parent: 0, edge: 13, hops: 1 })
-    let q = WalkRequest { depth: 1, budget: 2, total: 1, stop: 2, incoming: false, follow_imports: false }
-    let empty = Vec.new<u64>()
-    for cancel in [false, true] {
-        let called = false
-        let status = report_walk(if cancel { Report.Edges } else { Report.Path }, q, seen, false, empty, empty, empty,
-            { => if cancel { 0 } else { 1 } },
-            { _, _, _, _, _, _, _ =>
-                called = true
-                1
-            })
-        assert status == 0 && !called
+test "a walk that was cut names no use" {
+    provide { std.Unsafe } {
+        provide { RecordCalls, TestHost } {
+            let name = literal(c"many", 4)
+            let declarations = Vec.new<Declaration>()
+            for id in 0..(VISIT_LIMIT + 1).to_u32() { declarations.push(Declaration { id, file: 0, start: id, span: 1 }) }
+            let labels = Vec.filled(declarations.len(), label_named(name))
+            let view = SealedView { files: [FileEntry { rank: 0, admitted: 1 }], declarations, labels,
+                anchors: one_file(declarations.len(), std.u64.MAX), pairs: [], classes: [], slots: [], tests: [],
+                limited: false, imports: 0, records: checked_records(1) }
+            let plan = selection_plan(.Callers, 5, 2)
+            assert reach(true, plan, [window_named(name)], [], view)?.symbols.len() == VISIT_LIMIT
+            let visited = Vec.filled(VISIT_LIMIT, 7u64)
+            let result = AnswerResult { tape: 0, visited: 0, truncated: false }
+            follow_names(plan, [window_named(name)], [], view, mut visited, mut result)?
+            assert result.truncated && result.visited == 0 && visited[0] == 7
+        }
     }
 }

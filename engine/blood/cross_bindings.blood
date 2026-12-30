@@ -1,194 +1,63 @@
 namespace engine
 
-@derive(Copy)
-priv struct CrossTarget { file: u64, symbol: u64 }
-priv struct CrossFile {
-    original: u64
-    path: str
-    language: str
-    symbols: Vec<CrossSymbol>
-    imports: Vec<CrossImport>
-    package: Option<str>
-    binaries: Vec<str>
-    impl_members: Set<str>
-}
-priv struct CrossSymbol {
-    occurrence: str
-    name: str
-    qualified: str
-    kind: str
-    mask: u64
-    visible: bool
-    tuple: bool
-    alias: Option<str>
-    owner: Option<str>
-}
-priv struct CrossImport {
-    local: Option<str>
-    imported: Option<str>
-    specifier: str
-    relative: bool
-    glob: bool
-    forwarded: bool
-    space: u64
-    scope: u64
-    module: str
-}
-priv struct CrossIndex {
-    roots: CrossRoots
-    names: Map<str, Vec<CrossTarget>>
-}
-
 extern service CrossSink {
     @indirect priv fn emit(callback: u64, context: u64, source: u64, slot: u64, target: u64, symbol: u64) -> u32;
 }
 
-priv fn cross_add(mut names: Map<str, Vec<CrossTarget>>, name: str, target: CrossTarget) {
-    let old = names.remove(name)
-    let list = match move old { .Some(ids) => ids, .None => Vec.new<CrossTarget>() }
-    list.push(target)
-    names.insert(name.clone(), move list)
+// Emit each reference or Rust import that binds a declaration, by file and row
+// of both ends, in the order of files and rows.
+priv fn cross_batch(files: [Shared<StoredFile>], imports: bool, admit: u64 -> bool,
+                    send: (u64, u64, CrossTarget) -> bool) -> bool {
+    let .Some(languages) = cross_languages(files, imports, admit) else { return false }
+    if !languages.any({ id => id != CROSS_NONE }) { return true }
+    let .Some(bytes) = cross_index_bytes(files, languages, admit) else { return false }
+    if !admit(bytes) { return false }
+    let .Some(index) = cross_index(files, languages, admit) else { return false }
+    for id in 0..files.len() {
+        if languages[id] == CROSS_NONE { continue }
+        let ready = if imports { cross_file_imports(index, files, id, admit, { row, target => send(id, row, target) }) }
+                    else { cross_file_references(index, files, id, admit, { row, target => send(id, row, target) }) }
+        if !ready { return false }
+    }
+    true
 }
 
-priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
-                    send: (u64, u64, u64, u64) -> bool) -> u32 {
-    let bytes = binding_bytes(words.len(), 4)
-    let count = 0u64
-    let at = 0u64
-    let scratch = 0u64
-    let file_bytes = 0u64
-    for i in 0..facts.len() {
-        if i % 64 == 0 && !admit(0) { return 0 }
-        let row = facts[i]
-        if row.a < at || row.b < row.a || row.c < row.b || row.d < row.c || row.d > words.len() { return 0 }
-        if row.tag > 0 && count == 0 { return 0 }
-        match row.tag {
-            0 => {
-                count += 1
-                bytes = add_charge(bytes, std.mem.size_of<CrossFile>() + 512)
-                file_bytes = 0
-            },
-            // Probes are distinct. A single site's candidate vector can
-            // include each symbol once, including every cfg variant.
-            1 => bytes = add_charge(bytes, 4 * std.mem.size_of<CrossSymbol>() + 288 + 3 * std.mem.size_of<CrossTarget>()),
-            2 => bytes = add_charge(bytes, 4 * std.mem.size_of<CrossImport>()),
-            3 => {
-                file_bytes = add_charge(file_bytes, 160)
-                scratch = std.num.max(scratch, file_bytes)
-            },
-            5 => bytes = add_charge(bytes, 96),
-            6 => bytes = add_charge(bytes, 96),
-            _ => return 0,
-        }
-        at = row.d
+priv fn cross_file_imports(index: CrossIndex, files: [Shared<StoredFile>], id: u64, admit: u64 -> bool,
+                           send: (u64, CrossTarget) -> bool) -> bool {
+    for row in 0..Shared.with(files[id], { file => file.imports.len() }) {
+        let .Some(found) = cross_dependency(index, files, id, row, admit) else { return false }
+        for target in found { if !send(row, target) { return false } }
     }
-    bytes = add_charge(bytes, scratch)
-    if at != words.len() || bytes == std.u64.MAX || !admit(bytes) { return 0 }
-    let files = Vec.with_capacity<CrossFile>(count)
-    let names = Map.new<str, Vec<CrossTarget>>()
-    let impls = Set.new<str>()
-    at = 0
-    for i in 0..facts.len() {
-        if i % 64 == 0 && !admit(0) { return 0 }
-        let row = facts[i]
-        if row.tag == 3 { at = row.d; continue }
-        let .Some(a) = file_word(words, mut at, row.a) else { return 0 }
-        let .Some(b) = file_word(words, mut at, row.b) else { return 0 }
-        let .Some(c) = file_word(words, mut at, row.c) else { return 0 }
-        let .Some(d) = file_word(words, mut at, row.d) else { return 0 }
-        if row.tag == 0 {
-            if !files.is_empty() && row.x <= files[files.len() - 1].original { return 0 }
-            files.push(CrossFile { original: row.x, path: move a, language: move b,
-                package: toml_string(c, "name"),
-                binaries: Vec.new(), symbols: Vec.new(), imports: Vec.new(), impl_members: Set.new() })
-            continue
-        }
-        let file = files.len() - 1
-        match row.tag {
-            1 => {
-                let target = CrossTarget { file, symbol: files[file].symbols.len() }
-                cross_add(mut names, b, target)
-                if d == "impl" { impls.insert(a.clone()) }
-                let path: view str = c[rust_relative_start(c)..c.len()]
-                let alias = rust_method_alias(path)
-                let owner: Option<str> = if files[file].language == "rust" { rust_method_owner(path) } else { .None }
-                let mask = relation_mask(d)
-                files[file].symbols.push(CrossSymbol { occurrence: move a, name: move b, qualified: move c,
-                    kind: move d, mask, visible: row.y != 0, tuple: row.z != 0, alias: move alias, owner: move owner })
-            },
-            2 => files[file].imports.push(CrossImport {
-                local: if row.x & 1 != 0 { .Some(move a) } else { .None },
-                imported: if row.x & 2 != 0 { .Some(move b) } else { .None },
-                specifier: move c, forwarded: row.x & 4 != 0, glob: row.x & 8 != 0,
-                relative: row.x & 16 != 0, space: row.y, scope: row.z, module: move d,
-            }),
-            5 => { if impls.contains(a) { files[file].impl_members.insert(move b) } },
-            6 => { if toml_string(a, "path") is .Some(binary) { files[file].binaries.push(binary) } },
-            _ => return 0,
-        }
-    }
-    let .Some(roots) = cross_roots(files, admit) else { return 0 }
-    let index = CrossIndex { roots: move roots, names: move names }
-    let cache = Map.new<str, CrossDecision>()
-    let next = 0u64
-    let ordinal = 0u64
-    at = 0
-    for i in 0..facts.len() {
-        if i % 64 == 0 && !admit(0) { return 0 }
-        let row = facts[i]
-        let start = at
-        at = row.d
-        if row.tag == 0 { next += 1; ordinal = 0; cache = Map.new(); continue }
-        if row.tag != 2 && row.tag != 3 { continue }
-        let file = next - 1
-        let source = files[file].original
-        if row.tag == 2 {
-            let slot = ordinal
-            ordinal += 1
-            if row.x & 32 == 0 { continue }
-            let decision = cross_dependency(index, files, file, files[file].imports[slot], admit)
-            if !cross_write(files, decision, source, slot, send) { return 0 }
-        } else {
-            let cursor = start
-            let .Some(name) = file_word(words, mut cursor, row.a) else { return 0 }
-            let key = "${row.x}:$name"
-            if cache.get_view_str(key) is .Some(found) {
-                if !cross_write(files, found, source, row.y, send) { return 0 }
-                continue
-            }
-            let decision = cross_select(index, files, file, name, row.x, admit)
-            if !cross_write(files, decision, source, row.y, send) { return 0 }
-            // Retain only fixed-size answers. The sink charges each emitted
-            // variant, so aliases never keep extra copies of the target set.
-            if !(decision is .Variants(_)) { cache.insert(move key, move decision) }
-        }
-    }
-    1
+    true
 }
 
-priv fn cross_write(files: [CrossFile], decision: CrossDecision, source: u64, slot: u64,
-                    send: (u64, u64, u64, u64) -> bool) -> bool {
-    match decision {
-        .Miss => true,
-        .Interrupted => false,
-        .Ambiguous => send(source, slot, std.u64.MAX, std.u64.MAX),
-        .Single(target) => send(source, slot, files[target.file].original, target.symbol),
-        .Variants(targets) => {
-            for target in targets {
-                if !send(source, slot, files[target.file].original, target.symbol) { return false }
-            }
-            !targets.is_empty()
-        },
-    }
+priv fn cross_file_references(index: CrossIndex, files: [Shared<StoredFile>], id: u64, admit: u64 -> bool,
+                              send: (u64, CrossTarget) -> bool) -> bool {
+    Shared.with(files[id], { file =>
+        let typescript = typescript_family(stored_word(file, file.language))
+        let known = Map.new<str, Option<CrossTarget>>()
+        for i in 0..file.references.len() {
+            let row = file.references[i]
+            if !cross_reference(file, typescript, row) { continue }
+            let .Some(found) = cross_targets(index, files, file, id, row, mut known, admit) else { return false }
+            for target in found { if !send(i, target) { return false } }
+        }
+        true
+    })
 }
 
 @export("td_cross_bindings")
-pub fn td_cross_bindings(words: [u8], facts: [BindingFact], context: u64, check: u64, emit: u64) -> u32 {
+pub fn td_cross_bindings(files: [u64], imports: bool, context: u64, check: u64, emit: u64) -> u32 {
     if context == 0 || check == 0 || emit == 0 { return 0 }
     provide { std.Unsafe } {
         provide { Materializer, CrossSink } {
-            cross_batch(words, facts, { bytes => Materializer.charge(check, context, bytes) == 1 },
-                { source, slot, target, symbol => CrossSink.emit(emit, context, source, slot, target, symbol) == 1 })
+            let ready = with_files(files, { shared =>
+                cross_batch(shared, imports, { bytes => Materializer.charge(check, context, bytes) == 1 },
+                    { source, slot, target =>
+                        CrossSink.emit(emit, context, source, slot, target.file, target.symbol) == 1
+                    })
+            })
+            if ready ?? false { 1 } else { 0 }
         }
     }
 }

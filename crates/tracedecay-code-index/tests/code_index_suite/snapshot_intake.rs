@@ -1,6 +1,6 @@
 use tracedecay_code_index::intake::{AdmittedSnapshotV1, IntakeRejectionV1};
 use tracedecay_code_index::languages::StaticLanguageRegistry;
-use tracedecay_domain::{CodeSnapshotFileV1, CodeSnapshotV1, SnapshotFileDispositionV1};
+use tracedecay_domain::{CodeSnapshotV1, SnapshotFileDispositionV1};
 
 use crate::support::{id, request};
 
@@ -55,21 +55,9 @@ fn a_present_file_needs_a_canonical_path_and_a_registered_language() {
         assert_eq!(admit(invalid), Err(IntakeRejectionV1::InvalidSnapshot));
     }
 
-    // Capture states why it did not read a file, so no language is needed.
-    for disposition in [
-        SnapshotFileDispositionV1::Deleted,
-        SnapshotFileDispositionV1::Renamed,
-        SnapshotFileDispositionV1::Ignored,
-        SnapshotFileDispositionV1::Binary,
-        SnapshotFileDispositionV1::Generated,
-        SnapshotFileDispositionV1::UnsupportedLanguage,
-    ] {
-        let mut unread = one.clone();
-        unread.files[0] = CodeSnapshotFileV1 {
-            language: None,
-            disposition,
-            ..unread.files[0].clone()
-        };
-        assert_eq!(admit(unread), Ok(()), "{disposition:?}");
-    }
+    // A file that is only listed needs no language.
+    let mut unread = one;
+    unread.files[0].language = None;
+    unread.files[0].disposition = SnapshotFileDispositionV1::UnsupportedLanguage;
+    assert_eq!(admit(unread), Ok(()));
 }

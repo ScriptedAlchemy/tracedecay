@@ -1,25 +1,19 @@
 //! Pure, versioned domain contracts.
 //!
-//! This crate contains values, validation and the process telemetry shared by
-//! every native crate. Apart from telemetry's stderr log it performs no I/O,
-//! persistence, query execution, policy evaluation, host integration, or async work.
+//! The typed IDs and records that the native crates still share, and the host
+//! of Blood's process telemetry. Blood owns every rule and digest behind them.
 
 mod canonical_text;
 pub mod code_intelligence;
-pub mod research;
 pub mod telemetry;
 pub mod test_fixtures;
 
-pub use canonical_text::validate_code_logical_path;
+pub use canonical_text::{DomainError, validate_code_logical_path};
 pub use code_intelligence::{
     CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
-    CodeSourceOmissionReasonV1, ContentDigest, Edge, EdgeAuthorityV1, EdgeKind, ExtractionResult,
-    ExtractorRevision, FileOccurrenceId, GrammarRevision, LanguageDescriptorV1, LanguageId,
-    LanguageRegistryRevision, Node, NodeKind, OmittedCodeSourceV1, RelationEdgeKindV1,
+    CommitId, ContentDigest, Edge, EdgeAuthorityV1, EdgeKind, ExtractionResult, ExtractorRevision,
+    FileOccurrenceId, GrammarRevision, LanguageDescriptorV1, LanguageId, LanguageRegistryRevision,
+    ManifestDigest, Node, NodeKind, ProjectId, RelationEdgeKindV1, RepositoryId,
     SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
-    UnmodeledImportShapeV1, UnresolvedRef, Visibility, generate_node_id,
-};
-pub use research::{
-    CommitId, DomainError, ManifestDigest, ProjectId, RefId, RepositoryId, UtcMicros, WorktreeId,
-    canonical_json_bytes, canonical_sha256,
+    UnmodeledImportShapeV1, UnresolvedRef, Visibility, WorktreeId, generate_node_id,
 };

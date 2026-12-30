@@ -1,11 +1,11 @@
 namespace engine
 
-priv fn cpp_header_word(byte: u8) -> bool { grammar_alnum(byte) || byte == '_' }
+priv fn cpp_header_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }
 
 priv fn cpp_header_callee(source: [u8], start: u64, open: u64) -> bool {
     let name = open
     while name > start && cpp_header_word(source[name - 1]) { name -= 1 }
-    if name == open || (source[name] >= '0' && source[name] <= '9') { return false }
+    if name == open || std.text.is_ascii_digit(source[name]) { return false }
 
     let builtin = "__has_include"
     let wrapper = "HAS_INCLUDE"
@@ -19,7 +19,7 @@ priv fn cpp_header_callee(source: [u8], start: u64, open: u64) -> bool {
 // Collect edits only after the entire argument, including ')', matches.
 priv fn cpp_header_arguments(source: [u8], start: u64, mut edits: Vec<CppEdit>) {
     let end = grammar_line_end(source, start)
-    while end > start && grammar_space(source[end - 1]) { end -= 1 }
+    while end > start && std.text.is_ascii_space(source[end - 1]) { end -= 1 }
     if end <= start || source[end - 1] == '\\' { return }
 
     for open in start..end {
@@ -41,7 +41,7 @@ priv fn cpp_header_arguments(source: [u8], start: u64, mut edits: Vec<CppEdit>) 
         edits.push(CppEdit { at: less, byte: ' ' })
         for at in first..greater {
             let byte = source[at]
-            if !cpp_header_word(byte) || (at == first && byte >= '0' && byte <= '9') {
+            if !cpp_header_word(byte) || (at == first && std.text.is_ascii_digit(byte)) {
                 edits.push(CppEdit { at, byte: '_' })
             }
         }

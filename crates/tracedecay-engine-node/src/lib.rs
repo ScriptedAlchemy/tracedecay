@@ -8,6 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 use std::{ptr, slice, str};
 
+use tracedecay_code_index::blood::Text;
 use tracedecay_code_index::parallelism::{index_width, install};
 use tracedecay_code_index::production::{
     CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
@@ -122,12 +123,6 @@ impl RequestSelector {
     }
 }
 
-#[repr(C)]
-struct LentSource {
-    path: Lent,
-    bytes: Lent,
-}
-
 /// `EngineRequest` in engine/blood/requests.blood.
 #[repr(C)]
 struct Request {
@@ -140,9 +135,9 @@ struct Request {
     exact: Lent,
     suffix: Lent,
     root: Lent,
-    others: *const Lent,
+    others: *const Text,
     other_count: usize,
-    hosted: *const LentSource,
+    hosted: *const HostedSource,
     hosted_count: usize,
     operation: u32,
     limit: u32,
@@ -197,29 +192,15 @@ impl Request {
         })
     }
 
-    fn others(&self) -> Result<Vec<&str>> {
+    fn others(&self) -> &[Text] {
         // SAFETY: the host keeps every row of a request until the job retires.
         unsafe { lent_rows(self.others, self.other_count) }
-            .iter()
-            .map(Lent::required)
-            .collect()
     }
 
-    fn hosted(&self) -> Result<Option<Vec<HostedSource<'_>>>> {
-        if !self.has_hosted {
-            return Ok(None);
-        }
-        // SAFETY: the host keeps every row of a request until the job retires.
-        unsafe { lent_rows(self.hosted, self.hosted_count) }
-            .iter()
-            .map(|row| {
-                Ok(HostedSource {
-                    path: row.path.required()?,
-                    bytes: row.bytes.bytes(),
-                })
-            })
-            .collect::<Result<Vec<_>>>()
-            .map(Some)
+    fn hosted(&self) -> Option<&[HostedSource]> {
+        // SAFETY: as in `others`.
+        self.has_hosted
+            .then(|| unsafe { lent_rows(self.hosted, self.hosted_count) })
     }
 }
 
@@ -264,14 +245,27 @@ const _: fn() = || {
 };
 
 unsafe extern "C" {
-    fn td_job_checkpoint(grant: &Grant) -> u32;
+    fn td_job_checkpoint(control: u64, load: u64) -> u32;
     fn td_job_expired(control: u64) -> bool;
     fn td_control_is_cancelled(control: u64, load: u64) -> u32;
     fn td_node_register(env: *mut c_void, exports: *mut c_void) -> *mut c_void;
 }
 
+/// The control cell of one job, which Blood reads to stop it.
+#[derive(Clone, Copy)]
+pub(crate) struct JobCell {
+    address: u64,
+    load: u64,
+}
+
+impl JobCell {
+    pub(crate) fn address(&self) -> usize {
+        self.address as usize
+    }
+}
+
 pub(crate) struct Control {
-    grant: Grant,
+    pub(crate) cell: JobCell,
     // Extraction probes cannot return errors directly.
     fault: OnceLock<String>,
 }
@@ -287,7 +281,8 @@ impl Control {
     pub(crate) fn checkpoint(&self) -> Result<()> {
         self.check_fault()?;
         // SAFETY: the job outlives its entry, which holds this control.
-        match blood::checked(unsafe { td_job_checkpoint(&self.grant) })? {
+        let JobCell { address, load } = self.cell;
+        match blood::checked(unsafe { td_job_checkpoint(address, load) })? {
             1 => Ok(()),
             2 => Err(cancelled()),
             3 => Err(timed_out()),
@@ -304,10 +299,14 @@ impl Control {
 }
 
 impl CodeIndexExecutionControlV1 for Control {
+    fn job(&self) -> usize {
+        self.cell.address()
+    }
+
     fn is_cancelled(&self) -> bool {
-        let Grant { control, load, .. } = self.grant;
+        let JobCell { address, load } = self.cell;
         // SAFETY: the job outlives its entry, which holds this control.
-        let state = blood::checked(unsafe { td_control_is_cancelled(control, load) });
+        let state = blood::checked(unsafe { td_control_is_cancelled(address, load) });
         self.probe(state.and_then(|state| match state {
             0 => Ok(false),
             1 => Ok(true),
@@ -317,9 +316,7 @@ impl CodeIndexExecutionControlV1 for Control {
 
     fn is_deadline_exceeded(&self) -> bool {
         // SAFETY: Blood reads only the immutable start time of this live job.
-        self.probe(blood::checked(unsafe {
-            td_job_expired(self.grant.control)
-        }))
+        self.probe(blood::checked(unsafe { td_job_expired(self.cell.address) }))
     }
 }
 
@@ -334,13 +331,14 @@ fn resident_memory() -> &'static Arc<ProcessResidentMemoryV1> {
 /// One admitted job, for as long as its entry runs.
 struct Job<'a> {
     request: &'a Request,
+    grant: Grant,
     control: Control,
 }
 
 impl Job<'_> {
     fn scope(&self) -> Result<Scope> {
         // SAFETY: the engine keeps its scope until this job has retired.
-        let scope = unsafe { &*(self.control.grant.scope as *const EngineScope) };
+        let scope = unsafe { &*(self.grant.scope as *const EngineScope) };
         Ok(Scope {
             project: ProjectId::new(scope.project.required()?).map_err(native_error)?,
             repository: RepositoryId::new(scope.repository.required()?).map_err(native_error)?,
@@ -351,7 +349,7 @@ impl Job<'_> {
     fn previous(&self) -> Option<&Generation> {
         // SAFETY: Blood lends the immutable active generation, or null. Fresh
         // storage is disjoint from it and is never read before success.
-        unsafe { (self.control.grant.source as *const Generation).as_ref() }
+        unsafe { (self.grant.source as *const Generation).as_ref() }
     }
 
     fn generation(&self) -> Result<&Generation> {
@@ -362,7 +360,7 @@ impl Job<'_> {
     /// The lanes of this job. An index has an exact width.
     fn width(&self, exact: Option<usize>) -> Result<usize> {
         let limit = resident_memory().limit_bytes();
-        index_width(exact, self.control.grant.workers as usize, limit).map_err(native_error)
+        index_width(exact, self.grant.workers as usize, limit).map_err(native_error)
     }
 }
 
@@ -394,10 +392,15 @@ macro_rules! entry {
             // SAFETY: the host lends all three until this entry returns.
             unsafe {
                 settle(answer, || {
+                    let grant = *grant;
                     let $job = Job {
                         request: &*request,
+                        grant,
                         control: Control {
-                            grant: *grant,
+                            cell: JobCell {
+                                address: grant.control,
+                                load: grant.load,
+                            },
                             fault: OnceLock::new(),
                         },
                     };
@@ -417,7 +420,7 @@ fn index(job: &Job<'_>) -> Result<Answer> {
         workers,
         destination,
         ..
-    } = job.control.grant;
+    } = job.grant;
     let width = job.width(Some(workers as usize))?;
     let (scope, files, commit) = (job.scope()?, job.request.files(), job.request.commit()?);
     let (previous, control) = (job.previous(), &job.control);
@@ -453,10 +456,10 @@ fn account(job: &Job<'_>) -> Result<Answer> {
     let request = job.request;
     job.generation()?.account(
         &request.query()?,
-        request.files().into_texts()?,
+        &request.files().into_texts()?,
         request.root.required()?,
-        &request.others()?,
-        request.hosted()?.as_deref(),
+        request.others(),
+        request.hosted(),
         &job.control,
     )
 }
@@ -483,11 +486,12 @@ entry!(td_job_reached, |job| job
     .generation()?
     .reached(&job.request.query()?, &job.control));
 
-/// Registered languages, on the JavaScript thread.
+/// The processors this process may use, with Linux affinity and CPU quota,
+/// or 0 when they cannot be counted.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn td_catalog(answer: *mut u64) -> bool {
-    // SAFETY: the host passes its own slot.
-    unsafe { settle(answer, facts::catalog) }
+extern "C" fn td_available_processors() -> u32 {
+    std::thread::available_parallelism()
+        .map_or(0, |count| u32::try_from(count.get()).unwrap_or(u32::MAX))
 }
 
 /// The handle that Rust spans use, so that Blood spans add to the same totals.

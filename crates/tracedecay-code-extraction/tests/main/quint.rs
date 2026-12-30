@@ -1,16 +1,9 @@
 use tracedecay_domain::*;
 
+include!("support/names.rs");
+
 fn extract(source: &str) -> ExtractionResult {
     crate::extract("spec.qnt", source).result
-}
-
-fn names_of(result: &ExtractionResult, kind: NodeKind) -> Vec<String> {
-    result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == kind)
-        .map(|n| n.name.clone())
-        .collect()
 }
 
 #[test]
@@ -18,8 +11,8 @@ fn extracts_top_level_module() {
     let source = "module Counter {\n  val x = 0\n}\n";
     let result = extract(source);
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let modules = names_of(&result, NodeKind::Module);
-    assert_eq!(modules, vec!["Counter".to_string()]);
+    let modules = names(&result, NodeKind::Module);
+    assert_eq!(modules, ["Counter"]);
 }
 
 #[test]
@@ -27,40 +20,40 @@ fn extracts_def_as_function() {
     let source = "module M {\n  def add(x: int, y: int): int = x + y\n}\n";
     let result = extract(source);
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let funcs = names_of(&result, NodeKind::Function);
-    assert_eq!(funcs, vec!["add".to_string()]);
+    let funcs = names(&result, NodeKind::Function);
+    assert_eq!(funcs, ["add"]);
 }
 
 #[test]
 fn pure_def_is_function() {
     let source = "module M {\n  pure def f(x: int): int = x\n}\n";
     let result = extract(source);
-    let funcs = names_of(&result, NodeKind::Function);
-    assert_eq!(funcs, vec!["f".to_string()]);
+    let funcs = names(&result, NodeKind::Function);
+    assert_eq!(funcs, ["f"]);
 }
 
 #[test]
 fn val_is_const() {
     let source = "module M {\n  val pi = 3\n}\n";
     let result = extract(source);
-    let consts = names_of(&result, NodeKind::Const);
-    assert_eq!(consts, vec!["pi".to_string()]);
+    let consts = names(&result, NodeKind::Const);
+    assert_eq!(consts, ["pi"]);
 }
 
 #[test]
 fn var_is_static() {
     let source = "module M {\n  var counter: int\n}\n";
     let result = extract(source);
-    let statics = names_of(&result, NodeKind::Static);
-    assert_eq!(statics, vec!["counter".to_string()]);
+    let statics = names(&result, NodeKind::Static);
+    assert_eq!(statics, ["counter"]);
 }
 
 #[test]
 fn type_is_type_alias() {
     let source = "module M {\n  type State = int\n}\n";
     let result = extract(source);
-    let types = names_of(&result, NodeKind::TypeAlias);
-    assert_eq!(types, vec!["State".to_string()]);
+    let types = names(&result, NodeKind::TypeAlias);
+    assert_eq!(types, ["State"]);
 }
 
 #[test]
@@ -71,15 +64,8 @@ fn action_temporal_run_are_functions() {
                   run myRun = init.then(step)\n\
                   }\n";
     let result = extract(source);
-    let funcs = names_of(&result, NodeKind::Function);
-    assert_eq!(
-        funcs,
-        vec![
-            "step".to_string(),
-            "alwaysPositive".to_string(),
-            "myRun".to_string()
-        ]
-    );
+    let funcs = names(&result, NodeKind::Function);
+    assert_eq!(funcs, vec!["step", "alwaysPositive", "myRun"]);
 }
 
 #[test]
@@ -164,8 +150,8 @@ fn comments_do_not_break_pending_kind() {
                   y = 2\n\
                   }\n";
     let result = extract(source);
-    assert!(names_of(&result, NodeKind::Function).contains(&"f".to_string()));
-    assert!(names_of(&result, NodeKind::Const).contains(&"y".to_string()));
+    assert!(names(&result, NodeKind::Function).contains(&"f"));
+    assert!(names(&result, NodeKind::Const).contains(&"y"));
 }
 
 #[test]

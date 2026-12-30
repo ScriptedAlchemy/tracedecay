@@ -60,7 +60,7 @@ test "facts at the limit are complete and one byte more leaves out the last call
         budget_node(mut f, "function:a", 0, 0)
         budget_import(mut f, module + extra, 0)
         budget_call(mut f, 0, "x", 0, 0)
-        order_facts(mut f, true)
+        order_facts(mut f)
         let .Some(whole) = admit_facts(move f, 0, 10, 10, .None, { _ => true }) else { assert false; return }
         if extra == 0 {
             assert whole.outcome == FILE_COMPLETE && whole.reason == "" && whole.facts.references.len() == 1
@@ -82,7 +82,7 @@ test "a missing caller spends nothing and tied call sites keep their order" {
     budget_call(mut f, 0, "c", 2, 5)
     budget_call(mut f, 0, "d", 2, 5)
     budget_call(mut f, 0, "", 2, 2)
-    order_facts(mut f, true)
+    order_facts(mut f)
     let .Some(cut) = admit_facts(move f, 0, 10, 10, .None, { _ => true }) else { assert false; return }
     assert cut.facts.imports.len() == 1 && cut.facts.references.len() == 2
     assert call_names(cut.facts) == "c"
@@ -100,7 +100,7 @@ test "a declaration that does not fit ends the budget for every later row" {
     budget_import(mut f, 1, 0)
     budget_call(mut f, 0, "x", 1, 0)
     for owner in 0u32..4 { f.arities.push(ArityFact { owner, parameters: 0, variadic: 0 }) }
-    order_facts(mut f, true)
+    order_facts(mut f)
     let .Some(cut) = admit_facts(move f, 0, 10, 10, .None, { _ => true }) else { assert false; return }
     assert kept_ids(cut.facts) == "function:c function:a "
     // Containment was paid for with the declaration.
@@ -117,7 +117,7 @@ test "a kept ID keeps every declaration that repeats it" {
     budget_edge(mut f, 2, 2, IT_CONTAINS, 0)
     f.arities.push(ArityFact { owner: 2, parameters: 0, variadic: 0 })
     f.arities.push(ArityFact { owner: 0, parameters: 0, variadic: 0 })
-    order_facts(mut f, true)
+    order_facts(mut f)
     let .Some(cut) = admit_facts(move f, 0, 10, 10, .None, { _ => true }) else { assert false; return }
     assert kept_ids(cut.facts) == "function:one function:one "
     assert cut.facts.edges.len() == 1
@@ -134,7 +134,7 @@ test "the path, a shown signature and an imported name are charged" {
     budget_import(mut f, 5, 9)
     f.imports[1].imported = fact_text(mut f.text, "*")
     f.imports[1].namespace_id = 2
-    order_facts(mut f, true)
+    order_facts(mut f)
     assert facts_text(f, 7) == (7 + 1 + 10) + (7 + 1) + (7 + 5 + 3) + (7 + 5)
 }
 
@@ -143,7 +143,7 @@ test "a selection reserves its workspace first and stops at any poll" {
         let f = file_facts()
         for i in 0u32..3000 { budget_node(mut f, "function:$i", i, 1000) }
         for i in 0u32..3000 { budget_call(mut f, i, "x", i, 0) }
-        order_facts(mut f, true)
+        order_facts(mut f)
         let polls = 0u64
         let held = 0u64
         let cut = admit_facts(move f, 0, 10, 10, .None, { bytes =>

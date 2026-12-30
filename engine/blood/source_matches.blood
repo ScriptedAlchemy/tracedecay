@@ -1,7 +1,6 @@
 namespace engine
 
-// Inputs are complete UTF-8 strings. Decode at most the adjacent scalar,
-// keeping the ordinary ASCII path allocation-free.
+// Inputs are complete UTF-8 strings.
 priv fn scalar_end(text: [u8], start: u64) -> u64
 requires start < text.len()
 {
@@ -14,10 +13,8 @@ priv fn source_word_at(text: [u8], at: u64) -> bool
 requires at < text.len()
 {
     if text[at] < 128 { return text_part(text[at], false) }
-    let end = scalar_end(text, at)
-    let value = std.text.from_utf8_slice(text[at..end]) catch { std.Malformed { .. } => return false }
-    for ch in std.text.chars(value) { return std.text.is_alphanumeric(ch) }
-    false
+    let next = std.bytes.decode_utf8_at(text, at) catch { std.Malformed { .. } => return false }
+    std.text.is_alphanumeric(next.c)
 }
 
 priv fn next_mention(text: [u8], name: [u8], offset: u64) -> u64 {
@@ -33,10 +30,7 @@ priv fn next_mention(text: [u8], name: [u8], offset: u64) -> u64 {
         let prev = first - 1
         while prev > 0 && (text[prev] & 192) == 128 { prev -= 1 }
         if !source_word_at(text, prev) { return first }
-        let b = text[prev]
-        if prev > 0 && text[prev - 1] == 92 && ((b >= 65 && b <= 90) || (b >= 97 && b <= 122)) {
-            return first
-        }
+        if prev > 0 && text[prev - 1] == '\\' && std.text.is_ascii_alpha(text[prev]) { return first }
     }
     text.len()
 }
@@ -48,15 +42,12 @@ requires start <= text.len()
     while at < text.len() {
         let b = text[at]
         if b < 128 {
-            if b != 32 && (b < 9 || b > 13) { break }
+            if !std.bytes.is_space(b) { break }
             at += 1
         } else {
-            let end = scalar_end(text, at)
-            let value = std.text.from_utf8_slice(text[at..end]) catch { std.Malformed { .. } => return at }
-            for ch in std.text.chars(value) {
-                if !std.text.is_whitespace(ch) { return at }
-            }
-            at = end
+            let next = std.bytes.decode_utf8_at(text, at) catch { std.Malformed { .. } => return at }
+            if !std.text.is_whitespace(next.c) { break }
+            at += next.len
         }
     }
     at
@@ -69,12 +60,9 @@ priv fn bare_module(text: [u8], name: [u8]) -> bool {
         if first == text.len() { break }
         at = first + name.len()
         let next = skip_source_space(text, at)
-        if next < text.len() && text[next] == 46 { continue }
-        let line = first
-        while line > 0 && text[line - 1] != 10 { line -= 1 }
-        let prefix = text[line..first]
-        let start = skip_source_space(prefix, 0)
-        if !std.bytes.starts_with(prefix[start..prefix.len()], std.bytes.of_str("import")) { return true }
+        if next < text.len() && text[next] == '.' { continue }
+        let prefix = text[recovery_line_start(text, first)..first]
+        if !std.bytes.starts_with(prefix[skip_source_space(prefix, 0)..], b"import") { return true }
     }
     false
 }

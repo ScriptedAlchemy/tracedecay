@@ -68,7 +68,7 @@ priv fn valid_admission(s: u64) -> bool {
         if retired != address { return false }
     }
     if detach_closed(mut finalized) != 93 || !release_lifecycle(finalized) { return false }
-    released == signalled && slot.current == 0 && admission_state(slot, false) == .Closed
+    released == signalled && slot.current == 0 && admit_job(mut slot, false, { => 42 }) == 3
 }
 
 test "closing prevents readmission and leaves cell retirement to the worker" {

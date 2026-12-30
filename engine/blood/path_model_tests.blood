@@ -71,10 +71,7 @@ priv fn path_correct(state: u64) -> bool {
     for id in 0..6 {
         if present(mask, id) { keys.push(id / 2); evidence.push(id) }
     }
-    let .Some(rows) = build_rows(keys.len(), { mut out =>
-        for i in 0..keys.len() { out[i] = keys[i] }
-        1
-    }, { => 1 }) else { return false }
+    let .Some(rows) = index_rows(keys, { => 1 }) else { return false }
     let seen = Map.new<u64, Discovery>()
     let status = traverse([0], depth.to_u32(), budget, stop, rows.base, rows.offsets, mut rows.ids,
         { mut _row => 1 },
@@ -87,29 +84,14 @@ priv fn path_correct(state: u64) -> bool {
             3
         }, { => 1 }, mut seen)
     if status != oracle.status || seen.len() != oracle.count { return false }
-    let q = WalkRequest { depth: depth.to_u32(), budget, total: 1,
-                          stop, incoming: false, follow_imports: false }
-    let truncated = status == 2 || q.total > q.budget
-    let empty = Vec.new<u64>()
-    let result = report_walk(.Path, q, seen, truncated, [7], empty, empty, { => 1 },
-        { cut, count, visits, edges, paths, steps, direct =>
-            if cut != truncated || count != oracle.count || visits.len() != 0 ||
-               edges.len() != 0 || direct.len() != 0 { return 0 }
-            if oracle.has_path {
-                if paths.len() != 1 { return 0 }
-                let path = paths[0]
-                if path.key != stop || path.start != 0 || path.end != oracle.hops ||
-                   steps.len() != oracle.hops { return 0 }
-                for i in 0..oracle.hops {
-                    if steps[i] != oracle.steps[i] { return 0 }
-                }
-                1
-            } else {
-                if paths.len() != 0 || steps.len() != 0 { return 0 }
-                1
-            }
-        })
-    result == 1
+    if seen.contains(stop) != oracle.has_path { return false }
+    if !oracle.has_path { return true }
+    let steps = route_to(seen, stop) catch { Stop.Refused => return false }
+    if steps.len() != oracle.hops { return false }
+    for i in 0..oracle.hops {
+        if steps[i] != oracle.steps[i] { return false }
+    }
+    true
 }
 
 test "path reports match direct oracle across edges, stops, depths and budgets" {

@@ -13,22 +13,19 @@ use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexExecutionControlV1,
     CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1,
 };
-use tracedecay_domain::research::release_thread_canonical_scratch;
 use tracedecay_domain::test_fixtures::id;
 use tracedecay_domain::{
     ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId, ProjectId,
-    RepositoryId, SnapshotFileDispositionV1, UtcMicros,
+    RepositoryId, SnapshotFileDispositionV1,
 };
 
 struct CountingAllocator;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
-        PEAK.fetch_max(live, Ordering::Relaxed);
+        LIVE.fetch_add(layout.size(), Ordering::Relaxed);
         unsafe { System.alloc(layout) }
     }
 
@@ -38,13 +35,8 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        if size >= layout.size() {
-            let live =
-                LIVE.fetch_add(size - layout.size(), Ordering::Relaxed) + size - layout.size();
-            PEAK.fetch_max(live, Ordering::Relaxed);
-        } else {
-            LIVE.fetch_sub(layout.size() - size, Ordering::Relaxed);
-        }
+        LIVE.fetch_add(size, Ordering::Relaxed);
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
         unsafe { System.realloc(pointer, layout, size) }
     }
 }
@@ -52,17 +44,8 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-/// The counters are process-wide, so measurements run one at a time.
+/// The counter is process-wide, so measurements run one at a time.
 static MEASUREMENT: Mutex<()> = Mutex::new(());
-
-/// Live bytes without the buffers a hashing thread keeps between calls. On a
-/// busy machine a worker may hash for the first time in the measured build, so
-/// a warm build cannot stand in for releasing them.
-fn settled_live() -> usize {
-    // Blood releases worker scratch at lane exit. Only this thread remains.
-    release_thread_canonical_scratch();
-    LIVE.load(Ordering::Relaxed)
-}
 
 struct Active;
 
@@ -114,18 +97,16 @@ fn request(files: usize) -> CodeIndexBuildRequestV1 {
         });
     }
     CodeIndexBuildRequestV1 {
-        resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
+        resident_memory: Arc::new(ProcessResidentMemoryV1::new(
             detected_process_resident_memory_limit_v1(),
         )),
         snapshot: CodeSnapshotV1 {
             repository: id::<RepositoryId>("repository.accounting"),
             worktree: None,
-            reference: None,
             source_revision: None,
             content_identity: content_digest(&identity.finalize()),
-            captured_at: UtcMicros(1_000_000),
+            captured_at: 1_000_000,
             files: snapshot_files,
-            omitted_sources: Vec::new(),
         },
         captured_files: captured,
     }
@@ -151,9 +132,9 @@ fn a_built_generation_leaves_live_only_what_its_generation_charges() {
     );
 
     let owner = CodeIndexProductionOwnerV1::new(config()).expect("owner");
-    let before = settled_live();
+    let before = LIVE.load(Ordering::Relaxed);
     let generation = owner.build(request(300), None, &Active).expect("build");
-    let live = settled_live() - before;
+    let live = LIVE.load(Ordering::Relaxed) - before;
     let retained = usize::try_from(generation.retained_bytes()).expect("retained");
     assert!(
         live * 10 <= retained * 11,
@@ -172,7 +153,7 @@ fn a_dropped_generation_leaves_nothing_live() {
             .build(request(300), None, &Active)
             .expect("warm build"),
     );
-    let before = settled_live();
+    let before = LIVE.load(Ordering::Relaxed);
     let parent = owner.build(request(300), None, &Active).expect("build");
     let retained = usize::try_from(parent.retained_bytes()).expect("retained");
     let mut unchanged = request(300);
@@ -181,7 +162,7 @@ fn a_dropped_generation_leaves_nothing_live() {
         .build(unchanged, Some(&parent), &Active)
         .expect("successor");
     drop((parent, child));
-    let left = settled_live().saturating_sub(before);
+    let left = LIVE.load(Ordering::Relaxed).saturating_sub(before);
     assert!(
         left * 100 <= retained,
         "two dropped generations left {left} of {retained} bytes live"

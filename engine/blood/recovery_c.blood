@@ -40,52 +40,25 @@ priv fn c_header_line(source: [u8], start: u64, end: u64,
 
 // The header literal already belongs to the initializer. Mask just the
 // directive token so the literal and all surrounding spans survive.
-priv fn c_initializer_include(node: TSNode, source: [u8], mut output: [u8]) -> u32
+priv fn c_initializer_include(node: TSNode, source: [u8], mut output: [u8]) -> bool
 needs { SyntaxWalkTree } {
-    let parent_node = node
-    if !recovery_kind(SyntaxWalkTree.node_parent(move parent_node), "initializer_list") {
-        return 1
-    }
-    let count_node = node
-    if SyntaxWalkTree.node_child_count(move count_node) != 1 { return 1 }
-    let child_node = node
-    if !recovery_kind(SyntaxWalkTree.node_child(move child_node, 0), "#include") { return 1 }
-    let sibling_node = node
-    let literal = SyntaxWalkTree.node_next(move sibling_node)
-    if !recovery_kind(literal, "string_literal") { return 1 }
-
-    let start_node = node
-    let end_node = node
-    let quote_node = literal
-    let after_node = literal
-    let start = SyntaxWalkTree.node_start(move start_node).to_u64()
-    let end = SyntaxWalkTree.node_end(move end_node).to_u64()
-    let quote = SyntaxWalkTree.node_start(move quote_node).to_u64()
-    let after = SyntaxWalkTree.node_end(move after_node).to_u64()
-    if start > end || end > quote || quote > after || after > source.len() { return 0 }
-    if !c_header_line(source, start, end, quote, after) { return 1 }
+    if !recovery_kind(cpp_parent(node), "initializer_list") || cpp_count(node) != 1 ||
+       !recovery_kind(cpp_child(node, 0), "#include") { return false }
+    let literal = cpp_next(node)
+    if !recovery_kind(literal, "string_literal") { return false }
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    if !c_header_line(source, start, end, cpp_start(literal), cpp_end(literal)) { return false }
     grammar_blank(mut output, start, end)
-    2
+    true
 }
 
-priv fn repair_c(cursor: u64, source: [u8], mut output: [u8]) -> u32
-needs { SyntaxWalkTree } {
-    let status = 1u32
+priv fn repair_c(cursor: u64, source: [u8], mut output: [u8]) -> bool needs { SyntaxWalkTree } {
+    let changed = false
     loop {
         let node = SyntaxWalkTree.current_node(cursor)
-        if node.id == 0 { return 0 }
-        let error_node = node
-        if SyntaxWalkTree.node_error(move error_node) {
-            let result = c_initializer_include(node, source, mut output)
-            if result == 0 { return 0 }
-            if result == 2 { status = 2 }
-        } else {
-            let damaged_node = node
-            if SyntaxWalkTree.node_has_error(move damaged_node) &&
-               SyntaxWalkTree.first_child(cursor) { continue }
-        }
-        while !SyntaxWalkTree.next_sibling(cursor) {
-            if !SyntaxWalkTree.parent(cursor) { return status }
-        }
+        let error = cpp_error(node)
+        if error && c_initializer_include(node, source, mut output) { changed = true }
+        if !recovery_step(cursor, !error && cpp_damaged(node)) { return changed }
     }
 }

@@ -58,10 +58,7 @@ priv fn correct(state: u64) -> bool {
             evidence.push(id)
         }
     }
-    let .Some(rows) = build_rows(keys.len(), { mut out =>
-        for i in 0..keys.len() { out[i] = keys[i] }
-        1
-    }, { => 1 }) else { return false }
+    let .Some(rows) = index_rows(keys, { => 1 }) else { return false }
     for depth in 0..4 {
         let seen = Map.new<u64, Discovery>()
         let status = traverse(seeds, depth.to_u32(), 3, std.u64.MAX, rows.base, rows.offsets, mut rows.ids,
@@ -79,38 +76,26 @@ priv fn correct(state: u64) -> bool {
             }
             if actual != predecessor(state, i, depth) { return false }
         }
-        let empty = Vec.new<u64>()
-        let q = WalkRequest { depth: depth.to_u32(), budget: 3, total: seeds.len(),
-                              stop: std.u64.MAX, incoming: false, follow_imports: false }
-        let result = report_walk(.Tests, q, seen, false, [7], empty, empty, { => 1 },
-            { cut, count, visits, edges, paths, steps, direct =>
-                if cut || visits.len() != 0 || edges.len() != 0 || direct.len() != 0 { return 0 }
-                let expected = 0u64
-                for i in 0..3 {
-                    if predecessor(state, i, depth) > 0 { expected += 1 }
-                }
-                if count != expected || paths.len() + seeds.len() != expected { return 0 }
-                let offset = 0u64
-                let emitted = 0u64
-                for path in paths {
-                    if path.key > 4 || path.key % 2 != 0 || present(emitted, path.key / 2) { return 0 }
-                    let cursor = path.key / 2
-                    emitted |= 1u64 << cursor
-                    if path.start != offset || path.end <= offset || path.end > steps.len() { return 0 }
-                    let left = path.end
-                    while left > offset {
-                        left -= 1
-                        if steps[left] >= evidence.len() { return 0 }
-                        let link = evidence[steps[left]]
-                        if link % 3 != cursor || predecessor(state, cursor, depth) != link.to_u32() + 2 { return 0 }
-                        cursor = link / 3
-                    }
-                    if !present(state, 9 + cursor) { return 0 }
-                    offset = path.end
-                }
-                if offset == steps.len() { 1 } else { 0 }
-            })
-        if result != 1 { return false }
+        let expected = 0u64
+        for i in 0..3 {
+            if predecessor(state, i, depth) > 0 { expected += 1 }
+        }
+        if seen.len() != expected { return false }
+        for node in seen.keys_view() {
+            let steps = route_to(seen, node) catch { Stop.Refused => return false }
+            let cursor = node / 2
+            // Only a seed is reached by an empty route.
+            if (steps.len() == 0) != present(state, 9 + cursor) { return false }
+            let left = steps.len()
+            while left > 0 {
+                left -= 1
+                if steps[left] >= evidence.len() { return false }
+                let link = evidence[steps[left]]
+                if link % 3 != cursor || predecessor(state, cursor, depth) != link.to_u32() + 2 { return false }
+                cursor = link / 3
+            }
+            if !present(state, 9 + cursor) { return false }
+        }
     }
     true
 }
@@ -178,25 +163,19 @@ test "construction refuses invalid rows, mismatched storage and cancellation dur
 }
 
 test "owned adjacency handles empty, shifted and interrupted inputs" {
-    let .Some(empty) = build_rows(0, { mut _keys => 0 }, { => 1 }) else {
+    let .Some(empty) = index_rows([], { => 1 }) else {
         assert false
         return
     }
     assert empty.ids.len() == 0 && empty.offsets.len() == 1 && empty.offsets[0] == 0
-    let .Some(rows) = build_rows(3, { mut keys =>
-        keys[0] = 105
-        keys[1] = 103
-        keys[2] = 105
-        1
-    }, { => 1 }) else {
+    let .Some(rows) = index_rows([105u64, 103, 105], { => 1 }) else {
         assert false
         return
     }
     assert rows.base == 103 && rows.offsets.len() == 4
     assert rows.offsets[0] == 0 && rows.offsets[1] == 1 && rows.offsets[2] == 1 && rows.offsets[3] == 3
     assert rows.ids[0] == 1 && rows.ids[1] == 0 && rows.ids[2] == 2
-    assert build_rows(1, { mut _keys => 0 }, { => 1 }) is .None
-    assert build_rows(1, { mut _keys => 1 }, { => 0 }) is .None
+    assert index_rows([1u64], { => 0 }) is .None
 }
 
 test "a high fan-in row observes cancellation before visiting all callers" {

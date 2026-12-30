@@ -1,15 +1,11 @@
 use tracedecay_domain::*;
 
-fn extract_fixture() -> ExtractionResult {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.gw").unwrap();
-    let result = crate::extract("sample.gw", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    result
-}
+include!("support/fixtures.rs");
+include!("support/names.rs");
 
 #[test]
 fn test_gwbasic_gosub_calls() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.gw");
     let calls: Vec<_> = result
         .unresolved_refs
         .iter()
@@ -32,7 +28,7 @@ fn test_gwbasic_gosub_calls() {
 
 #[test]
 fn test_gwbasic_subroutine_signatures() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.gw");
 
     // Subroutine signatures should contain the GOSUB target line number.
     let validate_fn = result
@@ -50,11 +46,6 @@ fn test_gwbasic_subroutine_signatures() {
 #[test]
 fn test_gwbasic_let_name_keeps_underscores() {
     let result = crate::extract("names.gw", "10 LET MAX_RETRIES = 3\n20 LET MR = 1\n").result;
-    let consts: Vec<&str> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Const)
-        .map(|n| n.name.as_str())
-        .collect();
+    let consts = names(&result, NodeKind::Const);
     assert_eq!(consts, ["MAX_RETRIES", "MR"]);
 }

@@ -1,6 +1,7 @@
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
+include!("support/names.rs");
 
 #[test]
 fn java_records_call_argument_counts_and_declared_parameter_lists() {
@@ -399,12 +400,7 @@ public class Box<T> {
 "#;
     let result = crate::extract("Box.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let generics: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::GenericParam)
-        .map(|n| n.name.as_str())
-        .collect();
+    let generics = names(&result, NodeKind::GenericParam);
     assert_eq!(generics, ["T"]);
 }
 

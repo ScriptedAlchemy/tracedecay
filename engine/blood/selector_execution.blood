@@ -1,7 +1,7 @@
 namespace engine
 
-// Carries out the steps that the query dispatcher asks for. Everything a
-// selection admits is an ordinal until the finished answer is written.
+// Carries out one selection. Everything it admits is an ordinal until the
+// finished answer is written.
 
 @derive(Copy)
 priv enum Stop { Refused }
@@ -21,76 +21,59 @@ priv struct PickedGroup {
     tests: Vec<u64>
 }
 
+// Which end of a path has no unique declaration.
+@derive(Copy, Eq)
+priv enum OpenEnd { From, To }
+
+// A search without two unique ends names the open one and visited nothing.
 @derive(Copy)
 priv struct PickedPath {
     found: bool
     visited: u64
     truncated: bool
+    open: Option<OpenEnd>
 }
 
-// Which end of a path has no unique declaration.
-@derive(Copy, Eq)
-priv enum OpenEnd { From, To }
-
-// `seen` is the bounded membership index that decides admission. The lists
-// keep the order of admission.
+// Everything one selection shows, in the order of its admission. The limit
+// bounds nodes and relations, and through them what those cite.
 priv struct Picked {
-    seen: Vec<u64>
+    limit: u64
     candidates: Vec<u64>
-    symbols: Vec<u64>
-    files: Vec<u64>
-    nodes: Vec<u64>
-    relations: Vec<GraphEdge>
+    symbols: Set<u64>
+    files: Set<u64>
+    nodes: Set<u64>
+    relations: Map<u64, GraphEdge>
     references: Vec<PickedReference>
     groups: Vec<PickedGroup>
     // Present once a method's namesakes were counted.
     namesakes: Option<u64>
-    member_sources: Vec<u64>
+    // Member calls, and their sources that are no nodes.
+    member_sites: Set<u64>
+    member_sources: Set<u64>
     members_truncated: bool
     incomplete: Vec<u64>
     path: Option<PickedPath>
-    open_end: Option<OpenEnd>
     open_import: bool
     truncated: bool
     references_truncated: bool
 }
 
-priv fn nothing_picked(move seen: Vec<u64>) -> Picked {
+priv const MEMBER_LIMIT: u64 = 200
+
+priv fn nothing_picked(limit: u64) -> Picked {
     Picked {
-        seen: move seen, candidates: [], symbols: [], files: [], nodes: [], relations: [], references: [], groups: [],
-        namesakes: .None, member_sources: [], members_truncated: false, incomplete: [], path: .None, open_end: .None,
+        limit, candidates: [], symbols: [], files: [], nodes: [], relations: [], references: [], groups: [],
+        namesakes: .None, member_sites: [], member_sources: [], members_truncated: false, incomplete: [], path: .None,
         open_import: false, truncated: false, references_truncated: false,
     }
-}
-
-// What one selection asks for, apart from its operation.
-priv struct SelectionQuery {
-    windows: [QueryWindow]
-    ranges: [Lines]
-    limit: u64
-    depth: u32
-    exact: ReportText
-    suffix: ReportText
-}
-
-priv fn first_time(action: u32, id: u64, mut out: Picked) -> bool fails { Stop } {
-    match apply_result(mut out.seen, action, id, 0, 0, 0) {
-        1 => false,
-        2 => true,
-        _ => fail .Refused,
-    }
-}
-
-priv fn list_file(file: u64, mut out: Picked) fails { Stop } {
-    if first_time(1, file, mut out)? { out.files.push(file) }
 }
 
 // Supply one declaration without admitting it as a result node.
 priv fn cite(id: u64, anchors: [Anchor], mut out: Picked) fails { Stop } {
     let slot = anchors[id].file_slot.to_u64()
     if slot == 0 { fail .Refused }
-    if first_time(2, id, mut out)? { out.symbols.push(id) }
-    list_file(slot - 1, mut out)?
+    let _cited = out.symbols.insert(id)
+    let _listed = out.files.insert(slot - 1)
 }
 
 priv fn renderable(id: u64, anchors: [Anchor]) -> bool {
@@ -100,57 +83,35 @@ priv fn renderable(id: u64, anchors: [Anchor]) -> bool {
 // Node keys carry the file flag in the low bit. Files can always be shown.
 priv fn visible(key: u64, anchors: [Anchor]) -> bool { key & 1 != 0 || renderable(key >> 1, anchors) }
 
-priv fn list_node(key: u64, anchors: [Anchor], mut out: Picked) fails { Stop } {
-    if key & 1 == 0 { cite(key >> 1, anchors, mut out)? } else { list_file(key >> 1, mut out)? }
-    out.nodes.push(key)
-}
-
+// False once the budget is spent, or for a declaration that cannot be shown.
 priv fn add_node(key: u64, anchors: [Anchor], mut out: Picked) -> bool fails { Stop } {
-    match apply_result(mut out.seen, 3, key, 0, 0, if visible(key, anchors) { 1 } else { 0 }) {
-        1 => true,
-        2 => {
-            list_node(key, anchors, mut out)?
-            true
-        },
-        3 => {
-            out.truncated = true
-            false
-        },
-        _ => fail .Refused,
+    if out.nodes.contains(key) { return true }
+    if out.nodes.len() == out.limit || !visible(key, anchors) {
+        out.truncated = true
+        return false
     }
+    if key & 1 == 0 { cite(key >> 1, anchors, mut out)? } else { out.files.insert(key >> 1) }
+    out.nodes.insert(key)
+    true
 }
 
-// Admit an edge together with both endpoints, so evidence is never orphaned.
+// Admit an edge only with both endpoints, so evidence is never orphaned. The
+// source stays when the target does not fit.
 priv fn connect(id: u64, edge: GraphEdge, anchors: [Anchor], mut out: Picked) -> bool fails { Stop } {
-    let shown = if visible(edge.source, anchors) { 1u32 } else { 0u32 }
-    if visible(edge.target, anchors) { shown = shown | 2 }
-    let outcome = apply_result(mut out.seen, 4, id, edge.source, edge.target, shown)
-    if outcome & 4 != 0 { list_node(edge.source, anchors, mut out)? }
-    if outcome & 8 != 0 { list_node(edge.target, anchors, mut out)? }
-    match outcome & 3 {
-        1 => true,
-        2 => {
-            out.relations.push(edge)
-            true
-        },
-        3 => {
-            out.truncated = true
-            false
-        },
-        _ => fail .Refused,
+    if out.relations.contains(id) { return true }
+    if out.relations.len() == out.limit {
+        out.truncated = true
+        return false
     }
+    if !add_node(edge.source, anchors, mut out)? || !add_node(edge.target, anchors, mut out)? { return false }
+    out.relations.insert(id, edge)
+    true
 }
 
-// The edges that a walk may show, by evidence ID.
-priv fn known_edge(id: u64, edges: u64 -> Option<GraphEdge>) -> GraphEdge fails { Stop } {
-    let .Some(edge) = edges(id) else { fail .Refused }
-    edge
-}
-
-priv fn connect_all(route: [u64], edges: u64 -> Option<GraphEdge>, anchors: [Anchor], mut out: Picked) -> bool
-fails { Stop } {
+priv fn connect_all(route: [u64], edges: u64 -> GraphEdge fails E, anchors: [Anchor], mut out: Picked) -> bool
+fails { Stop, E } {
     for id in route {
-        if !connect(id, known_edge(id, edges)?, anchors, mut out)? { return false }
+        if !connect(id, edges(id)?, anchors, mut out)? { return false }
     }
     true
 }
@@ -158,63 +119,34 @@ fails { Stop } {
 // An endpoint keeps the uncapped count apart from the visible prefix. One
 // unrenderable candidate withholds them all, so it cannot leave a false
 // unique match behind.
-priv fn resolve_endpoint(ids: [u32], total: u64, anchors: [Anchor], mut reply: [u64], mut out: Picked) -> u32
-fails { Stop } {
+priv fn resolve_endpoint(ids: [u32], total: u64, anchors: [Anchor], mut out: Picked) -> Endpoint fails { Stop } {
     for id in ids {
-        if !renderable(id.to_u64(), anchors) { return 2 }
+        if !renderable(id.to_u64(), anchors) { return .Refused(.Unavailable) }
     }
     out.candidates.clear()
     for id in ids {
         cite(id.to_u64(), anchors, mut out)?
         out.candidates.push(id.to_u64())
     }
-    reply[0] = total
-    if total != 0 {
-        if ids.len() == 0 { fail .Refused }
-        reply[1] = ids[0].to_u64()
-    }
-    1
+    if total == 0 { return .Refused(.Missing) }
+    if total != 1 { return .Refused(.Ambiguous) }
+    .Selected(ids[0].to_u64())
 }
 
-priv fn consume_candidates(purpose: u32, file: u32, limit: u64, ids: [u32], total: u64, anchors: [Anchor],
-                           mut reply: [u64], mut out: Picked) -> u32 fails { Stop } {
-    if total > limit { out.truncated = true }
-    if purpose == SOURCE || purpose == TARGET { return resolve_endpoint(ids, total, anchors, mut reply, mut out)? }
-    // A file remains visible even when none of its declarations match.
-    if file != std.u32.MAX { list_file(file.to_u64(), mut out)? }
-    if purpose == LIST {
-        for id in ids {
-            let _shown = add_node(id.to_u64() * 2, anchors, mut out)?
-        }
+// Callers and tests lead to the seed, and only callees lead away from it. Uses
+// and impact also follow imports.
+priv fn walk_plan(op: Operation, depth: u32) -> GraphPlan {
+    let follow = match op {
+        .References => FOLLOW_REFERENCES,
+        .Impact => FOLLOW_DEPENDENCIES,
+        _ => FOLLOW_CALLS,
     }
-    1
-}
-
-@derive(Copy)
-priv struct WalkPlan {
-    graph: GraphPlan
-    report: Report
-}
-
-// The view numbers are the relation masks, plus one bit for callees and one
-// for tests.
-priv fn walk_plan(mode: u64, depth: u32) -> Option<WalkPlan> {
-    let follow = match mode {
-        1 | 5 | 9 => FOLLOW_CALLS,
-        2 => FOLLOW_DEPENDENCIES,
-        3 => FOLLOW_REFERENCES,
-        _ => return .None,
-    }
-    let graph = GraphPlan {
-        follow, incoming: mode != 5,
+    GraphPlan {
+        follow, incoming: op != .Callees,
         // One hop never leaves the seed, so only its own edges are collected.
         near: depth == 1,
-        imports: follow != FOLLOW_CALLS, modules: follow == FOLLOW_DEPENDENCIES,
+        imports: follow != FOLLOW_CALLS, modules: op == .Impact,
     }
-    let report = if mode == 9 { Report.Tests }
-        else if follow == FOLLOW_DEPENDENCIES { Report.Dependencies }
-        else { Report.Edges }
-    .Some(WalkPlan { graph, report })
 }
 
 priv fn ends_with(text: ReportText, suffix: ReportText) -> bool needs { std.Unsafe } {
@@ -227,7 +159,7 @@ priv fn ends_with(text: ReportText, suffix: ReportText) -> bool needs { std.Unsa
 priv fn count_namesakes(seed: u64, anchors: [Anchor], labels: [SymbolLabel], check: () -> u32) -> Option<u64>
 needs { std.Unsafe } fails { Stop } {
     let selected = labels[seed]
-    if compare_text(selected.kind, std.bytes.of_str("method")) != .Equal { return .None }
+    if compare_text(selected.kind, "method") != .Equal { return .None }
     let same = 0u64
     for ordinal in 0..anchors.len() {
         if ordinal % 1024 == 0 && check() == 0 { fail .Refused }
@@ -240,191 +172,179 @@ needs { std.Unsafe } fails { Stop } {
 
 // List the sources that call one receiver pattern, until their sites run out.
 priv fn collect_members(slots: [u64], anchors: [Anchor], exact: ReportText, suffix: ReportText, mut out: Picked,
-                        read: [u64] -> Option<Vec<ReferenceRecord>>, check: () -> u32)
-needs { std.Unsafe } fails { Stop } {
+                        read: [u64] -> Vec<ReferenceRecord> fails E, check: () -> u32)
+needs { std.Unsafe } fails { Stop, E } {
     let at = 0u64
     while at < slots.len() {
-        if check() == 0 { fail .Refused }
+        if check() == 0 { fail Stop.Refused }
         let ordinals = open_references(slots, mut at)
-        let .Some(rows) = read(ordinals) else { fail .Refused }
+        let rows = read(ordinals)?
         for i in 0..ordinals.len() {
             let row = rows[i]
             if row.kind != RELATION_CALLS || (!same_build_text(row.name, exact) && !ends_with(row.name, suffix)) { continue }
             let source = slots[ordinals[i]] - 1
-            if text_units(row.name) > REFERENCE_UNITS || !holds_site(anchors[source], row.start, row.end) { continue }
-            match apply_result(mut out.seen, 7, ordinals[i], source * 2, 0, 0) {
-                1 => {},
-                2 => {
-                    out.member_sources.push(source)
-                    list_file(anchors[source].file_slot.to_u64() - 1, mut out)?
-                },
-                3 => {
-                    out.members_truncated = true
-                    return
-                },
-                _ => fail .Refused,
+            if !readable_reference(row, anchors[source]) { continue }
+            if out.member_sites.len() == MEMBER_LIMIT {
+                out.members_truncated = true
+                return
+            }
+            out.member_sites.insert(ordinals[i])
+            if !out.nodes.contains(source * 2) && out.member_sources.insert(source) {
+                out.files.insert(anchors[source].file_slot.to_u64() - 1)
             }
         }
     }
 }
 
-// Direct callers come first, then each admitted route to a test.
-priv fn open_group(seed: u64, direct: bool, callers: [u64], edges: u64 -> Option<GraphEdge>, anchors: [Anchor],
-                   mut out: Picked) fails { Stop } {
+// Direct callers come first, then each test whose whole route was admitted.
+priv fn admit_group(seed: u64, callers: [u64], seen: Map<u64, Discovery>, tests: [u64],
+                    edges: u64 -> GraphEdge fails E, anchors: [Anchor], mut out: Picked) fails { Stop, E } {
     let group = PickedGroup { symbol: seed, callers: [], tests: [] }
-    if direct {
-        if apply_result(mut out.seen, 5, 0, 0, 0, 0) != 1 { fail .Refused }
-        for id in callers {
-            let edge = known_edge(id, edges)?
-            if edge.evidence == RELATION_EVIDENCE && connect(id, edge, anchors, mut out)?
-                && first_time(6, edge.source, mut out)? {
-                group.callers.push(edge.source)
-            }
-        }
+    for id in callers {
+        let edge = edges(id)?
+        if edge.evidence != RELATION_EVIDENCE || !connect(id, edge, anchors, mut out)? { continue }
+        if !group.callers.contains(edge.source) { group.callers.push(edge.source) }
+    }
+    let nodes = seen.keys_view()
+    for i in 0..nodes.len() {
+        if !test_route(tests, nodes[i], seen.values_view()[i].hops) { continue }
+        if connect_all(route_to(seen, nodes[i])?, edges, anchors, mut out)? { group.tests.push(nodes[i]) }
     }
     out.groups.push(move group)
 }
 
-// Never split a route to fit the requested bounds.
-priv fn admit_path(seed: u64, truncated: bool, visited: u64, routes: [WalkRoute], steps: [u64],
-                   edges: u64 -> Option<GraphEdge>, anchors: [Anchor], mut out: Picked) -> u32 fails { Stop } {
-    let found = routes.len() != 0
+// Never split a route to fit the requested bounds. False withholds the answer.
+priv fn admit_path(seed: u64, stop: u64, seen: Map<u64, Discovery>, truncated: bool,
+                   edges: u64 -> GraphEdge fails E, anchors: [Anchor], mut out: Picked) -> bool fails { Stop, E } {
+    let found = seen.contains(stop)
     if found {
-        if !add_node(seed * 2, anchors, mut out)? { return 2 }
-        if !connect_all(steps[routes[0].start..routes[0].end], edges, anchors, mut out)? { return 2 }
+        if !add_node(seed * 2, anchors, mut out)? { return false }
+        if !connect_all(route_to(seen, stop)?, edges, anchors, mut out)? { return false }
     }
-    out.path = .Some(PickedPath { found, visited, truncated })
-    1
+    out.path = .Some(PickedPath { found, visited: seen.len(), truncated, open: .None })
+    true
 }
 
-// Admit a finished walk. Returns 2 when its answer has to be withheld.
-priv fn admit_walk(kind: Report, seed: u64, direct: bool, truncated: bool, visited: u64, shown: [u64],
-                   routes: [WalkRoute], steps: [u64], callers: [u64], edges: u64 -> Option<GraphEdge>,
-                   anchors: [Anchor], mut out: Picked) -> u32 fails { Stop } {
-    if truncated { out.truncated = true }
-    match kind {
+priv fn select_path(seed: u64, stop: u64, depth: u32, view: SealedView, mut out: Picked) -> bool
+needs { RecordCalls, std.Unsafe } fails { Stop, GraphFault } {
+    out.candidates = [seed, stop]
+    let graph = open_graph(view, GraphPlan {
+        follow: FOLLOW_CALLS, incoming: false, near: false, imports: false, modules: false,
+    }, seed)?
+    let rows = graph_rows(view, graph)?
+    let walk = run_walk(.Nothing, [seed * 2], stop * 2, depth, view, graph, mut rows)?
+    if walk.cut { out.truncated = true }
+    admit_path(seed, stop * 2, walk.seen, walk.cut, { id => graph_edge(id, view.pairs, graph)? }, view.anchors, mut out)?
+}
+
+priv fn select_tests(seed: u64, direct: bool, depth: u32, view: SealedView, graph: QueryGraph, mut rows: Adjacency,
+                     mut out: Picked) needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let walk = run_walk(.Nothing, [seed * 2], std.u64.MAX, depth, view, graph, mut rows)?
+    if walk.cut { out.truncated = true }
+    let callers = if direct { node_edges(rows, seed * 2) } else { rows.ids[0..0] }
+    let tests = if view.limited { view.tests[0..0] } else { view.tests }
+    admit_group(seed, callers, walk.seen, tests, { id => graph_edge(id, view.pairs, graph)? }, view.anchors, mut out)?
+}
+
+priv fn select_walk(op: Operation, seed: u64, depth: u32, view: SealedView, mut out: Picked)
+needs { RecordCalls, std.Unsafe } fails { Stop, GraphFault } {
+    let _shown = add_node(seed * 2, view.anchors, mut out)?
+    let graph = open_graph(view, walk_plan(op, depth), seed)?
+    out.open_import = graph.open_import
+    let rows = graph_rows(view, graph)?
+    if op == .Tests {
+        select_tests(seed, false, depth, view, graph, mut rows, mut out)?
+    } else {
+        let report = if op == .Impact { Report.Dependencies } else { Report.Edges }
+        let walk = run_walk(report, [seed * 2], std.u64.MAX, depth, view, graph, mut rows)?
+        if walk.cut { out.truncated = true }
         // A capped edge does not end the report: later ones can join nodes
         // that are already admitted.
-        .Edges | .Dependencies => {
-            for id in shown {
-                let _complete = connect(id, known_edge(id, edges)?, anchors, mut out)?
-            }
-        },
-        .Tests => {
-            open_group(seed, direct, callers, edges, anchors, mut out)?
-            let last = out.groups.len() - 1
-            for path in routes {
-                // A test is listed only when its whole route was admitted.
-                if connect_all(steps[path.start..path.end], edges, anchors, mut out)? { out.groups[last].tests.push(path.key) }
-            }
-        },
-        .Path => return admit_path(seed, truncated, visited, routes, steps, edges, anchors, mut out)?,
-        .Reach | .Names => fail .Refused,
+        for id in walk.edges {
+            let _complete = connect(id, graph_edge(id, view.pairs, graph)?, view.anchors, mut out)?
+        }
     }
-    1
-}
-
-// Walk from one symbol and admit the report. Only a path has a `stop`.
-priv fn select_walk(kind: Report, seed: u64, stop: u64, direct: bool, depth: u32, view: SealedView,
-                    graph: QueryGraph, mut rows: Adjacency, mut out: Picked) -> u32
-needs { RecordCalls, std.Unsafe } fails { Stop } {
-    let q = WalkRequest { depth, budget: VISIT_LIMIT, total: 1, stop, incoming: graph.incoming,
-        follow_imports: graph.dependencies }
-    let .Some(result) = run_walk(kind, q, [seed * 2], view, graph, mut rows) else { fail .Refused }
-    let attributed = if view.limited { view.tests[0..0] } else { view.tests }
-    let status = report_walk(kind, q, result.seen, result.cut, attributed, result.edges[0..result.kept],
-        rows.ids[result.direct.start..result.direct.end], { => alive(view.records) },
-        { cut, count, _visits, shown, routes, steps, callers =>
-            admit_walk(kind, seed, direct, cut, count, shown, routes, steps, callers,
-                { id => graph_edge(id, view.pairs, graph) }, view.anchors, mut out) catch { Stop.Refused => 0 }
-        })
-    if status != 1 && status != 2 { fail .Refused }
-    status
-}
-
-priv fn walk_selection(plan: WalkPlan, seed: u64, stop: u64, depth: u32, view: SealedView, mut out: Picked) -> u32
-needs { RecordCalls, std.Unsafe } fails { Stop, ProjectionError } {
-    let graph = open_graph(view, plan.graph, seed)?
-    if graph.open_import { out.open_import = true }
-    let .Some(rows) = graph_rows(view, graph) else { fail Stop.Refused }
-    let status = select_walk(plan.report, seed, stop, false, depth, view, graph, mut rows, mut out)?
-    // Only a reference view records the file that contains its seed.
-    if membership_edge(graph) is .Some(id) {
-        let edge = known_edge(id, { id => graph_edge(id, view.pairs, graph) })?
-        let _complete = connect(id, edge, view.anchors, mut out)?
+    if graph.member is .Some(edge) {
+        let _complete = connect(graph.selected.len() + graph.imports.len(), edge, view.anchors, mut out)?
     }
-    status
 }
 
 // Walks of one query share the graph and its rows, but not what they visited.
-priv fn select_groups(mut ids: [u32], depth: u32, view: SealedView, mut out: Picked)
-needs { RecordCalls, std.Unsafe } fails { Stop, ProjectionError } {
+// Imports come last, so that they cannot consume the budget of direct callers.
+priv fn select_groups(ids: [u32], depth: u32, view: SealedView, mut out: Picked)
+needs { RecordCalls, std.Unsafe } fails { Stop, GraphFault } {
     let graph = open_graph(view, GraphPlan {
         follow: FOLLOW_CALLS, incoming: true, near: false, imports: true, modules: false,
     }, 0)?
-    if graph.open_import { out.open_import = true }
-    let .Some(rows) = graph_rows(view, graph) else { fail Stop.Refused }
-    let listed = render_groups(mut ids, { phase, id =>
-        group_step(phase, id.to_u64(), depth, view, graph, mut rows, mut out) catch { Stop.Refused => 0 }
-    })
-    if !listed { fail Stop.Refused }
-}
-
-// Admit every seed, then its callers and tests, then the imports of each.
-priv fn group_step(phase: u32, seed: u64, depth: u32, view: SealedView, graph: QueryGraph, mut rows: Adjacency,
-                   mut out: Picked) -> u32 needs { RecordCalls, std.Unsafe } fails { Stop } {
-    if phase == 1 { return if add_node(seed * 2, view.anchors, mut out)? { 1 } else { 2 } }
-    if phase == 2 { return select_walk(.Tests, seed, std.u64.MAX, true, depth, view, graph, mut rows, mut out)? }
-    let span = row_span(seed * 2, rows.base, rows.offsets) ?? RowSpan { start: 0, end: 0 }
-    for at in span.start..span.end {
-        let id = rows.ids[at]
-        let edge = known_edge(id, { id => graph_edge(id, view.pairs, graph) })?
-        if edge.evidence == IMPORT_EVIDENCE { let _complete = connect(id, edge, view.anchors, mut out)? }
+    out.open_import = graph.open_import
+    let rows = graph_rows(view, graph)?
+    let seeds = Vec.new<u64>()
+    for id in ids {
+        if add_node(id.to_u64() * 2, view.anchors, mut out)? { seeds.push(id.to_u64()) }
     }
-    1
-}
-
-// Returns 1 for an admitted step and 2 when its answer has to be withheld.
-priv fn perform_step(action: u32, first: u64, second: u64, query: SelectionQuery, view: SealedView,
-                     mut reply: [u64], mut out: Picked) -> u32
-needs { RecordCalls, std.Unsafe } fails { Stop, ProjectionError } {
-    keep_alive(view.records)?
-    if action == SOURCE || action == TARGET || action == LIST || action == GROUPS {
-        let window = query.windows[if action == TARGET { 1 } else { 0 }]
-        let limit = if action == GROUPS { std.num.min(query.limit, first) } else { query.limit }
-        let .Some(found) = select_declarations(view.declarations, view.labels, window, query.ranges, limit,
-            { => alive(view.records) }) else { fail Stop.Refused }
-        let status = consume_candidates(action, window.file, limit, found.ids, found.total, view.anchors,
-            mut reply, mut out)?
-        if action == GROUPS { select_groups(mut found.ids, query.depth, view, mut out)? }
-        return status
-    }
-    if action == WALK {
-        let _shown = add_node(first * 2, view.anchors, mut out)?
-        let .Some(plan) = walk_plan(second, query.depth) else { fail Stop.Refused }
-        return walk_selection(plan, first, std.u64.MAX, query.depth, view, mut out)?
-    }
-    if action == PATH {
-        out.candidates = [first, second]
-        let calls = GraphPlan { follow: FOLLOW_CALLS, incoming: false, near: false, imports: false, modules: false }
-        return walk_selection(WalkPlan { graph: calls, report: .Path }, first, second * 2, query.depth, view, mut out)?
-    }
-    if action == REFERENCES {
-        let read = view.records
-        if second != 0 {
-            out.namesakes = count_namesakes(first, view.anchors, view.labels, { => alive(read) })?
-            if out.namesakes.is_some() && query.exact.address != 0 {
-                collect_members(view.slots, view.anchors, query.exact, query.suffix, mut out,
-                    { ordinals => try_references(read, ordinals) }, { => alive(read) })?
-            }
+    for seed in seeds { select_tests(seed, true, depth, view, graph, mut rows, mut out)? }
+    for seed in seeds {
+        for id in node_edges(rows, seed * 2) {
+            let edge = graph_edge(id, view.pairs, graph)?
+            if edge.evidence == IMPORT_EVIDENCE { let _complete = connect(id, edge, view.anchors, mut out)? }
         }
-        collect_references(view.slots, view.anchors, view.files, mut out,
-            { ordinals => try_references(read, ordinals) }, { => alive(read) })?
-        return 1
     }
-    if action == UNRESOLVED {
-        out.open_end = .Some(if first == 1 { OpenEnd.From } else { OpenEnd.To })
-        return 1
+}
+
+priv fn pick_declarations(window: QueryWindow, ranges: [Lines], limit: u64, view: SealedView, mut out: Picked) -> Matches
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let found = find_declarations(window, ranges, limit, view)?
+    if found.total > limit { out.truncated = true }
+    found
+}
+
+// A file remains visible even when none of its declarations match.
+priv fn list_declarations(op: Operation, plan: AnswerPlan, window: QueryWindow, ranges: [Lines], view: SealedView,
+                          mut out: Picked) needs { RecordCalls, std.Unsafe } fails { Stop, GraphFault } {
+    let limit = if op == .Affected { std.num.min(plan.limit.to_u64(), 20) } else { plan.limit.to_u64() }
+    let found = pick_declarations(window, ranges, limit, view, mut out)?
+    if window.file != std.u32.MAX { out.files.insert(window.file.to_u64()) }
+    if op == .Affected { return select_groups(found.ids, plan.depth, view, mut out)? }
+    for id in found.ids { let _shown = add_node(id.to_u64() * 2, view.anchors, mut out)? }
+}
+
+// An answer that is withheld names no open end.
+priv fn open_path(end: OpenEnd, reason: Answer, mut out: Picked) -> Answer {
+    if reason != .Unavailable {
+        out.path = .Some(PickedPath { found: false, visited: 0, truncated: false, open: .Some(end) })
     }
-    fail Stop.Refused
+    reason
+}
+
+priv fn run_selection(op: Operation, plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], view: SealedView,
+                      mut out: Picked) -> Answer needs { RecordCalls, std.Unsafe } fails { Stop, GraphFault } {
+    if op == .Symbols || op == .Affected {
+        list_declarations(op, plan, windows[0], ranges, view, mut out)?
+        return .Census
+    }
+    let limit = plan.limit.to_u64()
+    let source = pick_declarations(windows[0], ranges, limit, view, mut out)?
+    let seed = match resolve_endpoint(source.ids, source.total, view.anchors, mut out)? {
+        .Selected(id) => id,
+        .Refused(reason) => return if op == .Path { open_path(.From, reason, mut out) } else { reason },
+    }
+    if op == .Path {
+        let target = pick_declarations(windows[1], ranges, limit, view, mut out)?
+        return match resolve_endpoint(target.ids, target.total, view.anchors, mut out)? {
+            .Selected(stop) => if select_path(seed, stop, plan.depth, view, mut out)? { .Matched } else { .Unavailable },
+            .Refused(reason) => open_path(.To, reason, mut out),
+        }
+    }
+    select_walk(op, seed, plan.depth, view, mut out)?
+    let read = view.records
+    if supports_members(op) {
+        out.namesakes = count_namesakes(seed, view.anchors, view.labels, { => alive(read) })?
+        if out.namesakes.is_some() && plan.exact.address != 0 {
+            collect_members(view.slots, view.anchors, plan.exact, plan.suffix, mut out,
+                { ordinals => lend_references(read, ordinals)? }, { => alive(read) })?
+        }
+    }
+    collect_references(view.slots, view.anchors, view.files, mut out,
+        { ordinals => lend_references(read, ordinals)? }, { => alive(read) })?
+    .Matched
 }

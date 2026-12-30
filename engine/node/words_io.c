@@ -328,19 +328,10 @@ static bool blob_read(Refresh *r, Batch *b, const engine_WordSource *plan, const
     goto broken;
   }
   if (s.size != size) {
-    if (s.size < size || s.size > 2 * size) {
-      free(bytes);
-      return false;
-    }
     char *crlf = malloc(s.size);
-    if (!crlf) {
-      free(bytes);
-      return false;
-    }
-    uint32_t status = td_checkout_bytes((uint8_t *)bytes, size, (uint8_t *)crlf, s.size);
+    bool same = crlf && td_checkout_bytes((uint8_t *)bytes, size, (uint8_t *)crlf, s.size);
     free(bytes);
-    if (!words_checked(r) || status != 1) {
-      if (status > 1) r->error = "invalid checkout byte conversion";
+    if (!words_checked(r) || !same) {
       free(crlf);
       return false;
     }
@@ -378,10 +369,10 @@ bool words_prepare(Refresh *r) {
     filters[i] = borrow(in->git.converted.items[i]);
   Text entries =
       in->git.program.len && in->git.program.len == strlen(in->git.program.ptr) ? in->git.entries : (Text){0};
-  bool ok = td_word_sources(paths, n, buffers, edits, hosted, supplied, in->supplied, filters, converted,
-                            BYTES(entries), (uint64_t)r->index, r->keys, n, reader->plans, n);
+  td_word_sources(paths, n, buffers, edits, hosted, supplied, in->supplied, filters, converted, BYTES(entries),
+                  (uint64_t)r->index, r->keys, n, reader->plans, n);
   free(paths);
-  if (!words_checked(r) || !ok) return false;
+  if (!words_checked(r)) return false;
   if (in->supplied) return true;
 #ifdef _WIN32
   FILETIME now;
@@ -467,7 +458,7 @@ uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
       version = s->version;
       row.size = s->size;
       if (version.ptr) {
-        bool known = td_checkout_known(checkout, row.key, true, BYTES(version), 0, 0);
+        bool known = td_checkout_known(checkout, row.key, BYTES(version));
         if (!words_checked(r)) return 0;
         if (known) return 1;
         row.flags = 8;

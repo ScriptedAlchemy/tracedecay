@@ -5,5 +5,5 @@
 //! Compiled as modules of one binary, each test keeps its old binary name as
 //! its module prefix.
 
-mod canonical_identity_wire_stability;
 mod code_intelligence_types;
+mod typed_ids;

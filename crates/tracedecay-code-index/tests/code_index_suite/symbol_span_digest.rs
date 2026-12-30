@@ -74,8 +74,7 @@ fn nested_symbols_keep_identity_and_source_when_lines_move() {
         }
     }
     let rows = shown(&base, NESTED_SOURCE);
-    let whole = [("module", NESTED_SOURCE)];
-    assert_eq!((rows[0].0.as_str(), rows[0].1), whole[0]);
+    assert_eq!(rows[0], ("module".to_owned(), NESTED_SOURCE));
     let implementation =
         "#[cfg(unix)]\n        impl Repeated {\n            fn run() {}\n        }";
     assert!(

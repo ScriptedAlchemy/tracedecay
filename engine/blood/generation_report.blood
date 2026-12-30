@@ -6,12 +6,11 @@ priv fn valid_report_span(span: ReportText) -> bool {
 }
 
 priv fn copy_report_span(span: ReportText) -> Vec<u8> needs { std.Unsafe } {
-    let bytes = Vec.new<u8>()
+    let bytes = Vec.filled(span.length, 0u8)
     if span.length == 0 { return bytes }
     let source = std.ffi.Ptr.from_raw<u8>(span.address)
-    for i in 0..span.length {
-        bytes.push(source.read_at(i))
-    }
+    let out = bytes.items.slice_mut(0, span.length)
+    for i in 0..span.length { out[i] = source.read_at(i) }
     bytes
 }
 
@@ -59,10 +58,6 @@ priv fn take_census(rows: [ReportRow], abstentions: u32, limited: bool,
     .Some(Census { counts, omitted: move omitted, partial: move partial })
 }
 
-priv fn row_path(row: ReportRow, input: u64) -> SourcePath {
-    SourcePath { address: row.path.address, length: row.path.length, input }
-}
-
 // Copy everything the report keeps, so it holds no pointer into the host.
 priv fn collect_report(id: [u8], provider: [u8], abstentions: u32, limited: bool,
                        rows: [ReportRow]) -> Option<GenerationReport> needs { std.Unsafe } {
@@ -72,33 +67,20 @@ priv fn collect_report(id: [u8], provider: [u8], abstentions: u32, limited: bool
         if !valid_report_span(row.path) || !valid_report_span(row.reason) { return .None }
     }
     let .Some(census) = take_census(rows, abstentions, limited,
-        { a, b => path_order(row_path(rows[a], a), row_path(rows[b], b)) }) else { return .None }
+        { a, b => path_order(build_key(rows[a].path), build_key(rows[b].path)) }) else { return .None }
 
-    let stored_id = Vec.new<u8>()
-    for i in 0..id.len() {
-        stored_id.push(id[i])
-    }
-    let stored_provider = Vec.new<u8>()
-    for i in 0..provider.len() {
-        stored_provider.push(provider[i])
-    }
     let paths = Vec.new<Vec<u8>>()
     let reasons = Vec.new<Vec<u8>>()
     for i in census.omitted {
-        let path = copy_report_span(rows[i].path)
-        let reason = copy_report_span(rows[i].reason)
-        paths.push(move path)
-        reasons.push(move reason)
+        paths.push(copy_report_span(rows[i].path))
+        reasons.push(copy_report_span(rows[i].reason))
     }
     let partial = Vec.new<Vec<u8>>()
-    for i in census.partial {
-        let path = copy_report_span(rows[i].path)
-        partial.push(move path)
-    }
+    for i in census.partial { partial.push(copy_report_span(rows[i].path)) }
     .Some(GenerationReport {
         counts: census.counts,
-        id: move stored_id,
-        provider: move stored_provider,
+        id: std.slice.to_vec(id),
+        provider: std.slice.to_vec(provider),
         paths: move paths,
         reasons: move reasons,
         partial: move partial,

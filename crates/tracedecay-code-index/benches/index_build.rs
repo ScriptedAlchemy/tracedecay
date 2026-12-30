@@ -10,7 +10,7 @@ use tracedecay_code_index::{
 };
 use tracedecay_domain::{
     ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId, ProjectId,
-    RepositoryId, SnapshotFileDispositionV1, UtcMicros,
+    RepositoryId, SnapshotFileDispositionV1,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
@@ -153,12 +153,10 @@ fn request(sources: &[SourceFile]) -> Result<CodeIndexBuildRequestV1, Box<dyn Er
         snapshot: CodeSnapshotV1 {
             repository: id("repository.index-build")?,
             worktree: None,
-            reference: None,
             source_revision: None,
             content_identity,
-            captured_at: UtcMicros(1_000_000),
+            captured_at: 1_000_000,
             files,
-            omitted_sources: Vec::new(),
         },
         captured_files,
     };

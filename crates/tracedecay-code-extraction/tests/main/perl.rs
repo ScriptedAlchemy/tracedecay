@@ -1,10 +1,10 @@
 use tracedecay_domain::*;
 
+include!("support/fixtures.rs");
+
 #[test]
 fn test_perl_call_sites() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.pl").unwrap();
-    let result = crate::extract("sample.pl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.pl");
 
     let call_refs: Vec<_> = result
         .unresolved_refs
@@ -57,9 +57,7 @@ fn test_perl_call_sites() {
 
 #[test]
 fn test_perl_signatures() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.pl").unwrap();
-    let result = crate::extract("sample.pl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.pl");
 
     let log_fn = result
         .nodes

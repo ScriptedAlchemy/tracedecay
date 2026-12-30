@@ -126,84 +126,52 @@ test "ranking stops on interruption and refuses mismatched outputs" {
         }
         let outputs = Vec.filled<f64>(10, -1.0)
         let millionths = Vec.filled<u32>(2, 99)
-        let state = try {
-            rank_all(query, candidates, 1.0,
-                { => 1 }, mut outputs, mut millionths)?
-            1u32
-        } catch {
-            RankError.InvalidInput => 3u32,
-            RankError.Interrupted => 2u32,
-        }
-        assert state == 1
+        assert rank_status(query, candidates, 1.0, { => 1 }, mut outputs, mut millionths) == 1
         assert millionths[0] == 1000000 && millionths[1] == 1000000
 
         let cancelled = 0u32
-        let stopped = try {
-            rank_all(query, candidates, 1.0,
-                { => cancelled += 1; if cancelled == 3 { 0 } else { 1 } }, mut outputs, mut millionths)?
-            1u32
-        } catch {
-            RankError.InvalidInput => 3u32,
-            RankError.Interrupted => 2u32,
-        }
+        let stopped = rank_status(query, candidates, 1.0,
+            { => cancelled += 1; if cancelled == 3 { 0 } else { 1 } }, mut outputs, mut millionths)
         assert stopped == 2
 
         let short = Vec.filled<f64>(9, -1.0)
-        let bad_state = try {
-            rank_all(query, candidates, 1.0, { => 1 }, mut short, mut millionths)?
-            1u32
-        } catch {
-            RankError.InvalidInput => 3u32,
-            RankError.Interrupted => 2u32,
-        }
-        assert bad_state == 3 && short[0] == -1.0
+        assert rank_status(query, candidates, 1.0, { => 1 }, mut short, mut millionths) == 3 && short[0] == -1.0
     }
 }
 
 // The production acquire/release loops run against a real atomic cell. The
-// bounded model explores every outstanding count through valid, oversized,
-// saturated and lost-CAS retries.
-priv fn admit_cell(cell: Atomic<u64>, candidates: u32) -> u32 {
-    acquire_with(candidates, { => cell.load(.Relaxed) }, { expected, desired =>
-        let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
-        if won { 1 } else { 0 }
-    })
+// bounded model explores every outstanding count through valid, saturated and
+// lost-CAS retries.
+priv fn swap(cell: Atomic<u32>, expected: u32, desired: u32) -> u32 {
+    let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
+    if won { 1 } else { 0 }
 }
 
-priv fn release_cell(cell: Atomic<u64>) -> u32 {
-    release_with({ => cell.load(.Relaxed) }, { expected, desired =>
-        let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
-        if won { 1 } else { 0 }
-    })
+priv fn admit_cell(cell: Atomic<u32>) -> bool {
+    acquire_with({ => cell.load(.Relaxed) }, { expected, desired => swap(cell, expected, desired) })
 }
 
-priv fn contended_admit(cell: Atomic<u64>, candidates: u32) -> u32 {
+priv fn release_cell(cell: Atomic<u32>) -> bool {
+    release_with({ => cell.load(.Relaxed) }, { expected, desired => swap(cell, expected, desired) })
+}
+
+priv fn contended_admit(cell: Atomic<u32>) -> bool {
     let lost = false
-    acquire_with(candidates, { => cell.load(.Relaxed) }, { expected, desired =>
-        if !lost {
-            lost = true
-            let (_, _) = cell.compare_exchange(expected, expected + 1, .Relaxed, .Relaxed)
-            0
-        } else {
-            let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
-            if won { 1 } else { 0 }
-        }
+    acquire_with({ => cell.load(.Relaxed) }, { expected, desired =>
+        if lost { return swap(cell, expected, desired) }
+        lost = true
+        swap(cell, expected, expected + 1)
+        0
     })
 }
 
-priv fn contended_release(cell: Atomic<u64>) -> u32 {
+priv fn contended_release(cell: Atomic<u32>) -> bool {
     let lost = false
     release_with({ => cell.load(.Relaxed) }, { expected, desired =>
-        if !lost {
-            lost = true
-            if expected != 0 {
-                let (_, _) = cell.compare_exchange(expected, expected - 1, .Relaxed, .Relaxed)
-            }
-            0
-        } else {
-            let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
-            if won { 1 } else { 0 }
-        }
+        if lost { return swap(cell, expected, desired) }
+        lost = true
+        swap(cell, expected, expected - 1)
+        0
     })
 }
 
@@ -213,48 +181,32 @@ priv struct AdmissionTransitions {}
 impl verify.Model<u64, u64> for AdmissionTransitions {
     fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
     fn actions(_m: Self, _state: u64, mut out: Vec<u64>) {
-        for action in 0..6 { out.push(action) }
+        for action in 0..4 { out.push(action) }
     }
     fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
-        let cell = Atomic.new(state)
+        let cell = Atomic.new(state.to_u32())
         match action {
-            0 => { admit_cell(cell, 0); },
-            1 => { admit_cell(cell, 32); },
-            2 => { admit_cell(cell, 33); },
-            3 => { release_cell(cell); },
-            4 => { contended_admit(cell, 32); },
-            5 => { contended_release(cell); },
+            0 => { admit_cell(cell); },
+            1 => { release_cell(cell); },
+            2 => { contended_admit(cell); },
+            3 => { contended_release(cell); },
             _ => return .None,
         }
-        .Some(cell.load(.Relaxed))
+        .Some(cell.load(.Relaxed).to_u64())
     }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if state > 2 {
+    fn check(_m: Self, packed: u64, mut broken: Vec<verify.FailureId>) {
+        if packed > 2 {
             broken.push(verify.FailureId.invariant("admission", .Custom("capacity exceeded")))
             return
         }
-        let expected_small = if state < 2 { 1 } else { 2 }
-        let expected_release = if state == 0 { 0 } else { 1 }
-        let expected_contended_admit = if state == 0 { 1 } else { 2 }
-        let expected_contended_release = if state == 2 { 1 } else { 0 }
-        let small = [admit_cell(Atomic.new(state), 0), admit_cell(Atomic.new(state), 32)]
-        let large = admit_cell(Atomic.new(state), 33)
-        let released = release_cell(Atomic.new(state))
-        let contended_admit_code = contended_admit(Atomic.new(state), 32)
-        let contended_release_code = contended_release(Atomic.new(state))
-        let after_admit = Atomic.new(state)
-        admit_cell(after_admit, 32)
-        let admitted_count = after_admit.load(.Relaxed)
-        let after_release = Atomic.new(state)
-        release_cell(after_release)
-        let released_count = after_release.load(.Relaxed)
-        let expected_admitted = if state < 2 { state + 1 } else { state }
-        let expected_released = if state == 0 { 0 } else { state - 1 }
-        if small[0] != expected_small || small[1] != expected_small ||
-            large != 3 || released != expected_release ||
-            contended_admit_code != expected_contended_admit ||
-            contended_release_code != expected_contended_release ||
-            admitted_count != expected_admitted || released_count != expected_released {
+        let state = packed.to_u32()
+        let admitted = Atomic.new(state)
+        let released = Atomic.new(state)
+        if admit_cell(admitted) != (state < 2) || release_cell(released) != (state > 0) ||
+            contended_admit(Atomic.new(state)) != (state == 0) ||
+            contended_release(Atomic.new(state)) != (state == 2) ||
+            admitted.load(.Relaxed) != std.num.min(state + 1, 2u32) ||
+            released.load(.Relaxed) != std.u32.saturating_sub(state, 1) {
             broken.push(verify.FailureId.invariant("admission", .Custom("wrong admission transition")))
         }
     }

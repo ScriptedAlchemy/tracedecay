@@ -2,42 +2,31 @@ namespace engine
 
 // Discovery parses every new source in one batch and then reports each file
 // in roster order. What one file leaves of the budget carries to later files.
-@derive(Copy)
-priv struct NamePrefix {
-    accepted: u64
-    remaining: u64
-}
 
 // Names are measured in UTF-8 bytes plus the host's string that owns them. A
 // file stops at its first name that does not fit.
-priv fn name_prefix(lengths: [u64], budget: u64, overhead: u64) -> NamePrefix {
-    let remaining = budget
-    let accepted = 0u64
-    while accepted < lengths.len() {
-        let length = lengths[accepted]
-        if overhead > remaining || length > remaining - overhead { break }
-        remaining -= length + overhead
-        accepted += 1
+priv fn name_prefix(lengths: [u64], overhead: u64, mut remaining: u64) -> u64 {
+    for i in 0..lengths.len() {
+        if overhead > remaining || lengths[i] > remaining - overhead { return i }
+        remaining -= lengths[i] + overhead
     }
-    NamePrefix { accepted, remaining }
+    lengths.len()
 }
 
 @export("td_name_prefix")
 pub fn td_name_prefix(lengths: [u64], overhead: u64, mut remaining: [u64]) -> u64 {
     if remaining.len() != 1 { return 0 }
-    let prefix = name_prefix(lengths, remaining[0], overhead)
-    remaining[0] = prefix.remaining
-    prefix.accepted
+    name_prefix(lengths, overhead, mut remaining[0])
 }
 
 test "a file stops at its first name over the budget" {
-    let prefix = name_prefix([3u64, 5, 1], 7, 1)
-    assert prefix.accepted == 1 && prefix.remaining == 3
-    let empty = name_prefix([], 0, 8)
-    assert empty.accepted == 0 && empty.remaining == 0
+    let remaining = 7u64
+    assert name_prefix([3u64, 5, 1], 1, mut remaining) == 1 && remaining == 3
+    remaining = 0
+    assert name_prefix([], 8, mut remaining) == 0 && remaining == 0
 }
 
 test "name cost arithmetic never wraps" {
-    let prefix = name_prefix([std.u64.MAX - 1], std.u64.MAX, 2)
-    assert prefix.accepted == 0 && prefix.remaining == std.u64.MAX
+    let remaining = std.u64.MAX
+    assert name_prefix([std.u64.MAX - 1], 2, mut remaining) == 0 && remaining == std.u64.MAX
 }

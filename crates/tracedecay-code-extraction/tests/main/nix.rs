@@ -1,14 +1,10 @@
 use tracedecay_domain::*;
 
-fn extract_sample() -> ExtractionResult {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.nix")
-        .expect("failed to read sample.nix");
-    crate::extract("sample.nix", &source).result
-}
+include!("support/fixtures.rs");
 
 #[test]
 fn test_nix_nested_functions() {
-    let result = extract_sample();
+    let result = extract_fixture("sample.nix");
     let fns: Vec<_> = result
         .nodes
         .iter()
@@ -35,7 +31,7 @@ fn test_nix_nested_functions() {
 
 #[test]
 fn test_nix_call_sites() {
-    let result = extract_sample();
+    let result = extract_fixture("sample.nix");
     let call_refs: Vec<_> = result
         .unresolved_refs
         .iter()
@@ -53,7 +49,7 @@ fn test_nix_call_sites() {
 
 #[test]
 fn test_nix_inherit_use_nodes() {
-    let result = extract_sample();
+    let result = extract_fixture("sample.nix");
     let uses: Vec<_> = result
         .nodes
         .iter()
@@ -79,7 +75,7 @@ fn test_nix_inherit_use_nodes() {
 
 #[test]
 fn test_nix_function_signature() {
-    let result = extract_sample();
+    let result = extract_fixture("sample.nix");
     let mk_conn = result
         .nodes
         .iter()
@@ -108,7 +104,7 @@ fn extract_flake() -> ExtractionResult {
 
 #[test]
 fn test_nix_import_path_resolution() {
-    let result = extract_sample();
+    let result = extract_fixture("sample.nix");
     let import_nodes: Vec<(&NodeKind, &str)> = result
         .nodes
         .iter()

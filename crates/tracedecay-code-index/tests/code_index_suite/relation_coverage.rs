@@ -2,14 +2,14 @@
 //! site it cannot, so a relation answer is never silently complete.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
-use tracedecay_domain::{RelationEdgeKindV1, SourceSpan, SymbolOccurrenceId};
+use tracedecay_domain::{EdgeAuthorityV1, RelationEdgeKindV1, SourceSpan, SymbolOccurrenceId};
 
-use crate::cross_file_import_calls::publish_fixture_tree;
 use crate::production_orchestration::ActiveControl;
-use crate::support::{called_name, unbound_calls, unbound_calls_naming};
+use crate::support::{
+    called_name, callers_of, endpoint, publish, symbol, unbound_calls, unbound_calls_naming,
+};
 
 const EVENTS_TS: &str = r#"export class Logger {
   handle(s: string): number {
@@ -70,39 +70,36 @@ pub fn areas(sides: &[f64]) -> Vec<f64> {
 "#;
 
 struct SealedGraph {
-    generation: Arc<CodeIndexPublishedGenerationV1>,
+    generation: CodeIndexPublishedGenerationV1,
 }
 
 impl SealedGraph {
     fn symbol(&self, qualified_name: &str) -> SymbolOccurrenceId {
-        self.generation
-            .symbols()
-            .symbols
-            .iter()
-            .find(|symbol| symbol.qualified_name == qualified_name)
-            .unwrap_or_else(|| panic!("missing symbol {qualified_name}"))
-            .occurrence
-            .clone()
+        symbol(&self.generation, qualified_name)
     }
 
-    fn callers(&self, qualified_name: &str) -> Vec<String> {
-        let target = self.symbol(qualified_name);
-        let mut callers = self
+    fn callers(&self, qualified_name: &str) -> Vec<&str> {
+        callers_of(&self.generation, &self.symbol(qualified_name))
+    }
+
+    /// The evidence span and authority of every call from `caller` into one of
+    /// `targets`, with the target's name, in source order.
+    fn calls(&self, caller: &str, targets: &[&str]) -> Vec<(SourceSpan, EdgeAuthorityV1, &str)> {
+        let caller = self.symbol(caller);
+        let mut calls = self
             .generation
             .edges()
             .iter()
-            .filter(|edge| edge.kind == RelationEdgeKindV1::Calls && edge.to_occurrence == target)
-            .filter_map(|edge| {
-                self.generation
-                    .symbols()
-                    .symbols
-                    .iter()
-                    .find(|symbol| symbol.occurrence == edge.from_occurrence)
-                    .map(|symbol| symbol.qualified_name.clone())
+            .filter(|edge| edge.kind == RelationEdgeKindV1::Calls && edge.from_occurrence == caller)
+            .map(|edge| {
+                let target = endpoint(&self.generation, &edge.to_occurrence);
+                let name = target.qualified_name.as_str();
+                (edge.evidence_span, edge.authority, name)
             })
+            .filter(|(.., target)| targets.contains(target))
             .collect::<Vec<_>>();
-        callers.sort();
-        callers
+        calls.sort_by_key(|call| call.0);
+        calls
     }
 
     /// Whether an unbound call site names `qualified_name`.
@@ -137,14 +134,24 @@ fn sealed_graph() -> SealedGraph {
 }
 
 fn sealed_graph_of(files: &[(&str, &str)]) -> SealedGraph {
-    let root = tempfile::tempdir().expect("fixture root");
-    for (path, source) in files {
-        let path = root.path().join(path);
-        std::fs::create_dir_all(path.parent().expect("fixture parent")).expect("fixture dir");
-        std::fs::write(path, source).expect("fixture source");
+    SealedGraph {
+        generation: publish(files),
     }
-    let generation = publish_fixture_tree(root.path(), "relation-coverage");
-    SealedGraph { generation }
+}
+
+/// The source text and target of each call, all bound by name.
+fn name_resolved_sites<'a>(
+    calls: &[(SourceSpan, EdgeAuthorityV1, &'a str)],
+    source: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    calls
+        .iter()
+        .map(|(span, authority, target)| {
+            assert_eq!(*authority, EdgeAuthorityV1::NameResolved);
+            let site = span.start_byte as usize..span.end_byte as usize;
+            (&source[site], *target)
+        })
+        .collect()
 }
 
 #[test]
@@ -208,37 +215,23 @@ pub fn compare(payload: &Payload, values: &[Payload]) -> usize {
 }
 "#;
     let graph = sealed_graph_of(&[("rs/src/lib.rs", source)]);
-    let caller = graph.symbol("rs/src/lib.rs::compare");
-    let target = graph.symbol("rs/src/lib.rs::Payload::material");
-
-    let calls = graph
-        .generation
-        .edges()
-        .iter()
-        .filter(|edge| {
-            edge.kind == RelationEdgeKindV1::Calls
-                && edge.from_occurrence == caller
-                && edge.to_occurrence == target
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(calls.len(), 1);
-    let bound = calls[0];
-
-    let direct_member =
-        source.find("payload.material").expect("typed call site") + "payload.".len();
-    let unproven_member =
-        source.find("value.material").expect("unproven call site") + "value.".len();
-    assert_eq!(bound.evidence_span.start_byte as usize, direct_member);
-    assert_eq!(
-        bound.evidence_span.end_byte as usize,
-        direct_member + "material".len()
+    let member = |receiver: &str| {
+        let site = source.find(&format!("{receiver}.material"));
+        let start = site.expect("call site") + receiver.len() + 1;
+        SourceSpan {
+            start_byte: start as u64,
+            end_byte: (start + "material".len()) as u64,
+        }
+    };
+    let calls = graph.calls(
+        "rs/src/lib.rs::compare",
+        &["rs/src/lib.rs::Payload::material"],
     );
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, member("payload"));
     assert_eq!(
         graph.unbound_spans("rs/src/lib.rs::compare", "material"),
-        BTreeSet::from([SourceSpan {
-            start_byte: unproven_member as u64,
-            end_byte: (unproven_member + "material".len()) as u64,
-        }])
+        BTreeSet::from([member("value")])
     );
     assert!(graph.callers_partial("rs/src/lib.rs::Payload::material"));
 }
@@ -256,45 +249,15 @@ export function run(worker: Worker) {
 export function unsupported(worker: Worker) { worker.staticOnly(); }
 "#;
     let graph = sealed_graph_of(&[("receiver.ts", source)]);
-    let caller = graph.symbol("receiver.ts::run");
-    let worker = graph.symbol("receiver.ts::Worker::execute");
-    let other = graph.symbol("receiver.ts::Other::execute");
-    let mut calls = graph
-        .generation
-        .edges()
-        .iter()
-        .filter(|edge| {
-            edge.kind == RelationEdgeKindV1::Calls
-                && edge.from_occurrence == caller
-                && (edge.to_occurrence == worker || edge.to_occurrence == other)
-        })
-        .collect::<Vec<_>>();
-    calls.sort_by_key(|edge| edge.evidence_span);
-    assert_eq!(calls.len(), 4);
+    let worker = "receiver.ts::Worker::execute";
+    let other = "receiver.ts::Other::execute";
     assert_eq!(
-        calls
-            .iter()
-            .map(|edge| &edge.to_occurrence)
-            .collect::<Vec<_>>(),
-        [&worker, &other, &worker, &worker]
-    );
-    assert_eq!(
-        calls
-            .iter()
-            .map(|edge| {
-                assert_eq!(
-                    edge.authority,
-                    tracedecay_domain::EdgeAuthorityV1::NameResolved
-                );
-                &source
-                    [edge.evidence_span.start_byte as usize..edge.evidence_span.end_byte as usize]
-            })
-            .collect::<Vec<_>>(),
+        name_resolved_sites(&graph.calls("receiver.ts::run", &[worker, other]), source),
         [
-            "worker.execute",
-            "worker.execute",
-            "worker.execute",
-            "execute"
+            ("worker.execute", worker),
+            ("worker.execute", other),
+            ("worker.execute", worker),
+            ("execute", worker),
         ]
     );
     assert!(!graph.callers_partial("receiver.ts::Worker::execute"));
@@ -317,19 +280,7 @@ export async function run() {
 }
 "#;
     let graph = sealed_graph_of(&[("receiver.ts", source)]);
-    let caller = graph.symbol("receiver.ts::run");
-    let target = graph.symbol("receiver.ts::Worker::execute");
-    let calls = graph
-        .generation
-        .edges()
-        .iter()
-        .filter(|edge| {
-            edge.kind == RelationEdgeKindV1::Calls
-                && edge.from_occurrence == caller
-                && edge.to_occurrence == target
-        })
-        .map(|edge| edge.evidence_span)
-        .collect::<Vec<_>>();
+    let calls = graph.calls("receiver.ts::run", &["receiver.ts::Worker::execute"]);
     let last_span = |text: &str| {
         let start_byte = source.rfind(text).unwrap() as u64;
         SourceSpan {
@@ -337,7 +288,8 @@ export async function run() {
             end_byte: start_byte + text.len() as u64,
         }
     };
-    assert_eq!(calls, [last_span("worker.execute")]);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, last_span("worker.execute"));
     assert_eq!(
         graph.unbound_spans("receiver.ts::run", "execute"),
         BTreeSet::from([last_span("execute")])
@@ -397,52 +349,21 @@ export function constructorValue() { const alias = Real; alias.execute(); }
         ),
         ("aliases.ts", source),
     ]);
-    let run = graph.symbol("aliases.ts::run");
-    let worker = graph.symbol("workers.ts::Worker::execute");
-    let other = graph.symbol("workers.ts::Other::execute");
-    let mut calls = graph
-        .generation
-        .edges()
-        .iter()
-        .filter(|edge| {
-            edge.kind == RelationEdgeKindV1::Calls
-                && edge.from_occurrence == run
-                && (edge.to_occurrence == worker || edge.to_occurrence == other)
-        })
-        .collect::<Vec<_>>();
-    calls.sort_by_key(|edge| edge.evidence_span);
+    let worker = "workers.ts::Worker::execute";
+    let other = "workers.ts::Other::execute";
     assert_eq!(
-        calls
-            .iter()
-            .map(|edge| &edge.to_occurrence)
-            .collect::<Vec<_>>(),
-        [&worker, &other, &worker]
-    );
-    assert_eq!(
-        calls
-            .iter()
-            .map(|edge| {
-                assert_eq!(
-                    edge.authority,
-                    tracedecay_domain::EdgeAuthorityV1::NameResolved
-                );
-                &source
-                    [edge.evidence_span.start_byte as usize..edge.evidence_span.end_byte as usize]
-            })
-            .collect::<Vec<_>>(),
-        ["alias.execute", "inner.execute", "alias.execute"]
+        name_resolved_sites(&graph.calls("aliases.ts::run", &[worker, other]), source),
+        [
+            ("alias.execute", worker),
+            ("inner.execute", other),
+            ("alias.execute", worker),
+        ]
     );
     assert!(!graph.leaves_unbound("aliases.ts::run", "execute"));
     for function in ["mutated", "optional", "cyclic", "constructorValue"] {
         let name = format!("aliases.ts::{function}");
-        let caller = graph.symbol(&name);
         assert!(
-            !graph
-                .generation
-                .edges()
-                .iter()
-                .any(|edge| edge.from_occurrence == caller
-                    && (edge.to_occurrence == worker || edge.to_occurrence == other)),
+            graph.calls(&name, &[worker, other]).is_empty(),
             "unsupported alias must not bind an instance method: {function}"
         );
         assert!(
@@ -608,7 +529,7 @@ fn typescript_calls_on_computed_receivers_make_callers_partial() {
 
     for method in ["map", "handle", "save"] {
         let target = format!("ts/src/box.ts::Box::{method}");
-        assert_eq!(graph.callers(&target), Vec::<String>::new(), "{target}");
+        assert!(graph.callers(&target).is_empty(), "{target}");
         assert!(graph.callers_partial(&target), "{target} callers partial");
     }
     assert_eq!(
@@ -695,7 +616,7 @@ fn a_type_path_call_with_two_inherent_candidates_makes_both_callers_partial() {
         "rs/src/unix.rs::Clock::tick",
         "rs/src/windows.rs::Clock::tick",
     ] {
-        assert_eq!(graph.callers(target), Vec::<String>::new(), "{target}");
+        assert!(graph.callers(target).is_empty(), "{target}");
         assert!(graph.callers_partial(target), "{target} callers partial");
     }
     assert!(graph.leaves_unbound("rs/src/lib.rs::now", "tick"));
@@ -833,7 +754,7 @@ fn locally_ambiguous_definitions_shadow_an_imported_name() {
         ),
     ]);
 
-    assert_eq!(graph.callers("py/pkg/lib.py::scale"), Vec::<String>::new());
+    assert!(graph.callers("py/pkg/lib.py::scale").is_empty());
     assert!(graph.leaves_unbound("py/pkg/app.py::total", "scale"));
 }
 
@@ -872,9 +793,8 @@ fn typescript_ambiguous_local_calls_do_not_poison_imported_call_resolution() {
 
 /// Every symbol the callers surface lists for `qualified_name`: the incoming
 /// call and reference relations it reads.
-fn callers_and_references(graph: &SealedGraph, qualified_name: &str) -> Vec<String> {
+fn callers_and_references<'g>(graph: &'g SealedGraph, qualified_name: &str) -> Vec<&'g str> {
     let target = graph.symbol(qualified_name);
-    let symbols = &graph.generation.symbols().symbols;
     let mut sources = graph
         .generation
         .edges()
@@ -889,26 +809,19 @@ fn callers_and_references(graph: &SealedGraph, qualified_name: &str) -> Vec<Stri
                         | RelationEdgeKindV1::Annotates
                 )
         })
-        .filter_map(|edge| {
-            symbols
-                .iter()
-                .find(|symbol| symbol.occurrence == edge.from_occurrence)
-                .map(|symbol| symbol.qualified_name.clone())
+        .map(|edge| {
+            endpoint(&graph.generation, &edge.from_occurrence)
+                .qualified_name
+                .as_str()
         })
         .collect::<Vec<_>>();
-    sources.sort();
+    sources.sort_unstable();
     sources
 }
 
 /// Every `annotates` relation as `marker -> kind target`, sorted.
 fn annotations(graph: &SealedGraph) -> Vec<String> {
-    let symbols = &graph.generation.symbols().symbols;
-    let row = |occurrence: &SymbolOccurrenceId| {
-        symbols
-            .iter()
-            .find(|symbol| symbol.occurrence == *occurrence)
-            .expect("relation endpoint")
-    };
+    let row = |occurrence| endpoint(&graph.generation, occurrence);
     let mut rows = graph
         .generation
         .edges()

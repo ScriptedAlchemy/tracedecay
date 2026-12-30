@@ -4,12 +4,12 @@ priv fn batch_label_name(text: str) -> Option<str> {
     let start: u64 = 0
     while start < text.len() && text.byte(start) == ':' { start += 1 }
     let name = item_trim(text[start..text.len()])
-    if name.is_empty() || (name.len() == 3 && std.text.ascii_lower_str(name) == "eof") { return .None }
+    if name.is_empty() || std.text.eq_ignore_ascii_case(name, "eof") { return .None }
     .Some(name)
 }
 
 priv fn batch_call(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let text = item_trim_bytes(source[cpp_start(node)..cpp_end(node)])
     if !text.starts_with("call ") && !text.starts_with("CALL ") { return true }
     let .Some(target) = item_word(text[5..text.len()], 0) else { return true }
@@ -19,7 +19,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn batch_assignment(s: ItemSink, node: TSNode, text: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let start: u64 = 0
     if text.starts_with("set ") || text.starts_with("SET ") || text.starts_with("Set ") {
         start = 4
@@ -33,8 +33,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_batch(s: ItemSink, source: [u8], children: [TSNode], index: u64) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
-    if index >= children.len() || children[index].id == 0 { return false }
+needs { SyntaxWalkTree } {
     let node = children[index]
     let kind = complexity_child_kind(node)
     if kind != "variable_assignment" && kind != "label" { return true }

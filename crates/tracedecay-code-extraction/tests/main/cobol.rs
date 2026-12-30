@@ -1,15 +1,10 @@
 use tracedecay_domain::*;
 
-fn extract_fixture() -> ExtractionResult {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.cob").unwrap();
-    let result = crate::extract("sample.cob", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    result
-}
+include!("support/fixtures.rs");
 
 #[test]
 fn test_cobol_data_items_as_fields_and_consts() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.cob");
     // Items with VALUE clause -> Const: WS-MAX-RETRIES, WS-DEFAULT-PORT, WS-CONNECTED, WS-RETRY-COUNT
     let consts: Vec<_> = result
         .nodes
@@ -51,7 +46,7 @@ fn test_cobol_data_items_as_fields_and_consts() {
 
 #[test]
 fn test_cobol_perform_calls() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.cob");
     let calls: Vec<_> = result
         .unresolved_refs
         .iter()
@@ -80,7 +75,7 @@ fn test_cobol_perform_calls() {
 
 #[test]
 fn test_cobol_qualified_names() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.cob");
     let validate = result
         .nodes
         .iter()

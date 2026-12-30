@@ -67,14 +67,14 @@ needs { std.Unsafe, IndexMemory } fails { SealError } {
 
 // Occurrence keys, line tables and sort keys die here. The label table
 // borrows the immutable symbol records for the life of the index.
-priv fn seal_index(plan: SealPlan, mut index: SealedIndex)
-needs { std.Unsafe, IndexMemory, SealedRows, Graph } fails { SealError } {
+priv fn seal_index(plan: SealPlan, mut index: SealedIndex, check: () -> u32)
+needs { std.Unsafe, IndexMemory, SealedRows } fails { SealError } {
     let files = read_sealed_files(plan.files,
         { mut rows => SealedRows.files(plan.file_rows.fill, plan.file_rows.context, mut rows) },
-        { => Graph.check(plan.check, plan.control) })?
+        check)?
     exclude_unread(mut files,
         { mut rows => SealedRows.coverage(plan.coverage_rows.fill, plan.coverage_rows.context, mut rows) },
-        { => Graph.check(plan.check, plan.control) })?
+        check)?
     let paths = no_occurrences()
     let languages = Vec.new<SourcePath>()
     index.present = admit_files(files, mut paths, mut languages)?
@@ -95,16 +95,16 @@ needs { std.Unsafe, IndexMemory, SealedRows, Graph } fails { SealError } {
     let labels_at = label_address(address, plan.files)
     read_symbols(plan.symbols, labels_at, plan.limited, mut known, mut symbols, mut flags,
         { mut rows => SealedRows.symbols(plan.symbol_rows.fill, plan.symbol_rows.context, mut rows) },
-        { => Graph.check(plan.check, plan.control) })?
+        check)?
     let sites_at = labels_at + plan.symbols * std.mem.size_of<SymbolLabel>()
     let heads = Vec.filled(plan.files, 0u32)
     let next = Vec.filled(plan.symbols, 0u32)
     place_symbols(files, paths, sites_at, mut flags, mut heads, mut next,
         { mut rows => SealedRows.spans(plan.span_rows.fill, plan.span_rows.context, mut rows) },
-        { => Graph.check(plan.check, plan.control) })?
-    locate_symbols(files, symbols, sites_at, heads, next, { => Graph.check(plan.check, plan.control) })?
+        check)?
+    locate_symbols(files, symbols, sites_at, heads, next, check)?
 
-    if Graph.check(plan.check, plan.control) == 0 { fail .Interrupted }
+    if check() == 0 { fail .Interrupted }
     let anchors = std.ffi.Ptr.from_raw<Anchor>(sites_at)
     let .Some(rows) = declaration_rows(files, symbols, { id => anchors.read_at(id) }) else { fail .Anchors }
     store_declarations(rows, mut index)?
@@ -118,16 +118,16 @@ needs { std.Unsafe, IndexMemory, SealedRows, Graph } fails { SealError } {
     let annotations = Vec.new<RelationInput>()
     join_relations(index, plan.limited, mut known, mut sites, mut annotations,
         { mut rows => SealedRows.relations(plan.relation_rows.fill, plan.relation_rows.context, mut rows) },
-        { => Graph.check(plan.check, plan.control) })?
+        check)?
     index.pending = join_references(index, known, sites,
         { mut rows => SealedRows.references(plan.reference_rows.fill, plan.reference_rows.context, mut rows) },
-        { => Graph.check(plan.check, plan.control) })?
+        check)?
 
     let potential = Vec.new<u64>()
     if plan.limited {
         let ids = Vec.new<u64>()
-        if !limited_roots(flags, annotations, { => Graph.check(plan.check, plan.control) }, mut ids) {
-            if Graph.check(plan.check, plan.control) == 0 { fail .Interrupted }
+        if !limited_roots(flags, annotations, check, mut ids) {
+            if check() == 0 { fail .Interrupted }
             fail .Test
         }
         let .Some(words) = ordinals(plan.symbols, ids) else { fail .Test }
@@ -135,7 +135,7 @@ needs { std.Unsafe, IndexMemory, SealedRows, Graph } fails { SealError } {
     }
     let used = Vec.new<u64>()
     for language in languages { used.push(language.input) }
-    if Graph.check(plan.check, plan.control) == 0 { fail .Interrupted }
+    if check() == 0 { fail .Interrupted }
     if SealedRows.finish(plan.finish, plan.context, used, potential) != 1 { fail .Refused }
 }
 
@@ -144,7 +144,7 @@ pub fn build_sealed_index(plan: SealPlan, mut index: SealedIndex) -> u32 {
     if index.layout != 0 || index.declarations != 0 || index.evidence != 0 { return 0 }
     provide { std.Unsafe } {
         provide { Graph, IndexMemory, SealedRows } {
-            seal_index(plan, mut index) catch {
+            seal_index(plan, mut index, { => Graph.check(plan.check, plan.control) }) catch {
                 SealError.Refused => return 0,
                 SealError.Interrupted => return 2,
                 SealError.Roster => return 3,
@@ -161,17 +161,17 @@ pub fn build_sealed_index(plan: SealPlan, mut index: SealedIndex) -> u32 {
     }
 }
 
+priv fn empty_index() -> SealedIndex {
+    SealedIndex { layout: 0, files: 0, symbols: 0, declarations: 0, declared: 0,
+        evidence: 0, edges: 0, references: 0, pending: 0, present: 0 }
+}
+
 // Detach before releasing so that a repeated release finds no table.
 @export("td_release_sealed_index")
 pub fn release_sealed_index(mut index: SealedIndex) {
-    let layout = index.layout
-    let declarations = index.declarations
-    let evidence = index.evidence
-    index = SealedIndex { layout: 0, files: 0, symbols: 0, declarations: 0, declared: 0,
-        evidence: 0, edges: 0, references: 0, pending: 0, present: 0 }
+    let tables = [index.layout, index.declarations, index.evidence]
+    index = empty_index()
     provide { IndexMemory } {
-        if layout != 0 { IndexMemory.release(layout) }
-        if declarations != 0 { IndexMemory.release(declarations) }
-        if evidence != 0 { IndexMemory.release(evidence) }
+        for table in tables { if table != 0 { IndexMemory.release(table) } }
     }
 }
