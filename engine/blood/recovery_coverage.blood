@@ -1,13 +1,13 @@
 namespace engine
 
-@repr(C) @derive(Copy, Eq, Ord)
-pub struct RecoveryPoint {
+@derive(Copy, Eq, Ord)
+priv struct RecoveryPoint {
     row: u64
     column: u64
 }
 
-@repr(C) @derive(Copy)
-pub struct RecoveryCallable {
+@derive(Copy)
+priv struct RecoveryCallable {
     start: RecoveryPoint
     end: RecoveryPoint
 }
@@ -54,27 +54,8 @@ priv fn first_unaccounted(sites: RecoverySites, move spans: Vec<RecoveryCallable
     sites.first.clone()
 }
 
-// A token as Rust prints it for debugging, which is how callers have always
-// read it in a file's reason.
-priv fn quoted_token(token: str) -> str {
-    let out = "\""
-    for c in token.chars() {
-        match c {
-            '"' => out.push("\\\""),
-            '\\' => out.push("\\\\"),
-            '\n' => out.push("\\n"),
-            '\r' => out.push("\\r"),
-            '\t' => out.push("\\t"),
-            0 => out.push("\\0"),
-            _ => std.text.push_scalar(mut out, c),
-        }
-    }
-    out.push("\"")
-    out
-}
-
 priv fn site_text(site: RecoverySite) -> str {
-    let kind = if site.token is .Some(token) { "Missing { token: ${quoted_token(token)} }" } else { "Error" }
+    let kind = if site.token is .Some(token) { "Missing { token: ${std.text.fmt_quoted(token)} }" } else { "Error" }
     "; first $kind at ${site.point.row + 1}:${site.point.column + 1}"
 }
 

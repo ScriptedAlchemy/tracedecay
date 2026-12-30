@@ -39,9 +39,7 @@ priv fn fit_markdown(source: [u8], mut output: [u8]) -> bool {
             changed = true
         } else {
             // Blank lines and removed lines leave the previous nesting intact.
-            let content = end
-            while content > start && std.text.is_ascii_space(source[content - 1]) { content -= 1 }
-            if content > start { open = blocks }
+            if std.slice.any(source[start..end], { byte => !std.text.is_ascii_space(byte) }) { open = blocks }
         }
         start = end + 1
     }
@@ -70,10 +68,9 @@ test "Markdown keeps nesting across blanks and preserves byte positions around e
     source.push_str("\r\n# After")
     let probe = Vec.new<u8>()
     assert fit_markdown(source.view_of(), mut probe)
-    let output = Vec.new<u8>()
-    for byte in source.view_of() { output.push(byte) }
-    assert fit_markdown(source.view_of(), mut output)
     let input = source.view_of()
+    let output = input.to_vec()
+    assert fit_markdown(input, mut output)
     for i in 0..input.len() {
         if i >= start && i < end { assert output[i] == ' ' }
         else { assert output[i] == input[i] }

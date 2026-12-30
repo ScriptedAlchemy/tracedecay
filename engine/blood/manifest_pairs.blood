@@ -84,14 +84,8 @@ priv fn toml_escape(line: [u8], mut at: u64, mut text: Vec<u8>) -> bool {
 
 // The string that one TOML line `key = value` gives `key`.
 priv fn toml_string(source: str, key: str) -> Option<str> {
-    let end = source.len()
     // A checkout with CRLF leaves a carriage return at the end.
-    while end > 0 {
-        let last = source.floor_char_boundary(end - 1)
-        if !std.text.is_whitespace(std.text.decode_char(source, last).c) { break }
-        end = last
-    }
-    let line: [u8] = std.bytes.of_str(source)[0..end]
+    let line: [u8] = source[0..token_trim_end(source, 0, source.len())]
     let at = 0u64
     toml_space(line, mut at)
     if !std.bytes.starts_with(line[at..], key) { return .None }
@@ -124,6 +118,5 @@ priv fn toml_string(source: str, key: str) -> Option<str> {
     toml_space(line, mut at)
     if at < line.len() && line[at] != '#' { return .None }
     for byte in line[at..] { if !toml_visible(byte) { return .None } }
-    let value = text.to_str() catch { std.Malformed { .. } => return .None }
-    .Some(move value)
+    (try text.to_str()).ok()
 }

@@ -1,10 +1,9 @@
 namespace engine
 
 priv fn json_blanked(source: str, expected: str) -> bool {
-    let text = Vec.new<u8>()
-    for b in std.bytes.of_str(source) { text.push(b) }
+    let text = std.bytes.of_str(source)
     json_blank_comments(mut text)
-    std.bytes.eq(text, std.bytes.of_str(expected))
+    text == std.bytes.of_str(expected)
 }
 
 test "JSON comments become spaces while strings, newlines and offsets stay" {

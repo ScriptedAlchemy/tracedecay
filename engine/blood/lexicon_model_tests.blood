@@ -35,18 +35,8 @@ needs { std.Unsafe, LexicalMemory } {
         let action = actions[count - 1 - position]
         let letter = 97u8 + action.to_u8()
         let word = [letter]
-        let expected_id = 0u64
-        let known = false
-        for j in 0..seen.len() {
-            if seen[j] == letter {
-                expected_id = j
-                known = true
-            }
-        }
-        if !known {
-            expected_id = seen.len()
-            seen.push(letter)
-        }
+        let expected_id = seen.find_index({ other => other == letter }) ?? seen.len()
+        if expected_id == seen.len() { seen.push(letter) }
         let id = intern_exact(mut lex, word, 7, { slots => LexicalMemory.zeroed(slots, 8) }) catch {
             InternError.Full => std.u32.MAX,
             InternError.Allocation => std.u32.MAX,
@@ -59,11 +49,7 @@ needs { std.Unsafe, LexicalMemory } {
         }
         for choice in 0..3 {
             let other = 97u8 + choice.to_u8()
-            let present = false
-            for j in 0..seen.len() {
-                if seen[j] == other { present = true }
-            }
-            if !present && lookup_word(lex, [other], 7) is .Some(_) { ok = false }
+            if !seen.contains(other) && lookup_word(lex, [other], 7) is .Some(_) { ok = false }
         }
     }
     release_lexicon(mut lex)

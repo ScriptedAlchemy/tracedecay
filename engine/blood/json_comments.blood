@@ -1,6 +1,6 @@
 namespace engine
 
-// Blanks every comment byte except newlines. The length and line structure
+// Blanks every comment but not its line ends. The length and line structure
 // stay the same, so a JSON parser reports offsets of the original text.
 priv fn json_blank_comments(mut text: [u8]) {
     let at = 0u64
@@ -15,9 +15,7 @@ priv fn json_blank_comments(mut text: [u8]) {
             quoted = true
         } else if b == '/' && next is '/' | '*' {
             let end = if next == '/' { grammar_line_end(text, at) } else { grammar_comment_end(text, at + 2) }
-            for i in at..end {
-                if text[i] != '\n' { text[i] = ' ' }
-            }
+            grammar_blank(mut text, at, end)
             at = end
             continue
         }
