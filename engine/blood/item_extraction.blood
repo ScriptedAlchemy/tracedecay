@@ -293,8 +293,7 @@ needs { std.Unsafe, HostTree } {
 }
 
 // The facts of a finished walk. A document that broke a rule has no rows.
-priv fn finish_items(mut g: ItemGraph, complete: bool) -> FileFacts needs { TreeSitter } {
-    for body in g.embedded.items_view() { TreeSitter.discard(body) }
+priv fn finish_items(mut g: ItemGraph, complete: bool) -> FileFacts {
     let facts = std.mem.replace(mut g.facts, file_facts())
     order_facts(mut facts)
     if g.fault.is_empty() && complete && g.scopes.len() != 1 { g.fault = FAULT_UNCLOSED_SCOPE }
@@ -321,7 +320,10 @@ needs { std.Unsafe, HostTree } {
     let visits: u64 = 0
     let complete = item_document(s, document.cursor, TreeSitter.root(tree.address), text, path, mut visits)
     let ItemSink { graph, .. } = move s
-    let facts = graph.with_mutex<ItemGraph, FileFacts> { mut done => finish_items(mut done, complete) }
+    let facts = graph.with_mutex<ItemGraph, FileFacts> { mut done =>
+        for body in done.embedded.items_view() { TreeSitter.discard(body) }
+        finish_items(mut done, complete)
+    }
     Shared.release_mutex<ItemGraph>(move graph)
     facts.visits = visits
     facts
@@ -339,29 +341,6 @@ needs { std.Unsafe, HostTree } {
     if dialect != DIALECT_MARKDOWN { return walk_items(move g, tree, document, path, text) }
     let complete = md_document(mut g, document.cursor, text)
     finish_items(mut g, complete)
-}
-
-extern service FactHost {
-    @indirect priv fn publish(callback: u64, context: u64, text: [u8], declarations: [DeclarationFact], order: [u32],
-                              edges: [EdgeFact], references: [ReferenceFact], imports: [ItemImportFact],
-                              arities: [ArityFact], methods: [FileMethod], tokens: [u32], types: [TypeFact],
-                              errors: [FactText], visits: u64) -> u32;
-}
-
-// The host keeps the tree. It reads every table inside one callback.
-@export("td_extract_document")
-pub fn td_extract_document(tree: u64, dialect: u32, path: [u8], text: [u8], context: u64, emit: u64) -> u32 {
-    if tree == 0 || context == 0 || emit == 0 { return 0 }
-    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
-    provide { std.Unsafe } {
-        provide { HostTree, FactHost } {
-            let lent = SyntaxTree { address: tree }
-            let f = extract_facts(lent, dialect, file, text)
-            let _ = give_tree(move lent)
-            FactHost.publish(emit, context, f.text, f.declarations, f.order, f.edges, f.references, f.imports,
-                             f.arities, f.methods, f.tokens, f.types, f.errors, f.visits)
-        }
-    }
 }
 
 priv fn item_end_line(s: ItemSink, node: TSNode, kind: u32, flags: u32, name: str,

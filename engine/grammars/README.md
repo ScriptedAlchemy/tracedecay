@@ -5,8 +5,10 @@ containing `parser.c`, and the external scanner, if present. The first directory
 component identifies its archive in [sources.bzl](sources.bzl). Registry
 versions and SHA-256 digests identify the original crate archives. Git archives
 are pinned to a revision and SHA-256. Bazel compiles the generated C unchanged,
-with a separate include path for each parser. The Rust tree-sitter library
-supplies the sole runtime.
+with a separate include path for each parser. `//engine/grammars:runtime` is
+the sole runtime: the C library of the pinned tree-sitter crate archive. It is
+optimized in every build mode, because each file's speed depends on it, and
+compiled without assertions.
 
 `//engine/grammars` links every parser behind a sorted table of entry points,
 and the Blood engine depends on it. Blood searches that table by exact key. It

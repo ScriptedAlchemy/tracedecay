@@ -1,9 +1,8 @@
 use tracedecay_code_extraction::{
-    AstroExtractor, ImportModuleKindV1, ImportNamespaceV1, LanguageExtractor, SvelteExtractor,
-    TypeScriptExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1,
+    AstroExtractor, ImportModuleKindV1, ImportNamespaceV1, SvelteExtractor, TypeScriptExtractor,
+    TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{NodeKind, SourceSpan};
-use tree_sitter::Parser;
 
 #[test]
 fn parser_import_rows_do_not_collapse_grouped_multiline_type_bindings() {
@@ -94,19 +93,9 @@ fn parser_import_rows_do_not_collapse_grouped_multiline_type_bindings() {
 }
 
 #[test]
-fn parser_owned_tree_import_rows_do_not_disappear_from_parsed_artifact() {
+fn import_rows_do_not_disappear_from_parsed_artifact() {
     let source = "import type { Foo } from \"pkg\";\n";
-    let mut parser = Parser::new();
-    parser
-        .set_language(
-            &tracedecay_code_extraction::ts_provider::try_language("typescript")
-                .expect("bundled TypeScript grammar"),
-        )
-        .expect("configure TypeScript parser");
-    let tree = parser.parse(source, None).expect("parse TypeScript source");
-    let extractor = TypeScriptExtractor;
-
-    let parsed = extractor.extract_parsed_artifact_prepared("src/parsed.ts", source, source, &tree);
+    let parsed = TypeScriptExtractor.extract_artifact("src/parsed.ts", source);
 
     assert!(
         parsed.result.errors.is_empty(),

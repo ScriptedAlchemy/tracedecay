@@ -117,8 +117,10 @@ that contains it, then other edges, imports and calls. The first row that does
 not fit ends the budget, and rows without a kept declaration cost nothing. The
 selection holds only the kept IDs. It reserves that workspace before allocating
 it and checks for cancellation every 1,024 rows. Blood states the outcome and
-its reason from the errors, the cut and the extent of the parse. Rust still
-lends the rows of its artifact and applies the decisions.
+its reason from the errors, the cut and the extent of the parse. One call takes
+a file from its source to the record that generations share: it parses,
+extracts, admits and [stores](file_store_facts.blood). The job's control cell
+stops the parse, and the host answers for the reservation.
 
 The [language registry](language_registry.blood) derives a descriptor for each
 compiled parser and hashes the whole set into the revision that generations
@@ -176,20 +178,23 @@ adds one fixed-size row per symbol, the files that declare each name and the
 [source roots](cross_roots.blood) that Cargo manifests and entry points imply.
 Blood admits the size of the index before building it.
 [Module resolution](module_resolution.blood) uses project paths and package
-evidence for Python, Java, Go and Ruby.
+evidence for Python, Java, Go and Ruby. It reads the stored files directly
+and keeps only ordinals and package tables beside them. A
+[binding table](binding_table.blood) holds one answer for each import or
+reference. A name from outside the project still makes a Python star import
+ambiguous, while a missing one does not.
 
 [TypeScript module resolution](ts_modules.blood) builds one source and
 package index per batch of distinct importer and specifier pairs. Blood
 checks relative paths, inherited compiler aliases, workspace packages
 and base URLs. Declared TypeScript and Babel output directories map back
-to source in longest-prefix order. An external dependency stays distinct
-from a missing project target. [Manifest pairs](manifest_pairs.blood)
+to source in longest-prefix order. [Manifest pairs](manifest_pairs.blood)
 decodes the few `package.json`, compiler configuration and `Cargo.toml` pairs
 that resolution reads, from the source text that their symbols keep. A
 malformed or shortened pair contributes nothing.
 
-[TypeScript binding](ts_bindings.blood) assigns dense scopes to the
-TypeScript sources while preserving their original file ordinals. The
+[TypeScript binding](ts_bindings.blood) keeps one scope of ordinals per
+source and leaves only a qualified name open to another lookup. The
 [export walk](ts_exports.blood) visits each module and name once per
 lookup. Named exports shadow declarations and wildcard exports. Multiple
 paths to one occurrence bind, while distinct occurrences remain ambiguous.
@@ -452,10 +457,9 @@ bitmap. Exceeding the limit leaves coverage unknown.
 - [Parsing](parse_document.blood) looks up compiled [C grammars](../grammars/README.md)
   through the [provider](grammar_provider.blood). Blood owns parser setup,
   [work limits](parse_policy.blood), [scanner fitting](grammar_fit.blood),
-  recovery and cleanup. The parser's callbacks read the job's
+  recovery, trees and cleanup. The parser's callbacks read the job's
   [control cell](jobs.blood) themselves, so a cancelled or expired job stops
-  the parse without a call into its host. Rust lends source bytes and takes
-  ownership of the accepted tree for extraction.
+  the parse without a call into its host. No tree leaves Blood.
 
 - [Components](grammar_component.blood) use the same rewrite to blank all of
   an Astro or Svelte file except its script, so TypeScript positions are those

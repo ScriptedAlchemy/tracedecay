@@ -11,7 +11,6 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use tracedecay_code_extraction::LanguageRegistry;
-use tracedecay_code_extraction::incremental::parse_and_extract;
 
 #[path = "main/support/syntax_read.rs"]
 mod syntax_read;
@@ -135,10 +134,9 @@ fn cutting_a_deep_part_costs_little_beside_the_first_parse() {
         );
         // A syntax read makes the same first parse and never cuts it.
         let (_, first) = cancelled_at(usize::MAX, |job| read_syntax(Some(("rust", &source)), job));
-        let (parsed, whole) = cancelled_at(usize::MAX, |job| {
-            parse_and_extract(extractor, "rust", "deep.rs", &source, job).expect("parse")
-        });
-        let reason = parsed.incomplete.expect("a cut parse is partial");
+        let (parsed, whole) =
+            cancelled_at(usize::MAX, |job| extractor.read("deep.rs", &source, job));
+        let reason = parsed.expect("parse").1.expect("a cut parse is partial");
         assert!(reason.contains("NestedTooDeeply"), "{reason}");
         assert!(
             whole * 2 <= first * 3,
@@ -193,9 +191,9 @@ fn every_way_out_of_a_parse_releases_what_it_allocated() {
         let extractor = registry.extractor_for_file(path).expect(path);
         let parse = |last: usize| {
             cancelled_at(last, |job| {
-                parse_and_extract(extractor, language, path, source, job)
-                    .map(|file| file.artifact.result.nodes)
-                    .map_err(|error| error.to_string())
+                extractor
+                    .read(path, source, job)
+                    .map(|(artifact, _)| artifact.result.nodes)
             })
         };
         let (whole, total) = parse(usize::MAX);

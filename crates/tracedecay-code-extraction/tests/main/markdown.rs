@@ -1,4 +1,3 @@
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_code_extraction::MarkdownExtractor;
 use tracedecay_domain::*;
 

@@ -1,26 +1,14 @@
 //! Tree-sitter language extraction leaf for TraceDecay code indexing.
 //!
-//! This crate owns parser acquisition and language-specific extraction only.
-//! Sanitized intake capabilities, generation authority, exact admission, and
-//! publication remain in `tracedecay-code-index`.
+//! Blood parses and reads every document. This crate names the languages a
+//! build links and copies Blood's facts into the rows its callers compare.
 
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::ffi::{CStr, c_char};
 use std::sync::LazyLock;
 
-mod item_extraction;
-mod typescript_extractor;
-
 mod extraction_artifact;
-mod grammar_limits;
-pub mod incremental;
+mod facts;
 #[cfg(test)]
-mod traversal_tests;
-pub mod ts_provider;
-
-#[cfg(feature = "lang-markdown")]
-mod markdown_extractor;
+mod tests;
 
 pub use extraction_artifact::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
@@ -28,11 +16,6 @@ pub use extraction_artifact::{
     GoMethodSetRowV1, GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1, ImportModuleKindV1,
     ImportNamespaceV1, ImportReexportScopeV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
-pub use typescript_extractor::is_test_framework_call_signature;
-
-#[cfg(feature = "lang-markdown")]
-pub use markdown_extractor::MarkdownExtractor;
-pub use typescript_extractor::{AstroExtractor, SvelteExtractor, TypeScriptExtractor};
 
 /// Feature selection for the stable ordinals in Blood's parser registry.
 pub const ENABLED_LANGUAGES: &[u32] = &[
@@ -129,235 +112,111 @@ pub const ENABLED_LANGUAGES: &[u32] = &[
     52,
 ];
 
-use crate::types::ExtractionResult;
-use incremental::ParseError;
-use std::time::Instant;
-use tracedecay_domain::code_intelligence as types;
-use tree_sitter::Tree;
+/// One language of Blood's parser registry, by its ordinal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Language(u32);
 
-/// Trait for language-specific source code extractors.
-///
-/// Each implementation handles a single programming language,
-/// using tree-sitter to parse source and emit graph nodes and edges.
-pub trait LanguageExtractor: Send + Sync {
-    /// File extensions this extractor handles (without leading dot).
-    fn extensions(&self) -> &[&str] {
-        registered(self.language_name()).map_or(&[], |row| &row.extensions)
+#[allow(non_upper_case_globals)]
+mod named {
+    use super::Language;
+
+    pub const TypeScriptExtractor: Language = Language(5);
+    pub const SvelteExtractor: Language = Language(12);
+    pub const AstroExtractor: Language = Language(13);
+    #[cfg(feature = "lang-markdown")]
+    pub const MarkdownExtractor: Language = Language(40);
+}
+pub use named::*;
+
+impl Language {
+    fn row(self) -> Option<&'static LanguageRow> {
+        LANGUAGES
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|row| row.language == self)
     }
 
-    /// Human-readable language name.
-    fn language_name(&self) -> &str;
-
-    /// Grammar key used by the shared parser for this path.
-    fn grammar_key(&self, file_path: &str) -> Result<String, ParseError> {
-        ts_provider::grammar_key(self.language_name(), file_path)
+    /// The name that people read, such as "C++".
+    pub fn language_name(self) -> &'static str {
+        self.row().map_or("", |row| &row.name)
     }
 
-    /// Source presented to the grammar. Composite adapters may mask
-    /// non-code bytes, but must preserve exact byte length and newline offsets
-    /// so source positions remain authoritative. A refusal is
-    /// the document's parse error.
-    fn prepare_parse_source<'a>(&self, source: &'a str) -> Result<Cow<'a, str>, ParseError> {
-        Ok(Cow::Borrowed(source))
-    }
-
-    /// Walk the parsed document once. Composite grammars receive their
-    /// position-preserving mask so the extractor need not prepare it again.
-    fn extract_parsed_artifact_prepared(
-        &self,
-        file_path: &str,
+    /// Mask, parse and read a whole file. The second value says what the parse
+    /// lost. A refused parse is the error text. `job` is the address of a
+    /// control cell that can stop the parse, or zero.
+    pub fn read(
+        self,
+        path: &str,
         source: &str,
-        parsed_source: &str,
-        tree: &Tree,
-    ) -> ExtractionArtifactV1;
-
-    /// Extract declarations for callers that do not need full graph evidence.
-    fn extract_declarations(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        self.extract_artifact(file_path, source)
+        job: usize,
+    ) -> Result<(ExtractionArtifactV1, Option<String>), String> {
+        let document = facts::read(self.0, false, path, source, job)?;
+        let lost = Some(document.line).filter(|line| !line.is_empty());
+        Ok((document.artifact, lost))
     }
 
-    /// Parse a prepared document for both extraction and name accounting.
-    fn parse_prepared(&self, path: &str, source: &str) -> Result<Tree, String> {
-        ts_provider::parse_extractor_source(
-            &self.grammar_key(path).map_err(|error| error.to_string())?,
-            self.language_name(),
-            source,
-        )
+    /// Read a file that nothing stops. One that cannot be parsed yields an
+    /// artifact carrying only that error.
+    pub fn extract_artifact(self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
+        self.read(file_path, source, 0)
+            .map_or_else(ExtractionArtifactV1::unread, |(artifact, _)| artifact)
     }
 
-    /// Parse `source` with this extractor's own grammar and extract the whole
-    /// document. Source that cannot be prepared or parsed yields an artifact
-    /// carrying only that error.
-    fn extract_artifact(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        let _span = tracedecay_domain::telemetry::span("code_extraction.traverse_file");
-        let started = Instant::now();
-        let prepared = incremental::prepare(self, source);
-        let parsed = prepared
-            .map_err(|error| error.to_string())
-            .and_then(|text| {
-                let tree = self.parse_prepared(file_path, &text)?;
-                Ok((text, tree))
-            });
-        match parsed {
-            Ok((parsed_source, tree)) => {
-                self.extract_parsed_artifact_prepared(file_path, source, &parsed_source, &tree)
-            }
-            Err(error) => ExtractionArtifactV1::from_result(ExtractionResult {
-                nodes: Vec::new(),
-                edges: Vec::new(),
-                unresolved_refs: Vec::new(),
-                errors: vec![error],
-                duration_ms: started.elapsed().as_millis() as u64,
-            }),
-        }
-    }
-}
-
-struct Visitor {
-    name: String,
-    id: String,
-    ordinal: u32,
-    dialect: u32,
-    extensions: Vec<&'static str>,
-}
-
-impl Visitor {
-    // Only composite or whole-document adapters need special handling.
-    fn extractor(&self) -> &dyn LanguageExtractor {
-        match self.ordinal {
-            5 => &TypeScriptExtractor,
-            12 => &SvelteExtractor,
-            13 => &AstroExtractor,
-            #[cfg(feature = "lang-markdown")]
-            40 => &MarkdownExtractor,
-            _ => self,
-        }
-    }
-}
-
-impl LanguageExtractor for Visitor {
-    fn extensions(&self) -> &[&str] {
-        &self.extensions
-    }
-
-    fn language_name(&self) -> &str {
-        &self.name
-    }
-
-    fn extract_parsed_artifact_prepared(
-        &self,
-        file_path: &str,
-        source: &str,
-        _parsed_source: &str,
-        tree: &Tree,
-    ) -> ExtractionArtifactV1 {
-        item_extraction::extract_items(file_path, source, tree, self.dialect)
+    /// Read a document for its declarations. Calls may be left out.
+    pub fn extract_declarations(self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
+        facts::read(self.0, true, file_path, source, 0)
+            .map_or_else(ExtractionArtifactV1::unread, |document| document.artifact)
     }
 }
 
 unsafe extern "C" {
-    fn td_register_parsers(
-        enabled: *const u32,
-        count: usize,
-        context: usize,
-        register: unsafe extern "C" fn(
-            usize,
-            *const u8,
-            usize,
-            *const u8,
-            usize,
-            u32,
-            u32,
-            *const c_char,
-        ) -> u32,
-    ) -> u32;
+    fn td_parser_language(ordinal: u32, text: *mut u8, text_len: usize) -> usize;
+    fn td_ts_test_signature(signature: *const u8, len: usize) -> u32;
     fn blood_last_trap_code() -> i32;
 }
 
-unsafe extern "C" fn register(
-    context: usize,
-    name: *const u8,
-    name_len: usize,
-    id: *const u8,
-    id_len: usize,
-    ordinal: u32,
-    dialect: u32,
-    extension: *const c_char,
-) -> u32 {
-    if context == 0 || name.is_null() || id.is_null() || extension.is_null() {
-        return 0;
-    }
-    // SAFETY: Blood lends the strings and exclusive dispatch for the callback.
-    // Only the extension, a cstr_static literal, lives beyond this call.
-    let (dispatch, name, id, extension) = unsafe {
-        (
-            &mut *(context as *mut Dispatch),
-            std::slice::from_raw_parts(name, name_len),
-            std::slice::from_raw_parts(id, id_len),
-            CStr::from_ptr(extension),
-        )
-    };
-    let (Ok(name), Ok(id), Ok(extension)) = (
-        std::str::from_utf8(name),
-        std::str::from_utf8(id),
-        extension.to_str(),
-    ) else {
-        return 0;
-    };
-    if dispatch
-        .visitors
-        .last()
-        .is_none_or(|row| row.ordinal != ordinal)
-    {
-        dispatch.visitors.push(Visitor {
-            name: name.to_owned(),
-            id: id.to_owned(),
-            ordinal,
-            dialect,
-            extensions: Vec::new(),
-        });
-    }
-    let index = dispatch.visitors.len() - 1;
-    dispatch.visitors[index].extensions.push(extension);
-    u32::from(dispatch.by_extension.insert(extension, index).is_none())
+struct LanguageRow {
+    language: Language,
+    name: String,
+    id: String,
+    extensions: Vec<String>,
 }
 
-#[derive(Default)]
-struct Dispatch {
-    visitors: Vec<Visitor>,
-    by_extension: HashMap<&'static str, usize>,
-}
-
-static DISPATCH: LazyLock<Result<Dispatch, i32>> = LazyLock::new(|| {
-    let mut dispatch = Dispatch::default();
-    // SAFETY: registration is synchronous and retains no pointers to dispatch.
-    let (status, trap) = unsafe {
-        let status = td_register_parsers(
-            ENABLED_LANGUAGES.as_ptr(),
-            ENABLED_LANGUAGES.len(),
-            std::ptr::from_mut(&mut dispatch) as usize,
-            register,
-        );
-        (status, blood_last_trap_code())
-    };
-    if status == 1 && trap == 0 && dispatch.visitors.len() == ENABLED_LANGUAGES.len() {
-        Ok(dispatch)
-    } else {
-        Err(trap)
-    }
+/// The linked languages. An error is the trap that stopped the listing, or zero.
+static LANGUAGES: LazyLock<Result<Vec<LanguageRow>, i32>> = LazyLock::new(|| {
+    ENABLED_LANGUAGES
+        .iter()
+        .map(|&ordinal| {
+            let mut text = vec![0; 256];
+            // SAFETY: Blood writes at most the length it is given.
+            let (len, trap) = unsafe {
+                let len = td_parser_language(ordinal, text.as_mut_ptr(), text.len());
+                (len, blood_last_trap_code())
+            };
+            text.truncate(len);
+            let text = String::from_utf8(text).map_err(|_| trap)?;
+            // One line each for the name, the ID and every extension.
+            let mut lines = text.lines().map(str::to_owned);
+            let (Some(name), Some(id)) = (lines.next(), lines.next()) else {
+                return Err(trap);
+            };
+            Ok(LanguageRow {
+                language: Language(ordinal),
+                name,
+                id,
+                extensions: lines.collect(),
+            })
+        })
+        .collect()
 });
 
-fn registered(name: &str) -> Option<&'static Visitor> {
-    DISPATCH
-        .as_ref()
-        .ok()?
-        .visitors
-        .iter()
-        .find(|row| row.name == name)
-}
-
 pub fn canonical_language_id(name: &str) -> String {
-    registered(name).map_or_else(|| name.to_lowercase(), |row| row.id.clone())
+    LANGUAGES
+        .iter()
+        .flatten()
+        .find(|row| row.name == name)
+        .map_or_else(|| name.to_lowercase(), |row| row.id.clone())
 }
 
 #[derive(Default)]
@@ -369,25 +228,28 @@ impl LanguageRegistry {
     }
 
     pub fn check(&self) -> Result<(), i32> {
-        DISPATCH.as_ref().map(|_| ()).map_err(|e| *e)
+        LANGUAGES.as_ref().map(|_| ()).map_err(|trap| *trap)
     }
 
-    fn visitor(&self, path: &str) -> Option<&'static Visitor> {
-        let table = DISPATCH.as_ref().ok()?;
-        table
-            .visitors
-            .get(*table.by_extension.get(path.rsplit('.').next()?)?)
-    }
-
-    pub fn extractor_for_file(&self, path: &str) -> Option<&dyn LanguageExtractor> {
-        Some(self.visitor(path)?.extractor())
-    }
-
-    pub fn supported_extensions(&self) -> Vec<&str> {
-        DISPATCH
+    pub fn extractor_for_file(&self, path: &str) -> Option<&'static Language> {
+        let extension = path.rsplit('.').next()?;
+        LANGUAGES
             .iter()
-            .flat_map(|table| &table.visitors)
-            .flat_map(|row| row.extensions.iter().copied())
+            .flatten()
+            .find(|row| row.extensions.iter().any(|claimed| claimed == extension))
+            .map(|row| &row.language)
+    }
+
+    pub fn supported_extensions(&self) -> Vec<&'static str> {
+        LANGUAGES
+            .iter()
+            .flatten()
+            .flat_map(|row| row.extensions.iter().map(String::as_str))
             .collect()
     }
+}
+
+pub fn is_test_framework_call_signature(signature: &str) -> bool {
+    // SAFETY: Blood borrows the signature only for this call.
+    unsafe { td_ts_test_signature(signature.as_ptr(), signature.len()) == 1 }
 }

@@ -7,43 +7,40 @@ use tracedecay_process_resources::resident_memory::{
 };
 
 use super::*;
-use crate::chunks::index_file;
-use crate::extract::{ExtractedCodeFileV1, TreeSitterExtractor};
 use crate::intake::content_digest;
 use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
-use crate::production::{
-    CodeIndexInterruptionV1, UninterruptibleCodeIndexControlV1, parse_for_indexing,
-};
+use crate::production::{CodeIndexInterruptionV1, UninterruptibleCodeIndexControlV1};
 
-/// Index `source` as a Rust file after `change` has edited its parser rows.
-fn index_rust(
+/// Index `source` as the only file of a snapshot.
+pub(crate) fn index_with(
+    memory: &Arc<ProcessResidentMemoryV1>,
+    path: &str,
+    language: &str,
     source: &str,
-    change: impl FnOnce(&mut ExtractedCodeFileV1),
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
     let registry = StaticLanguageRegistry::try_new().unwrap();
-    let descriptor = registry.descriptor(&id::<LanguageId>("rust")).unwrap();
+    let descriptor = registry.descriptor(&id::<LanguageId>(language)).unwrap();
     let file = CodeSnapshotFileV1 {
         file_occurrence_id: id("file.fixture"),
-        logical_path: "src/lib.rs".to_owned(),
+        logical_path: path.to_owned(),
         language: Some(descriptor.language.clone()),
         content_digest: content_digest(source.as_bytes()),
         disposition: SnapshotFileDispositionV1::Present,
     };
+    let operation = memory.begin_operation();
+    let repository = id("repo.fixture");
+    StoredFile::index(&repository, &file, source, descriptor, &operation, control)?.rows()
+}
+
+fn index_rust(
+    source: &str,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
     let memory = Arc::new(ProcessResidentMemoryV1::new(
         detected_process_resident_memory_limit_v1(),
     ));
-    let mut extraction = parse_for_indexing(
-        &TreeSitterExtractor::new(),
-        &file,
-        source,
-        descriptor,
-        &memory.begin_operation(),
-        &UninterruptibleCodeIndexControlV1,
-    )?;
-    change(&mut extraction);
-    let repository = id("repo.fixture");
-    index_file(&repository, &file, source, extraction, descriptor, control)
+    index_with(&memory, "src/lib.rs", "rust", source, control)
 }
 
 fn span(start_byte: u64, end_byte: u64) -> SourceSpan {
@@ -380,7 +377,7 @@ fn every_column_is_read_where_blood_writes_it() {
 }
 
 /// Cancels at the check after this many.
-struct StopAfter(AtomicUsize);
+pub(crate) struct StopAfter(pub(crate) AtomicUsize);
 
 impl CodeIndexExecutionControlV1 for StopAfter {
     fn is_cancelled(&self) -> bool {
@@ -398,7 +395,7 @@ impl CodeIndexExecutionControlV1 for StopAfter {
 fn a_stopped_or_refused_file_reports_why() {
     let source = "use std::fmt::Debug;\nfn a() {}\n";
     for checks in [0, 1, 2] {
-        let stopped = index_rust(source, |_| {}, &StopAfter(AtomicUsize::new(checks)));
+        let stopped = index_rust(source, &StopAfter(AtomicUsize::new(checks)));
         assert!(matches!(
             stopped,
             Err(CodeIndexProductionErrorV1::Interrupted(
@@ -406,22 +403,26 @@ fn a_stopped_or_refused_file_reports_why() {
             ))
         ));
     }
-    let unnamed = |parsed: &mut ExtractedCodeFileV1| {
-        parsed.artifact.imports[0].module_specifier.clear();
-    };
-    let refused = index_rust(source, unnamed, &UninterruptibleCodeIndexControlV1).unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .contains("file evidence is not canonical: import_empty_path_or_specifier"),
-        "{refused}"
-    );
+    // Rust cannot edit what Blood parsed, so these two only have their texts here.
+    let refused = ChunkingFailureV1::Refused("import_empty_path_or_specifier".to_owned());
+    for (error, text) in [
+        (
+            CodeIndexProductionErrorV1::from(refused),
+            "file indexing failed: file evidence is not canonical: import_empty_path_or_specifier",
+        ),
+        (
+            CodeIndexProductionErrorV1::Parse("Tree-sitter parsing was stopped".to_owned()),
+            "Tree-sitter parsing failed: Tree-sitter parsing was stopped",
+        ),
+    ] {
+        assert_eq!(error.to_string(), text);
+    }
 }
 
 #[test]
 fn a_generation_keeps_its_files_after_their_owner_releases_them() {
     let source = "use std::fmt::Debug;\nuse std::io::Write;\nfn a() { b(); }\nfn b() {}\n";
-    let file = index_rust(source, |_| {}, &UninterruptibleCodeIndexControlV1).unwrap();
+    let file = index_rust(source, &UninterruptibleCodeIndexControlV1).unwrap();
     assert!(file.stored.bytes() > source.len());
     let row = |name: &str| {
         let mut names = file.symbols.iter().map(|symbol| &symbol.simple_name);
