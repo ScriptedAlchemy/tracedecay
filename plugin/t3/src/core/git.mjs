@@ -65,17 +65,18 @@ export function captureProcess(executable, args, { cwd, env, input, timeoutMs, m
         resume(inputError ? Effect.fail(inputError) : result);
       });
     });
-    child.stdin.on('error', error => {
+    // Without a free file descriptor Node opens no pipes. It still reports the reason and closes.
+    child.stdin?.on('error', error => {
       if (error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED') return;
       inputError = error;
       child.kill('SIGKILL');
     });
-    child.stdin.end(input);
+    child.stdin?.end(input);
     return Effect.promise(() => {
       child.kill('SIGKILL');
-      child.stdin.destroy();
-      child.stdout.destroy();
-      child.stderr.destroy();
+      child.stdin?.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       return closed;
     });
   }).pipe(
