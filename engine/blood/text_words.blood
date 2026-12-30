@@ -4,8 +4,7 @@ namespace engine
 // identifier. The independent checkout scan splits on Unicode punctuation
 // and also indexes a spelling after a leading escape.
 priv fn text_part(b: u8, code: bool) -> bool {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
-        b == 95 || b >= 128 || (code && b == 36)
+    std.text.is_ascii_alnum(b) || b == '_' || b >= 128 || (code && b == '$')
 }
 
 priv fn split_run(text: [u8], start: u64, end: u64, emit: (u64, u64) -> bool) -> bool
@@ -16,13 +15,13 @@ requires start <= end && end <= text.len()
     let at = start
     for ch in std.text.chars(value) {
         let width = std.text.scalar_len(text[at])
-        if ch != 95 && !std.text.is_alphanumeric(ch) {
-            if first < at && at - first <= 512 && !emit(first, at) { return false }
+        if ch != '_' && !std.text.is_alphanumeric(ch) {
+            if first < at && at - first <= TOKEN_LONGEST && !emit(first, at) { return false }
             first = at + width
         }
         at += width
     }
-    first == end || end - first > 512 || emit(first, end)
+    first == end || end - first > TOKEN_LONGEST || emit(first, end)
 }
 
 priv fn scan_words(text: [u8], code: bool, emit: (u64, u64) -> bool) -> bool {
@@ -35,12 +34,12 @@ priv fn scan_words(text: [u8], code: bool, emit: (u64, u64) -> bool) -> bool {
             if text[at] >= 128 { ascii = false }
             at += 1
         }
-        if code && text[start] >= 48 && text[start] <= 57 { continue }
-        let escaped = !code && start > 0 && text[start - 1] == 92 && text[start] < 128
+        if code && std.text.is_ascii_digit(text[start]) { continue }
+        let escaped = !code && start > 0 && text[start - 1] == '\\' && text[start] < 128
         let first = start
         loop {
             if code || ascii {
-                if first < at && at - first <= 512 && !emit(first, at) { return false }
+                if first < at && at - first <= TOKEN_LONGEST && !emit(first, at) { return false }
             } else if !split_run(text, first, at, emit) { return false }
             if !escaped || first != start { break }
             first += 1

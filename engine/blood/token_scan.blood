@@ -457,13 +457,9 @@ priv fn token_open(mut scan: TokenScanner, text: [u8]) {
 }
 
 priv fn token_close(mut scan: TokenScanner) {
-    if scan.blocks.len() > 0 {
-        let top = scan.blocks.len() - 1
-        let frame = scan.blocks[top]
-        scan.blocks.truncate(top)
+    if (try scan.blocks.pop()).ok() is .Some(frame) {
         if frame.block == .Body { scan.bodies -= 1 }
-        let open = scan.openers.len()
-        scan.openers.truncate(if open > scan.depth { open - scan.depth } else { 0 })
+        scan.openers.truncate(std.u64.saturating_sub(scan.openers.len(), scan.depth))
         scan.depth = frame.depth
     }
     token_statement(mut scan)
@@ -539,9 +535,8 @@ requires at <= text.len()
     if from >= end { return false }
     if text[from] == '<' { return true }
     let line = std.bytes.find_byte(text, from, end, '\n')
-    let arrow = from
-    while arrow + 1 < line && !(text[arrow] == '=' && text[arrow + 1] == '>') { arrow += 1 }
-    let found = arrow + 1 < line
+    let arrow = std.bytes.find(text, from, line, "=>")
+    let found = arrow < line
     if text[from] == '(' && (found || std.bytes.find_byte(text, from, line, ')') == line) { return true }
     if !found { return false }
     let name = token_trim_start(text, from, arrow)
@@ -698,34 +693,28 @@ requires scan.at < text.len()
     while scan.at < text.len() && token_part(text[scan.at]) { scan.at += 1 }
     let first = scan.line_start
     scan.line_start = false
-    if (text[start] >= '0' && text[start] <= '9') || scan.at - start > TOKEN_LONGEST {
+    if std.text.is_ascii_digit(text[start]) || scan.at - start > TOKEN_LONGEST {
         scan.last = .Text
         return
     }
     let span = TokenSpan { start, end: scan.at }
     let word = token_word(text, span)
+    // Code in the first column stands outside every block. In a script, markup
+    // and text can stand there too, and a bracket in them can lack its partner.
+    if first && scan.indent == 0 && (scan.family != .Script || token_begins_statement(word)) {
+        scan.blocks.clear()
+        scan.openers.clear()
+        scan.bodies = 0
+        scan.depth = 0
+        scan.opening = .None
+        token_statement(mut scan)
+    }
     if scan.family == .Script {
-        // A bracket in markup or text can lack its partner. Start over here.
-        if first && scan.indent == 0 && token_begins_statement(word) {
-            scan.blocks.clear()
-            scan.openers.clear()
-            scan.depth = 0
-            scan.opening = .None
-            token_statement(mut scan)
-        }
         let evidence = token_script_evidence(scan, text, first)
         token_send(mut scan, start, span.end, evidence, emit)
         token_script_word(mut scan, text, span)
         scan.last = .Word(span)
         return
-    }
-    // Code in the first column stands outside every block.
-    if first && scan.indent == 0 {
-        scan.blocks.clear()
-        scan.openers.clear()
-        scan.bodies = 0
-        scan.depth = 0
-        token_statement(mut scan)
     }
     let member = scan.last is .Mark('.')
     let evidence = if member { scan.receiver } else { token_evidence(scan, text, span, first) }
