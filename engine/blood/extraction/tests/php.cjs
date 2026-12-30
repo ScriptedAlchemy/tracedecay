@@ -192,7 +192,6 @@ test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
   file.assertBorrowed();
 });
 
-// Every row that small files have.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.php', String.raw`<?php
 namespace App\Kit;

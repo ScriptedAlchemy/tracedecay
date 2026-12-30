@@ -341,7 +341,6 @@ test('python_hot_walk_owns_only_signature_prefixes', async () => {
   file.assertBorrowed(1_000_000);
 });
 
-// Every row that small files have.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.py', `import os, sys as system
 from pathlib import Path, PurePath as Pure

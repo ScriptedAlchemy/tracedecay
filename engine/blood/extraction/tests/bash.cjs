@@ -72,7 +72,6 @@ test('bash_script_walk_borrows_source_and_binds_top_level_calls', async () => {
   file.assertBorrowed();
 });
 
-// Every row that small files have.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.sh', `#!/bin/bash
 readonly LIMIT=3

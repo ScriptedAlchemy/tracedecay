@@ -744,13 +744,12 @@ export let mutable = Fx.fn(() => 1);
   assert.equal(file.node('mutable').kind, 'var');
 });
 
-// Import rows are `[module, imported name, local name, space, bytes, position]`, then
-// `relative`, `public` and `glob` where they hold. A row without `relative` names a bare module.
+// An import row without `relative` names a bare module.
 
 const relative = { relative: true };
 const forwarded = { relative: true, public: true };
 
-/** Every import row of a file, complete. */
+/** Every import row of a file, complete, as `everything` writes it. */
 const imports = file => file.everything().imports ?? [];
 
 test('parser_import_rows_do_not_collapse_grouped_multiline_type_bindings', async () => {
@@ -1282,7 +1281,7 @@ test('test_ts_unknown_language_key_surfaces_parse_error', async () => {
     { message: 'no parser takes test.definitely-not-registered' });
 });
 
-// Rules that no older test reads, each with the smallest source that shows it.
+// Rules, each with the smallest source that shows it.
 
 /** The calls and uses of a source, without the modules that its imports name. */
 async function sites(path, source) {
@@ -1395,8 +1394,6 @@ test('ambient_and_unnamed_declarations_have_no_nodes', async () => {
   const abstract = await extract('a.ts', 'abstract class A { abstract run(): void; abstract size: number; }\n');
   assert.deepEqual(abstract.nodes.slice(1).map(node => [node.kind, node.name]), [['class', 'A'], ['field', 'size']]);
 });
-
-// Every row that small files have.
 
 test('a TypeScript file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.ts', `import Base, { type Shape, Frame as Box } from './base';
