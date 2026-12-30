@@ -22,8 +22,7 @@ impl verify.Model<u64, u64> for ModuleDiamond {
 }
 
 priv fn module_diamond(state: u64) -> bool {
-    let anchors = [empty_anchor(); 3]
-    for i in 0..3 { anchors[i].file_slot = i.to_u32() + 1 }
+    let anchors = [sample_anchor(0), sample_anchor(1), sample_anchor(2)]
     let all = [
         Dependency { source: 3, target: 0, module: false, forwards: present(state, 8) },
         Dependency { source: 5, target: 0, module: false, forwards: present(state, 9) },
@@ -47,7 +46,7 @@ priv fn module_diamond(state: u64) -> bool {
     let tail = (left || right) && present(state, 6)
     let expected = [present(state, 0), present(state, 1), present(state, 2), present(state, 3),
                     left, right, tail, tail && present(state, 7)]
-    let count = dependency_order(0, rows, anchors, mut ids, { => 1 })
+    if !dependency_order(0, rows, anchors, mut ids, { => true }) { return false }
     let at = 0u64
     for i in 0..8 {
         if expected[i] {
@@ -55,10 +54,35 @@ priv fn module_diamond(state: u64) -> bool {
             at += 1
         }
     }
-    count == at
+    ids.len() == at
 }
 
 test "module propagation through a diamond preserves both independent paths and the closing cycle" {
     let space = verify.spec<ModuleDiamond, u64, u64>(ModuleDiamond {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 1024
+}
+
+test "import edges are withheld at every interruption" {
+    let row = ImportFact { source: 0, file: .Some(1), symbol: .Some(0), statement: .Some(4), public_binding: false,
+        type_only: false, named: true, module_named: true }
+    let rows = Vec.filled(2049, row)
+    let anchors = [sample_anchor(1)]
+    let checks = 0u64
+    let .Some(links) = import_links(rows, anchors, true, { =>
+        checks += 1
+        true
+    }) else {
+        assert false
+        return
+    }
+    // One statement gives its module a single edge.
+    assert checks == 4 && links.len() == 2050 && links[1].target == 3 && links[2049].ordinal == 2048
+    for stop in 1..=checks {
+        let calls = 0u64
+        let stopped = import_links(rows, anchors, true, { =>
+            calls += 1
+            calls != stop
+        })
+        assert stopped.is_none() && calls == stop
+    }
 }

@@ -1,58 +1,35 @@
 namespace engine
 
-extern service ReportSink {
-    @indirect priv fn header(callback: u64, context: u64, id: [u8], provider: [u8],
-                             counts: [ReportCounts], omissions: u64) -> u32;
-    @indirect priv fn omission(callback: u64, context: u64, path: [u8], reason: [u8]) -> u32;
-    @indirect priv fn partial(callback: u64, context: u64, path: [u8]) -> u32;
-}
-
-priv fn emit_report(report: GenerationReport, list_partial: bool, header: ([u8], [u8], [ReportCounts], u64) -> u32,
-                    omission: ([u8], [u8]) -> u32, partial: [u8] -> u32) -> bool {
-    if report.paths.len() != report.reasons.len() { return false }
-    if header(report.id, report.provider, [report.counts], report.paths.len()) != 1 { return false }
+// One coverage record. `cut` says that a list of the answer reached its limit.
+priv fn push_coverage(report: GenerationReport, cut: bool, mut tape: Tape, mut out: Vec<u64>) {
+    let unread = new_list()
     for i in 0..report.paths.len() {
-        if omission(report.paths[i], report.reasons[i]) != 1 { return false }
+        let path = text_cell(mut tape, report.paths[i])
+        let reason = text_cell(mut tape, report.reasons[i])
+        put_record(mut unread, SHAPE_NOT_READ, [path, reason])
     }
-    if !list_partial { return true }
-    for i in 0..report.partial.len() {
-        if partial(report.partial[i]) != 1 { return false }
-    }
-    true
+    push_record(mut out, SHAPE_COVERAGE, [
+        list_cell(mut tape, move unread), word_cell(mut tape, "partial"), word_cell(mut tape, "supplied_files"),
+        word_cell(mut tape, "static_candidates"), number_cell(report.listed), number_cell(report.indexed),
+        number_cell(report.partial.len().to_u32()), number_cell(report.unsupported), number_cell(report.abstentions),
+        word_cell(mut tape, report.provider), flag_cell(report.limited), flag_cell(cut),
+    ])
 }
 
-priv fn send_report(report: GenerationReport, context: u64, header: u64, omission: u64,
-                    partial: u64) -> bool needs { ReportSink } {
-    emit_report(report, partial != 0,
-        { id, provider, counts, omissions =>
-            ReportSink.header(header, context, id, provider, counts, omissions) },
-        { path, reason => ReportSink.omission(omission, context, path, reason) },
-        { path => ReportSink.partial(partial, context, path) })
+priv fn partial_list(report: GenerationReport, mut tape: Tape) -> u64 {
+    let out = new_list()
+    for path in report.partial { put_cell(mut out, text_cell(mut tape, path)) }
+    list_cell(mut tape, move out)
 }
 
-// A zero partial callback asks for coverage without the partial paths.
-@export("td_render_report")
-pub fn render_report(handle: u64, context: u64, header: u64, omission: u64, partial: u64) -> bool {
-    if handle == 0 || context == 0 || header == 0 || omission == 0 { return false }
-    provide { std.Unsafe } {
-        provide { ReportSink } {
-            std.hot.try_with_box<GenerationReport, bool>(handle, {
-                report => send_report(report, context, header, omission, partial)
-            }) ?? false
-        }
-    }
-}
-
-// An outline seals no generation. Its report has no ID and never gets a handle,
-// so nothing can retain it as one.
-@export("td_render_outline")
-pub fn render_outline(provider: [u8], rows: [ReportRow], context: u64, header: u64, omission: u64,
-                      partial: u64) -> bool {
-    if context == 0 || header == 0 || omission == 0 || partial == 0 { return false }
-    provide { std.Unsafe } {
-        provide { ReportSink } {
-            let .Some(report) = collect_report([], provider, 0, false, rows) else { return false }
-            send_report(report, context, header, omission, partial)
-        }
-    }
+// What an index job answers. An empty commit is one that the caller did not name.
+priv fn indexed_tape(report: GenerationReport, commit: [u8]) -> Tape {
+    let tape = new_tape()
+    let id = text_cell(mut tape, report.id)
+    let head = if commit.is_empty() { CELL_ABSENT } else { text_cell(mut tape, commit) }
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_INDEXED << 3), id, partial_list(report, mut tape)]
+    push_coverage(report, false, mut tape, mut root)
+    root.push(head)
+    tape.root = move root
+    tape
 }

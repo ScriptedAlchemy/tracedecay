@@ -1,49 +1,29 @@
 namespace engine
 
-// A row shares its source (outgoing) or target (incoming). Only the
-// opposite endpoint needs a rank or declaration. File keys are odd and
-// zero means the declaration has no file.
+// What orders one edge among those that share an endpoint. `node` is the other
+// endpoint, `file` its file and `rank` that file's rank.
 @derive(Copy)
 priv struct EdgeKey {
     id: u64
-    ordinal: u64
     node: u64
-    file: u64
+    file: u32
+    rank: u32
     start: u64
     end: u64
-    rank: u32
     authority: u32
     imported: bool
 }
 
-priv fn edge_key(id: u64, incoming: bool, pairs: [u64], selected: [u32], imports: [ImportLink],
-                 anchors: [Anchor]) -> Option<EdgeKey> {
-    let .Some(link) = evidence_link(id, pairs, selected, imports) else { return .None }
-    let imported = id >= selected.len()
-    let ordinal = if imported { imports[id - selected.len()].ordinal } else { selected[id].to_u64() }
-    let node = if incoming { link.source } else { link.target }
-    .Some(EdgeKey { id, ordinal, node, file: file_key(node, anchors), start: 0, end: 0,
-        rank: 0, authority: 0, imported })
+// Files follow the caller's ranks. Path order settles equal ones.
+priv fn compare_files(a: u32, a_rank: u32, b: u32, b_rank: u32) -> Ordering {
+    if a_rank != b_rank { a_rank.cmp(b_rank) } else { a.cmp(b) }
 }
 
-// Sealed file ordinals follow the path order, so they settle equal ranks.
-// Nodes without a file come first.
-priv fn compare_files(first: u64, a_rank: u32, second: u64, b_rank: u32) -> Ordering {
-    if first != 0 && second != 0 && a_rank != b_rank { return a_rank.cmp(b_rank) }
-    first.cmp(second)
-}
-
-priv fn anchored_symbol(node: u64, anchors: [Anchor]) -> bool {
-    node & 1 == 0 && file_key(node, anchors) != 0
-}
-
-// Both nodes are in the same place. A file precedes its declarations. Only
-// declarations that share a span need their names compared.
-priv fn compare_declaration(a: u64, b: u64, anchors: [Anchor], names: (u64, u64) -> Ordering) -> Ordering {
+// Both nodes are in the same file, which precedes its declarations. Only
+// declarations with one span need their names compared.
+priv fn compare_nodes(a: u64, b: u64, anchors: [Anchor], names: (u64, u64) -> Ordering) -> Ordering {
     if a == b { return .Equal }
-    let first = anchored_symbol(a, anchors)
-    let second = anchored_symbol(b, anchors)
-    if !first || !second { return first.cmp(second) }
+    if a & 1 != b & 1 { return if a & 1 != 0 { .Less } else { .Greater } }
     let x = anchors[a >> 1]
     let y = anchors[b >> 1]
     if x.start != y.start { return x.start.cmp(y.start) }
@@ -51,11 +31,11 @@ priv fn compare_declaration(a: u64, b: u64, anchors: [Anchor], names: (u64, u64)
     names(a >> 1, b >> 1)
 }
 
-// Incoming rows compare the source before the authority. Outgoing rows
-// compare the authority before the target. Imports have no authority.
+// Relations precede imports. Incoming edges compare the source before the
+// authority, and outgoing ones the authority before the target.
 priv fn compare_edge(a: EdgeKey, b: EdgeKey, incoming: bool, anchors: [Anchor],
                      names: (u64, u64) -> Ordering) -> Ordering {
-    if a.imported != b.imported { return a.imported.cmp(b.imported) }
+    if a.imported != b.imported { return if b.imported { .Less } else { .Greater } }
     let place = compare_files(a.file, a.rank, b.file, b.rank)
     if incoming && place != .Equal { return place }
     if a.start != b.start { return a.start.cmp(b.start) }
@@ -63,52 +43,21 @@ priv fn compare_edge(a: EdgeKey, b: EdgeKey, incoming: bool, anchors: [Anchor],
     let authority = a.authority.cmp(b.authority)
     if !incoming && authority != .Equal { return authority }
     if place != .Equal { return place }
-    let order = compare_declaration(a.node, b.node, anchors, names)
-    if order == .Equal { authority } else { order }
+    let nodes = compare_nodes(a.node, b.node, anchors, names)
+    if nodes == .Equal { authority } else { nodes }
 }
 
-// Text borrows the sealed generation for the duration of the synchronous walk.
-priv fn label_order(a: SymbolLabel, b: SymbolLabel) -> Ordering needs { std.Unsafe } {
-    let names = path_order(build_key(a.qualified), build_key(b.qualified))
-    if names != .Equal { return names }
-    path_order(build_key(a.kind), build_key(b.kind))
-}
-
-// Relations precede imports. The evidence ID settles complete ties, so a row
-// shared by several walks always returns to the same order. A refusal leaves
-// the row untouched.
-priv fn order_row(mut ids: [u64], incoming: bool, pairs: [u64], selected: [u32], imports: [ImportLink], anchors: [Anchor],
-                  describe: (mut [EdgeKey]) -> () fails E, names: (u64, u64) -> Ordering, check: () -> u32)
-fails { Stop, E } {
-    if check() == 0 { fail Stop.Refused }
-    if ids.len() < 2 { return }
-    let rows = Vec.with_capacity<EdgeKey>(ids.len())
-    let start = 0u64
-    while start < ids.len() {
-        if check() == 0 { fail Stop.Refused }
-        let end = start + std.num.min(ids.len() - start, 1024)
-        for i in start..end {
-            let .Some(row) = edge_key(ids[i], incoming, pairs, selected, imports, anchors) else { fail Stop.Refused }
-            rows.push(row)
-        }
-        describe(mut rows[start..end])?
-        for i in start..end {
-            if !rows[i].imported { continue }
-            let link = imports[rows[i].id - selected.len()]
-            // The statement can start before its binding. Both are point evidence.
-            if link.target & 1 != 0 { rows[i].start = link.start }
-            rows[i].end = rows[i].start
-        }
-        start = end
-    }
+// The evidence ID settles complete ties, so a row that several walks share
+// always returns to the same order. False is an interruption.
+priv fn order_edges(mut rows: [EdgeKey], incoming: bool, anchors: [Anchor], names: (u64, u64) -> Ordering,
+                    check: () -> bool) -> bool {
     let refusal = Stop.Refused
     let comparisons = 0u64
     rows.sort_by({ a, b =>
         comparisons += 1
-        if comparisons % 1024 == 0 && check() == 0 { fail refusal }
+        if comparisons % 1024 == 0 && !check() { fail refusal }
         let order = compare_edge(a, b, incoming, anchors, names)
         if order == .Equal { a.id.cmp(b.id) } else { order }
-    })?
-    if check() == 0 { fail Stop.Refused }
-    for i in 0..ids.len() { ids[i] = rows[i].id }
+    }) catch { Stop.Refused => return false }
+    check()
 }

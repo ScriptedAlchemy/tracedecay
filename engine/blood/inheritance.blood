@@ -9,14 +9,14 @@ priv struct TypeLink {
 // A call through a base declaration may dispatch to a followed override.
 // Owners seed the same cycle-safe walk used for ordinary project queries.
 priv fn inherited_members(owners: [u64], bases: [TypeLink], candidates: [TypeLink],
-                          check: () -> u32) -> Option<Vec<u64>> {
+                          check: () -> bool) -> Option<Vec<u64>> {
     let result = Vec.new<u64>()
     if owners.len() == 0 || candidates.len() == 0 { return .Some(move result) }
     let keys = [base.owner for base in bases]
     let .Some(rows) = index_rows(keys, check) else { return .None }
     let seen = Map.new<u64, Discovery>()
     let status = traverse(owners, std.u32.MAX, std.u64.MAX, std.u64.MAX, rows.base, rows.offsets, mut rows.ids,
-        { mut _row => 1 },
+        { mut _row, _ => 1 },
         { id, mut edge =>
             edge[0] = bases[id].target
             edge[1] = id
@@ -24,29 +24,23 @@ priv fn inherited_members(owners: [u64], bases: [TypeLink], candidates: [TypeLin
         }, check, mut seen)
     if status != 1 { return .None }
     for i in 0..candidates.len() {
-        if i % 1024 == 0 && check() == 0 { return .None }
+        if i % 1024 == 0 && !check() { return .None }
         if seen.contains(candidates[i].owner) { result.push(candidates[i].target) }
     }
     .Some(move result)
 }
 
-// Only name comparison needs the host's canonical strings. The same sealed
-// pairs used by public walks supply the owner and base graph.
-priv fn select_inherited(symbols: u64, pairs: [u64], classes: [u8],
-                         classify: u64 -> u32, check: () -> u32) -> Option<Vec<u64>> {
-    if pairs.len() != classes.len() { return .None }
+// The sealed relations of public walks also supply the owner and base graph.
+priv fn select_inherited(edges: [StoredEdge], classify: u64 -> u32, check: () -> bool) -> Option<Vec<u64>> {
     let owners = Vec.new<u64>()
     let bases = Vec.new<TypeLink>()
     let candidates = Vec.new<TypeLink>()
-    for i in 0..pairs.len() {
-        if i % 1024 == 0 && check() == 0 { return .None }
-        if classes[i] & (BASE_LINK | MEMBER_LINK) == 0 { continue }
-        let source = pairs[i] & 0xffffffffu64
-        let target = pairs[i] >> 32
-        if source == 0 || target == 0 { continue }
-        if source > symbols || target > symbols { return .None }
-        let link = TypeLink { owner: source - 1, target: target - 1 }
-        if classes[i] & BASE_LINK != 0 {
+    for i in 0..edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let class = edge_class(edges[i])
+        if class & (BASE_LINK | MEMBER_LINK) == 0 { continue }
+        let link = TypeLink { owner: edges[i].from.to_u64(), target: edges[i].to.to_u64() }
+        if class & BASE_LINK != 0 {
             bases.push(link)
         } else {
             match classify(link.target) {

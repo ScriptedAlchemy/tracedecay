@@ -1,110 +1,137 @@
 namespace engine
 
-extern service ImpactHost {
-    @indirect priv fn emit(callback: u64, context: u64, selection: u32, limited: bool,
-                           symbols: [u64], callers: [u64], tests: [u64]) -> u32;
+// The bounded lists of one impact answer.
+priv struct ImpactLists {
+    selection: ImpactSelection
+    symbols: Listing
+    callers: Listing
+    tests: Listing
 }
 
-// Declarations display by path, then name, then line. Sealed files are in path
-// order, so their slots compare like their paths.
-priv fn display_order(a: u64, b: u64, labels: [SymbolLabel], anchors: [Anchor]) -> Ordering needs { std.Unsafe } {
-    let file = anchors[a - 1].file_slot
-    let other = anchors[b - 1].file_slot
-    if file != other { return file.cmp(other) }
-    let names = path_order(build_key(labels[a - 1].simple), build_key(labels[b - 1].simple))
-    if names != .Equal { return names }
-    labels[a - 1].start.cmp(labels[b - 1].start)
+priv fn display_row(view: SealedView, id: u64) -> DisplayRow {
+    let at = view.symbols[id]
+    let line = Shared.with(view.records[at.file.to_u64()], { file => file.symbols[at.row.to_u64()].start_line })
+    DisplayRow { id, file: view.anchors[id].file, line }
 }
 
-// Only a symbol with a file has a display key.
-priv fn list_display(mut out: Listing, node: u64, anchors: [Anchor], limit: u64, order: (u64, u64) -> Ordering)
-fails { GraphFault } {
-    if !anchored_symbol(node, anchors) { fail .Unanchored }
-    list_slot(mut out, (node >> 1) + 1, limit, order)
+// Declarations display by path, then name, then line. Two in one file share a
+// record.
+priv fn display_order(view: SealedView, a: DisplayRow, b: DisplayRow) -> Ordering {
+    if a.file != b.file { return a.file.cmp(b.file) }
+    let first = view.symbols[a.id]
+    let second = view.symbols[b.id].row.to_u64()
+    let names = Shared.with(view.records[first.file.to_u64()], { file =>
+        fact_compare(file.text, file.symbols[first.row.to_u64()].name, file.symbols[second].name)
+    })
+    if names == .Equal { a.line.cmp(b.line) } else { names }
 }
 
-// List the direct callers of the seeds and every attributed test that reaches
-// them. The walk has no depth or visit budget and listings sort by display
-// key, so adjacency rows need no ordering of their own.
-priv fn list_calls(seeds: [u64], pairs: [u64], classes: [u8], anchors: [Anchor], tests: [u64], limit: u64,
-                   order: (u64, u64) -> Ordering, check: () -> u32, mut callers: Listing, mut tested: Listing)
-fails { Stop, GraphFault } {
-    let view = GraphView { near: 0, reference: 0, kind: FOLLOW_CALLS, incoming: true, anchored: false }
-    let selected = select_relations(view, pairs, classes, anchors, check)?.relations
-    let .Some(rows) = relation_rows(true, pairs, selected, [], check) else { fail Stop.Refused }
+priv fn list_symbol(view: SealedView, id: u64, limit: u64, mut out: Listing) {
+    list_display(mut out, display_row(view, id), limit, { a, b => display_order(view, a, b) })
+}
+
+// Collect the direct callers of the seeds and every attributed test that
+// reaches them. The walk has no depth or visit budget and listings sort by
+// display key, so adjacency rows need no ordering of their own.
+priv fn list_callers(seeds: [u64], view: SealedView, limit: u64, mut out: ImpactLists, check: () -> bool) fails { Stop } {
+    let calls = GraphPlan { follow: FOLLOW_CALLS, incoming: true, near: false, imports: false, modules: false }
+    let graph = open_graph(view, calls, 0, check)?
+    let rows = graph_rows(view, graph, check)?
     let seen = Map.new<u64, Discovery>()
-    let state = traverse(seeds, std.u32.MAX, std.u64.MAX, std.u64.MAX, rows.base, rows.offsets,
-        mut rows.ids, { _ => 1 },
+    let state = traverse(seeds, std.u32.MAX, std.u64.MAX, std.u64.MAX, rows.base, rows.offsets, mut rows.ids, { mut _row, _ => 1 },
         { id, mut evidence =>
-            let .Some(link) = evidence_link(id, pairs, selected, []) else { return 0 }
-            evidence[0] = link.source
+            evidence[0] = evidence_link(id, view.edges, graph.selected, graph.imports).source
             evidence[1] = id
             3
         }, check, mut seen)
-    if state != 1 { fail Stop.Refused }
-    for node in seen.keys_view() {
-        if check() == 0 { fail Stop.Refused }
-        if attributed(tests, node) { list_display(mut tested, node, anchors, limit, order)? }
+    if state != 1 { fail .Refused }
+    if !view.limited {
+        let visited = 0u64
+        for node in seen.keys_view() {
+            if visited % 256 == 0 && !check() { fail .Refused }
+            visited += 1
+            if attributed(view.tests, node) { list_symbol(view, node >> 1, limit, mut out.tests) }
+        }
     }
     for seed in seeds {
-        for edge in node_edges(rows, seed) {
-            if check() == 0 { fail Stop.Refused }
-            let .Some(link) = evidence_link(edge, pairs, selected, []) else { fail GraphFault.InvalidEndpoint }
-            list_display(mut callers, link.source, anchors, limit, order)?
+        if !check() { fail .Refused }
+        let callers = node_edges(rows, seed)
+        for i in 0..callers.len() {
+            if i % 256 == 0 && !check() { fail .Refused }
+            let link = evidence_link(callers[i], view.edges, graph.selected, graph.imports)
+            list_symbol(view, link.source >> 1, limit, mut out.callers)
         }
     }
 }
 
 // Every seed takes part in the ambiguity decision and the walk. The display
-// limit applies to each list only after that. Nothing is delivered until all
-// three lists are complete.
-priv fn answer_impact(named: bool, seeds: [u32], pairs: [u64], classes: [u8], anchors: [Anchor],
-                      tests: [u64], limit: u64, order: (u64, u64) -> Ordering, check: () -> u32,
-                      emit: (u32, bool, [u64], [u64], [u64]) -> u32) fails { Stop, GraphFault } {
-    let .Some(keys) = seed_keys(seeds, check) else { fail Stop.Refused }
-    let symbols = no_entries()
-    for key in keys {
-        if check() == 0 { fail Stop.Refused }
-        list_display(mut symbols, key, anchors, limit, order)?
+// limit applies to each list only after that.
+priv fn answer_impact(view: SealedView, window: QueryWindow, limit: u64, check: () -> bool) -> ImpactLists fails { Stop } {
+    let found = find_declarations(window, [], std.u64.MAX, view, check)?
+    let .Some(seeds) = seed_keys(found.ids, check) else { fail .Refused }
+    let out = ImpactLists { selection: decide_impact(window.name.is_some(), found.total),
+        symbols: no_rows(), callers: no_rows(), tests: no_rows() }
+    for i in 0..seeds.len() {
+        if i % 256 == 0 && !check() { fail .Refused }
+        list_symbol(view, seeds[i] >> 1, limit, mut out.symbols)
     }
-    let callers = no_entries()
-    let tested = no_entries()
-    let selection = decide_impact(named, seeds.len())
-    if selection == IMPACT_FILE || selection == IMPACT_UNIQUE {
-        list_calls(keys, pairs, classes, anchors, tests, limit, order, check, mut callers, mut tested)?
-    }
-    if check() == 0 { fail Stop.Refused }
-    if emit(selection, symbols.limited || callers.limited || tested.limited,
-            symbols.slots, callers.slots, tested.slots) != 1 { fail Stop.Refused }
+    if out.selection == .File || out.selection == .Unique { list_callers(seeds, view, limit, mut out, check)? }
+    if !check() { fail .Refused }
+    out
 }
 
-// The host recovers the cause of an interruption from its own control.
-priv fn run_impact(named: bool, seeds: [u32], pairs: [u64], classes: [u8], anchors: [Anchor],
-                   tests: [u64], limit: u64, order: (u64, u64) -> Ordering, check: () -> u32,
-                   emit: (u32, bool, [u64], [u64], [u64]) -> u32) -> u32 {
-    answer_impact(named, seeds, pairs, classes, anchors, tests, limit, order, check, emit) catch {
-        Stop.Refused => return 0,
-        GraphFault.InvalidEndpoint => return 2,
-        GraphFault.Unanchored => return 3,
-        GraphFault.InvalidView => return 4,
+priv const IMPACT_LIMIT: u64 = 256
+
+priv fn selection_name(selection: ImpactSelection) -> str {
+    match selection {
+        .EmptyFile | .File => "file",
+        .Missing => "symbol_not_found",
+        .Unique => "symbol",
+        .Ambiguous => "symbol_ambiguous",
     }
-    1
 }
 
-@export("td_impact")
-pub fn impact(window: QueryWindow, declarations: [Declaration], labels: [SymbolLabel],
-              pairs: [u64], classes: [u8], anchors: [Anchor], tests: [u64],
-              control: u64, check: u64, context: u64, emit: u64) -> u32 {
-    provide { std.Unsafe } {
-        provide { Graph, ImpactHost } {
-            let .Some(found) = select_declarations(declarations, labels, window, [], std.u64.MAX,
-                { => Graph.check(check, control) }) else { return 0 }
-            run_impact(window.name.address != 0, found.ids, pairs, classes, anchors, tests, 256,
-                { a, b => display_order(a, b, labels, anchors) },
-                { => Graph.check(check, control) },
-                { selection, limited, symbols, callers, reaching =>
-                    ImpactHost.emit(emit, context, selection, limited, symbols, callers, reaching)
-                })
+priv fn entry_list(view: SealedView, rows: [DisplayRow], mut tape: Tape) -> u64 {
+    let out = new_list()
+    for row in rows {
+        let at = view.symbols[row.id]
+        Shared.with(view.records[at.file.to_u64()], { file =>
+            let path = text_cell(mut tape, fact_bytes(file.text, file.path))
+            let name = text_cell(mut tape, fact_bytes(file.text, file.symbols[at.row.to_u64()].name))
+            put_record(mut out, SHAPE_ENTRY, [path, name, number_cell(std.u32.saturating_add(row.line, 1))])
+        })
+    }
+    list_cell(mut tape, move out)
+}
+
+// The answer about one named file. A generation without an index, or one that
+// cannot show the file, still reports what it covers.
+priv fn impact_tape(report: GenerationReport, view: Option<SealedView>, wanted: CodeSelector, check: () -> bool) -> Tape
+fails { Stop } {
+    let tape = new_tape()
+    let digest = CELL_ABSENT
+    let selection = word_cell(mut tape, "file_not_indexed")
+    let none = list_cell(mut tape, new_list())
+    let lists = [none, none, none]
+    let cut = false
+    if view is .Some(sealed) {
+        let window = selector_window(wanted, false, sealed)
+        let file = window.file.to_u64()
+        if file_shown(sealed.files, file) {
+            if !check() { fail .Refused }
+            digest = Shared.with(sealed.records[file_record(sealed, file)], { row => text_cell(mut tape, fact_bytes(row.text, row.digest)) })
+            let found = answer_impact(sealed, window, IMPACT_LIMIT, check)?
+            selection = word_cell(mut tape, selection_name(found.selection))
+            lists = [entry_list(sealed, found.symbols.rows, mut tape), entry_list(sealed, found.callers.rows, mut tape),
+                entry_list(sealed, found.tests.rows, mut tape)]
+            cut = found.symbols.limited || found.callers.limited || found.tests.limited
         }
     }
+    let id = text_cell(mut tape, report.id)
+    let path = if wanted.path is .Some(text) { text_cell(mut tape, text) } else { CELL_ABSENT }
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_IMPACT << 3), id, path, selection, lists[0], lists[1], lists[2]]
+    push_coverage(report, cut, mut tape, mut root)
+    root.push(digest)
+    tape.root = move root
+    tape
 }

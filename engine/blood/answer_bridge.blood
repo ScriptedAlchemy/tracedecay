@@ -1,0 +1,119 @@
+namespace engine
+
+// How the Rust host seals a generation and reports on it. Every handle belongs
+// to the host. An answer is a tape that the host releases.
+
+// 1 is a sealed index with its handle and bytes, and 2 an interruption.
+@export("td_seal_index")
+pub fn td_seal_index(generation: u64, roster: u64, telemetry: u64, job: u64, mut sealed: [u64]) -> u32 {
+    if sealed.len() != 2 || job == 0 { return 0 }
+    provide { std.Unsafe, std.sys.SystemStdio } {
+        provide { JobCell } {
+            let built = with_generation(generation, { rows =>
+                std.hot.try_with_box<SourceRoster, Result<SealedIndex, SealError>>(roster, { held =>
+                    try seal_index(rows, held.files.view_linear(), held.ranks, telemetry,
+                        { => job_running(job) })
+                }) ?? .Err(SealError.Roster)
+            }) ?? .Err(SealError.Roster)
+            match move built {
+                .Ok(index) => {
+                    sealed[1] = index_bytes(index)
+                    sealed[0] = keep_index(move index)
+                    if sealed[0] == 0 { 0 } else { 1 }
+                },
+                .Err(error) => error_code(error),
+            }
+        }
+    }
+}
+
+// A read takes a reference and never claims the box, so a query that traps
+// leaves the index to the next one.
+priv fn keep_index(move index: SealedIndex) -> u64 {
+    match move std.hot.try_box_new_shared<Shared<SealedIndex>>(Shared.new<SealedIndex>(move index)) {
+        .Ok(handle) => handle,
+        .Err(refused) => {
+            Shared.release(move refused)
+            0
+        },
+    }
+}
+
+priv fn error_code(error: SealError) -> u32 {
+    match error {
+        .Interrupted => 2,
+        .Roster => 3,
+        .File => 4,
+        .Anchors => 5,
+        .Evidence => 6,
+    }
+}
+
+// The text of a refused status, as long as `reason` can hold it.
+@export("td_seal_reason")
+pub fn td_seal_reason(status: u32, mut reason: [u8]) -> u64 {
+    for error in [SealError.Interrupted, .Roster, .File, .Anchors, .Evidence] {
+        if error_code(error) != status { continue }
+        let text = seal_reason(error)
+        let shown = std.num.min(text.len(), reason.len())
+        for i in 0..shown { reason[i] = text.byte(i) }
+        return shown
+    }
+    0
+}
+
+@export("td_release_sealed_index")
+pub fn release_sealed_index(handle: u64) {
+    if handle == 0 { return }
+    if move std.hot.try_box_into_inner<Shared<SealedIndex>>(handle) is .Some(index) { Shared.release(move index) }
+}
+
+@export("td_store_report")
+pub fn store_report(generation: u64, index: u64, roster: u64) -> u64 {
+    let limited = match share_handle<SealedIndex>(index) {
+        .Ok(tables) => {
+            let answer = Shared.with(tables, { held => held.limited })
+            Shared.release(move tables)
+            answer
+        },
+        .Err(_) => return 0,
+    }
+    with_generation(generation, { rows =>
+        std.hot.try_with_box<SourceRoster, u64>(roster, { held =>
+            keep_report(collect_report(rows.id, test_provider(rows, held.files.view_linear()), rows.abstentions, limited,
+                held.files.view_linear(), held.unread, rows.files.view_linear()))
+        }) ?? 0
+    }) ?? 0
+}
+
+@export("td_store_unread")
+pub fn store_unread(roster: u64) -> u64 {
+    std.hot.try_with_box<SourceRoster, u64>(roster, { held =>
+        keep_report(unread_report(held.identity, held.files.view_linear(), held.unread))
+    }) ?? 0
+}
+
+priv fn keep_report(move report: GenerationReport) -> u64 {
+    match std.hot.try_box_new_shared<GenerationReport>(move report) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+}
+
+@export("td_indexed")
+pub fn td_indexed(report: u64, commit: ReportText) -> u64 {
+    provide { std.Unsafe } {
+        let head = copy_report_span(commit)
+        std.hot.try_with_box<GenerationReport, u64>(report, { rows => publish_tape(indexed_tape(rows, head)) }) ?? 0
+    }
+}
+
+@export("td_outline")
+pub fn td_outline(files: [u64], roster: u64) -> u64 {
+    with_files(files, { records =>
+        std.hot.try_with_box<SourceRoster, u64>(roster, { held =>
+            let report = collect_report([], "unavailable", 0, false, held.files.view_linear(), held.unread, records)
+            publish_tape(outline_tape(report, records))
+        }) ?? 0
+    }) ?? 0
+}

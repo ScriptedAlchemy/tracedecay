@@ -47,8 +47,7 @@ priv fn valid_endpoint(s: SelectorShape) -> bool {
     (!s.has_line || s.line != 0) && (!s.has_name || (s.name_units > 0 && s.name_units <= 512))
 }
 
-@export("td_valid_query")
-pub fn valid_query(q: QueryShape, ranges: [Lines]) -> bool {
+priv fn valid_query(q: QueryShape, ranges: [Lines]) -> bool {
     let .Some(op) = operation(q.operation) else { return false }
     if q.limit == 0 || q.limit > 200 || q.depth == 0 || q.depth > 8 { return false }
     if op != .Path && q.depth > 4 { return false }
@@ -68,6 +67,36 @@ pub fn valid_query(q: QueryShape, ranges: [Lines]) -> bool {
         .Affected => s.has_path && !s.has_name && !s.has_line,
         _ => s.has_name,
     }
+}
+
+priv struct CodeSelector {
+    path: Option<Vec<u8>>
+    name: Option<Vec<u8>>
+    line: Option<u32>
+}
+
+// Calls of one receiver pattern, by their whole name or its end.
+priv struct MemberPattern { exact: Vec<u8>, suffix: Vec<u8> }
+
+// One admitted query. `valid_query` holds for its shape.
+priv struct CodeQuery {
+    operation: Operation
+    source: CodeSelector
+    target: Option<CodeSelector>
+    // Restricted to the declarations on these lines, which can be none.
+    restricted: bool
+    ranges: Vec<Lines>
+    member: Option<MemberPattern>
+    limit: u32
+    depth: u32
+}
+
+// A path that no answer can show selects nothing. Only an omitted path
+// searches every file.
+priv fn selector_window(selector: CodeSelector, restricted: bool, view: SealedView) -> QueryWindow from { selector } {
+    let file = if selector.path is .Some(path) { shown_file(view, path) ?? view.files.len().to_u32() } else { ANY_FILE }
+    QueryWindow { name: if selector.name is .Some(name) { .Some(name.view_of()) } else { .None }, file,
+        line: selector.line ?? 0, restricted }
 }
 
 @derive(Copy, Eq)

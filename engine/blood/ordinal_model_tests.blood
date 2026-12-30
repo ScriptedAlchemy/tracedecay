@@ -28,6 +28,16 @@ impl verify.Model<u64, u64> for OrdinalSets {
     }
 }
 
+// None for an ordinal outside the generation.
+priv fn marked_words(symbols: u64, ids: [u64]) -> Option<Vec<u64>> {
+    let bits = Vec.filled(word_count(symbols), 0u64)
+    for id in ids {
+        if id >= symbols { return .None }
+        bits[id / 64] = mark(bits[id / 64], id)
+    }
+    .Some(move bits)
+}
+
 priv fn correct_ordinals(state: u64) -> bool {
     let subset = state & 127
     let lengths = [0u64, 1, 64, 65, 128, 129]
@@ -41,7 +51,7 @@ priv fn correct_ordinals(state: u64) -> bool {
             if candidates[i] >= symbols { valid = false }
         }
     }
-    let .Some(bits) = ordinals(symbols, ids) else { return !valid }
+    let .Some(bits) = marked_words(symbols, ids) else { return !valid }
     if !valid || bits.len() != word_count(symbols) { return false }
     let ok = true
     for word in 0..bits.len() {

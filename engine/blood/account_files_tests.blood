@@ -2,23 +2,30 @@ namespace engine
 
 priv fn lend_name(name: std.ffi.CStr) -> ReportText { ReportText { address: name.as_ptr(), length: name.len() } }
 
+priv fn supplied_file(path: str, kind: SourceKind) -> SourceInput {
+    SourceInput { path: std.bytes.of_str(path), text: std.bytes.of_str("b"), kind, rank: .None }
+}
+
 test "supplied text wins over the host, the last row wins and a path beside the sources has no slot" {
     provide { std.Unsafe } {
         let a = c"a"
         let b = c"b"
         let c = c"c"
-        let sources = [AccountSource { path: lend_name(a), text: lend_name(b), slot: 4 }]
+        // An oversized source keeps its position among the inputs but is no file here.
+        let sources = [supplied_file("a", .Fresh), supplied_file("b", .Oversized), supplied_file("z", .Fresh)]
+        let sample = sample_generation([sample_file("A", "typescript"), sample_file("B", "typescript"), sample_file("a", "typescript")], [])
+        defer release_sample(move sample)
         let others = [lend_name(b), lend_name(a), lend_name(c)]
         let hosted = [HostedSource { path: lend_name(a), bytes: lend_name(c) }, HostedSource { path: lend_name(b), bytes: lend_name(a) },
             HostedSource { path: lend_name(b), bytes: absent_text() }]
         for supplied in [false, true] {
-            let files = account_files(sources, others, hosted, supplied)
-            assert files.len() == 4
-            assert files[0].path == "a" && files[0].slot == 4 && files[0].origin.kind == ORIGIN_SOURCE
-            assert files[0].origin.bytes.address == b.as_ptr()
-            assert files[1].path == "b" && files[1].slot == 0 && files[1].origin.kind == ORIGIN_WITHHELD
-            assert files[2].path == "a" && files[2].slot == 0 && files[2].origin.kind == ORIGIN_SOURCE
-            assert files[3].path == "c" && files[3].origin.kind == (if supplied { ORIGIN_WITHHELD } else { ORIGIN_DISK })
+            let files = account_files(sources, sample.sources.view_linear(), others, hosted, supplied)
+            assert files.len() == 5
+            assert files[0].path == "a" && files[0].slot == 3 && files[0].origin.kind == ORIGIN_SOURCE && files[0].origin.source == 0
+            assert files[1].path == "z" && files[1].slot == 0 && files[1].origin.kind == ORIGIN_SOURCE && files[1].origin.source == 2
+            assert files[2].path == "b" && files[2].slot == 0 && files[2].origin.kind == ORIGIN_WITHHELD
+            assert files[3].path == "a" && files[3].slot == 0 && files[3].origin.kind == ORIGIN_SOURCE && files[3].origin.source == 0
+            assert files[4].path == "c" && files[4].origin.kind == (if supplied { ORIGIN_WITHHELD } else { ORIGIN_DISK })
         }
     }
 }

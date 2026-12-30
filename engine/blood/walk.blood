@@ -7,19 +7,14 @@ priv struct WalkVisit { id: u64, hops: u32 }
 @derive(Copy, Eq)
 priv enum Report { Nothing, Edges, Dependencies }
 
-priv fn evidence_link(id: u64, pairs: [u64], selected: [u32], imports: [ImportLink]) -> Option<Dependency> {
+// Evidence counts the selected relations and then the import edges.
+priv fn evidence_link(id: u64, edges: [StoredEdge], selected: [u32], imports: [ImportLink]) -> Dependency {
     if id < selected.len() {
-        let index = selected[id].to_u64()
-        if index >= pairs.len() { return .None }
-        let pair = pairs[index]
-        let a = pair & 0xffffffffu64
-        let b = pair >> 32
-        if a == 0 || b == 0 { return .None }
-        return .Some(Dependency { source: (a - 1) * 2, target: (b - 1) * 2, module: false, forwards: false })
+        let edge = edges[selected[id].to_u64()]
+        return Dependency { source: edge.from.to_u64() * 2, target: edge.to.to_u64() * 2, module: false, forwards: false }
     }
-    if id - selected.len() >= imports.len() { return .None }
     let link = imports[id - selected.len()]
-    .Some(Dependency { source: link.source, target: link.target, module: link.target & 1 != 0, forwards: link.forwards })
+    Dependency { source: link.source, target: link.target, module: link.target & 1 != 0, forwards: link.forwards }
 }
 
 // The evidence from the seed to a node, in order. The seed's own route is empty.
@@ -42,33 +37,24 @@ priv const VISIT_LIMIT: u64 = 2000
 // Rows are ordered as the walk first reaches them, so walks that share a graph
 // share the order too. A `stop` ends the walk early, and MAX is no node.
 priv fn run_walk(report: Report, seeds: [u64], stop: u64, depth: u32, view: SealedView, graph: QueryGraph,
-                 mut rows: Adjacency) -> WalkResult needs { RecordCalls, std.Unsafe } fails { Stop } {
+                 mut rows: Adjacency, check: () -> bool) -> WalkResult fails { Stop } {
     let edges = Vec.new<u64>()
-    let links = Vec.new<Dependency>()
     let seen = Map.new<u64, Discovery>()
     let state = traverse(seeds, depth, VISIT_LIMIT, stop, rows.base, rows.offsets, mut rows.ids,
-        { mut row =>
-            order_row(mut row, graph.incoming, view.pairs, graph.selected, graph.imports, view.anchors,
-                { mut batch => describe_edges(view, graph, mut batch)? },
-                { left, right => label_order(view.labels[left], view.labels[right]) },
-                { => alive(view.records) }) catch { Stop.Refused => return 0 }
-            1
-        },
+        { mut row, alive => if order_row(mut row, view, graph, alive) { 1 } else { 0 } },
         { id, mut evidence =>
             if id >= graph.selected.len() && !graph.dependencies { return 2 }
-            let .Some(link) = evidence_link(id, view.pairs, graph.selected, graph.imports) else { return 0 }
+            let link = evidence_link(id, view.edges, graph.selected, graph.imports)
             if report != .Nothing { edges.push(id) }
-            if report == .Dependencies { links.push(link) }
             evidence[0] = if graph.incoming { link.source } else { link.target }
             evidence[1] = id
             3
-        },
-        { => alive(view.records) }, mut seen)
+        }, check, mut seen)
     if state == 0 { fail .Refused }
     if report == .Dependencies {
-        let kept = dependency_order(seeds[0], links, view.anchors, mut edges, { => alive(view.records) })
-        if kept > edges.len() { fail .Refused }
-        edges.truncate(kept)
+        let links = Vec.with_capacity<Dependency>(edges.len())
+        for id in edges { links.push(evidence_link(id, view.edges, graph.selected, graph.imports)) }
+        if !dependency_order(seeds[0], links, view.anchors, mut edges, check) { fail .Refused }
     }
     WalkResult { seen: move seen, edges: move edges, cut: state == 2 }
 }
@@ -81,30 +67,23 @@ priv struct Reached {
 // The declarations that lead to the selected ones. A route is searched from its
 // end, where few declarations lead. Only impact follows dependencies. Uses are
 // explained by names that had another hop left, so those omit the `boundary`.
-priv fn reach(boundary: bool, plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], view: SealedView) -> Reached
-needs { RecordCalls, std.Unsafe } fails { Stop, GraphFault } {
-    let impact = operation(plan.operation) == .Some(.Impact)
+priv fn reach(boundary: bool, query: CodeQuery, view: SealedView, check: () -> bool) -> Reached fails { Stop } {
     let graph = open_graph(view, GraphPlan {
-        follow: if impact { FOLLOW_DEPENDENCIES } else { FOLLOW_CALLS },
+        follow: if query.operation == .Impact { FOLLOW_DEPENDENCIES } else { FOLLOW_CALLS },
         incoming: true, near: false, imports: false, modules: false,
-    }, 0)?
-    let rows = graph_rows(view, graph)?
-    let found = find_declarations(windows[windows.len() - 1], ranges, VISIT_LIMIT, view)?
-    let .Some(seeds) = seed_keys(found.ids, { => alive(view.records) }) else { fail Stop.Refused }
-    let walk = run_walk(.Nothing, seeds, std.u64.MAX, plan.depth, view, graph, mut rows)?
-    let end = if boundary { std.u32.MAX } else { std.num.max(plan.depth, 1u32) }
+    }, 0, check)?
+    let rows = graph_rows(view, graph, check)?
+    let window = if query.target is .Some(end) { selector_window(end, false, view) }
+        else { selector_window(query.source, query.restricted, view) }
+    let found = find_declarations(window, query.ranges, VISIT_LIMIT, view, check)?
+    let .Some(seeds) = seed_keys(found.ids, check) else { fail .Refused }
+    let walk = run_walk(.Nothing, seeds, std.u64.MAX, query.depth, view, graph, mut rows, check)?
+    let end = if boundary { std.u32.MAX } else { std.num.max(query.depth, 1u32) }
     let symbols = Vec.new<WalkVisit>()
     let nodes = walk.seen.keys_view()
     for i in 0..nodes.len() {
         let hops = walk.seen.values_view()[i].hops
-        if anchored_symbol(nodes[i], view.anchors) && hops < end { symbols.push(WalkVisit { id: nodes[i] >> 1, hops }) }
+        if nodes[i] & 1 == 0 && hops < end { symbols.push(WalkVisit { id: nodes[i] >> 1, hops }) }
     }
     Reached { symbols: move symbols, cut: walk.cut || found.total > VISIT_LIMIT }
-}
-
-priv fn find_declarations(window: QueryWindow, ranges: [Lines], limit: u64, view: SealedView) -> Matches
-needs { RecordCalls, std.Unsafe } fails { Stop } {
-    let .Some(found) = select_declarations(view.declarations, view.labels, window, ranges, limit,
-        { => alive(view.records) }) else { fail .Refused }
-    found
 }

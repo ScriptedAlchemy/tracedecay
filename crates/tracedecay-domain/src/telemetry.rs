@@ -38,6 +38,11 @@ unsafe extern "C" {
 /// Blood shares a process-wide handle. `None` leaves timings off.
 static TELEMETRY: LazyLock<Option<u64>> = LazyLock::new(open);
 
+/// The shared handle for spans that Blood starts itself, or 0 without timings.
+pub fn handle() -> u64 {
+    TELEMETRY.unwrap_or_default()
+}
+
 fn open() -> Option<u64> {
     let setting = std::env::var_os("TRACEDECAY_SPAN_TIMINGS").unwrap_or_default();
     let setting = setting.as_encoded_bytes();

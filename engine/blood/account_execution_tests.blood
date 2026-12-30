@@ -1,45 +1,43 @@
 namespace engine
 
-// Bijective base five covers every sequence of up to three reached rows:
-// unindexed, callback, unsearchable, function and property.
-priv fn account_run_correct(state: u64) -> bool needs { std.Unsafe } {
+// Bijective base four covers every sequence of up to three reached rows:
+// callback, unsearchable, function and property.
+priv fn account_run_correct(state: u64) -> bool {
     let truncated = state % 2 == 1
     let refused = state / 2 % 2 == 1
     let cancel = state / 4 % 5
+    let file = sample_file("a.ts", "typescript")
     let reached = Vec.new<u64>()
-    let anchors = Vec.new<Anchor>()
-    let labels = Vec.new<SymbolLabel>()
     let expected = Vec.new<u64>()
     let callable = Vec.new<bool>()
-    let name = c"fff"
-    let invalid = c"9"
-    let function = c"function"
-    let property = c"property"
     let code = state / 20
     while code > 0 {
-        let kind = (code - 1) % 5
-        code = (code - 1) / 5
+        let kind = (code - 1) % 4
+        code = (code - 1) / 4
         let id = reached.len()
         reached.push(id)
-        anchors.push(Anchor { file_slot: if kind == 0 { 0 } else { 7 }, start: 0, end: 0, site_slot: 0, after_last: 0 })
-        // Reading an unindexed label would refuse the run. A callback has
-        // a searchable title, so only the sealed flag can exclude it.
-        let simple = if kind == 0 { ReportText { address: 0, length: 1 } }
-            else if kind == 2 { ReportText { address: invalid.as_ptr(), length: 1 } }
-            else { ReportText { address: name.as_ptr(), length: id + 1 } }
-        let address = if kind == 4 { property.as_ptr() } else { function.as_ptr() }
-        labels.push(SymbolLabel { simple, qualified: absent_text(), kind: ReportText { address, length: 8 },
-            start: 0, test_callback: kind == 1 })
-        if kind >= 3 {
+        let name = if kind == 1 { "9" } else { ["f", "ff", "fff"][id].clone() }
+        add_symbol(mut file, name, if kind == 3 { "property" } else { "function" }, 0, 1)
+        // A callback has a searchable title, so only its signature can exclude it.
+        file.symbols[id].signature = .Some(fact_text(mut file.text, if kind == 0 { "test(\"f\", () => {" } else { "function f() {" }))
+        if kind >= 2 {
             expected.push(id)
-            callable.push(kind == 3)
+            callable.push(kind == 2)
         }
     }
+    let sample = sample_generation([move file], [])
+    let index = empty_index()
+    index.anchors = Vec.filled(3, sample_anchor(6))
+    let view = sealed_view(sample.generation, index)
+    let count = reached.len()
     let checks = 0u64
     let runs = 0u64
     let matched = true
-    let status = run_account(truncated, mut reached, anchors, labels,
-        { => checks += 1; if cancel != 0 && checks >= cancel { 0 } else { 1 } },
+    let status = run_account(Followed { ids: move reached, cut: truncated }, view,
+        { =>
+            checks += 1
+            cancel == 0 || checks < cancel
+        },
         { mut table =>
             runs += 1
             matched = table.groups.len() == expected.len() && table.names.len() == expected.len() &&
@@ -55,34 +53,18 @@ priv fn account_run_correct(state: u64) -> bool needs { std.Unsafe } {
                 }
             }
             if table.words.len() != letters { matched = false }
-            for b in table.words { if b != 102 { matched = false } }
+            for b in table.words { if b != 'f' { matched = false } }
             !refused
         })
+    release_sample(move sample)
     if truncated { return status == ACCOUNT_TRUNCATED && checks == 0 && runs == 0 }
-    if cancel != 0 && cancel <= reached.len() + 1 {
+    if cancel != 0 && cancel <= count + 1 {
         return status == ACCOUNT_FAILED && checks == cancel && runs == 0
     }
-    runs == 1 && matched && checks == reached.len() + 1 && status == if refused { ACCOUNT_FAILED } else { ACCOUNT_COMPLETE }
+    runs == 1 && matched && checks == count + 1 && status == if refused { ACCOUNT_FAILED } else { ACCOUNT_COMPLETE }
 }
 
 test "a truncated or cancelled walk never starts accounting and a refusal never completes it" {
-    provide { std.Unsafe } {
-        // Both flags, five cancellation points and all 1 + 5 + 25 + 125 walks.
-        for state in 0..3120 { assert account_run_correct(state) }
-    }
-}
-
-test "an invalid sealed label or an unknown symbol refuses the whole run" {
-    provide { std.Unsafe } {
-        let anchors = [Anchor { file_slot: 1, start: 0, end: 0, site_slot: 0, after_last: 0 }; 1]
-        let bad = ReportText { address: 0, length: 1 }
-        let labels = [SymbolLabel { simple: bad, qualified: absent_text(), kind: absent_text(), start: 0, test_callback: false }]
-        let ran = false
-        let ids = [0u64]
-        assert run_account(false, mut ids, anchors, labels, { => 1 }, { mut _table => ran = true; true }) == ACCOUNT_FAILED
-        assert run_account(false, mut ids, anchors, [], { => 1 }, { mut _table => ran = true; true }) == ACCOUNT_FAILED
-        ids[0] = 1
-        assert run_account(false, mut ids, anchors, labels, { => 1 }, { mut _table => ran = true; true }) == ACCOUNT_FAILED
-        assert !ran
-    }
+    // Both flags, five cancellation points and all 1 + 4 + 16 + 64 walks.
+    for state in 0..1700 { assert account_run_correct(state) }
 }

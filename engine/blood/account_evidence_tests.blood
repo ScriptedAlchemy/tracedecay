@@ -63,53 +63,42 @@ test "account relation joins cover every mask of matching, inheritance, calls, b
     assert space.states_len() == 64
 }
 
-test "accounting keeps import order within a file and rejects incomplete evidence" {
+test "accounting keeps import order within a file and stops at an interruption" {
     let groups = Map.new<u64, u64>()
     let inherited = Set.new<u64>()
     groups.insert(0, 1)
-    let anchors = [Anchor { file_slot: 2, start: 0, end: 0, site_slot: 0, after_last: 0 }; 1]
-    let pair = 1u64 | (1u64 << 32)
-    let span = AccountSpan { start: 2, end: 8, kind: RELATION_CALLS }
-    let none = ReportText { address: 0, length: 0 }
-    let row = AccountImport { file: 2, start: 2, end: 8, target: 1, local: none }
-    for fault in 0..5 {
+    let first = sample_file("a.ts", "typescript")
+    add_import(mut first, "./b", "single", 2)
+    let second = sample_file("b.ts", "typescript")
+    add_symbol(mut second, "single", "function", 0, 1)
+    for _ in 0..2 { add_import(mut second, "./c", "single", 2) }
+    let sample = sample_generation([move first, move second], [StoredEdge { start: 2, end: 8, ..sample_edge(0, 0, RELATION_CALLS) }])
+    defer release_sample(move sample)
+    let index = empty_index()
+    index.places = [0u32, 1]
+    index.anchors = [sample_anchor(1)]
+    let found = ImportTarget { checked: true, file: .Some(1), symbol: .Some(0) }
+    let targets = [found, ImportTarget { checked: true, file: .None, symbol: .None }, found]
+    let view = sealed_view(sample.generation, index)
+    for stop in 1..3u64 {
         let rows = Vec.new<AccountEdge>()
-        let locals = Vec.new<ReportText>()
-        let pairs = [if fault == 0 { 1u64 | (2u64 << 32) } else { pair }; 1]
-        assert !index_accounts(mut rows, mut locals, pairs, anchors, groups, inherited,
-            { _first, mut batch =>
-                batch[0] = span
-                if fault == 4 { batch[0].kind = 0 }
-                if fault == 1 { 0 } else { 1 }
-            },
-            { mut batch =>
-                batch[0] = row
-                batch[0].target = if fault == 2 { 2 } else { 1 }
-                if fault == 3 { batch.len() + 1 } else { 1 }
-            })
+        let locals = Vec.new<ImportLocal>()
+        let calls = 0u64
+        assert !index_accounts(mut rows, mut locals, view, targets, groups, inherited, { =>
+            calls += 1
+            calls != stop
+        })
     }
     let rows = Vec.new<AccountEdge>()
-    let locals = Vec.new<ReportText>()
-    assert index_accounts(mut rows, mut locals, [pair], anchors, groups, inherited,
-        { _first, mut batch => batch[0] = span; 1 },
-        { mut batch =>
-            batch[0] = row
-            batch[0].target = 0
-            batch[1] = row
-            batch[2] = row
-            batch[2].file = 1
-            batch[3] = row
-            batch[3].file = 0
-            4
-        })
-    // An import outside the index still holds its place among the bindings.
-    assert rows.len() == 4 && locals.len() == 4
+    let locals = Vec.new<ImportLocal>()
+    assert index_accounts(mut rows, mut locals, view, targets, groups, inherited, { => true })
+    assert rows.len() == 4 && locals.len() == 3
     for file in [0u64, 3u64] {
         let known = account_file(rows, file)
         assert known.edges.len() == 0 && known.imports.len() == 0
     }
     let known = account_file(rows, 2)
-    assert known.edges.len() == 1 && known.imports.len() == 2 && known.imports[0].binding == 1
+    assert known.edges.len() == 1 && known.imports.len() == 2 && known.imports[0].binding == 2
     let m = Mention { start: 4, end: 8, name: 0, role: 7, module_path: false,
         renamed: false, home: false, callable: true, scoped: true, original: false,
         default_export: false, top: false, related_call: false, related_use: false,
@@ -122,41 +111,28 @@ test "accounting keeps import order within a file and rejects incomplete evidenc
     assert join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => 1 }) && m.resolved
 }
 
-test "relations skip structure and absent endpoints across batches" {
+test "relations skip structure" {
     let groups = Map.new<u64, u64>()
     let inherited = Set.new<u64>()
     groups.insert(1, 1)
     inherited.insert(1)
-    let anchors = [Anchor { file_slot: 3, start: 0, end: 0, site_slot: 0, after_last: 0 }; 2]
-    anchors[1].file_slot = 0
-    let pairs = Vec.new<u64>()
-    // Rows cycle through a use, an unpublished source, an unpublished target
-    // and a source without a file. Roles cycle through all five.
-    for i in 0..300 {
-        pairs.push(match i % 4 {
-            0 => 1u64 | (2u64 << 32),
-            1 => 2u64 << 32,
-            2 => 1u64,
-            _ => 2u64 | (2u64 << 32),
-        })
-    }
-    let rows = Vec.new<AccountEdge>()
-    let locals = Vec.new<ReportText>()
+    let file = sample_file("a.rs", "rust")
+    for name in ["user", "used"] { add_symbol(mut file, name, "function", 0, 1) }
     let kinds = [RELATION_CALLS, RELATION_CONTAINS, RELATION_ANNOTATES, RELATION_USES, RELATION_EXTENDS]
-    let batches = 0u64
-    assert index_accounts(mut rows, mut locals, pairs, anchors, groups, inherited,
-        { first, mut batch =>
-            assert first == batches * 128
-            batches += 1
-            for i in 0..batch.len() {
-                batch[i] = AccountSpan { start: first + i, end: first + i + 1, kind: kinds[(first + i) % 5] }
-            }
-            1
-        }, { mut _batch => 0 })
-    assert batches == 3 && rows.len() == 45 && locals.len() == 0
+    let edges = Vec.new<StoredEdge>()
+    for i in 0..300u64 { edges.push(StoredEdge { start: i, end: i + 1, ..sample_edge(0, 1, kinds[i % 5]) }) }
+    let sample = sample_generation([move file], edges)
+    defer release_sample(move sample)
+    let index = empty_index()
+    index.anchors = Vec.filled(2, sample_anchor(2))
+    let rows = Vec.new<AccountEdge>()
+    let locals = Vec.new<ImportLocal>()
+    assert index_accounts(mut rows, mut locals, sealed_view(sample.generation, index), [],
+        groups, inherited, { => true })
+    assert rows.len() == 180 && locals.len() == 0
     for row in rows {
         assert row.file == 3 && row.group == 1 && row.inherited && row.resolved && row.binding == 0
-        assert row.start % 4 == 0 && row.end == row.start + 1
+        assert row.end == row.start + 1
         assert row.start % 5 != 1 && row.start % 5 != 2 && row.call == (row.start % 5 == 0)
     }
 }
@@ -169,27 +145,22 @@ test "an import explains only the spelling it binds" {
         top: false, spelling_start: 0, spelling_end: 5 }
     let sites = [site; 2]
     sites[1].group = 2
-    provide { std.Unsafe } {
-        let used = c"used"
-        let alias = c"alias"
-        let other = c"other"
-        let locals = [ReportText { address: used.as_ptr(), length: 4 }, ReportText { address: alias.as_ptr(), length: 5 },
-            ReportText { address: other.as_ptr(), length: 5 }, ReportText { address: 0, length: 0 }]
-        // A broken file compares the followed name and ignores its sites.
-        assert same_local(1, 0, 0, true, locals, words, ends, text, sites) == 1
-        assert same_local(3, 0, 0, true, locals, words, ends, text, sites) == 2
-        assert same_local(2, 0, 1, false, locals, words, ends, text, sites) == 1
-        assert same_local(1, 0, 1, false, locals, words, ends, text, sites) == 2
-        assert same_local(3, 0, 2, false, locals, words, ends, text, sites) == 1
-        assert same_local(4, 0, 1, false, locals, words, ends, text, sites) == 2
-        for binding in [0u64, 5u64] {
-            assert same_local(binding, 0, 1, false, locals, words, ends, text, sites) == 0
-        }
-        for slot in [0u64, 3u64] {
-            assert same_local(1, 0, slot, false, locals, words, ends, text, sites) == 0
-        }
-        assert same_local(1, 2, 0, true, locals, words, ends, text, sites) == 0
-        sites[0].spelling_end = 6
-        assert same_local(1, 0, 1, false, locals, words, ends, text, sites) == 0
+    let locals = [ImportLocal { name: .Some(b"used") }, ImportLocal { name: .Some(b"alias") },
+        ImportLocal { name: .Some(b"other") }, ImportLocal { name: .None }]
+    // A broken file compares the followed name and ignores its sites.
+    assert same_local(1, 0, 0, true, locals, words, ends, text, sites) == 1
+    assert same_local(3, 0, 0, true, locals, words, ends, text, sites) == 2
+    assert same_local(2, 0, 1, false, locals, words, ends, text, sites) == 1
+    assert same_local(1, 0, 1, false, locals, words, ends, text, sites) == 2
+    assert same_local(3, 0, 2, false, locals, words, ends, text, sites) == 1
+    assert same_local(4, 0, 1, false, locals, words, ends, text, sites) == 2
+    for binding in [0u64, 5u64] {
+        assert same_local(binding, 0, 1, false, locals, words, ends, text, sites) == 0
     }
+    for slot in [0u64, 3u64] {
+        assert same_local(1, 0, slot, false, locals, words, ends, text, sites) == 0
+    }
+    assert same_local(1, 2, 0, true, locals, words, ends, text, sites) == 0
+    sites[0].spelling_end = 6
+    assert same_local(1, 0, 1, false, locals, words, ends, text, sites) == 0
 }

@@ -18,32 +18,28 @@ impl verify.Model<u64, u64> for Bindings {
     }
 }
 
-// Each variant changes one key field. Both unpublished sources must
-// remain distinguishable. Two targets can explain the same reference.
+// Each variant changes one key field. Two targets can explain the same
+// reference, and a site belongs to its source.
 priv fn correct_binding(state: u64) -> bool {
+    let sources = [0u32, 1, 2, 0, 0, 0]
     let sites = [
-        Site { source: 0, kind: 1, start: 4, end: 8 },
-        Site { source: 2, kind: 1, start: 4, end: 8 },
-        Site { source: 3, kind: 1, start: 4, end: 8 },
-        Site { source: 0, kind: 2, start: 4, end: 8 },
-        Site { source: 0, kind: 1, start: 5, end: 8 },
-        Site { source: 0, kind: 1, start: 4, end: 9 }
+        Site { start: 4, end: 8, kind: 1 }, Site { start: 4, end: 8, kind: 1 }, Site { start: 4, end: 8, kind: 1 },
+        Site { start: 4, end: 8, kind: 2 }, Site { start: 5, end: 8, kind: 1 }, Site { start: 4, end: 9, kind: 1 },
     ]
-    let explained = Set.new<Site>()
-    for i in 0..6 {
-        if !present(state, i) { continue }
-        let slot = if i == 1 || i == 2 { 0u64 } else { 1u64 }
-        let near = RelationInput { site: sites[i], target: 1, authority: 1, role: 1 }
-        let far = RelationInput { site: sites[i], target: 2, authority: 4, role: 1 }
-        if bind_relation(near, 2, mut explained) != (2u64 << 32) + slot { return false }
-        if bind_relation(far, 2, mut explained) != slot { return false }
+    let edges = Vec.new<StoredEdge>()
+    for source in 0..3u32 {
+        for target in 0..2u32 {
+            for i in 0..6 {
+                if sources[i] != source || !present(state, i) { continue }
+                edges.push(StoredEdge { from: source, to: target, kind: sites[i].kind, authority: 1 + 3 * target,
+                    start: sites[i].start, end: sites[i].end })
+            }
+        }
     }
     for i in 0..6 {
-        let slot = if i == 1 || i == 2 { 0u64 } else { 1u64 }
-        let expected = if present(state, i) { std.u64.MAX } else { slot }
-        if bind_reference(sites[i], 2, explained) != expected { return false }
+        if explains(explained_sites(edges, sources[i]), sites[i]) != present(state, i) { return false }
     }
-    true
+    explained_sites(edges, 3).is_empty()
 }
 
 test "all subsets of six sites preserve identity" {
@@ -61,7 +57,7 @@ test "relation kinds and authority decide which walks a relation may join" {
         assert relation_role(kinds[i]) == roles[i]
         for authority in 1..7 {
             let expected = if authority <= 3 { exact[i] } else { inexact[i] }
-            assert evidence_class(authority.to_u32(), roles[i]) == expected
+            assert edge_class(judged_edge(0, 1, kinds[i], authority.to_u32())) == expected
         }
     }
     assert relation_role(0) == 0 && relation_role(3) == 0 && relation_role(512) == 0
@@ -74,11 +70,11 @@ test "diamond inheritance joins once, stops at cycles and excludes unrelated own
         TypeLink { owner: 4, target: 1 }
     ]
     let candidates = [TypeLink { owner: 4, target: 5 }, TypeLink { owner: 6, target: 7 }]
-    let .Some(ids) = inherited_members([1, 1], bases, candidates, { => 1u32 }) else {
+    let .Some(ids) = inherited_members([1, 1], bases, candidates, { => true }) else {
         assert false
         return
     }
     assert ids.len() == 1 && ids[0] == 5
-    let stopped = inherited_members([1], bases, candidates, { => 0u32 })
+    let stopped = inherited_members([1], bases, candidates, { => false })
     assert stopped.is_none()
 }

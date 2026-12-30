@@ -1,49 +1,54 @@
 namespace engine
 
+priv const FOLLOW_CALLS: u32 = 1
+priv const FOLLOW_DEPENDENCIES: u32 = 2
+priv const FOLLOW_REFERENCES: u32 = 3
+
 @derive(Copy)
-priv struct GraphView {
-    near: u64
-    reference: u64
-    kind: u32
+priv struct GraphPlan {
+    follow: u32
     incoming: bool
-    anchored: bool
+    // Keep to the seed's own edges.
+    near: bool
+    imports: bool
+    modules: bool
 }
 
-// Evidence that no query of a sound generation meets.
-@derive(Copy)
-priv enum GraphFault { InvalidView, InvalidEndpoint, Unanchored }
-
-// File membership is display evidence only and never enters the walk. The
-// member file is one-based, and zero when it stays hidden.
-priv struct Projection {
-    relations: Vec<u32>
-    member_file: u64
-}
-
-// A near slot of zero means unrestricted. File impact can cross published
-// symbols without source sites, but project-code queries require both anchors.
-priv fn select_relations(view: GraphView, pairs: [u64], classes: [u8], anchors: [Anchor],
-                         check: () -> u32) -> Projection fails { Stop, GraphFault } {
-    let mask = relations(view.kind)
-    if mask == 0 || pairs.len() != classes.len() || pairs.len() > std.u32.MAX.to_u64() ||
-        view.near > anchors.len() || view.reference > anchors.len() { fail GraphFault.InvalidView }
-    let member_file = 0u64
-    if view.reference != 0 && view.kind == FOLLOW_REFERENCES && view.incoming && view.anchored {
-        member_file = anchors[view.reference - 1].file_slot.to_u64()
+// Each view admits a subset of the verified relation classes. A zero class
+// covers heuristics, observations, annotations and unsupported links.
+// Bit 0 is a call, bit 1 a dependency, bit 2 containment.
+priv fn relations(follow: u32) -> u8 {
+    match follow {
+        1 => 1,
+        2 => 3,
+        3 => 7,
+        _ => 0,
     }
+}
+
+// The relations that a view may follow, in sealed order. `member` is the file
+// around the seed of a reference view, unless a relation already contains it.
+// It is display evidence only and never enters the walk.
+priv struct Projection {
+    ids: Vec<u32>
+    member: Option<u32>
+}
+
+priv fn select_relations(plan: GraphPlan, seed: u64, edges: [StoredEdge], anchors: [Anchor],
+                         check: () -> bool) -> Option<Projection> {
+    let mask = relations(plan.follow)
     let ids = Vec.new<u32>()
-    for i in 0..pairs.len() {
-        if i % 1024 == 0 && check() == 0 { fail Stop.Refused }
-        if classes[i] & mask == 0 { continue }
-        let source = pairs[i] & 0xffffffffu64
-        let target = pairs[i] >> 32
-        if source == 0 || target == 0 { continue }
-        if source > anchors.len() || target > anchors.len() { fail GraphFault.InvalidEndpoint }
-        let start = if view.incoming { target } else { source }
-        if view.near != 0 && view.near != start { continue }
-        if view.anchored && (anchors[source - 1].file_slot == 0 || anchors[target - 1].file_slot == 0) { continue }
-        if classes[i] & 4 != 0 && target == view.reference { member_file = 0 }
+    let contained = false
+    for i in 0..edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let edge = edges[i]
+        let class = edge_class(edge)
+        if class & mask == 0 { continue }
+        let start = if plan.incoming { edge.to } else { edge.from }
+        if plan.near && start != seed { continue }
+        if class & 4 != 0 && edge.to == seed { contained = true }
         ids.push(i.to_u32())
     }
-    Projection { relations: move ids, member_file }
+    let shown = plan.follow == FOLLOW_REFERENCES && plan.incoming && !contained
+    .Some(Projection { ids: move ids, member: if shown { .Some(anchors[seed].file) } else { .None } })
 }

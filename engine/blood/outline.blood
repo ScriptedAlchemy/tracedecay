@@ -1,32 +1,47 @@
 namespace engine
 
-@repr(C) @derive(Copy)
-pub struct OutlineAnnotation {
-    marker: u32
-    declaration: u32
+priv fn is_test_marker(file: StoredFile, symbol: StoredSymbol) -> bool {
+    std.bytes.eq(fact_bytes(file.text, symbol.kind), "annotation_usage") &&
+        test_annotation(fact_bytes(file.text, symbol.name))
 }
 
-// A flag is 1 for a parser-attested test marker on entry, and 1 for a test
-// declaration on return. No file is resolved against another here, so every
-// declaration of a test file counts.
-priv fn mark_outline_tests(path: [u8], annotations: [OutlineAnnotation], mut flags: [u8]) -> bool {
-    for i in 0..flags.len() {
-        if flags[i] > 1 { return false }
+// A declaration is a test when a parser-attested marker annotates it. No file
+// is resolved against another here, so every declaration of a test file counts.
+priv fn outline_tests(file: StoredFile) -> Vec<bool> {
+    let tests = Vec.filled(file.symbols.len(), test_file(fact_bytes(file.text, file.path)))
+    for edge in file.edges {
+        if edge.kind == RELATION_ANNOTATES && is_test_marker(file, file.symbols[edge.from.to_u64()]) {
+            tests[edge.to.to_u64()] = true
+        }
     }
-    for i in 0..annotations.len() {
-        let marker = annotations[i].marker.to_u64()
-        let declaration = annotations[i].declaration.to_u64()
-        if marker >= flags.len() || declaration >= flags.len() { return false }
-        if flags[marker] & 1 != 0 { flags[declaration] |= 2 }
-    }
-    let whole = test_file(path)
-    for i in 0..flags.len() {
-        flags[i] = if whole || flags[i] & 2 != 0 { 1 } else { 0 }
-    }
-    true
+    tests
 }
 
-@export("td_outline_tests")
-pub fn outline_tests(path: [u8], annotations: [OutlineAnnotation], mut flags: [u8]) -> bool {
-    mark_outline_tests(path, annotations, mut flags)
+priv fn outline_file(file: StoredFile, mut files: TapeList, mut symbols: TapeList, mut tape: Tape) {
+    let path = text_cell(mut tape, fact_bytes(file.text, file.path))
+    file_cells(mut files, mut tape, file, path)
+    let tests = outline_tests(file)
+    for i in 0..file.symbols.len() {
+        let id = text_cell(mut tape, fact_bytes(file.text, file.symbols[i].occurrence))
+        symbol_cells(mut symbols, mut tape, file, file.symbols[i], std.u64.MAX,
+            SymbolCells { id, path, tested: flag_cell(tests[i]), potential: CELL_ABSENT })
+    }
+}
+
+// The declarations of `records` with the identities that a generation gives
+// them, but no relations. A file that was not read has none.
+priv fn outline_tape(report: GenerationReport, records: [Shared<StoredFile>]) -> Tape {
+    let tape = new_tape()
+    let files = new_list()
+    let symbols = new_list()
+    for record in records {
+        Shared.with(record, { file =>
+            if file.outcome != FILE_OMITTED { outline_file(file, mut files, mut symbols, mut tape) }
+        })
+    }
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_OUTLINE << 3), list_cell(mut tape, move files), list_cell(mut tape, move symbols)]
+    push_coverage(report, false, mut tape, mut root)
+    root.push(partial_list(report, mut tape))
+    tape.root = move root
+    tape
 }

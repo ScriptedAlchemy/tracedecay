@@ -19,20 +19,6 @@ priv fn path_order(a: SourcePath, b: SourcePath) -> Ordering needs { std.Unsafe 
     a.length.cmp(b.length)
 }
 
-// The first accepted path that does not sort before this one. Blood 0.0.25
-// cannot forward a callback through std.slice.partition_point's predicate.
-priv fn path_slot(ordered: [SourcePath], path: SourcePath, order: (SourcePath, SourcePath) -> Ordering) -> u64
-ensures { at => at <= ordered.len() }
-{
-    let low = 0u64
-    let high = ordered.len()
-    while low < high {
-        let middle = low + (high - low) / 2
-        if order(ordered[middle], path) == .Less { low = middle + 1 } else { high = middle }
-    }
-    low
-}
-
 test "paths compare as unsigned bytes and a prefix sorts first" {
     provide { std.Unsafe } {
         // "a", "a/", "a" followed by a non-ASCII lead byte.

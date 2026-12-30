@@ -2,8 +2,8 @@ namespace engine
 
 // Group zero is a target outside the followed names. Import slots are
 // one-based sealed ordinals, so a missing binding still has a stable order.
-@repr(C) @derive(Copy)
-pub struct AccountEdge {
+@derive(Copy)
+priv struct AccountEdge {
     file: u64
     start: u64
     end: u64
@@ -14,85 +14,38 @@ pub struct AccountEdge {
     resolved: bool
 }
 
-// Accounting needs the kind even when the authority excludes a public walk.
-@repr(C) @derive(Copy, Default)
-pub struct AccountSpan {
-    start: u64
-    end: u64
-    kind: u64
-}
-
-// A zero target is an unresolved import. Other targets are one-based. A zero
-// address is an import that binds no local name.
-@repr(C) @derive(Copy, Default)
-pub struct AccountImport {
-    file: u64
-    start: u64
-    end: u64
-    target: u64
-    local: ReportText
-}
-
-// The host's side of one query. It lends relations and imports in batches.
-// `job` is the control cell that the readers check themselves.
-@repr(C) @derive(Copy)
-pub struct AccountHost {
-    context: u64
-    job: u64
-    spans: u64
-    imports: u64
-}
-
-extern service AccountProvider {
-    @indirect priv fn spans(callback: u64, context: u64, first: u64, mut rows: [AccountSpan]) -> u32;
-    @indirect priv fn imports(callback: u64, context: u64, mut rows: [AccountImport]) -> u64;
-}
+// The local name that an import binds.
+priv struct ImportLocal { name: Option<Vec<u8>> }
 
 // Relations for an end offset are contiguous. Imports follow all relations
 // in their original order because the first enclosing statement wins. Every
 // import keeps its local name, so a binding is its one-based position there.
-priv fn index_accounts(mut rows: Vec<AccountEdge>, mut locals: Vec<ReportText>, pairs: [u64], anchors: [Anchor],
-                       groups: Map<u64, u64>, inherited: Set<u64>,
-                       spans: (u64, mut [AccountSpan]) -> u32, imports: (mut [AccountImport]) -> u64) -> bool
+priv fn index_accounts(mut rows: Vec<AccountEdge>, mut locals: Vec<ImportLocal>, view: SealedView, targets: [ImportTarget],
+                       groups: Map<u64, u64>, inherited: Set<u64>, check: () -> bool) -> bool
 requires rows.len() == 0 && locals.len() == 0
 {
-    let batch = [AccountSpan.default(); 128]
-    let first = 0u64
-    while first < pairs.len() {
-        if spans(first, mut batch) != 1 { return false }
-        let count = std.num.min(pairs.len() - first, batch.len())
-        for i in 0..count {
-            let span = batch[i]
-            let role = relation_role(span.kind)
-            if role == 0 { return false }
-            let source = pairs[first + i] & 0xffffffffu64
-            let target = pairs[first + i] >> 32
-            // Containment and annotations are structure, not uses.
-            if role == 2 || role == 3 || source == 0 || target == 0 { continue }
-            if source > anchors.len() || target > anchors.len() { return false }
-            let file = anchors[source - 1].file_slot.to_u64()
-            if file == 0 { continue }
-            rows.push(AccountEdge { file: file, start: span.start, end: span.end,
-                group: groups.lookup(target - 1) ?? 0, binding: 0, call: role == 1,
-                inherited: inherited.contains(target - 1), resolved: true })
-        }
-        first += count
+    for i in 0..view.edges.len() {
+        if i % 1024 == 0 && !check() { return false }
+        let edge = view.edges[i]
+        let role = relation_role(edge.kind)
+        // Containment and annotations are structure, not uses.
+        if role == 2 || role == 3 { continue }
+        rows.push(AccountEdge { file: view.anchors[edge.from.to_u64()].file.to_u64() + 1, start: edge.start, end: edge.end,
+            group: groups.lookup(edge.to.to_u64()) ?? 0, binding: 0, call: role == 1,
+            inherited: inherited.contains(edge.to.to_u64()), resolved: true })
     }
-    let bound = [AccountImport.default(); 128]
-    loop {
-        let count = imports(mut bound)
-        if count > bound.len() { return false }
-        for i in 0..count {
-            let row = bound[i]
-            locals.push(row.local)
-            if row.file == 0 { continue }
-            if row.target > anchors.len() { return false }
-            let target = if row.target == 0 { std.u64.MAX } else { row.target - 1 }
-            rows.push(AccountEdge { file: row.file, start: row.start, end: row.end,
-                group: groups.lookup(target) ?? 0, binding: locals.len(), call: false,
-                inherited: inherited.contains(target), resolved: row.target != 0 })
-        }
-        if count < bound.len() { break }
+    for i in 0..targets.len() {
+        if i % 1024 == 0 && !check() { return false }
+        let at = view.imports[i]
+        let import = import_row(view, i)
+        locals.push(ImportLocal { name: Shared.with(view.records[at.file.to_u64()], { file =>
+            if import.local is .Some(span) { .Some(std.slice.to_vec(fact_bytes(file.text, span))) } else { Option<Vec<u8>>.None }
+        }) })
+        let found = targets[i].symbol
+        let target = if found is .Some(id) { id.to_u64() } else { std.u64.MAX }
+        rows.push(AccountEdge { file: view.places[at.file.to_u64()].to_u64() + 1, start: import.start, end: import.end,
+            group: groups.lookup(target) ?? 0, binding: locals.len(), call: false,
+            inherited: inherited.contains(target), resolved: found.is_some() })
     }
     rows.sort_by { a, b =>
         if a.file != b.file { a.file.cmp(b.file) }
@@ -102,15 +55,15 @@ requires rows.len() == 0 && locals.len() == 0
     true
 }
 
-priv fn match_local(local: ReportText, word: [u8]) -> u32 needs { std.Unsafe } {
-    if local.address != 0 && compare_text(local, word) == .Equal { 1 } else { 2 }
+priv fn match_local(local: ImportLocal, word: [u8]) -> u32 {
+    if local.name is .Some(name) && std.bytes.eq(name, word) { 1 } else { 2 }
 }
 
 // One for an import that binds the spelling in use, two for another name and
 // zero for invalid evidence. A site outside the groups is an alias, so its
 // spelling is only in the text. A broken file has no trustworthy sites.
-priv fn same_local(binding: u64, name: u64, slot: u64, broken: bool, locals: [ReportText],
-                   words: [u8], ends: [u64], text: [u8], sites: [SourceSite]) -> u32 needs { std.Unsafe } {
+priv fn same_local(binding: u64, name: u64, slot: u64, broken: bool, locals: [ImportLocal],
+                   words: [u8], ends: [u64], text: [u8], sites: [SourceSite]) -> u32 {
     if binding == 0 || binding > locals.len() { return 0 }
     let local = locals[binding - 1]
     let group = name + 1
@@ -128,6 +81,7 @@ priv fn same_local(binding: u64, name: u64, slot: u64, broken: bool, locals: [Re
 }
 
 // The relations of one file, then its imports.
+@derive(Copy)
 priv struct FileEdges {
     edges: [AccountEdge]
     imports: [AccountEdge]
@@ -140,14 +94,10 @@ priv fn account_file(rows: [AccountEdge], file: u64) -> FileEdges {
     FileEdges { edges: rows[start..split], imports: rows[split..end] }
 }
 
-priv fn account_targets(symbols: u64, pairs: [u64], classes: [u8],
-                        group: u64 -> u64, check: () -> u32,
+priv fn account_targets(edges: [StoredEdge], group: u64 -> u64, check: () -> bool,
                         groups: Map<u64, u64>, mut inherited: Set<u64>) -> bool {
-    let .Some(ids) = select_inherited(symbols, pairs, classes, { id =>
-        if groups.contains(id) { return 1 }
-        let key = group(id)
-        if key == std.u64.MAX { return 0 }
-        if key == 0 { 3 } else { 2 }
+    let .Some(ids) = select_inherited(edges, { id =>
+        if groups.contains(id) { 1 } else if group(id) == 0 { 3 } else { 2 }
     }, check) else { return false }
     for id in ids { inherited.insert(id) }
     true

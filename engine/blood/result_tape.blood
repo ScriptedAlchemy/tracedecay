@@ -6,7 +6,8 @@ namespace engine
 // `td_release_answer` is its only release.
 //
 // A cell keeps its tag in the low three bits. A record is followed by one cell
-// for each property of its shape. Texts are spans of one arena, so rows that
+// for each property of its shape. A failure is followed by its code and its
+// message, and only ever stands alone. Texts are spans of one arena, so rows that
 // repeat a path or an identifier share the bytes.
 priv const CELL_ABSENT: u64 = 0
 priv const CELL_RECORD: u64 = 1
@@ -15,6 +16,7 @@ priv const CELL_TEXT: u64 = 3
 priv const CELL_NUMBER: u64 = 4
 priv const CELL_FLAG: u64 = 5
 priv const CELL_WORDS: u64 = 6
+priv const CELL_FAILURE: u64 = 7
 
 // Any text comes from one admitted source file or one path.
 priv const TEXT_BITS: u64 = 28
@@ -41,27 +43,16 @@ requires length < 1u64 << TEXT_BITS && start < 1u64 << (61 - TEXT_BITS)
     CELL_TEXT | (length << 3) | (start << (TEXT_BITS + 3))
 }
 
+// The bytes of a text cell in the arena `text` of its tape.
+priv fn cell_text(text: [u8], cell: u64) -> [u8] {
+    let start = cell >> (TEXT_BITS + 3)
+    text[start..start + ((cell >> 3) & ((1u64 << TEXT_BITS) - 1))]
+}
+
 priv fn text_cell(mut tape: Tape, text: [u8]) -> u64 {
     let start = tape.text.len()
     tape.text.push_bytes(text)
     text_span(start, text.len())
-}
-
-// The span must stay readable for this call only.
-priv fn lent_cell(mut tape: Tape, text: ReportText) -> u64 needs { std.Unsafe } {
-    let start = tape.text.len()
-    if text.length != 0 {
-        let source = std.ffi.Ptr.from_raw<u8>(text.address)
-        tape.text.resize_u8(start + text.length, 0)
-        let out = tape.text.slice_mut(start, start + text.length)
-        for i in 0..text.length { out[i] = source.read_at(i) }
-    }
-    text_span(start, text.length)
-}
-
-// A zero address is an absent text.
-priv fn optional_text(mut tape: Tape, text: ReportText) -> u64 needs { std.Unsafe } {
-    if text.address == 0 { CELL_ABSENT } else { lent_cell(mut tape, text) }
 }
 
 priv fn word_cell(mut tape: Tape, word: str) -> u64 { text_cell(mut tape, word) }

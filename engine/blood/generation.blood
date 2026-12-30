@@ -1,36 +1,21 @@
 namespace engine
 
 @repr(C) @derive(Copy)
-pub struct ReportCounts {
-    listed: u32
-    indexed: u32
-    partial: u32
-    unsupported: u32
-    abstentions: u32
-    limited: bool
-}
-
-@repr(C) @derive(Copy, Default)
 pub struct ReportText {
     address: u64
     length: u64
 }
 
-// One listed file. Its outcome is a FILE_* tag.
-@repr(C) @derive(Copy)
-pub struct ReportRow {
-    path: ReportText
-    reason: ReportText
-    outcome: u32
-}
+// A zero address is an absent text.
+priv fn absent_text() -> ReportText { ReportText { address: 0, length: 0 } }
 
-priv struct GenerationReport {
-    counts: ReportCounts
-    id: Vec<u8>
-    provider: Vec<u8>
-    paths: Vec<Vec<u8>>
-    reasons: Vec<Vec<u8>>
-    partial: Vec<Vec<u8>>
+priv fn copy_report_span(span: ReportText) -> Vec<u8> needs { std.Unsafe } {
+    let bytes = Vec.filled(span.length, 0u8)
+    if span.length == 0 { return bytes }
+    let source = std.ffi.Ptr.from_raw<u8>(span.address)
+    let out = bytes.items.slice_mut(0, span.length)
+    for i in 0..span.length { out[i] = source.read_at(i) }
+    bytes
 }
 
 // Generation is a borrowed header and must never duplicate its ownership

@@ -107,26 +107,3 @@ priv fn incomplete_generation(generation: StoredGeneration) -> bool {
     }
     false
 }
-
-// Only confirmed tests fill `words`. 1 is confirmed, 2 interrupted, 3 limited
-// and 0 refused. `limit` can only tighten the reach.
-@export("td_test_roots")
-pub fn td_test_roots(generation: u64, limit: u64, context: u64, check: u64, mut words: [u64]) -> u32 {
-    if context == 0 || check == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { Graph } {
-            with_generation<u32>(generation, { rows =>
-                let .Some(roots) = test_roots(rows, std.num.min(limit, MAX_TEST_REACH), { => Graph.check(check, context) == 1 }) else { return 2 }
-                if roots.limited { return 3 }
-                if words.len() != roots.words.len() { return 0 }
-                for i in 0..words.len() { words[i] = roots.words[i] }
-                1
-            }) ?? 0
-        }
-    }
-}
-
-@export("td_incomplete_generation")
-pub fn td_incomplete_generation(generation: u64) -> bool {
-    with_generation(generation, { rows => incomplete_generation(rows) }) ?? true
-}

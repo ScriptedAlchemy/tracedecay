@@ -2,12 +2,25 @@ namespace engine
 
 // Rows that facts and selections both show.
 
-priv fn file_cells(mut out: TapeList, mut tape: Tape, path: u64, row: FileRecord)
-needs { std.Unsafe } fails { Stop } {
-    // Sealing requires a language for every file that can be shown.
-    if row.language.address == 0 { fail .Refused }
-    let digest = lent_cell(mut tape, row.digest)
-    let language = lent_cell(mut tape, row.language)
+priv fn record_cell(mut tape: Tape, view: SealedView, record: u64, span: Option<FactText>) -> u64 {
+    let .Some(text) = span else { return CELL_ABSENT }
+    Shared.with(view.records[record], { file => text_cell(mut tape, fact_bytes(file.text, text)) })
+}
+
+priv fn file_path_cell(mut tape: Tape, view: SealedView, file: u64) -> u64 {
+    Shared.with(view.records[file_record(view, file)], { row => text_cell(mut tape, fact_bytes(row.text, row.path)) })
+}
+
+priv fn occurrence_cell(mut tape: Tape, view: SealedView, id: u64) -> u64 {
+    let at = view.symbols[id]
+    Shared.with(view.records[at.file.to_u64()], { file =>
+        text_cell(mut tape, fact_bytes(file.text, file.symbols[at.row.to_u64()].occurrence))
+    })
+}
+
+priv fn file_cells(mut out: TapeList, mut tape: Tape, file: StoredFile, path: u64) {
+    let digest = text_cell(mut tape, fact_bytes(file.text, file.digest))
+    let language = text_cell(mut tape, fact_bytes(file.text, file.language))
     put_record(mut out, SHAPE_FILE, [path, digest, language])
 }
 
@@ -15,37 +28,62 @@ needs { std.Unsafe } fails { Stop } {
 priv struct SymbolCells {
     id: u64
     path: u64
-    signature: u64
     tested: u64
     potential: u64
 }
 
-priv fn symbol_cells(mut out: TapeList, mut tape: Tape, label: SymbolLabel, anchor: Anchor,
-                     row: SymbolRecord, cells: SymbolCells) needs { std.Unsafe } {
-    let identity = lent_cell(mut tape, row.identity)
-    let name = lent_cell(mut tape, label.simple)
-    let qualified = lent_cell(mut tape, label.qualified)
-    let kind = lent_cell(mut tape, label.kind)
-    let visibility = lent_cell(mut tape, row.visibility)
+// Longer signatures are left out.
+priv fn symbol_cells(mut out: TapeList, mut tape: Tape, file: StoredFile, row: StoredSymbol, signature_units: u64,
+                     cells: SymbolCells) {
+    let identity = text_cell(mut tape, fact_bytes(file.text, row.identity))
+    let name = text_cell(mut tape, fact_bytes(file.text, row.name))
+    let qualified = text_cell(mut tape, fact_bytes(file.text, row.qualified))
+    let kind = text_cell(mut tape, fact_bytes(file.text, row.kind))
+    let visibility = text_cell(mut tape, fact_bytes(file.text, row.visibility))
+    let signature = CELL_ABSENT
+    if row.signature is .Some(span) {
+        let text = fact_bytes(file.text, span)
+        if units_fit(text, signature_units) { signature = text_cell(mut tape, text) }
+    }
     put_record(mut out, SHAPE_SYMBOL, [
         cells.id, identity, name, qualified, kind, cells.path,
-        number_cell(label.start + 1), number_cell(label.start + row.lines),
-        number_cell(anchor.start), number_cell(anchor.end),
-        visibility, cells.tested, cells.signature, cells.potential,
+        number_cell(row.start_line + 1), number_cell(row.start_line + row.line_span),
+        number_cell(row.start.to_u32()), number_cell(row.end.to_u32()),
+        visibility, cells.tested, signature, cells.potential,
     ])
 }
 
-// A sealed relation, between two named endpoints.
-priv fn relation_cells(mut out: TapeList, words: RelationWords, source: u64, target: u64, row: RelationRecord) {
+priv fn list_file_cells(mut out: TapeList, mut tape: Tape, view: SealedView, file: u64, path: u64) {
+    Shared.with(view.records[file_record(view, file)], { row => file_cells(mut out, mut tape, row, path) })
+}
+
+priv fn list_symbol_cells(mut out: TapeList, mut tape: Tape, view: SealedView, id: u64, signature_units: u64,
+                          cells: SymbolCells) {
+    let at = view.symbols[id]
+    Shared.with(view.records[at.file.to_u64()], { file =>
+        symbol_cells(mut out, mut tape, file, file.symbols[at.row.to_u64()], signature_units, cells)
+    })
+}
+
+priv fn relation_cells(mut out: TapeList, words: RelationWords, edge: StoredEdge, source: u64, target: u64) {
     put_record(mut out, SHAPE_RELATION, [
-        source, target, kind_cell(words, row.kind), authority_cell(words, row.authority),
-        number_cell(row.start.to_u32()), number_cell(row.end.to_u32()), CELL_ABSENT,
+        source, target, kind_cell(words, edge.kind), authority_cell(words, edge.authority),
+        number_cell(edge.start.to_u32()), number_cell(edge.end.to_u32()), CELL_ABSENT,
     ])
 }
 
-priv fn reference_cells(mut out: TapeList, source: u64, name: u64, kind: u64, start: u64, end: u64) {
+// `row` counts the references of the record that declares `symbol`.
+priv fn reference_row(view: SealedView, reference: OpenReference) -> StoredReference {
+    let record = view.symbols[reference.source.to_u64()].file.to_u64()
+    Shared.with(view.records[record], { file => file.references[reference.row.to_u64()] })
+}
+
+priv fn reference_cells(mut out: TapeList, mut tape: Tape, words: RelationWords, view: SealedView,
+                        reference: OpenReference, source: u64) {
+    let row = reference_row(view, reference)
+    let name = record_cell(mut tape, view, view.symbols[reference.source.to_u64()].file.to_u64(), .Some(row.name))
     put_record(mut out, SHAPE_REFERENCE, [
-        source, name, kind, number_cell(start.to_u32()), number_cell(end.to_u32()),
+        source, name, kind_cell(words, row.kind), number_cell(row.start.to_u32()), number_cell(row.end.to_u32()),
     ])
 }
 

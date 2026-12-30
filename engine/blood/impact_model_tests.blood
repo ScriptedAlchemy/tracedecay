@@ -16,7 +16,7 @@ impl verify.Model<u64, u64> for ImpactOrder {
 
     fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
         if state >= 768 || !correct_order(state) {
-            broken.push(verify.FailureId.invariant("order", .Custom("wrong retained rows or overflow")))
+            broken.push(verify.FailureId.invariant("order", .Custom("wrong retained rows, overflow or refusal")))
         }
     }
 }
@@ -50,11 +50,11 @@ priv fn correct_order(state: u64) -> bool {
     let overflow = distinct > cap
     let retained = if overflow { cap } else { distinct }
 
-    let listing = no_entries()
-    for id in values { list_slot(mut listing, id, cap, { a, b => order_key(a).cmp(order_key(b)) }) }
-    if listing.limited != overflow || listing.slots.len() != retained { return false }
+    let listed = no_rows()
+    for id in values { list_display(mut listed, bare_row(id), cap, { a, b => order_key(a.id).cmp(order_key(b.id)) }) }
+    if listed.limited != overflow || listed.rows.len() != retained { return false }
     for i in 0..retained {
-        if listing.slots[i] != expected[i] { return false }
+        if listed.rows[i].id != expected[i] { return false }
     }
     true
 }

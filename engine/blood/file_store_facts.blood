@@ -61,8 +61,7 @@ fails { Stop, FileRefusal } {
     let words = std.Vec.into_str(std.mem.take(mut facts.text)) catch { std.Malformed { .. } => fail FileRefusal.Graph }
     let source = from.source
     let language = local_language(from.language)
-    let lines = Vec.new<u32>()
-    line_starts(source.len(), mut lines, { at => source[at] })
+    let lines = line_starts(source)
     let nodes = file_nodes(words, facts.declarations)
     let symbols = declared_symbols(words, facts, nodes, language, source, lines)?
     bind_nodes(mut nodes, symbols)

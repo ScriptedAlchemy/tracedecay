@@ -1,74 +1,48 @@
 namespace engine
 
-// Exhaust every combination of the two anchors, scope, direction and
-// near restriction. Each view sees the same evidence in canonical order.
-@derive(Copy)
-priv struct Projections {}
-
-impl verify.Model<u64, u64> for Projections {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        for bit in 0..5 {
-            if !present(state, bit) { out.push(1u64 << bit) }
+// Each view sees the same evidence in sealed order. The seed is symbol 0 for a
+// restricted view and otherwise symbol 1, which symbol 0 contains.
+test "graph views respect source authority, direction, near restrictions and containment" {
+    let edges = [judged_edge(0, 1, RELATION_CALLS, 1), judged_edge(1, 0, RELATION_USES, 2),
+        judged_edge(0, 1, RELATION_CONTAINS, 3), judged_edge(0, 1, RELATION_ANNOTATES, 1),
+        judged_edge(1, 0, RELATION_CALLS, 4)]
+    let anchors = [sample_anchor(4), sample_anchor(5)]
+    for follow in [FOLLOW_CALLS, FOLLOW_DEPENDENCIES, FOLLOW_REFERENCES] {
+        for incoming in [false, true] {
+            for near in [false, true] {
+                let plan = GraphPlan { follow, incoming, near, imports: false, modules: false }
+                let .Some(found) = select_relations(plan, if near { 0 } else { 1 }, edges, anchors, { => true }) else {
+                    assert false
+                    return
+                }
+                let expected = Vec.new<u32>()
+                if !near || !incoming { expected.push(0) }
+                if (!near || incoming) && follow != FOLLOW_CALLS { expected.push(1) }
+                if (!near || !incoming) && follow == FOLLOW_REFERENCES { expected.push(2) }
+                assert found.ids == expected
+                let shown = follow == FOLLOW_REFERENCES && incoming && near
+                assert found.member == (if shown { Option<u32>.Some(4) } else { Option<u32>.None })
+                assert select_relations(plan, 0, edges, anchors, { => false }).is_none()
+            }
         }
     }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state | action) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !correct_projection(state) {
-            broken.push(verify.FailureId.invariant("projection", .Custom("wrong relation eligibility or order")))
-        }
-    }
-}
-
-priv fn correct_projection(state: u64) -> bool {
-    let anchors = [empty_anchor(); 2]
-    if present(state, 0) { anchors[0].file_slot = 1 }
-    if present(state, 1) { anchors[1].file_slot = 1 }
-    let anchored = present(state, 2)
-    let incoming = present(state, 3)
-    let restricted = present(state, 4)
-    let eligible = !anchored || (present(state, 0) && present(state, 1))
-    let pairs = [0x200000001u64, 0x100000002, 0x200000001, 0x200000001, 0x100000002, 1, 0x100000000]
-    let classes = [evidence_class(1, 1), evidence_class(2, 4), evidence_class(3, 2),
-                   evidence_class(1, 3), evidence_class(4, 1), 1u8, 1u8]
-    for kind in 1..4 {
-        let view = GraphView { reference: if restricted { 1 } else { 2 }, near: if restricted { 1 } else { 0 }, kind: kind.to_u32(), incoming, anchored }
-        let selected: Option<Projection> = try select_relations(view, pairs, classes, anchors, { => 1u32 })
-        let .Some(found) = selected else { return false }
-        let visible = kind == 3 && incoming && anchored && present(state, if restricted { 0 } else { 1 })
-        let parent = !restricted && present(state, 0)
-        if found.member_file != (if visible && !parent { 1u64 } else { 0 }) { return false }
-        let expected = Vec.new<u32>()
-        if eligible && (!restricted || !incoming) { expected.push(0) }
-        if eligible && (!restricted || incoming) && kind >= 2 { expected.push(1) }
-        if eligible && (!restricted || !incoming) && kind == 3 { expected.push(2) }
-        if found.relations != expected { return false }
-    }
-    true
-}
-
-test "graph views respect source authority, anchors, direction and near restrictions" {
-    let space = verify.spec<Projections, u64, u64>(Projections {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 32
 }
 
 // A binding may be forwarded, local to a function, or in its own file.
 // Only an external top-level binding opens the next module hop.
 test "dependency order keeps direct evidence ahead of transitive module imports" {
     for state in 0..8 {
-        let anchors = [empty_anchor(); 2]
-        anchors[0].file_slot = if present(state, 0) { 2 } else { 1 }
-        anchors[1].file_slot = if present(state, 1) { 2 } else { 3 }
+        let anchors = [sample_anchor(if present(state, 0) { 1 } else { 0 }), sample_anchor(if present(state, 1) { 1 } else { 2 })]
         let rows = [
             Dependency { source: 3, target: 0, module: false, forwards: present(state, 2) },
             Dependency { source: 5, target: 3, module: true, forwards: false },
             Dependency { source: 2, target: 0, module: false, forwards: false },
         ]
-        let ids = [11u64, 12, 13]
-        let count = dependency_order(0, rows, anchors, mut ids, { => 1u32 })
-        assert count == (if state == 0 { 3u64 } else { 2 })
-        assert ids[0] == 11 && ids[1] == 13
-        if state == 0 { assert ids[2] == 12 }
+        let kept: Vec<u64> = [11, 12, 13]
+        assert dependency_order(0, rows, anchors, mut kept, { => true })
+        assert kept.len() == (if state == 0 { 3u64 } else { 2 })
+        assert kept[0] == 11 && kept[1] == 13
+        if state == 0 { assert kept[2] == 12 }
     }
 }
 
@@ -84,32 +58,39 @@ impl verify.Model<u64, u64> for ImportChoices {
     }
     fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state | action) }
     fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        let anchors = [empty_anchor(); 1]
-        if present(state, 0) { anchors[0].file_slot = 2 }
-        let row = ImportFact { source: 1, file: 2, symbol: 1, start: 0,
-            units: if present(state, 1) { 513 } else { 512 }, module_units: 513,
-            statement: true, public_binding: present(state, 2), type_only: present(state, 3),
-            binding: false, module: false, forwards: false, show_module: true }
-        let rows = [row; 2]
-        let valid = join_imports(mut rows, anchors, present(state, 4), { => 1u32 })
-        let binding = present(state, 0) && !present(state, 1)
-        let module = present(state, 0) && present(state, 4)
-        let expected = (if binding { 2u64 } else { 0 }) + (if module { 1u64 } else { 0 })
-        let links = import_links(rows, { => 1u32 }) ?? []
-        let sound = links.len() == expected
-        for i in 0..links.len() {
-            let link = links[i]
-            let right = if module && i == (if binding { 1u64 } else { 0 }) {
-                link.target == 3 && link.ordinal == 0 && !link.named && !link.forwards
-            } else { link.target == 0 && link.named && link.ordinal == (if i == 0 { 0u64 } else { 1 }) }
-            if link.source != 1 || !right { sound = false }
-        }
-        if !sound || !valid || rows[0].binding != binding || rows[1].binding != binding ||
-            rows[0].module != module || rows[1].module || rows[0].show_module ||
-            rows[0].forwards != (present(state, 2) || present(state, 3)) {
+        if !correct_imports(state) {
             broken.push(verify.FailureId.invariant("imports", .Custom("binding or module mismatch")))
         }
     }
+}
+
+// Two bindings of one statement. Without a target there is no declaration in
+// the imported file, so nothing makes that file active either.
+priv fn correct_imports(state: u64) -> bool {
+    let found = present(state, 0)
+    let anchors = Vec.new<Anchor>()
+    if found { anchors.push(sample_anchor(1)) }
+    let row = ImportFact { source: 0, file: .Some(1), symbol: if found { Option<u32>.Some(0) } else { Option<u32>.None },
+        statement: .Some(0), public_binding: present(state, 2), type_only: present(state, 3),
+        named: !present(state, 1), module_named: false }
+    let .Some(links) = import_links([row, row], anchors, present(state, 4), { => true }) else { return false }
+    let expected = Vec.new<ImportLink>()
+    let binding = ImportLink { source: 1, target: 0, ordinal: 0, start: 0,
+        forwards: present(state, 2) || present(state, 3), named: true }
+    let named = found && !present(state, 1)
+    if named { expected.push(binding) }
+    if found && present(state, 4) {
+        expected.push(ImportLink { source: 1, target: 3, ordinal: 0, start: 0, forwards: false, named: false })
+    }
+    if named { expected.push(ImportLink { ordinal: 1, ..binding }) }
+    if links.len() != expected.len() { return false }
+    for i in 0..links.len() {
+        let a = links[i]
+        let b = expected[i]
+        if a.source != b.source || a.target != b.target || a.ordinal != b.ordinal || a.start != b.start ||
+            a.forwards != b.forwards || a.named != b.named { return false }
+    }
+    true
 }
 
 test "import statements are selected once while bindings retain their own evidence" {

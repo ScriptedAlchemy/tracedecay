@@ -1,177 +1,161 @@
 namespace engine
 
-// The derived tables of one sealed generation. Each address is recorded as
-// soon as it is allocated, so releasing the record also retires a partial
-// build. The tables are immutable once sealing succeeds.
-@repr(C) @derive(Copy)
-pub struct SealedIndex {
-    layout: u64
-    files: u64
-    symbols: u64
-    declarations: u64
-    declared: u64
-    evidence: u64
-    edges: u64
-    references: u64
-    pending: u64
-    present: u64
-}
+@derive(Copy)
+priv enum SealError { Interrupted, Roster, File, Anchors, Evidence }
 
-@repr(C) @derive(Copy)
-pub struct RowStream {
-    context: u64
-    fill: u64
-}
-
-// Streams fill whole batches until their last, which is short or empty.
-// Each is read once, in this order.
-@repr(C) @derive(Copy)
-pub struct SealPlan {
-    files: u64
-    symbols: u64
-    edges: u64
-    references: u64
-    file_rows: RowStream
-    coverage_rows: RowStream
-    symbol_rows: RowStream
-    span_rows: RowStream
-    relation_rows: RowStream
-    reference_rows: RowStream
-    context: u64
-    finish: u64
-    control: u64
-    check: u64
-    limited: bool
-}
-
-extern service SealedRows {
-    @indirect priv fn files(callback: u64, context: u64, mut rows: [SealedFile]) -> u64;
-    @indirect priv fn coverage(callback: u64, context: u64, mut rows: [SealedCoverage]) -> u64;
-    @indirect priv fn symbols(callback: u64, context: u64, mut rows: [SealedSymbol]) -> u64;
-    @indirect priv fn spans(callback: u64, context: u64, mut rows: [SealedSpan]) -> u64;
-    @indirect priv fn relations(callback: u64, context: u64, mut rows: [SealedRelation]) -> u64;
-    @indirect priv fn references(callback: u64, context: u64, mut rows: [SealedReference]) -> u64;
-    @indirect priv fn finish(callback: u64, context: u64, languages: [u64], potential: [u64]) -> u32;
-}
-
-priv fn store_declarations(rows: [Positioned], mut index: SealedIndex)
-needs { std.Unsafe, IndexMemory } fails { SealError } {
-    if rows.len() == 0 { return }
-    let address = IndexMemory.zeroed(rows.len(), std.mem.size_of<Declaration>())
-    if address == 0 { fail .Allocation }
-    index.declarations = address
-    index.declared = rows.len()
-    let table = std.ffi.MutPtr.from_raw<Declaration>(address)
-    for i in 0..rows.len() { table.write_at(i, rows[i].row) }
-}
-
-// Occurrence keys, line tables and sort keys die here. The label table
-// borrows the immutable symbol records for the life of the index.
-priv fn seal_index(plan: SealPlan, mut index: SealedIndex, check: () -> u32)
-needs { std.Unsafe, IndexMemory, SealedRows } fails { SealError } {
-    let files = read_sealed_files(plan.files,
-        { mut rows => SealedRows.files(plan.file_rows.fill, plan.file_rows.context, mut rows) },
-        check)?
-    exclude_unread(mut files,
-        { mut rows => SealedRows.coverage(plan.coverage_rows.fill, plan.coverage_rows.context, mut rows) },
-        check)?
-    let paths = no_occurrences()
-    let languages = Vec.new<SourcePath>()
-    index.present = admit_files(files, mut paths, mut languages)?
-
-    let address = allocate_layout(plan.files, plan.symbols)
-    if address == 0 { fail .Allocation }
-    index.layout = address
-    index.files = plan.files
-    index.symbols = plan.symbols
-    let entries = std.ffi.MutPtr.from_raw<FileEntry>(address)
-    for i in 0..files.len() {
-        entries.write_at(i, FileEntry { rank: files[i].rank, admitted: if files[i].present { 1 } else { 0 } })
+priv fn seal_reason(error: SealError) -> str {
+    match error {
+        .Interrupted => "interrupted generation index",
+        .Roster => "sealed file differs from the prepared roster",
+        .File => "missing sealed file",
+        .Anchors => "invalid sealed source anchors",
+        .Evidence => "invalid generation evidence join",
     }
+}
 
-    let known = no_occurrences()
-    let symbols = Vec.with_capacity<SymbolInfo>(plan.symbols)
-    let flags = Vec.new<u8>()
-    let labels_at = label_address(address, plan.files)
-    read_symbols(plan.symbols, labels_at, plan.limited, mut known, mut symbols, mut flags,
-        { mut rows => SealedRows.symbols(plan.symbol_rows.fill, plan.symbol_rows.context, mut rows) },
-        check)?
-    let sites_at = labels_at + plan.symbols * std.mem.size_of<SymbolLabel>()
-    let heads = Vec.filled(plan.files, 0u32)
-    let next = Vec.filled(plan.symbols, 0u32)
-    place_symbols(files, paths, sites_at, mut flags, mut heads, mut next,
-        { mut rows => SealedRows.spans(plan.span_rows.fill, plan.span_rows.context, mut rows) },
-        check)?
-    locate_symbols(files, symbols, sites_at, heads, next, check)?
+// The place of a record in the roster, which has to hold the same bytes under
+// the same language. An occurrence covers the path and the content.
+priv fn record_place(file: StoredFile, sources: [Shared<SourceFile>]) -> Option<u64> {
+    let place = source_ordinal(sources, fact_bytes(file.text, file.path))?
+    let same = Shared.with(sources[place], { source =>
+        std.bytes.eq(source.occurrence, fact_bytes(file.text, file.occurrence)) &&
+            std.bytes.eq(source.language, fact_bytes(file.text, file.language))
+    })
+    if same { .Some(place) } else { .None }
+}
 
-    if check() == 0 { fail .Interrupted }
-    let anchors = std.ffi.Ptr.from_raw<Anchor>(sites_at)
-    let .Some(rows) = declaration_rows(files, symbols, { id => anchors.read_at(id) }) else { fail .Anchors }
-    store_declarations(rows, mut index)?
+// A file that extraction never read has a record and stays hidden.
+priv fn place_records(records: [Shared<StoredFile>], sources: [Shared<SourceFile>], mut index: SealedIndex)
+fails { SealError } {
+    let readable = 0u64
+    for source in sources {
+        if Shared.with(source, { file => !file.language.is_empty() }) { readable += 1 }
+    }
+    if readable != records.len() { fail .File }
+    for i in 0..records.len() {
+        let .Some(place) = Shared.with(records[i], { file => record_place(file, sources) }) else { fail .Roster }
+        index.places.push(place.to_u32())
+        let read = Shared.with(records[i], { file => file.outcome != FILE_OMITTED })
+        if read { index.files[place].record = i.to_u32() + 1 }
+    }
+}
 
-    let evidence = allocate_evidence(plan.edges, plan.references)
-    if evidence == 0 { fail .Allocation }
-    index.evidence = evidence
-    index.edges = plan.edges
-    index.references = plan.references
-    let sites = Set.new<Site>()
-    let annotations = Vec.new<RelationInput>()
-    join_relations(index, plan.limited, mut known, mut sites, mut annotations,
-        { mut rows => SealedRows.relations(plan.relation_rows.fill, plan.relation_rows.context, mut rows) },
-        check)?
-    index.pending = join_references(index, known, sites,
-        { mut rows => SealedRows.references(plan.reference_rows.fill, plan.reference_rows.context, mut rows) },
-        check)?
-
-    let potential = Vec.new<u64>()
-    if plan.limited {
-        let ids = Vec.new<u64>()
-        if !limited_roots(flags, annotations, check, mut ids) {
-            if check() == 0 { fail .Interrupted }
-            fail .Test
+priv fn list_languages(records: [Shared<StoredFile>], mut index: SealedIndex) {
+    let names = Vec.new<Vec<u8>>()
+    for i in 0..index.files.len() {
+        let slot = index.files[i].record
+        if slot == 0 { continue }
+        let name = Shared.with(records[slot.to_u64() - 1], { file => std.slice.to_vec(fact_bytes(file.text, file.language)) })
+        let at = std.slice.partition_point(names, { row => std.bytes.cmp(row, name) == .Less })
+        if at < names.len() && std.bytes.eq(names[at], name) { continue }
+        names.push(move name)
+        index.languages.push(slot - 1)
+        for back in 0..(names.len() - 1 - at) {
+            let last = names.len() - 1 - back
+            names.swap(last, last - 1)
+            index.languages.swap(last, last - 1)
         }
-        let .Some(words) = ordinals(plan.symbols, ids) else { fail .Test }
-        potential = move words
     }
-    let used = Vec.new<u64>()
-    for language in languages { used.push(language.input) }
-    if check() == 0 { fail .Interrupted }
-    if SealedRows.finish(plan.finish, plan.context, used, potential) != 1 { fail .Refused }
 }
 
-@export("td_seal_index")
-pub fn build_sealed_index(plan: SealPlan, mut index: SealedIndex) -> u32 {
-    if index.layout != 0 || index.declarations != 0 || index.evidence != 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { Graph, IndexMemory, SealedRows } {
-            seal_index(plan, mut index, { => Graph.check(plan.check, plan.control) }) catch {
-                SealError.Refused => return 0,
-                SealError.Interrupted => return 2,
-                SealError.Roster => return 3,
-                SealError.Language => return 4,
-                SealError.Source => return 5,
-                SealError.File => return 6,
-                SealError.Anchors => return 7,
-                SealError.Evidence => return 8,
-                SealError.Test => return 9,
-                SealError.Allocation => return 10,
+// `ids` holds the generation's ordinal of each symbol of the record.
+priv fn place_symbols(file: StoredFile, source: [u8], place: u32, rank: u32, ids: [u32],
+                      mut anchors: [Anchor], mut declared: Vec<Positioned>) -> bool {
+    if file.symbols.len() == 0 { return true }
+    let lines = line_starts(source)
+    for i in 0..file.symbols.len() {
+        let symbol = file.symbols[i]
+        let .Some(anchor) = symbol_anchor(place, symbol.start, symbol.end, source.len()) else { return false }
+        if units_fit(fact_bytes(file.text, symbol.name), NAME_UNITS)
+            && units_fit(fact_bytes(file.text, symbol.qualified), QUALIFIED_UNITS) {
+            anchor = locate(source, lines, symbol.start_line, symbol.line_span, anchor)
+        }
+        anchors[ids[i].to_u64()] = anchor
+        if !declaration_kind(fact_bytes(file.text, symbol.kind)) { continue }
+        let row = Declaration { id: ids[i], file: place, start: symbol.start_line, span: symbol.line_span }
+        declared.push(Positioned { row, rank, offset: symbol.start })
+    }
+    true
+}
+
+// References of one symbol are adjacent, so its relations are read once.
+priv fn list_references(file: StoredFile, ids: [u32], edges: [StoredEdge], mut open: Vec<OpenReference>) {
+    let at = 0u64
+    while at < file.references.len() {
+        let from = file.references[at].from
+        let source = ids[from.to_u64()]
+        let sites = explained_sites(edges, source)
+        while at < file.references.len() && file.references[at].from == from {
+            let row = file.references[at]
+            if !explains(sites, Site { start: row.start, end: row.end, kind: row.kind }) {
+                open.push(OpenReference { source, row: at.to_u32() })
             }
-            1
+            at += 1
         }
     }
 }
 
 priv fn empty_index() -> SealedIndex {
-    SealedIndex { layout: 0, files: 0, symbols: 0, declarations: 0, declared: 0,
-        evidence: 0, edges: 0, references: 0, pending: 0, present: 0 }
+    SealedIndex { files: [], places: [], anchors: [], declarations: [], references: [], tests: [], limited: false,
+        languages: [], statements: [] }
 }
 
-// Detach before releasing so that a repeated release finds no table.
-@export("td_release_sealed_index")
-pub fn release_sealed_index(mut index: SealedIndex) {
-    let tables = [index.layout, index.declarations, index.evidence]
-    index = empty_index()
-    provide { IndexMemory } {
-        for table in tables { if table != 0 { IndexMemory.release(table) } }
+priv fn timed_roots(generation: StoredGeneration, telemetry: u64, check: () -> bool) -> Option<TestRoots>
+needs { std.sys.Stdio } {
+    timed(telemetry, "code_index.test_roots", { => test_roots(generation, MAX_TEST_REACH, check) })
+}
+
+// Index one generation against the roster that it was built from. `ranks` are
+// the caller's order of the files. Every query relies on what this checks: the
+// ends of a relation exist, its kind is known, and each symbol has a source.
+priv fn seal_index(generation: StoredGeneration, sources: [Shared<SourceFile>], ranks: [u32], telemetry: u64,
+                   check: () -> bool) -> SealedIndex needs { std.sys.Stdio } fails { SealError } {
+    let records = generation.files.view_linear()
+    let symbols = generation.symbols.len()
+    for i in 0..generation.edges.len() {
+        if i % 1024 == 0 && !check() { fail .Interrupted }
+        let edge = generation.edges[i]
+        if edge.from >= symbols || edge.to >= symbols || relation_role(edge.kind) == 0 { fail .Evidence }
     }
+    let .Some(roots) = timed_roots(generation, telemetry, check) else { fail .Interrupted }
+    let index = empty_index()
+    index.limited = roots.limited
+    index.tests = move roots.words
+    if ranks.len() != sources.len() { fail .Roster }
+    for rank in ranks { index.files.push(FileEntry { rank, record: 0 }) }
+    place_records(records, sources, mut index)?
+    list_languages(records, mut index)
+
+    let known = symbol_ordinals(records.len(), generation.symbols)
+    index.anchors = Vec.filled(symbols, Anchor { file: 0, start: 0, end: 0, site_slot: 0, after_last: 0 })
+    let declared = Vec.new<Positioned>()
+    for i in 0..records.len() {
+        if !check() { fail .Interrupted }
+        let place = index.places[i]
+        let placed = Shared.with(records[i], { file =>
+            let first = known.first[i]
+            let ids = known.ordinals[first..first + file.symbols.len()]
+            list_references(file, ids, generation.edges, mut index.references)
+            Shared.with(sources[place.to_u64()], { source =>
+                place_symbols(file, source.text, place, ranks[place.to_u64()], ids, mut index.anchors, mut declared)
+            })
+        })
+        if !placed { fail .Anchors }
+    }
+    for row in generation.imports {
+        let import = Shared.with(records[row.file.to_u64()], { file => file.imports[row.row.to_u64()] })
+        let place = index.places[row.file.to_u64()].to_u64()
+        index.statements.push(Shared.with(sources[place], { source => enclosing_import(source, import.start, import.end) }))
+    }
+    order_declarations(mut declared)
+    for row in declared { index.declarations.push(row.row) }
+    index
+}
+
+priv fn index_bytes(index: SealedIndex) -> u64 {
+    index.files.len() * std.mem.size_of<FileEntry>() + index.anchors.len() * std.mem.size_of<Anchor>() +
+        index.declarations.len() * std.mem.size_of<Declaration>() +
+        index.references.len() * std.mem.size_of<OpenReference>() + index.tests.len() * 8 +
+        (index.places.len() + index.languages.len()) * 4 +
+        index.statements.len() * std.mem.size_of<Option<ModuleSpan>>()
 }

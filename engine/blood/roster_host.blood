@@ -9,20 +9,11 @@ pub struct SourceRow {
     digest: ReportText
     occurrence: ReportText
     language: ReportText
-    rank: u32
-}
-
-@repr(C) @derive(Copy)
-pub struct InputRow {
-    path: ReportText
-    text: ReportText
-    oversized: bool
 }
 
 @repr(C) @derive(Copy)
 pub struct RosterView {
     files: u64
-    unread: u64
     identity: ReportText
     readable: bool
 }
@@ -93,31 +84,12 @@ pub fn td_capture_sources(inputs: u64, previous: u64, repository: [u8], calls: C
     }
 }
 
-@export("td_input_count")
-pub fn td_input_count(inputs: u64) -> u64 {
-    std.hot.with_box<SourceInputs, u64>(inputs, { held => held.files.len() })
-}
-
-@export("td_input_rows")
-pub fn td_input_rows(inputs: u64, address: u64, mut rows: [InputRow]) {
-    provide { std.Unsafe } {
-        provide { SourceHost } {
-            std.hot.with_box<SourceInputs, ()>(inputs, { held =>
-                for i in 0..rows.len() {
-                    rows[i] = InputRow { path: lend_bytes(held.files[i].path, address),
-                        text: lend_bytes(held.files[i].text, address), oversized: held.files[i].kind == .Oversized }
-                }
-            })
-        }
-    }
-}
-
 @export("td_view_roster")
 pub fn td_view_roster(roster: u64, address: u64, mut view: RosterView) {
     provide { std.Unsafe } {
         provide { SourceHost } {
             view = std.hot.with_box<SourceRoster, RosterView>(roster, { held => RosterView {
-                files: held.files.len(), unread: held.unread.len(), identity: lend_bytes(held.identity, address),
+                files: held.files.len(), identity: lend_bytes(held.identity, address),
                 readable: readable_roster(held.files.view_linear()),
             } })
         }
@@ -131,42 +103,15 @@ pub fn td_roster_rows(roster: u64, address: u64, mut rows: [SourceRow]) {
             std.hot.with_box<SourceRoster, ()>(roster, { held =>
                 let files = held.files.view_linear()
                 for i in 0..rows.len() {
-                    let rank = held.ranks[i]
                     rows[i] = Shared.with(files[i], { file => SourceRow {
                         path: lend_bytes(file.path, address), text: lend_bytes(file.text, address),
                         digest: lend_bytes(file.digest, address), occurrence: lend_bytes(file.occurrence, address),
-                        language: lend_bytes(file.language, address), rank,
+                        language: lend_bytes(file.language, address),
                     } })
                 }
             })
         }
     }
-}
-
-@export("td_roster_unread")
-pub fn td_roster_unread(roster: u64, address: u64, mut rows: [ReportRow]) {
-    provide { std.Unsafe } {
-        provide { SourceHost } {
-            std.hot.with_box<SourceRoster, ()>(roster, { held =>
-                for i in 0..rows.len() {
-                    rows[i] = ReportRow { path: lend_bytes(held.unread[i].path, address),
-                        reason: lend_bytes(held.unread[i].reason, address), outcome: FILE_OMITTED }
-                }
-            })
-        }
-    }
-}
-
-@export("td_enclosing_import")
-pub fn td_enclosing_import(roster: u64, file: u64, start: u64, end: u64, mut statement: ModuleSpan) -> bool {
-    let found = std.hot.with_box<SourceRoster, Option<ModuleSpan>>(roster, { held =>
-        Shared.with(held.files.view_linear()[file], { row => enclosing_import(row, start, end) })
-    })
-    if found is .Some(span) {
-        statement = span
-        return true
-    }
-    false
 }
 
 // `file` is one more than the position of an indexed file, or zero for a path

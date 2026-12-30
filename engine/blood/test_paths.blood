@@ -49,9 +49,6 @@ requires start <= path.len()
 
 // Logical paths are separated by '/'. The final component is the filename,
 // even when empty, and never counts as a directory.
-@export("td_test_file")
-pub fn export_test_file(path: [u8]) -> bool { test_file(path) }
-
 priv fn test_file(path: [u8]) -> bool {
     let start = 0u64
     for i in 0..path.len() {
@@ -64,9 +61,6 @@ priv fn test_file(path: [u8]) -> bool {
 }
 
 // Only the segment after the last "::" names the annotation.
-@export("td_test_annotation")
-pub fn export_test_annotation(name: [u8]) -> bool { test_annotation(name) }
-
 priv fn test_annotation(name: [u8]) -> bool {
     let start = 0u64
     for i in 1..name.len() {

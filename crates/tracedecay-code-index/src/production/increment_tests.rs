@@ -1,9 +1,10 @@
 use super::worker_tests::{worker_config, worker_id};
 use super::*;
+use crate::lineage::LineageSymbolRecordV1;
 use sha2::Digest as _;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use tracedecay_domain::LanguageId;
+use tracedecay_domain::{LanguageId, RelationEdgeKindV1};
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 const RUST: &str = "rust";

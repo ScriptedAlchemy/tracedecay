@@ -6,8 +6,8 @@ use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
-    ContentDigest, FileOccurrenceId, ProjectId, RelationEdgeKindV1, RepositoryId,
-    SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId,
+    ContentDigest, FileOccurrenceId, ProjectId, RepositoryId, SnapshotFileDispositionV1,
+    SourceSpan, SymbolOccurrenceId,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryOperationV1, ResidentMemoryRefusedV1,
@@ -19,11 +19,10 @@ use super::{
         ChunkingFailureV1, CodeIndexEdgeAbstentionV1, CodeIndexImportEvidenceV1,
         CodeIndexUnresolvedReferenceV1, IndexedFileV1,
     },
-    extract::ParseOutcomeV1,
     generations::{GenerationPlanningErrorV1, plan_generation, registry_for_snapshot},
     intake::{AdmittedSnapshotV1, IntakeRejectionV1},
     languages::{LanguageRegistry, LanguageRegistryError, StaticLanguageRegistry},
-    lineage::{GenerationSymbolIndexV1, LineageSymbolRecordV1, SymbolOrderErrorV1},
+    lineage::{GenerationSymbolIndexV1, SymbolOrderErrorV1},
     stored::{StoredFile, StoredGeneration},
 };
 
@@ -31,12 +30,10 @@ mod helpers;
 mod materialization;
 mod records;
 pub(crate) mod resident_bytes;
-mod test_roots;
 
 use helpers::captured_files;
 use materialization::Materialization;
 pub(crate) use records::Records;
-pub use test_roots::PublishedTestRootsV1;
 
 /// Immutable configuration retained by one production index owner.
 #[derive(Clone, Debug)]
@@ -176,16 +173,6 @@ pub(super) fn checkpoint(
     }
 }
 
-/// One file's declarations, from [`CodeIndexProductionOwnerV1::outline`].
-#[derive(Clone, Debug)]
-pub struct CodeIndexFileOutlineV1 {
-    pub path: String,
-    pub symbols: Vec<(Arc<LineageSymbolRecordV1>, SourceSpan)>,
-    /// `(annotation, declaration)` pairs within the file.
-    pub annotated: Vec<(SymbolOccurrenceId, SymbolOccurrenceId)>,
-    pub parse_outcome: ParseOutcomeV1,
-}
-
 /// Each file owns a CPU permit. Finish all claimed work, including files
 /// after a contained parser panic, then report the first error in input order.
 fn collect_bounded_ordered<T, R, E, F>(items: &[T], operation: F) -> Result<Vec<R>, E>
@@ -265,8 +252,6 @@ pub struct CodeIndexPublishedGenerationV1 {
     edge_abstentions: Arc<Records<CodeIndexEdgeAbstentionV1>>,
     /// The same generation in Blood.
     stored: Arc<StoredGeneration>,
-    /// Selected on first use. Only success is kept.
-    test_roots: OnceLock<PublishedTestRootsV1>,
     retained_bytes: OnceLock<u64>,
 }
 
@@ -353,19 +338,14 @@ impl CodeIndexPublishedGenerationV1 {
         &self.edge_abstentions
     }
 
-    /// Bytes held by this generation, including its test roots once selected.
-    /// Measured from the lengths of its own allocations, without allocator
-    /// headers and spare capacity, so it is a lower bound on resident memory.
+    /// Bytes held by this generation. Measured from the lengths of its own
+    /// allocations, without allocator headers and spare capacity, so it is a
+    /// lower bound on resident memory.
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
-        let retained = *self
+        *self
             .retained_bytes
-            .get_or_init(|| u64::try_from(self.measure_resident_bytes()).unwrap_or(u64::MAX));
-        let roots = self
-            .test_roots
-            .get()
-            .map_or(0, |roots| size_of_val(roots.root_words().as_ref()));
-        retained.saturating_add(roots as u64)
+            .get_or_init(|| u64::try_from(self.measure_resident_bytes()).unwrap_or(u64::MAX))
     }
 }
 
@@ -413,10 +393,6 @@ pub enum CodeIndexProductionErrorV1 {
     Symbols(#[from] SymbolOrderErrorV1),
     #[error("building the generation exceeds the resident-memory budget: {0}")]
     ResidentMemoryRefused(String),
-    /// The tests of this generation reach too much in total to retain. The
-    /// caller must report reachability as unknown, never as empty.
-    #[error("test attribution exceeds its retained occurrence limit")]
-    TestAttributionLimit,
     #[error("code-index contract failed: {0}")]
     Contract(String),
     #[error("code-index parallel worker runtime failed: {0}")]
@@ -547,7 +523,7 @@ impl CodeIndexProductionOwnerV1 {
         &self,
         request: CodeIndexBuildRequestV1,
         control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<Vec<CodeIndexFileOutlineV1>, CodeIndexProductionErrorV1> {
+    ) -> Result<Vec<Arc<StoredFile>>, CodeIndexProductionErrorV1> {
         checkpoint(control)?;
         let (registry, snapshot) = admit(request.snapshot, control)?;
         let snapshot = snapshot.snapshot();
@@ -570,23 +546,7 @@ impl CodeIndexProductionOwnerV1 {
                     &operation,
                     control,
                 )?;
-                let annotates =
-                    |edge: &&CanonicalRelationEdgeV1| edge.kind == RelationEdgeKindV1::Annotates;
-                Ok(CodeIndexFileOutlineV1 {
-                    symbols: file
-                        .symbols
-                        .iter()
-                        .map(|symbol| (Arc::clone(symbol), symbol.span))
-                        .collect(),
-                    annotated: file
-                        .edges
-                        .iter()
-                        .filter(annotates)
-                        .map(|edge| (edge.from_occurrence.clone(), edge.to_occurrence.clone()))
-                        .collect(),
-                    path: file.logical_path,
-                    parse_outcome: file.parse_outcome,
-                })
+                Ok(file.stored)
             },
         )
     }

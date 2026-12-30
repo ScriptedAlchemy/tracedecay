@@ -41,49 +41,32 @@ priv fn packed_edge(state: u64, edge: u64, incoming: bool) -> u64 {
     imported * 32 + site * 16 + authority * 8 + rank * 4 + offset * 2 + name
 }
 
+priv fn varied_key(state: u64, edge: u64, incoming: bool, id: u64) -> EdgeKey {
+    let ranked = edge_bit(state, edge, 1)
+    let file = 1 - ranked
+    let imported = edge_bit(state, edge, 0) == 1
+    let site = edge_bit(state, edge, 2)
+    EdgeKey { id, node: if incoming && imported { file * 2 + 1 } else { edge * 2 }, file: file.to_u32(),
+        rank: ranked.to_u32(), start: site, end: site,
+        authority: if imported { 0 } else { edge_bit(state, edge, 5).to_u32() }, imported }
+}
+
 priv fn correct_edge_order(state: u64, incoming: bool) -> bool {
-    // Symbols 0 and 1 vary. Symbol 2 and its file are the shared endpoint.
-    let anchors = [empty_anchor(); 3]
-    let pairs = [0u64; 2]
+    let anchors = Vec.new<Anchor>()
     for i in 0..2 {
-        anchors[i].file_slot = if edge_bit(state, i, 1) == 1 { 1 } else { 2 }
-        anchors[i].start = edge_bit(state, i, 3).to_u32()
-        anchors[i].end = 9
-        pairs[i] = if incoming { (i + 1) | (3u64 << 32) } else { 3u64 | ((i + 1) << 32) }
+        let start = edge_bit(state, i, 3).to_u32()
+        anchors.push(Anchor { start, end: 9, ..sample_anchor((1 - edge_bit(state, i, 1)).to_u32()) })
     }
-    anchors[2].file_slot = 3
-    let selected = Vec.new<u32>()
-    let imports = Vec.new<ImportLink>()
-    let owners = Vec.new<u64>()
-    for i in 0..2 {
-        if edge_bit(state, i, 0) == 0 {
-            selected.push(i.to_u32())
-            owners.push(i)
-        }
-    }
-    for i in 0..2 {
-        if edge_bit(state, i, 0) == 1 {
-            let file = if edge_bit(state, i, 1) == 1 { 1u64 } else { 3u64 }
-            imports.push(ImportLink { source: if incoming { file } else { 5 }, target: if incoming { 4 } else { i * 2 },
-                ordinal: i, start: 0, forwards: false, named: true })
-            owners.push(i)
-        }
-    }
-    let first = if packed_edge(state, owners[0], incoming) <= packed_edge(state, owners[1], incoming) { 0u64 } else { 1u64 }
+    // Evidence counts the relations before the imports.
+    let last = edge_bit(state, 0, 0) == 1 && edge_bit(state, 1, 0) == 0
+    let ids = [if last { 1u64 } else { 0 }, if last { 0u64 } else { 1 }]
+    let packed = [packed_edge(state, 0, incoming), packed_edge(state, 1, incoming)]
+    let first = if packed[0] != packed[1] { if packed[0] < packed[1] { ids[0] } else { ids[1] } } else { 0u64 }
     for flipped in 0..2 {
-        let ids = [flipped, 1 - flipped]
-        let ordered = try order_row(mut ids, incoming, pairs, selected, imports, anchors,
-            { mut rows =>
-                for i in 0..rows.len() {
-                    let edge = rows[i].ordinal
-                    rows[i].start = edge_bit(state, edge, 2)
-                    rows[i].end = rows[i].start
-                    rows[i].rank = if rows[i].file == 1 { 1 } else { 0 }
-                    if !rows[i].imported { rows[i].authority = edge_bit(state, edge, 5).to_u32() }
-                }
-            },
-            { left, right => edge_bit(state, left, 4).cmp(edge_bit(state, right, 4)) }, { => 1 })
-        if ordered.is_err() || ids[0] != first || ids[1] != 1 - first { return false }
+        let rows = [varied_key(state, flipped, incoming, ids[flipped]), varied_key(state, 1 - flipped, incoming, ids[1 - flipped])]
+        let done = order_edges(mut rows, incoming, anchors,
+            { left, right => edge_bit(state, left, 4).cmp(edge_bit(state, right, 4)) }, { => true })
+        if !done || rows[0].id != first || rows[1].id != 1 - first { return false }
     }
     true
 }
@@ -94,140 +77,101 @@ test "evidence order matches packed precedence for every pair of edges" {
     assert space.states_len() == 4096
 }
 
-// Equal ranks fall back to the sealed path order. A symbol without an anchor
-// precedes every file, as published impact graphs can contain one.
-test "places order missing anchors, ranks and then file ordinals" {
-    let anchors = [empty_anchor(); 3]
-    anchors[1].file_slot = 2
-    anchors[2].file_slot = 1
-    assert compare_files(file_key(0, anchors), 9, file_key(2, anchors), 0) == .Less
-    assert compare_files(file_key(2, anchors), 0, file_key(0, anchors), 9) == .Greater
-    assert compare_files(file_key(2, anchors), 5, file_key(4, anchors), 5) == .Greater
-    assert compare_files(file_key(2, anchors), 4, file_key(4, anchors), 5) == .Less
-    assert compare_files(file_key(3, anchors), 5, file_key(2, anchors), 5) == .Equal
-    assert compare_declaration(3, 2, anchors, { _, _ => .Equal }) == .Less
-    assert compare_declaration(2, 3, anchors, { _, _ => .Equal }) == .Greater
+test "places order by rank and then by path, and a file precedes its declarations" {
+    assert compare_files(1, 5, 0, 5) == .Greater && compare_files(1, 4, 0, 5) == .Less
+    assert compare_files(2, 5, 2, 5) == .Equal
+    let anchors = [sample_anchor(1), Anchor { start: 3, ..sample_anchor(1) }]
+    assert compare_nodes(3, 2, anchors, { _, _ => .Equal }) == .Less
+    assert compare_nodes(2, 3, anchors, { _, _ => .Equal }) == .Greater
+    assert compare_nodes(0, 2, anchors, { _, _ => .Greater }) == .Less
 }
 
-test "module evidence uses the statement offset and a binding uses its own offset" {
-    let anchors = [empty_anchor(); 1]
-    anchors[0].file_slot = 2
-    let pairs = Vec.new<u64>()
-    let selected = Vec.new<u32>()
-    let imports = [
-        ImportLink { source: 1, target: 0, ordinal: 0, start: 0, forwards: false, named: true },
-        ImportLink { source: 1, target: 3, ordinal: 0, start: 4, forwards: false, named: true },
-        ImportLink { source: 1, target: 0, ordinal: 1, start: 0, forwards: false, named: true },
-    ]
-    let ids = [0u64, 2, 1]
-    order_row(mut ids, false, pairs, selected, imports, anchors,
-        { mut rows =>
-            for i in 0..rows.len() {
-                rows[i].start = if rows[i].ordinal == 0 { 9 } else { 6 }
-            }
-        }, { _, _ => .Equal }, { => 1 })?
-    assert ids[0] == 1 && ids[1] == 2 && ids[2] == 0
+// Symbol 0 is in the imported file, and symbols 1 and 2 call it.
+priv fn graph_case() -> Sample {
+    let used = sample_file("a.ts", "typescript")
+    add_symbol(mut used, "run", "function", 0, 1)
+    let user = sample_file("b.ts", "typescript")
+    add_symbol(mut user, "same", "method", 2, 1)
+    add_symbol(mut user, "same", "function", 2, 1)
+    add_import(mut user, "./a", "run", 9)
+    add_import(mut user, "./a", "other", 6)
+    sample_generation([move used, move user], [sample_edge(1, 0, RELATION_CALLS), sample_edge(2, 0, RELATION_CALLS)])
 }
 
-priv fn kind_label(address: u64, length: u64, kind: ReportText) -> SymbolLabel {
-    SymbolLabel { kind, ..label_named(ReportText { address, length }) }
-}
-
-test "declaration names precede kinds and compare as unsigned UTF-8" {
-    provide { std.Unsafe } {
-        let text = c"abé"
-        let at = text.as_ptr()
-        let a = ReportText { address: at, length: 1 }
-        let ab = ReportText { address: at, length: 2 }
-        let accent = ReportText { address: at + 2, length: 2 }
-        assert label_order(kind_label(at, 1, accent), kind_label(at, 2, a)) == .Less
-        assert label_order(kind_label(at + 2, 2, a), kind_label(at, 2, accent)) == .Greater
-        assert label_order(kind_label(at, 1, ab), kind_label(at, 1, accent)) == .Less
-        assert label_order(kind_label(at, 1, a), kind_label(at, 1, absent_text())) == .Greater
-        assert label_order(kind_label(at, 2, absent_text()), kind_label(at, 2, absent_text())) == .Equal
-    }
-}
-
-// Stop at each provider call. A partial order must never reach the row that
-// later walks share.
-test "a refused or interrupted order leaves the shared row untouched" {
-    let anchors = [empty_anchor(); 3]
-    for i in 0..3 { anchors[i].file_slot = 1 }
-    let pairs = [0x300000002u64, 0x300000001]
-    let imports = Vec.new<ImportLink>()
-    for failure in 0..5 {
-        let checks = 0u64
-        let ids = [0u64, 1]
-        let ordered = try order_row(mut ids, true, pairs, [0u32, 1], imports, anchors,
-            { mut _rows => if failure == 4 { fail Stop.Refused } },
-            { left, right => left.cmp(right) },
-            { =>
-                checks += 1
-                if checks == failure { 0 } else { 1 }
-            })
-        let complete = failure == 0
-        assert ordered.is_ok() == complete
-        assert ids[0] == (if complete { 1u64 } else { 0u64 })
-        assert ids[1] == (if complete { 0u64 } else { 1u64 })
-    }
-    let broken = [0u64, 7]
-    assert (try order_row(mut broken, true, pairs, [0u32, 1], imports, anchors,
-        { mut _rows => () }, { _, _ => .Equal }, { => 1 })).is_err()
-    assert broken[0] == 0 && broken[1] == 7
-}
-
-// Only a query with imports or relations calls the host.
-priv fn silent_records() -> SealedRecords {
-    SealedRecords { context: 0, files: 0, symbols: 0, relations: 0, references: 0, imports: 0, control: 0, check: 0 }
-}
-
-test "a reference view records the seed's file and other views do not" {
-    provide { std.Unsafe } {
-        provide { RecordCalls } {
-            let anchors = [empty_anchor(); 2]
-            anchors[1].file_slot = 3
-            let files = Vec.new<FileEntry>()
-            let declarations = Vec.new<Declaration>()
-            let labels = Vec.new<SymbolLabel>()
-            let words = Vec.new<u64>()
-            let classes = Vec.new<u8>()
-            let view = SealedView { files, declarations, labels, anchors, pairs: words, classes, slots: words,
-                tests: words, limited: false, imports: 0, records: silent_records() }
-            for follow in [FOLLOW_CALLS, FOLLOW_DEPENDENCIES, FOLLOW_REFERENCES] {
-                let plan = GraphPlan { follow, incoming: true, near: false, imports: true, modules: false }
-                let graph = open_graph(view, plan, 1)?
-                assert graph.selected.len() == 0 && graph.imports.len() == 0 && !graph.open_import
-                assert graph.incoming && graph.dependencies == (follow != FOLLOW_CALLS)
-                assert graph.member.is_some() == (follow == FOLLOW_REFERENCES)
-                let .Some(edge) = graph.member else { continue }
-                assert edge.source == 5 && edge.target == 2 && edge.evidence == MEMBER_EVIDENCE
-            }
-        }
-    }
+priv fn import_graph(links: [ImportLink]) -> QueryGraph {
+    QueryGraph { selected: [0u32, 1], imports: std.slice.to_vec(links), member: .None, incoming: true,
+        dependencies: true, open_import: false }
 }
 
 test "a graph edge shows the name and site of its own evidence" {
-    provide { std.Unsafe } {
-        let module = literal(c"./a", 3)
-        let binding = literal(c"run", 3)
-        let none = absent_text()
-        let row = ImportRecord { specifier: module, name: binding, language: none, target_path: none, target: none,
-            file: 1, target_file: 2, symbol: 1, start: 9, end: 12, statement_start: 4, statement_end: 20,
-            statement: true, side_effect: false, checked: true, public_binding: false, type_only: false }
-        let graph = QueryGraph { selected: [1u32], imports: [
-                ImportLink { source: 1, target: 0, ordinal: 0, start: 0, forwards: false, named: true },
-                ImportLink { source: 1, target: 3, ordinal: 0, start: 4, forwards: false, named: true },
-                ImportLink { source: 1, target: 3, ordinal: 0, start: 4, forwards: false, named: false },
-            ], sealed: [row], member: .None, incoming: true, dependencies: true, open_import: false }
-        let pairs = [0u64, 0x100000002]
-        let relation = graph_edge(0, pairs, graph)?
-        assert relation.source == 2 && relation.target == 0 && relation.ordinal == 1 && relation.evidence == RELATION_EVIDENCE
-        let named = graph_edge(1, pairs, graph)?
-        assert named.start == 9 && same_build_text(named.name, binding)
-        let whole = graph_edge(2, pairs, graph)?
-        assert whole.start == 4 && same_build_text(whole.name, module)
-        let long = graph_edge(3, pairs, graph)?
-        assert long.name.address == 0
-        assert (try graph_edge(4, pairs, graph)).is_err()
+    let sample = graph_case()
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32, 1], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let graph = import_graph([
+        ImportLink { source: 3, target: 0, ordinal: 0, start: 0, forwards: false, named: true },
+        ImportLink { source: 3, target: 1, ordinal: 0, start: 4, forwards: false, named: true },
+        ImportLink { source: 3, target: 1, ordinal: 0, start: 4, forwards: false, named: false },
+    ])
+    let relation = graph_edge(1, view, graph)
+    assert relation.source == 4 && relation.target == 0 && relation.ordinal == 1 && relation.evidence == RELATION_EVIDENCE
+    let row = import_row(view, 0)
+    let named = graph_edge(2, view, graph)
+    let .Some(binding) = named.name else { assert false; return }
+    assert named.start == 9 && row.imported.is_some() && binding.at == (row.imported ?? row.specifier).at
+    let whole = graph_edge(3, view, graph)
+    let .Some(module) = whole.name else { assert false; return }
+    assert whole.start == 4 && module.at == row.specifier.at
+    assert graph_edge(4, view, graph).name.is_none()
+    // A module edge orders by its statement and a binding by its own offset.
+    assert edge_key(2, view, graph).start == 9 && edge_key(3, view, graph).start == 4 && edge_key(3, view, graph).imported
+}
+
+test "declaration names precede kinds and compare as unsigned UTF-8" {
+    let first = sample_file("a.rs", "rust")
+    for kind in ["b", "a"] { add_symbol(mut first, "a", kind, 0, 1) }
+    let second = sample_file("a.rs", "rust")
+    for name in ["ab", "é", "a"] { add_symbol(mut second, name, "a", 0, 1) }
+    let sample = sample_generation([move first, move second], [])
+    defer release_sample(move sample)
+    let index = empty_index()
+    let view = sealed_view(sample.generation, index)
+    assert compare_names(view, 0, 1) == .Greater && compare_names(view, 0, 2) == .Less
+    assert compare_names(view, 3, 2) == .Greater && compare_names(view, 4, 1) == .Equal
+}
+
+// A partial order must never reach the row that later walks share.
+test "an interrupted order leaves the shared row untouched" {
+    let sample = graph_case()
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32, 1], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let graph = import_graph([])
+    // Both callers share a span, so their kinds decide.
+    for failure in 0..4 {
+        let checks = 0u64
+        let ids = [0u64, 1]
+        let done = order_row(mut ids, view, graph, { =>
+            checks += 1
+            checks != failure
+        })
+        assert done == (failure == 0) && checks == (if done { 3u64 } else { failure })
+        assert ids[0] == (if done { 1u64 } else { 0u64 }) && ids[1] == (if done { 0u64 } else { 1u64 })
+    }
+}
+
+test "a reference view records the seed's file and other views do not" {
+    let sample = sample_generation([named_symbols(1), named_symbols(1)], [])
+    defer release_sample(move sample)
+    let index = empty_index()
+    index.anchors = [sample_anchor(0), sample_anchor(2)]
+    let view = sealed_view(sample.generation, index)
+    for follow in [FOLLOW_CALLS, FOLLOW_DEPENDENCIES, FOLLOW_REFERENCES] {
+        let plan = GraphPlan { follow, incoming: true, near: false, imports: true, modules: false }
+        let graph = open_graph(view, plan, 1, { => true })?
+        assert graph.selected.len() == 0 && graph.imports.len() == 0 && !graph.open_import
+        assert graph.incoming && graph.dependencies == (follow != FOLLOW_CALLS)
+        assert graph.member.is_some() == (follow == FOLLOW_REFERENCES)
+        if graph.member is .Some(edge) { assert edge.source == 5 && edge.target == 2 && edge.evidence == MEMBER_EVIDENCE }
     }
 }

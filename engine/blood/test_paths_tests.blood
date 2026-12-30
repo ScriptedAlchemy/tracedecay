@@ -41,6 +41,7 @@ test "filename markers ignore ASCII case and pytest names do not" {
 test "test annotations match the last qualified segment exactly" {
     assert annotation_without_heap("test")
     assert annotation_without_heap("tokio::test")
+    assert annotation_without_heap("async_std::test")
     assert annotation_without_heap("crate::nested::rstest")
     assert annotation_without_heap("wasm_bindgen_test")
     assert annotation_without_heap("parameterized")
@@ -51,4 +52,25 @@ test "test annotations match the last qualified segment exactly" {
     assert !annotation_without_heap("tokio::Test")
     assert !annotation_without_heap("x:test")
     assert !annotation_without_heap("test_support")
+    assert !annotation_without_heap("cfg")
+    assert !annotation_without_heap("tokio::main")
+}
+
+test "common test layouts are recognized and look-alikes are not" {
+    let tests = [
+        "tests/my_test.rs", "tests/integration.rs", "test/foo.rs", "spec/models/user_spec.rb", "e2e/login.test.ts",
+        "src/utils.test.ts", "src/utils.spec.js", "src/utils_test.rs", "src/utils_spec.py",
+        "__tests__/component.test.tsx", "Tests/MyTest.rs", "TESTS/foo.rs", "src/Utils.Test.ts", "crates/x/tests/",
+        "packages/app/src/__tests__/deep/nested/helper.js", "src/pkg/test_client.py", "src/資料/TeStS/helper.rs",
+        "src/test_.py"
+    ]
+    for path in tests { assert test_file(path) }
+    let others = [
+        "src/lib.rs", "src/main.rs", "src/utils.rs", "src/contest/service.rs", "src/latest/mod.rs", "src/latest.rs",
+        "src/protest.rs", "src/spectral/analysis.rs", "src/e2e_helpers/setup.rs", "src/attests/mod.rs",
+        "src/attestation/verify.rs", "src/inspector/report.rs", "src/test.rs", "src/spec.rb",
+        "src/fixtures.test.d/data.rs", "src/testnet/client.rs", "src/test_support.rs", "src/pkg/contest_client.py",
+        "src/TEST_client.py", "src/test_client.PY", "tests", ""
+    ]
+    for path in others { assert !test_file(path) }
 }

@@ -1,40 +1,53 @@
 namespace engine
 
-// Shared with the host.
-priv const IMPACT_EMPTY_FILE: u32 = 1
-priv const IMPACT_FILE: u32 = 2
-priv const IMPACT_MISSING: u32 = 3
-priv const IMPACT_UNIQUE: u32 = 4
-priv const IMPACT_AMBIGUOUS: u32 = 5
+@derive(Copy, Eq)
+priv enum ImpactSelection { EmptyFile, File, Missing, Unique, Ambiguous }
 
-// Every matching occurrence counts toward a named selection. Only a nonempty
-// file or a unique name may walk incoming calls.
-priv fn decide_impact(named: bool, count: u64) -> u32 {
-    if !named { return if count == 0 { IMPACT_EMPTY_FILE } else { IMPACT_FILE } }
-    if count == 0 { IMPACT_MISSING } else if count == 1 { IMPACT_UNIQUE } else { IMPACT_AMBIGUOUS }
+// Only a nonempty unnamed file selection and a unique named selection may
+// walk incoming calls. Every matching occurrence still counts toward the
+// named selection.
+priv fn decide_impact(named: bool, count: u64) -> ImpactSelection
+ensures { result => (result == .Unique) == (named && count == 1) }
+ensures { result => (result == .Ambiguous) == (named && count > 1) }
+{
+    if !named {
+        if count == 0 { return .EmptyFile }
+        return .File
+    }
+    if count == 0 { return .Missing }
+    if count == 1 { return .Unique }
+    .Ambiguous
 }
 
-// The first distinct display keys in order, as one-based symbol slots. Nothing
-// is cut before the last row, since a later one can displace the largest key.
-// Duplicates at the exact limit do not imply missing evidence.
+// One declaration with what orders it among listed ones, beside its name.
+@derive(Copy)
+priv struct DisplayRow {
+    id: u64
+    file: u32
+    line: u32
+}
+
+// The first distinct display keys of a stream, in order.
 priv struct Listing {
-    slots: Vec<u64>
+    rows: Vec<DisplayRow>
     limited: bool
 }
 
-priv fn no_entries() -> Listing { Listing { slots: [], limited: false } }
+priv fn no_rows() -> Listing { Listing { rows: [], limited: false } }
 
-priv fn list_slot(mut out: Listing, slot: u64, limit: u64, order: (u64, u64) -> Ordering)
-requires limit > 0 && out.slots.len() <= limit
+// The stream is never cut, since a later row can displace the current largest
+// key. Duplicates at the exact limit do not imply missing evidence.
+priv fn list_display(mut out: Listing, row: DisplayRow, limit: u64, order: (DisplayRow, DisplayRow) -> Ordering)
+requires limit > 0 && out.rows.len() <= limit
 {
     // Most rows of a long stream sort past a full list.
-    if out.slots.len() == limit && order(out.slots[limit - 1], slot) == .Less {
+    if out.rows.len() == limit && order(out.rows[limit - 1], row) == .Less {
         out.limited = true
         return
     }
-    let at = std.slice.partition_point(out.slots, { listed => order(listed, slot) == .Less })
-    if at < out.slots.len() && order(out.slots[at], slot) == .Equal { return }
-    if (try out.slots.insert_copy(at, slot)).is_err() || out.slots.len() <= limit { return }
+    let at = std.slice.partition_point(out.rows, { listed => order(listed, row) == .Less })
+    if at < out.rows.len() && order(out.rows[at], row) == .Equal { return }
+    if (try out.rows.insert_copy(at, row)).is_err() || out.rows.len() <= limit { return }
     out.limited = true
-    out.slots.truncate(limit)
+    out.rows.truncate(limit)
 }

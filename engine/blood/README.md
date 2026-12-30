@@ -388,29 +388,32 @@ the source and statement bytes that its generation is charged. Rust steps
 borrow the texts through [host rows](roster_host.blood). Outlines use the same
 roster.
 
-[Source indexing](anchors.blood) allocates one zeroed layout for file ranks,
-admission, symbol labels and anchors. Each file uses eight bytes. Each
-symbol has a 20-byte anchor and a 56-byte label on supported 64-bit hosts.
-The label borrows simple names, qualified names and kinds from the immutable
-symbol records. Rust keeps those records alive until the layout is released. A zero file slot distinguishes an absent anchor from file zero.
-A zero site slot with a valid anchor means the declaration cannot be rendered.
-The provider lends file occurrences and symbol spans. Blood checks bounds
-and locates sites using one file's line offsets at a time. The layout is
-charged to the generation until retirement or failed preparation.
+[Sealing](index_seal.blood) derives the tables that answers need beside the
+records of a generation. It joins each record to the roster by path and
+occurrence, checks that every relation joins two symbols and has a known kind,
+and refuses a symbol outside its source. Queries rely on those checks. Each
+file keeps its rank and a one-based record, where zero is a file that no answer
+can show. Each symbol has a 20-byte [anchor](anchors.blood). A zero site slot
+means that the declaration cannot be displayed. Sites are located with one
+file's line offsets at a time. The [index](sealed_view.blood) holds no text.
+Names, kinds and signatures are read from the record of the symbol, and a query
+borrows both through one `SealedView`. Its bytes are charged to the generation
+until retirement.
 
-[Evidence binding](evidence.blood) joins references against relation sites
-by source occurrence, kind and both byte offsets. Rust interns canonical
-occurrences, including distinct IDs for unpublished sources. Blood retains
-one eight-byte word per edge or reference, with a minimum of one word,
-plus a class byte per edge.
-An edge stores two one-based symbol slots. An unresolved reference stores
-its source slot. Zero denotes a missing endpoint and the maximum 64-bit
-word denotes a bound reference. Traversal, facts and name accounting borrow
-the table in canonical order. Failed joins and retired generations release
-it through the same allocator.
+The [read entries](read_entries.blood) answer facts, selections, reach,
+impact and accounts for the Node host. Each takes the grant and the request
+of its job and leaves one tape. A stopped entry leaves nothing, and
+[settlement](settlement.blood) finds out why it stopped. An entry holds
+references to the generation and its index. It never keeps one of their
+boxes claimed while it walks, parses or reads a file, so a trap in one query
+leaves the generation to the next.
 
-[Ordinal sets](attribution.blood) validate ordinals before allocating immutable
-bitmaps.
+[Evidence binding](evidence.blood) drops a reference that a relation from the
+same symbol explains, by kind and both byte offsets. The others are kept as the
+symbol and the row in its record, in the order of the records. A relation's
+class follows from its kind and authority, so no table repeats it.
+
+[Ordinal sets](attribution.blood) are bitmaps with one bit for each symbol.
 
 [Test roots](test_roots.blood) are read from a sealed generation. A callable
 symbol is a test when its file is a test file or a test marker annotates it.
@@ -421,25 +424,24 @@ bitmap then names potential tests, which select no route.
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
   seals snapshots and holds the typed records for each file.
-- [Fact transfer](facts.blood) charges fixed row costs, derives relation counts
-  from the retained graph and admits complete files in increasing byte order.
-  Canonical file order breaks ties. The [read loop](fact_transfer.blood)
-  checks cancellation between pages and selects symbols, relations and
-  unresolved references from packed evidence in pages of 256 rows. Both
-  endpoints of a relation must survive admission. [Fact answers](fact_answer.blood) and
-  [query answers](result_answer.blood) store result cells in an owned
-  [tape](result_tape.blood). [Node delivery](result_values.blood) converts
-  those records to JavaScript on the calling thread.
+- [Fact transfer](facts.blood) charges a fixed cost for each row and every text
+  in it, and admits complete files in increasing byte order. Canonical file
+  order breaks ties. [Fact answers](fact_answer.blood) write the rows of the
+  admitted files straight from the records. Both endpoints of a relation must
+  survive admission, while an import may name a target that was left out.
+  [Facts](fact_answer.blood), [query answers](result_answer.blood),
+  [impact](impact_query.blood) and [reports](report_render.blood) store cells in
+  an owned [tape](result_tape.blood). [Node delivery](result_values.blood)
+  converts those records to JavaScript on the calling thread.
 - [Impact selection](impact.blood) decides whether to walk incoming calls.
-  [Impact queries](impact_query.blood) project calls, walk incoming callers,
-  and stream symbol, caller and test ordinals into separate bounded outputs,
-  keeping the first 256 distinct display keys without limiting traversal
-  seeds. Cancellation is checked during projection and traversal, while
-  streaming each list and before delivery. The bridge compares path, name and
-  line and hydrates the delivered slots. The small membership oracle checks
-  all four-row streams over three keys with two slots; query tests cover
-  ambiguity, duplicate callers, limits, walk interruption and rejection.
-  Node covers duplicate calls at capacity and late insertions.
+  [Impact queries](impact_query.blood) project calls, walk incoming callers and
+  list symbols, callers and tests separately, keeping the first 256 distinct
+  display keys of each without limiting traversal seeds. Cancellation is checked
+  during projection and traversal, while listing and before delivery. The small
+  membership oracle checks all four-row streams over three keys with two slots.
+  Query tests cover ambiguity, duplicate callers, limits, interruption and a
+  limited attribution. Node covers duplicate calls at capacity and late
+  insertions.
 - [Queries](query.blood) validates bounded selectors and filters.
   [Selection](selector_execution.blood) resolves path endpoints in order, picks
   the traversal view and admits results. Ambiguous or missing endpoints stop
@@ -448,26 +450,22 @@ bitmap then names potential tests, which select no route.
   calls in the order of admission. New edges require both endpoints. A visible
   source can still be returned if the target does not fit. The bounded model
   compares all three-edge streams from five example edges at limits one through
-  three with independent sets.
-- [Reference selection](reference_budget.blood) emits member sites first,
-  sorts borrowed record handles by source order and budgets related and
-  supplemental evidence independently. Equal keys keep their extraction
-  order. Blood walks the reference slots and checks token spans against
-  declaration anchors. Rust supplies typed evidence, compares tied names
-  and writes the Node response. The ordering test covers refusal and
-  mixed evidence. It cannot establish pointer lifetimes, comparator laws
-  or correct extraction for arbitrary languages.
+  three with independent sets. The finished selection is
+  [written](result_selection.blood) from the records, with each path and
+  identifier stored once.
+- [Reference selection](reference_budget.blood) emits member sites first, sorts
+  the other open references by source order and budgets related and supplemental
+  evidence independently. Equal keys keep their extraction order. Blood checks
+  token spans against declaration anchors. The ordering test covers
+  interruption and mixed evidence. It cannot establish correct extraction for
+  arbitrary languages.
 - [Declaration selection](declarations.blood) sorts anchored declarations by
   path rank, line, byte offset and ordinal once when sealing. Blood retains
   16 bytes per declaration, charged to the generation. Queries filter files,
   lines and ranges in that order and count matches beyond the display limit.
-  Blood compares the borrowed names directly and checks cancellation
-  every 256 rows.
+  Cancellation is checked every 256 rows.
   File impact uses all matches, even when its display rows are truncated.
-  Blood lends the ordered prefix directly to each consumer. For affected
-  symbols it compacts admitted ordinals in place and visits every caller
-  group before adding import context. The group model checks each subset
-  of four ordinals and interrupts delivery at every provider call.
+  Affected symbols list every caller group before import context.
 - [Parsing](parse_document.blood) looks up compiled [C grammars](../grammars/README.md)
   through the [provider](grammar_provider.blood). Blood owns parser setup,
   [work limits](parse_policy.blood), [scanner fitting](grammar_fit.blood),
@@ -525,48 +523,42 @@ bitmap then names potential tests, which select no route.
   Blood walks base types and implemented interfaces using the compressed
   rows and breadth-first traversal. The accounting query keeps the resulting
   candidate set and the followed symbol-to-name map in Blood. Both are
-  released with the query. Blood orders name lookups. Rust retains
-  the canonical relation rows for reporting individual source locations.
+  released with the query.
 - [Relation selection](projection.blood) admits verified edges by view, direction,
-  endpoint, and anchor availability. Blood stores a four-byte canonical ID
-  per selected relation and builds row keys directly from generation slots.
-  File impact may cross published symbols without anchors. Project queries
-  require both anchors. During relation selection, an admitted containment
-  edge suppresses file membership for the requested declaration. Otherwise
-  Blood returns its anchored file for display after traversal. Membership
+  and endpoint. Blood stores a four-byte canonical ID per selected relation and
+  builds row keys directly from the sealed relations. During relation
+  selection, an admitted containment edge suppresses file membership for the
+  requested declaration. Otherwise Blood returns its file for display after
+  traversal. Membership
   consumes no walk budget.
 - [Dependency projection](dependencies.blood) joins resolved bindings to
-  anchors, deduplicates module statements, and orders direct uses before
-  transitive module imports. A local use, type import, or re-export cannot
-  alone propagate impact to a whole module. Rust supplies resolved paths,
-  statement spans and UTF-16 lengths. Blood lends the provider at most
-  1,024 rows at a time, checks cancellation between batches and allocates
-  an exact-size table of selected import edges and builds adjacency keys
-  directly from it. Rust borrows names by import ordinal and calls the Blood
-  release function when the graph drops, including after cancellation.
-  The 32-state import model varies anchor presence, binding length,
-  re-export, type and module flags for a repeated statement. It checks
-  edge keys, source ordinals and ordering before allocation. It assumes
-  correct input from language resolution. Eight cases check propagation
-  through one intermediate file. A separate 1,024-state model checks two
-  paths into a shared dependent and a cycle back to the first importer.
+  their declarations, gives each imported statement one module edge, and orders
+  direct uses before transitive module imports. A local use, type import, or
+  re-export cannot alone propagate impact to a whole module. Import targets come
+  from the resolvers of the build. An edge keeps the ordinal of its import, and
+  its name is read from the record when the edge is shown.
+  The 32-state import model varies the target, name length, re-export, type and
+  module flags for a repeated statement. It checks edge keys, source ordinals and
+  ordering. It assumes correct input from language resolution. Eight cases check
+  propagation through one intermediate file. A separate 1,024-state model checks
+  two paths into a shared dependent and a cycle back to the first importer.
 - [Graph construction and traversal](graph.blood) allocate compressed rows
   in Blood for the duration of a query. The key scratch buffer is released
   before traversal. Grouped walks share the rows and each gets a fresh
   breadth-first queue. [Walk reporting](walk.blood) sorts each row using
-  [source order](traversal_order.blood), selects endpoints from packed pairs
+  [source order](traversal_order.blood), selects endpoints from the relations
   and import links, and returns what it visited and the evidence it collected.
-  [Graph state](traversal.blood) owns projected relations and imports and
-  releases them together. Blood allocates seeds and orders evidence by rank,
-  path ordinal and span. Rust lends the names and kinds for bytewise tie breaking.
+  [Graph state](traversal.blood) holds projected relations and imports. Evidence
+  is ordered by rank, path ordinal and span, and names and kinds break ties
+  bytewise.
   [Selection](selector_execution.blood) admits edges, direct callers and routes
-  from that report without leaving Blood.
+  from that report.
 - [Accounting names](account_names.blood) groups reached declarations by
   canonical spelling before source reads. A name counts as callable only
   when every declaration in its group is callable. Blood sorts home slots
   by file and sets and clears the corresponding flags around each visit.
   It orders and packs the spellings, and finds the group of an override by
-  binary search. Rust lends the reached ordinals and the sealed strings.
+  binary search. Spellings and kinds come from the records of the symbols.
   A 64-state model checks all presence and callable combinations for three
   symbols with two spellings across two files. It checks a visit to
   unindexed text as well as both files.
@@ -575,12 +567,11 @@ bitmap then names potential tests, which select no route.
   against the budget. [Accounting execution](account_execution.blood)
   refuses truncated walks before reading files and omits names at the last
   hop. Neither needs a list of followed edges. Blood builds a
-  [per-query evidence index](account_evidence.blood) from the sealed pairs
-  and anchors. It asks for spans, roles and resolved imports 128 rows at a
-  time, partitions by file and joins relations by end offset. Sealed import
+  [per-query evidence index](account_evidence.blood) from the sealed
+  relations, their anchors and the targets of the imports. It partitions them
+  by file and joins relations by end offset. Sealed import
   order determines the first enclosing binding, including unresolved ones.
-  It compares the local name of an import with the spelling in use. Rust
-  still resolves import targets and lends the relation spans.
+  It compares the local name of an import with the spelling in use.
   A 64-state model checks one relation against a parsed or broken mention,
   varying group, inheritance, call kind and span boundaries. It assumes valid
   ordinals and does not cover import resolution or cancellation. Blood decides
@@ -599,7 +590,8 @@ bitmap then names potential tests, which select no route.
   compares the selection with independent ordinal ranks for up to three
   positions and two output slots. Node exercises the production cap and CRLF.
 - [Accounted files](account_files.blood) come from the query, from a host that
-  read the checkout, or from [disk](checkout_text.blood). At most 64 readings
+  read the checkout, or from [disk](checkout_text.blood). Readers borrow the
+  text of a supplied file from the inputs of the job. At most 64 readings
   are held at a time, and they are explained in file order. A reading decodes
   the text and, when a followed name occurs in it, walks the
   [syntax of its names](name_sites.blood). Each reading is an export of its
@@ -658,33 +650,30 @@ a line-by-line scan on generated cases. This is sampled evidence.
 
 The fact transfer test enumerates three file costs from zero through three
 and budgets from zero through nine. It checks each admission against the sum
-of all cheaper files and earlier ties. A 576-state model compares selection
-with an independent budget calculation for two files, varying admission,
-anchors and cross edges. Addon tests exercise the full transfer
-limit with 15,000 declarations and check omission reports and endpoint closure.
+of all cheaper files and earlier ties. Answer tests check the charge for every
+row and text, a budget at and one byte under the exact cost, endpoint closure
+and every interruption. Addon tests exercise the full transfer limit with
+15,000 declarations and check omission reports.
 
 The roster test covers every sequence of three files of zero to three bytes
 against a two-byte budget. It checks which files are listed, the remaining
 budget and the bytes charged. Node exercises a retained file with new input one
 file over the budget and at exactly eight MiB.
 
-The projection model checks 32 combinations of endpoint anchors, scope,
-direction and near restriction across three views. Its fixed rows include
-unpublished endpoints, an annotation and an observed call. The same model
-checks when containment suppresses the file membership result.
+The projection test checks both directions and near restrictions across three
+views. Its fixed rows include an annotation and an observed call, and it checks
+when containment suppresses the file membership result.
 
 The binding model checks all 64 subsets of six reference sites against the
-production join, including two targets per site, unpublished occurrences and
-one-field differences. It checks packed endpoints, pending counts and bound
-markers. It assumes the provider interns distinct occurrences distinctly.
+relations that explain them, including two targets per site, other sources and
+one-field differences.
 
-Anchor tests cover out-of-bounds offsets, blank text, final lines and
-unassigned file slots.
+Anchor tests cover out-of-bounds offsets, blank text and final lines.
 
 The query model checks all 32 combinations of source and target outcomes
 (missing, unique, ambiguous or withheld) and route budget sufficiency.
-It runs the production selection over a small sealed view. Node
-tests cover actual name resolution, absent files and bounded route rendering.
+It runs the production selection over a small sealed view. Node tests cover
+actual name resolution, absent files and bounded route rendering.
 
 The parser model checks the production settlement decision for every combination
 of tree availability, fuel exhaustion, interruption, expiry and caller control.
@@ -704,10 +693,9 @@ sample restoration and floating-point boundaries.
 
 A separate path model checks 1,728 combinations of graph, target, depth
 and budget, including refusal before the target and a zero-hop answer.
-The ordinal model replays 768 subsets and generation sizes using the
-production allocator. It checks both sides of two word boundaries.
-Fact transfer checks 576 two-file plans around the 8 MiB limit. Reference
-and impact models each check 768 streams for order, limits and refusal.
+The ordinal model replays 768 subsets and generation sizes and checks both
+sides of two word boundaries. Reference and impact models each check 768
+streams for order and limits.
 
 Ranking admission has a finite queue model. A 120-case grid checks score
 components and rounded millionths at fixed lexical inputs against tabulated

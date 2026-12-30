@@ -1,219 +1,75 @@
 namespace engine
 
-priv fn report_row(outcome: u32) -> ReportRow {
-    let empty = ReportText { address: 0, length: 0 }
-    ReportRow { path: empty, reason: empty, outcome }
+priv fn outcome_file(path: str, outcome: u32, reason: str) -> StoredFile {
+    let file = sample_file(path, "rust")
+    file.outcome = outcome
+    file.reason = fact_text(mut file.text, reason)
+    file
 }
 
-test "report storage requires identity and valid rows and invalidates released handles" {
-    let rows = [report_row(FILE_COMPLETE), report_row(FILE_UNSUPPORTED), report_row(FILE_UNSUPPORTED)]
-    assert store_report([], [98u8], 0, false, []) == 0
-    assert store_report([], [98u8], 0, false, rows) == 0
-    assert store_report([97u8], [], 0, false, rows) == 0
-    assert store_report([97u8], [98u8], 0, false, [report_row(0)]) == 0
-    assert store_report([97u8], [98u8], 0, false, [report_row(5)]) == 0
-    let empty = ReportText { address: 0, length: 0 }
-    let invalid = ReportText { address: 0, length: 1 }
-    for outcome in 1u32..5 {
-        assert store_report([97u8], [98u8], 0, false, [ReportRow { path: invalid, reason: empty, outcome }]) == 0
-        assert store_report([97u8], [98u8], 0, false, [ReportRow { path: empty, reason: invalid, outcome }]) == 0
+// Extraction order is not path order.
+priv fn covered_sample() -> Sample {
+    let sample = sample_generation([outcome_file("c.rs", FILE_PARTIAL, "cut"), outcome_file("d.rs", FILE_OMITTED, "deep"),
+        outcome_file("ab.rs", FILE_PARTIAL, "cut"), outcome_file("a.rs", FILE_COMPLETE, "")], [])
+    sample.sources.push_linear(Shared.new(sample_source("e.txt", "", "omitted:e.txt", [])))
+    sample
+}
+
+test "a report counts each listed file once, keeps omissions in order and sorts partial paths" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let unread = [UnreadSource { path: b"z.rs", reason: "too large" }]
+    let report = collect_report(b"generation:1", "partial", 7, true, sample.sources.view_linear(), unread,
+        sample.generation.files.view_linear())
+    assert report.listed == 6 && report.indexed == 3 && report.unsupported == 1 && report.abstentions == 7 && report.limited
+    assert report.paths.len() == 2 && report.reasons.len() == 2 && report.paths[0].view_of() == b"z.rs"
+    assert report.reasons[0].view_of() == b"too large" && report.reasons[1].view_of() == b"deep"
+    assert report.partial.len() == 2 && report.partial[0].view_of() == b"ab.rs" && report.partial[1].view_of() == b"c.rs"
+    assert test_provider(sample.generation, sample.sources.view_linear()) == "partial"
+}
+
+test "an empty report has no files" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let report = collect_report([], "unavailable", 0, false, sample.sources.view_linear()[0..0], [],
+        sample.generation.files.view_linear()[0..0])
+    assert report.id.is_empty() && report.listed == 0 && report.paths.is_empty() && report.partial.is_empty()
+}
+
+test "an indexed answer is one whole value with its coverage and an optional commit" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let report = collect_report(b"generation:1", "partial", 0, false, sample.sources.view_linear(), [],
+        sample.generation.files.view_linear())
+    for commit in [false, true] {
+        let tape = indexed_tape(report, if commit { "head" } else { "" })
+        assert tape_sound(tape) && tape.root[0] == CELL_RECORD | (SHAPE_INDEXED << 3)
+        assert cell_text(tape.text, tape.root[1]) == b"generation:1"
+        let last = tape.root[tape.root.len() - 1]
+        assert if commit { cell_text(tape.text, last) == b"head" } else { last == CELL_ABSENT }
     }
+}
 
-    let handle = store_report([97u8], [98u8], 0, false, rows)
-    assert handle != 0
-    assert !render_report(handle, 0, 0, 0, 0)
-    let stored = std.hot.try_with_box<GenerationReport, bool>(handle, { report =>
-        report.id.len() == 1 && report.id[0] == 97 &&
-            report.provider.len() == 1 && report.provider[0] == 98 &&
-            report.counts.listed == 3 && report.counts.indexed == 1 &&
-            report.counts.partial == 0 && report.counts.unsupported == 2 &&
-            report.counts.abstentions == 0 && !report.counts.limited &&
-            report.paths.len() == 0 && report.reasons.len() == 0 &&
-            report.partial.len() == 0
-    }) ?? false
-    assert stored
-
+test "a stored report is released once" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let report = collect_report(b"g", "partial", 0, false, sample.sources.view_linear(), [],
+        sample.generation.files.view_linear())
+    let handle = std.hot.box_new_shared<GenerationReport>(move report)
     release_report(handle)
     assert !(std.hot.try_with_box<GenerationReport, bool>(handle, { _ => true }) ?? false)
 }
 
-// The ID and provider of a stored report, which it releases.
-priv fn stored_name(handle: u64) -> str {
-    let name = std.hot.try_with_box<GenerationReport, str>(handle, { report =>
-        "${std.text.from_utf8_lossy(report.id)} ${std.text.from_utf8_lossy(report.provider)}"
-    }) ?? "refused"
-    drop_report(handle)
-    name
-}
-
 test "an unread generation is named by its content and omissions, not by unsupported files" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let unsupported = sample.sources.view_linear()[4..5]
+    let empty = b"sha256:09d062b60df9f9f0f7f31c4e53a4a5d7e9056c44ecc45ab92d00c997bb717752"
     let content = content_digest(b"abc")
-    let empty = "sha256:09d062b60df9f9f0f7f31c4e53a4a5d7e9056c44ecc45ab92d00c997bb717752 unavailable"
-    assert stored_name(store_unread(content, [])) == empty
-    assert stored_name(store_unread(content, [report_row(FILE_UNSUPPORTED)])) == empty
-    let omitted = stored_name(store_unread(content, [report_row(FILE_OMITTED)]))
-    assert omitted != empty && omitted.ends_with(" unavailable")
-    assert stored_name(store_unread([], [])) == "refused"
-    assert stored_name(store_unread(content, [report_row(0)])) == "refused"
-}
-
-test "report emission validates its header and refuses a failed sink" {
-    let rows = [report_row(FILE_PARTIAL), report_row(FILE_OMITTED), report_row(FILE_UNSUPPORTED),
-        report_row(FILE_OMITTED), report_row(FILE_UNSUPPORTED)]
-    let handle = store_report([97u8], [98u8], 6, true, rows)
-    assert handle != 0
-
-    let header_seen = false
-    let seen = 0u64
-    let partial_seen = 0u64
-    let emitted = std.hot.try_with_box<GenerationReport, bool>(handle, { report =>
-        emit_report(report, true,
-            { id, provider, header_counts, omissions =>
-                header_seen = id.len() == 1 && id[0] == 97 &&
-                    provider.len() == 1 && provider[0] == 98 &&
-                    header_counts.len() == 1 &&
-                    header_counts[0].listed == 5 &&
-                    header_counts[0].indexed == 1 &&
-                    header_counts[0].partial == 1 &&
-                    header_counts[0].unsupported == 2 &&
-                    header_counts[0].abstentions == 6 &&
-                    header_counts[0].limited &&
-                    omissions == 2
-                1
-            },
-            { path, reason =>
-                if path.len() != 0 || reason.len() != 0 { return 0 }
-                seen += 1
-                1
-            },
-            { path =>
-                if path.len() != 0 { return 0 }
-                partial_seen += 1
-                1
-            })
-    }) ?? false
-    assert emitted && header_seen && seen == 2 && partial_seen == 1
-
-    let refused = std.hot.try_with_box<GenerationReport, bool>(handle, { report =>
-        emit_report(report, true, { _, _, _, _ => 0 }, { _, _ => 1 }, { _ => 1 })
-    }) ?? false
-    assert !refused
-
-    let attempts = 0u64
-    let accepted = std.hot.try_with_box<GenerationReport, bool>(handle, { report =>
-        emit_report(report, true, { _, _, _, _ => 1 }, { _, _ =>
-            attempts += 1
-            0
-        }, { _ => 1 })
-    }) ?? false
-    assert !accepted && attempts == 1
-
-    let partial_attempts = 0u64
-    let completed = std.hot.try_with_box<GenerationReport, bool>(handle, { report =>
-        emit_report(report, true, { _, _, _, _ => 1 }, { _, _ => 1 }, { _ =>
-            partial_attempts += 1
-            0
-        })
-    }) ?? false
-    assert !completed && partial_attempts == 1
-
-    // Coverage alone still counts the partial file but never lists it.
-    let listed_partial = 0u64
-    let counted = 0u32
-    let omitted = 0u64
-    let coverage = std.hot.try_with_box<GenerationReport, bool>(handle, { report =>
-        emit_report(report, false,
-            { _, _, header_counts, _ =>
-                counted = header_counts[0].partial
-                1
-            },
-            { _, _ =>
-                omitted += 1
-                1
-            },
-            { _ =>
-                listed_partial += 1
-                0
-            })
-    }) ?? false
-    assert coverage && counted == 1 && omitted == 2 && listed_partial == 0
-
-    release_report(handle)
-}
-
-test "a report copies omissions in row order and partial paths in byte order" {
-    provide { std.Unsafe } {
-        let text = c"abc"
-        let at = text.as_ptr()
-        let a = ReportText { address: at, length: 1 }
-        let ab = ReportText { address: at, length: 2 }
-        let b = ReportText { address: at + 1, length: 1 }
-        let c = ReportText { address: at + 2, length: 1 }
-        let rows = [
-            ReportRow { path: c, reason: a, outcome: FILE_OMITTED },
-            ReportRow { path: b, reason: c, outcome: FILE_PARTIAL },
-            ReportRow { path: ab, reason: c, outcome: FILE_PARTIAL },
-            ReportRow { path: a, reason: c, outcome: FILE_PARTIAL },
-            ReportRow { path: a, reason: b, outcome: FILE_OMITTED },
-        ]
-        let .Some(report) = collect_report([97u8], [98u8], 0, false, rows) else {
-            assert false
-            return
-        }
-        assert report.paths.len() == 2 && report.reasons.len() == 2
-        assert report.paths[0].len() == 1 && report.paths[0][0] == 99 && report.reasons[0][0] == 97
-        assert report.paths[1].len() == 1 && report.paths[1][0] == 97 && report.reasons[1][0] == 98
-        assert report.partial.len() == 3
-        assert report.partial[0].len() == 1 && report.partial[0][0] == 97
-        assert report.partial[1].len() == 2 && report.partial[1][1] == 98
-        assert report.partial[2].len() == 1 && report.partial[2][0] == 98
-    }
-}
-
-test "an outline report has coverage but no identity" {
-    let rows = [report_row(FILE_COMPLETE), report_row(FILE_OMITTED)]
-    assert !render_outline([98u8], rows, 0, 0, 0, 0)
-    provide { std.Unsafe } {
-        let .Some(report) = collect_report([], [98u8], 0, false, rows) else {
-            assert false
-            return
-        }
-        assert report.id.len() == 0
-        assert report.counts.listed == 2 && report.counts.indexed == 1 && report.paths.len() == 1
-        assert collect_report([], [], 0, false, rows).is_none()
-        assert collect_report([], [98u8], 0, false, [report_row(0)]).is_none()
-    }
-}
-
-priv fn listed(outcomes: [u32]) -> Vec<ReportRow> {
-    let rows = Vec.new<ReportRow>()
-    for outcome in outcomes { rows.push(report_row(outcome)) }
-    rows
-}
-
-test "a census counts each listed file once and splits omissions from partial files" {
-    let rows = listed([FILE_OMITTED, FILE_UNSUPPORTED, FILE_PARTIAL, FILE_OMITTED, FILE_COMPLETE, FILE_PARTIAL])
-    // The path order is the reverse of the row order.
-    let .Some(census) = take_census(rows, 7, true, { a, b => b.cmp(a) }) else {
-        assert false
-        return
-    }
-    let counts = census.counts
-    assert counts.listed == 6 && counts.indexed == 3 && counts.partial == 2 && counts.unsupported == 1
-    assert counts.abstentions == 7 && counts.limited
-    assert census.omitted.len() == 2 && census.omitted[0] == 0 && census.omitted[1] == 3
-    assert census.partial.len() == 2 && census.partial[0] == 5 && census.partial[1] == 2
-}
-
-test "a census refuses an outcome it does not know" {
-    assert take_census(listed([FILE_COMPLETE, 0]), 0, false, { a, b => a.cmp(b) }).is_none()
-    assert take_census(listed([5]), 0, false, { a, b => a.cmp(b) }).is_none()
-}
-
-test "an empty census has no files" {
-    let .Some(census) = take_census([], 0, false, { a, b => a.cmp(b) }) else {
-        assert false
-        return
-    }
-    assert census.counts.listed == 0 && census.omitted.len() == 0 && census.partial.len() == 0
+    let bare = unread_report(content, unsupported[0..0], [])
+    assert bare.id.view_of() == empty && bare.listed == 0 && bare.provider == "unavailable"
+    let listed = unread_report(content, unsupported, [])
+    assert listed.id.view_of() == empty && listed.listed == 1 && listed.unsupported == 1
+    let omitted = unread_report(content, unsupported, [UnreadSource { path: b"", reason: "" }])
+    assert omitted.id.view_of() != empty && omitted.listed == 2 && omitted.paths.len() == 1
 }

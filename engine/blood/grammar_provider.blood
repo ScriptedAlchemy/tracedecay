@@ -19,6 +19,15 @@ extern service GrammarTable {
 // Everything that parses text with a linked grammar and walks the tree.
 priv bundle HostTree = { TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, GrammarTable }
 
+priv fn compare_text(text: ReportText, word: [u8]) -> Ordering needs { std.Unsafe } {
+    let bytes = std.ffi.Ptr.from_raw<u8>(text.address)
+    for i in 0..std.num.min(text.length, word.len()) {
+        let byte = bytes.read_at(i)
+        if byte != word[i] { return byte.cmp(word[i]) }
+    }
+    text.length.cmp(word.len())
+}
+
 // The function that returns the grammar named `key`, or zero if this build does not link it.
 priv fn grammar_entry(key: [u8]) -> u64 needs { std.Unsafe, GrammarTable } {
     let rows = std.ffi.Ptr.from_raw<GrammarEntry>(GrammarTable.rows().raw())

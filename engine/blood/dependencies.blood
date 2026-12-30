@@ -1,60 +1,26 @@
 namespace engine
 
-// Slots are one-based. A missing statement is distinct from byte zero.
+// One sealed import as a graph sees it. `statement` is the offset of the
+// statement around it. An import in a function has none, which is distinct
+// from byte zero.
 @derive(Copy)
 priv struct ImportFact {
-    source: u64
-    file: u64
-    symbol: u64
-    start: u64
-    units: u64
-    module_units: u64
-    statement: bool
+    source: u32
+    file: Option<u32>
+    symbol: Option<u32>
+    statement: Option<u64>
     public_binding: bool
     type_only: bool
-    binding: bool
-    module: bool
-    forwards: bool
-    show_module: bool
+    // Whether its own name and that of its module can be displayed.
+    named: bool
+    module_named: bool
 }
 
 @derive(Copy, Eq, Hash)
 priv struct FileUse { file: u64, target: u64 }
 
-priv fn join_imports(mut rows: [ImportFact], anchors: [Anchor], modules: bool,
-                     check: () -> u32) -> bool {
-    let active = Set.new<u64>()
-    if modules {
-        for i in 0..anchors.len() {
-            if i % 1024 == 0 && check() == 0 { return false }
-            if anchors[i].file_slot != 0 { active.insert(anchors[i].file_slot.to_u64()) }
-        }
-        for i in 0..rows.len() {
-            if i % 1024 == 0 && check() == 0 { return false }
-            if !rows[i].public_binding { active.insert(rows[i].source) }
-        }
-    }
-    let seen = Set.new<FileUse>()
-    for i in 0..rows.len() {
-        if i % 1024 == 0 && check() == 0 { return false }
-        let row = rows[i]
-        if row.symbol > anchors.len() { return false }
-        rows[i].binding = row.source != 0 && row.symbol != 0 && row.units > 0 && row.units <= 512 &&
-            anchors[row.symbol - 1].file_slot != 0
-        rows[i].forwards = row.public_binding || row.type_only
-        rows[i].module = false
-        rows[i].show_module = row.module_units <= 512
-        if !modules || row.source == 0 || !row.statement { continue }
-        let key = FileUse { file: row.source, target: row.start }
-        if seen.contains(key) { continue }
-        seen.insert(key)
-        rows[i].module = row.file != 0 && row.file != row.source && active.contains(row.file)
-    }
-    true
-}
-
-// Retain only node keys and the ordinal needed to borrow display strings.
-// The importing statement may start before its individual bindings.
+// One import edge between node keys, with the ordinal of its sealed row. A
+// module edge starts at the statement, which can precede its bindings.
 @derive(Copy)
 priv struct ImportLink {
     source: u64
@@ -65,21 +31,41 @@ priv struct ImportLink {
     named: bool
 }
 
-priv fn import_links(rows: [ImportFact], check: () -> u32) -> Option<Vec<ImportLink>> {
+// Files that a module edge may lead to: those with a declaration, and those
+// that import something for themselves.
+priv fn active_files(rows: [ImportFact], anchors: [Anchor], check: () -> bool) -> Option<Set<u32>> {
+    let active = Set.new<u32>()
+    for i in 0..anchors.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        active.insert(anchors[i].file)
+    }
+    for row in rows {
+        if !row.public_binding { active.insert(row.source) }
+    }
+    .Some(move active)
+}
+
+// Every binding keeps its own edge. A statement gives its module one edge.
+priv fn import_links(rows: [ImportFact], anchors: [Anchor], modules: bool,
+                     check: () -> bool) -> Option<Vec<ImportLink>> {
+    let active = if modules { active_files(rows, anchors, check)? } else { Set.new<u32>() }
+    let seen = Set.new<FileUse>()
     let links = Vec.new<ImportLink>()
     for i in 0..rows.len() {
-        if i % 1024 == 0 && check() == 0 { return .None }
+        if i % 1024 == 0 && !check() { return .None }
         let row = rows[i]
-        if !row.binding && !row.module { continue }
-        let source = (row.source - 1) * 2 + 1
-        if row.binding {
-            links.push(ImportLink { source, target: (row.symbol - 1) * 2, ordinal: i,
-                start: 0, forwards: row.forwards, named: true })
+        let source = row.source.to_u64() * 2 + 1
+        if row.symbol is .Some(symbol) && row.named {
+            links.push(ImportLink { source, target: symbol.to_u64() * 2, ordinal: i, start: 0,
+                forwards: row.public_binding || row.type_only, named: true })
         }
-        if row.module {
-            links.push(ImportLink { source, target: (row.file - 1) * 2 + 1, ordinal: i,
-                start: row.start, forwards: false, named: row.show_module })
-        }
+        if !modules { continue }
+        let .Some(start) = row.statement else { continue }
+        if !seen.insert(FileUse { file: source, target: start }) { continue }
+        let .Some(file) = row.file else { continue }
+        if file == row.source || !active.contains(file) { continue }
+        links.push(ImportLink { source, target: file.to_u64() * 2 + 1, ordinal: i, start,
+            forwards: false, named: row.module_named })
     }
     .Some(move links)
 }
@@ -95,22 +81,19 @@ priv struct Dependency {
 // Graph keys encode files as odd and symbols as even. Keep that distinction
 // when a file and its first declaration have the same ordinal.
 priv fn file_key(node: u64, anchors: [Anchor]) -> u64 {
-    if node & 1 != 0 { return node }
-    let id = node >> 1
-    if id >= anchors.len() || anchors[id].file_slot == 0 { return 0 }
-    (anchors[id].file_slot.to_u64() - 1) * 2 + 1
+    if node & 1 != 0 { node } else { anchors[node >> 1].file.to_u64() * 2 + 1 }
 }
 
 // The walk reaches each target before its incoming edges. A use within a
-// declaration suppresses propagation to importers of the whole module.
-priv fn dependency_order(seed: u64, rows: [Dependency], anchors: [Anchor], mut ids: [u64],
-                         check: () -> u32) -> u64
+// declaration suppresses propagation to importers of the whole module. Only
+// the kept evidence stays in `ids`. False is an interruption.
+priv fn dependency_order(seed: u64, rows: [Dependency], anchors: [Anchor], mut ids: Vec<u64>,
+                         check: () -> bool) -> bool
 requires ids.len() == rows.len()
-ensures { n => n == std.u64.MAX || n <= rows.len() }
 {
     let local = Set.new<FileUse>()
     for i in 0..rows.len() {
-        if i % 1024 == 0 && check() == 0 { return std.u64.MAX }
+        if i % 1024 == 0 && !check() { return false }
         let row = rows[i]
         if row.source & 1 == 0 {
             local.insert(FileUse { file: file_key(row.source, anchors), target: row.target })
@@ -122,7 +105,7 @@ ensures { n => n == std.u64.MAX || n <= rows.len() }
     kept.insert(seed)
     let count = 0u64
     for i in 0..rows.len() {
-        if i % 1024 == 0 && check() == 0 { return std.u64.MAX }
+        if i % 1024 == 0 && !check() { return false }
         let row = rows[i]
         if !kept.contains(row.target) || (row.module && !opened.contains(row.target)) { continue }
         kept.insert(row.source)
@@ -139,5 +122,6 @@ ensures { n => n == std.u64.MAX || n <= rows.len() }
         ids[count] = id
         count += 1
     }
-    count
+    ids.truncate(count)
+    true
 }

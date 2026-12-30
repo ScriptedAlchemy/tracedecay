@@ -36,7 +36,7 @@ priv fn adjacency_model_correct(state: u64) -> bool {
     let checks = 0u64
     let .Some(rows) = index_rows(keys, { =>
         checks += 1
-        1
+        true
     }) else { return false }
     if checks == 0 { return false }
     let min_key = keys[0]
@@ -66,7 +66,7 @@ priv fn adjacency_model_correct(state: u64) -> bool {
         let successful = 0u64
         let interrupted = index_rows(keys, { =>
             successful += 1
-            if successful == cut { 0 } else { 1 }
+            successful != cut
         })
         let .None = interrupted else { return false }
         if successful != cut { return false }

@@ -31,7 +31,7 @@ priv fn correct_reference_stream(state: u64) -> bool {
     }
     let rows = Vec.new<ReferenceCandidate>()
     for i in 0..4 {
-        rows.push(ReferenceCandidate { ordinal: i, source: sources[i], rank: 0, name: absent_text(), kind: 0, start: 0, end: 0 })
+        rows.push(ReferenceCandidate { ordinal: i, source: sources[i] >> 1, related: sources[i] & 1 != 0, file: 0, rank: 0, start: 0, end: 0 })
     }
     let expected = [0u64; 4]
     for i in 0..4 {

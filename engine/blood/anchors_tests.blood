@@ -1,150 +1,36 @@
 namespace engine
 
-priv fn sample_symbol() -> SymbolInfo {
-    SymbolInfo { start: 0, span: 1, named: true, declaration: true }
-}
-
-priv fn located(source: [u8], start: u64, end: u64, symbol: SymbolInfo) -> Option<Anchor> {
+// One line from the start of the source, unless a test says otherwise.
+priv fn located(source: [u8], start: u64, end: u64, span: u32) -> Option<Anchor> {
     let .Some(anchor) = symbol_anchor(1, start, end, source.len()) else { return .None }
-    let lines = Vec.new<u32>()
-    line_starts(source.len(), mut lines, { at => source[at] })
-    .Some(locate(lines, symbol, anchor, { at => source[at] }))
+    .Some(locate(source, line_starts(source), 0, span, anchor))
 }
 
 test "a site skips blank edges while the anchor keeps the whole span" {
     let source = [32u8, 97, 98, 99, 100, 32, 13, 10, 101]
-    let .Some(row) = located(source, 0, 6, sample_symbol()) else { assert false; return }
-    assert row.file_slot == 1 && row.start == 0 && row.end == 6 && row.site_slot == 2 && row.after_last == 8
+    let .Some(row) = located(source, 0, 6, 1) else { assert false; return }
+    assert row.file == 1 && row.start == 0 && row.end == 6 && row.site_slot == 2 && row.after_last == 8
 }
 
 test "anchors refuse foreign spans and distinguish the last line from missing sites" {
     let source = [97u8, 98, 99]
-    let .Some(named) = located(source, 0, 3, sample_symbol()) else {
+    let .Some(named) = located(source, 0, 3, 1) else {
         assert false
         return
     }
     assert named.site_slot == 1 && named.after_last == 0
-    let long = sample_symbol()
-    long.named = false
-    let .Some(unnamed) = located(source, 0, 3, long) else {
-        assert false
-        return
-    }
-    assert unnamed.file_slot == 1 && unnamed.end == 3 && unnamed.site_slot == 0
     assert symbol_anchor(1, 0, 4, 3).is_none() && symbol_anchor(1, 2, 1, 3).is_none()
 }
 
 test "a declaration ending just after a newline retains its exclusive end line" {
-    let symbol = sample_symbol()
-    symbol.span = 2
     let source = [97u8, 13, 10, 98]
-    let .Some(after) = located(source, 0, 3, symbol) else {
+    let .Some(after) = located(source, 0, 3, 2) else {
         assert false
         return
     }
-    let .Some(before) = located(source, 0, 2, symbol) else {
+    let .Some(before) = located(source, 0, 2, 2) else {
         assert false
         return
     }
     assert after.site_slot == 1 && before.site_slot == 0
-}
-
-test "name limits count UTF-16 units at every encoded width" {
-    provide { std.Unsafe } {
-        let accented = c"ééé"
-        let wide = c"資料"
-        let paired = c"😀a"
-        for (text, units) in [(accented, 3u64), (wide, 2), (paired, 3)] {
-            let name = ReportText { address: text.as_ptr(), length: text.len() }
-            assert name_fits(name, units) && !name_fits(name, units - 1)
-        }
-    }
-}
-
-// Every occurrence shares one hash, so only the comparison can tell them
-// apart, before and after the table grows.
-test "colliding occurrences keep distinct ordinals through growth" {
-    let known = no_occurrences()
-    for i in 0..40 {
-        assert occurrence_slot(known.slots, 7, { id => known.texts[id].length == i + 1 }).is_none()
-        assert (add_occurrence(mut known, ReportText { address: 1, length: i + 1 }, 7) ?? std.u64.MAX) == i
-        for prior in 0..(i + 1) {
-            let found = occurrence_slot(known.slots, 7, { id => known.texts[id].length == prior + 1 })
-            assert (found ?? std.u64.MAX) == prior
-        }
-    }
-    assert occurrence_slot(known.slots, 8, { _ => true }).is_none()
-}
-
-test "occurrences match by text at different addresses" {
-    provide { std.Unsafe } {
-        let first = c"symbol.a"
-        let again = c"xsymbol.a"
-        let other = c"symbol.b"
-        let known = no_occurrences()
-        assert (intern_occurrence(mut known, ReportText { address: first.as_ptr(), length: 8 }) ?? 9) == 0
-        assert (intern_occurrence(mut known, ReportText { address: other.as_ptr(), length: 8 }) ?? 9) == 1
-        assert (intern_occurrence(mut known, ReportText { address: again.as_ptr() + 1, length: 8 }) ?? 9) == 0
-        assert (find_occurrence(known, ReportText { address: other.as_ptr(), length: 8 }) ?? 9) == 1
-        assert find_occurrence(known, ReportText { address: other.as_ptr(), length: 7 }).is_none()
-        assert known.texts.len() == 2
-    }
-}
-
-test "file rows stop at an interruption and refuse a short batch" {
-    let calls = 0u64
-    let stopped = read_sealed_files(129, { mut rows => rows.len() }, { =>
-        calls += 1
-        if calls == 1 { 1u32 } else { 0u32 }
-    }) catch {
-        SealError.Interrupted => Vec.new<SealedFile>(),
-        _ => ?,
-    }
-    assert stopped.is_empty() && calls == 2
-    let short = read_sealed_files(2, { mut _rows => 1u64 }, { => 1u32 }) catch {
-        SealError.Refused => Vec.new<SealedFile>(),
-        _ => ?,
-    }
-    assert short.is_empty()
-}
-
-test "each symbol row anchors its own ordinal and a missing row is refused" {
-    provide { std.Unsafe } {
-        provide { IndexMemory } {
-            let text = c"fg"
-            let first = ReportText { address: text.as_ptr(), length: 1 }
-            let second = ReportText { address: text.as_ptr() + 1, length: 1 }
-            let file = SealedFile { path: first, occurrence: first, language: first, source: ReportText { address: 1, length: 9 },
-                rank: 0, matches: true, present: true, test_file: false }
-            let files = [file, file]
-            files[1].test_file = true
-            let paths = no_occurrences()
-            for name in [first, second] { assert intern_occurrence(mut paths, name).is_some() }
-            let spans = [SealedSpan { file: second, start: 1, end: 4 }, SealedSpan { file: first, start: 0, end: 9 },
-                         SealedSpan { file: second, start: 5, end: 6 }]
-            let address = IndexMemory.zeroed(3, std.mem.size_of<Anchor>())
-            assert address != 0
-            for count in [3u64, 2] {
-                let flags = [0u8; 3]
-                let heads = [0u32; 2]
-                let next = [0u32; 3]
-                let placed = try place_symbols(files, paths, address, mut flags, mut heads, mut next, { mut rows =>
-                    for i in 0..count { rows[i] = spans[i] }
-                    count
-                }, { => 1 })
-                assert placed.is_ok() == (count == 3)
-                if count != 3 { continue }
-                let anchors = std.ffi.Ptr.from_raw<Anchor>(address)
-                assert anchors.read_at(0).file_slot == 2 && anchors.read_at(0).end == 4
-                assert anchors.read_at(1).file_slot == 1 && anchors.read_at(1).end == 9
-                assert flags[0] == 2 && flags[1] == 0 && flags[2] == 2
-                assert heads[1] == 3 && next[2] == 1 && next[0] == 0 && heads[0] == 2
-            }
-            IndexMemory.release(address)
-        }
-    }
-}
-
-priv fn empty_anchor() -> Anchor {
-    Anchor { file_slot: 0, start: 0, end: 0, site_slot: 0, after_last: 0 }
 }

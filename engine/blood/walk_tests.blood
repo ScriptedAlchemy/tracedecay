@@ -30,46 +30,30 @@ test "a broken predecessor chain or an unknown node has no route" {
     assert (try route_to(seen, 2)).is_err() && (try route_to(seen, 4)).is_err()
 }
 
+// Symbol 1 calls symbol 0, and symbol 2 calls symbol 1.
 test "public reach keeps the boundary and names that explain uses do not" {
-    provide { std.Unsafe } {
-        provide { RecordCalls, TestHost } {
-            let names = [literal(c"a", 1), literal(c"b", 1), literal(c"c", 1)]
-            let view = SealedView { files: [FileEntry { rank: 0, admitted: 1 }],
-                declarations: [Declaration { id: 0, file: 0, start: 0, span: 1 }],
-                labels: [label_named(names[0]), label_named(names[1]), label_named(names[2])],
-                anchors: one_file(3, 9), pairs: [2u64 | (1u64 << 32), 3u64 | (2u64 << 32)], classes: [1u8, 1],
-                slots: [], tests: [], limited: false, imports: 0, records: checked_records(1) }
-            let plan = selection_plan(.Callers, 5, 2)
-            for boundary in [false, true] {
-                let reached = reach(boundary, plan, [window_named(names[0])], [], view)?
-                assert !reached.cut && reached.symbols.len() == (if boundary { 3u64 } else { 2u64 })
-                for i in 0..reached.symbols.len() {
-                    assert reached.symbols[i].id == i && reached.symbols[i].hops.to_u64() == i
-                }
-            }
-            let refused = SealedView { records: checked_records(0), ..view }
-            let stopped: Option<Reached> = try reach(true, plan, [window_named(names[0])], [], refused)
-            assert stopped is .None
+    let sample = sample_generation([covering_file("a.rs", 3)], [call(1, 0), call(2, 1)])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let query = code_query(.Callers, "", "s0")
+    query.depth = 2
+    for boundary in [false, true] {
+        let reached = reach(boundary, query, view, { => true })?
+        assert !reached.cut && reached.symbols.len() == (if boundary { 3u64 } else { 2u64 })
+        for i in 0..reached.symbols.len() {
+            assert reached.symbols[i].id == i && reached.symbols[i].hops.to_u64() == i
         }
     }
+    assert (try reach(true, query, view, { => false })).is_err()
 }
 
-test "a walk that was cut names no use" {
-    provide { std.Unsafe } {
-        provide { RecordCalls, TestHost } {
-            let name = literal(c"many", 4)
-            let declarations = Vec.new<Declaration>()
-            for id in 0..(VISIT_LIMIT + 1).to_u32() { declarations.push(Declaration { id, file: 0, start: id, span: 1 }) }
-            let labels = Vec.filled(declarations.len(), label_named(name))
-            let view = SealedView { files: [FileEntry { rank: 0, admitted: 1 }], declarations, labels,
-                anchors: one_file(declarations.len(), std.u64.MAX), pairs: [], classes: [], slots: [], tests: [],
-                limited: false, imports: 0, records: checked_records(1) }
-            let plan = selection_plan(.Callers, 5, 2)
-            assert reach(true, plan, [window_named(name)], [], view)?.symbols.len() == VISIT_LIMIT
-            let visited = Vec.filled(VISIT_LIMIT, 7u64)
-            let result = AnswerResult { tape: 0, visited: 0, truncated: false }
-            follow_names(plan, [window_named(name)], [], view, mut visited, mut result)?
-            assert result.truncated && result.visited == 0 && visited[0] == 7
-        }
-    }
+test "a walk that starts from too many declarations says that it was cut" {
+    let sample = sample_generation([named_symbols(VISIT_LIMIT + 1)], [])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let query = code_query(.Callers, "a.rs", "")
+    let reached = reach(true, query, view, { => true })?
+    assert reached.symbols.len() == VISIT_LIMIT && reached.cut && follow_names(query, view, { => true })?.cut
 }

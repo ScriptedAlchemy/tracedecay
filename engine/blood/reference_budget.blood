@@ -1,62 +1,55 @@
 namespace engine
 
-// The low bit in source distinguishes a related declaration from a
-// supplemental one.
+// One open reference in the order that a reader sees. A related one stands in
+// a declaration that the answer already shows.
 @derive(Copy)
 priv struct ReferenceCandidate {
     ordinal: u64
     source: u64
+    related: bool
+    file: u32
     rank: u32
-    name: ReportText
-    kind: u64
     start: u64
     end: u64
 }
 
-// Longer names are never displayed.
-priv const REFERENCE_UNITS: u64 = 512
-
-// Zero marks an unpublished source, and MAX a site that a relation explains.
-priv fn open_reference(slot: u64) -> bool { slot != 0 && slot != std.u64.MAX }
-
 // A reference without its own token spans the whole declaration, so a site
 // has to lie strictly inside. It must also start within the declared lines.
 priv fn holds_site(anchor: Anchor, start: u64, end: u64) -> bool {
-    anchor.file_slot != 0 && anchor.site_slot != 0 &&
+    anchor.site_slot != 0 &&
         start > anchor.start.to_u64() && end < anchor.end.to_u64() &&
         start >= anchor.site_slot.to_u64() &&
         (anchor.after_last == 0 || start < anchor.after_last.to_u64())
 }
 
-priv fn readable_reference(row: ReferenceRecord, source: Anchor) -> bool needs { std.Unsafe } {
-    name_fits(row.name, REFERENCE_UNITS) && holds_site(source, row.start, row.end)
-}
-
-// The next page of ordinals that no relation explains, in sealed order.
-priv fn open_references(slots: [u64], mut at: u64) -> Vec<u64> {
-    let ordinals = Vec.new<u64>()
-    let end = std.num.min(slots.len(), at + 1024)
-    while at < end && ordinals.len() < RECORD_PAGE {
-        if open_reference(slots[at]) { ordinals.push(at) }
-        at += 1
-    }
-    ordinals
+// None is a reference whose name or place cannot be displayed.
+priv fn shown_reference(view: SealedView, reference: OpenReference) -> Option<StoredReference> {
+    let row = reference_row(view, reference)
+    if !holds_site(view.anchors[reference.source.to_u64()], row.start, row.end) { return .None }
+    let record = view.symbols[reference.source.to_u64()].file.to_u64()
+    let fits = Shared.with(view.records[record], { file => units_fit(fact_bytes(file.text, row.name), NAME_UNITS) })
+    if fits { .Some(row) } else { .None }
 }
 
 // Only rows over one span need their names compared.
-priv fn compare_reference(a: ReferenceCandidate, b: ReferenceCandidate, anchors: [Anchor],
-                          names: (ReportText, ReportText) -> Ordering) -> Ordering {
-    let first = a.source >> 1
-    let second = b.source >> 1
-    let place = compare_files(file_key(first * 2, anchors), a.rank, file_key(second * 2, anchors), b.rank)
+priv fn compare_reference(a: ReferenceCandidate, b: ReferenceCandidate, names: (u64, u64) -> Ordering) -> Ordering {
+    let place = compare_files(a.file, a.rank, b.file, b.rank)
     if place != .Equal { return place }
     if a.start != b.start { return a.start.cmp(b.start) }
     if a.end != b.end { return a.end.cmp(b.end) }
     if a.ordinal == b.ordinal { return .Equal }
-    let name = names(a.name, b.name)
+    let name = names(a.ordinal, b.ordinal)
     if name != .Equal { return name }
-    if first != second { return first.cmp(second) }
+    if a.source != b.source { return a.source.cmp(b.source) }
     a.ordinal.cmp(b.ordinal)
+}
+
+// Both references stand in the same file, so their names share a record.
+priv fn compare_reference_names(view: SealedView, a: u64, b: u64) -> Ordering {
+    let first = reference_row(view, view.references[a]).name
+    let second = reference_row(view, view.references[b]).name
+    let record = view.symbols[view.references[a].source.to_u64()].file.to_u64()
+    Shared.with(view.records[record], { file => fact_compare(file.text, first, second) })
 }
 
 priv fn budget_references(limit: u64, rows: [ReferenceCandidate], emit: (ReferenceCandidate, u32) -> ()) {
@@ -64,74 +57,56 @@ priv fn budget_references(limit: u64, rows: [ReferenceCandidate], emit: (Referen
     let supplemental = 0u64
     let incomplete = Set.new<u64>()
     for row in rows {
-        let source = row.source >> 1
         let action = 1u32
-        if row.source & 1 != 0 {
+        if row.related {
             if related < limit { related += 1 } else { action = 2 }
         } else if supplemental < limit {
             supplemental += 1
-        } else if incomplete.contains(source) {
+        } else if incomplete.contains(row.source) {
             action = 4
         } else {
-            incomplete.insert(source)
+            incomplete.insert(row.source)
             action = 3
         }
         emit(row, action)
     }
 }
 
-priv fn picked_reference(row: ReferenceCandidate) -> PickedReference {
-    PickedReference { source: row.source >> 1, name: row.name, kind: row.kind, start: row.start, end: row.end }
-}
-
 priv fn pick_reference(row: ReferenceCandidate, action: u32, mut out: Picked) {
     match action {
-        1 => out.references.push(picked_reference(row)),
+        1 => out.references.push(row.ordinal),
         2 => out.references_truncated = true,
-        3 => out.incomplete.push(row.source >> 1),
+        3 => out.incomplete.push(row.source),
         _ => {},
     }
 }
 
 // Member sites retain extraction order. All other evidence is ordered by
 // the reader's canonical key before applying the independent result limits.
-priv fn collect_references(slots: [u64], anchors: [Anchor], files: [FileEntry], mut out: Picked,
-                           read: [u64] -> Vec<ReferenceRecord> fails E, check: () -> u32)
-needs { std.Unsafe } fails { Stop, E } {
+priv fn collect_references(view: SealedView, mut out: Picked, check: () -> bool) fails { Stop } {
     let rows = Vec.new<ReferenceCandidate>()
-    let at = 0u64
-    while at < slots.len() {
-        if check() == 0 { fail Stop.Refused }
-        let ordinals = Vec.new<u64>()
-        for ordinal in open_references(slots, mut at) {
-            let source = slots[ordinal] - 1
-            if out.member_sites.contains(ordinal) || out.nodes.contains(source * 2) || out.member_sources.contains(source) {
-                ordinals.push(ordinal)
-            }
+    for i in 0..view.references.len() {
+        if i % 1024 == 0 && !check() { fail .Refused }
+        let reference = view.references[i]
+        let source = reference.source.to_u64()
+        if out.member_sites.contains(i) {
+            out.references.push(i)
+            continue
         }
-        let lent = read(ordinals)?
-        for i in 0..ordinals.len() {
-            let source = slots[ordinals[i]] - 1
-            let row = lent[i]
-            let related = if out.nodes.contains(source * 2) { 1u64 } else { 0u64 }
-            let candidate = ReferenceCandidate { ordinal: ordinals[i], source: (source * 2) | related,
-                rank: 0, name: row.name, kind: row.kind, start: row.start, end: row.end }
-            if out.member_sites.contains(ordinals[i]) {
-                out.references.push(picked_reference(candidate))
-                continue
-            }
-            if !readable_reference(row, anchors[source]) { continue }
-            candidate.rank = files[anchors[source].file_slot.to_u64() - 1].rank
-            rows.push(candidate)
-        }
+        let related = out.nodes.contains(source * 2)
+        if !related && !out.member_sources.contains(source) { continue }
+        let .Some(row) = shown_reference(view, reference) else { continue }
+        let file = view.anchors[source].file
+        rows.push(ReferenceCandidate { ordinal: i, source, related, file,
+            rank: view.files[file.to_u64()].rank, start: row.start, end: row.end })
     }
     let refusal = Stop.Refused
     let comparisons = 0u64
     rows.sort_by({ a, b =>
         comparisons += 1
-        if comparisons % 1024 == 0 && check() == 0 { fail refusal }
-        compare_reference(a, b, anchors, { x, y => path_order(build_key(x), build_key(y)) })
+        if comparisons % 1024 == 0 && !check() { fail refusal }
+        compare_reference(a, b, { x, y => compare_reference_names(view, x, y) })
     })?
-    if check() == 0 { fail Stop.Refused }
+    if !check() { fail .Refused }
     budget_references(out.limit, rows, { row, action => pick_reference(row, action, mut out) })
 }

@@ -3,7 +3,8 @@ namespace engine
 priv fn reference_budget(limit: u64, mut decisions: [u64]) {
     let rows = Vec.new<ReferenceCandidate>()
     for i in 0..decisions.len() {
-        rows.push(ReferenceCandidate { ordinal: i, source: decisions[i], rank: 0, name: absent_text(), kind: 0, start: 0, end: 0 })
+        rows.push(ReferenceCandidate { ordinal: i, source: decisions[i] >> 1, related: decisions[i] & 1 != 0, file: 0,
+            rank: 0, start: 0, end: 0 })
     }
     budget_references(limit, rows, { row, action => decisions[row.ordinal] = action.to_u64() })
 }
@@ -53,142 +54,97 @@ test "bounded rows match independent counts and first incomplete markers" {
     }
 }
 
-priv fn sited(file_slot: u32) -> Anchor {
-    Anchor { file_slot, start: 0, end: 100, site_slot: 1, after_last: 90 }
-}
+priv fn sited(file: u32) -> Anchor { Anchor { file, start: 0, end: 100, site_slot: 1, after_last: 90 } }
 
-// The kind of a lent row doubles as its ordinal, so a test can name what it sees.
-priv fn site_row(ordinal: u64, name: ReportText, start: u64) -> ReferenceRecord {
-    ReferenceRecord { name, kind: ordinal, start, end: start + 2 }
-}
-
-priv fn shown_ordinals(out: Picked) -> Vec<u64> {
-    let ordinals = Vec.new<u64>()
-    for row in out.references { ordinals.push(row.kind) }
-    ordinals
-}
-
-priv fn ranked_files(ranks: [u32]) -> Vec<FileEntry> {
-    let files = Vec.new<FileEntry>()
-    for rank in ranks { files.push(FileEntry { rank, admitted: 1 }) }
-    files
+// Symbols that each cover one whole source.
+priv fn covering_file(path: str, symbols: u64) -> StoredFile {
+    let file = sample_file(path, "rust")
+    for id in 0..symbols { add_symbol(mut file, "s$id", "function", 0, 64) }
+    file
 }
 
 test "member sites precede source ordered evidence" {
-    provide { std.Unsafe } {
-        let out = nothing_picked(1)
-        out.nodes.insert(0)
-        out.member_sites.insert(1)
-        out.member_sources.insert(1)
-        let slots = [1u64, 2, 1, 2, 3]
-        let anchors = [sited(1), sited(1), sited(1)]
-        collect_references(slots, anchors, ranked_files([0u32]), mut out, { ordinals =>
-            let rows = Vec.new<ReferenceRecord>()
-            for ordinal in ordinals { rows.push(site_row(ordinal, absent_text(), 50 - ordinal * 10)) }
-            rows
-        }, { => 1 })?
-        // The site of a member call, the first supplemental and the first
-        // related reference. Ordinal 0 is past the related limit.
-        assert shown_ordinals(out) == [1u64, 3, 2]
-        assert out.references_truncated && out.incomplete.len() == 0
-    }
+    let file = covering_file("a.rs", 3)
+    for i in 0..5u64 { add_reference(mut file, [0u32, 1, 0, 1, 2][i], "x", RELATION_CALLS, 50 - i * 10) }
+    let sample = sample_generation([move file], [])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let out = nothing_picked(1)
+    out.nodes.insert(0)
+    out.member_sites.insert(1)
+    out.member_sources.insert(1)
+    collect_references(view, mut out, { => true })?
+    // The site of a member call, the first supplemental and the first
+    // related reference. Ordinal 0 is past the related limit.
+    assert out.references == [1u64, 3, 2]
+    assert out.references_truncated && out.incomplete.len() == 0
 }
 
 test "equal spans order by file rank, file, name, source and then extraction" {
-    provide { std.Unsafe } {
-        // Symbols 0 and 1 share a file. The last file has the lowest rank.
+    // Symbols 0 and 1 share a file. The last file has the lowest rank.
+    let first = covering_file("a.rs", 2)
+    add_reference(mut first, 1, "b", RELATION_CALLS, 10)
+    add_reference(mut first, 0, "b", RELATION_CALLS, 10)
+    add_reference(mut first, 0, "a", RELATION_CALLS, 10)
+    add_reference(mut first, 0, "b", RELATION_USES, 10)
+    let second = covering_file("b.rs", 1)
+    add_reference(mut second, 0, "a", RELATION_CALLS, 10)
+    let third = covering_file("c.rs", 1)
+    add_reference(mut third, 0, "a", RELATION_CALLS, 10)
+    let sample = sample_generation([move first, move second, move third], [])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [7u32, 7, 3], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let out = nothing_picked(5)
+    for id in 0..4u64 { out.nodes.insert(id * 2) }
+    collect_references(view, mut out, { => true })?
+    assert out.references == [5u64, 2, 1, 3, 0] && out.references_truncated
+}
+
+test "unrelated and unreadable references are never shown" {
+    let file = covering_file("a.rs", 2)
+    let long = Vec.filled(513, 97u8).to_str()?
+    add_reference(mut file, 1, "a", RELATION_CALLS, 10)
+    add_reference(mut file, 0, long, RELATION_CALLS, 10)
+    add_reference(mut file, 0, "a", RELATION_CALLS, 0)
+    add_reference(mut file, 0, long[0..512], RELATION_CALLS, 10)
+    let sample = sample_generation([move file], [])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let out = nothing_picked(5)
+    out.nodes.insert(0)
+    collect_references(view, mut out, { => true })?
+    assert out.references == [3u64] && !out.references_truncated
+}
+
+test "cancellation publishes no ordered reference" {
+    let file = covering_file("a.rs", 1)
+    for _ in 0..2 { add_reference(mut file, 0, "a", RELATION_CALLS, 10) }
+    let sample = sample_generation([move file], [])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32], { => true })?
+    let view = sealed_view(sample.generation, index)
+    for failure in 0..3 {
         let out = nothing_picked(5)
-        for id in 0..4u64 { out.nodes.insert(id * 2) }
-        let slots = [2u64, 1, 1, 1, 3, 4]
-        let anchors = [sited(1), sited(1), sited(2), sited(3)]
-        let early = literal(c"a", 1)
-        let late = literal(c"b", 1)
-        collect_references(slots, anchors, ranked_files([7u32, 7, 3]), mut out, { ordinals =>
-            let rows = Vec.new<ReferenceRecord>()
-            for ordinal in ordinals {
-                let first = ordinal == 2 || ordinal > 3
-                rows.push(site_row(ordinal, if first { early } else { late }, 10))
-            }
-            rows
-        }, { => 1 })?
-        assert shown_ordinals(out) == [5u64, 2, 1, 3, 0] && out.references_truncated
+        out.nodes.insert(0)
+        let checks = 0u64
+        let refused = false
+        collect_references(view, mut out, { =>
+            checks += 1
+            checks != failure
+        }) catch { Stop.Refused => { refused = true } }
+        assert refused == (failure != 0)
+        assert out.references.len() == (if refused { 0u64 } else { 2u64 })
     }
-}
-
-test "bound, unpublished, unrelated and unreadable references are never shown" {
-    provide { std.Unsafe } {
-        provide { IndexMemory } {
-            let address = IndexMemory.zeroed(1, 513)
-            assert address != 0
-            let bytes = std.ffi.MutPtr.from_raw<u8>(address)
-            for i in 0..513 { bytes.write_at(i, 97u8) }
-            let out = nothing_picked(5)
-            out.nodes.insert(0)
-            // Bound, unpublished, unrelated, long name, enclosing span, readable.
-            let slots = [std.u64.MAX, 0, 2, 1, 1, 1]
-            let anchors = [sited(1), sited(1)]
-            let asked = Vec.new<u64>()
-            collect_references(slots, anchors, ranked_files([0u32]), mut out, { ordinals =>
-                let rows = Vec.new<ReferenceRecord>()
-                for ordinal in ordinals {
-                    asked.push(ordinal)
-                    let name = ReportText { address, length: if ordinal == 3 { 513 } else { 512 } }
-                    rows.push(site_row(ordinal, name, if ordinal == 4 { 0 } else { 10 }))
-                }
-                rows
-            }, { => 1 })?
-            assert asked == [3u64, 4, 5] && shown_ordinals(out) == [5u64]
-            IndexMemory.release(address)
-        }
-    }
-}
-
-test "cancellation or a refused read publishes nothing" {
-    provide { std.Unsafe } {
-        let slots = [1u64, 1]
-        let anchors = [sited(1)]
-        for failure in 0..4 {
-            let out = nothing_picked(5)
-            out.nodes.insert(0)
-            let checks = 0u64
-            let refused = false
-            collect_references(slots, anchors, ranked_files([0u32]), mut out, { ordinals =>
-                if failure == 3 { fail Stop.Refused }
-                Vec.filled(ordinals.len(), site_row(0, absent_text(), 10))
-            }, { =>
-                checks += 1
-                if checks == failure { 0 } else { 1 }
-            }) catch { Stop.Refused => { refused = true } }
-            assert refused == (failure != 0)
-            assert out.references.len() == (if refused { 0u64 } else { 2u64 })
-        }
-    }
-}
-
-test "a page of open references skips explained sites and scans a bounded span" {
-    let slots = Vec.filled(3000, std.u64.MAX)
-    slots[1500] = 4
-    for i in 2100..2700 { slots[i] = 1 }
-    let at = 0u64
-    let pages = Vec.new<u64>()
-    let seen = Vec.new<u64>()
-    while at < slots.len() {
-        let start = at
-        let page = open_references(slots, mut at)
-        assert at > start && at - start <= 1024 && page.len() <= RECORD_PAGE
-        pages.push(page.len())
-        for ordinal in page { seen.push(ordinal) }
-    }
-    assert seen.len() == 601 && seen[0] == 1500 && seen[1] == 2100 && seen[600] == 2699
-    for i in 1..seen.len() { assert seen[i] > seen[i - 1] }
 }
 
 test "a site lies strictly inside its declaration and starts on its lines" {
-    let anchor = Anchor { file_slot: 1, start: 10, end: 40, site_slot: 15, after_last: 30 }
+    let anchor = Anchor { file: 1, start: 10, end: 40, site_slot: 15, after_last: 30 }
     assert holds_site(anchor, 15, 39) && holds_site(anchor, 29, 30)
     assert !holds_site(anchor, 14, 20) && !holds_site(anchor, 30, 31) && !holds_site(anchor, 15, 40)
-    let last = Anchor { file_slot: 1, start: 10, end: 40, site_slot: 1, after_last: 0 }
+    let last = Anchor { file: 1, start: 10, end: 40, site_slot: 1, after_last: 0 }
     assert holds_site(last, 11, 39) && holds_site(last, 38, 39) && !holds_site(last, 10, 39)
-    assert !holds_site(Anchor { file_slot: 0, start: 0, end: 40, site_slot: 1, after_last: 0 }, 5, 6)
-    assert !holds_site(Anchor { file_slot: 1, start: 0, end: 40, site_slot: 0, after_last: 0 }, 5, 6)
+    assert !holds_site(Anchor { file: 1, start: 0, end: 40, site_slot: 0, after_last: 0 }, 5, 6)
 }

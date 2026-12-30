@@ -4,26 +4,29 @@ priv const ACCOUNT_FAILED: u32 = 0
 priv const ACCOUNT_COMPLETE: u32 = 1
 priv const ACCOUNT_TRUNCATED: u32 = 2
 
-// The walk lends its ordinals as scratch. Only the admitted prefix is sorted,
-// so neither ignored names nor duplicate spellings need a second buffer.
-priv fn run_account(truncated: bool, mut reached: [u64], anchors: [Anchor], labels: [SymbolLabel],
-                    check: () -> u32, run: (mut AccountNames) -> bool) -> u32 needs { std.Unsafe } {
-    if truncated { return ACCOUNT_TRUNCATED }
-    if labels.len() != anchors.len() { return ACCOUNT_FAILED }
-    let count = 0u64
-    for i in 0..reached.len() {
-        if check() != 1 { return ACCOUNT_FAILED }
-        let id = reached[i]
-        if id >= anchors.len() { return ACCOUNT_FAILED }
-        if anchors[id].file_slot == 0 || labels[id].test_callback { continue }
-        let label = labels[id]
-        if !valid_report_span(label.simple) || !valid_report_span(label.kind) { return ACCOUNT_FAILED }
-        if !account_searchable(label.simple) { continue }
-        reached[count] = id
-        count += 1
+// The callback of a test framework runs without a caller. The extractor names
+// it by its title and keeps the first line of the call as its signature.
+priv fn is_test_callback(file: StoredFile, symbol: StoredSymbol) -> bool {
+    let .Some(signature) = symbol.signature else { return false }
+    std.bytes.eq(fact_bytes(file.text, symbol.kind), "function") && ts_test_signature(fact_bytes(file.text, signature)) == 1
+}
+
+priv fn followed_name(view: SealedView, id: u64) -> bool {
+    let at = view.symbols[id]
+    Shared.with(view.records[at.file.to_u64()], { file =>
+        let symbol = file.symbols[at.row.to_u64()]
+        !is_test_callback(file, symbol) && account_searchable(fact_bytes(file.text, symbol.name))
+    })
+}
+
+priv fn run_account(followed: Followed, view: SealedView, check: () -> bool, run: (mut AccountNames) -> bool) -> u32 {
+    if followed.cut { return ACCOUNT_TRUNCATED }
+    let ids = Vec.new<u64>()
+    for id in followed.ids {
+        if !check() { return ACCOUNT_FAILED }
+        if followed_name(view, id) { ids.push(id) }
     }
-    if check() != 1 { return ACCOUNT_FAILED }
-    let .Some(names) = group_accounts(mut reached[0..count], anchors, labels) else { return ACCOUNT_FAILED }
-    if !run(mut names) { return ACCOUNT_FAILED }
-    ACCOUNT_COMPLETE
+    if !check() { return ACCOUNT_FAILED }
+    let .Some(names) = group_accounts(ids, view) else { return ACCOUNT_FAILED }
+    if run(mut names) { ACCOUNT_COMPLETE } else { ACCOUNT_FAILED }
 }

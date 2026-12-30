@@ -13,8 +13,7 @@ priv fn plan_rows(spans: [u64], parents: [u32]) -> Vec<FileSymbol> {
 
 priv fn planned_pieces(source: [u8], spans: [u64], parents: [u32], stable_members: bool) -> Vec<SpanPiece> {
     let pieces = Vec.new<SpanPiece>()
-    let lines = Vec.new<u32>()
-    line_starts(source.len(), mut lines, { at => source[at] })
+    let lines = line_starts(source)
     assert plan_pieces(source, lines, plan_rows(spans, parents), stable_members, { => true }, mut pieces)
     pieces
 }

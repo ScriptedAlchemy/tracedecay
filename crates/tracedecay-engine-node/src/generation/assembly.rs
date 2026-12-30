@@ -3,8 +3,8 @@ use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
+use crate::answers::GenerationIndex;
 use crate::capture::Roster;
-use crate::selector::GenerationIndex;
 use crate::{Control, Result, blood, native_error, production_error};
 use std::sync::Arc;
 use tracedecay_code_index::production::{

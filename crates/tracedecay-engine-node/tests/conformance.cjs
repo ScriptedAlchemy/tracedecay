@@ -2426,6 +2426,40 @@ test('cancelling an account withholds every place and leaves the engine usable',
   assert.deepEqual([places.length, morePlaces], [1, 0]);
 });
 
+test('a read cancelled at any moment settles as cancelled and any other answers in full', async t => {
+  const engine = new CodeEngine('fixture.read.cancel', 'checkout');
+  t.after(() => engine.close());
+  const files = Array.from({ length: 64 }, (_, i) => ({
+    path: `f${i}.ts`,
+    source: Array.from({ length: 40 }, (_, k) => `export function f${i}_${k}() { return f${i}_${(k + 1) % 40}(); }`).join('\n'),
+  }));
+  await engine.index(files);
+  const reads = [
+    () => engine.facts(true),
+    () => engine.impact('f0.ts', 'f0_0'),
+    () => engine.account('callers', 1, files, 'unused', [], 'f0.ts', 'f0_0', undefined, []),
+  ];
+  for (const read of reads) {
+    const expected = await read();
+    const started = performance.now();
+    await read();
+    const span = performance.now() - started;
+    let cancelled = 0;
+    // The last steps wait beyond the end of the job, so some cancellations
+    // arrive when its entry has already stored an answer.
+    for (let step = 0; step < 48; step++) {
+      const running = read();
+      const until = performance.now() + (span * step) / 32;
+      while (performance.now() < until);
+      if (engine.cancel()) {
+        cancelled += 1;
+        await assert.rejects(running, { code: 'Cancelled', message: 'code engine job was cancelled' });
+      } else assert.deepEqual(await running, expected);
+    }
+    assert.ok(cancelled > 0);
+  }
+});
+
 test('accounting distinguishes type references from calls without hiding unresolved values', async t => {
   const engine = new CodeEngine('fixture.judge', 'checkout');
   t.after(() => engine.close());

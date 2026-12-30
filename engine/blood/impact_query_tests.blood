@@ -2,201 +2,141 @@ namespace engine
 
 // Symbols 0 and 1 are same-named declarations on one line, so they share a
 // display key, as do symbols 3 and 4. Every other symbol has its own key.
-priv fn display_key(slot: u64) -> u64 {
-    let id = slot - 1
-    if id == 1 { 0 } else if id == 4 { 3 } else { id }
+priv fn impact_files() -> Vec<StoredFile> {
+    let seeds = sample_file("a.rs", "rust")
+    for name in ["a", "a", "c"] { add_symbol(mut seeds, name, "function", 0, 1) }
+    let callers = sample_file("b.rs", "rust")
+    for name in ["d", "d", "f", "g", "h"] { add_symbol(mut callers, name, "function", 0, 1) }
+    [move seeds, move callers, sample_file("c.rs", "rust")]
 }
 
-priv fn by_display(a: u64, b: u64) -> Ordering { display_key(a).cmp(display_key(b)) }
-
-priv fn anchored(count: u64) -> Vec<Anchor> {
-    let anchors = Vec.new<Anchor>()
-    for _ in 0..count {
-        anchors.push(Anchor { file_slot: 1, start: 0, end: 1, site_slot: 0, after_last: 0 })
-    }
-    anchors
-}
-
-priv fn call(source: u64, target: u64) -> u64 {
-    (source + 1) | ((target + 1) << 32)
-}
+priv fn call(from: u32, to: u32) -> StoredEdge { sample_edge(from, to, RELATION_CALLS) }
 
 // Callers 3 and 4 share a display key. Symbol 6 reaches seed 0 through caller
 // 3, symbol 7 reaches seed 2 only, and symbol 5 calls seed 0 directly.
-priv fn calls() -> Vec<u64> {
-    let pairs = Vec.new<u64>()
-    pairs.push(call(3, 0))
-    pairs.push(call(4, 1))
-    pairs.push(call(5, 0))
-    pairs.push(call(6, 3))
-    pairs.push(call(7, 2))
-    pairs.push(call(3, 0))
-    pairs
-}
+priv fn calls() -> Vec<StoredEdge> { [call(3, 0), call(4, 1), call(5, 0), call(6, 3), call(7, 2), call(3, 0)] }
 
-priv struct Delivered {
-    status: u32
-    deliveries: u64
-    selection: u32
-    limited: bool
-    symbols: Vec<u64>
-    callers: Vec<u64>
-    tests: Vec<u64>
-}
+priv struct Delivered { selection: str, limited: bool, symbols: Vec<u64>, callers: Vec<u64>, tests: Vec<u64> }
 
-priv fn copy_rows(rows: [u64]) -> Vec<u64> {
+// A listed row stands for its display key.
+priv fn keys_of(rows: [DisplayRow]) -> Vec<u64> {
     let out = Vec.new<u64>()
-    for row in rows { out.push(row) }
+    for row in rows { out.push(if row.id == 1 { 0 } else if row.id == 4 { 3 } else { row.id }) }
     out
 }
 
-// Symbols 6 and 7 are attributed tests. A check that has refused stays refused.
-priv fn deliver(named: bool, seeds: [u32], pairs: [u64], anchors: [Anchor], limit: u64,
-                allowed: u64, mut checks: u64) -> Delivered {
-    let classes = Vec.filled(pairs.len(), 1u8)
-    let deliveries = 0u64
-    let selected = 0u32
-    let cut = false
-    let symbols = Vec.new<u64>()
-    let callers = Vec.new<u64>()
-    let tests = Vec.new<u64>()
-    let status = run_impact(named, seeds, pairs, classes, anchors, [(1u64 << 6) | (1u64 << 7)], limit,
-        { a, b => by_display(a, b) },
-        { =>
-            checks += 1
-            if checks > allowed { 0 } else { 1 }
-        },
-        { selection, limited, found, direct, reaching =>
-            deliveries += 1
-            selected = selection
-            cut = limited
-            symbols = copy_rows(found)
-            callers = copy_rows(direct)
-            tests = copy_rows(reaching)
-            1
-        })
-    Delivered {
-        status, deliveries, selection: selected, limited: cut,
-        symbols: move symbols, callers: move callers, tests: move tests,
-    }
-}
-
-priv fn same(rows: [u64], expected: [u64]) -> bool {
-    if rows.len() != expected.len() { return false }
-    for i in 0..rows.len() {
-        if display_key(rows[i]) != display_key(expected[i]) { return false }
-    }
-    true
+// Symbols 6 and 7 are attributed tests. A stopped answer has no selection. A
+// check that has refused stays refused.
+priv fn deliver(file: u32, name: Option<[u8]>, edges: [StoredEdge], limit: u64, limited: bool, allowed: u64,
+                mut checks: u64) -> Delivered fails { SealError } {
+    let sample = sample_generation(impact_files(), edges)
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32, 1, 2], { => true })?
+    index.tests = [(1u64 << 6) | (1u64 << 7)]
+    index.limited = limited
+    let view = sealed_view(sample.generation, index)
+    let stopped = Delivered { selection: "", limited: false, symbols: [], callers: [], tests: [] }
+    let lists = answer_impact(view, QueryWindow { name, file, line: 0, restricted: false }, limit, { =>
+        checks += 1
+        checks <= allowed
+    }) catch { Stop.Refused => return stopped }
+    Delivered { selection: selection_name(lists.selection),
+        limited: lists.symbols.limited || lists.callers.limited || lists.tests.limited,
+        symbols: keys_of(lists.symbols.rows), callers: keys_of(lists.callers.rows), tests: keys_of(lists.tests.rows) }
 }
 
 test "same-named declarations stay ambiguous although they display once" {
     let checks = 0u64
-    let answer = deliver(true, [0, 1], calls(), anchored(8), 256, std.u64.MAX, mut checks)
-    assert answer.status == 1 && answer.deliveries == 1 && answer.selection == 5
-    assert same(answer.symbols, [1])
+    let answer = deliver(0, .Some(b"a"), calls(), 256, false, std.u64.MAX, mut checks)?
+    assert answer.selection == "symbol_ambiguous" && answer.symbols == [0u64]
     assert answer.callers.len() == 0 && answer.tests.len() == 0 && !answer.limited
 }
 
 test "a file walks every declaration and lists each display key once" {
     let checks = 0u64
-    let answer = deliver(false, [0, 1, 2], calls(), anchored(8), 256, std.u64.MAX, mut checks)
-    assert answer.status == 1 && answer.selection == 2 && !answer.limited
-    assert same(answer.symbols, [1, 3])
-    assert same(answer.callers, [4, 6, 8])
-    assert same(answer.tests, [7, 8])
+    let answer = deliver(0, .None, calls(), 256, false, std.u64.MAX, mut checks)?
+    assert answer.selection == "file" && !answer.limited
+    assert answer.symbols == [0u64, 2] && answer.callers == [3u64, 5, 7] && answer.tests == [6u64, 7]
+    // Potential tests never prove that one reaches a declaration.
+    let unknown = deliver(0, .None, calls(), 256, true, std.u64.MAX, mut checks)?
+    assert unknown.callers == [3u64, 5, 7] && unknown.tests.len() == 0
 }
 
 test "the display limit cuts each list without cutting the walk" {
     // Three distinct callers fit a limit of three despite their duplicates.
     let checks = 0u64
-    let fits = deliver(false, [0, 1, 2], calls(), anchored(8), 3, std.u64.MAX, mut checks)
-    assert fits.status == 1 && !fits.limited && same(fits.callers, [4, 6, 8])
-    let cut = deliver(false, [0, 1, 2], calls(), anchored(8), 1, std.u64.MAX, mut checks)
-    assert cut.status == 1 && cut.limited
-    assert same(cut.symbols, [1]) && same(cut.callers, [4]) && same(cut.tests, [7])
+    let fits = deliver(0, .None, calls(), 3, false, std.u64.MAX, mut checks)?
+    assert !fits.limited && fits.callers == [3u64, 5, 7]
+    let cut = deliver(0, .None, calls(), 1, false, std.u64.MAX, mut checks)?
+    assert cut.limited && cut.symbols == [0u64] && cut.callers == [3u64] && cut.tests == [6u64]
     // Seed 2 is past the symbol limit, yet its caller still decides the list.
-    let hidden = deliver(false, [0, 2], [call(7, 2)], anchored(8), 1, std.u64.MAX, mut checks)
-    assert hidden.status == 1 && hidden.limited
-    assert same(hidden.symbols, [1]) && same(hidden.callers, [8]) && same(hidden.tests, [8])
+    let hidden = deliver(0, .None, [call(7, 2)], 1, false, std.u64.MAX, mut checks)?
+    assert hidden.limited && hidden.symbols == [0u64] && hidden.callers == [7u64] && hidden.tests == [7u64]
 }
 
 test "empty files, missing names and unique names choose whether to walk" {
     let checks = 0u64
-    let empty = deliver(false, [], calls(), anchored(8), 256, std.u64.MAX, mut checks)
-    assert empty.status == 1 && empty.selection == 1 && empty.symbols.len() == 0 && empty.callers.len() == 0
-    let missing = deliver(true, [], calls(), anchored(8), 256, std.u64.MAX, mut checks)
-    assert missing.status == 1 && missing.selection == 3 && missing.callers.len() == 0
-    let unique = deliver(true, [2], calls(), anchored(8), 256, std.u64.MAX, mut checks)
-    assert unique.status == 1 && unique.selection == 4
-    assert same(unique.callers, [8]) && same(unique.tests, [8])
+    let empty = deliver(2, .None, calls(), 256, false, std.u64.MAX, mut checks)?
+    assert empty.selection == "file" && empty.symbols.len() == 0 && empty.callers.len() == 0
+    let missing = deliver(0, .Some(b"zz"), calls(), 256, false, std.u64.MAX, mut checks)?
+    assert missing.selection == "symbol_not_found" && missing.callers.len() == 0
+    let unique = deliver(0, .Some(b"c"), calls(), 256, false, std.u64.MAX, mut checks)?
+    assert unique.selection == "symbol" && unique.callers == [7u64] && unique.tests == [7u64]
 }
 
 test "interruption at any projection, walk or listing check delivers nothing" {
     let total = 0u64
-    let full = deliver(false, [0, 1, 2], calls(), anchored(8), 256, std.u64.MAX, mut total)
-    assert full.status == 1 && total > 0
+    let full = deliver(0, .None, calls(), 256, false, std.u64.MAX, mut total)?
+    assert full.selection == "file" && total > 0
     for allowed in 0..total {
         let checks = 0u64
-        let answer = deliver(false, [0, 1, 2], calls(), anchored(8), 256, allowed, mut checks)
-        assert answer.status == 0 && answer.deliveries == 0
+        assert deliver(0, .None, calls(), 256, false, allowed, mut checks)?.selection == ""
     }
-}
-
-test "invalid views, broken endpoints and unanchored callers preserve rejection" {
-    let checks = 0u64
-    let invalid = run_impact(false, [0], [call(1, 0)], [], anchored(2), [], 256,
-        { a, b => by_display(a, b) }, { => 1 }, { _, _, _, _, _ => 1 })
-    assert invalid == 4
-    let outside = deliver(false, [0], [call(8, 0)], anchored(8), 256, std.u64.MAX, mut checks)
-    assert outside.status == 2 && outside.deliveries == 0
-    let anchors = anchored(8)
-    anchors[5] = Anchor { file_slot: 0, start: 0, end: 0, site_slot: 0, after_last: 0 }
-    let unanchored = deliver(false, [0], calls(), anchors, 256, std.u64.MAX, mut checks)
-    assert unanchored.status == 3 && unanchored.deliveries == 0
 }
 
 test "impact includes a test that is itself a seed and sorts it with reaching tests" {
     let checks = 0u64
-    let answer = deliver(true, [7], [call(6, 7), call(7, 6)], anchored(8), 2, std.u64.MAX, mut checks)
-    assert answer.status == 1 && !answer.limited
-    assert same(answer.tests, [7, 8]) && same(answer.callers, [7])
-    let cut = deliver(true, [7], [call(6, 7), call(7, 6)], anchored(8), 1, std.u64.MAX, mut checks)
-    assert cut.status == 1 && cut.limited && same(cut.tests, [7])
+    let answer = deliver(1, .Some(b"h"), [call(6, 7), call(7, 6)], 2, false, std.u64.MAX, mut checks)?
+    assert !answer.limited && answer.tests == [6u64, 7] && answer.callers == [6u64]
+    let cut = deliver(1, .Some(b"h"), [call(6, 7), call(7, 6)], 1, false, std.u64.MAX, mut checks)?
+    assert cut.limited && cut.tests == [6u64]
 }
 
-test "labels order by file, then name bytes, then line" {
-    provide { std.Unsafe } {
-        let text = c"abab"
-        let at = text.as_ptr()
-        let anchors = [sited(2); 3]
-        let labels = [SymbolLabel { simple: ReportText { address: at, length: 1 },
-            qualified: absent_text(), kind: absent_text(), start: 8, test_callback: false }; 3]
-        labels[1].simple.length = 2
-        labels[1].start = 4
-        labels[2].simple.address = at + 1
-        assert display_order(1, 2, labels, anchors) == .Less && display_order(2, 1, labels, anchors) == .Greater
-        assert display_order(3, 2, labels, anchors) == .Greater
-        // Equal names at different addresses fall back to the line.
-        labels[2] = SymbolLabel { simple: ReportText { address: at + 2, length: 2 }, ..labels[1] }
-        assert display_order(2, 3, labels, anchors) == .Equal
-        labels[2].start = 5
-        assert display_order(2, 3, labels, anchors) == .Less && display_order(3, 2, labels, anchors) == .Greater
-        // The file decides before the name.
-        anchors[1].file_slot = 1
-        assert display_order(2, 1, labels, anchors) == .Less && display_order(1, 2, labels, anchors) == .Greater
+test "declarations display by file, then name bytes, then line" {
+    let first = sample_file("a.rs", "rust")
+    add_symbol(mut first, "b", "function", 9, 1)
+    let second = sample_file("b.rs", "rust")
+    for name in ["a", "ab", "b", "ab"] { add_symbol(mut second, name, "function", 4, 1) }
+    second.symbols[0].start_line = 8
+    second.symbols[3].start_line = 6
+    let sample = sample_generation([move first, move second], [])
+    defer release_sample(move sample)
+    let index = empty_index()
+    index.anchors = [sample_anchor(0), sample_anchor(1), sample_anchor(1), sample_anchor(1), sample_anchor(1)]
+    let view = sealed_view(sample.generation, index)
+    let rows = [display_row(view, 0), display_row(view, 1), display_row(view, 2), display_row(view, 3), display_row(view, 4)]
+    let ordered = [0u64, 1, 2, 4, 3]
+    for a in 0..5u64 {
+        for b in 0..5u64 { assert display_order(view, rows[ordered[a]], rows[ordered[b]]) == a.cmp(b) }
     }
+    let same = rows[2]
+    same.id = 4
+    assert display_order(view, rows[2], same) == .Equal
 }
 
-test "a long reversed file lists its first declarations in display order" {
-    let seeds = Vec.new<u32>()
-    for i in 0u32..300 { seeds.push(299 - i) }
-    let listed = Vec.new<u64>()
-    let limited = false
-    let status = run_impact(true, seeds, [], [], anchored(300), [], 256, { a, b => a.cmp(b) }, { => 1 },
-        { _, cut, symbols, _, _ =>
-            listed = copy_rows(symbols)
-            limited = cut
-            1
-        })
-    assert status == 1 && limited && listed == ordinal_range(1, 257)
+// 300 declarations of one file arrive in reverse order, past a limit of 256.
+test "a crowded file lists its first declarations and says that it was cut" {
+    let file = sample_file("a.rs", "rust")
+    for i in 0..300 { add_symbol(mut file, "f", "function", (299 - i).to_u32() % 64, 1) }
+    for i in 0..300 { file.symbols[i].start_line = (299 - i).to_u32() }
+    let sample = sample_generation([move file], [])
+    defer release_sample(move sample)
+    let index = empty_index()
+    index.anchors = Vec.filled(300, sample_anchor(0))
+    index.tests = Vec.filled(5, 0u64)
+    for id in 0..300u32 { index.declarations.push(Declaration { id, file: 0, start: 299 - id, span: 1 }) }
+    let view = sealed_view(sample.generation, index)
+    let lists = answer_impact(view, QueryWindow { name: .None, file: 0, line: 0, restricted: false }, IMPACT_LIMIT, { => true })?
+    assert lists.symbols.limited && lists.symbols.rows.len() == 256
+    assert lists.symbols.rows[0].line == 0 && lists.symbols.rows[255].line == 255
 }

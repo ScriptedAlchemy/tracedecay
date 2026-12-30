@@ -23,43 +23,37 @@ priv struct AccountNames {
     groups: Map<u64, u64>
 }
 
-priv fn group_accounts(mut ids: [u64], anchors: [Anchor], labels: [SymbolLabel]) -> Option<AccountNames>
-needs { std.Unsafe } {
-    ids.sort_by { a, b => path_order(build_key(labels[a].simple), build_key(labels[b].simple)) }
-    let names = Vec.new<AccountName>()
-    let words = Vec.new<u8>()
-    let ends = Vec.new<u64>()
-    let homes = Vec.new<AccountHome>()
-    let groups = Map.new<u64, u64>()
-    let previous = absent_text()
-    for id in ids {
-        if groups.contains(id) { return .None }
-        let label = labels[id]
-        let callable = account_callable(label.kind)
-        if names.len() == 0 || !same_build_text(previous, label.simple) {
-            names.push(AccountName { callable, home: false })
-            let bytes = std.ffi.Ptr.from_raw<u8>(label.simple.address)
-            for at in 0..label.simple.length { words.push(bytes.read_at(at)) }
-            ends.push(words.len())
-            previous = label.simple
-        } else if !callable {
-            names[names.len() - 1].callable = false
-        }
-        groups.insert(id, names.len())
-        homes.push(AccountHome { file: anchors[id].file_slot.to_u64(), name: names.len() - 1 })
-    }
-    homes.sort_by { a, b => a.file.cmp(b.file) }
-    .Some(AccountNames { names: move names, words: move words, ends: move ends, homes: move homes, groups: move groups })
+priv fn symbol_name(view: SealedView, id: u64) -> Vec<u8> {
+    let at = view.symbols[id]
+    Shared.with(view.records[at.file.to_u64()], { file => std.slice.to_vec(fact_bytes(file.text, file.symbols[at.row.to_u64()].name)) })
 }
 
-// The host lends sealed strings by address for the whole query.
-priv fn compare_text(text: ReportText, word: [u8]) -> Ordering needs { std.Unsafe } {
-    let bytes = std.ffi.Ptr.from_raw<u8>(text.address)
-    for i in 0..std.num.min(text.length, word.len()) {
-        let byte = bytes.read_at(i)
-        if byte != word[i] { return byte.cmp(word[i]) }
+priv struct AccountTarget { id: u64, name: Vec<u8> }
+
+priv fn group_accounts(ids: [u64], view: SealedView) -> Option<AccountNames> {
+    let targets = Vec.new<AccountTarget>()
+    for id in ids { targets.push(AccountTarget { id, name: symbol_name(view, id) }) }
+    targets.sort_by { a, b => std.bytes.cmp(a.name, b.name) }
+    let table = AccountNames { names: [], words: [], ends: [], homes: [], groups: Map.new() }
+    for i in 0..targets.len() {
+        let id = targets[i].id
+        if table.groups.contains(id) { return .None }
+        let at = view.symbols[id]
+        let callable = Shared.with(view.records[at.file.to_u64()], { file =>
+            account_callable(fact_bytes(file.text, file.symbols[at.row.to_u64()].kind))
+        })
+        if i == 0 || !std.bytes.eq(targets[i - 1].name, targets[i].name) {
+            table.names.push(AccountName { callable, home: false })
+            table.words.push_bytes(targets[i].name)
+            table.ends.push(table.words.len())
+        } else if !callable {
+            table.names[table.names.len() - 1].callable = false
+        }
+        table.groups.insert(id, table.names.len())
+        table.homes.push(AccountHome { file: view.anchors[id].file.to_u64() + 1, name: table.names.len() - 1 })
     }
-    text.length.cmp(word.len())
+    table.homes.sort_by { a, b => a.file.cmp(b.file) }
+    .Some(move table)
 }
 
 // The spelling at a zero-based place in the packed list.
@@ -68,14 +62,16 @@ priv fn group_word(words: [u8], ends: [u64], at: u64) -> [u8] {
 }
 
 // The one-based group with this spelling, or zero for a name not followed.
-priv fn account_group(words: [u8], ends: [u64], text: ReportText) -> u64 needs { std.Unsafe } {
+priv fn account_group(words: [u8], ends: [u64], text: [u8]) -> u64 {
     let low = 0u64
     let high = ends.len()
     while low < high {
         let middle = low + (high - low) / 2
-        let order = compare_text(text, group_word(words, ends, middle))
-        if order == .Equal { return middle + 1 }
-        if order == .Less { high = middle } else { low = middle + 1 }
+        match std.bytes.cmp(text, group_word(words, ends, middle)) {
+            .Equal => return middle + 1,
+            .Less => high = middle,
+            .Greater => low = middle + 1,
+        }
     }
     0
 }
@@ -90,17 +86,17 @@ priv fn set_account_homes(mut names: Vec<AccountName>, homes: [AccountHome], fil
     }
 }
 
-priv fn account_searchable(name: ReportText) -> bool needs { std.Unsafe } {
-    if name.length == 0 { return false }
-    let bytes = std.ffi.Ptr.from_raw<u8>(name.address)
-    for i in 0..name.length {
-        let b = bytes.read_at(i)
-        if b >= 128 || !text_part(b, true) || (i == 0 && b >= 48 && b <= 57) { return false }
+priv fn account_searchable(name: [u8]) -> bool {
+    if name.is_empty() || (name[0] >= 48 && name[0] <= 57) { return false }
+    for byte in name {
+        if byte >= 128 || !text_part(byte, true) { return false }
     }
     true
 }
 
-priv fn account_callable(kind: ReportText) -> bool needs { std.Unsafe } {
-    let word = copy_report_span(kind).to_str() ?? ""
-    word.contains("function") || word.contains("method")
+priv fn account_callable(kind: [u8]) -> bool {
+    for word in ["function", "method"] {
+        if std.bytes.find(kind, 0, kind.len(), word) < kind.len() { return true }
+    }
+    false
 }

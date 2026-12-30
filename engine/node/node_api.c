@@ -12,6 +12,7 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <pthread.h>
 #endif
 
 TdNodeApi td_node_api;
@@ -85,8 +86,16 @@ static napi_status answer_element(napi_env env, napi_value list, uint64_t index,
   return td_node_api.napi_set_element(env, list, (uint32_t)index, value);
 }
 
+static napi_status answer_failure(napi_env env, const char *code, size_t code_length, const char *message,
+                                  size_t message_length, napi_value *out) {
+  napi_value name, reason;
+  napi_status status = answer_text(env, code, code_length, &name);
+  if (status == napi_ok) status = answer_text(env, message, message_length, &reason);
+  return status == napi_ok ? td_node_api.napi_create_error(env, name, reason, out) : status;
+}
+
 // These match NodeValues and AnswerValues in the engine, which calls them on
-// the owning JS thread. Initialized once by td_node_load.
+// the owning JS thread. Filled once, by the first registration.
 static struct {
   __typeof__(napi_create_object) *object;
   __typeof__(napi_create_array_with_length) *array;
@@ -104,13 +113,13 @@ static struct {
   __typeof__(napi_open_handle_scope) *open;
   __typeof__(napi_close_handle_scope) *close;
   __typeof__(td_node_typed_array) *words;
+  __typeof__(answer_failure) *failure;
 } answers;
 
 const void *td_node_values(void) { return &values; }
 const void *td_answer_values(void) { return &answers; }
 
-// Must finish once in the process before rank_host_register or td_node_queue.
-bool td_node_load(void) {
+static bool load_functions(void) {
   TdNodeApi loaded = {0};
 #define RESOLVE(name) \
   if (!(loaded.name = (__typeof__(name) *)resolve(#name))) return false;
@@ -130,7 +139,39 @@ bool td_node_load(void) {
   answers.open = loaded.napi_open_handle_scope;
   answers.close = loaded.napi_close_handle_scope;
   answers.words = td_node_typed_array;
+  answers.failure = answer_failure;
   return true;
+}
+
+// Every environment that loads the addon shares the tables above, and worker
+// threads can load it at the same time.
+static bool loaded_functions;
+#ifdef _WIN32
+static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+  (void)once, (void)parameter, (void)context;
+  loaded_functions = load_functions();
+  return TRUE;
+}
+#else
+static void load_once(void) { loaded_functions = load_functions(); }
+#endif
+
+napi_value td_node_register(napi_env env, napi_value exports) {
+#ifdef _WIN32
+  static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+  InitOnceExecuteOnce(&once, load_once, NULL, NULL);
+#else
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, load_once);
+#endif
+  // Without the functions there is no way to report why.
+  if (!loaded_functions) return NULL;
+  TdFailure failure = {0};
+  if (!engine_host_register(env, exports)) td_fail(&failure, TD_GENERIC, "cannot register CodeEngine");
+  else if (!words_host_register(env, exports)) td_fail(&failure, TD_GENERIC, "cannot register word classes");
+  else if (!rank_host_register(env, exports)) td_fail(&failure, TD_GENERIC, "cannot register rankBatch");
+  else return exports;
+  return td_throw(env, &failure);
 }
 
 uint32_t td_node_load_byte(uint64_t address) { return atomic_load((_Atomic uint8_t *)address); }

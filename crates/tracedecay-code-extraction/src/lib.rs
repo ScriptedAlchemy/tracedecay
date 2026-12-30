@@ -170,7 +170,6 @@ impl Language {
 
 unsafe extern "C" {
     fn td_parser_language(ordinal: u32, text: *mut u8, text_len: usize) -> usize;
-    fn td_ts_test_signature(signature: *const u8, len: usize) -> u32;
 }
 
 struct LanguageRow {
@@ -219,9 +218,4 @@ impl LanguageRegistry {
             .flat_map(|row| row.extensions.iter().map(String::as_str))
             .collect()
     }
-}
-
-pub fn is_test_framework_call_signature(signature: &str) -> bool {
-    // SAFETY: Blood borrows the signature only for this call.
-    unsafe { td_ts_test_signature(signature.as_ptr(), signature.len()) == 1 }
 }

@@ -58,16 +58,16 @@ priv fn correct(state: u64) -> bool {
             evidence.push(id)
         }
     }
-    let .Some(rows) = index_rows(keys, { => 1 }) else { return false }
+    let .Some(rows) = index_rows(keys, { => true }) else { return false }
     for depth in 0..4 {
         let seen = Map.new<u64, Discovery>()
         let status = traverse(seeds, depth.to_u32(), 3, std.u64.MAX, rows.base, rows.offsets, mut rows.ids,
-            { mut _row => 1 },
+            { mut _row, _ => 1 },
             { id, mut edge =>
                 edge[0] = targets[id]
                 edge[1] = id
                 3
-            }, { => 1 }, mut seen)
+            }, { => true }, mut seen)
         if status != 1 { return false }
         for i in 0..3 {
             let actual = match seen.lookup(i * 2) {
@@ -109,7 +109,7 @@ test "all three-node graphs and seed subsets preserve shortest first predecessor
 test "construction preserves evidence order within interleaved rows" {
     let offsets = [0u64; 5]
     let ids = [0u64; 4]
-    let status = construct([42, 40, 42, 42], 40, mut offsets, mut ids, { => 1 })
+    let status = construct([42, 40, 42, 42], 40, mut offsets, mut ids, { => true })
     assert status == 1
     assert offsets[0] == 0 && offsets[1] == 1 && offsets[2] == 1
     assert offsets[3] == 4 && offsets[4] == 4
@@ -121,14 +121,14 @@ test "discovery skips excluded evidence, stops at a target, and enforces the bud
         let seen = Map.new<u64, Discovery>()
         let ids = [0u64, 1, 2]
         let status = traverse([0, 0], 2, limit, 1, 0, [0, 3], mut ids,
-            { mut _row => 1 },
+            { mut _row, _ => 1 },
             { position, mut edge =>
                 if position == 0 { return 2 }
                 if position != 1 { return 0 }
                 edge[0] = 1
                 edge[1] = 9
                 3
-            }, { => 1 }, mut seen)
+            }, { => true }, mut seen)
         if limit == 1 {
             assert status == 2 && seen.len() == 1
         } else {
@@ -144,38 +144,38 @@ test "discovery skips excluded evidence, stops at a target, and enforces the bud
 test "an interrupted row cannot report a completed traversal" {
     let seen = Map.new<u64, Discovery>()
     let ids = [0u64; 1]
-    assert traverse([0], 1, 3, 2, 0, [0, 1], mut ids, { mut _row => 1 },
-        { _, mut _edge => 0 }, { => 1 }, mut seen) == 0
+    assert traverse([0], 1, 3, 2, 0, [0, 1], mut ids, { mut _row, _ => 1 },
+        { _, mut _edge => 0 }, { => true }, mut seen) == 0
 }
 
 test "construction refuses invalid rows, mismatched storage and cancellation during scatter" {
     let offsets = [0u64; 3]
     let ids = [0u64; 2]
-    assert construct([4, 5], 5, mut offsets, mut ids, { => 1 }) == 0
-    assert construct([5, 7], 5, mut offsets, mut ids, { => 1 }) == 0
-    assert construct([5], 5, mut offsets, mut ids, { => 1 }) == 0
+    assert construct([4, 5], 5, mut offsets, mut ids, { => true }) == 0
+    assert construct([5, 7], 5, mut offsets, mut ids, { => true }) == 0
+    assert construct([5], 5, mut offsets, mut ids, { => true }) == 0
     let checks: u32 = 0
     assert construct([5, 6], 5, mut offsets, mut ids, { =>
         checks += 1
-        if checks == 3 { 0 } else { 1 }
+        checks != 3
     }) == 0
     assert checks == 3
 }
 
 test "owned adjacency handles empty, shifted and interrupted inputs" {
-    let .Some(empty) = index_rows([], { => 1 }) else {
+    let .Some(empty) = index_rows([], { => true }) else {
         assert false
         return
     }
     assert empty.ids.len() == 0 && empty.offsets.len() == 1 && empty.offsets[0] == 0
-    let .Some(rows) = index_rows([105u64, 103, 105], { => 1 }) else {
+    let .Some(rows) = index_rows([105u64, 103, 105], { => true }) else {
         assert false
         return
     }
     assert rows.base == 103 && rows.offsets.len() == 4
     assert rows.offsets[0] == 0 && rows.offsets[1] == 1 && rows.offsets[2] == 1 && rows.offsets[3] == 3
     assert rows.ids[0] == 1 && rows.ids[1] == 0 && rows.ids[2] == 2
-    assert index_rows([1u64], { => 0 }) is .None
+    assert index_rows([1u64], { => false }) is .None
 }
 
 test "a high fan-in row observes cancellation before visiting all callers" {
@@ -186,7 +186,7 @@ test "a high fan-in row observes cancellation before visiting all callers" {
         let visited = 0u64
         let checks = 0u64
         let status = traverse([0], 1, std.u64.MAX, std.u64.MAX, 0, [0, 4096], mut ids,
-            { mut _row => 1 },
+            { mut _row, _ => 1 },
             { _, mut evidence =>
                 visited += 1
                 evidence[0] = visited
@@ -194,7 +194,7 @@ test "a high fan-in row observes cancellation before visiting all callers" {
                 3
             }, { =>
                 checks += 1
-                if checks > allowed { 0 } else { 1 }
+                checks <= allowed
             }, mut seen)
         if status == 0 && visited > 0 && visited < ids.len() { interrupted = true }
     }

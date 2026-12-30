@@ -1,0 +1,107 @@
+namespace engine
+
+// A generation written by hand with the roster it was built from. Every source
+// is 64 lines of ten bytes. Files and symbols keep the order they are given in,
+// so symbols count through the first file and then the next.
+priv linear struct Sample {
+    generation: StoredGeneration
+    sources: Vec<Shared<SourceFile>>
+}
+
+priv const SAMPLE_LINE: str = "fn code()\n"
+
+priv fn sample_file(path: str, language: str) -> StoredFile {
+    let file = empty_file()
+    file.path = fact_text(mut file.text, path)
+    file.occurrence = fact_text(mut file.text, "file:$path")
+    file.digest = fact_text(mut file.text, "sha256:$path")
+    file.language = fact_text(mut file.text, language)
+    file
+}
+
+// One declaration that covers `span` whole lines from a zero-based line.
+priv fn add_symbol(mut file: StoredFile, name: str, kind: str, line: u32, span: u32) {
+    let path = std.text.from_utf8_slice(fact_bytes(file.text, file.path)) ?? ""
+    let start = line.to_u64() * 10
+    file.symbols.push(StoredSymbol {
+        occurrence: fact_text(mut file.text, "symbol:$path:$name"), identity: fact_text(mut file.text, "identity:$name"),
+        qualified: fact_text(mut file.text, "$path::$name"), name: fact_text(mut file.text, name),
+        kind: fact_text(mut file.text, kind), visibility: fact_text(mut file.text, "public"), signature: .None,
+        line_span: span, start_line: line, async_fn: false, start, end: start + span.to_u64() * 10 - 1,
+    })
+}
+
+priv fn add_reference(mut file: StoredFile, from: u32, name: str, kind: u64, start: u64) {
+    file.references.push(StoredReference { from, name: fact_text(mut file.text, name), kind, start,
+        end: start + name.len(), unmodeled: 0, arguments: .None, ambiguous: false })
+}
+
+priv fn add_import(mut file: StoredFile, specifier: str, name: str, start: u64) {
+    let none = FactText { at: 0, len: 0 }
+    file.imports.push(StoredImport { specifier: fact_text(mut file.text, specifier),
+        imported: .Some(fact_text(mut file.text, name)), local: .Some(fact_text(mut file.text, name)), scope: none,
+        restriction: 0, space: 0, public: false, glob: false, relative: true, start, end: start + name.len() })
+}
+
+priv fn sample_anchor(file: u32) -> Anchor { Anchor { file, start: 0, end: 0, site_slot: 0, after_last: 0 } }
+
+priv fn sample_edge(from: u32, to: u32, kind: u64) -> StoredEdge {
+    StoredEdge { from, to, kind, authority: 2, start: 5, end: 9 }
+}
+
+priv fn judged_edge(from: u64, to: u64, kind: u64, authority: u32) -> StoredEdge {
+    StoredEdge { from: from.to_u32(), to: to.to_u32(), kind, authority, start: 5, end: 9 }
+}
+
+priv fn sample_source(path: str, language: str, occurrence: str, statements: [ModuleSpan]) -> SourceFile {
+    let text = Vec.new<u8>()
+    for _ in 0..64 { text.push_str(SAMPLE_LINE) }
+    SourceFile { path: std.bytes.of_str(path), text: move text, digest: std.bytes.of_str("sha256:$path"),
+        occurrence: std.bytes.of_str(occurrence), language: std.bytes.of_str(language),
+        statements: std.slice.to_vec(statements) }
+}
+
+priv fn sample_generation(move files: Vec<StoredFile>, edges: [StoredEdge]) -> Sample {
+    imported_sample(move files, edges, [])
+}
+
+// Every source has the same import statements.
+priv fn imported_sample(move files: Vec<StoredFile>, edges: [StoredEdge], statements: [ModuleSpan]) -> Sample {
+    let generation = empty_generation("generation:1")
+    let sources = Vec.new_linear<Shared<SourceFile>>()
+    for i in 0..files.len() {
+        let path = std.text.from_utf8_slice(fact_bytes(files[i].text, files[i].path)) ?? ""
+        let language = std.text.from_utf8_slice(fact_bytes(files[i].text, files[i].language)) ?? ""
+        sources.push_linear(Shared.new(sample_source(path, language, "file:$path", statements)))
+        for row in 0..files[i].symbols.len() { generation.symbols.push(FileRow { file: i.to_u32(), row: row.to_u32() }) }
+        for row in 0..files[i].imports.len() { generation.imports.push(FileRow { file: i.to_u32(), row: row.to_u32() }) }
+    }
+    for edge in edges { generation.edges.push(edge) }
+    generation.edges.sort_by { a, b => if a.from != b.from { a.from.cmp(b.from) } else { a.to.cmp(b.to) } }
+    for file in move files { generation.files.push_linear(Shared.new(move file)) }
+    Sample { generation: move generation, sources: move sources }
+}
+
+priv fn seal_sample(sample: Sample, ranks: [u32], check: () -> bool) -> SealedIndex fails { SealError } {
+    provide { std.sys.Stdio.Null } { seal_index(sample.generation, sample.sources.view_linear(), ranks, 0, check)? }
+}
+
+priv fn release_sample(move sample: Sample) {
+    let Sample { generation, sources } = move sample
+    release_generation(move generation)
+    std.Vec.drain_with(move sources, { move file => Shared.release(move file) })
+}
+
+test "file entries hide files without a record" {
+    let files = [FileEntry { rank: 0, record: 0 }, FileEntry { rank: 0, record: 1 }]
+    assert !file_shown(files, 0) && file_shown(files, 1) && !file_shown(files, 2)
+}
+
+test "name limits count UTF-16 units at every encoded width" {
+    let accented = [0xc3u8, 0xa9, 0xc3, 0xa9, 0xc3, 0xa9]
+    assert units_fit(accented, 3) && !units_fit(accented, 2)
+    let wide = [0xe8u8, 0xb3, 0x87, 0xe6, 0x96, 0x99]
+    assert units_fit(wide, 2) && !units_fit(wide, 1)
+    let paired = [0xf0u8, 0x9f, 0x98, 0x80, 97]
+    assert units_fit(paired, 3) && !units_fit(paired, 2)
+}

@@ -1,12 +1,10 @@
 namespace engine
 
-// The evidence one query may follow. Node keys are even for symbols and odd
-// for files.
+// The evidence that one query may follow. Node keys are even for symbols and
+// odd for files.
 priv struct QueryGraph {
     selected: Vec<u32>
     imports: Vec<ImportLink>
-    // The sealed row behind each link, by ordinal.
-    sealed: Vec<ImportRecord>
     // The seed in its file. The walk never follows it.
     member: Option<GraphEdge>
     incoming: bool
@@ -14,105 +12,149 @@ priv struct QueryGraph {
     open_import: bool
 }
 
-priv const FOLLOW_CALLS: u32 = 1
-priv const FOLLOW_DEPENDENCIES: u32 = 2
-priv const FOLLOW_REFERENCES: u32 = 3
-
-@derive(Copy)
-priv struct GraphPlan {
-    follow: u32
-    incoming: bool
-    // Keep to the seed's own edges.
-    near: bool
-    imports: bool
-    modules: bool
+priv fn import_row(view: SealedView, ordinal: u64) -> StoredImport {
+    let at = view.imports[ordinal]
+    Shared.with(view.records[at.file.to_u64()], { file => file.imports[at.row.to_u64()] })
 }
 
-priv fn admitted_slot(files: [FileEntry], slot: u64) -> u64 {
-    if slot != 0 && files[slot - 1].admitted == 1 { slot } else { 0 }
+// Where every import of the generation leads.
+priv fn view_targets(view: SealedView, check: () -> bool) -> Option<Vec<ImportTarget>> {
+    if view.imports.is_empty() { return .Some([]) }
+    import_targets(view.records, view.symbols, view.imports, { _ => check() })
 }
 
-priv fn join_graph_imports(view: SealedView, modules: bool, mut graph: QueryGraph)
-needs { RecordCalls, std.Unsafe } fails { Stop } {
-    if view.imports == 0 { return }
-    let facts = Vec.with_capacity<ImportFact>(view.imports)
-    while facts.len() < view.imports {
-        keep_alive(view.records)?
-        let end = std.num.min(facts.len() + RECORD_PAGE, view.imports)
-        for row in lend_imports(view.records, ordinal_range(facts.len(), end))? {
-            facts.push(ImportFact {
-                source: admitted_slot(view.files, row.file), file: admitted_slot(view.files, row.target_file),
-                symbol: row.symbol, start: if row.statement { row.statement_start } else { 0 },
-                units: text_units(row.name), module_units: text_units(row.specifier),
-                statement: row.statement, public_binding: row.public_binding, type_only: row.type_only,
-                binding: false, module: false, forwards: false, show_module: false,
-            })
-            if row.target_path.address == 0 { graph.open_import = true }
-            graph.sealed.push(row)
-        }
+// The statement to show for a checked import. A side effect binds no name, so
+// in the TypeScript family its own span already covers the whole statement.
+priv fn shown_statement(around: Option<ModuleSpan>, language: [u8], import: StoredImport) -> Option<ModuleSpan> {
+    if around.is_some() || import.space != 2 { return around }
+    for script in ["typescript", "tsx", "javascript", "astro", "svelte"] {
+        if std.bytes.eq(language, script) { return .Some(ModuleSpan { start: import.start, end: import.end }) }
     }
-    if !join_imports(mut facts, view.anchors, modules, { => alive(view.records) }) { fail .Refused }
-    let .Some(links) = import_links(facts, { => alive(view.records) }) else { fail .Refused }
+    .None
+}
+
+priv fn import_shown(view: SealedView, ordinal: u64, target: ImportTarget) -> Option<ModuleSpan> {
+    if !target.checked { return .None }
+    let at = view.imports[ordinal]
+    Shared.with(view.records[at.file.to_u64()], { file =>
+        shown_statement(view.statements[ordinal], fact_bytes(file.text, file.language), file.imports[at.row.to_u64()])
+    })
+}
+
+priv fn import_fact(view: SealedView, ordinal: u64, target: ImportTarget) -> ImportFact {
+    let at = view.imports[ordinal]
+    let statement = import_shown(view, ordinal, target)
+    let file: Option<u32> = .None
+    if target.file is .Some(record) {
+        let place = view.places[record.to_u64()]
+        if file_shown(view.files, place.to_u64()) { file = .Some(place) }
+    }
+    let start: Option<u64> = .None
+    if statement is .Some(span) { start = .Some(span.start) }
+    Shared.with(view.records[at.file.to_u64()], { record =>
+        let row = record.imports[at.row.to_u64()]
+        let name = optional_bytes(record.text, row.imported)
+        ImportFact {
+            source: view.places[at.file.to_u64()], file, symbol: target.symbol, statement: start,
+            public_binding: row.public, type_only: row.space == 1,
+            named: !name.is_empty() && units_fit(name, NAME_UNITS),
+            module_named: units_fit(fact_bytes(record.text, row.specifier), NAME_UNITS),
+        }
+    })
+}
+
+priv fn join_graph_imports(view: SealedView, modules: bool, mut graph: QueryGraph, check: () -> bool) fails { Stop } {
+    let .Some(targets) = view_targets(view, check) else { fail .Refused }
+    let facts = Vec.with_capacity<ImportFact>(targets.len())
+    for i in 0..targets.len() {
+        if i % 1024 == 0 && !check() { fail .Refused }
+        if targets[i].file.is_none() { graph.open_import = true }
+        facts.push(import_fact(view, i, targets[i]))
+    }
+    let .Some(links) = import_links(facts, view.anchors, modules, check) else { fail .Refused }
     graph.imports = move links
 }
 
 // `seed` is the symbol that a near view or a reference view belongs to.
-priv fn open_graph(view: SealedView, plan: GraphPlan, seed: u64) -> QueryGraph
-needs { RecordCalls, std.Unsafe } fails { Stop, GraphFault } {
-    let scope = GraphView {
-        near: if plan.near { seed + 1 } else { 0 },
-        reference: if plan.follow == FOLLOW_REFERENCES { seed + 1 } else { 0 },
-        kind: plan.follow, incoming: plan.incoming, anchored: true,
+priv fn open_graph(view: SealedView, plan: GraphPlan, seed: u64, check: () -> bool) -> QueryGraph fails { Stop } {
+    let .Some(selected) = select_relations(plan, seed, view.edges, view.anchors, check) else { fail .Refused }
+    let member: Option<GraphEdge> = .None
+    if selected.member is .Some(file) {
+        member = .Some(GraphEdge { source: file.to_u64() * 2 + 1, target: seed * 2, evidence: MEMBER_EVIDENCE, ordinal: 0,
+            start: 0, name: .None })
     }
-    let found = select_relations(scope, view.pairs, view.classes, view.anchors, { => alive(view.records) })?
-    let member = if found.member_file == 0 { Option<GraphEdge>.None } else {
-        Option<GraphEdge>.Some(GraphEdge { source: (found.member_file - 1) * 2 + 1, target: seed * 2,
-            evidence: MEMBER_EVIDENCE, ordinal: 0, start: 0, name: absent_text() })
+    let graph = QueryGraph { selected: move selected.ids, imports: [], member, incoming: plan.incoming,
+        dependencies: plan.follow != FOLLOW_CALLS, open_import: false,
     }
-    let graph = QueryGraph { selected: move found.relations, imports: [], sealed: [], member,
-        incoming: plan.incoming, dependencies: plan.follow != FOLLOW_CALLS, open_import: false }
-    if plan.imports { join_graph_imports(view, plan.modules, mut graph)? }
+    if plan.imports { join_graph_imports(view, plan.modules, mut graph, check)? }
     graph
 }
 
-priv fn graph_rows(view: SealedView, graph: QueryGraph) -> Adjacency needs { RecordCalls } fails { Stop } {
-    let .Some(rows) = relation_rows(graph.incoming, view.pairs, graph.selected, graph.imports,
-        { => alive(view.records) }) else { fail .Refused }
+priv fn graph_rows(view: SealedView, graph: QueryGraph, check: () -> bool) -> Adjacency fails { Stop } {
+    let .Some(rows) = relation_rows(graph.incoming, view.edges, graph.selected, graph.imports, check) else { fail .Refused }
     rows
 }
 
 // The evidence that shares one node, in its current order.
-priv fn node_edges(rows: Adjacency, node: u64) -> [u64] {
+priv fn node_edges(rows: Adjacency, node: u64) -> [u64] from { rows } {
     let span = row_span(node, rows.base, rows.offsets) ?? RowSpan { start: 0, end: 0 }
     rows.ids[span.start..span.end]
 }
 
-// Fill in the ranks, sites and authorities that order one adjacency row.
-priv fn describe_edges(view: SealedView, graph: QueryGraph, mut rows: [EdgeKey])
-needs { RecordCalls } fails { Stop } {
-    let ordinals = Vec.with_capacity<u64>(rows.len())
-    for i in 0..rows.len() {
-        if rows[i].file != 0 { rows[i].rank = view.files[rows[i].file >> 1].rank }
-        if rows[i].imported { rows[i].start = graph.sealed[rows[i].ordinal].start }
-        else { ordinals.push(rows[i].ordinal) }
+priv fn edge_key(id: u64, view: SealedView, graph: QueryGraph) -> EdgeKey {
+    let link = evidence_link(id, view.edges, graph.selected, graph.imports)
+    let node = if graph.incoming { link.source } else { link.target }
+    let file = (file_key(node, view.anchors) >> 1).to_u32()
+    let key = EdgeKey { id, node, file, rank: view.files[file.to_u64()].rank, start: 0, end: 0, authority: 0, imported: false }
+    if id < graph.selected.len() {
+        let edge = view.edges[graph.selected[id].to_u64()]
+        return EdgeKey { start: edge.start, end: edge.end, authority: edge.authority, ..key }
     }
-    let relations = lend_relations(view.records, ordinals)?
-    let at = 0u64
-    for i in 0..rows.len() {
-        if rows[i].imported { continue }
-        rows[i].start = relations[at].start
-        rows[i].end = relations[at].end
-        rows[i].authority = relations[at].authority
-        at += 1
+    // Both are point evidence.
+    let start = import_start(view, graph.imports[id - graph.selected.len()])
+    EdgeKey { start, end: start, imported: true, ..key }
+}
+
+// An importing statement can start before its bindings.
+priv fn import_start(view: SealedView, link: ImportLink) -> u64 {
+    if link.target & 1 != 0 { link.start } else { import_row(view, link.ordinal).start }
+}
+
+// Declarations that share a span compare by qualified name and then by kind.
+priv fn compare_names(view: SealedView, a: u64, b: u64) -> Ordering {
+    let left = view.symbols[a]
+    let right = view.symbols[b]
+    Shared.with(view.records[left.file.to_u64()], { x =>
+        let first = x.symbols[left.row.to_u64()]
+        Shared.with(view.records[right.file.to_u64()], { y =>
+            let second = y.symbols[right.row.to_u64()]
+            let names = std.bytes.cmp(fact_bytes(x.text, first.qualified), fact_bytes(y.text, second.qualified))
+            if names != .Equal { return names }
+            std.bytes.cmp(fact_bytes(x.text, first.kind), fact_bytes(y.text, second.kind))
+        })
+    })
+}
+
+// A refusal leaves the shared row untouched.
+priv fn order_row(mut ids: [u64], view: SealedView, graph: QueryGraph, check: () -> bool) -> bool {
+    if !check() { return false }
+    if ids.len() < 2 { return true }
+    let rows = Vec.with_capacity<EdgeKey>(ids.len())
+    for i in 0..ids.len() {
+        if i % 1024 == 0 && !check() { return false }
+        rows.push(edge_key(ids[i], view, graph))
     }
+    if !order_edges(mut rows, graph.incoming, view.anchors, { a, b => compare_names(view, a, b) }, check) { return false }
+    for i in 0..ids.len() { ids[i] = rows[i].id }
+    true
 }
 
 priv const RELATION_EVIDENCE: u32 = 1
 priv const IMPORT_EVIDENCE: u32 = 2
 priv const MEMBER_EVIDENCE: u32 = 3
 
-// One edge of a graph with what a relation shows of it. The name borrows a
-// sealed row. Relations read their site from the row behind `ordinal`.
+// One edge of a graph with what a relation shows of it. `ordinal` is the
+// sealed relation or import behind it, and an import's record holds the name.
 @derive(Copy)
 priv struct GraphEdge {
     source: u64
@@ -120,19 +162,19 @@ priv struct GraphEdge {
     evidence: u32
     ordinal: u64
     start: u64
-    name: ReportText
+    name: Option<FactText>
 }
 
-priv fn graph_edge(id: u64, pairs: [u64], graph: QueryGraph) -> GraphEdge fails { Stop } {
-    let .Some(link) = evidence_link(id, pairs, graph.selected, graph.imports) else { fail .Refused }
+priv fn graph_edge(id: u64, view: SealedView, graph: QueryGraph) -> GraphEdge {
+    let link = evidence_link(id, view.edges, graph.selected, graph.imports)
     if id < graph.selected.len() {
         return GraphEdge { source: link.source, target: link.target, evidence: RELATION_EVIDENCE,
-            ordinal: graph.selected[id].to_u64(), start: 0, name: absent_text() }
+            ordinal: graph.selected[id].to_u64(), start: 0, name: .None }
     }
     let import = graph.imports[id - graph.selected.len()]
-    let row = graph.sealed[import.ordinal]
+    let row = import_row(view, import.ordinal)
     // An importing statement names its module, and a binding names itself.
-    let name = if !link.module { row.name } else if import.named { row.specifier } else { absent_text() }
+    let name = if !link.module { row.imported } else if import.named { Option<FactText>.Some(row.specifier) } else { Option<FactText>.None }
     GraphEdge { source: link.source, target: link.target, evidence: IMPORT_EVIDENCE, ordinal: import.ordinal,
-        start: if link.module { import.start } else { row.start }, name }
+        start: import_start(view, import), name }
 }

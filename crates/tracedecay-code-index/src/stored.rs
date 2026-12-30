@@ -599,6 +599,11 @@ impl StoredFile {
         }
     }
 
+    /// Valid as long as this value lives.
+    pub fn handle(&self) -> u64 {
+        self.handle
+    }
+
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }

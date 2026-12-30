@@ -40,8 +40,7 @@ priv fn source_place(source: [u8], offset: u64) -> TSPoint {
 // Each symbol as "qualified start..end parent repeat", in source order.
 priv fn planned(facts: FileFacts, source: [u8]) -> Vec<str> {
     let words = std.text.from_utf8_slice(facts.text) ?? ""
-    let lines = Vec.new<u32>()
-    line_starts(source.len(), mut lines, { at => source[at] })
+    let lines = line_starts(source)
     let nodes = file_nodes(words, facts.declarations)
     let rows = Vec.new<str>()
     let symbols = declared_symbols(words, facts, nodes, 0, source, lines) catch { refusal => return [refusal_word(refusal)] }

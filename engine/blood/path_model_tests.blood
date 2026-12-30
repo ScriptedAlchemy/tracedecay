@@ -71,10 +71,10 @@ priv fn path_correct(state: u64) -> bool {
     for id in 0..6 {
         if present(mask, id) { keys.push(id / 2); evidence.push(id) }
     }
-    let .Some(rows) = index_rows(keys, { => 1 }) else { return false }
+    let .Some(rows) = index_rows(keys, { => true }) else { return false }
     let seen = Map.new<u64, Discovery>()
     let status = traverse([0], depth.to_u32(), budget, stop, rows.base, rows.offsets, mut rows.ids,
-        { mut _row => 1 },
+        { mut _row, _ => 1 },
         { position, mut edge =>
             let id = evidence[position]
             let source = id / 2
@@ -82,7 +82,7 @@ priv fn path_correct(state: u64) -> bool {
             edge[0] = if slot < source { slot } else { slot + 1 }
             edge[1] = id
             3
-        }, { => 1 }, mut seen)
+        }, { => true }, mut seen)
     if status != oracle.status || seen.len() != oracle.count { return false }
     if seen.contains(stop) != oracle.has_path { return false }
     if !oracle.has_path { return true }

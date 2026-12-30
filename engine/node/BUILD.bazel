@@ -4,10 +4,12 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 cc_library(
     name = "host",
     srcs = [
+        "engine.c",
         "node_api.c",
         "node_api_internal.h",
         "node_input.c",
         "ranking.c",
+        "requests.h",
         "sources.c",
         "words.c",
         "words.h",
@@ -22,9 +24,12 @@ cc_library(
             "-Wextra",
         ],
     }),
-    # dlsym lives outside libc before glibc 2.34.
+    # dlsym lives outside libc before glibc 2.34. A terminated worker can
+    # drop the last reference to the addon while a pool thread still runs
+    # its job, and glibc runs thread-key destructors from unmapped code
+    # (sourceware 21031 and 21032), so the addon is never unloaded.
     linkopts = select({
-        "@platforms//os:linux": ["-ldl"],
+        "@platforms//os:linux": ["-ldl", "-Wl,-z,nodelete"],
         "//conditions:default": [],
     }),
     local_defines = ["NAPI_VERSION=8"],

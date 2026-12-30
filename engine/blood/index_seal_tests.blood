@@ -1,63 +1,110 @@
 namespace engine
 
-test "sealed relations explain references, keep unpublished sites apart and count the rest" {
-    provide { std.Unsafe } {
-        provide { IndexMemory } {
-            let a = c"a"
-            let b = c"b"
-            let x = c"x"
-            let y = c"y"
-            let published = [ReportText { address: a.as_ptr(), length: 1 }, ReportText { address: b.as_ptr(), length: 1 }]
-            let hidden = ReportText { address: x.as_ptr(), length: 1 }
-            let unseen = ReportText { address: y.as_ptr(), length: 1 }
-            let known = no_occurrences()
-            for text in published { assert intern_occurrence(mut known, text).is_some() }
-            let relations = [
-                SealedRelation { source: published[0], target: published[1], kind: RELATION_CALLS, start: 1, end: 2, authority: 1 },
-                SealedRelation { source: hidden, target: published[0], kind: RELATION_ANNOTATES, start: 3, end: 4, authority: 1 },
-            ]
-            let references = [
-                SealedReference { source: published[0], kind: RELATION_CALLS, start: 1, end: 2 },
-                SealedReference { source: hidden, kind: RELATION_ANNOTATES, start: 3, end: 4 },
-                SealedReference { source: unseen, kind: RELATION_ANNOTATES, start: 3, end: 4 },
-                SealedReference { source: published[1], kind: RELATION_CALLS, start: 1, end: 2 },
-            ]
-            let index = empty_index()
-            index.evidence = allocate_evidence(2, 4)
-            assert index.evidence != 0
-            index.symbols = 2
-            index.edges = 2
-            index.references = 4
-            let sites = Set.new<Site>()
-            let annotations = Vec.new<RelationInput>()
-            join_relations(index, true, mut known, mut sites, mut annotations, { mut rows =>
-                for i in 0..2 { rows[i] = relations[i] }
-                2u64
-            }, { => 1u32 })?
-            let pending = join_references(index, known, sites, { mut rows =>
-                for i in 0..4 { rows[i] = references[i] }
-                4u64
-            }, { => 1u32 })?
-            let words = std.ffi.Ptr.from_raw<u64>(index.evidence)
-            let expected = [1u64 | (2u64 << 32), 1u64 << 32, std.u64.MAX, std.u64.MAX, 0, 2]
-            for i in 0..6 { assert words.read_at(i) == expected[i] }
-            let classes = std.ffi.Ptr.from_raw<u8>(index.evidence + 48)
-            assert classes.read_at(0) == 1 && classes.read_at(1) == 0
-            assert pending == 2 && annotations.len() == 1 && annotations[0].target == 0
-            IndexMemory.release(index.evidence)
-        }
+// Two files with two declarations each, a file that no parser reads and one
+// that extraction left out. The first file is the second one that callers rank.
+priv fn seal_case() -> Sample {
+    let first = sample_file("a.rs", "rust")
+    add_symbol(mut first, "alpha", "function", 1, 2)
+    add_symbol(mut first, "use alpha", "use", 4, 1)
+    add_reference(mut first, 0, "bound", RELATION_CALLS, 15)
+    add_reference(mut first, 0, "open", RELATION_CALLS, 21)
+    add_reference(mut first, 1, "bound", RELATION_USES, 41)
+    let second = sample_file("b.py", "python")
+    add_symbol(mut second, "beta", "method", 0, 1)
+    add_symbol(mut second, "gamma", "class", 3, 60)
+    let unread = sample_file("c.py", "python")
+    unread.outcome = FILE_OMITTED
+    let call = StoredEdge { from: 0, to: 2, kind: RELATION_CALLS, authority: 2, start: 15, end: 20 }
+    let sample = sample_generation([move first, move second, move unread], [call])
+    sample.sources.push_linear(Shared.new(sample_source("d.txt", "", "omitted:d.txt", [])))
+    sample
+}
+
+test "a seal places records, orders declarations by rank and keeps unexplained references" {
+    let sample = seal_case()
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [9u32, 3, 4, 5], { => true })?
+    let slots = Vec.new<u32>()
+    for entry in index.files { slots.push(entry.record) }
+    assert slots.view_of() == [1u32, 2, 0, 0] && index.files[0].rank == 9 && index.places.view_of() == [0u32, 1, 2]
+    // Languages keep byte order and name the first file that uses each.
+    assert index.languages.view_of() == [1u32, 0]
+    let ids = Vec.new<u32>()
+    for row in index.declarations { ids.push(row.id) }
+    assert ids.view_of() == [2u32, 3, 0]
+    assert index.anchors[0].file == 0 && index.anchors[0].start == 10 && index.anchors[0].end == 29
+    assert index.anchors[0].site_slot == 11 && index.anchors[0].after_last == 30 && index.anchors[2].file == 1
+    let open = Vec.new<u32>()
+    for row in index.references { open.push(row.source * 10 + row.row) }
+    assert open.view_of() == [1u32, 12]
+    assert index_bytes(index) == 4 * 8 + 4 * 20 + 3 * 16 + 2 * 8 + 8 + (3 + 2) * 4
+}
+
+priv fn seal_refusal(sample: Sample, ranks: [u32]) -> str {
+    match try seal_sample(sample, ranks, { => true }) {
+        .Ok(_) => "",
+        .Err(error) => seal_reason(error),
     }
 }
 
-test "an interrupted seal releases once and records no table it did not build" {
-    let index = empty_index()
-    release_sealed_index(mut index)
-    let address = provide { IndexMemory } { allocate_layout(2, 3) }
-    index.layout = address
-    assert index.layout != 0
-    release_sealed_index(mut index)
-    assert index.layout == 0 && index.files == 0
-    release_sealed_index(mut index)
-    let refused = provide { IndexMemory } { allocate_layout(0, 3) }
-    assert refused == 0
+test "a seal refuses a roster, source or relation that does not fit the generation" {
+    let short = seal_case()
+    assert seal_refusal(short, [0u32, 1, 2]) == "sealed file differs from the prepared roster"
+    release_sample(move short)
+
+    let extra = seal_case()
+    extra.sources.push_linear(Shared.new(sample_source("e.rs", "rust", "file:e.rs", [])))
+    assert seal_refusal(extra, [0u32, 1, 2, 3, 4]) == "missing sealed file"
+    release_sample(move extra)
+
+    let renamed = sample_file("a.rs", "rust")
+    renamed.occurrence = fact_text(mut renamed.text, "file:other")
+    let other = sample_generation([move renamed], [])
+    assert seal_refusal(other, [0u32]) == "sealed file differs from the prepared roster"
+    release_sample(move other)
+
+    let file = sample_file("a.rs", "rust")
+    add_symbol(mut file, "late", "function", 60, 9)
+    let long = sample_generation([move file], [])
+    assert seal_refusal(long, [0u32]) == "invalid sealed source anchors"
+    release_sample(move long)
+
+    let dangling = sample_generation([sample_file("a.rs", "rust")], [sample_edge(0, 0, RELATION_CALLS)])
+    assert seal_refusal(dangling, [0u32]) == "invalid generation evidence join"
+    release_sample(move dangling)
+}
+
+test "a seal stops at every checkpoint" {
+    let sample = seal_case()
+    defer release_sample(move sample)
+    let ranks = [0u32, 1, 2, 3]
+    let checks = 0u64
+    let whole = try seal_sample(sample, ranks, { =>
+        checks += 1
+        true
+    })
+    assert whole.is_ok() && checks > 3
+    for stop in 1..=checks {
+        let calls = 0u64
+        let reason = match try seal_sample(sample, ranks, { =>
+            calls += 1
+            calls != stop
+        }) {
+            .Ok(_) => "",
+            .Err(error) => seal_reason(error),
+        }
+        assert reason == "interrupted generation index" && calls == stop
+    }
+}
+
+test "a seal keeps the statement around each import" {
+    let file = sample_file("a.ts", "typescript")
+    add_import(mut file, "./b", "one", 9)
+    add_import(mut file, "./b", "two", 40)
+    let sample = imported_sample([move file], [], [ModuleSpan { start: 4, end: 20 }, ModuleSpan { start: 41, end: 60 }])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32], { => true })?
+    assert index.statements.len() == 2 && index.statements[1].is_none()
+    let .Some(around) = index.statements[0] else { assert false; return }
+    assert around.start == 4 && around.end == 20
 }

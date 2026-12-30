@@ -1,24 +1,6 @@
 namespace engine
 
-// Occurrences outside the published roster still have distinct identities
-// during binding. Only the retained endpoints collapse them to an absent slot.
-@repr(C) @derive(Copy, Eq, Hash)
-pub struct Site {
-    source: u64
-    kind: u64
-    start: u64
-    end: u64
-}
-
-@repr(C) @derive(Copy)
-pub struct RelationInput {
-    site: Site
-    target: u64
-    authority: u32
-    role: u32
-}
-
-// Kinds arrive as RELATION_* bits. A role says which walks may use a relation.
+// A role says which walks may use a relation. Zero is no known kind.
 priv fn relation_role(kind: u64) -> u32
 ensures { role => role <= 5 }
 {
@@ -31,8 +13,8 @@ ensures { role => role <= 5 }
     0
 }
 
-// Stable provider tags. Only exact syntax, name resolution and compiler
-// resolution authorize a walk. An annotation binds sites but is not a use.
+// Only exact syntax, name resolution and compiler resolution authorize a walk.
+// An annotation binds sites but is not a use.
 priv fn relation_class(authority: u32, role: u32) -> u8
 ensures { c => c == 0 || c == 1 || c == 2 || c == 4 }
 {
@@ -48,119 +30,33 @@ ensures { c => c == 0 || c == 1 || c == 2 || c == 4 }
 }
 
 // Low bits authorize public graph views. Accounting also needs the
-// structural kind independently of authority, including unpublished uses.
+// structural kind independently of authority.
 priv const MEMBER_LINK: u8 = 8
 priv const BASE_LINK: u8 = 16
 
-priv fn evidence_class(authority: u32, role: u32) -> u8 {
-    let kind = relation_class(authority, role)
-    if role == 2 { kind | MEMBER_LINK } else if role == 5 { kind | BASE_LINK } else { kind }
+priv fn edge_class(edge: StoredEdge) -> u8 {
+    let role = relation_role(edge.kind)
+    let walks = relation_class(edge.authority, role)
+    if role == 2 { walks | MEMBER_LINK } else if role == 5 { walks | BASE_LINK } else { walks }
 }
 
-priv fn published(id: u64, symbols: u64) -> u64
-requires symbols <= std.u32.MAX.to_u64()
-ensures { slot => slot <= symbols && (slot == 0) == (id >= symbols) }
-{
-    if id < symbols { id + 1 } else { 0 }
-}
+// Where a relation or a reference stands within its source symbol.
+@derive(Copy, Eq, Ord)
+priv struct Site { start: u64, end: u64, kind: u64 }
 
-priv fn bind_relation(edge: RelationInput, symbols: u64, mut sites: Set<Site>) -> u64 {
-    sites.insert(edge.site)
-    published(edge.site.source, symbols) | (published(edge.target, symbols) << 32)
-}
-
-// MAX is reserved for a site that some relation already explains.
-priv fn bind_reference(site: Site, symbols: u64, sites: Set<Site>) -> u64 {
-    if sites.contains(site) { std.u64.MAX } else { published(site.source, symbols) }
-}
-
-@repr(C) @derive(Copy)
-pub struct SealedRelation {
-    source: ReportText
-    target: ReportText
-    kind: u64
-    start: u64
-    end: u64
-    authority: u32
-}
-
-@repr(C) @derive(Copy)
-pub struct SealedReference {
-    source: ReportText
-    kind: u64
-    start: u64
-    end: u64
-}
-
-// Each relation stores two one-based symbol slots in a word. References follow
-// in canonical order, and a class byte per relation follows the words.
-priv fn evidence_words(edges: u64, references: u64) -> u64 { std.num.max(1u64, edges + references) }
-
-priv fn allocate_evidence(edges: u64, references: u64) -> u64 needs { IndexMemory } {
-    if edges > std.u32.MAX.to_u64() || references > std.i64.MAX.to_u64() / 8 - edges * 2 { return 0 }
-    IndexMemory.zeroed(1, evidence_words(edges, references) * 8 + edges)
-}
-
-// Annotations are kept only for the limited test roots, which read no other role.
-priv fn join_relations(index: SealedIndex, limited: bool, mut known: Occurrences, mut sites: Set<Site>,
-                       mut annotations: Vec<RelationInput>,
-                       read: (mut [SealedRelation]) -> u64, check: () -> u32)
-needs { std.Unsafe } fails { SealError } {
-    let words = std.ffi.MutPtr.from_raw<u64>(index.evidence)
-    let classes = std.ffi.MutPtr.from_raw<u8>(index.evidence + evidence_words(index.edges, index.references) * 8)
-    let batch = [SealedRelation { source: absent_text(), target: absent_text(),
-        kind: 0, start: 0, end: 0, authority: 0 }; 128]
-    let at = 0u64
-    loop {
-        if check() == 0 { fail .Interrupted }
-        let count = read(mut batch)
-        if count > batch.len() || count > index.edges - at { fail .Refused }
-        for i in 0..count {
-            let row = batch[i]
-            let role = relation_role(row.kind)
-            if role == 0 { fail .Evidence }
-            // Unpublished occurrences are interned too. They can still distinguish
-            // otherwise identical sites.
-            let .Some(source) = intern_occurrence(mut known, row.source) else { fail .Evidence }
-            let .Some(target) = intern_occurrence(mut known, row.target) else { fail .Evidence }
-            let edge = RelationInput { site: Site { source, kind: row.kind, start: row.start, end: row.end },
-                target, authority: row.authority, role }
-            words.write_at(at, bind_relation(edge, index.symbols, mut sites))
-            classes.write_at(at, evidence_class(edge.authority, role))
-            if limited && role == 3 { annotations.push(edge) }
-            at += 1
-        }
-        if count < batch.len() { break }
+// The sites of every relation from one symbol. Edges are ordered by source.
+priv fn explained_sites(edges: [StoredEdge], source: u32) -> Vec<Site> {
+    let first = std.slice.partition_point(edges, { edge => edge.from < source })
+    let sites = Vec.new<Site>()
+    for edge in edges[first..] {
+        if edge.from != source { break }
+        sites.push(Site { start: edge.start, end: edge.end, kind: edge.kind })
     }
-    if at != index.edges { fail .Refused }
+    sites.sort()
+    sites
 }
 
-// The result counts references that no relation explains.
-priv fn join_references(index: SealedIndex, known: Occurrences, sites: Set<Site>,
-                        read: (mut [SealedReference]) -> u64, check: () -> u32) -> u64
-needs { std.Unsafe } fails { SealError } {
-    let words = std.ffi.MutPtr.from_raw<u64>(index.evidence)
-    let batch = [SealedReference { source: absent_text(), kind: 0, start: 0, end: 0 }; 128]
-    let at = 0u64
-    let pending = 0u64
-    loop {
-        if check() == 0 { fail .Interrupted }
-        let count = read(mut batch)
-        if count > batch.len() || count > index.references - at { fail .Refused }
-        for i in 0..count {
-            let row = batch[i]
-            // A source no symbol or relation names cannot share a relation's site.
-            let slot = match find_occurrence(known, row.source) {
-                .Some(source) => bind_reference(Site { source, kind: row.kind, start: row.start, end: row.end },
-                    index.symbols, sites),
-                .None => 0u64,
-            }
-            words.write_at(index.edges + at, slot)
-            if slot != std.u64.MAX { pending += 1 }
-            at += 1
-        }
-        if count < batch.len() { break }
-    }
-    if at != index.references { fail .Refused }
-    pending
+priv fn explains(sites: [Site], site: Site) -> bool {
+    let at = std.slice.partition_point(sites, { row => row < site })
+    at < sites.len() && sites[at] == site
 }

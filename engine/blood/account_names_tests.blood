@@ -1,23 +1,21 @@
 namespace engine
 
-priv fn account_names_correct(mask: u64) -> bool needs { std.Unsafe } {
+priv fn account_names_correct(mask: u64) -> bool {
     let ranks = [1u64, 0u64, 1u64]
     let files = [1u64, 2u64, 2u64]
     let input = Vec.new<u64>()
-    let labels = Vec.new<SymbolLabel>()
-    let anchors = Vec.new<Anchor>()
-    let text = c"bab"
-    let method = c"method"
-    let field = c"field"
+    let samples: Vec<StoredFile> = [sample_file("a.rs", "rust"), sample_file("b.rs", "rust")]
     for i in 0..3 {
         if present(mask, i) { input.push(i) }
-        let kind = if present(mask, i + 3) { ReportText { address: method.as_ptr(), length: 6 } }
-            else { ReportText { address: field.as_ptr(), length: 5 } }
-        labels.push(SymbolLabel { simple: ReportText { address: text.as_ptr() + i, length: 1 },
-            qualified: absent_text(), kind, start: 0, test_callback: false })
-        anchors.push(Anchor { file_slot: files[i].to_u32(), start: 0, end: 0, site_slot: 0, after_last: 0 })
+        add_symbol(mut samples[files[i] - 1], if ranks[i] == 1 { "b" } else { "a" },
+            if present(mask, i + 3) { "method" } else { "field" }, 0, 1)
     }
-    let .Some(table) = group_accounts(mut input, anchors, labels) else { return false }
+    let sample = sample_generation(move samples, [])
+    let index = empty_index()
+    for file in files { index.anchors.push(sample_anchor(file.to_u32() - 1)) }
+    let grouped = group_accounts(input, sealed_view(sample.generation, index))
+    release_sample(move sample)
+    let .Some(table) = grouped else { return false }
 
     let expected_ranks = Vec.new<u64>()
     for rank in 0..2 {
@@ -73,78 +71,36 @@ priv fn account_names_correct(mask: u64) -> bool needs { std.Unsafe } {
 }
 
 test "account names group by rank, intersect callability, map one-based groups and track file homes across all masks" {
-    provide { std.Unsafe } {
-        for mask in 0..64 { assert account_names_correct(mask) }
-    }
+    for mask in 0..64 { assert account_names_correct(mask) }
 }
 
-test "accounting rejects duplicate or invalid ordinals and malformed spans before publishing groups" {
-    provide { std.Unsafe } {
-        let text = c"aba"
-        let simple = ReportText { address: text.as_ptr(), length: 2 }
-        let label = SymbolLabel { simple, qualified: absent_text(), kind: absent_text(), start: 0, test_callback: false }
-        for fault in 0..6 {
-            let ids = [0u64, 1]
-            let anchors = [Anchor { file_slot: 1, start: 0, end: 0, site_slot: 0, after_last: 0 }; 2]
-            let labels = [label; 2]
-            labels[1].simple = ReportText { address: text.as_ptr() + 2, length: 1 }
-            match fault {
-                1 => { ids[1] = 0 },
-                2 => { ids[1] = 2 },
-                3 => { anchors[1].file_slot = 0 },
-                4 => { labels[1].simple.length = std.u64.MAX },
-                5 => { labels[1].kind = ReportText { address: 0, length: 1 } },
-                _ => {},
-            }
-            let ran = false
-            let status = run_account(false, mut ids, anchors, labels, { => 1 }, { mut table =>
-                ran = true
-                if fault == 3 {
-                    assert table.groups.len() == 1 && !table.groups.contains(1) && table.homes.len() == 1
-                } else {
-                    // A prefix sorts before the longer spelling.
-                    assert table.groups.lookup(1) == .Some(1) && table.ends[0] == 1 && table.ends[1] == 3
-                }
-                true
-            })
-            assert ran == (fault == 0 || fault == 3)
-            assert status == if ran { ACCOUNT_COMPLETE } else { ACCOUNT_FAILED }
-        }
+test "accounting rejects a repeated declaration and sorts a prefix before the longer spelling" {
+    let file = sample_file("a.rs", "rust")
+    for name in ["ab", "a"] { add_symbol(mut file, name, "function", 0, 1) }
+    let sample = sample_generation([move file], [])
+    defer release_sample(move sample)
+    let index = empty_index()
+    index.anchors = Vec.filled(2, sample_anchor(0))
+    let view = sealed_view(sample.generation, index)
+    let .Some(table) = group_accounts([0u64, 1], view) else {
+        assert false
+        return
     }
+    assert table.groups.lookup(1) == .Some(1) && table.ends[0] == 1 && table.ends[1] == 3
+    assert group_accounts([0u64, 0], view).is_none()
 }
 
 test "source accounting accepts only searchable spellings and classifies composite kinds" {
-    provide { std.Unsafe } {
-        let name = c"$9x"
-        let underscore = c"_"
-        let digit = c"9x"
-        let accent = c"été"
-        assert account_searchable(ReportText { address: name.as_ptr(), length: 3 })
-        assert account_searchable(ReportText { address: underscore.as_ptr(), length: 1 })
-        assert !account_searchable(ReportText { address: digit.as_ptr(), length: 2 })
-        assert !account_searchable(ReportText { address: accent.as_ptr(), length: 5 })
-        assert !account_searchable(absent_text())
-        let function = c"async_function"
-        let method = c"method_definition"
-        let property = c"property"
-        assert account_callable(ReportText { address: function.as_ptr(), length: 14 })
-        assert account_callable(ReportText { address: method.as_ptr(), length: 17 })
-        assert !account_callable(ReportText { address: property.as_ptr(), length: 8 })
-        assert !account_callable(ReportText { address: method.as_ptr(), length: 5 })
-    }
+    assert account_searchable("$9x") && account_searchable("_")
+    assert !account_searchable("9x") && !account_searchable("été") && !account_searchable("")
+    assert account_callable("async_function") && account_callable("method_definition")
+    assert !account_callable("property") && !account_callable("metho")
 }
 
-test "a borrowed spelling finds only its exact group" {
+test "a spelling finds only its exact group" {
     let words = std.bytes.of_str("abbbc")
     let ends = [1u64, 3u64, 5u64]
-    provide { std.Unsafe } {
-        let text = c"abbc"
-        let at = text.as_ptr()
-        assert account_group(words, ends, ReportText { address: at, length: 1 }) == 1
-        assert account_group(words, ends, ReportText { address: at, length: 2 }) == 0
-        assert account_group(words, ends, ReportText { address: at + 1, length: 2 }) == 2
-        assert account_group(words, ends, ReportText { address: at + 2, length: 1 }) == 0
-        assert account_group(words, ends, ReportText { address: at + 2, length: 2 }) == 3
-        assert account_group(words, [], ReportText { address: at, length: 1 }) == 0
-    }
+    let expected = [1u64, 0, 2, 0, 3]
+    for i in 0..5 { assert account_group(words, ends, ["a", "ab", "bb", "b", "bc"][i]) == expected[i] }
+    assert account_group(words, [], "a") == 0
 }

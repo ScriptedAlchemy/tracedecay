@@ -293,7 +293,6 @@ impl Builder<'_> {
             edges,
             edge_abstentions: abstentions,
             stored: Arc::new(stored),
-            test_roots: OnceLock::new(),
             retained_bytes: OnceLock::new(),
         });
         Ok(Cost::default())
