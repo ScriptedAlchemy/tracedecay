@@ -2,16 +2,18 @@
 //
 // What a hosted reader keeps from one question for the next, in wordIndex.mjs. Two files change at any moment, and each
 // content has a stamp of its own. `ask`, `read` and `index` are readWordSources() and openWords(), with room for one file
-// in a question. `forget` is the addon dropping a file that many refreshes left out.
+// in a question. The addon can evict one hosted row or replace it with an editor buffer.
 type Content = 0 | 1 | 2;
 type Kept = 'none' | Content;
+type Replacement = 'none' | 'editor';
+type Row = Content | Replacement;
 type File = 0 | 1;
 
 let disk: [Content, Content] = [0, 0];
 let edits = 0;
 
 let stamps: [Kept, Kept] = ['none', 'none']; // `versions` in the reader
-let words: [Kept, Kept] = ['none', 'none']; // the rows of the addon
+let words: [Row, Row] = ['none', 'none']; // the rows of the addon
 let step: 'idle' | 'asked' | 'read' = 'idle';
 let target: File = 0;
 let noted: Content = 0;
@@ -49,9 +51,9 @@ export const index = () => {
   step = 'idle';
 };
 
-export const forget = (file: File) => {
+export const forget = (file: File, replacement: Replacement) => {
   if (step !== 'idle' || lost === 1 || words[file] === 'none') return;
-  words[file] = 'none';
+  words[file] = replacement;
   stamps[file] = 'none';
   lost += 1;
 };
