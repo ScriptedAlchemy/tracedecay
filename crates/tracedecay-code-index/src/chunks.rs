@@ -2,7 +2,7 @@
 //! owns the record, and Rust reads its typed rows from there.
 
 use thiserror::Error;
-use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1, NodeKind, RepositoryId};
+use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1, RepositoryId};
 
 use crate::extract::ExtractedCodeFileV1;
 use crate::production::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1};
@@ -65,12 +65,6 @@ pub(crate) fn is_typescript_family(language: &str) -> bool {
         language,
         "typescript" | "tsx" | "javascript" | "astro" | "svelte"
     )
-}
-
-/// Whether a TypeScript declaration is a constant of the module itself. Its
-/// qualified name is the file's path and its own name.
-pub(crate) fn is_module_constant(kind: &str, qualified_name: &str) -> bool {
-    kind == NodeKind::Const.as_str() && qualified_name.matches("::").count() == 1
 }
 
 #[cfg(test)]
