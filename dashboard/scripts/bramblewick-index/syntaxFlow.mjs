@@ -377,9 +377,9 @@ function explainSigns(declarations, steps) {
 /**
  * Give each executable declaration of one verified file its operation graph.
  * `declarations` pairs the reader's definitions with their native rows, and
- * `relations` are the graph's own edges in this file.
+ * `calls` are the graph's own call edges in this file.
  */
-export function syntaxInteriors({ path, source, language: id, syntax, declarations, relations }) {
+export function syntaxInteriors({ path, source, language: id, syntax, declarations, calls }) {
   const language = languages[id];
   if (!language) return;
   const tree = { ...syntax, source };
@@ -390,7 +390,7 @@ export function syntaxInteriors({ path, source, language: id, syntax, declaratio
   const shared = {
     language, source, rooms, file, lineAt: lineIndex(source), imports: language.imports(root), settled: new Set(), steps: [],
     symbols: new Map(declarations.map(({ row }) => [row.id, row])),
-    calls: Map.groupBy(relations.filter(edge => edge.kind === 'calls'), edge => edge.startByte + ':' + edge.endByte),
+    calls: Map.groupBy(calls, edge => edge.startByte + ':' + edge.endByte),
     // Nested expressions repeat their source at every level, so one body can pass the limit on its own.
     spend(bytes) {
       text += bytes;

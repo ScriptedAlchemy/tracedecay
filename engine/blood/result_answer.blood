@@ -92,6 +92,7 @@ priv fn vacant_tape(ask: ReadAsk) -> Tape {
         },
         .Reached(_) => tape.root.push(none),
         .Search(_) | .Dependencies(_) => return vacant_page(),
+        .Places(_) => push_record(mut tape.root, SHAPE_PLACES, [none, none]),
     }
     tape
 }

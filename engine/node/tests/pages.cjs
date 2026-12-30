@@ -153,3 +153,44 @@ test('an outline answers until the next index and never touches the graph', asyn
   assert.equal(await edges(), 1);
   assert.deepEqual(await found(), ['first', 'follow']);
 });
+
+test('an opened file lists its rooms and calls, and a search lists names in any case', async t => {
+  const engine = open(t);
+  const go = 'package shop\n\nvar open = true\n\nfunc (s *Shop) Greet() { helper(); helper() }\n\nfunc helper() {}\n';
+  await engine.index(files({ 'shop.go': go, 'other.go': 'package shop\n\nfunc user() { helper() }\n' }));
+  const room = await engine.places('shop.go');
+  assert.deepEqual(Object.keys(room), ['notRead', 'files']);
+  assert.deepEqual(room.files.map(file => Object.keys(file)), [['path', 'language', 'definitions', 'calls']]);
+  const [{ definitions, calls }] = room.files;
+  const at = Object.fromEntries(definitions.map(row => [row.name, row]));
+  const { id, startByte, endByte, ...greet } = at.Greet;
+  assert.equal(json(greet), json({ name: 'Greet', kind: 'method', owner: 'Shop', line: 5, endLine: 5 }));
+  assert.equal(go.slice(startByte, endByte).trim(), 'func (s *Shop) Greet() { helper(); helper() }');
+  assert.deepEqual([at.open.kind, at.open.owner], ['var', '']);
+  // The call from the other file belongs to a relation between files.
+  const first = go.indexOf('helper'), second = go.indexOf('helper', first + 1);
+  assert.equal(json(calls), json([first, second].map(start => ({ source: id, target: at.helper.id,
+    authority: 'syntax_exact', startByte: start, endByte: start + 6, listed: true, line: 5 }))));
+
+  const found = await engine.places(undefined, 'HELP');
+  assert.deepEqual(found.files.map(file => [file.path, file.definitions.map(row => row.name), 'calls' in file]),
+    [['other.go', [], false], ['shop.go', ['helper'], false]]);
+  assert.equal('startByte' in found.files[1].definitions[0], false);
+  assert.deepEqual(await engine.places('none.go'), { notRead: [], files: [] });
+});
+
+test('a question about a whole file names its importers and tells its declarations apart', async t => {
+  const engine = open(t);
+  const [first, second] = files({
+    'src/a.ts': 'export class A { run() {} }\nexport class B { run() {} }\n',
+    'src/b.ts': '// first\nimport "./a";\nimport { A } from "./a";\nexport const used = new A();\n',
+  });
+  await engine.index([first, second]);
+  const whole = await engine.impact('src/a.ts');
+  assert.deepEqual(whole.importers, [{ path: 'src/b.ts', sha256: digest(second.source).slice('sha256:'.length), line: 2 }]);
+  assert.deepEqual(whole.symbols.filter(row => row.name === 'run').map(row => row.qualifiedName), ['src/a.ts::A::run', 'src/a.ts::B::run']);
+  assert.ok(whole.symbols.filter(row => row.name !== 'run').every(row => !('qualifiedName' in row)));
+  assert.deepEqual((await engine.impact('src/b.ts')).importers, []);
+  const one = await engine.impact('src/a.ts', 'A');
+  assert.ok(!('importers' in one) && !('leftOut' in one));
+});

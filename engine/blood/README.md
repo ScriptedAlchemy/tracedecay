@@ -396,7 +396,7 @@ Names, kinds and signatures are read from the record of the symbol, and a query
 borrows both through one `SealedView`. Its bytes are charged to the generation
 until retirement.
 
-The [read entries](read_entries.blood) answer facts, selections, reach,
+The [read entries](read_entries.blood) answer facts, selections, places, reach,
 impact and accounts for the Node host. Each takes the grant and the request
 of its job and leaves one tape. A stopped entry leaves nothing, and
 [settlement](settlement.blood) finds out why it stopped. An entry holds
@@ -445,6 +445,10 @@ bitmap then names potential tests, which select no route.
   review of unused functions takes the room of calls inside one file and is
   left out before a connection between files is. The models compare the choice
   with sets as bit masks and the cut with a list of all states.
+- [Places](places_answer.blood) list the rooms of a file. An opened file also
+  gives every call between its own declarations, and the host draws the
+  statements around them. The models compare the owner of a Go method with runs
+  of characters and the listed calls with every kind, authority and span.
 - [Impact selection](impact.blood) decides whether to walk incoming calls.
   [Impact queries](impact_query.blood) project calls, walk incoming callers and
   list symbols, callers and tests separately, keeping the first 256 distinct
@@ -453,7 +457,8 @@ bitmap then names potential tests, which select no route.
   membership oracle checks all four-row streams over three keys with two slots.
   Query tests cover ambiguity, duplicate callers, limits, interruption and a
   limited attribution. Node covers duplicate calls at capacity and late
-  insertions.
+  insertions. A question about a [whole file](module_impact.blood) adds its
+  importers and the qualified names that tell its declarations apart.
 - [Queries](query.blood) validates bounded selectors and filters.
   [Selection](selector_execution.blood) resolves path endpoints in order, picks
   the traversal view and admits results. Ambiguous or missing endpoints stop

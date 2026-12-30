@@ -12,6 +12,7 @@ export interface NativeEngine {
     summary: { nodes: number; edges: number; files: number; pending: number; indexedLanguages: string[] }; coverage: object; partialPaths: string[];
   }>;
   facts(resolveImports?: boolean): Promise<unknown>;
+  places(path?: string, containing?: string): Promise<unknown>;
   selectProjectCodeV1(operation: string, limit: number, depth: number, path?: string, name?: string, filter?: {
     line?: number;
     member?: boolean;

@@ -1,0 +1,196 @@
+namespace engine
+
+// The rooms of a file: whose method a Go function is, the owner in a qualified
+// name and the calls inside one file. Then the importers of a whole file and
+// the names that tell its declarations apart.
+
+// Runs of white space, of letters and single marks after `func`. A word that
+// spaces separate from another word is the receiver's name.
+priv fn rooms_runs(text: str) -> (str, Vec<str>) {
+    let shape = ""
+    let words = Vec.new<str>()
+    for c in text.chars() {
+        let own = std.text.from_scalar(c)
+        let class = if own == " " || own == "\u{a0}" { "s" } else if own == "r" || own == "É" { "w" } else { own.clone() }
+        if class == "s" && shape.ends_with("s") { continue }
+        if class == "w" && shape.ends_with("w") { words[words.len() - 1].push(own); continue }
+        if class == "w" { words.push(own) }
+        shape.push(class)
+    }
+    (move shape, move words)
+}
+
+priv fn rooms_receiver(code: u64, mutant: u64) -> bool {
+    let text = text_short(code / 2, ["(", " ", "\u{a0}", "*", "r", "É", ")"])
+    if code % 2 == 1 { text = "($text" }
+    let (shape, words) = rooms_runs(text)
+    let expected = ""
+    for start in ["(", "s(", "(s", "s(s"] {
+        for star in ["", "*", "*s"] {
+            if shape.starts_with("${start}${star}w") && expected.is_empty() { expected = words[0].clone() }
+            if shape.starts_with("${start}ws${star}w") && mutant != 1 { expected = words[1].clone() }
+        }
+    }
+    receiver_owner("func$text") == expected && receiver_owner("fun$text").is_empty()
+}
+
+test "a Go method belongs to the type behind the name of its receiver" {
+    verify_resolution(2 * 19608, rooms_receiver, ["the first word is the type"])
+}
+
+// Every qualified name of up to eight characters. The oracle tries each owner
+// between the path and the name.
+priv fn rooms_owner(code: u64, mutant: u64) -> bool {
+    let qualified = text_short(code, [":", "a", "é"])
+    let expected = ""
+    for start in 0..=qualified.len() {
+        for end in start..=qualified.len() {
+            if !qualified.is_char_boundary(start) || !qualified.is_char_boundary(end) { continue }
+            let owner = qualified[start..end]
+            if qualified == "a::$owner::é" || (mutant == 1 && qualified == "$owner::é") { expected = owner.clone() }
+        }
+    }
+    enclosing_name("a", qualified, "é") == expected
+}
+
+test "an owner stands between the path and the name" {
+    verify_resolution(9841, rooms_owner, ["the path belongs to the owner"])
+}
+
+priv fn rooms_file(path: str, names: [str]) -> StoredFile {
+    let file = resolution_file(path, "typescript")
+    for name in names { let _row = resolution_symbol(mut file, name, "function", "public") }
+    file
+}
+
+// One edge between any two of three functions in two files, of two kinds, of
+// every authority and at seven places. The first file is open, or the second,
+// or none.
+priv fn rooms_calls(code: u64, mutant: u64) -> bool {
+    let from = code % 3
+    let to = code / 3 % 3
+    let kind = [RELATION_CALLS, RELATION_USES][code / 9 % 2]
+    let authority = 1 + code / 18 % 6
+    // Each function owns the nine letters of its line, "line line".
+    let line = if from == 2 { 0u64 } else { from }
+    let (start, end) = [(2u64, 4u64), (0, 4), (5, 9), (3, 6), (4, 4), (5, 10), (0, 9)][code / 108 % 7]
+    let opened = code / 756
+    let edge = StoredEdge { from: from.to_u32(), to: to.to_u32(), kind, authority: authority.to_u32(), start: line * 10 + start, end: line * 10 + end }
+    let .Some(graph) = pages_graph([rooms_file("a.ts", ["f", "g"]), rooms_file("b.ts", ["f"])], [edge], 0) else { return false }
+    let view = sealed_view(graph.generation, graph.index)
+    let path: Option<Vec<u8>> = if opened == 2 { .None } else { .Some(std.bytes.of_str(["a.ts", "b.ts"][opened])) }
+    let tape = answer_places(view, graph.sources.view_linear(), PlacesAsk { path: move path, containing: "" }, { => true }) ?? new_tape()
+    pages_release(move graph)
+    if tape.root.len() != 3 { return false }
+    let files = tape.lists[tape.root[2] >> 3]
+    if opened == 2 { return files.count == 2 && files.cells[4] == CELL_ABSENT && files.cells[9] == CELL_ABSENT }
+    if files.count != 1 { return false }
+    let calls = tape.lists[files.cells[4] >> 3]
+    let inside = [0u64, 0, 1][from] == opened && [0u64, 0, 1][to] == opened
+    if kind != RELATION_CALLS || !inside { return calls.count == 0 }
+    let proof = authority <= 3
+    let listed = (proof || mutant == 1) && start < end && end <= 9
+    // A site is strictly inside its caller, and here only "ne" and "line" are words.
+    let named = listed && start == 2
+    calls.count == 1 && calls.cells[6] == flag_cell(listed) &&
+        calls.cells[7] == (if named { number_cell((line + 1).to_u32()) } else { CELL_ABSENT })
+}
+
+test "an open file lists each call between its declarations and marks the proven ones" {
+    verify_resolution(756 * 3, rooms_calls, ["a guess is listed"])
+}
+
+// Three names in either case under every text of up to two letters.
+priv fn rooms_search(code: u64, mutant: u64) -> bool {
+    let names = ["ab", "Ba", "É"]
+    let text = text_short(code, ["a", "b", "é", "x"])
+    let .Some(graph) = pages_graph([rooms_file("a.ts", names)], [], 0) else { return false }
+    let view = sealed_view(graph.generation, graph.index)
+    let tape = answer_places(view, graph.sources.view_linear(), PlacesAsk { path: .None, containing: text.clone() }, { => true }) ?? new_tape()
+    pages_release(move graph)
+    if tape.root.len() != 3 { return false }
+    let rows = tape.lists[tape.lists[tape.root[2] >> 3].cells[3] >> 3]
+    let folded = ["ab", if mutant == 1 { "Ba" } else { "ba" }, "é"]
+    let expected = Vec.new<str>()
+    for i in 0..3 { if folded[i].contains(text) { expected.push(names[i].clone()) } }
+    if rows.count != expected.len() { return false }
+    for i in 0..expected.len() {
+        let row = i * 9
+        if !std.bytes.eq(cell_text(tape.text, rows.cells[row + 2]), expected[i]) || rows.cells[row + 7] != CELL_ABSENT { return false }
+    }
+    true
+}
+
+test "a search for names ignores their case and gives no byte offsets" {
+    verify_resolution(21, rooms_search, ["case matters"])
+}
+
+// An import for its effects, which is a whole statement by itself.
+priv fn rooms_import(mut file: StoredFile, path: str) {
+    resolution_import(mut file, path, "x", "f", false)
+    let last = file.imports.len() - 1
+    file.imports[last].space = 2
+    file.imports[last].local = .None
+}
+
+// Two files with two imports each: of the subject, of the other file or of
+// nothing. Every line of a source holds one import.
+priv fn rooms_importers(code: u64, mutant: u64) -> bool {
+    let names = ["a", "b", "c"]
+    let files: Vec<StoredFile> = [rooms_file("a.ts", ["f"]), rooms_file("b.ts", ["f"]), rooms_file("c.ts", ["f"])]
+    let expected = Vec.new<(u64, u32)>()
+    for file in 1..3u64 {
+        let line = 0u32
+        for row in 0..2u64 {
+            let choice = code / [1u64, 3, 9, 27][(file - 1) * 2 + row] % 3
+            rooms_import(mut files[file], if choice == 0 { "./a" } else if choice == 1 { "./${names[3 - file]}" } else { "./gone" })
+            if choice == 0 && (line == 0 || mutant == 1) { line = row.to_u32() + 1 }
+        }
+        if line > 0 { expected.push((file, line)) }
+    }
+    // A file that imports itself is no importer.
+    if code >= 81 { rooms_import(mut files[0], "./a") }
+    let .Some(graph) = pages_graph(move files, [], 0) else { return false }
+    let view = sealed_view(graph.generation, graph.index)
+    let sources = graph.sources.view_linear()
+    let targets = view_targets(view, { => true }) ?? []
+    let same = true
+    for hidden in 0..4u64 {
+        let listed = PageFiles { admitted: [hidden != 0, hidden != 1, hidden != 2], left: [] }
+        let found = module_importers(view, sources, targets, listed, 0, { => true }) ?? []
+        let at = 0u64
+        for (file, line) in expected {
+            if file == hidden { continue }
+            if at >= found.len() || found[at].file != file || found[at].line != line { same = false }
+            at += 1
+        }
+        if at != found.len() { same = false }
+    }
+    pages_release(move graph)
+    same
+}
+
+test "each importer of a module is shown once at its first import" {
+    verify_resolution(162, rooms_importers, ["the last import counts"])
+}
+
+// Four declarations of two names on two lines. An impact row names one of them.
+priv fn rooms_names(code: u64, mutant: u64) -> bool {
+    let file = resolution_file("a.ts", "typescript")
+    let names = ["f", "g"]
+    for i in 0..4 {
+        let row = resolution_symbol(mut file, names[code >> i & 1], "function", "public").to_u64()
+        file.symbols[row].qualified = fact_text(mut file.text, "q$i")
+        file.symbols[row].start_line = (code >> (i + 4) & 1).to_u32()
+    }
+    let line = (code >> 8 & 1).to_u32() + 1
+    let same = [i for i in 0..4 if code >> i & 1 == 0]
+    let here = [i for i in same.clone() if (code >> (i + 4) & 1).to_u32() + 1 == line]
+    let told = telling_name(file, "f", line)
+    let clear = here.len() == 1 && (same.len() > 1 || mutant == 1)
+    if told is .Some(text) { clear && stored_word(file, text) == "q${here[0]}" } else { !clear }
+}
+
+test "a qualified name is given only where it tells two declarations apart" {
+    verify_resolution(512, rooms_names, ["a single declaration is told as well"])
+}

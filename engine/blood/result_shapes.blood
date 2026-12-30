@@ -45,7 +45,12 @@ priv const SHAPE_STRUCTURE: u64 = 39
 priv const SHAPE_SHOWN: u64 = 40
 priv const SHAPE_EDGE: u64 = 41
 priv const SHAPE_OPEN: u64 = 42
-priv const SHAPE_COUNT: u64 = 43
+priv const SHAPE_IMPORTER: u64 = 43
+priv const SHAPE_PLACES: u64 = 44
+priv const SHAPE_PLACED: u64 = 45
+priv const SHAPE_DEFINITION: u64 = 46
+priv const SHAPE_CALL: u64 = 47
+priv const SHAPE_COUNT: u64 = 48
 
 // Property names in the order JavaScript lists them. `cell_value` and the host
 // hold up to 16 of them.
@@ -71,8 +76,14 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
             "filesUnsupported", "edgeAbstentions", "testProviderState", "testAttributionLimited",
             "resultLimitReached"],
         SHAPE_OUTLINE => ["summary", "coverage", "partialPaths"],
-        SHAPE_IMPACT => ["generation", "path", "selection", "symbols", "callers", "tests", "coverage", "sourceDigest"],
-        SHAPE_ENTRY => ["path", "name", "line"],
+        SHAPE_IMPACT => ["generation", "path", "selection", "symbols", "callers", "tests", "coverage", "sourceDigest",
+            "importers", "leftOut"],
+        SHAPE_ENTRY => ["path", "name", "line", "qualifiedName"],
+        SHAPE_IMPORTER => ["path", "sha256", "line"],
+        SHAPE_PLACES => ["notRead", "files"],
+        SHAPE_PLACED => ["path", "language", "definitions", "calls"],
+        SHAPE_DEFINITION => ["id", "name", "kind", "owner", "line", "endLine", "startByte", "endByte"],
+        SHAPE_CALL => ["source", "target", "authority", "startByte", "endByte", "listed", "line"],
         SHAPE_ACCOUNT => ["truncated", "places", "morePlaces", "unreadable"],
         SHAPE_PLACE => ["path", "line", "name", "form"],
         SHAPE_SYNTAX => ["state", "names", "nodes", "digest"],

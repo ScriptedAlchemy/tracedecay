@@ -50,6 +50,7 @@ priv enum ReadAsk {
     Reached(CodeQuery)
     Search(SearchAsk)
     Dependencies(DependencyAsk)
+    Places(PlacesAsk)
 }
 
 // Pages and selections read the sources.
@@ -63,6 +64,7 @@ priv fn read_view(ask: ReadAsk, view: SealedView, sources: [Shared<SourceFile>],
         .Reached(query) => (try answer_reached(query, view, check)).ok(),
         .Search(search) => answer_search(view, sources, search, check),
         .Dependencies(files) => answer_dependencies(view, sources, files, check),
+        .Places(places) => answer_places(view, sources, places, check),
     }
 }
 
@@ -152,6 +154,17 @@ pub fn job_dependencies(grant: JobGrant, request: EngineRequest, mut answer: u64
         provide { JobCell } {
             read_job(.Dependencies(DependencyAsk { path: copy_report_span(request.source.path), incoming: request.incoming,
                 limit: request.limit.to_u64(), identity: request.identity, frame: answer_frame(request) }), grant, mut answer)
+        }
+    }
+}
+
+@export("td_job_places")
+pub fn job_places(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { JobCell } {
+            let texts = lent_texts(request.others, request.other_count)
+            let containing = if texts.is_empty() { "" } else { lowercase_text(std.text.from_utf8_lossy(texts[0])) }
+            read_job(.Places(PlacesAsk { path: lent_argument(request.source.path), containing }), grant, mut answer)
         }
     }
 }
@@ -257,9 +270,15 @@ pub fn job_map(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool
 priv fn impact_job(source: Generation, wanted: CodeSelector, job: u64) -> Option<Tape> needs { std.Unsafe, JobCell } {
     let report = std.hot.try_with_box<GenerationReport, GenerationReport>(source.report, { held => held.clone() })?
     if source.sealed == 0 { return (try impact_tape(report, .None, wanted, { => true })).ok() }
-    with_sealed<Option<Tape>>(source.sealed, { view =>
-        (try impact_tape(report, .Some(view), wanted, { => job_running(job) })).ok()
-    }) ?? .None
+    with_sources<Option<Tape>>(source.roster, { sources =>
+        with_sealed<Option<Tape>>(source.sealed, { view =>
+            let tape = (try impact_tape(report, .Some(view), wanted, { => job_running(job) })).ok()?
+            let subject = selector_window(wanted, false, view).file.to_u64()
+            let whole = wanted.name.is_none() && file_shown(view.files, subject)
+            if whole && !add_module(view, sources, subject, mut tape, { => job_running(job) }) { return .None }
+            .Some(move tape)
+        }) ?? .None
+    })
 }
 
 @export("td_job_impact")

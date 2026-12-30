@@ -14,7 +14,6 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Queue from 'effect/Queue';
 import * as Schema from 'effect/Schema';
-import { staticAuthorities } from '../../dashboard/scripts/bramblewick-index/callLink.mjs';
 import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.mjs';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
@@ -173,16 +172,6 @@ function manifestsAbove(path) {
   const name = path.endsWith('.rs') ? 'Cargo.toml' : path.endsWith('.go') ? 'go.mod' : undefined, found = [];
   for (let folder = path; name && folder !== '.';) found.push(posix.join(folder = posix.dirname(folder), name));
   return found;
-}
-
-function qualifyDefinitions(path, entries, facts) {
-  const declarations = Map.groupBy(facts.symbols.filter(row => row.path === path), row => row.name);
-  for (const entry of entries) {
-    const matches = declarations.get(entry.name);
-    if (!matches || matches.length < 2) continue;
-    const onLine = matches.filter(row => row.startLine === entry.line);
-    if (onLine.length === 1) entry.qualifiedName = onLine[0].qualifiedName;
-  }
 }
 
 function bounded(value) {
@@ -1382,18 +1371,16 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     const impact = yield* native(engine => engine.impact(input.path, input.symbol));
     if (!impact.sourceDigest) return { state: 'unindexed' };
-    const moduleFacts = input.symbol === undefined ? yield* native(engine => engine.facts?.(true)) : undefined;
     const checked = yield* verifySnapshot;
     if (!checked) return { state: 'changed' };
     // A caller or test may live in a different file from the inspected symbol.
     // Bind each jump to the original bytes verified above, before applying the frame budget.
-    for (const rows of [impact.symbols, impact.callers, impact.tests]) {
-      for (const row of rows) row.sha256 = current.roster.get(row.path);
-    }
-    if (moduleFacts) qualifyDefinitions(input.path, impact.symbols, moduleFacts);
-    const importers = moduleFacts && importingModules(input.path, moduleFacts, checked);
-    const coverage = factsCoverage(impact.coverage, moduleFacts ?? {});
-    return bounded({ state: 'ready', ...impact, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
+    const cited = list => list.map(({ qualifiedName, ...row }) =>
+      ({ ...row, sha256: current.roster.get(row.path), ...(qualifiedName !== undefined && { qualifiedName }) }));
+    const { leftOut, importers, ...rows } = impact;
+    const found = { ...rows, symbols: cited(rows.symbols), callers: cited(rows.callers), tests: cited(rows.tests) };
+    const coverage = factsCoverage(impact.coverage, { notRead: leftOut });
+    return bounded({ state: 'ready', ...found, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   });
 
@@ -1588,9 +1575,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const { path } = file;
       yield* native(engine => engine.index([
         { path, source: file.source.toString('utf8'), pathRank: 0 }], head ?? undefined));
-      const facts = yield* native(engine => engine.facts(false));
-      const view = sourceEvidence(facts.files, { files: [file] }).get(path);
-      return view ? nativePlaces(file, view, facts.symbols).definitions : null;
+      const [place] = (yield* native(engine => engine.places(path))).files;
+      return place ? nativePlaces(file, place).definitions : null;
     }));
   });
 
@@ -1647,8 +1633,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (/\r(?!\n)|[\u2028\u2029]/.test(text)) return unreadable;
       const admitted = yield* engines.temporary(root, native => Effect.gen(function* () {
         yield* native(engine => engine.index([{ path, source: text, pathRank: 0 }], snapshot.head));
-        const facts = yield* native(engine => engine.facts(false));
-        return sourceEvidence(facts.files, checked).has(path);
+        return (yield* native(engine => engine.places(path))).files.length > 0;
       }));
       if (!admitted) return unreadable;
       if (!(yield* confirmSample(snapshot.head, checked.files))) return staleRead;
@@ -1941,59 +1926,28 @@ const placeDirty = Effect.fn('TraceDecay.placeDirty')(function* (root, head, fil
     .update(`blob ${file.size}\0`).update(file.source).digest('hex'));
 });
 
-// The engine names a Go method without its receiver and calls every package variable static.
-const goReceiver = /^func\s*\(\s*(?:[\p{L}\p{N}_]+\s+)?\*?\s*([\p{L}\p{N}_]+)/u;
-const goKinds = { static: 'var', struct_method: 'method' };
-
-function nativePlaces(file, view, symbols, relations, interiors) {
-  const limitation = `TraceDecay ${view.language} symbols only. Statements, control flow and export status are unavailable.`;
-  const definitions = [], limitations = [limitation];
-  const admitted = new Map();
-  const ids = new Set(), duplicates = new Set();
-  for (const row of symbols) {
-    if (ids.has(row.id)) duplicates.add(row.id);
-    ids.add(row.id);
-  }
-  if (duplicates.size) limitations.push('Ambiguous declaration identities and their calls are omitted.');
-  for (const row of symbols) {
-    if (duplicates.has(row.id) || row.path !== file.path || !Number.isSafeInteger(row.startByte) ||
-        !Number.isSafeInteger(row.endByte) || row.startByte < 0 || row.endByte > file.size) continue;
-    const node = displaySymbol(row, view);
-    if (!node) continue;
-    const { id, name, qualifiedName, startLine, endLine } = row;
-    const go = view.language === 'go', kind = go ? goKinds[row.kind] ?? row.kind : row.kind;
-    const prefix = file.path + '::', suffix = '::' + name;
-    const enclosing = qualifiedName.startsWith(prefix) && qualifiedName.endsWith(suffix)
-      ? qualifiedName.slice(prefix.length, -suffix.length) : '';
-    const owner = enclosing || (go && kind === 'method' && goReceiver.exec(row.signature)?.[1]) || '';
-    definitions.push({ id, name, kind, owner, line: startLine, endLine, exported: false,
-      blocks: [], limitations: interiors ? [] : [limitation] });
-    admitted.set(id, { row, node });
-  }
-  let edges = relations ?? [];
+/** The rooms of a file. An interior draws statements, and settles the calls that it draws. */
+function nativePlaces(file, { language, definitions: rows, calls = [] }, interiors) {
+  const limitation = `TraceDecay ${language} symbols only. Statements, control flow and export status are unavailable.`;
+  const limitations = [limitation];
+  const definitions = rows.map(({ startByte, endByte, ...row }) => ({ ...row, exported: false,
+    blocks: [], limitations: interiors ? [] : [limitation] }));
+  let unsettled = calls;
   if (interiors) {
-    const { added, settled, limitations: gaps } = interiors({ path: file.path, source: file.source, relations: edges
-      .filter(edge => admitted.has(edge.source) && admitted.has(edge.target)),
-    declarations: definitions.map(definition => ({ definition, row: admitted.get(definition.id).row })) });
+    const { added, settled, limitations: gaps } = interiors({ path: file.path, source: file.source, calls,
+      declarations: definitions.map((definition, i) => ({ definition, row: rows[i] })) });
     limitations.splice(0, 1, ...gaps);
     definitions.push(...added);
     // A drawn call carries its own target, and a refused link has none. List only what no station settles.
-    edges = edges.filter(edge => !settled.has(edge));
+    unsettled = calls.filter(call => !settled.has(call));
   }
   definitions.sort((a, b) => a.line - b.line || a.endLine - b.endLine);
   // These are native relationships within this one verified file. Preserve
   // them without fabricating statement order or using a separate map sample.
   const links = new Map();
-  for (const edge of edges) {
-    const { source, target, authority, startByte, endByte } = edge;
-    const from = admitted.get(source);
-    if (edge.kind !== 'calls' || !staticAuthorities.has(authority) || !from || !admitted.has(target) ||
-        !Number.isSafeInteger(startByte) || !Number.isSafeInteger(endByte) || startByte >= endByte ||
-        startByte < from.row.startByte || endByte > from.row.endByte) continue;
-    const site = referenceSite(edge, from.row, view, from.node);
-    const line = site && view.callName(edge) ? site.line : undefined;
+  for (const { source, target, authority, listed, line } of unsettled) {
     const key = JSON.stringify([source, target, authority, line]);
-    if (links.has(key)) continue;
+    if (!listed || links.has(key)) continue;
     if (links.size >= 200) {
       limitations.push('Only the first 200 distinct same-file call links are shown.');
       break;
@@ -2006,10 +1960,10 @@ function nativePlaces(file, view, symbols, relations, interiors) {
 
 // The engine's own tree supplies statement order. Its digest must name the
 // bytes the spans are read from, and a refused tree leaves the signs in place.
-const readInteriors = Effect.fn('TraceDecay.readInteriors')(function* (runNative, file, view) {
+const readInteriors = Effect.fn('TraceDecay.readInteriors')(function* (runNative, file, language) {
   const { interiorLanguages, syntaxInteriors } = yield* Effect.tryPromise(() =>
     import('../../dashboard/scripts/bramblewick-index/syntaxFlow.mjs'));
-  if (!interiorLanguages.includes(view.language)) return;
+  if (!interiorLanguages.includes(language)) return;
   const syntax = yield* runNative(engine => engine.syntax(file.path));
   if (syntax.state !== 'rows') return ({ declarations }) => {
     const limitations = [syntax.state === 'too-large' ?
@@ -2019,7 +1973,7 @@ const readInteriors = Effect.fn('TraceDecay.readInteriors')(function* (runNative
     return { added: [], settled: new Set(), limitations };
   };
   if (syntax.digest !== 'sha256:' + file.sha) return;
-  return input => syntaxInteriors({ ...input, syntax, language: view.language });
+  return input => syntaxInteriors({ ...input, syntax, language });
 });
 
 const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, snapshot, runNative, { revision, scripts, suffixes }, request) {
@@ -2034,24 +1988,21 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
   } else if (inputs.length) {
     const { coverage } = yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
       ({ path, source: source.toString('utf8'), pathRank })), head));
-    const facts = yield* runNative(engine => engine.facts(false));
-    const indexed = sourceEvidence(facts.files, snapshot);
-    const unread = new Map(factsCoverage(coverage, facts).notRead?.map(({ path, reason }) => [path, reason]));
-    const symbols = Map.groupBy(facts.symbols, row => row.path);
+    const { files: places, notRead } = yield* runNative(engine => engine.places(request.path, request.search));
+    const unread = new Map(factsCoverage(coverage, { notRead }).notRead?.map(({ path, reason }) => [path, reason]));
+    const indexed = new Map(places.map(place => [place.path, place]));
     for (const file of inputs) {
-      const view = indexed.get(file.path);
       if (unread.has(file.path)) {
         native.push({ path: file.path, digest: file.sha, read: false, status: 'failed', definitions: [], diagnostics: [],
           limitations: [unread.get(file.path)] });
         continue;
       }
-      if (!view) continue;
-      if (scripts.has(placeSuffix(file.path))) entries.push({ path: file.path, text: file.source.toString('utf8') });
-      else {
-        const opened = !request.search && file.path === request.path;
-        native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations,
-          opened ? yield* readInteriors(runNative, file, view) : undefined));
+      if (scripts.has(placeSuffix(file.path))) {
+        entries.push({ path: file.path, text: file.source.toString('utf8') });
+        continue;
       }
+      const place = indexed.get(file.path);
+      native.push(nativePlaces(file, place, request.search ? undefined : yield* readInteriors(runNative, file, place.language)));
     }
   }
   if (entries.length + native.length < files.length || snapshot.failed) {
@@ -2230,55 +2181,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
   };
 }
 
-function coordinates(file, language) {
-  const bytes = file.source;
-  // Keep raw byte offsets and checksums intact. The editor's first line starts after the UTF-8 signature.
-  const firstTextByte = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
-  let lines;
-  function lineOffsets() {
-    if (!lines) {
-      lines = [0];
-      for (let i = 0; i < bytes.length; i++) if (bytes[i] === 10) lines.push(i + 1);
-    }
-    return lines;
-  }
-  function position(offset) {
-    const lines = lineOffsets();
-    let low = 0, high = lines.length;
-    while (low + 1 < high) {
-      const mid = (low + high) >>> 1;
-      if (lines[mid] <= offset) low = mid;
-      else high = mid;
-    }
-    return { line: low + 1, column: bytes.toString('utf8', Math.max(lines[low], firstTextByte), offset).length };
-  }
-  function declaration(row) {
-    const lines = lineOffsets();
-    // Published chunks can absorb neighboring whitespace windows.
-    let startByte = Math.max(row.startByte, lines[row.startLine - 1]);
-    let endByte = Math.min(row.endByte, lines[row.endLine] ?? bytes.length);
-    const space = byte => byte === 32 || (byte >= 9 && byte <= 13);
-    while (startByte < endByte && space(bytes[startByte])) startByte++;
-    // Keep an exclusive end at column zero on its parser-reported line.
-    if (endByte !== lines[row.endLine - 1]) {
-      while (endByte > startByte && space(bytes[endByte - 1])) endByte--;
-    }
-    const start = position(startByte), end = position(endByte);
-    if (!(startByte < endByte) || start.line !== row.startLine || end.line !== row.endLine) return null;
-    return { startColumn: start.column, endColumn: end.column };
-  }
-  // The spelling at a call site can differ from the resolved declaration.
-  // Only expose a single identifier.
-  function callName(edge) {
-    const length = edge.endByte - edge.startByte;
-    if (length <= 0 || length > 512 * 3) return null;
-    const token = bytes.toString('utf8', edge.startByte, edge.endByte);
-    return token.length <= 512 && /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(token) ? token : null;
-  }
-  return { declaration, callName, language, digest: file.sha, get end() { return position(bytes.length); }, position };
-}
-
-// A facts read can leave out files that the generation did index. Report them
+// A read can leave out files that the generation did index. Report them
 // for this read only, alongside the files that indexing could not read.
 function factsCoverage(coverage, { notRead }) {
   return notRead?.length ? { ...coverage, filesIndexed: coverage.filesIndexed - notRead.length,
@@ -2304,41 +2207,6 @@ function unreadLimitations({ notRead }) {
     `${shortPath(path)} was not read because ${reason}.`.slice(0, 256));
   if (rows.length > named) limitations.push(`${rows.length - named} more files were not read.`);
   return limitations;
-}
-
-// Coordinates for each indexed file whose digest matches the captured bytes.
-function sourceEvidence(files, snapshot) {
-  const sources = new Map(snapshot.files.map(file => [file.path, file]));
-  const indexed = new Map();
-  for (const file of files) {
-    const captured = sources.get(file.path);
-    if (captured && file.digest === 'sha256:' + captured.sha) indexed.set(file.path, coordinates(captured, file.language));
-  }
-  return indexed;
-}
-
-function* checkedImports(facts, indexed, sizes) {
-  for (const row of facts.imports) {
-    if (row.moduleChecked !== true || !indexed.has(row.path)) continue;
-    const { statementStart: startByte, statementEnd: endByte } = row;
-    if (Number.isSafeInteger(startByte) && Number.isSafeInteger(endByte) &&
-        startByte >= 0 && startByte < endByte && endByte <= sizes.get(row.path)) yield row;
-  }
-}
-
-function importingModules(path, facts, snapshot) {
-  const indexed = sourceEvidence(facts.files, snapshot);
-  if (!indexed.has(path)) return;
-  const sizes = new Map(snapshot.files.map(file => [file.path, file.size]));
-  const imports = new Map();
-  for (const row of checkedImports(facts, indexed, sizes)) {
-    if (row.targetPath !== path || row.path === path) continue;
-    const file = indexed.get(row.path);
-    const { line } = file.position(row.statementStart);
-    if (!imports.has(row.path) || imports.get(row.path).line > line)
-      imports.set(row.path, { path: row.path, sha256: file.digest, line });
-  }
-  return [...imports.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
 /**
@@ -2385,32 +2253,6 @@ function repositoryGraph(query, snapshot, map, unread, buildings) {
 
 const unresolvedImports = 'The sample contains unresolved imports. ' +
   'Dependencies inferred from calls can disappear when those calls are removed.';
-
-// Structural nodes are evidence, never symbol selector candidates. Import
-// bindings and their enclosing statements have different source locations.
-function fileNode(path, file) {
-  return { id: 'file:' + path, name: basename(path), qualifiedName: path,
-    kind: 'file', language: file.language, path, startLine: 1, startColumn: 0,
-    endLine: file.end.line, endColumn: file.end.column, signature: null, isExported: false };
-}
-
-function displaySymbol(row, file, includeIdentity = true) {
-  const span = file.declaration(row);
-  if (!span || row.name.length > 512 || row.qualifiedName.length > 2048) return null;
-  const { id, identity, name, qualifiedName, kind, path, startLine, endLine } = row;
-  return { id, name, qualifiedName, kind, language: file.language, path, startLine, endLine, ...span,
-    ...(includeIdentity && identity !== undefined && { identity }),
-    signature: row.signature?.length <= 2048 ? row.signature : null, isExported: row.visibility === 'public' };
-}
-
-function referenceSite(edge, row, file, node) {
-  // An edge spanning the entire declaration cannot locate a reference token.
-  if (edge.startByte <= row.startByte || edge.endByte >= row.endByte) return null;
-  const location = file.position(edge.startByte);
-  if (!node || location.line < node.startLine || location.line > node.endLine ||
-      (location.line === node.startLine && location.column <= node.startColumn)) return null;
-  return edge.kind === 'calls' && !edge.name ? { ...location, name: file.callName(edge) } : location;
-}
 
 const unusedLimitations = [
   // The engine picks the candidates by these limits.

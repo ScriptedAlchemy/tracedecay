@@ -327,6 +327,18 @@ static bool read_map(Job *job) {
          (!names || other_texts(job, names)) && shown(job, arguments[4]) && begin(job);
 }
 
+static bool read_places(Job *job) {
+  napi_value path = td_given(&job->call, job->arguments[0]), text = td_given(&job->call, job->arguments[1]);
+  if (path && !subject(job, path)) return false;
+  if (text) {
+    engine_ReportText *row = td_keep(&job->call, 1, sizeof *row);
+    if (!row || !td_bounded_text(&job->call, text, MAX_NAME_BYTES, row)) return false;
+    job->request.others = (uint64_t)row;
+    job->request.other_count = 1;
+  }
+  return begin(job);
+}
+
 static bool read_syntax(Job *job) {
   return ruled_text(&job->call, job->arguments[0], LOGICAL_PATH, &job->request.source.path) && begin(job);
 }
@@ -488,6 +500,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
                       index_retained = {"indexRetained", read_index_retained, td_job_index, INDEX},
                       map = {"map", read_map, td_job_map, READ},
                       outline = {"outline", read_outline, td_job_outline, OUTLINE},
+                      places = {"places", read_places, td_job_places, READ},
                       reached = {"reached", read_query, td_job_reached, READ},
                       search = {"search", read_search, td_job_search, READ},
                       select = {"selectProjectCodeV1", read_query, td_job_select, READ},
@@ -499,7 +512,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
   napi_property_descriptor methods[] = {
       JOB(account), PROPERTY("beginSample", sample, 1), PROPERTY("cancel", interrupt, CANCEL),
       PROPERTY("close", interrupt, CLOSE), JOB(names), JOB(dependencies), PROPERTY("endSample", sample, 0),
-      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(map), JOB(outline), JOB(reached), JOB(search), JOB(select),
+      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(map), JOB(outline), JOB(places), JOB(reached), JOB(search), JOB(select),
       JOB(syntax), JOB(unused), JOB(candidates),
   };
 #undef JOB

@@ -59,7 +59,7 @@ extern bool td_admit_text(uint32_t, const uint8_t *, size_t, uint64_t *);
 typedef bool EngineEntry(const engine_JobGrant *, const engine_EngineRequest *, uint64_t *);
 extern EngineEntry td_job_index, td_job_outline, td_job_names, td_job_impact, td_job_facts, td_job_syntax,
     td_job_select, td_job_reached, td_job_account, td_job_search, td_job_dependencies, td_job_candidates, td_job_unused,
-    td_job_map;
+    td_job_map, td_job_places;
 extern bool td_catalog(uint64_t *answer);
 
 #endif

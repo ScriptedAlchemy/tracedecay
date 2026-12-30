@@ -49,12 +49,12 @@ priv fn pages_json(code: u64, mutant: u64) -> bool {
         cells.push(cell)
         if cell == CELL_ABSENT && mutant != 1 { continue }
         if json.len() > 1 { json.push_str(",") }
-        json.push_str("\"${["path", "name", "line"][i]}\":")
+        json.push_str("\"${["path", "sha256", "line"][i]}\":")
         json.push_bytes(value.view_of())
     }
     json.push_str("}")
     let root = Vec.new<u64>()
-    push_record(mut root, SHAPE_ENTRY, cells)
+    push_record(mut root, SHAPE_IMPORTER, cells)
     let at = 0u64
     json_cell_size(tape, root, mut at) == json.len() && at == 4
 }
