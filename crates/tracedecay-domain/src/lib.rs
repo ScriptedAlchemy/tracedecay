@@ -15,13 +15,12 @@ pub mod text;
 pub use canonical_text::{encode_lowercase_hex, sha256_hex_suffix};
 pub use code_intelligence::{
     CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
-    CodeSourceOmissionReasonV1, ContentDigest, ELIDED_CALL_TEXT, Edge, EdgeAuthorityV1, EdgeKind,
-    ExpandoBehaviorV1, ExtractionResult, ExtractorRevision, FileIdentityDigest, FileOccurrenceId,
-    GrammarRevision, LanguageCapabilitySetV1, LanguageDescriptorRevision, LanguageDescriptorV1,
-    LanguageId, LanguageRegistryRevision, MAX_CALL_NAME_BYTES, Node, NodeKind, OmittedCodeSourceV1,
-    RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest,
-    SymbolOccurrenceId, UnmodeledImportShapeV1, UnresolvedRef, Visibility, bounded_call_name,
-    generate_node_id, generate_node_id_at, validate_code_logical_path,
+    CodeSourceOmissionReasonV1, ContentDigest, Edge, EdgeAuthorityV1, EdgeKind, ExtractionResult,
+    ExtractorRevision, FileIdentityDigest, FileOccurrenceId, GrammarRevision, LanguageDescriptorV1,
+    LanguageId, LanguageRegistryRevision, Node, NodeKind, OmittedCodeSourceV1, RelationEdgeKindV1,
+    SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
+    UnmodeledImportShapeV1, UnresolvedRef, Visibility, generate_node_id, generate_node_id_at,
+    validate_code_logical_path,
 };
 pub use configuration::{
     CodeIndexWorkerLimitingReasonV1, CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1,

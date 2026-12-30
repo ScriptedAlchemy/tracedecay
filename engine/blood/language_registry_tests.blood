@@ -1,16 +1,187 @@
 namespace engine
 
-test "case-sensitive parser claims collapse only in descriptors" {
-    let .Some(cpp) = parser_language(8) else { assert false; return }
-    let row = compiled_language(cpp) catch { std.Malformed { .. } => { assert false; return } }
-    assert row.language == "cpp" && row.aliases.len() == 2
-    assert row.aliases[0] == "c++" && row.aliases[1] == "cpp"
-    assert row.extensions[0] == "cc" && row.extensions[1] == "cpp"
-    let .Some(r) = parser_language(42) else { assert false; return }
-    let folded = compiled_language(r) catch { std.Malformed { .. } => { assert false; return } }
-    assert r.extensions.len() == 2 && folded.extensions.len() == 1
-    assert folded.extensions[0] == "r" && folded.root_markers[0] == "DESCRIPTION"
-    assert parser_language(0).is_none()
+priv fn all_ordinals() -> Vec<u32> {
+    let ordinals = Vec.new<u32>()
+    for ordinal in 1..53 { ordinals.push(ordinal.to_u32()) }
+    ordinals
+}
+
+// What makes a set of descriptors ambiguous or noncanonical. The table is
+// compiled in, so checking every row here covers each registry it can give.
+priv fn registry_fault(rows: [CompiledLanguage]) -> Option<str> {
+    let languages = Set.new<str>()
+    for row in rows {
+        if row.extensions.is_empty() && row.aliases.is_empty() {
+            return .Some("language descriptor extensions and aliases must not be empty")
+        }
+        if !canonical_list(row.aliases) { return .Some("language descriptor alias order is not canonical") }
+        if !canonical_list(row.extensions) { return .Some("language descriptor extension order is not canonical") }
+        if !canonical_list(row.root_markers) { return .Some("language descriptor root marker order is not canonical") }
+        for extension in row.extensions {
+            if extension.starts_with(".") || std.text.ascii_lower_str(extension) != extension {
+                return .Some("language descriptor extension form is not canonical")
+            }
+        }
+        if std.text.ascii_lower_str(row.language) != row.language {
+            return .Some("language registry language identity is not canonical")
+        }
+        if !languages.insert(row.language.clone()) {
+            return .Some("language registry language contains a duplicate identity")
+        }
+    }
+    let aliases = Set.new<str>()
+    let extensions = Set.new<str>()
+    for row in rows {
+        for alias in row.aliases {
+            let folded = std.text.ascii_lower_str(alias)
+            if (languages.contains(folded) && folded != row.language) || !aliases.insert(folded.clone()) {
+                return .Some("language registry alias contains a duplicate identity")
+            }
+        }
+        for extension in row.extensions {
+            if !extensions.insert(extension.clone()) {
+                return .Some("language registry extension contains a duplicate identity")
+            }
+        }
+    }
+    .None
+}
+
+priv fn canonical_list(values: [str]) -> bool {
+    for i in 0..values.len() {
+        if values[i].is_empty() || values[i].trim() != values[i] { return false }
+        for c in values[i].chars() {
+            if c < 32 || c == 127 { return false }
+        }
+        if i > 0 && values[i - 1] >= values[i] { return false }
+    }
+    true
+}
+
+priv fn faults(rows: [CompiledLanguage], expected: str) -> bool { (registry_fault(rows) ?? "") == expected }
+
+test "the compiled table is canonical and every name in it is claimed once" {
+    let .Some(catalog) = language_catalog(all_ordinals()) else { assert false; return }
+    assert catalog.languages.len() == 52
+    assert registry_fault(catalog.languages).is_none()
+    assert parser_language(53).is_none()
+}
+
+test "a table that repeats or misorders a name is refused" {
+    let .Some(rust) = compiled_language(1) else { assert false; return }
+    let row = rust.clone()
+    row.aliases = ["rs", "rust"]
+    row.extensions = ["rlib", "rs"]
+    row.root_markers = ["Cargo.lock", "Cargo.toml"]
+    assert registry_fault([row.clone()]).is_none()
+
+    let alias = row.clone()
+    alias.aliases.push("rust")
+    assert faults([alias], "language descriptor alias order is not canonical")
+    let extension = row.clone()
+    extension.extensions.push("rs")
+    assert faults([extension], "language descriptor extension order is not canonical")
+    let roots = row.clone()
+    roots.root_markers = ["Cargo.toml", "Cargo.lock"]
+    assert faults([roots], "language descriptor root marker order is not canonical")
+
+    assert faults([rust.clone(), rust.clone()], "language registry language contains a duplicate identity")
+    let other = rust.clone()
+    other.language = "alternaterust"
+    other.aliases = ["RUST"]
+    other.extensions = ["alternate"]
+    assert registry_fault([other.clone()]).is_none()
+    assert faults([rust.clone(), other], "language registry alias contains a duplicate identity")
+    let claimed = rust.clone()
+    claimed.language = "alternaterustextension"
+    claimed.aliases = ["alternaterustextension"]
+    assert registry_fault([claimed.clone()]).is_none()
+    assert faults([rust.clone(), claimed], "language registry extension contains a duplicate identity")
+
+    let uppercase = rust.clone()
+    uppercase.language = "Rust"
+    uppercase.aliases = ["rust-uppercase"]
+    uppercase.extensions = ["rust-uppercase"]
+    assert faults([rust.clone(), uppercase.clone()], "language registry language identity is not canonical")
+    assert faults([uppercase, rust.clone()], "language registry language identity is not canonical")
+}
+
+test "an unknown or repeated ordinal cannot give a partial registry" {
+    assert language_catalog([1, std.u32.MAX]).is_none()
+    assert language_catalog([0]).is_none()
+    assert language_catalog([1, 2, 1]).is_none()
+}
+
+priv fn revision_of(ordinals: [u32], expected: str) -> bool {
+    let .Some(catalog) = language_catalog(ordinals) else { return false }
+    catalog.revision == expected
+}
+
+// The expected values come from the serializer that this digest replaced.
+test "registry revisions keep their digests whatever the order of the ordinals" {
+    assert revision_of(all_ordinals(), "registry.v1.3c6943c306c35227")
+    assert revision_of([1], "registry.v1.e94ee8b632b8eaec")
+    assert revision_of([8, 6, 5], "registry.v1.ae56532ad5817611")
+    assert revision_of([5, 8, 6], "registry.v1.ae56532ad5817611")
+    assert revision_of([43], "registry.v1.60a61bed83931204")
+    assert revision_of([], "registry.v1.909a80f72cead621")
+}
+
+test "every compiled language is registered in the order of its ID" {
+    let .Some(catalog) = language_catalog(all_ordinals()) else { assert false; return }
+    let expected = ["astro", "bash", "batch", "c", "clojure", "cobol", "cpp", "csharp", "dart", "dockerfile",
+        "elixir", "erlang", "fortran", "fsharp", "glsl", "go", "gwbasic", "haskell", "hlsl", "java", "json", "julia",
+        "kotlin", "lean", "lua", "markdown", "metal", "msbasic2", "nix", "objc", "ocaml", "pascal", "perl", "php",
+        "powershell", "protobuf", "python", "qbasic", "quickbasic", "quint", "r", "ruby", "rust", "scala", "sql",
+        "svelte", "swift", "toml", "typescript", "vbnet", "wgsl", "zig"]
+    assert catalog.languages.len() == expected.len()
+    for i in 0..expected.len() {
+        assert catalog.languages[i].language == expected[i]
+        assert language_row(catalog, expected[i]) == .Some(i)
+    }
+    assert language_row(catalog, b"cobol-nope").is_none()
+}
+
+test "descriptors keep parser aliases, folded extensions and sorted roots" {
+    let .Some(rust) = compiled_language(1) else { assert false; return }
+    assert rust.extensions == ["rs"] && rust.root_markers == ["Cargo.toml"]
+    assert rust.stable_member_spans && rust.extractor_revision == "extractor.rust.v24"
+    let .Some(ts) = compiled_language(5) else { assert false; return }
+    assert ts.aliases == ["javascript", "typescript"]
+    assert ts.root_markers == ["package.json", "tsconfig.json"]
+    assert ts.extractor_revision == "extractor.typescript.v22"
+    let .Some(cpp) = compiled_language(8) else { assert false; return }
+    assert cpp.aliases == ["c++", "cpp"]
+    assert cpp.extensions == ["cc", "cpp", "cxx", "hh", "hpp", "hxx"]
+    let .Some(java) = compiled_language(3) else { assert false; return }
+    assert java.root_markers == ["build.gradle", "pom.xml"]
+    let .Some(scala) = compiled_language(4) else { assert false; return }
+    assert scala.grammar_revision == "grammar.tree-sitter.scala.v2"
+    // The parser claims "r" and "R" apart. The descriptor has one spelling.
+    let .Some(r) = compiled_language(42) else { assert false; return }
+    let .Some(claims) = parser_language(42) else { assert false; return }
+    assert claims.extensions.len() == 2 && r.extensions == ["r"] && r.root_markers == ["DESCRIPTION"]
+    let .Some(basic) = compiled_language(30) else { assert false; return }
+    assert basic.aliases == ["ms basic 2.0", "msbasic2"] && !basic.stable_member_spans
+    let .Some(markdown) = compiled_language(40) else { assert false; return }
+    assert markdown.stable_member_spans && markdown.extensions == ["markdown", "md"]
+}
+
+test "a path has the language of its file name's extension" {
+    let .Some(catalog) = language_catalog(all_ordinals()) else { assert false; return }
+    let paths = ["src/lib.rs", "a.js", "a.HPP", "x.java", "README.md", "README.markdown", "a.cob", "a.f90", "a.qnt",
+        "a.lean", "a.gw", "a.bas", "a.qb", "a.R", "a.d.ts", "Cargo.toml", "tsconfig.json", "x.Dockerfile"]
+    let languages = ["rust", "typescript", "cpp", "java", "markdown", "markdown", "cobol", "fortran", "quint",
+        "lean", "gwbasic", "msbasic2", "qbasic", "r", "typescript", "toml", "json", "dockerfile"]
+    for i in 0..paths.len() {
+        let .Some(row) = path_language(catalog, paths[i]) else { assert false; return }
+        assert catalog.languages[row].language == languages[i]
+    }
+    for path in ["", "Makefile", "rs", ".rs", "src/.rs", "a.", "a.nope", "src.rs/lib", "Dockerfile", "a.r\u{e9}"] {
+        assert path_language(catalog, path).is_none()
+    }
+    let .Some(core) = language_catalog([1]) else { assert false; return }
+    assert path_language(core, b"a.go").is_none()
 }
 
 priv fn grammar_named(language: str, path: str, expected: str) -> bool {

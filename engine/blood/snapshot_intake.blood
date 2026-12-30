@@ -1,32 +1,77 @@
 namespace engine
 
-extern service SnapshotProvider {
-    @indirect priv fn fact(callback: u64, context: u64, field: u32, index: u64) -> u32;
+// A snapshot is admitted before any of its files is parsed. Mixed names one
+// that holds a file twice or out of order, as two captures in one would.
+@derive(Copy, Eq)
+priv enum IntakeFault { None, Mixed, Invalid }
+
+// A file that is only listed is Unread and needs no language.
+@derive(Copy, Eq)
+priv enum IntakeLanguage { Unread, Undeclared, Unknown, Registered }
+
+priv struct SnapshotIntake {
+    occurrences: Set<str>
+    paths: Set<str>
+    // The first fault that ends the check.
+    fault: IntakeFault
+    unordered: bool
+    unknown: bool
 }
 
-priv const SNAPSHOT_STRUCTURE: u32 = 1
-priv const SNAPSHOT_PRESENT: u32 = 2
-priv const SNAPSHOT_REGISTERED: u32 = 3
+priv fn snapshot_intake() -> SnapshotIntake {
+    SnapshotIntake { occurrences: Set.new(), paths: Set.new(), fault: .None, unordered: false, unknown: false }
+}
 
-priv fn admit_snapshot(files: u64, fact: (u32, u64) -> u32) -> u32 {
-    let structure = fact(SNAPSHOT_STRUCTURE, 0)
-    if structure == 2 { return 2 }
-    if structure != 1 { return 0 }
-    for file in 0..files {
-        let present = fact(SNAPSHOT_PRESENT, file)
-        if present == 2 { continue }
-        if present != 1 || fact(SNAPSHOT_REGISTERED, file) != 1 { return 0 }
+// Files come in the order of the snapshot, by path.
+priv fn intake_file(mut intake: SnapshotIntake, path: [u8], occurrence: [u8], language: IntakeLanguage) {
+    if intake.fault != .None { return }
+    if path_rule(path) != .Canonical || language == .Undeclared {
+        intake.fault = .Invalid
+        return
     }
-    1
+    let count = intake.paths.len()
+    if count > 0 && std.bytes.cmp(intake.paths.items_view()[count - 1], path) == .Greater { intake.unordered = true }
+    if !intake.occurrences.insert(std.text.from_utf8_lossy(occurrence)) ||
+       !intake.paths.insert(std.text.from_utf8_lossy(path)) { intake.fault = .Mixed }
+    if language == .Unknown { intake.unknown = true }
 }
 
+// The structure of the whole snapshot counts before the language of any file.
+priv fn intake_fault(intake: SnapshotIntake) -> IntakeFault {
+    if intake.fault != .None { return intake.fault }
+    if intake.unordered { return .Mixed }
+    if intake.unknown { .Invalid } else { .None }
+}
+
+@repr(C) @derive(Copy)
+pub struct SnapshotRow {
+    path: ReportText
+    occurrence: ReportText
+    language: u32
+}
+
+priv fn intake_language(code: u32) -> IntakeLanguage {
+    match code {
+        0 => .Unread,
+        2 => .Unknown,
+        3 => .Registered,
+        _ => .Undeclared,
+    }
+}
+
+// Returns 1 for an admitted snapshot, 2 for a mixed one and 0 for any other.
 @export("td_snapshot_intake")
-pub fn snapshot_intake(files: u64, context: u64, read: u64) -> u32 {
-    if context == 0 || read == 0 { return 0 }
+pub fn td_snapshot_intake(files: [SnapshotRow]) -> u32 {
+    let intake = snapshot_intake()
     provide { std.Unsafe } {
-        provide { SnapshotProvider } {
-            admit_snapshot(files,
-                { field, index => SnapshotProvider.fact(read, context, field, index) })
+        for row in files {
+            intake_file(mut intake, copy_report_span(row.path), copy_report_span(row.occurrence),
+                        intake_language(row.language))
         }
+    }
+    match intake_fault(intake) {
+        .None => 1,
+        .Mixed => 2,
+        .Invalid => 0,
     }
 }

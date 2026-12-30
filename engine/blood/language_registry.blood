@@ -114,50 +114,143 @@ priv fn parser_language(ordinal: u32) -> Option<ParserLanguage> {
     .Some(move row)
 }
 
-@derive(std.Json)
-priv struct LanguageFlags {
-    extraction: bool
-    structural_search: bool
-    outline: bool
-    rewrite: bool
-    analyzer_routing: bool
-    lsp_projection: bool
-}
-
+// One registered language. Every field but `ordinal` is part of the registry's
+// revision, so a change to one gives each generation a new identity.
 @derive(std.Json)
 priv struct CompiledLanguage {
+    ordinal: u32
     language: str
-    descriptor_revision: str
     grammar_revision: str
     extractor_revision: str
     aliases: Vec<str>
+    // Lowercase and without the dot.
     extensions: Vec<str>
     root_markers: Vec<str>
-    expando: str
     stable_member_spans: bool
-    capabilities: LanguageFlags
 }
 
-priv fn compiled_language(row: ParserLanguage) -> CompiledLanguage fails { std.Malformed } {
+// Languages in the order of their IDs.
+@derive(std.Json)
+priv struct LanguageCatalog {
+    revision: str
+    languages: Vec<CompiledLanguage>
+}
+
+priv fn compiled_language(ordinal: u32) -> Option<CompiledLanguage> {
+    let .Some(row) = parser_language(ordinal) else { return .None }
     let id = row.id.clone()
-    let name = std.text.ascii_lower_str(row.name)
     let extensions = Vec.new<str>()
-    for extension in row.extensions { extensions.push(std.text.ascii_lower_str(extension.to_str()?)) }
+    for extension in row.extensions {
+        let spelling = extension.to_str() catch { std.Malformed { .. } => return .None }
+        extensions.push(std.text.ascii_lower_str(spelling))
+    }
     extensions.sort()
     extensions.dedup()
-    let aliases: Vec<str> = [name.clone(), id.clone()]
+    let aliases: Vec<str> = [std.text.ascii_lower_str(row.name), id.clone()]
     if id == "typescript" { aliases.push("javascript") }
     aliases.sort()
     aliases.dedup()
-    CompiledLanguage {
-        language: id.clone(), descriptor_revision: "descriptor.$id.v1",
-        grammar_revision: "grammar.tree-sitter.$id.v${row.grammar}",
-        extractor_revision: "extractor.$id.v${row.extractor}",
-        aliases: move aliases, extensions: move extensions, root_markers: row.roots.clone(),
-        expando: "mark_generated", stable_member_spans: row.members,
-        capabilities: LanguageFlags { extraction: true, structural_search: true,
-            outline: true, rewrite: true, analyzer_routing: false, lsp_projection: false },
+    .Some(CompiledLanguage {
+        ordinal, language: id.clone(), grammar_revision: "grammar.tree-sitter.$id.v${row.grammar}",
+        extractor_revision: "extractor.$id.v${row.extractor}", aliases: move aliases,
+        extensions: move extensions, root_markers: row.roots.clone(), stable_member_spans: row.members,
+    })
+}
+
+// The registry of these languages alone. An unknown or repeated ordinal
+// refuses it, because a registry that is missing one has another identity.
+priv fn language_catalog(ordinals: [u32]) -> Option<LanguageCatalog> {
+    let languages = Vec.with_capacity<CompiledLanguage>(ordinals.len())
+    for ordinal in ordinals {
+        let .Some(row) = compiled_language(ordinal) else { return .None }
+        languages.push(move row)
     }
+    languages.sort_by { a, b => a.language.cmp(b.language) }
+    for i in 1..std.num.max(languages.len(), 1) {
+        if languages[i].ordinal == languages[i - 1].ordinal { return .None }
+    }
+    let c = canonical()
+    let revision = std.text.from_utf8_lossy(registry_revision(mut c, languages))
+    .Some(LanguageCatalog { revision: move revision, languages: move languages })
+}
+
+priv const REGISTRY_TAG: [u8; 12] = b"registry.v1."
+
+priv fn language_flag(mut c: Canonical, key: str, value: bool) {
+    canonical_key(mut c, key)
+    canonical_next(mut c)
+    canonical_bytes(mut c, if value { "true" } else { "false" })
+}
+
+priv fn language_word(mut c: Canonical, key: str, value: str) {
+    canonical_key(mut c, key)
+    canonical_text(mut c, value)
+}
+
+priv fn language_words(mut c: Canonical, key: str, values: [str]) {
+    canonical_key(mut c, key)
+    canonical_array(mut c)
+    for value in values { canonical_text(mut c, value) }
+    canonical_array_end(mut c)
+}
+
+// The digest covers a full descriptor of each language, including what is the
+// same for all of them.
+priv fn registry_revision(mut c: Canonical, languages: [CompiledLanguage]) -> [u8; 28] {
+    canonical_array(mut c)
+    canonical_text(mut c, b"tracedecay.language-registry.v1")
+    canonical_array(mut c)
+    for row in languages {
+        canonical_object(mut c)
+        language_words(mut c, "aliases", row.aliases)
+        canonical_key(mut c, "capabilities")
+        canonical_object(mut c)
+        language_flag(mut c, "analyzer_routing", false)
+        language_flag(mut c, "extraction", true)
+        language_flag(mut c, "lsp_projection", false)
+        language_flag(mut c, "outline", true)
+        language_flag(mut c, "rewrite", true)
+        language_flag(mut c, "structural_search", true)
+        canonical_object_end(mut c)
+        language_word(mut c, "descriptor_revision", "descriptor.${row.language}.v1")
+        language_word(mut c, "expando", "mark_generated")
+        language_words(mut c, "extensions", row.extensions)
+        language_word(mut c, "extractor_revision", row.extractor_revision)
+        language_word(mut c, "grammar_revision", row.grammar_revision)
+        language_word(mut c, "language", row.language)
+        language_words(mut c, "root_markers", row.root_markers)
+        language_flag(mut c, "stable_member_spans", row.stable_member_spans)
+        canonical_object_end(mut c)
+    }
+    canonical_array_end(mut c)
+    canonical_array_end(mut c)
+    let digest = canonical_digest(mut c)
+    let revision = [0u8; 28]
+    for i in 0..12 { revision[i] = REGISTRY_TAG[i] }
+    for i in 0..16 { revision[12 + i] = digest[7 + i] }
+    revision
+}
+
+priv fn language_row(catalog: LanguageCatalog, id: [u8]) -> Option<u64> {
+    for i in 0..catalog.languages.len() {
+        if std.bytes.eq(id, catalog.languages[i].language) { return .Some(i) }
+    }
+    .None
+}
+
+// The language that a snapshot gives a path, by the extension of its file
+// name. A name that only starts with a dot has no extension.
+priv fn path_language(catalog: LanguageCatalog, path: [u8]) -> Option<u64> {
+    let dot = path.len()
+    while dot > 0 && path[dot - 1] != '.' && path[dot - 1] != '/' { dot -= 1 }
+    if dot < 2 || path[dot - 1] != '.' || path[dot - 2] == '/' { return .None }
+    let extension = std.text.ascii_lower_str(std.text.from_utf8_lossy(path[dot..path.len()]))
+    for i in 0..catalog.languages.len() {
+        for claimed in catalog.languages[i].extensions {
+            if claimed == extension { return .Some(i) }
+        }
+    }
+    .None
 }
 
 // The grammar that parses `path` as the named language. TypeScript has one
@@ -204,7 +297,7 @@ pub fn td_parser_grammar(language: [u8], path: [u8], mut key: [u8]) -> u64 {
 extern service LanguageSink {
     @indirect priv fn register(callback: u64, context: u64, name: [u8], id: [u8],
         ordinal: u32, dialect: u32, sites: bool, extension: u64) -> u32;
-    @indirect priv fn descriptors(callback: u64, context: u64, json: [u8]) -> u32;
+    @indirect priv fn catalog(callback: u64, context: u64, json: [u8]) -> u32;
 }
 
 priv fn language_sites(name: str) -> bool {
@@ -232,18 +325,13 @@ pub fn td_register_parsers(enabled: [u32], context: u64, callback: u64) -> u32 {
     }
 }
 
-@export("td_compiled_languages")
-pub fn td_compiled_languages(enabled: [u32], context: u64, callback: u64) -> u32 {
+@export("td_language_catalog")
+pub fn td_language_catalog(ordinals: [u32], context: u64, callback: u64) -> u32 {
     if context == 0 || callback == 0 { return 0 }
-    let rows = Vec.new<CompiledLanguage>()
-    for ordinal in enabled {
-        let .Some(row) = parser_language(ordinal) else { return 0 }
-        let descriptor = compiled_language(row) catch { std.Malformed { .. } => return 0 }
-        rows.push(move descriptor)
-    }
-    let json = std.json.encode(rows)
+    let .Some(catalog) = language_catalog(ordinals) else { return 0 }
+    let json = std.json.encode(catalog)
     provide { std.Unsafe } {
-        provide { LanguageSink } { LanguageSink.descriptors(callback, context, json) }
+        provide { LanguageSink } { LanguageSink.catalog(callback, context, json) }
     }
 }
 
