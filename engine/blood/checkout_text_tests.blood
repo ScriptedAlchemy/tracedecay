@@ -66,11 +66,14 @@ test "a listed file is read whole, a missing one is empty and anything else is w
         std.sys.write_text(std.path.join(root, "long"), long)?
         std.sys.write_text(std.path.join(root, "empty"), "")?
         std.sys.Fs.make_dir_all(std.path.join(root, "folder"))?
-        std.sys.Fs.symlink("a b.txt", std.path.join(root, "link"))?
-        std.sys.Fs.symlink("nowhere", std.path.join(root, "dangling"))?
         assert holds(root, "a b.txt", "plain") && holds(root, "long", long) && holds(root, "empty", "")
         assert holds(root, "gone", "") && holds(root, "gone/deeper", "")
-        for path in ["folder", "link", "dangling", "a b.txt/below", "a\u{0}b"] {
+        assert read_checkout_file(root, "folder").is_none() && read_checkout_file(root, "a\u{0}b").is_none()
+        // Blood makes no links on Windows, where files have no mode and a path below a file is missing.
+        if std.os.target() is .Windows { return }
+        std.sys.Fs.symlink("a b.txt", std.path.join(root, "link"))?
+        std.sys.Fs.symlink("nowhere", std.path.join(root, "dangling"))?
+        for path in ["link", "dangling", "a b.txt/below"] {
             assert read_checkout_file(root, path).is_none()
         }
         let locked = std.path.OsPath.from_str(std.path.join(root, "locked"))

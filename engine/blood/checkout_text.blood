@@ -47,8 +47,9 @@ priv fn read_open_file(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Fs } fa
     bytes
 }
 
-// The listing names files, so this never follows a link or waits on a pipe.
-// A file that is gone is empty. `.None` is one that is there and cannot be read.
+// The listing names files, so outside Windows this never follows a link or waits
+// on a pipe. A file that is gone is empty. `.None` is one that is there and
+// cannot be read.
 priv fn read_checkout_file(root: str, path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
     let flavor = std.path.host_flavor()
     let windows = flavor == .Windows
