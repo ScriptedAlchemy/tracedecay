@@ -54,22 +54,57 @@ _GIT = {
     "rust": ("ScriptedAlchemy/tree-sitter-rust", "d737577441bf238d18be428ee6207779a55140aa", "31e7d6b853f5f45c5d5a9f2ad8df50e5ca2227d324487a8a4bae82f2ba4d72d7"),
 }
 
+# Notices in licenses/ for the archives that omit their own.
+_NOTICES = {
+    "cpp": ["cpp"],
+    "fortran": ["fortran"],
+    "glsl": ["glsl"],
+    "gwbasic": ["legacy-basic-tree-sitter"],
+    "haskell": ["haskell"],
+    "hlsl": ["hlsl"],
+    "java": ["java"],
+    "json": ["json"],
+    "julia": ["julia"],
+    "kotlin": ["kotlin"],
+    "large": ["cobol", "dockerfile", "protobuf", "quint"],
+    "lean": ["lean"],
+    "lua": ["lua"],
+    "md": ["markdown"],
+    "msbasic2": ["legacy-basic-tree-sitter"],
+    "objc": ["objc"],
+    "qbasic": ["legacy-basic-tree-sitter"],
+    "ruby": ["ruby"],
+    "toml-ng": ["toml"],
+    "typescript": ["typescript"],
+    "zig": ["zig"],
+}
+
 def _sources(ctx):
     downloads = []
+    components = {}
     for root, (package, version, digest) in _CRATES.items():
         prefix = package + "-" + version
         url = "https://static.crates.io/crates/%s/%s.crate" % (package, prefix)
+        components[root] = {"name": package, "version": version, "purl": "pkg:cargo/%s@%s" % (package, version), "url": url, "sha256": digest}
         downloads.append((root, prefix, ctx.download(url, root + ".tar.gz", sha256 = digest, block = False)))
     for root, (repo, rev, digest) in _GIT.items():
         prefix = repo.split("/")[-1] + "-" + rev
         url = "https://codeload.github.com/%s/tar.gz/%s" % (repo, rev)
+        components[root] = {"name": repo.split("/")[-1], "version": rev, "purl": "pkg:github/%s@%s" % (repo, rev), "url": url, "sha256": digest}
         downloads.append((root, prefix, ctx.download(url, root + ".tar.gz", sha256 = digest, block = False)))
+    for root, notices in _NOTICES.items():
+        components[root]["notices"] = ["engine/grammars/licenses/%s.txt" % notice for notice in notices]
     for root, prefix, pending in downloads:
         pending.wait()
         archive = root + ".tar.gz"
         ctx.extract(archive, root, prefix)
         ctx.delete(archive)
-    ctx.symlink(ctx.path(ctx.attr.wgsl).dirname, "wgsl")
+    wgsl = ctx.attr.wgsl
+    ctx.symlink(ctx.path(wgsl).dirname, "wgsl")
+    components["wgsl"] = {"path": wgsl.package + "/" + wgsl.name.rpartition("/")[0]}
+
+    # The release inventory reads which archive fills each directory.
+    ctx.file("components.json", json.encode_indent(components) + "\n")
     ctx.file("BUILD.bazel", """
 load("@//engine/grammars:grammars.bzl", "native_libraries")
 package(default_visibility = ["//visibility:public"])

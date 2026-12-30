@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import io
 import json
 import tarfile
@@ -17,15 +16,14 @@ import release_package_testing as fixtures
 INVENTORY = fixtures.load_script("generate-release-inventory.py")
 ARCHIVE = fixtures.load_script("package-release-archive.py")
 MCPB = fixtures.load_script("build-mcpb.py")
-ENGINE = "//crates/tracedecay-engine-node:tracedecay-engine-node"
+ADDON = "//engine/node:addon"
+BLOOD_URL = "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz"
+HEADERS_URL = "https://registry.npmjs.org/node-api-headers/-/node-api-headers-1.9.0.tgz"
 
 
-def write_package(path: Path, name: str, version: str, license_value: str) -> None:
+def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        f'[package]\nname = "{name}"\nversion = "{version}"\nlicense = "{license_value}"\n',
-        encoding="utf-8",
-    )
+    path.write_text(text, encoding="utf-8")
 
 
 def release_artifacts(root: Path, version: str, files=None) -> tuple[Path, Path]:
@@ -47,231 +45,237 @@ def rejects(message: str, action) -> None:
         raise AssertionError(f"accepted input that should fail with: {message}")
 
 
-def configured_graph_preserves_target_and_exec_dependency_boundaries() -> None:
-    root = f"{ENGINE} (123abc)"
-    shared_target = "@@c__shared-1.0.0//:shared (123abc)"
-    shared_exec = "@@c__shared-1.0.0//:shared (456def)"
-    macro = "@@c__derive-1.0.0//:derive (456def)"
-    shipped = "@@c__runtime-only-1.0.0//:runtime_only (123abc)"
-    build_only = "@@c__build-only-1.0.0//:build_only (456def)"
-    graph = "\n".join(
-        f'"{parent}" -> "{child}";'
-        for parent, child in (
-            (root, shared_target),
-            (root, macro),
-            (shared_target, shipped),
-            (macro, shared_exec),
-            (shared_exec, build_only),
-        )
-    )
-    kinds = "\n".join(
-        (
-            f"rust_shared_library rule {root}",
-            f"rust_library rule {shared_target}",
-            f"rust_library rule {shared_exec}",
-            f"rust_proc_macro rule {macro}",
-            f"rust_library rule {shipped}",
-            f"rust_library rule {build_only}",
-        )
-    )
-    assert INVENTORY.parse_graph(graph, kinds) == [
-        {"label": "//crates/tracedecay-engine-node:tracedecay-engine-node", "kind": "rust_library"},
-        {"label": "@@c__runtime-only-1.0.0//:runtime_only", "kind": "rust_library"},
-        {"label": "@@c__shared-1.0.0//:shared", "kind": "rust_library"},
-    ]
+# The configured graph of the addon, as `bazel cquery --output=graph` prints it.
+# T is the target configuration, E the execution configuration.
+EDGES = (
+    ("//engine/node:addon (T)", "//engine/node:tracedecay_engine_node (T)"),
+    ("//engine/node:tracedecay_engine_node (T)", "//engine/node:module.c (null)"),
+    ("//engine/node:tracedecay_engine_node (T)", "//engine/node:host (T)"),
+    ("//engine/node:tracedecay_engine_node (T)", "@bazel_tools//tools/cpp:malloc (T)"),
+    ("@bazel_tools//tools/cpp:malloc (T)", "@bazel_tools//tools/cpp:toolchain_type (T)"),
+    ("//engine/node:host (T)", "//engine/node:engine.c (null)"),
+    ("//engine/node:host (T)", "//engine/blood:engine (T)"),
+    ("//engine/node:host (T)", "@node_api_headers//:headers (T)"),
+    ("//engine/node:host (T)", "@tools//:generator (E)"),
+    ("@tools//:generator (E)", "@tools//:generator.c (null)"),
+    ("@node_api_headers//:headers (T)", "@node_api_headers//:include/node_api.h (null)"),
+    ("//engine/blood:engine (T)", "//engine/blood:native (T)"),
+    ("//engine/blood:engine (T)", "//engine/grammars:grammars (T)"),
+    ("//engine/blood:engine (T)", "//engine/grammars:runtime (T)"),
+    ("//engine/grammars:runtime (T)", "@grammar_sources//:runtime (T)"),
+    ("@grammar_sources//:runtime (T)", "@grammar_sources//:runtime/src/lib.c (null)"),
+    ("//engine/grammars:grammars (T)", "@grammar_sources//:grammar_cpp (T)"),
+    ("//engine/grammars:grammars (T)", "@grammar_sources//:grammar_cobol (T)"),
+    ("//engine/grammars:grammars (T)", "@grammar_sources//:grammar_wgsl (T)"),
+    ("@grammar_sources//:grammar_cpp (T)", "@grammar_sources//:cpp/src/parser.c (null)"),
+    ("@grammar_sources//:grammar_cobol (T)", "@grammar_sources//:large/vendor/tree-sitter-cobol/src/parser.c (null)"),
+    ("@grammar_sources//:grammar_wgsl (T)", "@grammar_sources//:wgsl/src/parser.c (null)"),
+    ("//engine/blood:native (T)", "//engine/blood:libengine.a (T)"),
+    ("//engine/blood:libengine.a (T)", "//engine/blood:unix_archive (T)"),
+    ("//engine/blood:unix_archive (T)", "//engine/blood:verified_workspace (T)"),
+    ("//engine/blood:unix_archive (T)", "//engine/blood:toolchain (E)"),
+    ("//engine/blood:verified_workspace (T)", "@blood_verify//:sources (T)"),
+    ("@blood_verify//:sources (T)", "@blood_verify//:model.blood (null)"),
+    ("//engine/blood:toolchain (E)", "//engine/blood:linux_arm (E)"),
+    ("//engine/blood:toolchain (E)", "@blood_linux_x86_64//:compiler (E)"),
+)
+KINDS = {
+    "//engine/node:addon (T)": "genrule",
+    "//engine/node:tracedecay_engine_node (T)": "cc_binary",
+    "//engine/node:host (T)": "cc_library",
+    "@bazel_tools//tools/cpp:malloc (T)": "cc_library",
+    "@tools//:generator (E)": "cc_binary",
+    "@node_api_headers//:headers (T)": "cc_library",
+    "//engine/blood:engine (T)": "cc_library",
+    "//engine/blood:native (T)": "cc_import",
+    "//engine/grammars:grammars (T)": "cc_library",
+    "//engine/grammars:runtime (T)": "alias",
+    "@grammar_sources//:runtime (T)": "cc_library",
+    "@grammar_sources//:grammar_cpp (T)": "cc_library",
+    "@grammar_sources//:grammar_cobol (T)": "cc_library",
+    "@grammar_sources//:grammar_wgsl (T)": "cc_library",
+    "//engine/blood:unix_archive (T)": "genrule",
+    "//engine/blood:verified_workspace (T)": "genrule",
+    "@blood_verify//:sources (T)": "filegroup",
+    "//engine/blood:toolchain (E)": "alias",
+    "//engine/blood:linux_arm (E)": "config_setting",
+    "@blood_linux_x86_64//:compiler (E)": "filegroup",
+}
 
-    # Bazel's default DOT output combines equivalent nodes. An externally
-    # supplied factored graph must not silently lose all but the first crate.
-    factored = f'"{root}" -> "{shared_target}\\n{shipped}";'
-    try:
-        INVENTORY.parse_graph(factored, kinds)
-    except ValueError as error:
-        assert "--nograph:factored" in str(error)
-    else:
-        raise AssertionError("inventory accepted a factored dependency graph")
+
+def graph(edges=EDGES) -> str:
+    return "digraph mygraph {\n" + "".join(f'  "{parent}" -> "{child}"\n' for parent, child in edges) + "}\n"
+
+
+def kinds(extra=()) -> str:
+    rows = [f"{kind} rule {node}" for node, kind in {**KINDS, **dict(extra)}.items()]
+    return "\n".join([*rows, "source file //engine/node:engine.c (null)", "generated file //engine/blood:libengine.a (T)"]) + "\n"
+
+
+def show_repo(name: str, canonical: str, rule: str, attributes: dict[str, object]) -> str:
+    return json.dumps({
+        "canonicalName": canonical,
+        "repoRuleName": rule,
+        "apparentName": name,
+        "attribute": [
+            {"name": key, "stringListValue": value} if isinstance(value, list) else {"name": key, "stringValue": value}
+            for key, value in attributes.items()
+        ],
+    })
+
+
+REPOSITORIES = {
+    "@blood_linux_x86_64": show_repo("@blood_linux_x86_64", "+http_archive+blood_linux_x86_64", "http_archive",
+                                     {"url": "", "urls": [BLOOD_URL], "sha256": "b" * 64}),
+    "@grammar_sources": show_repo("@grammar_sources", "+grammar_sources+grammar_sources", "grammar_sources",
+                                  {"wgsl": "//crates/extraction:vendor/tree-sitter-wgsl/LICENSE"}),
+    "@node_api_headers": show_repo("@node_api_headers", "+http_archive+node_api_headers", "http_archive",
+                                   {"url": "", "urls": [HEADERS_URL], "sha256": "c" * 64}),
+}
+
+
+def write_checkout(source: Path, external: Path) -> None:
+    write(source / "LICENSE", "MIT License\n")
+    write(source / "NOTICE", "Copyright the tracedecay contributors.\n")
+    write(source / "engine/node/engine.c", "int engine;\n")
+    write(source / "engine/blood/engine.blood", "engine\n")
+    write(source / "engine/grammars/grammars.bzl", "GRAMMARS = {}\n")
+    write(source / "engine/grammars/licenses/cpp.txt", "The MIT License (MIT)\n")
+    write(source / "engine/grammars/licenses/cobol.txt", "The MIT License (MIT)\n")
+    vendored = source / "crates/extraction/vendor/tree-sitter-wgsl"
+    write(vendored / "PROVENANCE.md",
+          "| upstream repository | <https://github.com/vendor/tree-sitter-wgsl> |\n"
+          "| imported from | crates.io package `tree-sitter-wgsl` 0.0.6 (published 2022) |\n"
+          "| package sha256 | `" + "d" * 64 + "` |\n"
+          "| licence | CC0-1.0 — `LICENSE` is the repository file |\n")
+    write(vendored / "LICENSE", "CC0 1.0 Universal\n")
+    write(vendored / "src/parser.c", "int wgsl;\n")
+
+    grammars = external / "+grammar_sources+grammar_sources"
+    write(grammars / "components.json", json.dumps({
+        "runtime": {"name": "tree-sitter", "version": "0.27.3", "purl": "pkg:cargo/tree-sitter@0.27.3",
+                    "url": "https://static.crates.io/crates/tree-sitter/tree-sitter-0.27.3.crate", "sha256": "1" * 64},
+        "cpp": {"name": "tree-sitter-cpp", "version": "0.23.4", "purl": "pkg:cargo/tree-sitter-cpp@0.23.4",
+                "url": "https://static.crates.io/crates/tree-sitter-cpp/tree-sitter-cpp-0.23.4.crate", "sha256": "2" * 64,
+                "notices": ["engine/grammars/licenses/cpp.txt"]},
+        "large": {"name": "tokensave-large-treesitters", "version": "c" * 40,
+                  "purl": "pkg:github/vendor/tokensave-large-treesitters@" + "c" * 40,
+                  "url": "https://codeload.github.com/vendor/tokensave-large-treesitters/tar.gz/" + "c" * 40,
+                  "sha256": "3" * 64, "notices": ["engine/grammars/licenses/cobol.txt"]},
+        "unlinked": {"name": "tree-sitter-unlinked", "version": "1.0.0", "purl": "pkg:cargo/tree-sitter-unlinked@1.0.0",
+                     "url": "https://static.crates.io/crates/x.crate", "sha256": "4" * 64},
+        "wgsl": {"path": "crates/extraction/vendor/tree-sitter-wgsl"},
+    }))
+    write(grammars / "runtime/Cargo.toml", '[package]\nname = "tree-sitter"\nversion = "0.27.3"\nlicense = "MIT"\n')
+    write(grammars / "runtime/LICENSE", "The MIT License (MIT)\n")
+    write(grammars / "runtime/src/unicode/LICENSE", "Unicode License V3\n")
+    write(grammars / "runtime/src/lib.c", "int runtime;\n")
+    write(grammars / "cpp/Cargo.toml", '[package]\nname = "tree-sitter-cpp"\nversion = "0.23.4"\nlicense = "MIT"\n')
+    write(grammars / "cpp/node_modules/LICENSE", "not part of the archive's notices\n")
+    # The bundle declares no license, so the inventory asks for a review.
+    write(grammars / "large/vendor/tree-sitter-cobol/src/parser.c", "int cobol;\n")
+    write(external / "+http_archive+node_api_headers/package.json",
+          json.dumps({"name": "node-api-headers", "version": "1.9.0", "license": "MIT"}))
+    write(external / "+http_archive+node_api_headers/LICENSE", "The MIT License (MIT)\n")
+    blood = external / "+http_archive+blood_linux_x86_64"
+    write(blood / "LICENSE", "MIT License\n")
+    write(blood / "THIRD-PARTY-NOTICES.md", "# Third-Party Notices\n")
+    write(blood / "std-store/std.blood", "std\n")
+
+
+def fake_bazel(output_base: Path, edges=EDGES, extra_kinds=()):
+    calls = []
+
+    def query(source_root: Path, command: str, *arguments: str) -> str:
+        calls.append((command, *arguments))
+        if command == "cquery":
+            assert f"deps({ADDON})" in arguments and "--config=dist" in arguments
+            return graph(edges) if "--output=graph" in arguments else kinds(extra_kinds)
+        if command == "mod":
+            names = [argument for argument in arguments[1:] if argument.startswith("@")]
+            return "\n".join(REPOSITORIES[name] for name in names) + "\n"
+        assert command == "info" and arguments[-1] == "output_base"
+        return f"{output_base}\n"
+
+    return query, calls
+
+
+def scope_lists_what_the_addon_links(root: Path) -> tuple[Path, Path, dict[str, object]]:
+    source = root / "source"
+    output_base = root / "bazel"
+    write_checkout(source, output_base / "external")
+    query, calls = fake_bazel(output_base)
+    scope = root / "scope.json"
+    INVENTORY.scope_inventory(source, scope, "x86_64-linux", "a" * 40, query)
+    scope_bytes = scope.read_bytes()
+    assert scope_bytes == INVENTORY.canonical_json(json.loads(scope_bytes))
+    scoped = json.loads(scope_bytes)
+    assert scoped["format"] == "tracedecay-release-component-scope-v4"
+    assert scoped["bazel_target"] == ADDON
+    # Only the repositories that the addon compiles from reach Bazel's metadata query.
+    assert ("mod", "show_repo", "@blood_linux_x86_64", "@grammar_sources", "@node_api_headers",
+            "--output=streamed_jsonproto") in calls
+    assert [item["package"] for item in scoped["first_party"]] == ["engine/blood", "engine/grammars", "engine/node"]
+    assert scoped["first_party"][2]["source_digest"] == INVENTORY.source_tree_digest(source / "engine/node")
+    components = {component["name"]: component for component in scoped["components"]}
+    # Execution tools, empty default libraries, verification inputs and archives
+    # the addon does not compile are not shipped.
+    assert set(components) == {
+        "blood", "node-api-headers", "tokensave-large-treesitters", "tree-sitter", "tree-sitter-cpp", "tree-sitter-wgsl",
+    }
+    blood = components["blood"]
+    assert (blood["version"], blood["license"], blood["purl"]) == ("0.0.25", "MIT", "pkg:github/anomalyco/blood@v0.0.25")
+    assert blood["downloadLocation"] == BLOOD_URL
+    assert blood["checksum"] == {"algorithm": "SHA256", "checksumValue": "b" * 64}
+    assert [item["path"] for item in blood["license_files"]] == ["LICENSE", "THIRD-PARTY-NOTICES.md"]
+    runtime = components["tree-sitter"]
+    assert (runtime["version"], runtime["license"], runtime["purl"]) == ("0.27.3", "MIT", "pkg:cargo/tree-sitter@0.27.3")
+    assert [item["path"] for item in runtime["license_files"]] == ["LICENSE", "src/unicode/LICENSE"]
+    assert runtime["license_files"][0]["sha256"] == hashlib.sha256(b"The MIT License (MIT)\n").hexdigest()
+    # An archive without its own notice carries the one kept in this repository.
+    assert components["tree-sitter-cpp"]["license_files"] == [{
+        "path": "engine/grammars/licenses/cpp.txt",
+        "sha256": INVENTORY.sha256(source / "engine/grammars/licenses/cpp.txt"),
+    }]
+    large = components["tokensave-large-treesitters"]
+    assert (large["version"], large["license"]) == ("c" * 40, "NOASSERTION")
+    wgsl = components["tree-sitter-wgsl"]
+    assert (wgsl["version"], wgsl["license"]) == ("0.0.6", "CC0-1.0")
+    assert wgsl["downloadLocation"] == "https://github.com/vendor/tree-sitter-wgsl"
+    assert wgsl["license_evidence"] == "crates/extraction/vendor/tree-sitter-wgsl/PROVENANCE.md"
+    assert wgsl["checksum"]["checksumValue"] == "d" * 64
+    headers = components["node-api-headers"]
+    assert (headers["version"], headers["license"], headers["purl"]) == ("1.9.0", "MIT", "pkg:npm/node-api-headers@1.9.0")
+    assert headers["downloadLocation"] == HEADERS_URL
+
+    # Bazel's default DOT output combines equivalent nodes, which would hide
+    # all but the first of them.
+    factored = graph() + '  "//engine/node:host (T)" -> "@a//:a (T)\\n@b//:b (T)"\n'
+    rejects("--nograph:factored", lambda: INVENTORY.linked_sources(factored, kinds()))
+    rejects("one compiler behind //engine/blood:toolchain", lambda: INVENTORY.linked_sources(
+        graph(EDGES[:-1]), kinds()))
+    # A directory that the repository cannot attribute to an archive is refused.
+    mystery = (("@grammar_sources//:grammar_cpp (T)", "@grammar_sources//:mystery/parser.c (null)"),)
+    query, _ = fake_bazel(output_base, EDGES + mystery)
+    rejects("does not say where mystery comes from", lambda: INVENTORY.scope_inventory(
+        source, root / "mystery.json", "x86_64-linux", "a" * 40, query))
+
+    reused = root / "reused.json"
+    INVENTORY.reuse_scope(scope, reused, "x86_64-linux", "c" * 40)
+    assert json.loads(reused.read_bytes()) == {**scoped, "source_sha": "c" * 40}
+    earlier = root / "earlier.json"
+    for change, platform in (({}, "aarch64-linux"), ({"components": []}, "x86_64-linux"),
+                             ({"format": "tracedecay-release-component-scope-v3"}, "x86_64-linux")):
+        earlier.write_bytes(INVENTORY.canonical_json({**scoped, **change}))
+        rejects("cannot reuse", lambda: INVENTORY.reuse_scope(earlier, reused, platform, "c" * 40))
+    return source, scope, scoped
 
 
 def main() -> None:
-    configured_graph_preserves_target_and_exec_dependency_boundaries()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        source = root / "source"
-        output_base = root / "bazel"
-        (source / "crates/tracedecay/vendor/sample-vendor").mkdir(parents=True)
-        (source / "crates/tracedecay-session-memory/src/memory").mkdir(parents=True)
-        (source / "patches/tokensave-medium-treesitters").mkdir(parents=True)
-        (source / "scripts/bazel/patches").mkdir(parents=True)
-        (source / "LICENSE").write_text("MIT License\n", encoding="utf-8")
-        (source / "NOTICE").write_text(
-            "mnemon (https://github.com/mnemon-dev/mnemon)\n"
-            "Licensed under the Apache License, Version 2.0\n"
-            "Adapted from crates/tracedecay-session-memory/src/memory/diff.rs\n",
-            encoding="utf-8",
-        )
-        (source / "crates/tracedecay-session-memory/src/memory/diff.rs").write_text(
-            "adapted cues\n", encoding="utf-8"
-        )
-        (source / "crates/tracedecay/vendor/sample-vendor/PROVENANCE.md").write_text(
-            "| upstream repository | <https://github.com/vendor/sample-vendor> |\n"
-            "| licence | MIT — see LICENSE |\n"
-            "| upstream release current at retrieval | `v2.3.4` |\n",
-            encoding="utf-8",
-        )
-        (source / "crates/tracedecay/vendor/sample-vendor/LICENSE").write_text(
-            "MIT License\n", encoding="utf-8"
-        )
-        (source / "scripts/bazel/patches/asupersync-test.patch").write_text("adaptation\n")
-        (source / "MODULE.bazel").write_text(
-            'patches = ["//scripts:bazel/patches/asupersync-test.patch"]\n', encoding="utf-8"
-        )
-        (source / "Cargo.toml").write_text(
-            '[workspace]\nmembers = ["crates/*"]\n\n'
-            '[workspace.package]\nversion = "1.2.3"\n',
-            encoding="utf-8",
-        )
-        write_package(
-            source / "crates/tracedecay-engine-node/Cargo.toml",
-            "tracedecay-engine-node",
-            "0.1.0",
-            "MIT",
-        )
-        (source / "crates/tracedecay/Cargo.toml").write_text(
-            '[package]\nname = "tracedecay"\nversion.workspace = true\nlicense = "MIT"\n',
-            encoding="utf-8",
-        )
-        write_package(
-            source / "crates/tracedecay-session-memory/Cargo.toml",
-            "tracedecay-session-memory",
-            "1.2.3",
-            "MIT",
-        )
-        write_package(
-            source / "patches/tokensave-medium-treesitters/Cargo.toml",
-            "tokensave-medium-treesitters",
-            "0.1.0",
-            "NOASSERTION",
-        )
-        (source / "Cargo.lock").write_text(
-            """version = 4
-
-[[package]]
-name = "tracedecay-engine-node"
-version = "0.1.0"
-dependencies = ["tracedecay"]
-
-[[package]]
-name = "tracedecay"
-version = "1.2.3"
-dependencies = ["asupersync 0.6.0 (git+https://github.com/vendor/asupersync?rev=abc#abc)", "serde 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)", "tracedecay-session-memory"]
-
-[[package]]
-name = "tracedecay-session-memory"
-version = "1.2.3"
-
-[[package]]
-name = "asupersync"
-version = "0.6.0"
-source = "git+https://github.com/vendor/asupersync?rev=abc#abc"
-
-[[package]]
-name = "serde"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0123456789abcdef"
-
-[[package]]
-name = "tokensave-medium-treesitters"
-version = "0.1.0"
-""",
-            encoding="utf-8",
-        )
-        (output_base / "external/c__asupersync-0.6.0").mkdir(parents=True)
-        (output_base / "external/c__serde-1.0.0").mkdir(parents=True)
-        write_package(
-            output_base / "external/c__asupersync-0.6.0/Cargo.toml",
-            "asupersync",
-            "0.6.0",
-            "MIT OR Apache-2.0",
-        )
-        write_package(
-            output_base / "external/c__serde-1.0.0/Cargo.toml",
-            "serde",
-            "1.0.0",
-            "MIT OR Apache-2.0",
-        )
-        graph = root / "graph.dot"
-        graph.write_text(
-            '\n'.join(
-                (
-                    f'"{ENGINE}" -> "//crates/tracedecay:tracedecay";',
-                    '"//crates/tracedecay:tracedecay" -> "@@c__serde-1.0.0//:serde";',
-                    '"//crates/tracedecay:tracedecay" -> "@@c__asupersync-0.6.0//:asupersync";',
-                    '"//crates/tracedecay:tracedecay" -> "//crates/tracedecay-session-memory:tracedecay-session-memory";',
-                    '"//crates/tracedecay:tracedecay" -> "//patches/tokensave-medium-treesitters:tokensave-medium-treesitters";',
-                    '"//crates/tracedecay:tracedecay" -> "//scripts:build_script_build";',
-                    '"//scripts:build_script_build" -> "@@c__build-tool-1.0.0//:build_tool";',
-                )
-            ),
-            encoding="utf-8",
-        )
-        kinds = root / "kinds.txt"
-        kinds.write_text(
-            f"""rust_shared_library rule {ENGINE}
-rust_library rule //crates/tracedecay:tracedecay
-rust_library rule //crates/tracedecay-session-memory:tracedecay-session-memory
-rust_library rule @@c__serde-1.0.0//:serde
-rust_library rule @@c__asupersync-0.6.0//:asupersync
-rust_library rule //patches/tokensave-medium-treesitters:tokensave-medium-treesitters
-cargo_build_script rule //scripts:build_script_build
-rust_library rule @@c__build-tool-1.0.0//:build_tool
-""",
-            encoding="utf-8",
-        )
-        scope = root / "scope.json"
-        INVENTORY.scope_inventory(
-            source,
-            scope,
-            "x86_64-linux",
-            "a" * 40,
-            graph,
-            kinds,
-            output_base,
-        )
+        source, scope, scoped = scope_lists_what_the_addon_links(root)
         scope_bytes = scope.read_bytes()
-        assert scope_bytes == INVENTORY.canonical_json(json.loads(scope_bytes))
-        scoped = json.loads(scope_bytes)
-        rust = {component["name"]: component for component in scoped["rust_components"]}
-        assert {"tracedecay-engine-node", "tracedecay", "serde", "asupersync", "tokensave-medium-treesitters"} <= set(rust)
-        assert scoped["bazel_target"] == ENGINE
-        assert "build-tool" not in rust
-        assert rust["tracedecay"]["version"] == "1.2.3"
-        assert rust["tracedecay"]["purl"] == "pkg:cargo/tracedecay@1.2.3"
-        assert "https://github.com/vendor/asupersync" in rust["asupersync"]["downloadLocation"]
-        embedded = {component["name"]: component for component in scoped["embedded_sources"]}
-        assert embedded["sample-vendor"]["version"] == "v2.3.4"
-        assert embedded["sample-vendor"]["license"] == "MIT"
-        assert embedded["mnemon adapted content cues"]["license"] == "Apache-2.0"
-        assert embedded["mnemon adapted content cues"]["version"] == "NOASSERTION"
-        assert scoped["adapted_sources"][0]["path"] == (
-            "scripts/bazel/patches/asupersync-test.patch"
-        )
-
-        reused = root / "reused.json"
-        own_versions = {**scoped, "rust_components": [
-            component for component in scoped["rust_components"] if component["name"] != "tracedecay"]}
-        earlier = root / "earlier.json"
-        earlier.write_bytes(INVENTORY.canonical_json(own_versions))
-        INVENTORY.reuse_scope(source, earlier, reused, "x86_64-linux", "c" * 40)
-        assert json.loads(reused.read_bytes()) == {**own_versions, "source_sha": "c" * 40}
-        for change, platform in (({}, "aarch64-linux"), ({"rust_components": []}, "x86_64-linux"),
-                                 ({"rust_components": [{**rust["tracedecay-engine-node"], "version": "9.9.9"}]}, "x86_64-linux")):
-            earlier.write_bytes(INVENTORY.canonical_json({**own_versions, **change}))
-            try:
-                INVENTORY.reuse_scope(source, earlier, reused, platform, "c" * 40)
-            except ValueError:
-                continue
-            raise AssertionError(f"reused a scope that does not fit: {change} {platform}")
-
         archive, mcpb = release_artifacts(root, "1.2.3")
         inventory = root / "inventory.spdx.json"
         arguments = (
@@ -294,15 +298,20 @@ rust_library rule @@c__build-tool-1.0.0//:build_tool
         assert document["spdxVersion"] == "SPDX-2.3"
         packages = {package["name"]: package for package in document["packages"]}
         assert all(not item["fileName"].startswith("dashboard/") for item in document["files"])
-        assert packages["tracedecay"]["versionInfo"] == "1.2.3"
-        assert packages["tracedecay"]["externalRefs"][0]["referenceLocator"] == (
-            "pkg:cargo/tracedecay@1.2.3"
-        )
-        assert packages["asupersync"]["sourceInfo"].startswith("git+https://github.com/vendor/")
-        assert packages["tokensave-medium-treesitters"]["licenseDeclared"] == "NOASSERTION"
-        assert packages["sample-vendor"]["licenseDeclared"] == "MIT"
-        assert packages["mnemon adapted content cues"]["licenseDeclared"] == "Apache-2.0"
-        assert any("tokensave-medium-treesitters" in item["comment"] for item in document["annotations"])
+        # The addon's own sources carry the release version and the package license.
+        engine = packages["//engine/node"]
+        assert (engine["versionInfo"], engine["licenseDeclared"]) == ("1.2.3", "MIT")
+        assert engine["downloadLocation"] == "git+https://github.com/ScriptedAlchemy/tracedecay@" + "a" * 40 + "#engine/node"
+        assert engine["sourceInfo"].endswith(f"local source tree SHA256 {scoped['first_party'][2]['source_digest']}")
+        assert packages["tree-sitter"]["externalRefs"][0]["referenceLocator"] == "pkg:cargo/tree-sitter@0.27.3"
+        assert packages["tree-sitter"]["checksums"] == [{"algorithm": "SHA256", "checksumValue": "1" * 64}]
+        assert packages["tree-sitter"]["sourceInfo"].startswith("license texts LICENSE SHA256 ")
+        assert "engine/grammars/licenses/cpp.txt SHA256" in packages["tree-sitter-cpp"]["sourceInfo"]
+        assert packages["blood"]["licenseDeclared"] == "MIT"
+        assert packages["tree-sitter-wgsl"]["licenseDeclared"] == "CC0-1.0"
+        assert packages["tokensave-large-treesitters"]["licenseDeclared"] == "NOASSERTION"
+        assert any("tokensave-large-treesitters" in item["comment"] for item in document["annotations"])
+        assert not any("blood" in item["comment"] or "//engine" in item["comment"] for item in document["annotations"])
         # Package members share one review item instead of one per file.
         member_comments = [item for item in document["annotations"] if release_package.ENTRY in item["comment"]]
         assert member_comments == []
@@ -327,7 +336,8 @@ rust_library rule @@c__build-tool-1.0.0//:build_tool
         assert ("SPDXRef-Archive", "CONTAINS", standalone["SPDXID"]) in relationships
         assert ("SPDXRef-MCPB", "CONTAINS", standalone["SPDXID"]) in relationships
         assert (standalone["SPDXID"], "DEPENDS_ON", packages["effect"]["SPDXID"]) in relationships
-        assert (addon["SPDXID"], "GENERATED_FROM", packages["serde"]["SPDXID"]) in relationships
+        for name in ("//engine/node", "blood", "tree-sitter", "tree-sitter-wgsl", "node-api-headers"):
+            assert (addon["SPDXID"], "GENERATED_FROM", packages[name]["SPDXID"]) in relationships
         assert (addon["SPDXID"], "GENERATED_FROM", packages["effect"]["SPDXID"]) not in relationships
         artifact_checksums = {
             package["name"]: package["checksums"][0]["checksumValue"]
@@ -375,21 +385,9 @@ rust_library rule @@c__build-tool-1.0.0//:build_tool
         inventory.write_bytes(INVENTORY.canonical_json(tampered))
         rejects("member digests do not match", lambda: INVENTORY.verify_inventory(inventory, archive, mcpb))
 
-        (source / "Cargo.lock").write_text(
-            (source / "Cargo.lock").read_text(encoding="utf-8").replace(
-                "rev=abc#abc", "rev=def#def"
-            ),
-            encoding="utf-8",
-        )
-        INVENTORY.scope_inventory(
-            source,
-            scope,
-            "x86_64-linux",
-            "a" * 40,
-            graph,
-            kinds,
-            output_base,
-        )
+        listing = root / "bazel/external/+grammar_sources+grammar_sources/components.json"
+        listing.write_text(listing.read_text(encoding="utf-8").replace("1" * 64, "5" * 64), encoding="utf-8")
+        INVENTORY.scope_inventory(source, scope, "x86_64-linux", "a" * 40, fake_bazel(root / "bazel")[0])
         assert scope.read_bytes() != scope_bytes
 
         rejects("does not match the immutable release source", lambda: INVENTORY.release_inventory(
