@@ -64,7 +64,7 @@ bazel build --config=clippy //crates/tracedecay-engine-node/...
 1. Pin the grammar in `engine/grammars/sources.bzl` and add its key to `engine/grammars/grammars.bzl`. See the [grammar notes](engine/grammars/README.md).
 2. Write the visitor in `engine/blood/item_{lang}.blood`. It takes one top-level node and sends what it finds with `item_send` or the helpers in `item_extraction.blood` and `item_visitor.blood`.
 3. Give it a dialect number in `item_document` or `visit_item`, and a row with the next ordinal in `parser_language` (`engine/blood/language_registry.blood`). Add the ordinal to `ENABLED_LANGUAGES` in `crates/tracedecay-code-extraction/src/lib.rs`.
-4. Add a test module under `crates/tracedecay-code-extraction/tests/main/` and register it in that directory's `main.rs`; follow nearby source and fixture patterns.
+4. Add `engine/blood/extraction/tests/{lang}.cjs`, where at least one test compares every row of a small source with `everything()`. Run it with `bazel test //engine/blood:extraction_test`.
 5. Raise the language's `extractor` number in `parser_language` whenever a later change gives the same source other rows.
 
 When sharing steps between visitors, preserve child ordering, named versus anonymous

@@ -1,3 +1,5 @@
+load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
@@ -235,4 +237,85 @@ cc_test(
     linkstatic = True,
     target_compatible_with = ["@platforms//os:linux"],
     deps = [":engine"],
+)
+
+# The extraction tests read one file at a time as JSON. The addon must not
+# contain that export either, so the whole engine is built once more with it.
+_EXTRACTION = _RELEASE + """
+    cp "$$root/$(location extraction/extraction.blood)" .
+"""
+
+genrule(
+    name = "unix_extraction",
+    testonly = True,
+    tags = ["manual"],
+    srcs = _SOURCES + ["extraction/extraction.blood"],
+    tools = [":toolchain"],
+    outs = ["extraction/libengine.a"],
+    cmd = _EXTRACTION + """
+    "$$compiler" build engine --release --emit staticlib -o "$$root/$@"
+    """,
+)
+
+genrule(
+    name = "windows_extraction",
+    testonly = True,
+    tags = ["manual"],
+    srcs = _SOURCES + ["extraction/extraction.blood"],
+    tools = [":toolchain"],
+    outs = ["extraction/engine.lib"],
+    cmd = _EXTRACTION + _WINDOWS_ARCHIVE,
+)
+
+cc_import(
+    name = "extraction_native",
+    testonly = True,
+    static_library = select({
+        "@platforms//os:windows": "extraction/engine.lib",
+        "//conditions:default": "extraction/libengine.a",
+    }),
+    tags = ["manual"],
+)
+
+cc_library(
+    name = "extraction_engine",
+    testonly = True,
+    linkopts = _WINDOWS_LIBRARIES,
+    deps = [
+        ":extraction_native",
+        "//engine/grammars",
+        "//engine/grammars:runtime",
+        "//engine/node/resources",
+    ],
+)
+
+cc_binary(
+    name = "extract",
+    testonly = True,
+    srcs = ["extraction/main.c"],
+    deps = [":extraction_engine"],
+)
+
+# One program reads the files of every test, so all of them run in one process.
+_EXTRACTION_TESTS = glob(["extraction/tests/*.cjs"])
+
+js_test(
+    name = "extraction_test",
+    args = ["$(rootpath %s)" % file for file in _EXTRACTION_TESTS[1:]],
+    data = [
+        "extraction/support.cjs",
+        ":extract",
+        "//tests:fixtures",
+    ] + _EXTRACTION_TESTS[1:],
+    entry_point = _EXTRACTION_TESTS[0],
+    env = {"TRACEDECAY_EXTRACTION": "$(rootpath :extract)"},
+    no_copy_to_bin = ["//tests:fixtures"],
+    node_options = ["--test", "--test-isolation=none"],
+)
+
+cc_test(
+    name = "extraction_heap_test",
+    srcs = ["extraction/heap.c"],
+    linkstatic = True,
+    deps = [":extraction_engine"],
 )

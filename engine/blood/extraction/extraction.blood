@@ -1,0 +1,217 @@
+namespace engine
+
+// Only the extraction tests link this file. It prints everything that the
+// parser and the visitors found in one file, before symbols are planned or any
+// name is resolved. Codes that have no word of their own are printed as they
+// are, and the reader of the tests names them.
+
+@derive(std.Json)
+priv struct NodeRow {
+    id: str
+    kind: str
+    name: str
+    qualified_name: str
+    signature: Option<str>
+    parent: Option<str>
+    visibility: str
+    async_fn: bool
+    start_line: u32
+    start_column: u32
+    end_line: u32
+    end_column: u32
+    attrs_line: u32
+}
+
+@derive(std.Json)
+priv struct EdgeRow { kind: str, source: str, target: str, line: u32 }
+
+@derive(std.Json)
+priv struct ReferenceRow {
+    kind: str
+    source: str
+    name: str
+    line: u32
+    column: u32
+    arguments: Option<u32>
+    glob: u32
+}
+
+@derive(std.Json)
+priv struct ImportRow {
+    module: str
+    imported: str
+    local: str
+    scope: str
+    start_byte: u32
+    end_byte: u32
+    line: u32
+    column: u32
+    space: u32
+    relative: bool
+    public: bool
+    restriction: u32
+    glob: bool
+}
+
+@derive(std.Json)
+priv struct ArityRow { node: str, parameters: u32, variadic: bool }
+
+// `tokens` are triples of a kind and two ends in `text`.
+@derive(std.Json)
+priv struct MethodRow {
+    node: str
+    kind: u32
+    name: str
+    receiver: str
+    generic: bool
+    parameters: u32
+    text: str
+    tokens: Vec<u32>
+}
+
+@derive(std.Json)
+priv struct TypeRow { node: str, kind: u32, name: str, imported: str, flag: bool, start_byte: u32, end_byte: u32 }
+
+@derive(std.Json)
+priv struct ExtractionRows {
+    nodes: Vec<NodeRow>
+    edges: Vec<EdgeRow>
+    references: Vec<ReferenceRow>
+    imports: Vec<ImportRow>
+    arities: Vec<ArityRow>
+    methods: Vec<MethodRow>
+    types: Vec<TypeRow>
+    errors: Vec<str>
+    // What a partial parse lost.
+    lost: Option<str>
+    // Why the parse was refused. Then there are no rows.
+    refused: Option<str>
+    // Nodes that TypeScript scope lookups read.
+    visits: u64
+    // What Blood allocated for the file, freed or not.
+    heap_bytes: u64
+}
+
+priv fn printed(f: FileFacts, key: FactText) -> str { std.text.from_utf8_lossy(fact_bytes(f.text, key)) }
+
+priv fn printed_owner(f: FileFacts, ordinal: u32, external: FactText) -> str {
+    printed(f, fact_owner(f.declarations, ordinal, external))
+}
+
+priv fn printed_id(f: FileFacts, ordinal: u32) -> str { printed(f, f.declarations[ordinal.to_u64()].id) }
+
+priv fn printed_node(f: FileFacts, row: DeclarationFact) -> NodeRow {
+    NodeRow {
+        id: printed(f, row.id), kind: fact_kind(row.kind), name: printed(f, row.name),
+        qualified_name: printed(f, row.qualified),
+        signature: if row.signed != 0 { .Some(printed(f, row.signature)) } else { .None },
+        parent: if row.parent == ITEM_ABSENT { .None } else { .Some(printed_id(f, row.parent)) },
+        visibility: visibility_word(row.visibility), async_fn: row.async_fn != 0,
+        start_line: row.line, start_column: row.column, end_line: row.end, end_column: row.end_column,
+        attrs_line: row.attrs,
+    }
+}
+
+priv fn printed_import(f: FileFacts, row: ItemImportFact) -> ImportRow {
+    ImportRow {
+        module: printed(f, row.module), imported: printed(f, row.imported), local: printed(f, row.local),
+        scope: printed(f, row.scope), start_byte: row.start, end_byte: row.end, line: row.line, column: row.column,
+        space: row.namespace_id, relative: row.relative != 0, public: row.public != 0,
+        restriction: row.restriction, glob: row.glob != 0,
+    }
+}
+
+priv fn printed_method(f: FileFacts, row: FileMethod) -> MethodRow {
+    MethodRow {
+        node: printed_id(f, row.owner), kind: row.kind, name: printed(f, row.name), receiver: printed(f, row.receiver),
+        generic: row.generic != 0, parameters: row.parameters, text: printed(f, row.text),
+        tokens: std.slice.to_vec(f.tokens[row.first..row.limit]),
+    }
+}
+
+priv fn extraction_rows(f: FileFacts, move lost: Option<str>, move refused: Option<str>,
+                        heap_bytes: u64) -> ExtractionRows {
+    ExtractionRows {
+        nodes: [printed_node(f, f.declarations[i.to_u64()]) for i in f.order],
+        edges: [EdgeRow { kind: fact_kind(row.kind), source: printed_id(f, row.owner),
+                          target: printed_owner(f, row.target, row.external), line: row.line } for row in f.edges],
+        references: [ReferenceRow {
+            kind: fact_kind(row.kind), source: printed_owner(f, row.owner, row.external), name: printed(f, row.name),
+            line: row.line, column: row.column, glob: row.glob,
+            arguments: if row.counted != 0 { .Some(row.arguments) } else { .None },
+        } for row in f.references],
+        imports: [printed_import(f, row) for row in f.imports],
+        arities: [ArityRow { node: printed_id(f, row.owner), parameters: row.parameters,
+                             variadic: row.variadic != 0 } for row in f.arities],
+        methods: [printed_method(f, row) for row in f.methods],
+        types: [TypeRow { node: printed_id(f, row.owner), kind: row.kind, name: printed(f, row.name),
+                          imported: printed(f, row.imported), flag: row.flag != 0,
+                          start_byte: row.start, end_byte: row.end } for row in f.types],
+        errors: [printed(f, row) for row in f.errors],
+        lost: move lost, refused: move refused, visits: f.visits, heap_bytes,
+    }
+}
+
+priv fn extraction_text(path: str, source: [u8], declarations: bool, job: u64) -> str
+needs { std.Unsafe, HostTree } {
+    let .Some(language) = language_for_path(path) else {
+        return std.json.encode(extraction_rows(file_facts(), .None, .Some("no parser takes $path"), 0))
+    }
+    let dialect = if declarations { declaration_dialect(language) } else { language.dialect }
+    let before = std.perf.heap_bytes()
+    let read = read_document(language, dialect, path, source, job, 0) catch {
+        refusal => {
+            let reason = refusal_text(language.id, refusal)
+            return std.json.encode(extraction_rows(file_facts(), .None, .Some(reason), 0))
+        },
+    }
+    let heap_bytes = std.perf.heap_bytes() - before
+    std.json.encode(extraction_rows(read.facts, read.lost.clone(), .None, heap_bytes))
+}
+
+// `nodes` holds five numbers for each row. Kinds and fields index `names`.
+@derive(std.Json)
+priv struct SyntaxRows { state: str, names: Vec<str>, nodes: Vec<u32>, refused: Option<str> }
+
+priv fn syntax_text(language: str, source: [u8], job: u64) -> str needs { std.Unsafe, HostTree } {
+    let read = read_syntax(.Some(language.clone()), source, job) catch {
+        refusal => {
+            let refused = refusal_text(language, refusal)
+            return std.json.encode(SyntaxRows { state: "", names: [], nodes: [], refused: .Some(refused) })
+        },
+    }
+    let names = Vec.with_capacity<str>(read.ends.len())
+    let start = 0u64
+    for end in read.ends {
+        names.push(std.text.from_utf8_lossy(read.names[start..end]))
+        start = end
+    }
+    std.json.encode(SyntaxRows { state: read.state.clone(), names, nodes: read.nodes.clone(), refused: .None })
+}
+
+extern service ExtractionHost {
+    @indirect priv fn emit(callback: u64, context: u64, json: [u8]);
+}
+
+// Hands the syntax of a source in the named language to `emit` as JSON.
+@export("td_extraction_syntax")
+pub fn td_extraction_syntax(language: [u8], source: [u8], job: u64, emit: u64, context: u64) -> bool {
+    let name = std.text.from_utf8_slice(language) catch { std.Malformed { .. } => return false }
+    provide { std.Unsafe } {
+        provide { HostTree, ExtractionHost } { ExtractionHost.emit(emit, context, syntax_text(name, source, job)) }
+    }
+    true
+}
+
+// Hands the rows of one file to `emit` as JSON. `declarations` leaves out the
+// calls of TypeScript. `job` is a control cell that can stop the parse, or zero.
+@export("td_extraction_read")
+pub fn td_extraction_read(path: [u8], source: [u8], declarations: bool, job: u64, emit: u64, context: u64) -> bool {
+    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return false }
+    provide { std.Unsafe } {
+        provide { HostTree, ExtractionHost } {
+            ExtractionHost.emit(emit, context, extraction_text(file, source, declarations, job))
+        }
+    }
+    true
+}

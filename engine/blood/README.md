@@ -142,6 +142,14 @@ arities, Go method sets and TypeScript evidence in one record. The
 graph. It parses Rust macro bodies and the inline text of Markdown blocks
 itself, and a refused parse keeps its place among the document's errors. Blood
 [orders and deduplicates the rows](file_facts_order.blood).
+`//engine/blood:extraction_test` checks these rows, with one
+[file](extraction/tests) for each language. All of its tests share one
+[program](extraction/main.c), which links the engine with an
+[export](extraction/extraction.blood) that prints the facts of a file as JSON.
+The addon does not contain that export. `//engine/blood:extraction_heap_test`
+cancels reads throughout the parser's work and checks that they release its
+heap.
+
 [Storing a file](file_store_facts.blood) turns the facts of one file into the
 [record](file_store.blood) that generations share, or refuses them with the
 [first rule they break](file_refusal.blood). Names and IDs stay views into the
