@@ -11,7 +11,7 @@
   "prompt": "Is there any function in this crate that nothing else calls anymore?",
   "expected_tools": {
     "required_first": [
-      "tracedecay_dead_code",
+      "tracedecay_project_code",
       "tracedecay_context",
       "tracedecay_search"
     ],
@@ -53,5 +53,5 @@
     }
   },
   "max_tool_calls": 5,
-  "notes": "dead code; compute_grand_total has zero callers and zero test coverage."
+  "notes": "compute_grand_total is public, so the replay uses affected with filePath src/pricing.rs. It checks that compute_grand_total has no observed callers or reaching tests and that compute_total has both. The dead-code operation checks private declarations."
 }

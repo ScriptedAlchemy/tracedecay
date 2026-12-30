@@ -1,4 +1,4 @@
-import type { RepositoryEntry, RepositoryGraph, RepositorySurvey, UnmountedFile, UnusedCandidate } from '../model.ts';
+import type { RepositoryEntry, RepositoryGraph, RepositorySurvey, UnusedCandidate } from '../model.ts';
 import { buildingProfiles, type BuildingProfile } from './buildingProfile.ts';
 import type { TravelSummary } from './travel.ts';
 
@@ -57,13 +57,12 @@ export function containingPlot(path: string, entries: readonly Pick<RepositoryEn
 }
 
 export function warningsByPlot(entries: readonly RepositoryEntry[], review: RepositoryGraph['unused']) {
-  const plots = new Map<string, (UnusedCandidate | UnmountedFile)[]>();
+  const plots = new Map<string, UnusedCandidate[]>();
   if (!review) return plots;
-  for (const row of [...(review.unmounted ?? []), ...review.candidates]) {
+  for (const row of review.candidates) {
     const plot = containingPlot(row.path, entries);
     if (!plot || entries.some(entry => entry.folder && entry.path === row.path)) continue;
-    if ('startLine' in row && (!Number.isSafeInteger(row.startLine) || row.startLine < 1 || !row.name)) continue;
-    if ('manifest' in row && !validPath(row.manifest)) continue;
+    if (!Number.isSafeInteger(row.startLine) || row.startLine < 1 || !row.name) continue;
     const rows = plots.get(plot) ?? [];
     rows.push(row);
     plots.set(plot, rows);

@@ -224,13 +224,13 @@ Add `NodeKind::DomainSymbol` to the existing enum. Domain symbol nodes store:
 | `line` | Line of the registration call |
 | `metadata` | JSON blob: `{ "layer": "elisp-primitive", "rule": "interp-define" }` |
 
-Domain symbol nodes are returned by `tracedecay_search`, `tracedecay_context`, and `tracedecay_dead_code`. Existing MCP tools that filter by node kind accept `"domain_symbol"` as a valid filter value.
+The proposed `domain_symbol` nodes would appear in the `search` and `symbols` results of `tracedecay_project_code`. Today, a request such as `{"operation":"dead-code","filePath":"src/init.rs"}` returns review hints for private functions and private Java methods in one checkout-relative file. [Review unused functions](../plugin/t3/CODEGRAPH.md#review-unused-functions) describes the limits of those hints.
 
 ### EdgeKind: open-ended custom edges
 
 The DB schema stores edge `kind` as `TEXT`. The `EdgeKind` Rust enum covers built-in kinds, but custom domain edges (e.g. `"registers"`, `"dispatches"`, `"aliases_to"`) are stored as plain strings and round-tripped through the existing `EdgeKind::from_str` fallback. No schema migration is required.
 
-Graph traversal tools (`tracedecay_callers`, `tracedecay_affected`) follow domain edges by default, making domain symbols fully reachable in impact analysis.
+The proposed `tracedecay_project_code` traversal would follow domain edges during impact analysis. The `callers` and `affected` operations would need to distinguish registration from invocation.
 
 ### Stable node IDs for cross-file resolution
 
@@ -291,7 +291,7 @@ Candidate built-in packs: Express/Fastify routes, Rails routes, Click CLI comman
 
 ## Open questions
 
-1. **Dead code semantics.** Should a domain symbol registered via `interp.define("foo", ...)` suppress a dead-code warning for `foo` even when no Rust function named `foo` exists? The domain layer is the only "caller." This requires `tracedecay_dead_code` to understand that a `domain_symbol` node with incoming `registers` edges is not dead.
+1. **Dead code semantics.** If the `dead-code` operation ever includes domain symbols, should an incoming `registers` edge alone count as a use? For example, `interp.define("foo", ...)` can register `foo` even when no Rust function has that name.
 
 2. **Parametric names.** How to handle `/api/users/:id`, is the pattern itself the symbol, or should tracedecay normalise it to `/api/users/{id}` for matching purposes? Route matching is inherently parametric; symbol identity is not obvious.
 

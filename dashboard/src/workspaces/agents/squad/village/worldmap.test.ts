@@ -94,14 +94,14 @@ describe('codebase world evidence', () => {
 it('places warnings at the deepest surveyed owner and rejects unrelated or invalid evidence', () => {
   const entries = [entry('src'), entry('src/core'), entry('src/core/app.ts', 1, false)];
   const candidate = { id: 'helper', name: 'helper', startLine: 7, path: 'src/core/app.ts' };
-  const file = { path: 'src/core/other.rs', package: 'core', manifest: 'Cargo.toml', ecosystem: 'cargo' };
-  const plots = warningsByPlot(entries, { limited: false, candidates: [candidate,
+  const nested = { id: 'draft', name: 'draft', startLine: 3, path: 'src/core/other.rs' };
+  const plots = warningsByPlot(entries, { limited: false, candidates: [candidate, nested,
     { ...candidate, path: 'src/core', id: 'folder' }, { ...candidate, path: 'src/../other.ts', id: 'escape' },
-    { ...candidate, path: 'src/zero.ts', startLine: 0, id: 'zero' }, { ...candidate, path: 'src2/test.ts', id: 'other' }],
-    unmounted: [file, { ...file, manifest: '../foreign.toml' }] });
+    { ...candidate, path: 'src/zero.ts', startLine: 0, id: 'zero' }, { ...candidate, path: 'src2/test.ts', id: 'other' },
+    { ...candidate, name: '', id: 'unnamed' }] });
   expect(plots.size).toBe(2);
   expect(plots.get('src/core/app.ts')).toEqual([candidate]);
-  expect(plots.get('src/core')).toEqual([file]);
+  expect(plots.get('src/core')).toEqual([nested]);
 });
 
 it('builds every sampled door from exact source or verified symbols without counting the same call twice', () => {
