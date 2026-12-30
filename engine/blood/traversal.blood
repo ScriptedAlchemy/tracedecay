@@ -25,39 +25,33 @@ priv fn view_targets(view: SealedView, check: () -> bool) -> Option<Vec<ImportTa
 
 // The statement to show for a checked import. A side effect binds no name, so
 // in the TypeScript family its own span already covers the whole statement.
-priv fn shown_statement(around: Option<ModuleSpan>, language: [u8], import: StoredImport) -> Option<ModuleSpan> {
-    if around.is_some() || import.space != 2 { return around }
-    for script in ["typescript", "tsx", "javascript", "astro", "svelte"] {
-        if std.bytes.eq(language, script) { return .Some(ModuleSpan { start: import.start, end: import.end }) }
-    }
-    .None
+priv fn shown_statement(around: Option<ModuleSpan>, language: str, import: StoredImport) -> Option<ModuleSpan> {
+    if around.is_some() || import.space != 2 || !typescript_family(language) { return around }
+    .Some(ModuleSpan { start: import.start, end: import.end })
 }
 
 priv fn import_shown(view: SealedView, ordinal: u64, target: ImportTarget) -> Option<ModuleSpan> {
     if !target.checked { return .None }
     let at = view.imports[ordinal]
     Shared.with(view.records[at.file.to_u64()], { file =>
-        shown_statement(view.statements[ordinal], fact_bytes(file.text, file.language), file.imports[at.row.to_u64()])
+        shown_statement(view.statements[ordinal], stored_word(file, file.language), file.imports[at.row.to_u64()])
     })
 }
 
 priv fn import_fact(view: SealedView, ordinal: u64, target: ImportTarget) -> ImportFact {
     let at = view.imports[ordinal]
-    let statement = import_shown(view, ordinal, target)
+    let statement = import_shown(view, ordinal, target).map({ move span => span.start })
     let file: Option<u32> = .None
     if target.file is .Some(record) {
         let place = view.places[record.to_u64()]
         if file_shown(view.files, place.to_u64()) { file = .Some(place) }
     }
-    let start: Option<u64> = .None
-    if statement is .Some(span) { start = .Some(span.start) }
     Shared.with(view.records[at.file.to_u64()], { record =>
         let row = record.imports[at.row.to_u64()]
-        let name = optional_bytes(record.text, row.imported)
         ImportFact {
-            source: view.places[at.file.to_u64()], file, symbol: target.symbol, statement: start,
+            source: view.places[at.file.to_u64()], file, symbol: target.symbol, statement,
             public_binding: row.public, type_only: row.space == 1,
-            named: !name.is_empty() && units_fit(name, NAME_UNITS),
+            named: row.imported is .Some(name) && units_fit(fact_bytes(record.text, name), NAME_UNITS),
             module_named: units_fit(fact_bytes(record.text, row.specifier), NAME_UNITS),
         }
     })
@@ -78,11 +72,9 @@ priv fn join_graph_imports(view: SealedView, modules: bool, mut graph: QueryGrap
 // `seed` is the symbol that a near view or a reference view belongs to.
 priv fn open_graph(view: SealedView, plan: GraphPlan, seed: u64, check: () -> bool) -> QueryGraph fails { Stop } {
     let .Some(selected) = select_relations(plan, seed, view.edges, view.anchors, check) else { fail .Refused }
-    let member: Option<GraphEdge> = .None
-    if selected.member is .Some(file) {
-        member = .Some(GraphEdge { source: file.to_u64() * 2 + 1, target: seed * 2, evidence: MEMBER_EVIDENCE, ordinal: 0,
-            start: 0, name: .None })
-    }
+    let member = selected.member.map({ move file =>
+        GraphEdge { source: file.to_u64() * 2 + 1, target: seed * 2, evidence: MEMBER_EVIDENCE, ordinal: 0, start: 0, name: .None }
+    })
     let graph = QueryGraph { selected: move selected.ids, imports: [], member, incoming: plan.incoming,
         dependencies: plan.follow != FOLLOW_CALLS, open_import: false,
     }
@@ -91,13 +83,19 @@ priv fn open_graph(view: SealedView, plan: GraphPlan, seed: u64, check: () -> bo
 }
 
 priv fn graph_rows(view: SealedView, graph: QueryGraph, check: () -> bool) -> Adjacency fails { Stop } {
-    let .Some(rows) = relation_rows(graph.incoming, view.edges, graph.selected, graph.imports, check) else { fail .Refused }
+    let keys = Vec.filled(graph.selected.len() + graph.imports.len(), 0u64)
+    for i in 0..keys.len() {
+        if i % 1024 == 0 && !check() { fail .Refused }
+        let link = evidence_link(i, view.edges, graph.selected, graph.imports)
+        keys[i] = if graph.incoming { link.target } else { link.source }
+    }
+    let .Some(rows) = index_rows(keys, check) else { fail .Refused }
     rows
 }
 
 // The evidence that shares one node, in its current order.
 priv fn node_edges(rows: Adjacency, node: u64) -> [u64] from { rows } {
-    let span = row_span(node, rows.base, rows.offsets) ?? RowSpan { start: 0, end: 0 }
+    let span = row_span(rows, node)
     rows.ids[span.start..span.end]
 }
 

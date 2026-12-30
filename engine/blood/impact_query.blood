@@ -37,17 +37,11 @@ priv fn list_callers(seeds: [u64], view: SealedView, limit: u64, mut out: Impact
     let calls = GraphPlan { follow: FOLLOW_CALLS, incoming: true, near: false, imports: false, modules: false }
     let graph = open_graph(view, calls, 0, check)?
     let rows = graph_rows(view, graph, check)?
-    let seen = Map.new<u64, Discovery>()
-    let state = traverse(seeds, std.u32.MAX, std.u64.MAX, std.u64.MAX, rows.base, rows.offsets, mut rows.ids, { mut _row, _ => 1 },
-        { id, mut evidence =>
-            evidence[0] = evidence_link(id, view.edges, graph.selected, graph.imports).source
-            evidence[1] = id
-            3
-        }, check, mut seen)
-    if state != 1 { fail .Refused }
+    let walk = traverse(seeds, std.u32.MAX, std.u64.MAX, std.u64.MAX, mut rows, { mut _row, _ => true },
+        { id => .Some(evidence_link(id, view.edges, graph.selected, graph.imports).source) }, check)?
     if !view.limited {
         let visited = 0u64
-        for node in seen.keys_view() {
+        for node in walk.seen.keys_view() {
             if visited % 256 == 0 && !check() { fail .Refused }
             visited += 1
             if attributed(view.tests, node) { list_symbol(view, node >> 1, limit, mut out.tests) }
