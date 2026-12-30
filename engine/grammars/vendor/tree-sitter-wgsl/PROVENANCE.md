@@ -45,7 +45,7 @@ The published package is the import authority. To re-import or verify the
 snapshot:
 
 ```sh
-cd crates/tracedecay-code-extraction/vendor/tree-sitter-wgsl
+cd engine/grammars/vendor/tree-sitter-wgsl
 curl -fsSL -o /tmp/tree-sitter-wgsl-0.0.6.crate \
   https://static.crates.io/crates/tree-sitter-wgsl/tree-sitter-wgsl-0.0.6.crate
 echo '3e6ab6ce5c5817f198d0e2b36ad501daa48798db5b1602187ac3fd6aaac938e3  /tmp/tree-sitter-wgsl-0.0.6.crate' \

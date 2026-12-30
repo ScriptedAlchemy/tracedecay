@@ -69,7 +69,6 @@ REPOSITORIES = {
                     ".github/actions/setup-bazel/**",
                     ".github/actions/setup-pnpm/**",
                     "engine/**",
-                    "crates/tracedecay-code-extraction/**",
                     "dashboard/src/workspaces/agents/**",
                     "dashboard/scripts/bramblewick-*/**",
                     "dashboard/package.json",

@@ -186,5 +186,5 @@ cc_library(name = "headers", hdrs = glob(["include/*.h"]), includes = ["include"
 grammar_sources = use_repo_rule("//engine/grammars:sources.bzl", "grammar_sources")
 grammar_sources(
     name = "grammar_sources",
-    wgsl = "//crates/tracedecay-code-extraction:vendor/tree-sitter-wgsl/LICENSE",
+    wgsl = "//engine/grammars:vendor/tree-sitter-wgsl/LICENSE",
 )

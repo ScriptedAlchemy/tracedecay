@@ -27,7 +27,7 @@ selects JavaScript, TypeScript or TSX by extension.
   from tree-sitter-md 0.5.3, avoiding duplicate symbols.
 - The Rust fork includes struct-pattern field attributes. The Perl pin
   retains the parser sources of 1.1.2.
-- [WGSL 0.0.6](../../crates/tracedecay-code-extraction/vendor/tree-sitter-wgsl/PROVENANCE.md)
+- [WGSL 0.0.6](vendor/tree-sitter-wgsl/PROVENANCE.md)
   uses the checked-in parser, scanner and generated header.
 
 ## Compilation and notices

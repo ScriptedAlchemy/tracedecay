@@ -306,21 +306,6 @@ priv fn language_sites(name: str) -> bool {
     }
 }
 
-// One line each for the name and every extension of a language. Returns
-// their length, or zero for an unknown ordinal or a `text` too short for them.
-@export("td_parser_language")
-pub fn td_parser_language(ordinal: u32, mut text: [u8]) -> u64 {
-    let .Some(row) = parser_language(ordinal) else { return 0 }
-    let lines = row.name.clone()
-    for extension in row.extensions {
-        lines.push("\n")
-        lines.push(extension.to_str() ?? "")
-    }
-    if lines.len() > text.len() { return 0 }
-    for i in 0..lines.len() { text[i] = lines.byte(i) }
-    lines.len()
-}
-
 // Relative module syntax follows the importing visitor. In particular, a
 // Rust root must end at a segment boundary and Python counts leading dots.
 priv fn relative_import(dialect: u32, module: str) -> bool {

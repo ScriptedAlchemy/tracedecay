@@ -8,7 +8,7 @@ const addon = process.env.TRACEDECAY_ENGINE_ADDON;
 assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
 const { CodeEngine } = require(resolve(addon));
 
-const FIXTURES = join(__dirname, '../../../../crates/tracedecay-code-extraction/fixtures');
+const FIXTURES = join(__dirname, '../../../../tests/fixtures');
 
 const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex');
 const retain = ({ path, source }) => ({ path, digest: digest(source) });
