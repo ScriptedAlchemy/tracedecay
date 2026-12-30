@@ -74,9 +74,10 @@ pedestrian routes, recorded execution and agent activity distinct.
   own. Every crate lives under `crates/`.
 - `plugin/t3/` owns the shared Effect application, hosted integration and
   standalone entry point. See `plugin/t3/OWNERSHIP.md` for data boundaries.
-- `crates/tracedecay-engine-node/` produces the Node-API addon. Other members
-  supply the native engine and its tests. Check each suite's required
-  features in its crate's `Cargo.toml`.
+- `engine/node/` builds the Node-API addon, `//engine/node:addon`, from the
+  Blood engine in `engine/blood/` and the parsers in `engine/grammars/`.
+  `crates/tracedecay-code-extraction` tests the extraction. Check each suite's
+  required features in its crate's `Cargo.toml`.
 - `dashboard/` builds the optional npm package `@tracedecay/dashboard`
   (`//dashboard:npm_package`). See `docs/dashboard.md` for installation.
   T3 also consumes React components from this tree.
@@ -147,7 +148,7 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
 ## Verify installed fixes
 
 - For releases, confirm the published artifact contains the fix. For local
-  changes, build `//crates/tracedecay-engine-node:addon` with Bazel
+  changes, build `//engine/node:addon` with Bazel
   and pack the application using the instructions in
   `plugin/t3/STANDALONE.md`. Exercise the installed package offline.
 - Confirm the installed command exposes the intended operation with

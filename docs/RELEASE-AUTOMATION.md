@@ -146,8 +146,7 @@ it has expired. npm does not check these fields when you save them. A mistake
 shows up as `ENEEDAUTH` or 404 when the job publishes.
 
 Release PRs may modify only `.release-please-manifest.json`, `CHANGELOG.md`,
-`Cargo.lock`, `Cargo.toml`, `crates/tracedecay-engine-node/BUILD.bazel`,
-`plugin/t3/src/schema.ts`, and `version.txt`. The
+`Cargo.lock`, `Cargo.toml`, `plugin/t3/src/schema.ts`, and `version.txt`. The
 read-only `Release PR integrity` workflow loads its guard from the trusted base
 commit, not from the proposed release branch. If a reviewed release PR must
 carry another change, apply the `release-extra-files-approved` label; tracked
@@ -176,11 +175,14 @@ initializes MCP and lists the four read-only tools.
 
 Each target's SPDX inventory names the archive, the MCPB and the package
 inside them. It lists every package member with SHA-1 and SHA-256, the SPDX
-verification code, the Rust closure of `//crates/tracedecay-engine-node`, the
-bundled `node_modules` and the npm packages inlined into the two entry
-points. Generation and verification refuse an archive and MCPB with different
-members, and `node_modules` the manifest does not declare. A source-tree
-inventory or a release-PR path policy is not acceptance.
+verification code, the bundled `node_modules` and the npm packages inlined
+into the two entry points. It lists what `//engine/node:addon` is built from:
+its packages in this repository, Blood, the Tree-sitter runtime, each grammar
+archive and the Node-API headers, with their declared licenses and the
+SHA-256 of their license texts. Generation and verification refuse an
+archive and MCPB with different members, and `node_modules` the manifest does
+not declare. A source-tree inventory or a release-PR path policy is not
+acceptance.
 
 Rust workspace crates remain unpublished. There is no packaged-crate
 reconstruction or downstream Cargo consumer acceptance path. Bazel builds

@@ -17,7 +17,7 @@ Use Node with TypeScript type stripping, `node:sqlite`, and `import.meta.main`
 enabled, and Git on `PATH`. The standalone npm package uses stock Effect 4.2.1.
 Plugin development uses T3's Effect 4.2.0 pin with the upstream T3 MCP Events
 patch. For code analysis, build the native addon at
-`bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node`.
+`bazel-bin/engine/node/tracedecay_engine_node.node`.
 
 The standalone runtime needs Effect and Git. Code operations load the addon in
 process. Conversation operations require no addon, daemon or provider.
