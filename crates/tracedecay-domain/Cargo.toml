@@ -8,7 +8,6 @@ description = "Pure domain contracts for TraceDecay V2"
 repository = "https://github.com/ScriptedAlchemy/tracedecay"
 
 [dependencies]
-schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }
 # `float_roundtrip`: observation identities and payload digests are derived
 # from values before they cross a JSON boundary and re-derived after. Without

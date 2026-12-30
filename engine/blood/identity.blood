@@ -349,3 +349,20 @@ priv fn path_rule(path: [u8]) -> TextRule {
     }
     .Canonical
 }
+
+// The host's typed IDs ask here. 1 accepts the text, 2 calls it empty and 3
+// not canonical.
+@export("td_text_rule")
+pub fn td_text_rule(rule: u32, text: [u8]) -> u32 {
+    let verdict = match rule {
+        1 => id_rule(text),
+        2 => digest_rule(text),
+        3 => path_rule(text),
+        _ => return 0,
+    }
+    match verdict {
+        .Canonical => 1,
+        .Empty => 2,
+        .NonCanonical => 3,
+    }
+}

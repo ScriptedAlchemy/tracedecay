@@ -20,7 +20,6 @@ edition = "2024"
 version = "1.0.0-beta.161"
 
 [workspace.dependencies]
-schemars = "1.2.1"
 hex = "0.4"
 libc = "0.2"
 serde = "1"
