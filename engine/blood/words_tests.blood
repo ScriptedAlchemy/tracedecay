@@ -62,3 +62,26 @@ test "word translation accepts an empty row" {
     assert translate_words(Vec.new<u32>(), mut empty)
     assert empty.len() == 0
 }
+
+priv fn labels(path: str, text: str) -> str {
+    let found = ""
+    let done = whole_modules(std.bytes.of_str(path), std.bytes.of_str(text), { label =>
+        found.push(std.text.from_utf8_slice(label) ?? "?")
+        found.push(";")
+        true
+    })
+    if done { found } else { "refused" }
+}
+
+test "a module exported as a whole goes by the last part of its name" {
+    let uses = "\nexport { util, $$b }"
+    assert labels("a.ts", "import * as util from './tools/index.js'$uses") == "whole module tools;"
+    assert labels("a.ts", "import\n* as util from\"pkg/util.test.js/\"$uses") == "whole module util;"
+    assert labels("a.ts", "import * as util from 'index'; import * as $$b from '../b'$uses") == "whole module index;whole module b;"
+    assert labels("a.ts", "import * as cafe\u{301} from './pkg'\nexport { cafe\u{301} }") == "whole module pkg;"
+    assert labels("a.ts", "import * as cafe\u{b2} from './pkg'\nexport { cafe\u{b2} }") == ""
+    assert labels("a.rs", "import * as util from './util'$uses") == ""
+    assert labels("a.ts", "import * as util from ''$uses") == ""
+    assert labels("a.ts", "import * as util from './util\n'$uses") == ""
+    assert labels("a.ts", "import * as util from './util'\nexport const f = util.g") == ""
+}

@@ -10,33 +10,36 @@ priv struct RefreshEntry {
     cell: u64
 }
 
-priv fn ticket_cell(head: u64, ticket: u64) -> u64
+// The entry of a ticket, or zero.
+priv fn ticket_entry(head: u64, ticket: u64) -> u64
 needs { std.Unsafe } {
     let at = head
     while at != 0 {
         let row = std.ffi.Ptr.from_raw<RefreshEntry>(at).read()
-        if row.ticket == ticket { return row.cell }
+        if row.ticket == ticket { break }
         at = row.next
     }
-    0
+    at
+}
+
+priv fn ticket_cell(head: u64, ticket: u64) -> u64
+needs { std.Unsafe } {
+    let entry = ticket_entry(head, ticket)
+    if entry == 0 { 0 } else { std.ffi.Ptr.from_raw<RefreshEntry>(entry).read().cell }
 }
 
 @export("td_register_refresh")
 pub fn register_refresh(mut head: u64, ticket: u64, cell: u64) -> bool {
-    if cell == 0 { return false }
     provide { std.Unsafe, IndexMemory } {
-        let at = head
-        while at != 0 {
-            let row = std.ffi.Ptr.from_raw<RefreshEntry>(at).read()
-            if row.ticket == ticket {
-                std.ffi.MutPtr.from_raw<RefreshEntry>(at).write(RefreshEntry { next: row.next, ticket: ticket, cell: cell })
-                return true
-            }
-            at = row.next
+        let known = ticket_entry(head, ticket)
+        if known != 0 {
+            let row = std.ffi.MutPtr.from_raw<RefreshEntry>(known)
+            row.write(RefreshEntry { cell, ..row.read() })
+            return true
         }
         let entry = IndexMemory.zeroed(1, std.mem.size_of<RefreshEntry>())
         if entry == 0 { return false }
-        std.ffi.MutPtr.from_raw<RefreshEntry>(entry).write(RefreshEntry { next: head, ticket: ticket, cell: cell })
+        std.ffi.MutPtr.from_raw<RefreshEntry>(entry).write(RefreshEntry { next: head, ticket, cell })
         head = entry
         true
     }

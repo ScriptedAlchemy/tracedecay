@@ -13,12 +13,6 @@ priv struct Lexicon {
     slots: u64
 }
 
-extern service LexicalMemory {
-    priv fn zeroed(count: u64, size: u64) -> u64 = "calloc";
-    priv fn resize(address: u64, bytes: u64) -> u64 = "realloc";
-    priv fn release(address: u64) = "free";
-}
-
 priv const TEXT_LIMIT: u64 = 64 * 1024 * 1024
 priv const ID_LIMIT: u64 = 536870911
 
@@ -34,7 +28,7 @@ ensures { n => n >= current && n >= needed && n <= limit }
 priv enum InternError { Full, Allocation }
 
 priv fn append_word(mut lex: Lexicon, word: [u8]) -> u32
-needs { LexicalMemory, std.Unsafe } fails { InternError }
+needs { IndexMemory, std.Unsafe } fails { InternError }
 requires lex.bytes <= lex.text_capacity && lex.text_capacity <= TEXT_LIMIT
 requires lex.count <= lex.capacity && lex.capacity <= ID_LIMIT
 requires lex.count < ID_LIMIT && word.len() <= TEXT_LIMIT - lex.bytes
@@ -42,23 +36,21 @@ requires lex.count < ID_LIMIT && word.len() <= TEXT_LIMIT - lex.bytes
     let end = lex.bytes + word.len()
     let bytes = next_capacity(lex.text_capacity, end, TEXT_LIMIT)
     if bytes != lex.text_capacity {
-        let text = LexicalMemory.resize(lex.text, bytes)
+        let text = IndexMemory.resize(lex.text, bytes)
         if text == 0 { fail .Allocation }
         lex.text = text
         lex.text_capacity = bytes
     }
     let slots = next_capacity(lex.capacity, lex.count + 1, ID_LIMIT)
     if slots != lex.capacity {
-        let ends = LexicalMemory.resize(lex.ends, slots * 4)
+        let ends = IndexMemory.resize(lex.ends, slots * 4)
         if ends == 0 { fail .Allocation }
         lex.ends = ends
         lex.capacity = slots
     }
-    let target = std.ffi.MutPtr.from_raw<u8>(lex.text)
-    for i in 0..word.len() { target.write_at(lex.bytes + i, word[i]) }
+    write_items(lex.text + lex.bytes, word)
     let id = lex.count
-    let offsets = std.ffi.MutPtr.from_raw<u32>(lex.ends)
-    offsets.write_at(id, end.to_u32())
+    std.ffi.MutPtr.from_raw<u32>(lex.ends).write_at(id, end.to_u32())
     lex.bytes = end
     lex.count += 1
     id.to_u32()
@@ -77,12 +69,7 @@ requires id < lex.count
 {
     let ends = std.ffi.Ptr.from_raw<u32>(lex.ends)
     let start = if id == 0 { 0u64 } else { ends.read_at(id - 1).to_u64() }
-    if ends.read_at(id).to_u64() != start + word.len() { return false }
-    let text = std.ffi.Ptr.from_raw<u8>(lex.text)
-    for i in 0..word.len() {
-        if text.read_at(start + i) != word[i] { return false }
-    }
-    true
+    ends.read_at(id).to_u64() == start + word.len() && items_match(lex.text + start, word)
 }
 
 priv fn lookup_word(lex: Lexicon, word: [u8], hash: u64) -> Option<u32>
@@ -115,7 +102,7 @@ requires slots > 0 && entry != 0
 }
 
 priv fn intern_exact(mut lex: Lexicon, word: [u8], hash: u64, allocate: u64 -> u64) -> u32
-needs { LexicalMemory, std.Unsafe } fails { InternError }
+needs { IndexMemory, std.Unsafe } fails { InternError }
 requires hash <= 0xffffffff
 ensures { id => id.to_u64() < lex.count }
 {
@@ -130,7 +117,7 @@ ensures { id => id.to_u64() < lex.count }
             let entry = old.read_at(i)
             if entry != 0 { place_word(index, slots, entry) }
         }
-        LexicalMemory.release(lex.index)
+        IndexMemory.release(lex.index)
         lex.index = index
         lex.slots = slots
     }
@@ -139,8 +126,8 @@ ensures { id => id.to_u64() < lex.count }
     id
 }
 
-priv fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 needs { std.Unsafe, LexicalMemory } {
-    intern_exact(mut lex, word, word_hash(word), { slots => LexicalMemory.zeroed(slots, 8) }) catch {
+priv fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 needs { std.Unsafe, IndexMemory } {
+    intern_exact(mut lex, word, word_hash(word), { slots => IndexMemory.zeroed(slots, 8) }) catch {
         InternError.Full => ID_LIMIT.to_u32(),
         InternError.Allocation => std.u32.MAX,
     }
@@ -148,7 +135,7 @@ priv fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 needs { std.Unsafe, Lex
 
 // Each view needs only its original prefix, even after later merges grow
 // the backing allocations. The scratch buffer is reused across spellings.
-priv fn spellings(lex: Lexicon, count: u64, visit: (u64, mut [u8]) -> bool) -> bool
+priv fn spellings(lex: Lexicon, count: u64, visit: (mut [u8]) -> bool) -> bool
 needs { std.Unsafe } {
     if count > lex.count { return false }
     let text = std.ffi.Ptr.from_raw<u8>(lex.text)
@@ -162,16 +149,16 @@ needs { std.Unsafe } {
             word.push(text.read_at(at))
             at += 1
         }
-        if !visit(i, mut word) { return false }
+        if !visit(mut word) { return false }
     }
     true
 }
 
 priv fn merge_words(mut shared: Lexicon, lane: Lexicon) -> Option<Vec<u32>>
-needs { std.Unsafe, LexicalMemory }
+needs { std.Unsafe, IndexMemory }
 {
     let numbers = Vec.with_capacity<u32>(lane.count)
-    if !spellings(lane, lane.count, { _, mut word =>
+    if !spellings(lane, lane.count, { mut word =>
         let id = intern_word(mut shared, word)
         if id == std.u32.MAX { return false }
         numbers.push(id)
@@ -184,10 +171,10 @@ priv fn empty_lexicon() -> Lexicon {
     Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
 }
 
-priv fn release_lexicon(mut lex: Lexicon) needs { LexicalMemory } {
-    LexicalMemory.release(lex.text)
-    LexicalMemory.release(lex.ends)
-    LexicalMemory.release(lex.index)
+priv fn release_lexicon(mut lex: Lexicon) needs { IndexMemory } {
+    IndexMemory.release(lex.text)
+    IndexMemory.release(lex.ends)
+    IndexMemory.release(lex.index)
     lex = empty_lexicon()
 }
 
@@ -206,16 +193,17 @@ pub fn vocabulary_open() -> u64 {
 @export("td_vocabulary_drop")
 pub fn vocabulary_drop(handle: u64) {
     let .Some(state) = std.hot.try_box_into_inner<Shared<Mutex<Lexicon>>>(handle) else { return }
-    provide { LexicalMemory } {
+    provide { IndexMemory } {
         state.with_mutex<Lexicon, ()> { mut lex => release_lexicon(mut lex) }
     }
     Shared.release_mutex<Lexicon>(move state)
 }
 
-priv fn with_vocabulary(handle: u64, work: (mut Lexicon) -> u32) -> u32 {
-    let .Ok(state) = share_handle<Mutex<Lexicon>>(handle) else { return 0 }
+// Also false for a handle that is not open.
+priv fn with_vocabulary(handle: u64, work: (mut Lexicon) -> bool) -> bool {
+    let .Ok(state) = share_handle<Mutex<Lexicon>>(handle) else { return false }
     defer Shared.release_mutex<Lexicon>(move state)
-    state.with_mutex<Lexicon, u32> { mut lex => work(mut lex) }
+    state.with_mutex<Lexicon, bool> { mut lex => work(mut lex) }
 }
 
 priv fn valid_phrase(text: [u8], ends: [u64]) -> bool {
@@ -227,20 +215,21 @@ priv fn valid_phrase(text: [u8], ends: [u64]) -> bool {
     start == text.len()
 }
 
-priv fn word_ids(handle: u64, count: u64, names: [u8], ends: [u64], mut ids: [u32]) -> u32
+// The number of each name among the first `count` spellings, or `ID_LIMIT`.
+priv fn word_ids(handle: u64, count: u64, names: [u8], ends: [u64]) -> Option<Vec<u32>>
 needs { std.Unsafe } {
-    if ids.len() != ends.len() || !valid_phrase(names, ends) { return 0 }
-    with_vocabulary(handle, { mut lex =>
-        if count > lex.count { return 0 }
-        let start = 0u64
+    if !valid_phrase(names, ends) { return .None }
+    let ids = Vec.with_capacity<u32>(ends.len())
+    let known = with_vocabulary(handle, { mut lex =>
+        if count > lex.count { return false }
         for i in 0..ends.len() {
-            let word = names[start..ends[i]]
+            let word = group_word(names, ends, i)
             let id = lookup_word(lex, word, word_hash(word)) ?? ID_LIMIT.to_u32()
-            ids[i] = if id.to_u64() < count { id } else { ID_LIMIT.to_u32() }
-            start = ends[i]
+            ids.push(if id.to_u64() < count { id } else { ID_LIMIT.to_u32() })
         }
-        1
+        true
     })
+    if known { .Some(ids) } else { .None }
 }
 
 // Compare against the concatenated phrase without constructing a temporary
@@ -282,21 +271,22 @@ priv fn name_mark(word: [u8], phrase: [u8], ends: [u64], filter_only: bool) -> W
     WordMark { score, parts: mask }
 }
 
-priv fn mark_vocabulary(handle: u64, phrase: [u8], ends: [u64], filter_only: bool,
-                       mut marks: [WordMark]) -> u32
+// Marks the first `count` spellings.
+priv fn mark_vocabulary(handle: u64, count: u64, phrase: [u8], ends: [u64], filter_only: bool) -> Option<Vec<WordMark>>
 needs { std.Unsafe } {
-    if !valid_phrase(phrase, ends) { return 0 }
-    with_vocabulary(handle, { mut lex =>
-        let complete = spellings(lex, marks.len(), { i, mut word =>
+    if !valid_phrase(phrase, ends) { return .None }
+    let marks = Vec.with_capacity<WordMark>(count)
+    let complete = with_vocabulary(handle, { mut lex =>
+        spellings(lex, count, { mut word =>
             if std.bytes.is_ascii(word) {
                 for j in 0..word.len() { word[j] = std.text.ascii_lower(word[j]) }
-                marks[i] = name_mark(word, phrase, ends, filter_only)
+                marks.push(name_mark(word, phrase, ends, filter_only))
             } else {
                 let source = std.text.from_utf8_slice(word) catch { std.Malformed { .. } => return false }
-                marks[i] = name_mark(std.bytes.of_str(lowercase_word(source)), phrase, ends, filter_only)
+                marks.push(name_mark(std.bytes.of_str(lowercase_word(source)), phrase, ends, filter_only))
             }
             true
         })
-        if complete { 1 } else { 0 }
     })
+    if complete { .Some(marks) } else { .None }
 }

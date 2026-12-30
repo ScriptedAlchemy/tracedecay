@@ -1,6 +1,6 @@
 #ifndef TRACEDECAY_NODE_WORDS_H
 #define TRACEDECAY_NODE_WORDS_H
-#include "node_api_internal.h"
+#include "requests.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -20,9 +20,7 @@ static inline void unlock(WordLock *m) { pthread_mutex_unlock(m); }
 #define UNLOCKED (WordLock) PTHREAD_MUTEX_INITIALIZER
 #endif
 
-#ifndef _WIN32
-#include "engine/blood/engine.h"
-#else
+#ifdef _WIN32
 typedef struct {
   uint64_t key, size, stamp, flags;
 } engine_WordRow;
@@ -31,16 +29,12 @@ typedef struct {
 } engine_RefreshHost;
 typedef struct engine_NodeValues engine_NodeValues;
 typedef struct {
-  uint64_t address, length;
-} engine_WordPath;
-typedef struct {
   uint64_t editor, hosted, blob, length, changed, modified, inode, size;
 } engine_WordSource;
 typedef struct {
   uint64_t size, inode, device, changed, modified, regular, exists;
 } engine_WordStat;
 #endif
-extern int32_t blood_last_trap_code(void);
 extern uint64_t td_control_open(void);
 extern void td_control_close(uint64_t);
 extern uint32_t td_control_is_cancelled(uint64_t, uint64_t);
@@ -57,11 +51,11 @@ extern void td_drop_words(uint64_t);
 extern uint64_t td_vocabulary_open(void);
 extern void td_vocabulary_drop(uint64_t);
 extern int32_t td_word_blob_size(const uint8_t *, size_t, const uint8_t *, size_t);
-extern void td_word_sources(const engine_WordPath *, size_t, const engine_WordPath *, size_t,
-                            const engine_WordPath *, size_t, bool, const engine_WordPath *, size_t,
+extern void td_word_sources(const engine_ReportText *, size_t, const engine_ReportText *, size_t,
+                            const engine_ReportText *, size_t, bool, const engine_ReportText *, size_t,
                             const uint8_t *, size_t, uint64_t, uint64_t *, size_t, engine_WordSource *,
                             size_t);
-extern uint32_t td_word_disk(uint64_t, uint64_t, const engine_WordSource *, const engine_WordStat *, bool,
+extern uint32_t td_word_disk(uint64_t, uint64_t, const engine_WordSource *, const engine_WordStat *,
                              uint64_t, double, engine_WordRow *);
 extern uint32_t td_word_refresh(const uint64_t *, size_t, uint64_t, uint64_t, uint64_t,
                                 const engine_RefreshHost *);

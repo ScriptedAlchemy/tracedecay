@@ -8,12 +8,25 @@ priv fn word_capacity(used: u64, count: u64) -> bool {
     used <= WORD_LIMIT && count <= WORD_LIMIT - used
 }
 
+// Rows, spellings and versions live in allocations that outlast a call.
+priv fn write_items<T: std.Copy>(address: u64, items: [T]) needs { std.Unsafe } {
+    let row = std.ffi.MutPtr.from_raw<T>(address)
+    for i in 0..items.len() { row.write_at(i, items[i].clone()) }
+}
+
+// The caller compares the lengths.
+priv fn items_match<T: std.Copy + std.Eq>(address: u64, items: [T]) -> bool needs { std.Unsafe } {
+    let row = std.ffi.Ptr.from_raw<T>(address)
+    for i in 0..items.len() {
+        if row.read_at(i) != items[i] { return false }
+    }
+    true
+}
+
 // The address of a new row, or zero.
 priv fn store_words(words: [u32]) -> u64 needs { std.Unsafe, IndexMemory } {
     let address = IndexMemory.zeroed(std.num.max(1u64, words.len()), 4)
-    if address == 0 { return 0 }
-    let row = std.ffi.MutPtr.from_raw<u32>(address)
-    for i in 0..words.len() { row.write_at(i, words[i]) }
+    if address != 0 { write_items(address, words) }
     address
 }
 

@@ -20,7 +20,6 @@ needs { std.Unsafe }
 priv fn rank_files(api: NodeValues, env: u64, pins: [u64], marks: [WordMark], count: u64,
                   filter: bool, mut out: u64) -> i32
 needs { std.Unsafe, NodeApi } {
-    if pins.len() > std.u32.MAX.to_u64() { return -1 }
     let files = Vec.new<u32>()
     let scores = Vec.new<u8>()
     let declared = Vec.new<u8>()
@@ -90,7 +89,6 @@ priv fn hold_words(files: u64, ids: [u32], evidence: (u64, u32) -> u8, answer: (
 // Each repeated name gets its own mutable JavaScript arrays.
 priv fn word_holders(api: NodeValues, env: u64, pins: [u64], ids: [u32], mut out: u64) -> i32
 needs { std.Unsafe, NodeApi } {
-    if pins.len() > std.u32.MAX.to_u64() || ids.len() > std.u32.MAX.to_u64() { return -1 }
     let status = NodeApi.array(api.array, env, ids.len(), mut out)
     if status != 0 { return status }
     let index = 0u64
@@ -116,17 +114,14 @@ needs { std.Unsafe, NodeApi } {
 @export("td_word_query")
 pub fn word_query(api: NodeValues, env: u64, pins: [u64], handle: u64, count: u64,
                   mode: u32, phrase: [u8], ends: [u64], mut out: u64) -> i32 {
-    if env == 0 || count > ID_LIMIT || mode > 2 { return -1 }
     provide { std.Unsafe } {
         provide { NodeApi } {
             if mode == 2 {
-                let ids = Vec.filled(ends.len(), 0u32)
-                if word_ids(handle, count, phrase, ends, mut ids) != 1 { return -1 }
+                let .Some(ids) = word_ids(handle, count, phrase, ends) else { return -1 }
                 return word_holders(api, env, pins, ids, mut out)
             }
             let filter = mode == 1
-            let marks = Vec.filled(count, WordMark { score: 0, parts: 0 })
-            if mark_vocabulary(handle, phrase, ends, filter, mut marks) != 1 { return -1 }
+            let .Some(marks) = mark_vocabulary(handle, count, phrase, ends, filter) else { return -1 }
             rank_files(api, env, pins, marks, ends.len(), filter, mut out)
         }
     }

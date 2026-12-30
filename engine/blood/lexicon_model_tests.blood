@@ -19,7 +19,7 @@ impl verify.Model<u64, u64> for LexiconHistories {
 // Replays every insertion against a fresh real lexicon with a forced hash.
 // The expected ids and lookups come from a separate first-seen spelling list.
 priv fn lexicon_history_matches(encoded: u64) -> bool
-needs { std.Unsafe, LexicalMemory } {
+needs { std.Unsafe, IndexMemory } {
     let actions = [0u64; 4]
     let count = 0u64
     let code = encoded
@@ -47,7 +47,7 @@ needs { std.Unsafe, LexicalMemory } {
             expected_id = seen.len()
             seen.push(letter)
         }
-        let id = intern_exact(mut lex, word, 7, { slots => LexicalMemory.zeroed(slots, 8) }) catch {
+        let id = intern_exact(mut lex, word, 7, { slots => IndexMemory.zeroed(slots, 8) }) catch {
             InternError.Full => std.u32.MAX,
             InternError.Allocation => std.u32.MAX,
         }
@@ -73,7 +73,7 @@ needs { std.Unsafe, LexicalMemory } {
 test "forced-hash histories preserve first-seen ids and full lookup" {
     let space = verify.spec<LexiconHistories, u64, u64>(LexiconHistories {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 121
-    provide { std.Unsafe, LexicalMemory } {
+    provide { std.Unsafe, IndexMemory } {
         for i in 0..space.states_len() {
             let .Some(history) = space.get_cloned(i) else { assert false; return }
             assert lexicon_history_matches(history)

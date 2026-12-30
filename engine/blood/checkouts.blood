@@ -29,19 +29,6 @@ extern service WordPins {
     @indirect priv fn release(callback: u64, pin: u64);
 }
 
-priv fn same_tail(address: u64, bytes: [u8]) -> bool needs { std.Unsafe } {
-    let stored = std.ffi.Ptr.from_raw<u8>(address)
-    for i in 0..bytes.len() {
-        if stored.read_at(i) != bytes[i] { return false }
-    }
-    true
-}
-
-priv fn copy_tail(address: u64, bytes: [u8]) needs { std.Unsafe } {
-    let stored = std.ffi.MutPtr.from_raw<u8>(address)
-    for i in 0..bytes.len() { stored.write_at(i, bytes[i]) }
-}
-
 priv fn discard_file(address: u64, pin: u64, release: u64)
 needs { IndexMemory, WordPins } {
     if pin != 0 { WordPins.release(release, pin) }
@@ -75,7 +62,7 @@ needs { IndexMemory, WordPins, std.Unsafe } {
     let tail_parent = 0u64
     while at != 0 {
         let root = std.ffi.Ptr.from_raw<WordRoot>(at).read()
-        if root.length == name.len() && same_tail(at + std.mem.size_of<WordRoot>(), name) {
+        if root.length == name.len() && items_match(at + std.mem.size_of<WordRoot>(), name) {
             if previous != 0 {
                 std.ffi.MutPtr.from_raw<u64>(previous).write(root.next)
                 std.ffi.MutPtr.from_raw<u64>(at).write(head)
@@ -93,7 +80,7 @@ needs { IndexMemory, WordPins, std.Unsafe } {
     std.ffi.MutPtr.from_raw<WordRoot>(address).write(WordRoot {
         next: head, length: name.len(), buckets: 0, slots: 0, count: 0, bytes: bytes
     })
-    copy_tail(address + std.mem.size_of<WordRoot>(), name)
+    write_items(address + std.mem.size_of<WordRoot>(), name)
     if count == 16 {
         std.ffi.MutPtr.from_raw<u64>(tail_parent).write(0)
         discard_root(previous, release)
@@ -147,7 +134,7 @@ pub fn version_known(head: u64, key: u64, version: [u8]) -> bool {
         if at == 0 { return false }
         let row = std.ffi.Ptr.from_raw<CachedFile>(at).read()
         row.flags & 8 != 0 && row.length == version.len() &&
-            same_tail(at + std.mem.size_of<CachedFile>(), version)
+            items_match(at + std.mem.size_of<CachedFile>(), version)
     }
 }
 
@@ -220,7 +207,7 @@ needs { IndexMemory, WordPins, std.Unsafe } {
         next: next, key: file.key, size: file.size, stamp: file.stamp, pin: held,
         length: version.len(), flags: file.flags, age: 0
     })
-    copy_tail(address + std.mem.size_of<CachedFile>(), version)
+    write_items(address + std.mem.size_of<CachedFile>(), version)
     link.write(address)
     root.bytes += bytes
     owner.write(root)

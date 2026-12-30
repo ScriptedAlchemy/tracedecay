@@ -345,7 +345,7 @@ broken:
   return false;
 }
 
-static engine_WordPath borrow(Text text) { return (engine_WordPath){(uint64_t)text.ptr, text.len}; }
+static engine_ReportText borrow(Text text) { return (engine_ReportText){(uint64_t)text.ptr, text.len}; }
 
 bool words_prepare(Refresh *r) {
   Inputs *in = &r->inputs;
@@ -356,9 +356,9 @@ bool words_prepare(Refresh *r) {
   r->keys = calloc(n, sizeof(uint64_t));
   reader->plans = calloc(n, sizeof *reader->plans);
   if (n && (!r->keys || !reader->plans)) return false;
-  engine_WordPath *paths = calloc(n + edits + supplied + converted + 1, sizeof *paths);
+  engine_ReportText *paths = calloc(n + edits + supplied + converted + 1, sizeof *paths);
   if (!paths) return false;
-  engine_WordPath *buffers = paths + n, *hosted = buffers + edits, *filters = hosted + supplied;
+  engine_ReportText *buffers = paths + n, *hosted = buffers + edits, *filters = hosted + supplied;
   for (size_t i = 0; i < n; i++)
     paths[i] = borrow(in->paths.items[i]);
   for (size_t i = 0; i < edits; i++)
@@ -471,13 +471,8 @@ uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
       return 0;
     }
     Stat s = metadata(file);
-#ifdef _WIN32
-    const bool windows = true;
-#else
-    const bool windows = false;
-#endif
     uint32_t action =
-        td_word_disk(checkout, (uint64_t)r->index, plan, &s, windows, r->reader->now, in->git.before, &row);
+        td_word_disk(checkout, (uint64_t)r->index, plan, &s, r->reader->now, in->git.before, &row);
     if (!words_checked(r) || action < 1 || action > 5) {
       free(file);
       return 0;

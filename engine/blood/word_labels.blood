@@ -160,14 +160,15 @@ priv fn generated_header(source: [u8]) -> bool {
 
 priv fn exports_modules(path: [u8]) -> bool {
     let extension = token_extension(path)
-    extension == "astro" || extension == "html" || (token_family(extension) ?? .Braces) == .Script
+    extension == "astro" || extension == "html" || token_family(extension) == .Some(.Script)
 }
 
-priv fn last_part(text: [u8], from: u64, to: u64) -> u64
-requires from <= to && to <= text.len()
+// Where the last part of the path before `end` begins.
+priv fn last_part(text: [u8], end: u64) -> u64
+requires end <= text.len()
 {
-    let at = to
-    while at > from && text[at - 1] != '/' { at -= 1 }
+    let at = end
+    while at > 0 && text[at - 1] != '/' { at -= 1 }
     at
 }
 
@@ -175,13 +176,13 @@ requires from <= to && to <= text.len()
 priv fn module_stem(module: [u8]) -> [u8] {
     let end = module.len()
     while end > 0 && module[end - 1] == '/' { end -= 1 }
-    let start = last_part(module, 0, end)
+    let start = last_part(module, end)
     let dot = start
     while dot < end && module[dot] != '.' { dot += 1 }
     if start == 0 || dot - start != 5 || said(module, start, "index", false) == 0 {
         return module[start..dot]
     }
-    module[last_part(module, 0, start - 1)..(start - 1)]
+    module[last_part(module, start - 1)..(start - 1)]
 }
 
 // Finds `import * as name from 'module'` for each name that the file also uses
@@ -189,9 +190,9 @@ priv fn module_stem(module: [u8]) -> [u8] {
 priv fn whole_modules(path: [u8], text: [u8], emit: ([u8]) -> bool) -> bool {
     let len = text.len()
     if !exports_modules(path) ||
-       std.bytes.find(text, 0, len, std.bytes.of_str("* as ")) == len ||
-       std.bytes.find(text, 0, len, std.bytes.of_str("export")) == len { return true }
-    let keyword = std.bytes.of_str("import")
+       std.bytes.find(text, 0, len, b"* as ") == len ||
+       std.bytes.find(text, 0, len, b"export") == len { return true }
+    let keyword = b"import"
     let label = std.bytes.Bytes.new()
     let at = 0u64
     while at < len {
@@ -256,27 +257,4 @@ test "only the first ten lines and a thousand bytes of each are a header" {
     for _ in 0..999 { wide.push_str(" ") }
     wide.push_str("ü @generated\n")
     assert !generated_header(wide.view_of())
-}
-
-priv fn labels(path: str, text: str) -> str {
-    let found = ""
-    let done = whole_modules(std.bytes.of_str(path), std.bytes.of_str(text), { label =>
-        found.push(std.text.from_utf8_slice(label) ?? "?")
-        found.push(";")
-        true
-    })
-    if done { found } else { "refused" }
-}
-
-test "a module exported as a whole goes by the last part of its name" {
-    let uses = "\nexport { util, $$b }"
-    assert labels("a.ts", "import * as util from './tools/index.js'$uses") == "whole module tools;"
-    assert labels("a.ts", "import\n* as util from\"pkg/util.test.js/\"$uses") == "whole module util;"
-    assert labels("a.ts", "import * as util from 'index'; import * as $$b from '../b'$uses") == "whole module index;whole module b;"
-    assert labels("a.ts", "import * as cafe\u{301} from './pkg'\nexport { cafe\u{301} }") == "whole module pkg;"
-    assert labels("a.ts", "import * as cafe\u{b2} from './pkg'\nexport { cafe\u{b2} }") == ""
-    assert labels("a.rs", "import * as util from './util'$uses") == ""
-    assert labels("a.ts", "import * as util from ''$uses") == ""
-    assert labels("a.ts", "import * as util from './util\n'$uses") == ""
-    assert labels("a.ts", "import * as util from './util'\nexport const f = util.g") == ""
 }

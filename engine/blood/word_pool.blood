@@ -20,20 +20,9 @@ priv fn empty_pool() -> WordPool {
 }
 
 priv fn insert_pool(mut pool: WordPool, row: PoolRow) {
-    let linked = row
-    linked.next = pool.heads.lookup(row.hash) ?? 0
-    pool.rows.push(linked)
+    pool.rows.push(PoolRow { next: pool.heads.lookup(row.hash) ?? 0, ..row })
     pool.heads.insert(row.hash, pool.rows.len())
     pool.used += row.count
-}
-
-priv fn find_pool(pool: WordPool, hash: u64, words: [u32]) -> u64 needs { std.Unsafe } {
-    lookup_pool(pool, hash, words.len(), { address =>
-        let source = std.ffi.Ptr.from_raw<u32>(address)
-        for i in 0..words.len() {
-            if source.read_at(i) != words[i] { break false }
-        } else { true }
-    })
 }
 
 priv fn lookup_pool(pool: WordPool, hash: u64, count: u64, equal: u64 -> bool) -> u64 {
@@ -98,7 +87,7 @@ priv fn share_words(mut pool: WordPool, words: [u32], host: RefreshHost) -> Opti
 needs { IndexMemory, WordPins, PoolPins, std.Unsafe }
 {
     let hash = row_hash(words)
-    let known = find_pool(pool, hash, words)
+    let known = lookup_pool(pool, hash, words.len(), { address => items_match(address, words) })
     if known != 0 { return .Some(known) }
     if !word_capacity(pool.used, words.len()) {
         trim_pool(mut pool,
