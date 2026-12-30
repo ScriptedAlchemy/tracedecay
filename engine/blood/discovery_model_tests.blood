@@ -1,28 +1,7 @@
 namespace engine
 
 // Three name lengths (0..2), four split points into two files (0..3),
-// overhead (0..1), and budget (0..9). Each dimension advances by one.
-@derive(Copy)
-priv struct DiscoveryPrefixes {}
-
-impl verify.Model<u64, u64> for DiscoveryPrefixes {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        let digits = [3u64, 3, 3, 4, 2, 10]
-        let strides = [1u64, 3, 9, 27, 108, 216]
-        for i in 0..6 {
-            let digit = (state / strides[i]) % digits[i]
-            if digit + 1 < digits[i] { out.push(strides[i]) }
-        }
-    }
-    fn step(_m: Self, state: u64, stride: u64) -> Option<u64> { .Some(state + stride) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !correct_discovery(state) {
-            broken.push(verify.FailureId.invariant("discovery", .Custom("prefixes are not lexicographically maximal")))
-        }
-    }
-}
-
+// overhead (0..1), and budget (0..9).
 priv fn correct_discovery(state: u64) -> bool {
     let lengths = [state % 3, (state / 3) % 3, (state / 9) % 3]
     let split = (state / 27) % 4
@@ -48,6 +27,5 @@ priv fn correct_discovery(state: u64) -> bool {
 }
 
 test "discovery limits match lexicographically maximal feasible prefixes" {
-    let space = verify.spec<DiscoveryPrefixes, u64, u64>(DiscoveryPrefixes {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 2160
+    assert first_broken(2160, { state => correct_discovery(state) }) == 2160
 }

@@ -4,7 +4,7 @@ priv fn fixture_manifest(path: str, pairs: [str]) -> StoredFile {
     let file = fixture_file(path, "json")
     for pair in pairs {
         let quote = std.bytes.find(pair, 1, pair.len(), "\"")
-        let row = module_fixture_symbol(mut file, pair[1..quote].clone(), "const").to_u64()
+        let row = fixture_symbol(mut file, pair[1..quote].clone(), "const").to_u64()
         file.symbols[row].signature = .Some(fact_text(mut file.text, pair))
     }
     file

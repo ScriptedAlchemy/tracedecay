@@ -2,24 +2,6 @@ namespace engine
 
 // Four unsorted keys drawn from 41, 42, 44 and 45 with repetition: 4^4 = 256
 // states cover duplicates, adjacent keys and the gap at 43.
-@derive(Copy)
-priv struct AdjacencyStreams {}
-
-impl verify.Model<u64, u64> for AdjacencyStreams {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 {
-            for next in 1..256 { out.push(next) }
-        }
-    }
-    fn step(_m: Self, _state: u64, next: u64) -> Option<u64> { .Some(next) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !adjacency_model_correct(state) {
-            broken.push(verify.FailureId.invariant("adjacency", .Custom("wrong row directory, stable ids or interruption")))
-        }
-    }
-}
-
 priv fn adjacency_model_keys(state: u64) -> Vec<u64> {
     let choices = [41u64, 42, 44, 45]
     let keys = Vec.new<u64>()
@@ -75,7 +57,5 @@ priv fn adjacency_model_correct(state: u64) -> bool {
 }
 
 test "all unsorted adjacency streams preserve extents, stable ids and interruption" {
-    let space = verify.spec<AdjacencyStreams, u64, u64>(AdjacencyStreams {}).explore(.{})
-    assert space.is_exhausted()
-    assert space.states_len() == 256
+    assert first_broken(256, { state => adjacency_model_correct(state) }) == 256
 }

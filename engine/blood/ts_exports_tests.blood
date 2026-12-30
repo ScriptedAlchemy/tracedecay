@@ -21,7 +21,7 @@ priv fn export_scopes(files: [Shared<StoredFile>]) -> Vec<TsScope> {
 test "TypeScript follows sixteen forwarding steps and keeps the first visit across branches" {
     let files = Vec.new<StoredFile>()
     for i in 0..18 { files.push(fixture_file("m$i.ts", "typescript")) }
-    let _ = module_fixture_symbol(mut files[17], "run", "const")
+    let _ = fixture_symbol(mut files[17], "run", "const")
     let shared = share_files(move files)
     let scopes = export_scopes(shared.view_linear())
     for i in 0..17 { scopes[i].globs.push(i + 1) }
@@ -42,7 +42,7 @@ test "TypeScript follows sixteen forwarding steps and keeps the first visit acro
 test "TypeScript globs exclude default and bind only one distinct occurrence" {
     let first = fixture_file("m0.ts", "typescript")
     let second = fixture_file("m1.ts", "typescript")
-    for name in ["default", "run", "run", "two", "two"] { let _ = module_fixture_symbol(mut second, name, "const") }
+    for name in ["default", "run", "run", "two", "two"] { let _ = fixture_symbol(mut second, name, "const") }
     second.symbols[2].occurrence = second.symbols[1].occurrence
     let files = share_files([move first, move second])
     let scopes = export_scopes(files.view_linear())
@@ -69,9 +69,9 @@ priv fn namespace_call(middle: [(str, Option<u64>)], constant: bool) -> Option<F
         module_fixture_import(mut barrel, "tools", clause.0, "./m2")
         barrel.imports[barrel.imports.len() - 1].public = true
     }
-    if constant { let _ = module_fixture_symbol(mut barrel, "tools", "const") }
+    if constant { let _ = fixture_symbol(mut barrel, "tools", "const") }
     let leaf = fixture_file("m2.ts", "typescript")
-    let _ = module_fixture_symbol(mut leaf, "run", "const")
+    let _ = fixture_symbol(mut leaf, "run", "const")
     let files = share_files([move caller, move barrel, move leaf])
     let scopes = Vec.new<TsScope>()
     for i in 0..3 {
@@ -100,15 +100,15 @@ test "TypeScript namespace paths follow a project module and stop at a value or 
 test "TypeScript propagates cancellation through a wide namespace export to the receiver" {
     let caller = fixture_file("app.ts", "typescript")
     module_fixture_import(mut caller, "api", "*", "./barrel")
-    let from = module_fixture_symbol(mut caller, "main", "function")
+    let from = fixture_symbol(mut caller, "main", "function")
     let name = fact_text(mut caller.text, "api.tools.Tool")
     caller.types.push(StoredType { symbol: from, kind: IT_TS_NAMED, flag: true, name, imported: name, start: 5, end: 9 })
     let barrel = fixture_file("barrel.ts", "typescript")
     module_fixture_import(mut barrel, "tools", "*", "./lib")
     barrel.imports[0].public = true
     let library = fixture_file("lib.ts", "typescript")
-    let _ = module_fixture_symbol(mut library, "Tool", "class")
-    let method = module_fixture_symbol(mut library, "Tool::run", "method")
+    let _ = fixture_symbol(mut library, "Tool", "class")
+    let method = fixture_symbol(mut library, "Tool::run", "method")
     library.types.push(StoredType { symbol: method, kind: IT_TS_INSTANCE, flag: false, name: FactText { at: 0, len: 0 },
                                     imported: FactText { at: 0, len: 0 }, start: 0, end: 0 })
     let files = share_files([move caller, move barrel, move library])

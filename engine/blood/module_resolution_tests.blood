@@ -19,13 +19,13 @@ test "Python binds calls and imports through packages, reexports and globs" {
         module_fixture_import(mut app, "helper", "helper", "pkg")
         module_fixture_import(mut app, "util", "*", "pkg.util")
         module_fixture_import(mut app, "os", "*", "os")
-        let from = module_fixture_symbol(mut app, "main", "function")
+        let from = fixture_symbol(mut app, "main", "function")
         for name in ["helper", "util.helper", "os.getcwd", "util.absent", "helper[0]"] { module_fixture_call(mut app, from, name) }
         let package = fixture_file("pkg/__init__.py", "python")
         module_fixture_import(mut package, "", "*", ".util")
         package.imports[0].glob = true
         let util = fixture_file("pkg/util.py", "python")
-        let _ = module_fixture_symbol(mut util, "helper", "function")
+        let _ = fixture_symbol(mut util, "helper", "function")
         let expected = if imports { "0:1 2.0;0:2;0:-;1:2;" } else { "0:- 2.0;0:- 2.0;0:-;0:-;0:-;" }
         assert shown_modules([move app, move package, move util], imports) == expected
     }
@@ -37,12 +37,12 @@ priv fn star_imports(module: str) -> str {
     let app = fixture_file("app.py", "python")
     for name in ["a", "b"] { module_fixture_import(mut app, "", "*", name) }
     for row in mut app.imports { row.glob = true }
-    let from = module_fixture_symbol(mut app, "main", "function")
+    let from = fixture_symbol(mut app, "main", "function")
     module_fixture_call(mut app, from, "run")
     let first = fixture_file("a.py", "python")
     module_fixture_import(mut first, "run", "getcwd", module)
     let second = fixture_file("b.py", "python")
-    let _ = module_fixture_symbol(mut second, "run", "function")
+    let _ = fixture_symbol(mut second, "run", "function")
     shown_modules([move app, move first, move second], false)
 }
 
@@ -53,20 +53,20 @@ test "a name from outside the project makes a Python star import ambiguous and a
 
 test "Go binds package functions and names the project directory of an import" {
     let manifest = fixture_file("svc/go.mod", "go")
-    let _ = module_fixture_symbol(mut manifest, "example.com/svc", "module")
+    let _ = fixture_symbol(mut manifest, "example.com/svc", "module")
     let main = fixture_file("svc/main.go", "go")
-    let _ = module_fixture_symbol(mut main, "main", "go_package")
-    let from = module_fixture_symbol(mut main, "run", "function")
+    let _ = fixture_symbol(mut main, "main", "go_package")
+    let from = fixture_symbol(mut main, "run", "function")
     module_fixture_import(mut main, "util", "util", "example.com/svc/util")
     for name in ["util.Do", "local", "util.Absent", "fmt.Println"] { module_fixture_call(mut main, from, name) }
     let sibling = fixture_file("svc/other.go", "go")
-    let _ = module_fixture_symbol(mut sibling, "main", "go_package")
-    let _ = module_fixture_symbol(mut sibling, "local", "function")
+    let _ = fixture_symbol(mut sibling, "main", "go_package")
+    let _ = fixture_symbol(mut sibling, "local", "function")
     let external = fixture_file("svc/main_test.go", "go")
-    let _ = module_fixture_symbol(mut external, "main_test", "go_package")
-    let _ = module_fixture_symbol(mut external, "local", "function")
+    let _ = fixture_symbol(mut external, "main_test", "go_package")
+    let _ = fixture_symbol(mut external, "local", "function")
     let util = fixture_file("svc/util/util.go", "go")
-    let _ = module_fixture_symbol(mut util, "Do", "function")
+    let _ = fixture_symbol(mut util, "Do", "function")
     let files = share_files([move manifest, move main, move sibling, move external, move util])
     let calls = shown_table(module_bindings(files.view_linear(), false, { _ => true }))
     let packages = go_package_index(files.view_linear(), { _ => true })
@@ -82,8 +82,8 @@ test "Go binds package functions and names the project directory of an import" {
 
 test "Java selects an overload by its argument count" {
     let app = fixture_file("App.java", "java")
-    let _ = module_fixture_symbol(mut app, "app", "package")
-    let from = module_fixture_symbol(mut app, "App::main", "method")
+    let _ = fixture_symbol(mut app, "app", "package")
+    let from = fixture_symbol(mut app, "App::main", "method")
     module_fixture_import(mut app, "Tool", "Tool", "tools")
     app.imports[0].space = 1
     for count in [1u32, 2, 3] {
@@ -91,10 +91,10 @@ test "Java selects an overload by its argument count" {
         app.references[app.references.len() - 1].arguments = .Some(count)
     }
     let tool = fixture_file("Tool.java", "java")
-    let _ = module_fixture_symbol(mut tool, "tools", "package")
-    let _ = module_fixture_symbol(mut tool, "Tool", "class")
+    let _ = fixture_symbol(mut tool, "tools", "package")
+    let _ = fixture_symbol(mut tool, "Tool", "class")
     for parameters in [1u32, 3] {
-        let symbol = module_fixture_symbol(mut tool, "Tool::run", "method")
+        let symbol = fixture_symbol(mut tool, "Tool::run", "method")
         tool.arities.push(StoredArity { symbol, parameters, variadic: parameters == 3 })
     }
     assert shown_modules([move app, move tool], false) == "0:- 1.2;0:- 1.3;0:- 1.3;"
@@ -104,11 +104,11 @@ test "Ruby binds a constant call through required files and the caller's nesting
     let app = fixture_file("app.rb", "ruby")
     module_fixture_import(mut app, "", "", "lib/tool")
     app.imports[0].relative = true
-    let from = module_fixture_symbol(mut app, "Outer::main", "method")
+    let from = fixture_symbol(mut app, "Outer::main", "method")
     for name in ["Tool.run", "Outer::Tool.run", "::Tool.run", "Json.parse", "run"] { module_fixture_call(mut app, from, name) }
     let tool = fixture_file("lib/tool.rb", "ruby")
-    let _ = module_fixture_symbol(mut tool, "Outer", "module")
-    let _ = module_fixture_symbol(mut tool, "Outer::Tool", "class")
-    let _ = module_fixture_symbol(mut tool, "Outer::Tool::run", "method")
+    let _ = fixture_symbol(mut tool, "Outer", "module")
+    let _ = fixture_symbol(mut tool, "Outer::Tool", "class")
+    let _ = fixture_symbol(mut tool, "Outer::Tool::run", "method")
     assert shown_modules([move app, move tool], false) == "0:- 1.2;0:- 1.2;0:-;0:-;0:-;"
 }

@@ -3,26 +3,6 @@ namespace engine
 // Two edges share one endpoint. Six bits per edge vary its class, file rank,
 // evidence offset, declaration offset, declaration name and authority. The
 // file with the lower ordinal has the higher rank, so path order alone fails.
-@derive(Copy)
-priv struct EdgeOrders {}
-
-impl verify.Model<u64, u64> for EdgeOrders {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        for bit in 0..12 {
-            if !present(state, bit) { out.push(1u64 << bit) }
-        }
-    }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state | action) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        for incoming in [false, true] {
-            if !correct_edge_order(state, incoming) {
-                broken.push(verify.FailureId.invariant("edge order", .Custom("row differs from packed source order")))
-            }
-        }
-    }
-}
-
 priv fn edge_bit(state: u64, edge: u64, bit: u64) -> u64 { (state >> (edge * 6 + bit)) & 1 }
 
 // Pack the documented precedence into one integer. An importing file has no
@@ -72,9 +52,7 @@ priv fn correct_edge_order(state: u64, incoming: bool) -> bool {
 }
 
 test "evidence order matches packed precedence for every pair of edges" {
-    let space = verify.spec<EdgeOrders, u64, u64>(EdgeOrders {}).explore(.{})
-    assert space.is_exhausted()
-    assert space.states_len() == 4096
+    assert first_broken(4096, { state => correct_edge_order(state, false) && correct_edge_order(state, true) }) == 4096
 }
 
 test "places order by rank and then by path, and a file precedes its declarations" {

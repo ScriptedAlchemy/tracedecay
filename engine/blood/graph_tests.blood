@@ -1,26 +1,6 @@
 namespace engine
 
-// Nine edge bits (including self-loops) and three seed bits. Adding one
-// bit at a time gives verify a path to every graph and seed subset.
-@derive(Copy)
-priv struct Graphs {}
-
-impl verify.Model<u64, u64> for Graphs {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        for i in 0..12 {
-            let bit = 1u64 << i
-            if state & bit == 0 { out.push(bit) }
-        }
-    }
-    fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !correct(state) {
-            broken.push(verify.FailureId.invariant("route", .Custom("non-shortest or missing route")))
-        }
-    }
-}
-
+// Nine edge bits (including self-loops) and three seed bits.
 priv fn present(state: u64, bit: u64) -> bool { (state & (1u64 << bit)) != 0 }
 
 // An independent oracle. A shortest simple path on three nodes has at
@@ -95,9 +75,7 @@ priv fn correct(state: u64) -> bool {
 }
 
 test "all three-node graphs and seed subsets preserve shortest first predecessors" {
-    let space = verify.spec<Graphs, u64, u64>(Graphs {}).explore(.{})
-    assert space.is_exhausted()
-    assert space.states_len() == 4096
+    assert first_broken(4096, { state => correct(state) }) == 4096
 }
 
 test "construction preserves evidence order within interleaved rows" {

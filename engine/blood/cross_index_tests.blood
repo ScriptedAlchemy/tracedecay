@@ -13,16 +13,19 @@ test "Rust method aliases keep the implementing type and inline module" {
     assert rust_nominal_method("Cache<K, V>::read", .None) == "Cache::read"
 }
 
-priv fn fixture_symbol(mut file: StoredFile, name: str, path: str, kind: str) -> u32 {
-    let none = FactText { at: 0, len: 0 }
+// Adds a symbol whose qualified name is the path of the file and `name`.
+priv fn fixture_symbol(mut file: StoredFile, name: str, kind: str) -> u32 {
+    let row = file.symbols.len().to_u32()
     let home = std.text.from_utf8_lossy(fact_bytes(file.text, file.path))
     file.symbols.push(StoredSymbol {
-        occurrence: none, identity: none, qualified: fact_text(mut file.text, "$home::$path"),
-        name: fact_text(mut file.text, name), kind: fact_text(mut file.text, kind),
+        // An export that two paths reach binds by occurrence, so no two are equal.
+        occurrence: fact_text(mut file.text, "$name#$row"), identity: FactText { at: 0, len: 0 },
+        qualified: fact_text(mut file.text, "$home::$name"),
+        name: fact_text(mut file.text, name[after_last(name, "::")..]), kind: fact_text(mut file.text, kind),
         visibility: fact_text(mut file.text, "public"), signature: .None, line_span: 1, start_line: 0,
         async_fn: false, start: 0, end: 1,
     })
-    file.symbols.len().to_u32() - 1
+    row
 }
 
 priv fn fixture_import(mut file: StoredFile, specifier: str, name: str, relative: bool, public: bool) {
@@ -67,7 +70,7 @@ test "Rust crate identities exclude siblings, binary crates, and the other entry
     let rows = Vec.new<StoredFile>()
     for path in paths {
         let file = fixture_file(path, "rust")
-        let _ = fixture_symbol(mut file, "run", "run", "function")
+        let _ = fixture_symbol(mut file, "run", "function")
         rows.push(move file)
     }
     let files = share_files(move rows)

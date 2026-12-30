@@ -11,11 +11,9 @@ priv linear struct Sample {
 priv const SAMPLE_LINE: str = "fn code()\n"
 
 priv fn sample_file(path: str, language: str) -> StoredFile {
-    let file = empty_file()
-    file.path = fact_text(mut file.text, path)
+    let file = fixture_file(path, language)
     file.occurrence = fact_text(mut file.text, "file:$path")
     file.digest = fact_text(mut file.text, "sha256:$path")
-    file.language = fact_text(mut file.text, language)
     file
 }
 
