@@ -33,7 +33,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      id-token: write
       contents: write
       issues: write
       pull-requests: write
@@ -76,66 +75,7 @@ jobs:
           manifest-file: .release-please-manifest.json
           release-as: ${{ steps.channel.outputs.release_as }}
 
-      # The runner has no checkout yet. The rewrite script is the one on
-      # master, not the release PR branch: a later release-please update
-      # restores closing keywords, and this step has to run on that update too.
-      - name: Checkout master for the release PR body rewrite
-        if: steps.release.outputs.pr != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: master
-          persist-credentials: false
-
-      # Release-please copies commit bodies into the PR body, and GitHub
-      # closes every issue those keywords name when the release PR merges.
-      # The config schema has no keyword rewrite.
-      - name: Neutralize closing keywords in the release PR body
-        if: steps.release.outputs.pr != ''
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
-          RELEASE_PR_JSON: ${{ steps.release.outputs.pr }}
-        run: scripts/neutralize-release-pr-closing-keywords.sh
-
-      - name: Checkout release PR
-        if: steps.release.outputs.prs_created == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
-          token: ${{ secrets.RELEASE_PLZ_TOKEN }}
-
-      # The release PR is opened as a draft and stays one until it carries a
-      # lockfile matching the bumped Cargo.toml, the same invariant the later
-      # locked release build enforces.
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: steps.release.outputs.prs_created == 'true'
-        with:
-          cache: true
-          cache_dependency_path: pnpm-lock.yaml
-
-      - uses: ./.github/actions/setup-bazel
-        id: bazel
-        if: steps.release.outputs.prs_created == 'true'
-        with:
-          cache-key: release-metadata-ubuntu-latest
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
-
-      - name: Update release PR generated metadata
-        if: steps.release.outputs.prs_created == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
-          RELEASE_PR_JSON: ${{ steps.release.outputs.pr }}
-        run: |
-          RELEASE_PR_NUMBER=$(
-            jq --exit-status --raw-output \
-              '.number | select(type == "number")' \
-              <<<"$RELEASE_PR_JSON"
-          )
-          scripts/update-release-pr-lockfile.sh
-          gh pr ready "$RELEASE_PR_NUMBER" --repo "$GITHUB_REPOSITORY"
-
+      # The scripts below are the ones on master, not on the release PR branch.
       - name: Checkout master
         if: always()
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -143,27 +83,24 @@ jobs:
           ref: master
           persist-credentials: false
 
+      # Release-please copies commit bodies into the PR body, and GitHub
+      # closes every issue those keywords name when the release PR merges.
+      # The config schema has no keyword rewrite, and every update of the PR
+      # restores the keywords. The PR stays a draft until its first rewrite.
+      - name: Neutralize closing keywords and mark the release PR ready
+        if: steps.release.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
+          RELEASE_PR_JSON: ${{ steps.release.outputs.pr }}
+        run: |
+          scripts/neutralize-release-pr-closing-keywords.sh
+          gh pr ready "$(jq --exit-status '.number' <<<"$RELEASE_PR_JSON")" --repo "$GITHUB_REPOSITORY"
+
       - name: Check GitHub release version drift
         if: always()
         run: scripts/check-release-drift.sh
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
-
-      - name: Save newly fetched Bazel dependencies
-
-        if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''
-        uses: ./.github/actions/setup-bazel/save
-        with:
-          path: ${{ steps.bazel.outputs.repository-cache-path }}
-          key: ${{ steps.bazel.outputs.repository-cache-key }}
-          restored-entries: ${{ steps.bazel.outputs.repository-cache-entries }}
-
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
 
   # A later step of the first job may fail after the tag exists, so only its
   # outputs count. "Re-run failed jobs" repeats this job for the same tag.

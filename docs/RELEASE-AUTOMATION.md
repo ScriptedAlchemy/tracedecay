@@ -16,12 +16,12 @@ release PR merged
 
 1. `Release Please` runs on pushes to `master` and proposes the next **beta
    prerelease** (`release-please-config.json`, versioning `prerelease`).
-   - Opens or updates a draft release PR, then marks it ready once the
-     lockfile matches the bumped manifests.
-   - Bumps `.release-please-manifest.json`, `version.txt`, `Cargo.toml`,
-     the T3 companion's `plugin/t3/src/schema.ts`, `Cargo.lock` and the native
-     engine's `BUILD.bazel` in one commit; updates `CHANGELOG.md`.
-     A second commit follows only if the generators still change something.
+   - Opens a draft release PR or updates the open one, removes issue-closing
+     keywords from its body, then marks it ready.
+   - Bumps `version.txt`, `.release-please-manifest.json` and the T3
+     companion's `plugin/t3/src/schema.ts`, and updates `CHANGELOG.md`, in one
+     commit. `version.txt` is the home of the release version: builds,
+     packages and the version drift check read it there.
    - Merging the PR creates the `vX.Y.Z-beta.N` tag and a draft GitHub
      prerelease.
    - To propose a **stable** release, dispatch `Release Please` with
@@ -146,7 +146,7 @@ it has expired. npm does not check these fields when you save them. A mistake
 shows up as `ENEEDAUTH` or 404 when the job publishes.
 
 Release PRs may modify only `.release-please-manifest.json`, `CHANGELOG.md`,
-`Cargo.lock`, `Cargo.toml`, `plugin/t3/src/schema.ts`, and `version.txt`. The
+`plugin/t3/src/schema.ts`, and `version.txt`. The
 read-only `Release PR integrity` workflow loads its guard from the trusted base
 commit, not from the proposed release branch. If a reviewed release PR must
 carry another change, apply the `release-extra-files-approved` label; tracked

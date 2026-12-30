@@ -145,7 +145,6 @@ Every workflow that requests a client id, and the client it may receive:
 - Only the owner can request a fleet client for hosted builds in
   `release.yml` and `release-beta.yml`. The M1 Pro builds locally. Automatic
   releases run as `github-actions[bot]` on hosted runners without the fleet.
-- `release-please.yml`: `release-please`: owner or bot.
 - `upstream-compat.yml`: `bazel-10-readiness`: owner or bot.
 - `hermetic-evals.yml`: `test`: owner or bot.
 

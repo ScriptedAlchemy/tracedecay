@@ -13,11 +13,6 @@
       "package-name": "tracedecay",
       "extra-files": [
         {
-          "type": "toml",
-          "path": "Cargo.toml",
-          "jsonpath": "$.workspace.package.version"
-        },
-        {
           "type": "json",
           "path": "sdks/typescript/package.json",
           "jsonpath": "$.version"

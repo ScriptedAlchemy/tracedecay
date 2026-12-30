@@ -99,10 +99,7 @@ py_test(
         "neutralize-release-pr-closing-keywords.py",
         "test-neutralize-release-pr-closing-keywords.py",
     ],
-    data = [
-        "neutralize-release-pr-closing-keywords.sh",
-        "update-release-pr-lockfile.sh",
-    ],
+    data = ["neutralize-release-pr-closing-keywords.sh"],
     main = "test-neutralize-release-pr-closing-keywords.py",
     tags = ["local", "manual"],
 )

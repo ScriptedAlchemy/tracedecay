@@ -5,7 +5,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/check-release-drift.sh [--repo PATH] [--release-version VERSION]
 
-Fails when Cargo.toml differs from its GitHub release. Stable versions are
+Fails when version.txt differs from its GitHub release. Stable versions are
 compared with the latest non-prerelease release; prerelease versions require
 their exact prerelease tag. A draft for the exact version also counts: Release
 Please creates it, and the release workflow publishes it once every build has
@@ -38,19 +38,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-cargo_toml="$repo/Cargo.toml"
-local_version="$(python3 - "$cargo_toml" <<'PY'
-import sys
-import tomllib
-
-with open(sys.argv[1], "rb") as handle:
-    manifest = tomllib.load(handle)
-# The repository root is a virtual workspace manifest with no `[package]`.
-# Every member inherits `version.workspace = true`, so the released version is
-# the workspace one.
-print(manifest["workspace"]["package"]["version"])
-PY
-)"
+local_version="$(tr -d '[:space:]' <"$repo/version.txt")"
 
 api="https://api.github.com/repos/ScriptedAlchemy/tracedecay"
 
@@ -144,12 +132,12 @@ case "$comparison" in
     if [[ -n "${release_endpoint:-}" ]] && draft_awaits_publication; then
       exit 0
     fi
-    echo "release drift detected: local Cargo.toml version $local_version is ahead of GitHub release v$release_version" >&2
+    echo "release drift detected: local version.txt $local_version is ahead of GitHub release v$release_version" >&2
     echo "Reset the unpublished release bump so release automation can recreate it, or create GitHub release v$local_version manually before merging more release changes." >&2
     exit 1
     ;;
   behind)
-    echo "release drift detected: local Cargo.toml version $local_version is behind GitHub release v$release_version" >&2
+    echo "release drift detected: local version.txt $local_version is behind GitHub release v$release_version" >&2
     echo "Update the checkout from master before running release automation." >&2
     exit 1
     ;;

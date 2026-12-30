@@ -8,35 +8,26 @@ set -euo pipefail
 
 python3 - <<'PY'
 import json
+from pathlib import Path
+
+version = Path("version.txt").read_text(encoding="utf-8").strip()
+manifest = json.loads(Path(".release-please-manifest.json").read_text(encoding="utf-8"))
+if manifest.get(".") != version:
+    raise SystemExit(f"version.txt says {version}, .release-please-manifest.json says {manifest.get('.')}")
+PY
+
+# No Cargo package may be published.
+python3 - <<'PY'
 import tomllib
 from pathlib import Path
 
-with Path("Cargo.toml").open("rb") as handle:
-    root = tomllib.load(handle)
-
-version = Path("version.txt").read_text(encoding="utf-8").strip()
-release_manifest_path = Path(".release-please-manifest.json")
-release_manifest = json.loads(
-    release_manifest_path.read_text(encoding="utf-8")
-)
-# The repository root is a virtual workspace manifest with no package of its
-# own. The released product is the C addon, so Cargo carries the release
-# version only in the workspace table. No member may be published.
+root = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
 if "package" in root:
     raise SystemExit("repository root must remain a virtual workspace manifest")
-if (
-    root["workspace"]["package"]["version"] != version
-    or release_manifest.get(".") != version
-):
-    raise SystemExit(
-        f"release version authorities are not aligned with {release_manifest_path}"
-    )
 for member in root["workspace"]["members"]:
-    manifest_path = Path(member, "Cargo.toml")
-    with manifest_path.open("rb") as handle:
-        manifest = tomllib.load(handle)
-    if manifest["package"].get("publish") is not False:
-        raise SystemExit(f"workspace package is publishable: {manifest_path}")
+    manifest = Path(member, "Cargo.toml")
+    if tomllib.loads(manifest.read_text(encoding="utf-8"))["package"].get("publish") is not False:
+        raise SystemExit(f"workspace package is publishable: {manifest}")
 PY
 
 python3 - <<'PY'
@@ -64,13 +55,13 @@ for path, config in (
         )
     if config.get("draft-pull-request") is not True:
         raise SystemExit(
-            f"{path}: release PRs must remain draft while the generated lockfile is updated"
+            f"{path}: release PRs must remain draft until their body is rewritten"
         )
-    # Every version authority moves with the release, and a file that no
-    # longer exists cannot carry the version.
+    # The `simple` type writes version.txt, the home of the release version. Any
+    # other version-file would leave it behind.
+    if config.get("release-type") != "simple" or "version-file" in config or "version-file" in config["packages"]["."]:
+        raise SystemExit(f"{path}: release-please must write the version to version.txt")
     bumped = {item["path"] for item in config["packages"]["."]["extra-files"]}
-    if "Cargo.toml" not in bumped:
-        raise SystemExit(f"{path}: the release commit must bump the workspace version")
     missing = sorted(item for item in bumped if not Path(item).is_file())
     if missing:
         raise SystemExit(f"{path}: release files do not exist: {', '.join(missing)}")
