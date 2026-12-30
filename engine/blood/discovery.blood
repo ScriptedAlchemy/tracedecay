@@ -104,9 +104,9 @@ priv fn run_names(work: NamesJob) -> NamesDone needs { NameUnits, TrapCode } {
 }
 
 // The answer, zero for a stopped job, or why the names could not be read.
-priv fn start_names(inputs: u64, cpus: u64, job: u64, telemetry: u64) -> Result<u64, str>
+priv fn start_names(inputs: u64, granted: u64, job: u64, telemetry: u64) -> Result<u64, str>
 needs { NameUnits, TrapCode, MemoryHost, std.sys.Fs, std.sys.Env, std.sys.Threads, std.sys.Stdio } {
-    let workers = match index_width(.None, cpus, ledger_limit(process_ledger())) {
+    let workers = match index_width(granted, ledger_limit(process_ledger())) {
         .Ok(width) => width,
         .Err(refusal) => return .Err(refusal.clone()),
     }

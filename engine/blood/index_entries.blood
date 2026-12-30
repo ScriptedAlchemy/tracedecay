@@ -230,13 +230,11 @@ needs { std.Unsafe, HostTree, FileUnits, TrapCode, std.tasks.Tasks, std.sys.Stdi
     answer
 }
 
-// An index has the exact width that its engine grants. Any other job takes
-// what the machine allows.
-priv fn source_job(grant: JobGrant, request: EngineRequest, exact: Option<u64>) -> Result<SourceJob, JobStop>
+priv fn source_job(grant: JobGrant, request: EngineRequest) -> Result<SourceJob, JobStop>
 needs { std.Unsafe, MemoryHost, std.sys.Fs, std.sys.Env } {
     let ledger = process_ledger()
     if ledger == 0 { return .Err(.Failed(memory_refusal_text(.Closed))) }
-    let workers = match index_width(exact, grant.workers.to_u64(), ledger_limit(ledger)) {
+    let workers = match index_width(grant.workers.to_u64(), ledger_limit(ledger)) {
         .Ok(width) => width,
         .Err(reason) => return .Err(.Failed(reason.clone())),
     }
@@ -322,7 +320,7 @@ pub fn job_index(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bo
         provide {
             JobWork, TrapCode, MemoryHost, std.sys.Threads.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio
         } {
-            let job = match source_job(grant, request, .Some(grant.workers.to_u64())) {
+            let job = match source_job(grant, request) {
                 .Ok(ready) => ready,
                 .Err(stop) => return index_answer(.Err(stop.clone()), grant.destination, mut answer),
             }
@@ -342,7 +340,7 @@ pub fn job_outline(grant: JobGrant, request: EngineRequest, mut answer: u64) -> 
         provide {
             JobWork, TrapCode, MemoryHost, std.sys.Threads.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio
         } {
-            let job = match source_job(grant, request, .None) {
+            let job = match source_job(grant, request) {
                 .Ok(ready) => ready,
                 .Err(stop) => return outline_answer(.Err(stop.clone()), mut answer),
             }
