@@ -84,14 +84,18 @@ static bool line_ranges(Job *job, napi_value array) {
   return true;
 }
 
+static bool text_list(Job *job, napi_value array, uint64_t *rows, uint64_t *length) {
+  uint32_t count;
+  engine_ReportText *texts = td_texts(&job->call, array, NULL, &count);
+  if (!texts) return false;
+  *rows = (uint64_t)texts;
+  *length = count;
+  return true;
+}
+
 // Paths, or the words and names of a page.
 static bool other_texts(Job *job, napi_value array) {
-  uint32_t count;
-  engine_ReportText *paths = td_texts(&job->call, array, NULL, &count);
-  if (!paths) return false;
-  job->request.others = (uint64_t)paths;
-  job->request.other_count = count;
-  return true;
+  return text_list(job, array, &job->request.others, &job->request.other_count);
 }
 
 static bool hosted_sources(Job *job, napi_value array) {
@@ -242,20 +246,30 @@ static bool read_facts(Job *job) {
   return (!resolve || td_flag(&job->call, resolve, NULL, &job->request.resolve)) && begin(job);
 }
 
-// How the host shows a page: with identities or without, and the frame that its
-// own part and the page have to share.
+static bool flag_property(Job *job, napi_value object, const char *name, bool *out) {
+  napi_value flag;
+  return td_property(&job->call, object, name, napi_boolean, true, &flag) &&
+         (!flag || td_flag(&job->call, flag, NULL, out));
+}
+
+static bool number_property(Job *job, napi_value object, const char *name, bool optional, uint32_t *out) {
+  napi_value number;
+  return td_property(&job->call, object, name, napi_number, optional, &number) &&
+         (!number || td_number(&job->call, number, NULL, out));
+}
+
+// How the host shows an answer: with identities or without, and the frame that
+// its own part and the answer have to share.
 static bool shown(Job *job, napi_value options) {
-  TdCall *call = &job->call;
   engine_EngineRequest *request = &job->request;
-  napi_value identity, frame, bytes, host;
-  if (!(options = td_given(call, options))) return true;
-  return td_property(call, options, "identity", napi_boolean, true, &identity) &&
-         (!identity || td_flag(call, identity, NULL, &request->identity)) &&
-         td_property(call, options, "frame", napi_object, true, &frame) &&
-         (!frame || (td_property(call, frame, "bytes", napi_number, false, &bytes) &&
-                     td_number(call, bytes, NULL, &request->frame) &&
-                     td_property(call, frame, "host", napi_number, false, &host) &&
-                     td_number(call, host, NULL, &request->host)));
+  napi_value frame;
+  if (!(options = td_given(&job->call, options))) return true;
+  return flag_property(job, options, "identity", &request->identity) &&
+         flag_property(job, options, "omitted", &request->omitted) &&
+         td_property(&job->call, options, "frame", napi_object, true, &frame) &&
+         (!frame || (number_property(job, frame, "bytes", false, &request->frame) &&
+                     number_property(job, frame, "host", false, &request->host) &&
+                     number_property(job, frame, "notes", true, &request->notes)));
 }
 
 static bool path_marks(Job *job, napi_value array, const char *name) {
@@ -264,10 +278,10 @@ static bool path_marks(Job *job, napi_value array, const char *name) {
   PathMark *rows = td_rows(call, array, NULL, sizeof *rows, &count);
   if (!rows) return false;
   for (uint32_t i = 0; i < count; i++) {
-    napi_value row, path, mark;
+    napi_value row, path;
     if (!td_element(call, array, i, &row) || !td_property(call, row, "path", napi_string, false, &path) ||
-        !ruled_text(call, path, LOGICAL_PATH, &rows[i].path) || !td_property(call, row, name, napi_number, false, &mark) ||
-        !td_number(call, mark, NULL, &rows[i].mark)) return false;
+        !ruled_text(call, path, LOGICAL_PATH, &rows[i].path) || !number_property(job, row, name, false, &rows[i].mark))
+      return false;
   }
   job->request.marks = (uint64_t)rows;
   job->request.mark_count = count;
@@ -310,6 +324,16 @@ static bool read_unused(Job *job) {
   napi_value *arguments = job->arguments;
   return subject(job, arguments[0]) && other_texts(job, arguments[1]) && page(job, arguments[2], arguments[3], false) &&
          begin(job);
+}
+
+static bool read_map(Job *job) {
+  TdCall *call = &job->call;
+  engine_EngineRequest *request = &job->request;
+  napi_value *arguments = job->arguments, names = td_given(call, arguments[3]);
+  return td_bounded_text(call, arguments[0], MAX_NAME_BYTES, &request->fingerprint) &&
+         text_list(job, arguments[1], &request->paths, &request->path_count) &&
+         text_list(job, arguments[2], &request->streets, &request->street_count) &&
+         (!names || other_texts(job, names)) && shown(job, arguments[4]) && begin(job);
 }
 
 static bool read_syntax(Job *job) {
@@ -471,6 +495,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
                       impact = {"impact", read_impact, td_job_impact, READ},
                       index = {"index", read_index, td_job_index, INDEX},
                       index_retained = {"indexRetained", read_index_retained, td_job_index, INDEX},
+                      map = {"map", read_map, td_job_map, READ},
                       outline = {"outline", read_outline, td_job_outline, OUTLINE},
                       reached = {"reached", read_query, td_job_reached, READ},
                       search = {"search", read_search, td_job_search, READ},
@@ -483,7 +508,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
   napi_property_descriptor methods[] = {
       JOB(account), PROPERTY("beginSample", sample, 1), PROPERTY("cancel", interrupt, CANCEL),
       PROPERTY("close", interrupt, CLOSE), JOB(names), JOB(dependencies), PROPERTY("endSample", sample, 0),
-      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(outline), JOB(reached), JOB(search), JOB(select),
+      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(map), JOB(outline), JOB(reached), JOB(search), JOB(select),
       JOB(syntax), JOB(unused), JOB(candidates),
   };
 #undef JOB

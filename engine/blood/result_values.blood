@@ -73,7 +73,7 @@ needs { AnswerApi } fails { NodeRefusal } {
         CELL_ABSENT => if cell == CELL_NULL { accept(AnswerApi.null(api.null, env, mut out))? },
         CELL_RECORD => {
             let count = keys[body].len()
-            let values = [0u64; 14]
+            let values = [0u64; 16]
             for i in 0..count { values[i] = cell_value(api, env, keys, tape, cells, mut at)? }
             accept(AnswerApi.record(api.record, env, keys[body], values[0..count], mut out))?
         },

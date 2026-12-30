@@ -40,7 +40,7 @@ test('the module and its class keep their names, order and property attributes',
   assert.equal(native.CHECKOUT_SOURCE_INPUTS, 2);
   const methods = [
     'account', 'beginSample', 'cancel', 'close', 'declarationNames', 'dependencies', 'endSample', 'facts', 'impact', 'index',
-    'indexRetained', 'outline', 'reached', 'search', 'selectProjectCodeV1', 'syntax', 'unused', 'unusedCandidates',
+    'indexRetained', 'map', 'outline', 'reached', 'search', 'selectProjectCodeV1', 'syntax', 'unused', 'unusedCandidates',
   ];
   assert.deepEqual(Object.getOwnPropertyNames(CodeEngine.prototype), [...methods, 'constructor']);
   for (const name of methods) {
@@ -98,6 +98,9 @@ test('converted arguments fail before the engine, and texts fail after its admis
       "Object property 'host' type mismatch. Expect value to be Number, but received Undefined"]],
     ['dependencies', ['a.rs', 'both', 1], ['InvalidArg', 'unsupported dependency direction']],
     ['dependencies', ['a.rs', 'imports', 0], ['InvalidArg', 'invalid bounded page']],
+    ['map', ['f', ['a.rs'], 7], length],
+    ['map', ['f', ['a.rs'], [], undefined, { omitted: 1 }], ['InvalidArg',
+      "Object property 'omitted' type mismatch. Expect value to be Option<Boolean>, but received Number"]],
     ['unusedCandidates', ['a/../b.rs'], ['InvalidArg', 'snapshot logical path is not canonical']],
     ['unused', ['a.rs', 'b', 1], length],
     ['declarationNames', ['abc'], length],

@@ -84,6 +84,43 @@ test('a review names what the host has to count and shows what is mentioned once
   assert.deepEqual([review.withheld, names(review)], [true, []]);
 });
 
+test('a map connects files first, names its edges by the sample and makes room for a review', async t => {
+  const engine = open(t);
+  const uses = Array.from({ length: 60 }, (_, i) => `export function use${i}() { greet(); use${(i + 1) % 60}(); }`).join('\n');
+  const contents = files({ 'a.ts': `import { greet } from './b';\n${uses}\nfunction idle() {}\n`, 'b.ts': 'export function greet() {}\n' });
+  await engine.index(contents);
+  const read = (names, frame) => engine.map('sample', ['b.ts', 'a.ts'], ['a.ts', 'gone.ts'], names, { frame });
+  const whole = await read(['idle']);
+  assert.deepEqual(Object.keys(whole), ['notRead', 'guesses', 'uncheckedImports', 'structures', 'rows']);
+  assert.deepEqual(Object.keys(whole.rows), ['nodes', 'edges', 'filesIndexed', 'unresolved', 'truncated', 'unused']);
+  assert.equal(json((({ shape: _, ...row }) => row)(whole.structures[0])), json({ path: 'a.ts', basis: 'graph',
+    declarations: whole.structures[0].declarations, functions: 61, classes: 0, methods: 0, types: 0, fields: 0, imports: 1, calls: 120,
+    branches: 0, loops: 0, awaits: 0, writes: 0, exports: 0 }));
+  const paths = new Map(whole.rows.nodes.map(node => [node.id, node.path]));
+  const cross = edge => paths.get(edge.source) !== paths.get(edge.target);
+  const roads = whole.rows.edges.filter(cross);
+  assert.ok(roads.length >= 62 && whole.rows.edges.slice(0, roads.length).every(cross));
+  for (const { id, source, target, kind, authority } of whole.rows.edges) {
+    assert.equal(id, digest(json(['sample', source, target, kind, authority])).slice('sha256:'.length));
+  }
+  const [{ id: _, ...idle }] = whole.rows.unused.candidates;
+  assert.deepEqual(idle, { path: 'a.ts', name: 'idle', startLine: 62 });
+  assert.equal((await read()).rows.unused, undefined);
+
+  const host = 200, notes = 900;
+  const total = host + size((await read()).rows);
+  // The review and its notes take the room of calls inside one file.
+  const shared = await read(['idle'], { bytes: total, host, notes });
+  assert.ok(host + notes + size(shared.rows) <= total + 1);
+  assert.deepEqual(shared.rows.unused.candidates.length, 1);
+  assert.deepEqual(shared.rows.edges.filter(cross), roads);
+  // Without room for it, the connections between files stay.
+  const tight = await read(['idle'], { bytes: host + 60 * size(roads[0]), host, notes: 1e6 });
+  assert.equal(tight.rows.unused, undefined);
+  assert.ok(tight.rows.edges.length > 0 && host + size(tight.rows) <= host + 60 * size(roads[0]));
+  assert.equal((await read(['idle'], { bytes: 90, host: 80 })).rows, undefined);
+});
+
 test('an outline answers until the next index and never touches the graph', async t => {
   const engine = open(t);
   const found = async () => (await engine.search(['f'], 50, [])).rows.nodes.map(node => node.name);

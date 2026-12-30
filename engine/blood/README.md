@@ -439,6 +439,12 @@ bitmap then names potential tests, which select no route.
   the frame that it shares with its host. The models compare sizes with written
   JSON, places with a walk over the characters, scores with a list of rules and
   every small frame with arithmetic.
+- A [map](map_answer.blood) shows up to 200 nodes and edges of a sample. Edges
+  between files come first, in the order of their digests, and then the files
+  take turns with their declarations. A frame takes edges before nodes. A
+  review of unused functions takes the room of calls inside one file and is
+  left out before a connection between files is. The models compare the choice
+  with sets as bit masks and the cut with a list of all states.
 - [Impact selection](impact.blood) decides whether to walk incoming calls.
   [Impact queries](impact_query.blood) project calls, walk incoming callers and
   list symbols, callers and tests separately, keeping the first 256 distinct

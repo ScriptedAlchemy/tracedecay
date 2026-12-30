@@ -56,7 +56,7 @@ priv fn follow_names(query: CodeQuery, view: SealedView, check: () -> bool) -> F
     Followed { ids: move ids, cut: found.cut }
 }
 
-// The same for a page and for the names of a review.
+// The same for a page, a map and the names of a review.
 priv fn vacant_page() -> Tape {
     let tape = new_tape()
     let none = list_cell(mut tape, new_list())
@@ -66,6 +66,13 @@ priv fn vacant_page() -> Tape {
     tape.root.push(flag_cell(false))
     tape.root.push(flag_cell(false))
     tape.root.push(CELL_ABSENT)
+    tape
+}
+
+priv fn vacant_map() -> Tape {
+    let tape = new_tape()
+    let none = list_cell(mut tape, new_list())
+    push_record(mut tape.root, SHAPE_MAP, [none, flag_cell(false), flag_cell(false), none, CELL_ABSENT])
     tape
 }
 

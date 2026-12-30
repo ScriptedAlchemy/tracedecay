@@ -34,18 +34,30 @@ pub struct EngineRequest {
     // Rows of `PathMark`.
     marks: u64 = 0
     mark_count: u64 = 0
+    // The files of a sample in the order of the host, and those that a map
+    // visits. Both are rows of `ReportText`.
+    paths: u64 = 0
+    path_count: u64 = 0
+    streets: u64 = 0
+    street_count: u64 = 0
+    // Names the sample in the digests of its edges.
+    fingerprint: ReportText = ReportText { address: 0, length: 0 }
     operation: u32
     limit: u32
     depth: u32
     // The bytes of one frame, or 0, and those that the host adds to it.
     frame: u32 = 0
     host: u32 = 0
+    // What the host adds only beside a review.
+    notes: u32 = 0
     has_target: bool
     resolve: bool
     // Whether declarations show their logical identity.
     identity: bool = false
     // Whether dependencies are followed to the files that import.
     incoming: bool = false
+    // Whether the sample left files out before the engine saw it.
+    omitted: bool = false
 }
 
 // What the host says about one file.

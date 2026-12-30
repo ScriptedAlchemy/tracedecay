@@ -73,17 +73,21 @@ priv fn framed_size(frame: AnswerFrame, tape: Tape, rows: [u64]) -> u64 {
 @derive(Copy)
 priv struct PageNotes { open_import: bool, withheld: bool }
 
-// The whole answer. Without `rows` the page has none that the host may show.
-priv fn page_tape(view: SealedView, left: [u64], notes: PageNotes, move tape: Tape, rows: [u64]) -> Tape {
+priv fn unread_list(view: SealedView, left: [u64], mut tape: Tape) -> u64 {
     let unread = new_list()
     let reason = text_cell(mut tape, BUDGET_REASON)
     for file in left {
         let path = file_path_cell(mut tape, view, file)
         put_record(mut unread, SHAPE_NOT_READ, [path, reason])
     }
+    list_cell(mut tape, move unread)
+}
+
+// The whole answer. Without `rows` the page has none that the host may show.
+priv fn page_tape(view: SealedView, left: [u64], notes: PageNotes, move tape: Tape, rows: [u64]) -> Tape {
     let root: Vec<u64> = [CELL_RECORD | (SHAPE_PAGE << 3)]
     push_summary(view_census(view), language_list(view, mut tape), mut root)
-    root.push(list_cell(mut tape, move unread))
+    root.push(unread_list(view, left, mut tape))
     root.push(flag_cell(notes.open_import))
     root.push(flag_cell(notes.withheld))
     if rows.is_empty() { root.push(CELL_ABSENT) } else { for cell in rows { root.push(cell) } }

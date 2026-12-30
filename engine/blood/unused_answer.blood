@@ -53,43 +53,52 @@ priv fn fit_unused(view: SealedView, sources: [Shared<SourceFile>], subject: u64
 
 // What a review of one sample needs besides the generation.
 priv struct ReviewScope {
-    targets: Vec<ImportTarget>
     listed: PageFiles
     gaps: ReviewGaps
 }
 
-priv fn review_scope(view: SealedView, report: GenerationReport, check: () -> bool) -> Option<ReviewScope> {
-    let targets = view_targets(view, check)?
+priv fn review_scope(view: SealedView, targets: [ImportTarget], report: GenerationReport, check: () -> bool) -> Option<ReviewScope> {
     let listed = page_files(view, targets, check)?
     let gaps = review_gaps(view, report, listed)
-    .Some(ReviewScope { targets: move targets, listed: move listed, gaps: move gaps })
+    .Some(ReviewScope { listed: move listed, gaps: move gaps })
 }
 
 // The names to count for one file, or for the whole sample without a path.
 priv fn answer_candidates(view: SealedView, report: GenerationReport, path: Option<Vec<u8>>, check: () -> bool) -> Option<Tape> {
-    let scope = review_scope(view, report, check)?
+    let targets = view_targets(view, check)?
+    let scope = review_scope(view, targets, report, check)?
     let subject: Option<u32> = .Some(ANY_FILE)
     if path is .Some(name) { subject = shown_file(view, name) }
-    let review = if subject is .Some(place) { review_candidates(view, scope.targets, place, scope.gaps, check)? } else { withheld_review() }
+    let review = if subject is .Some(place) { review_candidates(view, targets, place, scope.gaps, check)? } else { withheld_review() }
     .Some(candidates_tape(view, review))
+}
+
+// The candidates that stay after the host counted their names. `subject` is
+// ANY_FILE for the whole sample.
+priv fn kept_review(view: SealedView, sources: [Shared<SourceFile>], targets: [ImportTarget], scope: ReviewScope, subject: u32,
+                    names: Set<Vec<u8>>, job: u64) -> Result<Option<UnusedReview>, str>
+needs { std.Unsafe, JobCell, GrammarTable, ParseHost } {
+    let .Some(review) = review_candidates(view, targets, subject, scope.gaps, { => job_running(job) }) else { return .Ok(.None) }
+    mentioned_once(view, names, mut review)
+    match move explicit_review(view, sources, move review, job) {
+        .Ok(kept) => .Ok(.Some(kept)),
+        .Err(reason) => .Err(move reason),
+    }
 }
 
 priv fn answer_unused(view: SealedView, sources: [Shared<SourceFile>], report: GenerationReport, ask: UnusedAsk, job: u64) -> Result<Option<Tape>, str>
 needs { std.Unsafe, JobCell, GrammarTable, ParseHost } {
-    let check = job
-    let .Some(scope) = review_scope(view, report, { => job_running(check) }) else { return .Ok(.None) }
-    let notes = PageNotes { open_import: open_import(view, scope.targets, scope.listed), withheld: false }
+    let .Some(targets) = view_targets(view, { => job_running(job) }) else { return .Ok(.None) }
+    let .Some(scope) = review_scope(view, targets, report, { => job_running(job) }) else { return .Ok(.None) }
+    let open = open_import(view, targets, scope.listed)
     let subject = shown_file(view, ask.path) ?? ANY_FILE
     if subject == ANY_FILE || !scope.listed.admitted[subject.to_u64()] {
-        return .Ok(.Some(page_tape(view, scope.listed.left, notes, new_tape(), [])))
+        return .Ok(.Some(page_tape(view, scope.listed.left, PageNotes { open_import: open, withheld: false }, new_tape(), [])))
     }
-    let .Some(review) = review_candidates(view, scope.targets, subject, scope.gaps, { => job_running(check) }) else { return .Ok(.None) }
-    mentioned_once(view, ask.names, mut review)
-    let explicit = match move explicit_review(view, sources, move review, job) {
-        .Ok(kept) => kept,
+    let review = match move kept_review(view, sources, targets, scope, subject, ask.names, job) {
+        .Ok(found) => if move found is .Some(kept) { kept } else { return .Ok(.None) },
         .Err(reason) => return .Err(move reason),
     }
-    notes = PageNotes { withheld: explicit.withheld, ..notes }
-    let (tape, rows) = fit_unused(view, sources, subject.to_u64(), explicit, ask)
-    .Ok(.Some(page_tape(view, scope.listed.left, notes, move tape, rows)))
+    let (tape, rows) = fit_unused(view, sources, subject.to_u64(), review, ask)
+    .Ok(.Some(page_tape(view, scope.listed.left, PageNotes { open_import: open, withheld: review.withheld }, move tape, rows)))
 }

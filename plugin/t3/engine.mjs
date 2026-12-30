@@ -1550,17 +1550,32 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     return { slot, snapshot, rows, stopped, walk: walk.from && !rounds.length ? undefined : walk };
   });
 
-  // Both the retained and temporary indexes review the full native sample
-  // before the renderer drops nodes or edges.
+  // The engine reviews its full sample before the map drops nodes or edges.
   const readGraph = Effect.fn('TraceDecay.readGraph')(function* (root, graph, snapshot, native, indexed, verify) {
-    const facts = yield* native(engine => engine.facts(true));
-    const coverage = factsCoverage(indexed.coverage, facts);
-    const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, { ...indexed, coverage })
-      .pipe(Effect.orElseSucceed(() => undefined)) : undefined;
+    const paths = snapshot.files.map(file => file.path);
+    // Without a count of the names the map comes without a review.
+    const once = graph.reviewUnused ? yield* native(engine => engine.unusedCandidates()).pipe(
+      Effect.flatMap(({ names, withheld }) => withheld ? Effect.succeed(undefined) : spelledOnce(root, paths, names)),
+      Effect.orElseSucceed(() => undefined)) : undefined;
+    const readMap = frame => native(engine =>
+      engine.map(snapshot.fingerprint, paths, [...new Set(graph.paths)], once, { omitted: snapshot.omitted > 0, frame }));
+    const map = yield* readMap();
     const checked = yield* verify;
     if (!checked) return unavailableGraph(graph, checkoutChanged);
-    if (unused?.ids.size) yield* excludeImplicitUses(native, facts, checked, unused);
-    return yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, coverage, unused));
+    const unread = unreadLimitations(factsCoverage(indexed.coverage, map));
+    if (!map.rows) {
+      const answer = unavailableGraph(graph, unreadable, snapshot.listed);
+      answer.coverage.limitations.push(...unread);
+      return answer;
+    }
+    const answer = repositoryGraph(graph, checked, map, unread, yield* Effect.tryPromise(() => streetBuildings(map.structures, checked)));
+    const whole = answer(map.rows);
+    if (Buffer.byteLength(JSON.stringify(whole)) <= resultBytes) return whole;
+    const { rows } = yield* readMap({ bytes: resultBytes,
+      // Two objects become one, so a pair of braces turns into a comma.
+      host: Buffer.byteLength(JSON.stringify(answer({}))) - 1,
+      notes: unusedLimitations.reduce((total, note) => total + Buffer.byteLength(JSON.stringify(note)) + 1, 0) });
+    return rows ? answer(rows) : unavailableGraph(graph, tooLarge, snapshot.listed);
   });
 
   // Panning to a different sample must not replace the agent's retained index
@@ -2320,17 +2335,6 @@ function sourceEvidence(files, snapshot) {
   return indexed;
 }
 
-function unresolvedBySymbol(references, symbols, within) {
-  const counts = new Map();
-  for (const row of references) {
-    const source = symbols.get(row.source);
-    if (source && row.startByte !== row.endByte && within(row, source.path)) {
-      counts.set(source.id, (counts.get(source.id) ?? 0) + 1);
-    }
-  }
-  return counts;
-}
-
 function* checkedImports(facts, indexed, sizes) {
   for (const row of facts.imports) {
     if (row.moduleChecked !== true || !indexed.has(row.path)) continue;
@@ -2355,45 +2359,20 @@ function importingModules(path, facts, snapshot) {
   return [...imports.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
-// Native symbols and links have already passed identity, authority and span
-// checks. Count the complete sample before the map's 200-node display limit.
-// Multiple authorities for the same call and multiple bindings of a module
-// must not produce extra machinery.
-function nativeStructure(path, file, nodes, edges) {
-  const members = [];
-  for (const node of nodes.values()) {
-    if (node.path === path && node.kind !== 'file') members.push(node.kind.toLowerCase());
-  }
-  const calls = new Set(), imports = new Set();
-  for (const edge of edges) {
-    if (nodes.get(edge.source).path !== path) continue;
-    if (edge.kind === 'calls') calls.add(JSON.stringify([edge.source, edge.target]));
-    if (edge.kind === 'imports') imports.add(nodes.get(edge.target).path);
-  }
-  const count = (...kinds) => members.filter(kind => kinds.includes(kind)).length;
-  return {
-    path, basis: 'graph', declarations: members.length, functions: count('function', 'fn'),
-    classes: count('class', 'struct'), methods: count('method', 'constructor'),
-    types: count('type', 'type_alias', 'interface', 'trait', 'enum'), fields: count('field', 'property'),
-    imports: imports.size, calls: calls.size, branches: 0, loops: 0, awaits: 0, writes: 0, exports: 0,
-    // The verified file digest varies decorative details, even for a module
-    // with no extracted declarations. It is never used to infer operations.
-    shape: Number.parseInt(file.sha.slice(0, 8), 16),
-  };
-}
-
-// Only exact file doors need individual profiles. A folder's verified native
-// declarations are projected by the world using its visible ownership tree.
-async function streetBuildings(paths, sources, indexed, nodes, edges) {
+/**
+ * A building for each visited file. The engine counts declarations and links.
+ * The compiler describes a script in more detail, or not at all when it is damaged.
+ */
+async function streetBuildings(structures, snapshot) {
+  const sources = new Map(snapshot.files.map(file => [file.path, file.source]));
   const buildings = [];
-  for (const path of new Set(paths)) {
-    if (!indexed.has(path)) continue;
-    const file = sources.get(path);
+  for (const native of structures) {
+    const { path } = native;
     if (!/\.[cm]?[jt]sx?$/i.test(path)) {
-      buildings.push(nativeStructure(path, file, nodes, edges));
+      buildings.push(native);
       continue;
     }
-    const text = file.source.toString('utf8');
+    const text = sources.get(path).toString('utf8');
     if (text.includes('\0')) continue;
     const { sourceStructure } = await import('../../dashboard/scripts/bramblewick-index/structure.mjs');
     const profile = sourceStructure(path, text);
@@ -2402,149 +2381,24 @@ async function streetBuildings(paths, sources, indexed, nodes, edges) {
   return buildings;
 }
 
-async function repositoryGraph(query, facts, snapshot, coverage, unused) {
-  const indexed = sourceEvidence(facts.files, snapshot);
-  if (!indexed.size) {
-    const graph = unavailableGraph(query, unreadable, snapshot.listed);
-    graph.coverage.limitations.push(...unreadLimitations(coverage));
-    return graph;
-  }
-  const sources = new Map(snapshot.files.map(file => [file.path, file]));
-  const nodes = new Map(), candidates = new Map();
-  const identities = new Map(), conflicts = new Set(), ambiguous = new Set();
-  const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 2048;
-  const kind = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
-  const within = (row, path) => Number.isSafeInteger(row.startByte) && Number.isSafeInteger(row.endByte) &&
-    row.startByte >= 0 && row.endByte >= row.startByte && indexed.has(path) && row.endByte <= sources.get(path).size;
-  // Inspect identities before verification: an invalid duplicate must not make
-  // its valid peer appear unambiguous, or overwrite a canonical file node.
-  for (const row of facts.symbols) {
-    const identity = JSON.stringify([row.path, row.kind]);
-    if (identities.has(row.id)) {
-      if (identities.get(row.id) !== identity) conflicts.add(row.id);
-      if (unused?.ids?.has(row.id)) ambiguous.add(row.id);
-    }
-    identities.set(row.id, identity);
-  }
-  for (const path of indexed.keys()) {
-    const id = 'file:' + path;
-    if (identities.has(id) && identities.get(id) !== JSON.stringify([path, 'file'])) conflicts.add(id);
-  }
-  const review = [];
-  for (const row of facts.symbols) {
-    const file = indexed.get(row.path);
-    if (!conflicts.has(row.id) && file && identifier(row.id) && kind(row.kind) && within(row, row.path) && displaySymbol(row, file)) {
-      nodes.set(row.id, { id: row.id, path: row.path, kind: row.kind });
-      if (unused?.ids?.has(row.id) && !ambiguous.has(row.id)) {
-        const { id, path, name, startLine } = row;
-        review.push({ id, path, name, startLine });
-      }
-    }
-  }
-  const pending = unresolvedBySymbol(facts.unresolved, nodes, within);
-  function relation(source, target, kind, authority) {
-    if (!nodes.has(source) || !nodes.has(target)) return;
-    const id = digest(JSON.stringify([snapshot.fingerprint, source, target, kind, authority]));
-    candidates.set(id, { id, source, target, kind, authority });
-  }
-  for (const edge of facts.relations) {
-    const from = nodes.get(edge.source);
-    if (from && staticAuthorities.has(edge.authority) && kind(edge.kind) && within(edge, from.path)) {
-      relation(edge.source, edge.target, edge.kind, edge.authority);
-    }
-  }
-  function fileNode(path) {
-    const id = 'file:' + path;
-    if (conflicts.has(id)) return undefined;
-    nodes.set(id, { id, path, kind: 'file' });
-    return id;
-  }
-  const sizes = new Map(snapshot.files.map(file => [file.path, file.size]));
-  for (const row of checkedImports(facts, indexed, sizes)) {
-    if (nodes.has(row.targetSymbol)) {
-      relation(fileNode(row.path), row.targetSymbol, 'imports', 'name_resolved');
-    }
-    if (row.targetPath !== row.path && indexed.has(row.targetPath)) {
-      relation(fileNode(row.path), fileNode(row.targetPath), 'imports', 'module_resolved');
-    }
-  }
-  const visible = new Map(), edges = [];
-  const ordered = [...candidates.values()].sort((a, b) => {
-    const cross = edge => nodes.get(edge.source).path !== nodes.get(edge.target).path;
-    return Number(cross(b)) - Number(cross(a)) || a.id.localeCompare(b.id);
-  });
-  for (const edge of ordered) {
-    const required = [...new Set([edge.source, edge.target])].filter(id => !visible.has(id));
-    if (edges.length >= 200 || visible.size + required.length > 200) continue;
-    for (const id of required) visible.set(id, nodes.get(id));
-    edges.push(edge);
-  }
-  // Retain isolated native nodes too; absence of a verified edge is not a road.
-  const groups = snapshot.files.map(file => [...nodes.values()].filter(node => node.path === file.path));
-  for (let offset = 0; visible.size < 200 && groups.some(group => offset < group.length); offset++) {
-    for (const group of groups) {
-      const node = group[offset];
-      if (node && visible.size < 200) visible.set(node.id, node);
-    }
-  }
-  const limitations = [
+/** A map around the rows that the engine chose. Without rows it is what this side adds to them. */
+function repositoryGraph(query, snapshot, map, unread, buildings) {
+  const observedAt = Date.now();
+  const notes = [
     'Partial native graph sampled across visible paths: at most 64 files and 512 KiB of source.',
     'Edges project verified canonical static relations and resolved imports; they do not record agent travel.',
+    ...unread,
   ];
-  limitations.push(...unreadLimitations(coverage));
-  if (indexed.size < snapshot.files.length) limitations.push('Some captured files had no matching native source digest.');
-  if (snapshot.failed) limitations.push('Some source files could not be read safely.');
-  if (conflicts.size) limitations.push('Conflicting native node identities and their relations are excluded.');
-  if (facts.relations.some(edge => !staticAuthorities.has(edge.authority))) {
-    limitations.push('Dynamic, heuristic, and unsupported relation authorities are excluded.');
-  }
-  if (facts.imports.some(row => row.moduleChecked !== true)) limitations.push('Unresolved imports are excluded.');
-  const buildings = await streetBuildings(query.paths, sources, indexed, nodes, ordered);
-  const result = { checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
-    ...(buildings.length && { buildings }),
-    observedAt: Date.now(), state: 'partial', nodes: [...visible.values()].map(node =>
-      pending.has(node.id) ? { ...node, unresolved: pending.get(node.id) } : node), edges,
-    coverage: { filesListed: snapshot.listed, filesIndexed: indexed.size, unresolved: facts.unresolved.length,
-      truncated: snapshot.omitted > 0 || visible.size < nodes.size || edges.length < candidates.size, limitations } };
-  while (Buffer.byteLength(JSON.stringify(result)) > resultBytes) {
-    result.coverage.truncated = true;
-    if (edges.length) edges.pop();
-    else if (result.nodes.length) result.nodes.pop();
-    else return unavailableGraph(query, tooLarge, snapshot.listed);
-  }
-  if (unused && !unused.withheld) {
-    result.unused = { candidates: review, limited: unused.limited || review.length !== unused.ids.size };
-    // Budget the review notes with its rows, after fitting the ordinary map.
-    limitations.push(...unusedLimitations);
-    // Cross-file relations come first. Keep every road in the ordinary view,
-    // dropping same-file detail and isolated nodes before dropping warnings.
-    let excess = Buffer.byteLength(JSON.stringify(result)) - resultBytes;
-    const trim = rows => {
-      excess -= Buffer.byteLength(JSON.stringify(rows.pop())) + Number(rows.length > 0);
-    };
-    while (excess > 0 && edges.length) {
-      const last = edges.at(-1);
-      if (nodes.get(last.source).path !== nodes.get(last.target).path) break;
-      trim(edges);
-      result.coverage.truncated = true;
-    }
-    if (excess > 0) {
-      const endpoints = new Set(edges.flatMap(edge => [edge.source, edge.target]));
-      while (excess > 0 && result.nodes.length && !endpoints.has(result.nodes.at(-1).id)) {
-        trim(result.nodes);
-        result.coverage.truncated = true;
-      }
-      while (excess > 0 && review.length) {
-        trim(review);
-        result.unused.limited = true;
-      }
-      if (excess > 0) {
-        delete result.unused;
-        limitations.splice(-unusedLimitations.length);
-      }
-    }
-  }
-  return result;
+  if (map.rows.filesIndexed < snapshot.files.length) notes.push('Some captured files had no matching native source digest.');
+  if (snapshot.failed) notes.push('Some source files could not be read safely.');
+  if (map.guesses) notes.push('Dynamic, heuristic, and unsupported relation authorities are excluded.');
+  if (map.uncheckedImports) notes.push('Unresolved imports are excluded.');
+  return ({ nodes, edges, filesIndexed, unresolved, truncated, unused }) => ({
+    checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
+    ...(buildings.length && { buildings }), observedAt, state: 'partial', nodes, edges,
+    coverage: { filesListed: snapshot.listed, filesIndexed, unresolved, truncated, limitations: unused ? [...notes, ...unusedLimitations] : notes },
+    ...(unused && { unused }),
+  });
 }
 
 const unresolvedImports = 'The sample contains unresolved imports. ' +
@@ -2754,11 +2608,10 @@ function renderSelection(selection, report, snapshot, limit, depth, display) {
   return citeFiles(result, paths, indexed);
 }
 
-const unusedBatchSize = 200;
-const unusedNameLength = 128;
 const unusedLimitations = [
-  `Checks up to ${unusedBatchSize} private functions or explicitly private Java methods. ` +
-    `Names use ASCII letters, digits or _ and start with a letter or _ (${unusedNameLength} characters max). ` +
+  // The engine picks the candidates by these limits.
+  'Checks up to 200 private functions or explicitly private Java methods. ' +
+    'Names use ASCII letters, digits or _ and start with a letter or _ (128 characters max). ' +
     'Skips tests, main, init, test_* and __*__.',
   'Excludes decorated Python functions, C/C++ startup and shutdown hooks, and annotated, native or serialization methods in Java. Escaped JavaScript identifiers are checked only in sampled code.',
   'Each candidate has no observed use and one whole-word match in Git-visible text. ' +
@@ -2766,104 +2619,10 @@ const unusedLimitations = [
     'Dynamic entrypoints and concurrent edits can be missed. Empty results do not prove reachability.',
 ];
 
-// Java serialization discovers these methods by convention. Native methods
-// have no Java body, and annotations can register entry points externally.
-const javaSerializationHooks = new Set(['readObject', 'readObjectNoData', 'readResolve', 'writeObject', 'writeReplace']);
-
-function reviewableJavaMethod(row) {
-  return row.kind === 'method' && !javaSerializationHooks.has(row.name) &&
-    typeof row.signature === 'string' && /\bprivate\b/.test(row.signature) && !/@|\bnative\b/.test(row.signature);
-}
-
-// The C and C++ extractors keep GCC and Clang attributes in the declaration signature.
-function lifecycleAttribute(signature) {
-  const attributes = signature?.matchAll(/__attribute(?:__)?\s*\(\s*\(.*?\)\s*\)|\[\[\s*(?:gnu|clang)\s*::.*?\]\]/gs);
-  return attributes?.some(([list]) => /\b(?:__)?(?:constructor|destructor)(?:__)?\b/.test(list));
-}
-
-function identifierSpelling(token) {
-  return token.replace(/\\u(?:([\da-fA-F]{4})|\{([\da-fA-F]+)\})/g, (raw, fixed, braced) => {
-    const code = Number.parseInt(fixed ?? braced, 16);
-    // Only ASCII spellings can match a review candidate.
-    return code < 128 ? String.fromCharCode(code) : raw;
-  });
-}
-
-// The native graph drops decorators and may preserve a reference's escaped spelling.
-// Ask its parser only for files where the missing syntax could change the review.
-const excludeImplicitUses = Effect.fn('TraceDecay.excludeImplicitUses')(function* (native, facts, snapshot, review) {
-  const indexed = sourceEvidence(facts.files, snapshot);
-  const candidates = facts.symbols.filter(row => review.ids.has(row.id));
-  const byPath = Map.groupBy(candidates, row => row.path);
-  const scripts = new Map(candidates.filter(row => indexed.get(row.path)?.language === 'typescript')
-    .map(row => [row.name, row.id]));
-  for (const { path, source } of snapshot.files) {
-    const file = indexed.get(path);
-    if (!file) continue;
-    const rows = byPath.get(path);
-    if (file.language === 'c' || file.language === 'cpp') {
-      for (const row of rows ?? []) if (lifecycleAttribute(row.signature)) review.ids.delete(row.id);
-      continue;
-    }
-    const python = file.language === 'python' && rows && source.includes('@');
-    const escaped = file.language === 'typescript' && scripts.size && source.includes('\\u');
-    if (!python && !escaped) continue;
-    const syntax = yield* native(engine => engine.syntax(path));
-    if (syntax.state !== 'rows' || syntax.digest !== 'sha256:' + file.digest) {
-      review.ids.clear();
-      review.withheld = true;
-      return;
-    }
-    const { nodes, names } = syntax;
-    // Tree-sitter rows hold kind, field, start byte, end byte and next sibling.
-    for (let i = 0; i < nodes.length; i += 5) {
-      const kind = names[nodes[i] >>> 1];
-      if (python && kind === 'function_definition' && names[nodes[i + 1]] === 'definition') {
-        const { line } = file.position(nodes[i + 2]);
-        for (const row of rows) if (row.startLine === line) review.ids.delete(row.id);
-      }
-      if (escaped && kind.endsWith('identifier')) {
-        const token = source.toString('utf8', nodes[i + 2], nodes[i + 3]);
-        if (token.includes('\\u')) review.ids.delete(scripts.get(identifierSpelling(token)));
-      }
-    }
-  }
-});
-
 // Absence from a sampled graph alone is weak evidence. For this explicit
 // query only, veto candidates mentioned anywhere else in Git-visible text.
 // This includes untracked sources outside the sample and deliberately lets
 // comments suppress suggestions. A failed or over-budget scan fails closed.
-const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root, paths, facts, { coverage, partialPaths }) {
-  if (coverage.resultLimitReached) return yield* Effect.fail(new Error('Incomplete extraction'));
-  const eligible = new Set(paths);
-  // A test reachability budget limits the transitive join. Native roots
-  // still identify every potential test without traversing any calls.
-  if (coverage.testAttributionLimited) for (const row of facts.symbols) {
-    if (typeof row.potentialTest !== 'boolean') eligible.delete(row.path);
-  }
-  // Earlier engines only report a total. Never guess which path was damaged.
-  if (coverage.notRead?.length) eligible.clear();
-  if (coverage.filesPartial) {
-    if (partialPaths?.length !== coverage.filesPartial) eligible.clear();
-    else for (const path of partialPaths) eligible.delete(path);
-  }
-  if (!eligible.size) return { ids: new Set(), withheld: true };
-  const used = new Set(facts.relations.filter(edge => edge.kind !== 'contains').map(edge => edge.target));
-  for (const row of facts.imports) if (row.targetSymbol) used.add(row.targetSymbol);
-  const pending = new Set(facts.unresolved.map(row => row.name.split(/::|\./).at(-1)));
-  const java = new Set(facts.files.filter(file => file.language === 'java').map(file => file.path));
-  const candidates = facts.symbols.filter(row => eligible.has(row.path) &&
-    (row.kind === 'function' || (java.has(row.path) && reviewableJavaMethod(row))) &&
-    row.visibility === 'private' && !row.test && !row.potentialTest && !used.has(row.id) && !pending.has(row.name) &&
-    row.name.length <= unusedNameLength && /^[a-zA-Z_]\w*$/.test(row.name) && !/^(main|init|__.*__|test_.*)$/.test(row.name))
-    .sort((a, b) => a.startByte - b.startByte);
-  const batch = candidates.slice(0, unusedBatchSize);
-  const once = new Set(yield* spelledOnce(root, paths, batch.map(row => row.name)));
-  return { ids: new Set(batch.filter(row => once.has(row.name)).map(row => row.id)),
-    limited: eligible.size < paths.length || candidates.length > batch.length };
-});
-
 /** Of these names, the ones that all Git-visible text spells once as a whole word. */
 const spelledOnce = Effect.fn('TraceDecay.spelledOnce')(function* (root, paths, names) {
   const counts = new Map(names.map(name => [name, 0]));

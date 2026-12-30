@@ -121,12 +121,12 @@ priv fn answer_frame(request: EngineRequest) -> Option<AnswerFrame> {
     if request.frame == 0 { .None } else { .Some(AnswerFrame { bytes: request.frame.to_u64(), host: request.host.to_u64() }) }
 }
 
-priv fn lent_texts(request: EngineRequest) -> Vec<Vec<u8>> needs { std.Unsafe } {
-    [copy_report_span(text) for text in lent_rows<ReportText>(request.others, request.other_count)]
+priv fn lent_texts(address: u64, count: u64) -> Vec<Vec<u8>> needs { std.Unsafe } {
+    [copy_report_span(text) for text in lent_rows<ReportText>(address, count)]
 }
 
 priv fn search_ask(roster: u64, request: EngineRequest) -> SearchAsk needs { std.Unsafe } {
-    let words = [lowercase_text(std.text.from_utf8_lossy(text)) for text in lent_texts(request)]
+    let words = [lowercase_text(std.text.from_utf8_lossy(text)) for text in lent_texts(request.others, request.other_count)]
     let marks = lent_rows<PathMark>(request.marks, request.mark_count)
     let tiers = with_sources<Vec<u32>>(roster, { sources =>
         let tiers = Vec.filled(sources.len(), 0u32)
@@ -155,28 +155,76 @@ pub fn job_dependencies(grant: JobGrant, request: EngineRequest, mut answer: u64
     }
 }
 
-// Both parts of a review need to know what the sample did not read.
-priv fn review_job(source: Generation, request: EngineRequest, candidates: bool, job: u64) -> Result<Option<Tape>, str>
+@derive(Copy, Eq)
+priv enum ReviewPart { Candidates, Unused, Map }
+
+priv fn lent_names(request: EngineRequest) -> Set<Vec<u8>> needs { std.Unsafe } {
+    let names = Set.new<Vec<u8>>()
+    for name in lent_texts(request.others, request.other_count) { let _once = names.insert(name.clone()) }
+    names
+}
+
+// The places of listed files. A path outside the sample names none.
+priv fn roster_places(paths: [Vec<u8>], sources: [Shared<SourceFile>]) -> Vec<u64> {
+    let places = Vec.new<u64>()
+    for path in paths {
+        if source_ordinal(sources, path) is .Some(file) { places.push(file) }
+    }
+    places
+}
+
+priv fn map_ask(request: EngineRequest, sources: [Shared<SourceFile>]) -> MapAsk needs { std.Unsafe } {
+    let files = lent_texts(request.paths, request.path_count)
+    let streets = lent_texts(request.streets, request.street_count)
+    let frame: Option<MapFrame> = .None
+    if request.frame != 0 { frame = .Some(MapFrame { bytes: request.frame.to_u64(), host: request.host.to_u64(), notes: request.notes.to_u64() }) }
+    let names: Option<Set<Vec<u8>>> = .None
+    if request.others != 0 { names = .Some(lent_names(request)) }
+    MapAsk { fingerprint: copy_report_span(request.fingerprint), files: roster_places(files, sources), streets: roster_places(streets, sources),
+        names: move names, omitted: request.omitted, frame }
+}
+
+// A map with or without a review.
+priv fn map_part(view: SealedView, sources: [Shared<SourceFile>], report: GenerationReport, ask: MapAsk, job: u64) -> Result<Option<Tape>, str>
+needs { std.Unsafe, HostTree } {
+    let .Some(targets) = view_targets(view, { => job_running(job) }) else { return .Ok(.None) }
+    let review: Option<UnusedReview> = .None
+    if ask.names is .Some(names) {
+        let .Some(scope) = review_scope(view, targets, report, { => job_running(job) }) else { return .Ok(.None) }
+        match move kept_review(view, sources, targets, scope, ANY_FILE, names, job) {
+            .Ok(found) => if move found is .Some(kept) { review = .Some(kept) } else { return .Ok(.None) },
+            .Err(reason) => return .Err(move reason),
+        }
+    }
+    .Ok(answer_map(view, sources, targets, review, ask, { => job_running(job) }))
+}
+
+// Every part of a review needs to know what the sample did not read.
+priv fn review_job(source: Generation, request: EngineRequest, part: ReviewPart, job: u64) -> Result<Option<Tape>, str>
 needs { std.Unsafe, HostTree } {
     let .Some(report) = std.hot.try_with_box<GenerationReport, GenerationReport>(source.report, { held => held.clone() }) else { return .Ok(.None) }
     with_sources<Result<Option<Tape>, str>>(source.roster, { sources =>
         with_sealed<Result<Option<Tape>, str>>(source.sealed, { view =>
-            if candidates { return .Ok(answer_candidates(view, report, lent_argument(request.source.path), { => job_running(job) })) }
-            let names = Set.new<Vec<u8>>()
-            for name in lent_texts(request) { let _once = names.insert(name.clone()) }
-            answer_unused(view, sources, report, UnusedAsk { path: copy_report_span(request.source.path), names: move names,
+            if part == .Map { return map_part(view, sources, report, map_ask(request, sources), job) }
+            if part == .Candidates { return .Ok(answer_candidates(view, report, lent_argument(request.source.path), { => job_running(job) })) }
+            answer_unused(view, sources, report, UnusedAsk { path: copy_report_span(request.source.path), names: lent_names(request),
                 limit: request.limit.to_u64(), identity: request.identity, frame: answer_frame(request) }, job)
         }) ?? .Ok(.None)
     })
 }
 
-priv fn leave_review(grant: JobGrant, request: EngineRequest, candidates: bool, mut answer: u64) -> bool
+priv fn leave_review(grant: JobGrant, request: EngineRequest, part: ReviewPart, mut answer: u64) -> bool
 needs { std.Unsafe, HostTree } {
     let source = read_header(grant.source)
     if source.sealed == 0 {
-        return leave_answer(.Some(if candidates { vacant_review() } else { vacant_page() }), QUERY_FAULT, grant.control, mut answer)
+        let none = match part {
+            .Candidates => vacant_review(),
+            .Unused => vacant_page(),
+            .Map => vacant_map(),
+        }
+        return leave_answer(.Some(move none), QUERY_FAULT, grant.control, mut answer)
     }
-    match move review_job(source, request, candidates, grant.control) {
+    match move review_job(source, request, part, grant.control) {
         .Ok(tape) => leave_answer(move tape, QUERY_FAULT, grant.control, mut answer),
         .Err(reason) => leave_answer(.None, reason, grant.control, mut answer),
     }
@@ -185,14 +233,21 @@ needs { std.Unsafe, HostTree } {
 @export("td_job_candidates")
 pub fn job_candidates(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
     provide { std.Unsafe } {
-        provide { HostTree } { leave_review(grant, request, true, mut answer) }
+        provide { HostTree } { leave_review(grant, request, .Candidates, mut answer) }
     }
 }
 
 @export("td_job_unused")
 pub fn job_unused(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
     provide { std.Unsafe } {
-        provide { HostTree } { leave_review(grant, request, false, mut answer) }
+        provide { HostTree } { leave_review(grant, request, .Unused, mut answer) }
+    }
+}
+
+@export("td_job_map")
+pub fn job_map(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { HostTree } { leave_review(grant, request, .Map, mut answer) }
     }
 }
 
