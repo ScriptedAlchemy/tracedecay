@@ -177,7 +177,7 @@ priv fn admit_facts(move facts: FileFacts, path: u64, parsed: u64, source: u64, 
     if workspace > 0 {
         if !admit(workspace) || !cut_facts(mut facts, path, admit) { return .None }
     }
-    let first = if facts.errors.is_empty() { FactText { at: 0, len: 0 } } else { facts.errors[0].message }
+    let first = if facts.errors.is_empty() { FactText { at: 0, len: 0 } } else { facts.errors[0] }
     let (outcome, reason) = facts_outcome(workspace > 0, facts.errors.len(), fact_bytes(facts.text, first), parsed, source)
     .Some(AdmittedFacts { facts: move facts, outcome, reason: move reason, parsed })
 }

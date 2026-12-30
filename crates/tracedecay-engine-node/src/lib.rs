@@ -396,7 +396,7 @@ impl CodeEngine {
         let sources = source_files(sources, None)?.into_texts()?;
         Ok(Pending::new(job, move |job| {
             job.read(move |generation, control| {
-                generation.account(&query, sources, &root, &others, hosted.as_deref(), control)
+                generation.account(&query, &sources, &root, &others, hosted.as_deref(), control)
             })
         }))
     }

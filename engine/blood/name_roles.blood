@@ -48,25 +48,19 @@ needs { SyntaxWalkTree } {
     site_role(7)
 }
 
-priv fn site_member_role(node: TSNode, parent: TSNode, kind: str) -> Option<SiteRole>
+priv fn site_is_member(node: TSNode, parent: TSNode, kind: str) -> bool
 needs { SyntaxWalkTree } {
     if kind == "member_expression" || kind == "field_expression" || kind == "nested_identifier" {
         let object = cpp_field(parent, "object")
         let value = cpp_field(parent, "value")
-        if object.id != node.id && value.id != node.id {
-            let root = if object.id != 0 { object } else { value }
-            return .Some(site_member(root))
-        }
+        if object.id != node.id && value.id != node.id { return true }
     }
     if kind == "token_tree" {
-        let before = cpp_prev(node)
-        if recovery_kind(before, ".") { return .Some(site_member(cpp_prev(before))) }
-        if recovery_kind(cpp_next(node), ":") { return .Some(site_member(site_empty())) }
-        return .None
+        return recovery_kind(cpp_prev(node), ".") || recovery_kind(cpp_next(node), ":")
     }
     match complexity_child_kind(node) {
-        "property_identifier" | "private_property_identifier" | "field_identifier" => .Some(site_member(site_empty())),
-        _ => .None,
+        "property_identifier" | "private_property_identifier" | "field_identifier" => true,
+        _ => false,
     }
 }
 
@@ -114,7 +108,7 @@ priv fn site_classify(source: [u8], node: TSNode, name: str, group: u64, origina
         role.top = top
         return role
     }
-    if site_member_role(node, parent, kind) is .Some(member) { return member }
+    if site_is_member(node, parent, kind) { return site_role(8) }
     if recovery_kind(node, "type_identifier") || type_query ||
        (kind == "scoped_identifier" && site_field(parent, "path", node)) {
         return site_role(5)

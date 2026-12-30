@@ -18,7 +18,7 @@ use tracedecay_code_index::production::{
 use tracedecay_domain::{ChunkerRevision, CodeSnapshotV1, CommitId, SymbolOccurrenceId};
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
-use crate::accounts::{Account, CheckoutSource, account};
+use crate::accounts::{CheckoutSource, account};
 use crate::capture::{Capture, Inputs, Roster, capture};
 use crate::facts;
 use crate::selector::{Operation, Query};
@@ -377,13 +377,13 @@ impl Generation {
     pub(crate) fn account(
         &self,
         query: &Query,
-        sources: Vec<(String, String)>,
+        sources: &[(String, String)],
         root: &str,
         others: &[String],
         hosted: Option<&[CheckoutSource]>,
         control: &Control,
     ) -> Result<Answer> {
-        let account = match self.sealed.as_index() {
+        match self.sealed.as_index() {
             Some(index) => account(
                 index,
                 &self.prepared,
@@ -393,12 +393,8 @@ impl Generation {
                 others,
                 hosted,
                 control,
-            )?,
-            None => Account {
-                truncated: true,
-                ..Account::default()
-            },
-        };
-        account.publish()
+            ),
+            None => Answer::vacant(Vacant::Account),
+        }
     }
 }

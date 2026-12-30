@@ -9,8 +9,7 @@ use napi::{Error, JsString, JsValue, Status, sys};
 use tracedecay_code_index::languages::ENABLED_LANGUAGES;
 use tracedecay_domain::{
     CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest, FileOccurrenceId, LanguageId,
-    RepositoryId, SnapshotFileDispositionV1, SourceSpan, UtcMicros, WorktreeId,
-    validate_code_logical_path,
+    RepositoryId, SnapshotFileDispositionV1, SourceSpan, WorktreeId, validate_code_logical_path,
 };
 
 use crate::generation::NotRead;
@@ -319,15 +318,13 @@ pub(crate) fn capture(
     head_commit: Option<CommitId>,
     control: &Control,
 ) -> Result<Capture> {
-    let captured_at = UtcMicros(
-        i64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(native_error)?
-                .as_micros(),
-        )
-        .map_err(native_error)?,
-    );
+    let captured_at = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(native_error)?
+            .as_micros(),
+    )
+    .map_err(native_error)?;
     let mut refusal = None::<String>;
     let calls = CaptureCalls {
         context: ptr::from_mut(&mut refusal) as usize,
@@ -361,13 +358,11 @@ pub(crate) fn capture(
         snapshot: CodeSnapshotV1 {
             repository,
             worktree: Some(worktree),
-            reference: None,
             source_revision: head_commit,
             content_identity: ContentDigest::new(prepared.view()?.identity.text()?)
                 .map_err(native_error)?,
             captured_at,
             files: prepared.files()?.into_iter().map(|row| row.file).collect(),
-            omitted_sources: Vec::new(),
         },
         prepared,
     })

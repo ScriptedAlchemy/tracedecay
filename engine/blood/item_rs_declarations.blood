@@ -1,6 +1,6 @@
 namespace engine
 
-priv fn rs_first_line(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree, ItemOutput } {
+priv fn rs_first_line(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
     let start = cpp_start(node)
     let end = cpp_end(node)
     let stop = std.bytes.find_byte(source, start, end, '\n')
@@ -9,7 +9,7 @@ priv fn rs_first_line(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree,
 }
 
 priv fn rs_header(source: [u8], node: TSNode, body: TSNode, function: bool) -> str
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let start = cpp_start(node)
     if body.id != 0 { return item_trim_bytes(source[start..cpp_start(body)]) }
     let end = cpp_end(node)
@@ -21,7 +21,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_function_arity(s: ItemSink, node: TSNode, parameters: TSNode, children: [TSNode]) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if parameters.id == 0 || cpp_damaged(parameters) { return true }
     let count: u32 = 0
     for child in children {
@@ -35,7 +35,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_function_refs(s: ItemSink, source: [u8], node: TSNode, ctx: RsContext, frame: RsFrame) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let parameters = cpp_field(node, "parameters")
     let children = item_children(s, parameters)
     if !frame.method && !rs_function_arity(s, node, parameters, children) { return false }
@@ -49,10 +49,10 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_tuple_arity(s: ItemSink, node: TSNode, body: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !recovery_kind(body, "ordered_field_declaration_list") || cpp_damaged(body) { return true }
     let root = body
-    ItemOutput.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, move root)
     let count: u32 = 0
     if SyntaxWalkTree.first_child(s.cursor) {
         loop {
@@ -67,7 +67,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_members(s: ItemSink, source: [u8], body: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let field = kind == IT_STRUCT
     let tag = if field { "field_declaration" } else { "enum_variant" }
     for child in item_children(s, body) {
@@ -93,7 +93,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_supertraits(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for bound in item_children(s, cpp_field(node, "bounds")) {
         let ty = bound
         while recovery_kind(ty, "higher_ranked_trait_bound") { ty = cpp_field(ty, "type") }
@@ -116,7 +116,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     true
 }
 
-priv fn rs_impl_owner_type_name(owner: str) -> str needs { SyntaxWalkTree, ItemOutput } {
+priv fn rs_impl_owner_type_name(owner: str) -> str needs { SyntaxWalkTree } {
     if owner.starts_with("<") {
         let depth: u64 = 0
         for i in 1..owner.len() {
@@ -136,7 +136,7 @@ priv fn rs_impl_owner_type_name(owner: str) -> str needs { SyntaxWalkTree, ItemO
     owner.clone()
 }
 
-priv fn rs_receiver_path(path: str, name: str) -> str needs { SyntaxWalkTree, ItemOutput } {
+priv fn rs_receiver_path(path: str, name: str) -> str needs { SyntaxWalkTree } {
     match name {
         "" | "Self" | "<unknown>" | "<anonymous>" => "",
         _ => rs_join(path, name),
@@ -144,12 +144,12 @@ priv fn rs_receiver_path(path: str, name: str) -> str needs { SyntaxWalkTree, It
 }
 
 priv fn rs_scope(s: ItemSink, source: [u8], node: TSNode, body: TSNode, mut ctx: RsContext,
-                 frame: RsFrame) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                 frame: RsFrame) -> bool needs { std.Unsafe, HostTree } {
     body.id == 0 || (item_open(s, node) && rs_children(s, source, body, mut ctx, frame) && item_close(s, node))
 }
 
 priv fn rs_impl(s: ItemSink, source: [u8], node: TSNode, mut ctx: RsContext, frame: RsFrame) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { std.Unsafe, HostTree } {
     let ty = cpp_field(node, "type")
     let name = if ty.id == 0 { "<unknown>" } else { cpp_text(source, ty) }
     let target = cpp_field(node, "trait")
@@ -173,7 +173,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn rs_declaration(s: ItemSink, source: [u8], node: TSNode, mut ctx: RsContext, frame: RsFrame) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { std.Unsafe, HostTree } {
     if node.id == 0 { return false }
     let kind = match complexity_child_kind(node) {
         "function_item" | "function_signature_item" => if frame.method { IT_METHOD } else { IT_FUNCTION },

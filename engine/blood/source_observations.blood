@@ -13,8 +13,6 @@ pub struct SourceSite {
     top: bool
     spelling_start: u64
     spelling_end: u64
-    root_start: u64
-    root_end: u64
 }
 
 @repr(C) @derive(Copy)
@@ -33,25 +31,25 @@ priv struct SourceMode {
     parsed: bool
 }
 
-// Skip syntax extraction for binary, oversized or minified text. A match
-// in any of these still needs to be reported as unexplained.
-@export("td_source_scan")
-pub fn source_scan(text: [u8], words: [u8], ends: [u64], data: bool) -> u32 {
+priv fn names_any(text: [u8], words: [u8], ends: [u64]) -> bool
+requires ends.is_empty() || ends[ends.len() - 1] <= words.len()
+{
     let start = 0u64
     for end in ends {
-        if end <= start || end > words.len() { return 0 }
-        if next_mention(text, words[start..end], 0) < text.len() {
-            if data || text.len() > 1048576 { return 2 }
-            if text.len() > 4096 {
-                let lines = 1u64
-                for b in text { if b == 10 { lines += 1 } }
-                if text.len() / lines > 400 { return 2 }
-            }
-            return 3
-        }
+        if next_mention(text, words[start..end], 0) < text.len() { return true }
         start = end
     }
-    1
+    false
+}
+
+// Skip syntax extraction for binary, oversized or minified text. A name in any
+// of these still needs to be reported as unexplained.
+priv fn worth_parsing(text: [u8], data: bool) -> bool {
+    if data || text.len() > 1048576 { return false }
+    if text.len() <= 4096 { return true }
+    let lines = 1u64
+    for b in text { if b == 10 { lines += 1 } }
+    text.len() / lines <= 400
 }
 
 priv fn source_script(path: str) -> bool {

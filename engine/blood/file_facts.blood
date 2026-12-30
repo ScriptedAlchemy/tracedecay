@@ -83,11 +83,6 @@ priv struct TypeFact {
     end: u32
 }
 
-// The host owns the parser's error strings. Keep their positions in the
-// same stream as visitor diagnostics, including during the Rust macro prepass.
-@repr(C) @derive(Copy)
-priv struct ErrorFact { fragment: bool, message: FactText }
-
 priv struct FileFacts {
     text: Vec<u8>
     declarations: Vec<DeclarationFact>
@@ -99,12 +94,15 @@ priv struct FileFacts {
     methods: Vec<FileMethod>
     tokens: Vec<u32>
     types: Vec<TypeFact>
-    errors: Vec<ErrorFact>
+    // In walk order, with the refused parses of embedded text in their places.
+    errors: Vec<FactText>
+    // Nodes that TypeScript scope lookups read, which must grow with the source.
+    visits: u64
 }
 
 priv fn file_facts() -> FileFacts {
     FileFacts { text: [], declarations: [], order: [], edges: [], references: [], imports: [], arities: [],
-                methods: [], tokens: [], types: [], errors: [] }
+                methods: [], tokens: [], types: [], errors: [], visits: 0 }
 }
 
 priv fn fact_text(mut text: Vec<u8>, value: [u8]) -> FactText {
@@ -223,28 +221,21 @@ priv fn item_record_node(mut f: FileFacts, path: str, node: ItemNode, name: str,
     })
 }
 
-priv fn item_edge(mut g: ItemGraph, kind: u32, from: u32, line: u32, to: ItemEndpoint, name: str) -> u32 {
+priv fn item_edge(mut g: ItemGraph, kind: u32, from: u32, line: u32, to: ItemEndpoint, name: str) {
     let external = fact_endpoint(mut g.facts, g.path, to, name)
     g.facts.edges.push(EdgeFact { external, owner: from, target: to.ordinal, kind, line })
-    0
 }
 
-priv fn item_error(mut f: FileFacts, message: str) -> u32 {
-    f.errors.push(ErrorFact { fragment: false, message: fact_text(mut f.text, message) })
-    0
+priv fn item_error(mut f: FileFacts, message: [u8]) {
+    f.errors.push(fact_text(mut f.text, message))
 }
 
-priv fn fragment_error(mut f: FileFacts) {
-    f.errors.push(ErrorFact { fragment: true, message: FactText { at: 0, len: 0 } })
-}
-
-priv fn incomplete_rust_call(mut f: FileFacts) -> u32 {
-    if !f.errors.is_empty() { return 0 }
-    item_error(mut f, "incomplete Rust call target")
+priv fn incomplete_rust_call(mut f: FileFacts) {
+    if f.errors.is_empty() { item_error(mut f, "incomplete Rust call target") }
 }
 
 priv fn fact_import(mut f: FileFacts, dialect: u32, e: ItemEvent, module: str,
-                    imported: str, local: str, scope: str) -> u32 needs { SyntaxWalkTree } {
+                    imported: str, local: str, scope: str) -> str needs { SyntaxWalkTree } {
     let named = e.kind == IT_IMPORT_NAMED
     let glob = e.kind == IT_IMPORT_GLOB
     let side = e.kind == IT_IMPORT_SIDE_EFFECT
@@ -271,14 +262,7 @@ priv fn fact_import(mut f: FileFacts, dialect: u32, e: ItemEvent, module: str,
         public: item_flag((ts && flags & 1 != 0) || (dialect == 46 && flags == 1)),
         restriction: if dialect == 46 && flags > 1 { flags } else { 0 },
     })
-    0
-}
-
-// Lend every table together. No host address is retained in the file.
-priv fn publish_facts(mut f: FileFacts, canonical_edges: bool, callback: u64, context: u64) -> bool needs { ItemHost } {
-    order_facts(mut f, canonical_edges)
-    ItemHost.publish(callback, context, f.text, f.declarations, f.order, f.edges, f.references, f.imports,
-                     f.arities, f.methods, f.tokens, f.types, f.errors) == 1
+    ""
 }
 
 // Each callee in a chain contains all the earlier links. Scan only the

@@ -8,14 +8,14 @@ priv fn pascal_signature(text: str) -> str {
 }
 
 priv fn pascal_module_name(s: ItemSink, source: [u8], node: TSNode) -> str
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if node.id == 0 { return "<unknown>" }
     let ident = item_find_child(s, node, ["identifier"])
     if ident.id == 0 { cpp_text(source, node) } else { cpp_text(source, ident) }
 }
 
 priv fn pascal_bare_call(s: ItemSink, source: [u8], site: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let first = cpp_named(site, 0)
     if !recovery_kind(first, "identifier") { return true }
     if !SyntaxWalkTree.first_child(s.cursor) { return false }
@@ -34,7 +34,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn pascal_calls(s: ItemSink, source: [u8], block: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     item_walk(s, block, [], { site, kind =>
         match kind {
             "exprCall" => {
@@ -48,7 +48,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn pascal_proc(s: ItemSink, source: [u8], node: TSNode, visibility: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let definition = recovery_kind(node, "defProc")
     let decl = if definition { item_find_child(s, node, ["declProc"]) } else { node }
     if decl.id == 0 { return true }
@@ -79,14 +79,14 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn pascal_leaf(s: ItemSink, source: [u8], node: TSNode, kind: u32, visibility: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_name(source, item_find_child(s, node, ["identifier"]))
     let signature = pascal_signature(cpp_text(source, node))
     item_emit(s, node, kind, IT_SIGNATURE | visibility, name, signature, "")
 }
 
 priv fn pascal_class_member(s: ItemSink, source: [u8], node: TSNode, tag: str, visibility: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     match tag {
         "declField" => pascal_leaf(s, source, node, IT_FIELD, visibility),
         "declProp" => pascal_leaf(s, source, node, IT_PROPERTY, visibility),
@@ -96,7 +96,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn pascal_members(s: ItemSink, source: [u8], children: Vec<TSNode>, kind: u32, visibility: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let access: u32 = 0
     for i in 0..children.len() {
         let child = children[i]
@@ -125,7 +125,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn pascal_type(s: ItemSink, source: [u8], node: TSNode, visibility: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_name(source, item_find_child(s, node, ["identifier"]))
     let body = item_find_child(s, node, ["declClass"])
     let kind = IT_CLASS
@@ -160,7 +160,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn pascal_section(s: ItemSink, source: [u8], node: TSNode, tag: str, visibility: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let children = item_children(s, node)
     for i in 0..children.len() {
         let child = children[i]
@@ -185,7 +185,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 priv enum PascalStep { Visit(TSNode), Close(TSNode) }
 
 priv fn item_pascal(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let steps = Vec.new<PascalStep>()
     steps.push(.Visit(node))
     let visibility: u32 = 0

@@ -8,7 +8,7 @@ use tracedecay_code_index::production::{
 };
 use tracedecay_domain::{
     CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, RelationEdgeKindV1,
-    SnapshotFileDispositionV1, SymbolOccurrenceId, UtcMicros,
+    SnapshotFileDispositionV1, SymbolOccurrenceId,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
@@ -29,10 +29,9 @@ pub fn request(sources: &[(&str, &str, &str, &str)]) -> CodeIndexBuildRequestV1 
     let snapshot = CodeSnapshotV1 {
         repository: id("repository.production"),
         worktree: None,
-        reference: None,
         source_revision: None,
         content_identity: content_digest(identity.as_bytes()),
-        captured_at: UtcMicros(1_000_000),
+        captured_at: 1_000_000,
         files: sources
             .iter()
             .map(|&(occurrence, path, language, source)| CodeSnapshotFileV1 {
@@ -43,7 +42,6 @@ pub fn request(sources: &[(&str, &str, &str, &str)]) -> CodeIndexBuildRequestV1 
                 disposition: SnapshotFileDispositionV1::Present,
             })
             .collect(),
-        omitted_sources: Vec::new(),
     };
     CodeIndexBuildRequestV1 {
         resident_memory: Arc::new(ProcessResidentMemoryV1::new(

@@ -117,9 +117,10 @@ fn test_markdown_handles_no_headers() {
 fn test_markdown_multiple_links_same_line() {
     let result = extract("See [main](src/main.rs) and [lib](src/lib.rs).");
     let (main, lib) = (file_id("src/main.rs"), file_id("src/lib.rs"));
+    // Edges of one line are ordered by their target's ID.
     assert_eq!(
         uses_edges(&result),
-        [("README.md", main.as_str()), ("README.md", lib.as_str())]
+        [("README.md", lib.as_str()), ("README.md", main.as_str())]
     );
 }
 

@@ -1,15 +1,15 @@
 namespace engine
 
-priv fn vbnet_ident(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree, ItemOutput } {
+priv fn vbnet_ident(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
     let name = cpp_field(node, "name")
     if name.id == 0 { item_find_child(s, node, ["identifier"]) } else { name }
 }
 
 priv fn vbnet_visibility(s: ItemSink, node: TSNode, source: [u8]) -> u32
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let modifiers = cpp_field(node, "modifiers")
     if modifiers.id == 0 { return IT_PRIVATE }
-    ItemOutput.reset(s.cursor, move modifiers)
+    SyntaxWalkTree.reset(s.cursor, move modifiers)
     if !SyntaxWalkTree.first_child(s.cursor) { return IT_PRIVATE }
     loop {
         let modifier = SyntaxWalkTree.current_node(s.cursor)
@@ -27,7 +27,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn vbnet_annotations(s: ItemSink, source: [u8], block: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let children = item_children(s, block)
     for i in 0..children.len() {
         let attr = children[i]
@@ -42,7 +42,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn vbnet_class_refs(s: ItemSink, source: [u8], node: TSNode, decl: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let prev = cpp_prev(decl)
     while prev.id != 0 {
         match complexity_child_kind(prev) {
@@ -82,7 +82,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn vbnet_callable(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = if kind == IT_CONSTRUCTOR { "New" } else { item_name(source, vbnet_ident(s, node)) }
     let flags = vbnet_visibility(s, node, source)
     if cpp_start(node) < cpp_end(node) { flags |= IT_SIGNATURE }
@@ -106,7 +106,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn vbnet_property(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_name(source, vbnet_ident(s, node))
     let signature = "Property $name"
     let clause = item_find_child(s, node, ["as_clause"])
@@ -122,7 +122,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn vbnet_fields(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let text = item_trim(cpp_text(source, node))
     if text.starts_with("Inherits") || text.starts_with("erializable") ||
        text.starts_with("Implements") { return true }
@@ -140,7 +140,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn vbnet_constant(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let text = item_trim(cpp_text(source, node))
     let flags = IT_SIGNATURE | IT_PRIVATE
     let word: u64 = if text.starts_with("Public Const ") {
@@ -154,7 +154,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn vbnet_import(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let text = item_trim(cpp_text(source, node))
     let ns = cpp_field(node, "namespace")
     let path = if ns.id != 0 { cpp_text(source, ns) }
@@ -165,7 +165,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn vbnet_block(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let decl = cpp_parent(node)
     let ident = vbnet_ident(s, node)
     let name = item_name(source, ident)
@@ -197,7 +197,7 @@ priv struct VbnetFrame {
 }
 
 priv fn item_vbnet(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let frames = Vec.new<VbnetFrame>()
     let current = node
     let context: VbnetContext = .Search
