@@ -8,12 +8,16 @@ priv enum MemoryOwner {
     Generation { project: str, worktree: str, generation: str }
 }
 
+priv struct OwnerCharge {
+    owner: MemoryOwner
+    bytes: u64
+}
+
 priv struct ProcessLedger {
     totals: ResidentLedger
     pressure: ResidentPressure
     next: u64
-    owners: Vec<MemoryOwner>
-    charges: Vec<ResidentCharge>
+    charges: Vec<OwnerCharge>
 }
 
 priv linear struct Reservation {
@@ -35,7 +39,7 @@ pub struct MemoryDecision {
 priv fn open_ledger(limit: u64, pressure: ResidentPressure) -> u64 {
     let state = Shared.new_mutex<ProcessLedger>(ProcessLedger {
         totals: ResidentLedger { used: 0, limit: limit }, pressure: pressure,
-        next: 0, owners: Vec.new(), charges: Vec.new(),
+        next: 0, charges: [],
     })
     match std.hot.try_box_new_shared<Shared<Mutex<ProcessLedger>>>(move state) {
         .Ok(id) => id,
@@ -49,9 +53,7 @@ priv fn open_ledger(limit: u64, pressure: ResidentPressure) -> u64 {
 @export("td_memory_open")
 pub fn memory_open(limit: u64, physical: u64, isolated: u64) -> u64 {
     if isolated != 0 {
-        return open_ledger(limit, resident_cell(ResidentHost {
-            physical: 0, hard: 0, reclaim: 0, configured: isolated, fallback: 0,
-        }))
+        return open_ledger(limit, resident_cell(ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: isolated }))
     }
     provide { std.sys.Host } { open_ledger(limit, process_pressure(physical)) }
 }
@@ -81,46 +83,39 @@ pub fn memory_begin(handle: u64) -> u64 {
     }
 }
 
-priv fn memory_slot(ledger: ProcessLedger, owner: MemoryOwner) -> u64 {
-    for i in 0..ledger.owners.len() {
-        if ledger.owners[i] == owner { return i }
-    }
-    ledger.owners.len()
+// Every owner has one row. A new owner starts an empty one.
+priv fn memory_slot(mut ledger: ProcessLedger, owner: MemoryOwner) -> u64 {
+    if ledger.charges.find_index({ row => row.owner == owner }) is .Some(slot) { return slot }
+    ledger.charges.push(OwnerCharge { owner: owner.clone(), bytes: 0 })
+    ledger.charges.len() - 1
 }
 
 priv fn retire_charge(mut ledger: ProcessLedger, slot: u64) {
-    if slot < ledger.charges.len() && ledger.charges[slot].bytes == 0 {
-        let _ = ledger.owners.try_remove(slot)
-        let _ = ledger.charges.try_remove(slot)
-    }
+    if ledger.charges[slot].bytes == 0 { let _ = ledger.charges.try_remove(slot) }
 }
 
-priv fn admit_region(mut ledger: ProcessLedger, owner: MemoryOwner, held: u64, bytes: u64,
+priv fn admit_region(mut ledger: ProcessLedger, owner: MemoryOwner, bytes: u64,
                      reading: Option<MemoryReading>, mut out: MemoryDecision) -> u32 {
-    if reading is .Some(sample) {
-        resident_publish(mut ledger.pressure, sample.charge, 0, sample.room)
-    }
-    let slot = memory_slot(ledger, owner)
-    if slot == ledger.owners.len() {
-        let operation = match owner { .Construction { id } => id, .Generation { .. } => 0, }
-        ledger.owners.push(owner.clone())
-        ledger.charges.push(ResidentCharge { operation: operation, bytes: 0 })
-    }
-    let request = ResidentRequest { held: held, bytes: bytes, floor: 0 }
-    let status = resident_admit(mut ledger.totals, mut ledger.charges, slot, ledger.pressure, mut request)
+    if reading is .Some(sample) { resident_publish(mut ledger.pressure, sample.charge, sample.room) }
+    let slot = memory_slot(mut ledger, owner)
+    let live = match owner { .Construction { .. } => ledger.charges[slot].bytes, .Generation { .. } => 0, }
+    let status = resident_admit(mut ledger.totals, mut ledger.charges[slot].bytes, live, bytes, ledger.pressure)
     retire_charge(mut ledger, slot)
-    out.used = if status == 3 { ledger.pressure.observed } else { ledger.totals.used }
-    out.limit = if status == 3 { ledger.pressure.limit } else { ledger.totals.limit }
+    // Under pressure the decision reports the whole operation and the floor
+    // that it exceeded.
+    let pressed = status == 3
+    out.used = if pressed { ledger.pressure.observed } else { ledger.totals.used }
+    out.limit = if pressed { ledger.pressure.limit } else { ledger.totals.limit }
     out.high = ledger.pressure.high
-    out.floor = request.floor
-    out.requested = request.bytes
+    out.floor = if pressed { RESIDENT_FLOOR_BYTES } else { 0 }
+    out.requested = if pressed { live + bytes } else { bytes }
     status
 }
 
 priv fn grow_region(mut lease: Reservation, bytes: u64, sample: Option<MemoryReading>,
                     mut out: MemoryDecision) -> u32 {
     let status = lease.state.with_mutex<ProcessLedger, u32> { mut ledger =>
-        admit_region(mut ledger, lease.owner, lease.held, bytes, sample, mut out)
+        admit_region(mut ledger, lease.owner, bytes, sample, mut out)
     }
     if status == 1 { lease.held += bytes }
     status
@@ -128,8 +123,8 @@ priv fn grow_region(mut lease: Reservation, bytes: u64, sample: Option<MemoryRea
 
 priv fn shrink_region(mut lease: Reservation, measured: u64) -> u32 {
     let status = lease.state.with_mutex<ProcessLedger, u32> { mut ledger =>
-        let slot = memory_slot(ledger, lease.owner)
-        let result = resident_settle(mut ledger.totals, mut ledger.charges, slot, lease.held, measured)
+        let slot = memory_slot(mut ledger, lease.owner)
+        let result = resident_settle(mut ledger.totals, mut ledger.charges[slot].bytes, lease.held, measured)
         retire_charge(mut ledger, slot)
         result
     }
@@ -183,7 +178,7 @@ pub fn memory_grow(handle: u64, operation: u64, lease: u64, bytes: u64, callback
     let sample = provide { std.Unsafe } {
         provide { std.sys.Host, MemoryKernel } { process_reading(callback) }
     }
-    if supplied.len() == 3 { sample = .Some(MemoryReading { charge: add_charge(supplied[0], supplied[1]), room: supplied[2] }) }
+    if supplied.len() == 3 { sample = .Some(MemoryReading { charge: supplied[0].saturating_add(supplied[1]), room: supplied[2] }) }
     if lease == 0 {
         return reserve_region(handle, .Construction { id: operation }, bytes, sample, mut out)
     }

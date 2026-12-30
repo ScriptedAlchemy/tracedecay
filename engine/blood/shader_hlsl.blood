@@ -9,8 +9,8 @@ needs { SyntaxWalkTree } {
             let ident = item_child(declarator, "identifier")
             if ident.id == 0 { ident = item_child(declarator, "qualified_identifier") }
             let name = item_name(source, ident)
-            let signature = shader_signature(source, node, .Function)
-            shader_function(s, source, node, name, signature, "", 2, cpp_field(node, "body"))
+            shader_function(s, source, node, name, shader_signature(source, node, .Function),
+                            cpp_field(node, "body"), "call_expression", 0)
         },
         "struct_specifier" | "cbuffer_specifier" => {
             hlsl_struct(s, source, node, kind == "cbuffer_specifier")
@@ -35,8 +35,8 @@ needs { SyntaxWalkTree } {
 
     let member_kind = if cbuffer { "declaration" } else { "field_declaration" }
     let body = cpp_field(node, "body")
-    for i in 0..cpp_count(body).to_u64() {
-        let member = cpp_child(body, i.to_u32())
+    for i in 0..cpp_count(body) {
+        let member = cpp_child(body, i)
         if !recovery_kind(member, member_kind) { continue }
         let ident = item_descendant(s.cursor, member, "field_identifier")
         if ident.id == 0 { ident = item_descendant(s.cursor, member, "identifier") }
@@ -54,8 +54,8 @@ needs { SyntaxWalkTree } {
     if item_descendant(s.cursor, node, "function_declarator").id != 0 { return true }
     if item_child(node, "struct_specifier").id != 0 ||
        item_child(node, "cbuffer_specifier").id != 0 {
-        for i in 0..cpp_count(node).to_u64() {
-            if !shader_hlsl(s, source, cpp_child(node, i.to_u32())) { return false }
+        for i in 0..cpp_count(node) {
+            if !shader_hlsl(s, source, cpp_child(node, i)) { return false }
         }
         return true
     }

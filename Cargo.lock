@@ -701,7 +701,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "thiserror",
  "tracedecay-code-extraction",
  "tracedecay-code-index",

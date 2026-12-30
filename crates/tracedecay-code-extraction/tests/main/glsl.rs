@@ -3,193 +3,68 @@
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
+include!("support/fixtures.rs");
+include!("support/names.rs");
 
+/// Uniforms, defines and global constants are `Const` nodes. Stage inputs and
+/// outputs are `Field` nodes beside the struct members.
 #[test]
-fn test_glsl_file_node_is_root() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let files: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::File)
-        .collect();
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0].name, "sample.glsl");
-}
-
-#[test]
-fn test_glsl_extract_functions() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let fns: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .collect();
-    let fn_names: Vec<_> = fns.iter().map(|n| n.name.as_str()).collect();
-    assert!(fn_names.contains(&"main"), "functions: {fn_names:?}");
-    assert!(
-        fn_names.contains(&"fresnelSchlick"),
-        "functions: {fn_names:?}"
-    );
-    assert!(
-        fn_names.contains(&"distributionGGX"),
-        "functions: {fn_names:?}"
-    );
-    assert!(
-        fn_names.contains(&"geometrySchlickGGX"),
-        "functions: {fn_names:?}"
-    );
-    assert!(
-        fn_names.contains(&"calculatePointLight"),
-        "functions: {fn_names:?}"
-    );
-}
-
-#[test]
-fn test_glsl_extract_structs() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let structs: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Struct)
-        .collect();
-    let struct_names: Vec<_> = structs.iter().map(|n| n.name.as_str()).collect();
-    assert!(
-        struct_names.contains(&"PointLight"),
-        "structs: {struct_names:?}"
-    );
-    assert!(
-        struct_names.contains(&"Material"),
-        "structs: {struct_names:?}"
-    );
-}
-
-#[test]
-fn test_glsl_extract_struct_fields() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let fields: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Field)
-        .collect();
-    let field_names: Vec<_> = fields.iter().map(|n| n.name.as_str()).collect();
-    assert!(field_names.contains(&"position"), "fields: {field_names:?}");
-    assert!(field_names.contains(&"color"), "fields: {field_names:?}");
-    assert!(
-        field_names.contains(&"intensity"),
-        "fields: {field_names:?}"
-    );
-    assert!(field_names.contains(&"radius"), "fields: {field_names:?}");
-    assert!(field_names.contains(&"albedo"), "fields: {field_names:?}");
-    assert!(field_names.contains(&"metallic"), "fields: {field_names:?}");
-    assert!(
-        field_names.contains(&"roughness"),
-        "fields: {field_names:?}"
-    );
-}
-
-#[test]
-fn test_glsl_extract_uniforms() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let consts: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Const)
-        .collect();
-    let const_names: Vec<_> = consts.iter().map(|n| n.name.as_str()).collect();
-    // uniform declarations become Const nodes
-    assert!(
-        const_names.contains(&"uModelMatrix"),
-        "consts: {const_names:?}"
-    );
-    assert!(
-        const_names.contains(&"uViewMatrix"),
-        "consts: {const_names:?}"
-    );
-    assert!(
-        const_names.contains(&"uProjectionMatrix"),
-        "consts: {const_names:?}"
-    );
-    assert!(const_names.contains(&"uTime"), "consts: {const_names:?}");
-}
-
-#[test]
-fn test_glsl_extract_in_out_declarations() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let fields: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Field)
-        .collect();
-    let field_names: Vec<_> = fields.iter().map(|n| n.name.as_str()).collect();
-    // in/out declarations become Field nodes
-    assert!(
-        field_names.contains(&"aPosition"),
-        "fields: {field_names:?}"
-    );
-    assert!(field_names.contains(&"aNormal"), "fields: {field_names:?}");
-    assert!(
-        field_names.contains(&"aTexCoord"),
-        "fields: {field_names:?}"
-    );
-    assert!(
-        field_names.contains(&"vWorldPos"),
-        "fields: {field_names:?}"
-    );
-    assert!(field_names.contains(&"vNormal"), "fields: {field_names:?}");
-    assert!(
-        field_names.contains(&"vTexCoord"),
-        "fields: {field_names:?}"
-    );
-}
-
-#[test]
-fn test_glsl_extract_preproc_defines() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let consts: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Const)
-        .collect();
-    let const_names: Vec<_> = consts.iter().map(|n| n.name.as_str()).collect();
-    assert!(
-        const_names.contains(&"MAX_LIGHTS"),
-        "consts: {const_names:?}"
-    );
-}
-
-#[test]
-fn test_glsl_extract_const_globals() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let consts: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Const)
-        .collect();
-    let const_names: Vec<_> = consts.iter().map(|n| n.name.as_str()).collect();
-    assert!(const_names.contains(&"PI"), "consts: {const_names:?}");
+fn test_glsl_declarations_by_kind() {
+    let result = extract_fixture("sample.glsl");
+    let expected: [(NodeKind, &[&str]); 5] = [
+        (NodeKind::File, &["sample.glsl"]),
+        (
+            NodeKind::Function,
+            &[
+                "fresnelSchlick",
+                "distributionGGX",
+                "geometrySchlickGGX",
+                "calculatePointLight",
+                "main",
+            ],
+        ),
+        (NodeKind::Struct, &["PointLight", "Material"]),
+        (
+            NodeKind::Field,
+            &[
+                "aPosition",
+                "aNormal",
+                "aTexCoord",
+                "vWorldPos",
+                "vNormal",
+                "vTexCoord",
+                "position",
+                "color",
+                "intensity",
+                "radius",
+                "albedo",
+                "metallic",
+                "roughness",
+            ],
+        ),
+        (
+            NodeKind::Const,
+            &[
+                "MAX_LIGHTS",
+                "uModelMatrix",
+                "uViewMatrix",
+                "uProjectionMatrix",
+                "uTime",
+                "uLights",
+                "uNumLights",
+                "uMaterial",
+                "PI",
+            ],
+        ),
+    ];
+    for (kind, expected) in expected {
+        assert_eq!(names(&result, kind), expected);
+    }
 }
 
 #[test]
 fn test_glsl_function_signatures() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.glsl");
     let dist = result
         .nodes
         .iter()
@@ -208,9 +83,7 @@ fn test_glsl_function_signatures() {
 
 #[test]
 fn test_glsl_contains_edges() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.glsl");
     let contains = edge_pairs(&result, EdgeKind::Contains);
     let nested: Vec<_> = contains
         .iter()
@@ -265,9 +138,7 @@ fn test_glsl_contains_edges() {
 
 #[test]
 fn test_glsl_call_sites() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = crate::extract("sample.glsl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.glsl");
     let calls: Vec<_> = result
         .unresolved_refs
         .iter()

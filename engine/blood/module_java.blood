@@ -8,15 +8,15 @@ priv fn java_index(files: [ModuleFile], admit: u64 -> bool) -> Option<JavaIndex>
         if file % 64 == 0 && !admit(0) { return .None }
         if files[file].language != 3 { continue }
         for symbol in files[file].symbols {
-            if symbol.kind == "package" { module_push(mut index.packages, symbol.name, file) }
+            if symbol.kind == "package" { index.packages.push_entry(symbol.name.clone(), file) }
         }
-        if files[file].package.is_none() { module_push(mut index.packages, "", file) }
+        if files[file].package.is_none() { index.packages.push_entry("", file) }
     }
     .Some(move index)
 }
 
 priv fn java_class(index: JavaIndex, files: [ModuleFile], package: str, simple: str) -> ModuleTarget {
-    let .Some(candidates) = index.packages.get_view_str(package) else { return .External }
+    let .Some(candidates) = index.packages.get_view_str(package) else { return .Unresolved }
     for file in candidates {
         if module_member(files, file, files[file].path, simple, std.u64.MAX) is .Some(target) &&
            target is .Symbol(owner, symbol) {
@@ -36,29 +36,27 @@ priv fn java_named_import(source: ModuleFile, space: u64, name: str) -> Option<u
     .None
 }
 
-priv fn java_simple_class(index: JavaIndex, files: [ModuleFile], file: u64, simple: str) -> Option<ModuleTarget> {
+priv fn java_simple_class(index: JavaIndex, files: [ModuleFile], file: u64, simple: str) -> ModuleTarget {
     if java_named_import(files[file], 1, simple) is .Some(row) {
-        return .Some(java_class(index, files, files[file].imports[row].specifier, simple))
+        return java_class(index, files, files[file].imports[row].specifier, simple)
     }
     let own = if files[file].package is .Some(symbol) {
         java_class(index, files, files[file].symbols[symbol].name, simple)
     } else { java_class(index, files, "", simple) }
-    if own is .Symbol(_, _) { return .Some(move own) }
+    if own is .Symbol(_, _) { return own }
 
-    let found: Option<ModuleTarget> = .None
+    let found: ModuleTarget = .Unresolved
     for row in files[file].imports {
         if row.space != 1 || !row.glob { continue }
         let candidate = java_class(index, files, row.specifier, simple)
-        if candidate is .Symbol(_, _) {
-            if found.is_some() { return .None }
-            found = .Some(move candidate)
-        }
+        if !(candidate is .Symbol(_, _)) { continue }
+        if found is .Symbol(_, _) { return .Unresolved }
+        found = move candidate
     }
     found
 }
 
 priv fn java_method(files: [ModuleFile], class: ModuleTarget, method: str, arguments: u64) -> ModuleTarget {
-    if class is .External { return .External }
     let .Symbol(file, symbol) = class else { return .Unresolved }
     module_member(files, file, files[file].symbols[symbol].qualified, method, arguments) ?? .Unresolved
 }
@@ -73,42 +71,26 @@ priv fn java_static_member(index: JavaIndex, files: [ModuleFile], qualified: str
 }
 
 priv fn java_static_import(index: JavaIndex, files: [ModuleFile], file: u64,
-                           method: str, arguments: u64) -> Option<ModuleTarget> {
+                           method: str, arguments: u64) -> ModuleTarget {
     if java_named_import(files[file], 0, method) is .Some(row) {
-        return .Some(java_static_member(index, files, files[file].imports[row].specifier, method, arguments))
+        return java_static_member(index, files, files[file].imports[row].specifier, method, arguments)
     }
-    let found: Option<ModuleTarget> = .None
-    let project_glob = false
+    let found: ModuleTarget = .Unresolved
     for row in files[file].imports {
         if row.space != 0 || !row.glob { continue }
-        match java_static_member(index, files, row.specifier, method, arguments) {
-            .External => (),
-            .Symbol(owner, symbol) => {
-                if found.is_some() { return .Some(.Unresolved) }
-                found = .Some(.Symbol(owner, symbol))
-            },
-            _ => project_glob = true,
-        }
+        let candidate = java_static_member(index, files, row.specifier, method, arguments)
+        if !(candidate is .Symbol(_, _)) { continue }
+        if found is .Symbol(_, _) { return .Unresolved }
+        found = move candidate
     }
-    if found.is_none() && project_glob { return .Some(.Unresolved) }
     found
 }
 
 priv fn java_module_call(index: JavaIndex, files: [ModuleFile], file: u64,
-                         segments: [str], arguments: u64) -> Option<ModuleTarget> {
-    if segments.len() == 0 { return .None }
+                         segments: Vec<str>, arguments: u64) -> ModuleTarget {
     let last = segments.len() - 1
-    if last == 0 { return java_static_import(index, files, file, segments[last], arguments) }
-    if last == 1 {
-        let .Some(class) = java_simple_class(index, files, file, segments[0]) else { return .None }
-        return .Some(java_method(files, class, segments[last], arguments))
-    }
-    let package = segments[0].clone()
-    for i in 1..(last - 1) {
-        package.push(".")
-        package.push(segments[i])
-    }
-    let class = java_class(index, files, package, segments[last - 1])
-    if !(class is .Symbol(_, _)) { return .None }
-    .Some(java_method(files, class, segments[last], arguments))
+    if last == 0 { return java_static_import(index, files, file, segments[0], arguments) }
+    let class = if last == 1 { java_simple_class(index, files, file, segments[0]) }
+                else { java_class(index, files, std.text.join(segments.slice(0, last - 1), "."), segments[last - 1]) }
+    java_method(files, class, segments[last], arguments)
 }

@@ -1,15 +1,10 @@
 use tracedecay_domain::*;
 
-fn extract_fixture() -> ExtractionResult {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.qb").unwrap();
-    let result = crate::extract("sample.qb", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    result
-}
+include!("support/fixtures.rs");
 
 #[test]
 fn test_qbasic_type_fields() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.qb");
     let fields: Vec<&str> = result
         .nodes
         .iter()
@@ -21,7 +16,7 @@ fn test_qbasic_type_fields() {
 
 #[test]
 fn test_qbasic_call_sites() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.qb");
     let calls: Vec<_> = result
         .unresolved_refs
         .iter()
@@ -49,7 +44,7 @@ fn test_qbasic_call_sites() {
 
 #[test]
 fn test_qbasic_signatures() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.qb");
 
     let log_fn = result
         .nodes
@@ -80,7 +75,7 @@ fn test_qbasic_signatures() {
 
 #[test]
 fn test_qbasic_dim_shared_fields() {
-    let result = extract_fixture();
+    let result = extract_fixture("sample.qb");
     let dim_fields: Vec<&str> = result
         .nodes
         .iter()

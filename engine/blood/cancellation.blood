@@ -9,106 +9,54 @@ priv const CONTROL_RUNNING: u32 = 0
 priv const CONTROL_CANCELLED: u32 = 1
 priv const CONTROL_COMPLETED: u32 = 2
 
-extern service CancellationMemory {
-    priv fn zeroed(count: u64, size: u64) -> u64 = "calloc";
-    priv fn release(address: u64) = "free";
-}
-
 // Host-provided atomic primitives keep Blood's one-byte state cell lock-free
 // across worker threads without exposing an Atomic handle across the C ABI.
 extern service ControlAtomics {
-    @indirect priv fn elapsed(callback: u64, control: u64) -> u64;
     @indirect priv fn load(callback: u64, address: u64) -> u32;
     @indirect priv fn cas(callback: u64, address: u64, expected: u32, desired: u32) -> u32;
 }
 
-@derive(Copy, Eq)
-priv enum Transition { Accepted, Refused, Invalid }
-
-@derive(Copy, Eq)
-priv enum Checkpoint { Continue, Cancelled, Expired, Invalid }
-
-@derive(Copy, Eq)
-priv enum JobSettlement { Publish, Cancelled, Expired, Failed }
-
-priv fn transition_decision(state: u32) -> Transition {
-    if state == CONTROL_RUNNING { .Accepted }
-    else if state == CONTROL_CANCELLED || state == CONTROL_COMPLETED { .Refused }
-    else { .Invalid }
+// Only a running job accepts a final state. 1 won it, 2 found or lost to
+// another one and 0 is a corrupt cell.
+priv fn finish_with(state: u32, load: () -> u32, cas: (u32, u32) -> u32) -> u32 {
+    let current = load()
+    if current > CONTROL_COMPLETED { return 0 }
+    if current == CONTROL_RUNNING && cas(current, state) == 1 { 1 } else { 2 }
 }
 
-priv fn checkpoint_decision(state: u32, expired: bool) -> Checkpoint {
-    if state == CONTROL_CANCELLED { .Cancelled }
-    else if state == CONTROL_RUNNING || state == CONTROL_COMPLETED {
-        if expired { .Expired } else { .Continue }
-    } else { .Invalid }
-}
+priv fn cancel_with(load: () -> u32, cas: (u32, u32) -> u32) -> u32 { finish_with(CONTROL_CANCELLED, load, cas) }
 
-// Cancellation outranks expiry and work failure. Only a claimed, unexpired,
-// successful job may publish.
-priv fn settlement_decision(claimed: bool, expired: bool, succeeded: bool) -> JobSettlement
-ensures { decision => (decision == .Publish) == (claimed && !expired && succeeded) }
-{
-    if !claimed { return .Cancelled }
-    if expired { return .Expired }
-    if !succeeded { return .Failed }
-    .Publish
-}
+priv fn claim_with(load: () -> u32, cas: (u32, u32) -> u32) -> u32 { finish_with(CONTROL_COMPLETED, load, cas) }
 
-priv fn checkpoint_code(decision: Checkpoint) -> u32 {
-    match decision {
-        .Continue => 1,
-        .Cancelled => 2,
-        .Expired => 3,
-        .Invalid => 0,
-    }
-}
-
-priv fn settlement_code(decision: JobSettlement) -> u32 {
-    match decision {
-        .Publish => 1,
-        .Cancelled => 2,
-        .Expired => 3,
-        .Failed => 4,
-    }
-}
-
-priv fn cancel_with(load: () -> u32, cas: (u32, u32) -> u32) -> u32 {
-    let state = load()
-    match transition_decision(state) {
-        .Accepted => if cas(state, CONTROL_CANCELLED) == 1 { 1 } else { 2 },
-        .Refused => 2,
-        .Invalid => 0,
-    }
-}
-
-priv fn claim_with(load: () -> u32, cas: (u32, u32) -> u32) -> u32 {
-    let state = load()
-    match transition_decision(state) {
-        .Accepted => if cas(state, CONTROL_COMPLETED) == 1 { 1 } else { 2 },
-        .Refused => 2,
-        .Invalid => 0,
-    }
-}
-
+// 1 continues, 2 was cancelled, 3 has expired and 0 is a corrupt cell.
 priv fn checkpoint_with(load: () -> u32, expired: bool) -> u32 {
-    checkpoint_code(checkpoint_decision(load(), expired))
+    let state = load()
+    if state > CONTROL_COMPLETED { return 0 }
+    if state == CONTROL_CANCELLED { return 2 }
+    if expired { 3 } else { 1 }
 }
 
-priv fn settle(claimed: bool, expired: bool, succeeded: bool) -> u32 {
-    settlement_code(settlement_decision(claimed, expired, succeeded))
+// Cancellation outranks expiry (3) and work failure (4). Only a claimed,
+// unexpired, successful job may publish.
+priv fn settle(claimed: bool, expired: bool, succeeded: bool) -> u32
+ensures { status => (status == 1) == (claimed && !expired && succeeded) }
+{
+    if !claimed { return 2 }
+    if expired { return 3 }
+    if !succeeded { return 4 }
+    1
 }
 
 @export("td_control_open")
 pub fn open_control() -> u64 {
-    provide { std.Unsafe, CancellationMemory } { new_job_control() }
+    provide { std.Unsafe, IndexMemory } { new_job_control() }
 }
 
 @export("td_control_close")
 pub fn close_control(address: u64) {
     if address == 0 { return }
-    provide { CancellationMemory } {
-        CancellationMemory.release(address)
+    provide { IndexMemory } {
+        IndexMemory.release(address)
     }
 }
 
@@ -119,16 +67,6 @@ pub fn cancel_at(address: u64, load: u64, cas: u64) -> u32 {
         provide { ControlAtomics } {
             cancel_with({ => ControlAtomics.load(load, address) },
                         { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
-        }
-    }
-}
-
-@export("td_control_checkpoint")
-pub fn checkpoint_at(address: u64, elapsed: u64, load: u64) -> u32 {
-    if address == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { ControlAtomics } {
-            checkpoint_with({ => ControlAtomics.load(load, address) }, expired(elapsed))
         }
     }
 }

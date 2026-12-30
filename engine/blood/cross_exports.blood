@@ -63,7 +63,7 @@ priv fn cross_export_path(index: CrossIndex, file: u64, qualified: str) -> Optio
 priv fn cross_bare_chain(index: CrossIndex, files: [Shared<StoredFile>], file: u64, specifier: str,
                          name: str, mut seen: Set<CrossExport>, mut trace: CrossTrace) {
     let end = std.bytes.find(specifier, 0, specifier.len(), "::")
-    let .Some(origin) = cross_crate(index, specifier[0..end].clone()) else {
+    let .Some(origin) = cross_crate(index, specifier[0..end]) else {
         let .Some(qualified) = cross_import_path(index, "self::$specifier", name, file) else { return }
         let .Some(next) = cross_export_path(index, file, qualified) else { return }
         cross_exports(index, files, next.scope, next.scope, next.name, false, mut seen, mut trace)
@@ -145,7 +145,7 @@ priv fn cross_chain(index: CrossIndex, files: [Shared<StoredFile>], origin: u64,
     let trace = cross_trace(access, member)
     let seen = Set.new<CrossExport>()
     cross_exports(index, files, origin, scope, name, public_target, mut seen, mut trace)
-    std.mem.replace(mut trace.hops, Vec.new<CrossHop>())
+    std.mem.take(mut trace.hops)
 }
 
 priv fn cross_chain_matches(index: CrossIndex, files: [Shared<StoredFile>], chain: [CrossHop],

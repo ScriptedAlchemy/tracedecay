@@ -39,10 +39,7 @@ priv fn git_entry(header: str, details: str, offset: u64) -> Option<WordSource> 
     if head.len() != 3 || (head[0] != "100644" && head[0] != "100755") || head[2] != "0" { return .None }
     let length = head[1].len()
     if length != 40 && length != 64 { return .None }
-    for byte in std.bytes.of_str(head[1]) {
-        let b = std.text.ascii_lower(byte)
-        if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { return .None }
-    }
+    for byte in std.bytes.of_str(head[1]) { if !std.text.is_ascii_hexdigit(byte) { return .None } }
     let fields = details.split_whitespace()
     if fields.len() != 16 || fields[0] != "ctime:" || fields[2] != "mtime:" ||
        fields[4] != "dev:" || fields[6] != "ino:" || fields[12] != "size:" || fields[14] != "flags:" { return .None }
@@ -81,8 +78,7 @@ priv fn clean_sources(entries: [u8], mut sources: Map<str, WordSource>) {
 // supplied list is empty. They never inspect Git entries or converted paths.
 @export("td_word_sources")
 pub fn word_sources(paths: [WordPath], editors: [WordPath], hosted: [WordPath], supplied: bool,
-                    converted: [WordPath], entries: [u8], seed: u64, mut keys: [u64], mut out: [WordSource]) -> bool {
-    if paths.len() != keys.len() || paths.len() != out.len() { return false }
+                    converted: [WordPath], entries: [u8], seed: u64, mut keys: [u64], mut out: [WordSource]) {
     provide { std.Unsafe } {
         let sources = Map.new<str, WordSource>()
         if supplied {
@@ -98,7 +94,6 @@ pub fn word_sources(paths: [WordPath], editors: [WordPath], hosted: [WordPath], 
             out[i] = sources.lookup(path) ?? WordSource {}
         }
     }
-    true
 }
 
 @repr(C) @derive(Copy)
@@ -125,7 +120,7 @@ pub fn word_disk(checkout: u64, seed: u64, source: WordSource, stat: WordStat, w
         let location = std.hash.wymix(stat.device ^ seed, stat.inode ^ 0x9e3779b97f4a7c15)
         row.stamp = std.hash.wymix(location ^ changed, stat.modified ^ 0xd6e8feb86659fd93)
     }
-    if checkout_known(checkout, row.key, false, [], row.size, row.stamp) { return 1 }
+    if provide { std.Unsafe } { stamp_known(checkout, row.key, row.size, row.stamp) } { return 1 }
     if now >= changed && now - changed >= 2000000000 { row.flags = 4 }
     if stat.regular == 0 {
         if stat.exists != 0 { row.flags |= 2 }
@@ -142,8 +137,7 @@ pub fn word_disk(checkout: u64, seed: u64, source: WordSource, stat: WordStat, w
 // invalidates the whole batch, including an object too large to admit.
 @export("td_word_blob_size")
 pub fn word_blob_size(blob: [u8], header: [u8]) -> i32 {
-    if header.len() <= blob.len() || header[header.len() - 1] != 10 { return -2 }
-    for i in 0..blob.len() { if header[i] != blob[i] { return -2 } }
+    if header.len() <= blob.len() || header[header.len() - 1] != 10 || !std.bytes.starts_with(header, blob) { return -2 }
     let answer = std.text.from_utf8_lossy(header[blob.len()..header.len() - 1])
     if answer == " missing" { return -1 }
     if !answer.starts_with(" blob ") { return -2 }

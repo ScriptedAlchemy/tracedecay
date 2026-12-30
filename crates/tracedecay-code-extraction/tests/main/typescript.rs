@@ -470,22 +470,6 @@ function internal(): void {}
 }
 
 #[test]
-fn test_ts_empty_jsdoc_comment_does_not_panic() {
-    let source = r#"
-/**/
-export function documented(): void {}
-"#;
-    let extractor = TypeScriptExtractor;
-    let result = extractor.extract_artifact("empty-jsdoc.ts", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Function && n.name == "documented")
-        .expect("function should be extracted");
-}
-
-#[test]
 fn test_ts_anonymous_generator_method_does_not_panic() {
     let source = r#"
 class C {

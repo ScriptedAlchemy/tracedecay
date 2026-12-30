@@ -6,43 +6,22 @@ priv fn fortran_first_error(cursor: u64) -> Option<u64> needs { SyntaxWalkTree }
     let found: Option<u64> = .None
     loop {
         let node = SyntaxWalkTree.current_node(cursor)
-        let error_node = node
-        if SyntaxWalkTree.node_error(move error_node) {
-            let start_node = node
-            found = .Some(SyntaxWalkTree.node_start(move start_node).to_u64())
-        }
-        let damaged_node = node
-        if !SyntaxWalkTree.node_has_error(move damaged_node) ||
-           !SyntaxWalkTree.first_child(cursor) { return found }
-        loop {
-            let child = SyntaxWalkTree.current_node(cursor)
-            if SyntaxWalkTree.node_has_error(move child) { break }
+        if cpp_error(node) { found = .Some(cpp_start(node)) }
+        if !cpp_damaged(node) || !SyntaxWalkTree.first_child(cursor) { return found }
+        while !cpp_damaged(SyntaxWalkTree.current_node(cursor)) {
             if !SyntaxWalkTree.next_sibling(cursor) { return found }
         }
     }
 }
 
 // One malformed line can leave the grammar without a single definition.
-priv fn repair_fortran(cursor: u64, source: [u8], mut output: [u8]) -> u32
-needs { SyntaxWalkTree } {
+priv fn repair_fortran(cursor: u64, source: [u8], mut output: [u8]) -> bool needs { SyntaxWalkTree } {
     let root = SyntaxWalkTree.current_node(cursor)
-    if root.id == 0 { return 0 }
-    let error_node = root
-    if !SyntaxWalkTree.node_error(move error_node) {
-        let count_node = root
-        if SyntaxWalkTree.node_child_count(move count_node) != 1 { return 1 }
-        let parent_node = root
-        let child = SyntaxWalkTree.node_child(move parent_node, 0)
-        let child_error = child
-        if child.id == 0 || !SyntaxWalkTree.node_error(move child_error) { return 1 }
-    }
-    let .Some(at) = fortran_first_error(cursor) else { return 1 }
-    if at > source.len() { return 0 }
+    if !cpp_error(root) && (cpp_count(root) != 1 || !cpp_error(cpp_child(root, 0))) { return false }
+    let .Some(at) = fortran_first_error(cursor) else { return false }
     let start = recovery_line_start(source, at)
     let end = grammar_line_end(source, at)
-    for i in start..end {
-        if output[i] >= 128 { return 1 }
-    }
+    if !std.bytes.is_ascii(source[start..end]) { return false }
     grammar_blank(mut output, start, end)
-    return 2
+    true
 }

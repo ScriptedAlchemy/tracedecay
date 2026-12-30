@@ -72,7 +72,7 @@ priv fn correct_edge_order(state: u64, incoming: bool) -> bool {
     let first = if packed_edge(state, owners[0], incoming) <= packed_edge(state, owners[1], incoming) { 0u64 } else { 1u64 }
     for flipped in 0..2 {
         let ids = [flipped, 1 - flipped]
-        let status = order_row(mut ids, incoming, pairs, selected, imports, anchors,
+        let ordered = try order_row(mut ids, incoming, pairs, selected, imports, anchors,
             { mut rows =>
                 for i in 0..rows.len() {
                     let edge = rows[i].ordinal
@@ -81,13 +81,9 @@ priv fn correct_edge_order(state: u64, incoming: bool) -> bool {
                     rows[i].rank = if rows[i].file == 1 { 1 } else { 0 }
                     if !rows[i].imported { rows[i].authority = edge_bit(state, edge, 5).to_u32() }
                 }
-                1
             },
-            { left, right =>
-                if left > 1 || right > 1 { return 0 }
-                compare_value(edge_bit(state, left, 4), edge_bit(state, right, 4))
-            }, { => 1 })
-        if status != 1 || ids[0] != first || ids[1] != 1 - first { return false }
+            { left, right => edge_bit(state, left, 4).cmp(edge_bit(state, right, 4)) }, { => 1 })
+        if ordered.is_err() || ids[0] != first || ids[1] != 1 - first { return false }
     }
     true
 }
@@ -104,13 +100,13 @@ test "places order missing anchors, ranks and then file ordinals" {
     let anchors = [empty_anchor(); 3]
     anchors[1].file_slot = 2
     anchors[2].file_slot = 1
-    assert compare_place(0, 9, 2, 0, anchors) == 1
-    assert compare_place(2, 0, 0, 9, anchors) == 3
-    assert compare_place(2, 5, 4, 5, anchors) == 3
-    assert compare_place(2, 4, 4, 5, anchors) == 1
-    assert compare_place(3, 5, 2, 5, anchors) == 2
-    assert compare_declaration(3, 2, anchors) == 1
-    assert compare_declaration(2, 3, anchors) == 3
+    assert compare_files(file_key(0, anchors), 9, file_key(2, anchors), 0) == .Less
+    assert compare_files(file_key(2, anchors), 0, file_key(0, anchors), 9) == .Greater
+    assert compare_files(file_key(2, anchors), 5, file_key(4, anchors), 5) == .Greater
+    assert compare_files(file_key(2, anchors), 4, file_key(4, anchors), 5) == .Less
+    assert compare_files(file_key(3, anchors), 5, file_key(2, anchors), 5) == .Equal
+    assert compare_declaration(3, 2, anchors, { _, _ => .Equal }) == .Less
+    assert compare_declaration(2, 3, anchors, { _, _ => .Equal }) == .Greater
 }
 
 test "module evidence uses the statement offset and a binding uses its own offset" {
@@ -124,39 +120,31 @@ test "module evidence uses the statement offset and a binding uses its own offse
         ImportLink { source: 1, target: 0, ordinal: 1, start: 0, forwards: false, named: true },
     ]
     let ids = [0u64, 2, 1]
-    assert order_row(mut ids, false, pairs, selected, imports, anchors,
+    order_row(mut ids, false, pairs, selected, imports, anchors,
         { mut rows =>
             for i in 0..rows.len() {
                 rows[i].start = if rows[i].ordinal == 0 { 9 } else { 6 }
             }
-            1
-        }, { _, _ => 0 }, { => 1 }) == 1
+        }, { _, _ => .Equal }, { => 1 })?
     assert ids[0] == 1 && ids[1] == 2 && ids[2] == 0
+}
+
+priv fn kind_label(address: u64, length: u64, kind: ReportText) -> SymbolLabel {
+    SymbolLabel { kind, ..label_named(ReportText { address, length }) }
 }
 
 test "declaration names precede kinds and compare as unsigned UTF-8" {
     provide { std.Unsafe } {
-        provide { IndexMemory } {
-            let address = IndexMemory.zeroed(1, 4)
-            assert address != 0
-            let bytes = std.ffi.MutPtr.from_raw<u8>(address)
-            bytes.write_at(0, 97u8)
-            bytes.write_at(1, 98u8)
-            bytes.write_at(2, 195u8)
-            bytes.write_at(3, 169u8)
-            let a = ReportText { address, length: 1 }
-            let ab = ReportText { address, length: 2 }
-            let accent = ReportText { address: address + 2, length: 2 }
-            let empty = ReportText { address: 0, length: 0 }
-            assert declaration_order([a, accent, ab, a]) == 1
-            assert declaration_order([accent, a, ab, accent]) == 3
-            assert declaration_order([a, ab, a, accent]) == 1
-            assert declaration_order([a, a, a, empty]) == 3
-            assert declaration_order([ab, empty, ab, empty]) == 2
-            assert declaration_order([a, empty]) == 0
-            assert declaration_order([a, ReportText { address: 0, length: 1 }, a, empty]) == 0
-            IndexMemory.release(address)
-        }
+        let text = c"abé"
+        let at = text.as_ptr()
+        let a = ReportText { address: at, length: 1 }
+        let ab = ReportText { address: at, length: 2 }
+        let accent = ReportText { address: at + 2, length: 2 }
+        assert label_order(kind_label(at, 1, accent), kind_label(at, 2, a)) == .Less
+        assert label_order(kind_label(at + 2, 2, a), kind_label(at, 2, accent)) == .Greater
+        assert label_order(kind_label(at, 1, ab), kind_label(at, 1, accent)) == .Less
+        assert label_order(kind_label(at, 1, a), kind_label(at, 1, absent_text())) == .Greater
+        assert label_order(kind_label(at, 2, absent_text()), kind_label(at, 2, absent_text())) == .Equal
     }
 }
 
@@ -167,24 +155,24 @@ test "a refused or interrupted order leaves the shared row untouched" {
     for i in 0..3 { anchors[i].file_slot = 1 }
     let pairs = [0x300000002u64, 0x300000001]
     let imports = Vec.new<ImportLink>()
-    for failure in 0..6 {
+    for failure in 0..5 {
         let checks = 0u64
         let ids = [0u64, 1]
-        let status = order_row(mut ids, true, pairs, [0u32, 1], imports, anchors,
-            { mut _rows => if failure == 4 { 0 } else { 1 } },
-            { left, right => if failure == 5 { 0 } else { compare_value(left, right) } },
+        let ordered = try order_row(mut ids, true, pairs, [0u32, 1], imports, anchors,
+            { mut _rows => if failure == 4 { fail Stop.Refused } },
+            { left, right => left.cmp(right) },
             { =>
                 checks += 1
                 if checks == failure { 0 } else { 1 }
             })
         let complete = failure == 0
-        assert status == (if complete { 1 } else { 0 })
+        assert ordered.is_ok() == complete
         assert ids[0] == (if complete { 1u64 } else { 0u64 })
         assert ids[1] == (if complete { 0u64 } else { 1u64 })
     }
     let broken = [0u64, 7]
-    assert order_row(mut broken, true, pairs, [0u32, 1], imports, anchors,
-        { mut _rows => 1 }, { _, _ => 2 }, { => 1 }) == 0
+    assert (try order_row(mut broken, true, pairs, [0u32, 1], imports, anchors,
+        { mut _rows => () }, { _, _ => .Equal }, { => 1 })).is_err()
     assert broken[0] == 0 && broken[1] == 7
 }
 
@@ -210,13 +198,8 @@ test "a reference view records the seed's file and other views do not" {
                 let graph = open_graph(view, plan, 1)?
                 assert graph.selected.len() == 0 && graph.imports.len() == 0 && !graph.open_import
                 assert graph.incoming && graph.dependencies == (follow != FOLLOW_CALLS)
-                let member = membership_edge(graph)
-                assert member.is_some() == (follow == FOLLOW_REFERENCES)
-                let .Some(id) = member else { continue }
-                let .Some(edge) = graph_edge(id, view.pairs, graph) else {
-                    assert false
-                    return
-                }
+                assert graph.member.is_some() == (follow == FOLLOW_REFERENCES)
+                let .Some(edge) = graph.member else { continue }
                 assert edge.source == 5 && edge.target == 2 && edge.evidence == MEMBER_EVIDENCE
             }
         }
@@ -235,16 +218,16 @@ test "a graph edge shows the name and site of its own evidence" {
                 ImportLink { source: 1, target: 0, ordinal: 0, start: 0, forwards: false, named: true },
                 ImportLink { source: 1, target: 3, ordinal: 0, start: 4, forwards: false, named: true },
                 ImportLink { source: 1, target: 3, ordinal: 0, start: 4, forwards: false, named: false },
-            ], sealed: [row], member_source: 0, member_target: 0, incoming: true, dependencies: true, open_import: false }
+            ], sealed: [row], member: .None, incoming: true, dependencies: true, open_import: false }
         let pairs = [0u64, 0x100000002]
-        let .Some(relation) = graph_edge(0, pairs, graph) else { assert false; return }
+        let relation = graph_edge(0, pairs, graph)?
         assert relation.source == 2 && relation.target == 0 && relation.ordinal == 1 && relation.evidence == RELATION_EVIDENCE
-        let .Some(named) = graph_edge(1, pairs, graph) else { assert false; return }
+        let named = graph_edge(1, pairs, graph)?
         assert named.start == 9 && same_build_text(named.name, binding)
-        let .Some(whole) = graph_edge(2, pairs, graph) else { assert false; return }
+        let whole = graph_edge(2, pairs, graph)?
         assert whole.start == 4 && same_build_text(whole.name, module)
-        let .Some(long) = graph_edge(3, pairs, graph) else { assert false; return }
+        let long = graph_edge(3, pairs, graph)?
         assert long.name.address == 0
-        assert graph_edge(4, pairs, graph) is .None
+        assert (try graph_edge(4, pairs, graph)).is_err()
     }
 }

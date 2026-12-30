@@ -12,10 +12,10 @@ test "TypeScript wildcard aliases substitute the matching segment and claim only
     modules.sources.insert("backup/only.ts", 5)
     assert ts_resolve_path(modules, "apps/web/main.ts", "@app/lib/x") == 0
     assert ts_resolve_path(modules, "apps/web/main.ts", "@app/only") == 5
-    assert ts_resolve_path(modules, "main.ts", "@other/x") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "main.ts", "@other/x") == TS_UNRESOLVED
     assert ts_resolve_path(modules, "main.ts", "@app/missing") == TS_UNRESOLVED
     assert ts_resolve_path(modules, "main.ts", "ui/é.js") == 1
-    assert ts_resolve_path(modules, "main.ts", "ui/é") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "main.ts", "ui/é") == TS_UNRESOLVED
     assert ts_resolve_path(modules, "main.ts", "literal") == 3
 }
 
@@ -36,9 +36,9 @@ test "TypeScript merges sibling configs with file-local alias bases and the firs
     assert ts_resolve_path(modules, "app/deep/main.ts", "shared") == 1
     assert ts_resolve_path(modules, "app/deep/main.ts", "entry") == 2
     assert ts_resolve_path(modules, "app/deep/main.ts", "first") == 0
-    assert ts_resolve_path(modules, "app/deep/main.ts", "second") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "app/deep/main.ts", "second") == TS_UNRESOLVED
     declare_manifest(mut modules, "app/deep", false, [])
-    assert ts_resolve_path(modules, "app/deep/main.ts", "local") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "app/deep/main.ts", "local") == TS_UNRESOLVED
 }
 
 test "TypeScript follows relative extends depth first and terminates cycles for both lookups" {
@@ -62,7 +62,7 @@ test "TypeScript follows relative extends depth first and terminates cycles for 
     assert ts_resolve_path(modules, "app/main.ts", "alias") == 0
     assert ts_resolve_path(modules, "app/main.ts", "api") == 0
     assert ts_resolve_path(modules, "app/main.ts", "other") == 2
-    assert ts_resolve_path(modules, "app/main.ts", "absent") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "app/main.ts", "absent") == TS_UNRESOLVED
 }
 
 test "TypeScript only rewrites output paths for a single config that emits JavaScript" {

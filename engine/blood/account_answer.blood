@@ -57,19 +57,17 @@ needs { ParseHost, std.Unsafe } {
     }
     let mode = SourceMode { calls, data: text.data, broken, indexed: file.slot != 0,
         open_import: found.open_import, parsed }
-    account_file(evidence.rows, file.slot, { edges, imports =>
-        let complete = scan_source(text.text, file.path, table.words, table.ends, table.names, found.sites,
-            found.modules, mode, edges, imports,
-            { => if site_running(watch) { 1 } else { 0 } },
-            { binding, group, slot, damaged =>
-                same_local(binding, group, slot, damaged, evidence.locals, table.words, table.ends, text.text, found.sites)
-            },
-            { places, omitted =>
-                rows.more += std.num.min(omitted, std.u32.MAX - rows.more)
-                if put_places(mut rows, file.path, places, table.words, table.ends) { 1 } else { 0 }
-            })
-        if complete { 1 } else { 0 }
-    })
+    let known = account_file(evidence.rows, file.slot)
+    scan_source(text.text, file.path, table.words, table.ends, table.names, found.sites,
+        found.modules, mode, known.edges, known.imports,
+        { => if site_running(watch) { 1 } else { 0 } },
+        { binding, group, slot, damaged =>
+            same_local(binding, group, slot, damaged, evidence.locals, table.words, table.ends, text.text, found.sites)
+        },
+        { places, omitted =>
+            rows.more += std.num.min(omitted, std.u32.MAX - rows.more)
+            if put_places(mut rows, file.path, places, table.words, table.ends) { 1 } else { 0 }
+        })
 }
 
 // How an account ended. A trap is one in the reading of a file.

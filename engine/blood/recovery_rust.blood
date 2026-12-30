@@ -26,21 +26,17 @@ priv fn rust_safe_modifier(node: TSNode) -> bool needs { SyntaxWalkTree } {
     recovery_kind(block, "foreign_mod_item") && recovery_kind(cpp_child(block, 0), "unsafe")
 }
 
-priv fn repair_rust(cursor: u64, source: [u8], mut output: [u8]) -> u32
-needs { SyntaxWalkTree } {
-    let status = 1u32
+// Any other error means that the tree is damaged for another reason.
+priv fn repair_rust(cursor: u64, source: [u8], mut output: [u8]) -> bool needs { SyntaxWalkTree } {
+    let changed = false
     loop {
         let node = SyntaxWalkTree.current_node(cursor)
-        if node.id == 0 { return 0 }
-        if cpp_error(node) {
-            if cpp_text(source, node) != "safe" || !rust_safe_modifier(node) { return 1 }
+        let error = cpp_error(node)
+        if error {
+            if cpp_text(source, node) != "safe" || !rust_safe_modifier(node) { return false }
             grammar_blank(mut output, cpp_start(node), cpp_end(node))
-            status = 2
-        } else if cpp_damaged(node) && SyntaxWalkTree.first_child(cursor) {
-            continue
+            changed = true
         }
-        while !SyntaxWalkTree.next_sibling(cursor) {
-            if !SyntaxWalkTree.parent(cursor) { return status }
-        }
+        if !recovery_step(cursor, !error && cpp_damaged(node)) { return changed }
     }
 }

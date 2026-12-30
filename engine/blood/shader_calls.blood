@@ -1,48 +1,17 @@
 namespace engine
 
-priv fn walk_call_sites(cursor: u64, kind: str, emit: (TSNode, TSNode) -> bool) -> bool
-needs { SyntaxWalkTree } {
-    let root = SyntaxWalkTree.current_node(cursor)
-    if root.id == 0 || root.tree == 0 { return false }
-    if !SyntaxWalkTree.first_child(cursor) { return true }
-    loop {
-        let site = SyntaxWalkTree.current_node(cursor)
-        if recovery_kind(site, kind) {
-            let callee = cpp_named(site, 0)
-            if callee.id != 0 && !emit(site, callee) { return false }
-        }
-        if SyntaxWalkTree.first_child(cursor) { continue }
-        while !SyntaxWalkTree.next_sibling(cursor) {
-            if !SyntaxWalkTree.parent(cursor) { return false }
-            if SyntaxWalkTree.current_node(cursor).id == root.id { return true }
-        }
-    }
-}
-
 priv fn item_call_sites(s: ItemSink, source: [u8], body: TSNode, kind: str, flags: u32) -> bool
 needs { SyntaxWalkTree } {
-    let root = body
-    SyntaxWalkTree.reset(s.cursor, move root)
-    walk_call_sites(s.cursor, kind, { site, callee =>
-        let name = source[cpp_start(callee)..cpp_end(callee)]
-        item_send(s, IT_CALL, flags, 0, [site], name, "", "", "", []) == 1
-    })
+    item_walk(s, body, []) { site, tag =>
+        let callee = if tag == kind { cpp_named(site, 0) } else { site_empty() }
+        callee.id == 0 ||
+            item_send(s, IT_CALL, flags, 0, [site], source[cpp_start(callee)..cpp_end(callee)], "", "", "", []) == 1
+    }
 }
 
-priv fn shader_function(s: ItemSink, source: [u8], node: TSNode, name: str,
-                        signature: str, doc: str, dialect: u32, body: TSNode) -> bool
+priv fn shader_function(s: ItemSink, source: [u8], node: TSNode, name: str, signature: str,
+                        body: TSNode, call: str, flags: u32) -> bool
 needs { SyntaxWalkTree } {
-    let measured = if dialect == 1 { node } else { body }
-    if measured.id == 0 {
-        return item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, name, signature, doc)
-    }
-    let flags = if dialect == 1 { IT_SIGNATURE } else { IT_SIGNATURE }
-    if !item_emit(s, node, IT_FUNCTION, flags, name, signature, doc) { return false }
-    if body.id == 0 { return true }
-
-    if dialect == 3 {
-        item_call_sites(s, source, body, "func_call_statement", IT_RAW)
-    } else {
-        item_call_sites(s, source, body, "call_expression", 0)
-    }
+    item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, name, signature, "") &&
+        item_call_sites(s, source, body, call, flags)
 }

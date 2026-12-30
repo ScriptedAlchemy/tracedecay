@@ -7,42 +7,27 @@ priv struct RubyIndex {
     sources: Map<str, u64>
     load_path: Map<str, Option<u64>>
     callers: Map<str, RubyCaller>
-    constants: Set<str>
 }
-
-priv struct RubyLoaded { files: Vec<u64>, incomplete: bool }
 
 priv fn ruby_load_start(path: str) -> Option<u64> {
     if path.starts_with("lib/") { return .Some(4) }
-    let at = path.len()
-    while at > 0 {
-        at -= 1
-        if path.byte(at) == '/' && path[at..path.len()].starts_with("/lib/") {
-            return .Some(at + 5)
-        }
-    }
-    .None
+    let slash = std.text.rfind(path, "/lib/") catch { std.NotFound { .. } => return .None, }
+    .Some(slash + 5)
 }
 
 priv fn ruby_index(files: [ModuleFile], admit: u64 -> bool) -> Option<RubyIndex> {
-    let index = RubyIndex { sources: Map.new(), load_path: Map.new(), callers: Map.new(), constants: Set.new() }
+    let index = RubyIndex { sources: Map.new(), load_path: Map.new(), callers: Map.new() }
     for file in 0..files.len() {
         if file % 64 == 0 && !admit(0) { return .None }
         let path = files[file].path
         if path.ends_with(".rb") { index.sources.insert(path.clone(), file) }
         if files[file].language != 4 { continue }
         if ruby_load_start(path) is .Some(start) {
-            let name = path[start..path.len()].clone()
-            let duplicate = index.load_path.contains(name)
-            index.load_path.insert(move name, if duplicate { .None } else { .Some(file) })
+            insert_unique(mut index.load_path, path[start..path.len()].clone(), file)
         }
         for ordinal in 0..files[file].symbols.len() {
             if ordinal > 0 && ordinal % 64 == 0 && !admit(0) { return .None }
-            let symbol = files[file].symbols[ordinal]
-            index.callers.insert(symbol.occurrence.clone(), RubyCaller { file, ordinal })
-            if symbol.kind == "module" || symbol.kind == "class" {
-                index.constants.insert(symbol.name.clone())
-            }
+            index.callers.insert(files[file].symbols[ordinal].occurrence.clone(), RubyCaller { file, ordinal })
         }
     }
     .Some(move index)
@@ -56,24 +41,19 @@ priv fn ruby_require_target(index: RubyIndex, dir: str, row: ModuleImport) -> Op
 }
 
 priv fn ruby_require_closure(index: RubyIndex, files: [ModuleFile], file: u64,
-                             admit: u64 -> bool) -> Option<RubyLoaded> {
-    let loaded = RubyLoaded { files: Vec.new(), incomplete: false }
-    let seen = Set.new<u64>()
-    seen.insert(file)
-    loaded.files.push(file)
+                             admit: u64 -> bool) -> Option<Set<u64>> {
+    // Set order doubles as the queue.
+    let loaded = Set.new<u64>()
+    loaded.insert(file)
     let cursor = 0u64
     let steps = 0u64
-    while cursor < loaded.files.len() {
-        let current = loaded.files[cursor]
+    while cursor < loaded.len() {
+        let current = loaded.items_view()[cursor]
         cursor += 1
         for row in files[current].imports {
             steps += 1
             if steps % 64 == 0 && !admit(0) { return .None }
-            if ruby_require_target(index, files[current].dir, row) is .Some(target) {
-                if seen.insert(target) { loaded.files.push(target) }
-            } else if row.relative {
-                loaded.incomplete = true
-            }
+            if ruby_require_target(index, files[current].dir, row) is .Some(target) { loaded.insert(target) }
         }
     }
     .Some(move loaded)
@@ -92,43 +72,38 @@ priv fn ruby_nesting(index: RubyIndex, files: [ModuleFile], file: u64, caller: s
     .Some(move scopes)
 }
 
-priv fn ruby_loaded_member(files: [ModuleFile], loaded: RubyLoaded, move scopes: Vec<str>,
-                           constant: str, method: str, admit: u64 -> bool) -> Option<ModuleTarget> {
+priv fn ruby_loaded_member(files: [ModuleFile], loaded: Set<u64>, move scopes: Vec<str>,
+                           constant: str, method: str, admit: u64 -> bool) -> ModuleTarget {
     let steps = 0u64
     loop {
         let prefix = std.text.join(scopes, "::")
         if !prefix.is_empty() { prefix.push("::") }
         let found: Option<ModuleTarget> = .None
-        for file in loaded.files {
+        for file in loaded.items_view() {
             steps += 1
-            if steps % 64 == 0 && !admit(0) { return .Some(.Interrupted) }
+            if steps % 64 == 0 && !admit(0) { return .Interrupted }
             let container = "${files[file].path}::${prefix}$constant"
             let candidate = module_member(files, file, container, method, std.u64.MAX)
             if candidate.is_none() { continue }
-            if found.is_some() { return .Some(.Unresolved) }
+            if found.is_some() { return .Unresolved }
             found = move candidate
         }
         let depth = scopes.len()
-        if found.is_some() || depth == 0 { return found }
+        if found.is_some() || depth == 0 { return found ?? .Unresolved }
         scopes.truncate(depth - 1)
     }
 }
 
 priv fn ruby_module_call(index: RubyIndex, files: [ModuleFile], file: u64, caller: str, absolute: bool,
-                         segments: [str], mut loaded: Option<RubyLoaded>, admit: u64 -> bool) -> Option<ModuleTarget> {
-    if segments.len() < 2 { return .None }
+                         segments: Vec<str>, mut loaded: Option<Set<u64>>, admit: u64 -> bool) -> ModuleTarget {
+    if segments.len() < 2 { return .Unresolved }
     let last = segments.len() - 1
-    let constant = ""
     for i in 0..last {
-        if segments[i].is_empty() || !std.text.is_ascii_upper(segments[i].byte(0)) { return .None }
-        if i > 0 { constant.push("::") }
-        constant.push(segments[i])
+        if !std.text.is_ascii_upper(segments[i].byte(0)) { return .Unresolved }
     }
-    let .Some(scopes) = ruby_nesting(index, files, file, caller, absolute) else { return .Some(.Unresolved) }
+    let .Some(scopes) = ruby_nesting(index, files, file, caller, absolute) else { return .Unresolved }
     if loaded.is_none() { loaded = ruby_require_closure(index, files, file, admit) }
-    let .Some(closure) = loaded else { return .Some(.Interrupted) }
-    let found = ruby_loaded_member(files, closure, move scopes, constant, segments[last], admit)
-    if found.is_some() { return found }
-    if closure.incomplete || index.constants.contains(segments[0]) { return .Some(.Unresolved) }
-    .Some(.External)
+    let .Some(closure) = loaded else { return .Interrupted }
+    let constant = std.text.join(segments.slice(0, last), "::")
+    ruby_loaded_member(files, closure, move scopes, constant, segments[last], admit)
 }

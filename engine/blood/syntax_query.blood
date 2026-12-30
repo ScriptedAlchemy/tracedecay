@@ -8,14 +8,6 @@ namespace engine
 priv const SYNTAX_MAX_ROWS: u64 = 400_000
 priv const SYNTAX_MAX_NANOSECONDS: u64 = 5_000_000_000
 
-@derive(Copy)
-priv struct SyntaxCalls {
-    context: u64
-    grammar: u64
-    admit: u64
-    finish: u64
-}
-
 // The job behind a read and when the read has to stop.
 @derive(Copy)
 priv struct SyntaxWatch {
@@ -82,29 +74,22 @@ priv fn syntax_state(outcome: SyntaxOutcome) -> str {
 
 // Every other language names its grammar.
 priv fn syntax_grammar(language: str) -> str {
-    match language {
-        "csharp" => "c_sharp",
-        _ => language.clone(),
-    }
+    if language == "csharp" { "c_sharp" } else { language.clone() }
 }
 
 // The document's plan and repair. The nesting cut is for recursive extractors,
 // and would put a literal the author never wrote in the rows.
-priv fn read_syntax(indexed: bool, language: [u8], source: [u8], host: SyntaxCalls, mut table: SyntaxTable,
-                    mut refusal: ParseRefusal) -> SyntaxOutcome
+priv fn read_syntax(indexed: bool, language: [u8], source: [u8], context: u64, grammar: u64, admit: u64,
+                    mut table: SyntaxTable, mut refusal: ParseRefusal) -> SyntaxOutcome
 needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree, SyntaxHost } {
     if !indexed { return .NotIndexed }
     let key = syntax_grammar(std.text.from_utf8_slice(language) ?? "")
-    let entry = SyntaxHost.grammar(host.grammar, host.context, key)
+    let entry = SyntaxHost.grammar(grammar, context, key)
     if entry == 0 { return .Unsupported }
     let watch = SyntaxWatch {
-        admit: host.admit, context: host.context,
-        deadline: std.u64.saturating_add(std.perf.now_ns(), SYNTAX_MAX_NANOSECONDS),
+        admit, context, deadline: std.u64.saturating_add(std.perf.now_ns(), SYNTAX_MAX_NANOSECONDS),
     }
-    let payload = open_feed(ParseFeed {
-        text: 0, length: 0, fuel: 0, deadline: watch.deadline, admit: host.admit, context: host.context,
-        refused: false,
-    })
+    let payload = open_feed(ParseFeed { deadline: watch.deadline, admit, context })
     defer TreeSitter.release(payload.raw())
     let parsed = parse_source(payload, entry, grammar_kind(key), source, true) catch {
         refused => {
@@ -127,12 +112,11 @@ needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree, Synta
 pub fn td_read_syntax(indexed: bool, language: [u8], source: [u8], context: u64, grammar: u64,
                       admit: u64, finish: u64, mut refusal: [u64]) -> u32 {
     if context == 0 || grammar == 0 || admit == 0 || finish == 0 || refusal.len() != 2 { return 0 }
-    let host = SyntaxCalls { context, grammar, admit, finish }
     provide { std.Unsafe } {
         provide { TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree, SyntaxHost } {
             let table = syntax_table()
             let refused = ParseRefusal { status: 0 }
-            let outcome = read_syntax(indexed, language, source, host, mut table, mut refused)
+            let outcome = read_syntax(indexed, language, source, context, grammar, admit, mut table, mut refused)
             refusal[0] = refused.status.to_u64()
             refusal[1] = refused.detail
             if outcome == .Interrupted { return 2 }

@@ -26,19 +26,14 @@ needs { SyntaxWalkTree } {
     if label.id == 0 { return true }
     let statement = basic_statement(s, node)
     if statement.id == 0 { return true }
-    let text = item_trim_bytes(source[cpp_start(label)..cpp_end(label)])
-    let parsed = std.num.parse_u64(text) ?? 0
-    let number = if parsed <= std.u32.MAX.to_u64() { parsed.to_u32() } else { 0u32 }
+    let number = std.num.parse_u32(item_trim_bytes(source[cpp_start(label)..cpp_end(label)])) ?? 0
     let first = cpp_child(statement, 0)
     let kind = if first.id == 0 { "" } else { complexity_child_kind(first) }
     let comment = ""
     if kind == "comment" {
         let start = cpp_start(first)
         let end = cpp_end(first)
-        if end >= start + 3 && (source[start] | 32) == 'r' &&
-           (source[start + 1] | 32) == 'e' && (source[start + 2] | 32) == 'm' {
-            start += 3
-        }
+        if end >= start + 3 && std.bytes.eq_ignore_ascii_case(source, start, start + 3, "rem") { start += 3 }
         comment = item_trim_bytes(source[start..end])
     } else if s.dialect == 41 && kind == "def_fn_statement" {
         let ident = item_find_child(s, first, ["user_function"])
