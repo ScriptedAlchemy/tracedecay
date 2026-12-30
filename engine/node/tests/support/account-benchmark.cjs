@@ -1,8 +1,7 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { resolve } = require('node:path');
+const { native: { CodeEngine } } = require('./graph.cjs');
 
-const { CodeEngine } = require(resolve(process.env.TRACEDECAY_ENGINE_ADDON));
 const sources = [{ path: 'target.ts', source: 'export function target() { return 1; }' }];
 for (let i = 0; i < 96; i++) {
   sources.push({

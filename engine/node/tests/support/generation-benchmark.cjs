@@ -1,10 +1,6 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
-const { resolve } = require('node:path');
-
-const addon = process.env.TRACEDECAY_ENGINE_ADDON;
-assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
-const { CodeEngine } = require(resolve(addon));
+const { native: { CodeEngine } } = require('./graph.cjs');
 
 const files = Array.from({ length: 96 }, (_, i) => ({
   path: `src/u${i}.ts`,

@@ -1,7 +1,7 @@
 // A retained build must publish exactly what a build from nothing publishes.
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { edit, files, fixture, increment, open, retain } = require('./support/graph.cjs');
+const { Graph, edit, files, fixture, increment, open, retain } = require('./support/graph.cjs');
 
 const symbol = (facts, qualified) => {
   const rows = facts.symbols.filter(row => row.qualifiedName === qualified);
@@ -12,9 +12,7 @@ const symbol = (facts, qualified) => {
 /** The qualified names that `caller` calls, once for each call. */
 const calls = (facts, caller) => {
   const { id } = symbol(facts, caller);
-  const names = new Map(facts.symbols.map(row => [row.id, row.qualifiedName]));
-  return facts.relations.filter(row => row.kind === 'calls' && row.source === id)
-    .map(row => names.get(row.target)).sort();
+  return new Graph(facts).edges('calls').filter(row => row.source === id).map(row => row.to.qualifiedName).sort();
 };
 
 const unbound = (facts, caller, name) => {

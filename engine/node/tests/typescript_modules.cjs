@@ -2,7 +2,7 @@
 // options, barrels and builds (fixtures/typescript-monorepo).
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { covered, fixture, publish, tally } = require('./support/graph.cjs');
+const { fixture, importStatement, publish, tally } = require('./support/graph.cjs');
 
 /** How often each caller reaches `target` through an import. */
 const importers = (graph, target) => tally(graph.callers(target, 'name_resolved'));
@@ -288,9 +288,7 @@ test('an import is a row of its file and never a symbol', async t => {
   const graph = await publish(t, { 'src/a.ts': source, 'src/b.ts': 'import { run as execute } from "runner";\nexecute();\n' });
   const rows = graph.facts.imports.filter(row => row.path === 'src/a.ts');
   assert.deepEqual(rows.map(row => [row.specifier, row.importedName, row.startByte]), [['../models', 'Foo', 14], ['../models', 'Bar', 19]]);
-  for (const row of rows) {
-    assert.equal(covered(source, { startByte: row.statementStart, endByte: row.statementEnd }), source.split('\n')[0]);
-  }
+  for (const row of rows) assert.equal(importStatement(source, row), source.split('\n')[0]);
   // The bare call belongs to its module.
   assert.deepEqual(graph.facts.symbols.map(row => row.name).sort(), ['<module>', 'local']);
 });

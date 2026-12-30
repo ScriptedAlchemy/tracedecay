@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { resolve } = require('node:path');
 const test = require('node:test');
+const { addon } = require('./support/graph.cjs');
 
 // One process runs every kind of job, because the setting is read once. Each
 // job writes its name to the log before it starts.
@@ -35,7 +35,7 @@ const jobs = `
 `;
 
 function logged(setting) {
-  const env = { ...process.env, TRACEDECAY_ENGINE_ADDON: resolve(process.env.TRACEDECAY_ENGINE_ADDON) };
+  const env = { ...process.env, TRACEDECAY_ENGINE_ADDON: addon };
   delete env.TRACEDECAY_SPAN_TIMINGS;
   if (setting !== undefined) env.TRACEDECAY_SPAN_TIMINGS = setting;
   const child = spawnSync(process.execPath, ['-e', jobs], { env, encoding: 'utf8' });
