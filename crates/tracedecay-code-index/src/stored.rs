@@ -1,37 +1,47 @@
-//! Blood's form of the typed records. Blood keeps its own copy of every file
-//! and seals the generation, and Rust builds its tables from the sealed order
-//! until their readers have moved.
+//! Blood's form of the typed records. Blood indexes every file and seals the
+//! generation, and Rust builds its rows and tables from them until their
+//! readers have moved.
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::slice;
 use std::sync::Arc;
 
 use tracedecay_code_extraction::{
-    GoMethodSetRowV1, GoTypeTokenV1, GoTypeV1, ImportModuleKindV1, ImportNamespaceV1,
-    ImportReexportScopeV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
+    CallableArityV1, GoMethodSetRowV1, GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1,
+    ImportModuleKindV1, ImportNamespaceV1, ImportReexportScopeV1, TypeScriptReceiverV1,
+    TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{
-    EdgeAuthorityV1, EdgeKind, RelationEdgeKindV1, SourceSpan, SymbolOccurrenceId,
+    CanonicalRelationEdgeV1, ContentDigest, EdgeAuthorityV1, EdgeKind, FileOccurrenceId,
+    LanguageId, RelationEdgeKindV1, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
     UnmodeledImportShapeV1,
 };
 
 use crate::chunks::{
-    CodeIndexEdgeAbstentionReasonV1, CodeIndexGoMethodSetRowV1, CodeIndexImportEvidenceV1,
-    CodeIndexTypeScriptTypeRowV1, IndexedFileV1,
+    ChunkingFailureV1, CodeIndexCallableArityV1, CodeIndexEdgeAbstentionReasonV1,
+    CodeIndexEdgeAbstentionV1, CodeIndexGoMethodSetRowV1, CodeIndexImportEvidenceV1,
+    CodeIndexTypeScriptTypeRowV1, CodeIndexUnresolvedReferenceV1, IndexedFileV1,
 };
 use crate::extract::ParseOutcomeV1;
 use crate::lineage::{LineageSymbolRecordV1, SymbolOrderErrorV1};
-use crate::production::CodeIndexProductionErrorV1;
+use crate::production::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint};
 
 unsafe extern "C" {
-    fn td_store_file(
+    fn td_index_file(
         text: *const u8,
         text_len: usize,
         words: *const u64,
         words_len: usize,
-        bytes: *mut u64,
-        bytes_len: usize,
-    ) -> u64;
+        source: *const u8,
+        source_len: usize,
+        context: usize,
+        check: usize,
+        answer: *mut u64,
+        answer_len: usize,
+        rule: *mut u8,
+        rule_len: usize,
+    ) -> u32;
+    fn td_read_file(handle: u64, context: usize, read: usize) -> u32;
     fn td_release_file(handle: u64);
     fn td_order_symbols(
         files: *const u64,
@@ -172,20 +182,21 @@ fn authority_code(authority: EdgeAuthorityV1) -> u32 {
     authority as u32 + 1
 }
 
-/// The extraction tag of an observed relation.
-fn relation_tag(kind: EdgeKind) -> u64 {
-    match kind {
-        EdgeKind::Calls => 8,
-        EdgeKind::Extends => 17,
-        EdgeKind::Uses => 29,
-        EdgeKind::Implements => 30,
-        EdgeKind::Receives => 50,
-        EdgeKind::TypeOf => 99,
-        EdgeKind::Returns => 100,
-        EdgeKind::DerivesMacro => 101,
-        EdgeKind::Contains => 115,
-        EdgeKind::Annotates => 116,
-    }
+/// An observed relation from its extraction tag.
+fn observed_relation(tag: u64) -> Option<EdgeKind> {
+    Some(match tag {
+        8 => EdgeKind::Calls,
+        17 => EdgeKind::Extends,
+        29 => EdgeKind::Uses,
+        30 => EdgeKind::Implements,
+        50 => EdgeKind::Receives,
+        99 => EdgeKind::TypeOf,
+        100 => EdgeKind::Returns,
+        101 => EdgeKind::DerivesMacro,
+        115 => EdgeKind::Contains,
+        116 => EdgeKind::Annotates,
+        _ => return None,
+    })
 }
 
 /// Tables of one file hold fewer rows than its text has bytes.
@@ -193,230 +204,317 @@ fn ordinal(row: usize) -> u32 {
     u32::try_from(row).unwrap_or(u32::MAX)
 }
 
-/// The columns of one file in the order `read_file` takes them.
-#[derive(Default)]
-struct Rows {
-    text: Vec<u8>,
-    words: Vec<u64>,
+/// The columns of one file in the order `file_words` writes them. `None` means
+/// that they are not the columns of a file.
+struct Columns<'a> {
+    text: &'a str,
+    words: slice::Iter<'a, u64>,
 }
 
-impl Rows {
-    fn word(&mut self, value: impl Into<u64>) {
-        self.words.push(value.into());
+impl<'a> Columns<'a> {
+    fn word(&mut self) -> Option<u64> {
+        self.words.next().copied()
     }
 
-    fn text(&mut self, value: &str) {
-        self.word(self.text.len() as u64);
-        self.word(value.len() as u64);
-        self.text.extend_from_slice(value.as_bytes());
+    fn code(&mut self) -> Option<u32> {
+        self.word()?.try_into().ok()
     }
 
-    fn optional(&mut self, value: Option<&str>) {
-        match value {
-            Some(value) => self.text(value),
-            None => self.words.extend([u64::MAX, 0]),
+    fn flag(&mut self) -> Option<bool> {
+        Some(self.word()? != 0)
+    }
+
+    fn optional(&mut self) -> Option<Option<&'a str>> {
+        let (at, len) = (self.word()?, self.word()?);
+        if at == u64::MAX {
+            return Some(None);
         }
+        let range = usize::try_from(at).ok()?..usize::try_from(at.checked_add(len)?).ok()?;
+        Some(Some(self.text.get(range)?))
     }
 
-    fn span(&mut self, span: SourceSpan) {
-        self.words.extend([span.start_byte, span.end_byte]);
+    fn text(&mut self) -> Option<&'a str> {
+        self.optional()?
     }
 
-    fn table<T>(&mut self, rows: &[T], mut write: impl FnMut(&mut Self, &T)) {
-        self.word(rows.len() as u64);
-        for row in rows {
-            write(self, row);
-        }
+    fn span(&mut self) -> Option<SourceSpan> {
+        Some(SourceSpan {
+            start_byte: self.word()?,
+            end_byte: self.word()?,
+        })
     }
 
-    fn file(file: &IndexedFileV1) -> Self {
-        let symbol = |id: &SymbolOccurrenceId| {
-            let at = file.symbols.binary_search_by(|row| row.occurrence.cmp(id));
-            at.map_or(u32::MAX, ordinal)
+    fn table<T>(&mut self, mut read: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        (0..self.word()?).map(|_| read(self)).collect()
+    }
+
+    fn file(mut self, stored: Arc<StoredFile>) -> Option<IndexedFileV1> {
+        let logical_path = self.text()?.to_owned();
+        let file_occurrence_id = FileOccurrenceId::new(self.text()?).ok()?;
+        let content_digest = ContentDigest::new(self.text()?).ok()?;
+        let language = LanguageId::new(self.text()?).ok()?;
+        let (outcome, reason) = (self.word()?, self.text()?.to_owned());
+        let parse_outcome = match outcome {
+            1 => ParseOutcomeV1::NotRead { reason },
+            3 => ParseOutcomeV1::Complete,
+            4 => ParseOutcomeV1::Partial { reason },
+            _ => return None,
         };
-        let mut out = Self::default();
-        out.text(&file.logical_path);
-        out.text(file.file_occurrence_id.as_str());
-        out.text(file.content_digest.as_str());
-        out.text(file.language.as_str());
-        let (outcome, reason) = match &file.parse_outcome {
-            ParseOutcomeV1::Complete => (3_u64, ""),
-            ParseOutcomeV1::Partial { reason } => (4, reason.as_str()),
-            ParseOutcomeV1::NotRead { reason } => (1, reason.as_str()),
+        let truncated = self.flag()?;
+        let symbols = self.table(|row| row.symbol().map(Arc::new))?;
+        let occurrence = |ordinal: u32| Some(symbols.get(ordinal as usize)?.occurrence.clone());
+        let edges = self.table(|row| {
+            Some(CanonicalRelationEdgeV1 {
+                from_occurrence: occurrence(row.code()?)?,
+                to_occurrence: occurrence(row.code()?)?,
+                kind: relation(row.word()?)?,
+                authority: *AUTHORITIES.get((row.word()? as usize).checked_sub(1)?)?,
+                evidence_span: row.span()?,
+            })
+        })?;
+        let edge_abstentions = self.table(|row| {
+            Some(CodeIndexEdgeAbstentionV1 {
+                source_node_id: row.text()?.to_owned(),
+                target_node_id: row.text()?.to_owned(),
+                kind: observed_relation(row.word()?)?,
+                reason: if row.flag()? {
+                    CodeIndexEdgeAbstentionReasonV1::UnsupportedRelationKind
+                } else {
+                    CodeIndexEdgeAbstentionReasonV1::MissingSymbolEndpoint
+                },
+            })
+        })?;
+        let imports = self.table(|row| row.import(&logical_path))?;
+        let unresolved_references = self.table(|row| {
+            Some(CodeIndexUnresolvedReferenceV1 {
+                from_occurrence: occurrence(row.code()?)?,
+                reference_name: row.text()?.to_owned(),
+                kind: relation(row.word()?)?,
+                evidence_span: row.span()?,
+                unmodeled_import: match row.word()? {
+                    0 => None,
+                    1 => Some(UnmodeledImportShapeV1::BlockGlob),
+                    _ => Some(UnmodeledImportShapeV1::InlineModuleGlob),
+                },
+                argument_count: Some(row.word()?)
+                    .filter(|&count| count != u64::MAX)
+                    .map(|count| count as u32),
+                ambiguous_local: row.flag()?,
+            })
+        })?;
+        let callable_arities = self.table(|row| {
+            Some(CodeIndexCallableArityV1 {
+                occurrence: occurrence(row.code()?)?,
+                arity: CallableArityV1 {
+                    parameters: row.code()?,
+                    variadic: row.flag()?,
+                },
+            })
+        })?;
+        let methods = self.table(|row| Some((occurrence(row.code()?)?, GoColumns::read(row)?)))?;
+        let tokens = self.table(Self::code)?;
+        let go_method_sets = methods
+            .into_iter()
+            .map(|(occurrence, row)| {
+                Some(CodeIndexGoMethodSetRowV1 {
+                    occurrence,
+                    span: row.span,
+                    row: row.method(&tokens)?,
+                })
+            })
+            .collect::<Option<_>>()?;
+        let typescript_types = self.table(|row| {
+            Some(CodeIndexTypeScriptTypeRowV1 {
+                occurrence: occurrence(row.code()?)?,
+                row: row.typescript_type()?,
+            })
+        })?;
+        self.words.as_slice().is_empty().then_some(IndexedFileV1 {
+            logical_path,
+            file_occurrence_id,
+            content_digest,
+            language,
+            parse_outcome,
+            truncated,
+            symbols,
+            edges,
+            edge_abstentions,
+            imports,
+            unresolved_references,
+            callable_arities,
+            go_method_sets,
+            typescript_types,
+            stored,
+        })
+    }
+
+    fn symbol(&mut self) -> Option<LineageSymbolRecordV1> {
+        Some(LineageSymbolRecordV1 {
+            occurrence: SymbolOccurrenceId::new(self.text()?).ok()?,
+            identity: SymbolIdentityDigest::new(self.text()?).ok()?,
+            qualified_name: self.text()?.to_owned(),
+            simple_name: self.text()?.to_owned(),
+            kind: self.text()?.to_owned(),
+            visibility: self.text()?.to_owned(),
+            signature: self.optional()?.map(str::to_owned),
+            line_span: self.code()?,
+            start_line: self.code()?,
+            is_async: self.flag()?,
+            span: self.span()?,
+        })
+    }
+
+    fn import(&mut self, path: &str) -> Option<CodeIndexImportEvidenceV1> {
+        let module_specifier = self.text()?.to_owned();
+        let imported_name = self.optional()?.map(str::to_owned);
+        let local_name = self.optional()?.map(str::to_owned);
+        let scope = self.text()?;
+        let reexport_scope = match self.word()? {
+            0 => None,
+            2 => Some(ImportReexportScopeV1::Crate),
+            3 => Some(ImportReexportScopeV1::Super),
+            4 => Some(ImportReexportScopeV1::SelfModule),
+            5 => Some(ImportReexportScopeV1::Module(scope.to_owned())),
+            _ => return None,
         };
-        out.word(outcome);
-        out.text(reason);
-        out.word(file.truncated);
-        out.table(&file.symbols, |out, row| out.symbol(row));
-        out.table(&file.edges, |out, row| {
-            out.word(symbol(&row.from_occurrence));
-            out.word(symbol(&row.to_occurrence));
-            out.word(relation_bit(row.kind));
-            out.word(authority_code(row.authority));
-            out.span(row.evidence_span);
-        });
-        out.table(&file.edge_abstentions, |out, row| {
-            out.text(&row.source_node_id);
-            out.text(&row.target_node_id);
-            out.word(relation_tag(row.kind));
-            out.word(row.reason == CodeIndexEdgeAbstentionReasonV1::UnsupportedRelationKind);
-        });
-        out.table(&file.imports, Self::import);
-        out.table(&file.unresolved_references, |out, row| {
-            out.word(symbol(&row.from_occurrence));
-            out.text(&row.reference_name);
-            out.word(relation_bit(row.kind));
-            out.span(row.evidence_span);
-            out.word(match row.unmodeled_import {
-                None => 0_u64,
-                Some(UnmodeledImportShapeV1::BlockGlob) => 1,
-                Some(UnmodeledImportShapeV1::InlineModuleGlob) => 2,
-            });
-            out.word(row.argument_count.map_or(u64::MAX, u64::from));
-            out.word(row.ambiguous_local);
-        });
-        out.table(&file.callable_arities, |out, row| {
-            out.word(symbol(&row.occurrence));
-            out.word(row.arity.parameters);
-            out.word(row.arity.variadic);
-        });
-        let mut tokens = Vec::new();
-        out.table(&file.go_method_sets, |out, row| {
-            out.word(symbol(&row.occurrence));
-            out.go_method(row, &mut tokens);
-        });
-        out.table(&tokens, |out, &token| out.word(token));
-        out.table(&file.typescript_types, |out, row| {
-            out.word(symbol(&row.occurrence));
-            out.typescript_type(row);
-        });
-        out
-    }
-
-    fn symbol(&mut self, row: &LineageSymbolRecordV1) {
-        self.text(row.occurrence.as_str());
-        self.text(row.identity.as_str());
-        self.text(&row.qualified_name);
-        self.text(&row.simple_name);
-        self.text(&row.kind);
-        self.text(&row.visibility);
-        self.optional(row.signature.as_deref());
-        self.word(row.line_span);
-        self.word(row.start_line);
-        self.word(row.is_async);
-        self.span(row.span);
-    }
-
-    fn import(&mut self, row: &CodeIndexImportEvidenceV1) {
-        self.text(&row.module_specifier);
-        self.optional(row.imported_name.as_deref());
-        self.optional(row.local_name.as_deref());
-        let (scope, restriction) = match &row.reexport_scope {
-            None => ("", 0_u64),
-            Some(ImportReexportScopeV1::Crate) => ("", 2),
-            Some(ImportReexportScopeV1::Super) => ("", 3),
-            Some(ImportReexportScopeV1::SelfModule) => ("", 4),
-            Some(ImportReexportScopeV1::Module(scope)) => (scope.as_str(), 5),
+        let namespace = match self.word()? {
+            0 => ImportNamespaceV1::Value,
+            1 => ImportNamespaceV1::Type,
+            2 => ImportNamespaceV1::SideEffect,
+            _ => return None,
         };
-        self.text(scope);
-        self.word(restriction);
-        self.word(match row.namespace {
-            ImportNamespaceV1::Value => 0_u64,
-            ImportNamespaceV1::Type => 1,
-            ImportNamespaceV1::SideEffect => 2,
-        });
-        self.word(row.is_public);
-        self.word(row.is_glob);
-        self.word(row.module_kind == ImportModuleKindV1::ProjectRelative);
-        self.span(row.span);
-    }
-
-    fn go_method(&mut self, row: &CodeIndexGoMethodSetRowV1, tokens: &mut Vec<u32>) {
-        let embedded = |ty| (slice::from_ref(ty), &[][..]);
-        let (kind, generic, name, receiver, (params, results)): (u64, bool, &str, &str, _) =
-            match &row.row {
-                GoMethodSetRowV1::Field { name } => (90, false, name, "", Default::default()),
-                GoMethodSetRowV1::NamedType => (91, false, "", "", Default::default()),
-                GoMethodSetRowV1::EmptyInterface => (92, false, "", "", Default::default()),
-                GoMethodSetRowV1::GenericInterface => (93, false, "", "", Default::default()),
-                GoMethodSetRowV1::Receiver {
-                    type_name,
-                    method,
-                    generic,
-                } => {
-                    let types = (&method.params[..], &method.results[..]);
-                    (94, *generic, &method.name, type_name, types)
-                }
-                GoMethodSetRowV1::InterfaceMethod { method } => {
-                    let types = (&method.params[..], &method.results[..]);
-                    (95, false, &method.name, "", types)
-                }
-                GoMethodSetRowV1::Promotes { embedded: ty } => (96, false, "", "", embedded(ty)),
-                GoMethodSetRowV1::Embeds { embedded: ty } => (97, false, "", "", embedded(ty)),
-            };
-        self.span(row.span);
-        self.word(kind);
-        self.word(generic);
-        self.word(params.len() as u64);
-        self.text(name);
-        self.text(receiver);
-        let first = tokens.len() as u64;
-        let mut signature = String::new();
-        for ty in params.iter().chain(results) {
-            go_type(ty, &mut signature, tokens);
-        }
-        self.text(&signature);
-        self.word(first);
-        self.word(tokens.len() as u64);
-    }
-
-    fn typescript_type(&mut self, row: &CodeIndexTypeScriptTypeRowV1) {
-        let none = SourceSpan {
-            start_byte: 0,
-            end_byte: 0,
-        };
-        let (kind, flag, name, imported, span): (u64, bool, &str, &str, _) = match &row.row {
-            TypeScriptTypeRowV1::InstanceMethod => (109, false, "", "", none),
-            TypeScriptTypeRowV1::CallableReturn { name, promise } => {
-                (110, *promise, name, "", none)
-            }
-            TypeScriptTypeRowV1::ReceiverCall { span, receiver } => match receiver {
-                TypeScriptReceiverV1::Named { name, constructor } => {
-                    (111, *constructor, name, "", *span)
-                }
-                TypeScriptReceiverV1::AwaitedFactory { name } => (112, false, name, "", *span),
-                TypeScriptReceiverV1::ModuleExport {
-                    module_specifier,
-                    imported_name,
-                } => (113, false, module_specifier, imported_name, *span),
+        Some(CodeIndexImportEvidenceV1 {
+            logical_path: path.to_owned(),
+            module_specifier,
+            imported_name,
+            local_name,
+            is_public: self.flag()?,
+            reexport_scope,
+            is_glob: self.flag()?,
+            namespace,
+            module_kind: if self.flag()? {
+                ImportModuleKindV1::ProjectRelative
+            } else {
+                ImportModuleKindV1::BareModule
             },
+            span: self.span()?,
+        })
+    }
+
+    fn typescript_type(&mut self) -> Option<TypeScriptTypeRowV1> {
+        let (kind, flag) = (self.word()?, self.flag()?);
+        let (name, imported) = (self.text()?.to_owned(), self.text()?.to_owned());
+        let span = self.span()?;
+        let receiver = match kind {
+            109 => return Some(TypeScriptTypeRowV1::InstanceMethod),
+            110 => {
+                return Some(TypeScriptTypeRowV1::CallableReturn {
+                    name,
+                    promise: flag,
+                });
+            }
+            111 => TypeScriptReceiverV1::Named {
+                name,
+                constructor: flag,
+            },
+            112 => TypeScriptReceiverV1::AwaitedFactory { name },
+            113 => TypeScriptReceiverV1::ModuleExport {
+                module_specifier: name,
+                imported_name: imported,
+            },
+            _ => return None,
         };
-        self.word(kind);
-        self.word(flag);
-        self.text(name);
-        self.text(imported);
-        self.span(span);
+        Some(TypeScriptTypeRowV1::ReceiverCall { span, receiver })
     }
 }
 
-/// A kind, the end of a package name and the end of each token, then a zero
-/// row that closes the type.
-fn go_type(ty: &GoTypeV1, signature: &mut String, tokens: &mut Vec<u32>) {
-    for token in ty {
-        let (kind, middle) = match token {
-            GoTypeTokenV1::Text(text) => (1, (text, None)),
-            GoTypeTokenV1::Local(text) => (2, (text, None)),
-            GoTypeTokenV1::Qualified { package, name } => (3, (package, Some(name))),
-        };
-        signature.push_str(middle.0);
-        let split = middle.1.map_or(0, |name| {
-            let split = ordinal(signature.len());
-            signature.push_str(name);
-            split
-        });
-        tokens.extend([kind, split, ordinal(signature.len())]);
+fn relation(bit: u64) -> Option<RelationEdgeKindV1> {
+    RELATIONS.get(bit.trailing_zeros() as usize).copied()
+}
+
+/// The columns of one Go row. Its types follow in the file's token table.
+struct GoColumns<'a> {
+    span: SourceSpan,
+    kind: u64,
+    generic: bool,
+    parameters: usize,
+    name: &'a str,
+    receiver: &'a str,
+    signature: &'a str,
+    tokens: std::ops::Range<usize>,
+}
+
+impl<'a> GoColumns<'a> {
+    fn read(row: &mut Columns<'a>) -> Option<Self> {
+        Some(Self {
+            span: row.span()?,
+            kind: row.word()?,
+            generic: row.flag()?,
+            parameters: row.word()? as usize,
+            name: row.text()?,
+            receiver: row.text()?,
+            signature: row.text()?,
+            tokens: row.word()? as usize..row.word()? as usize,
+        })
     }
-    tokens.extend([0, 0, ordinal(signature.len())]);
+
+    fn method(self, tokens: &[u32]) -> Option<GoMethodSetRowV1> {
+        let name = || self.name.to_owned();
+        let mut types = self.types(tokens.get(self.tokens.clone())?)?;
+        Some(match self.kind {
+            90 => GoMethodSetRowV1::Field { name: name() },
+            91 => GoMethodSetRowV1::NamedType,
+            92 => GoMethodSetRowV1::EmptyInterface,
+            93 => GoMethodSetRowV1::GenericInterface,
+            94 | 95 => {
+                let results = types.split_off(self.parameters.min(types.len()));
+                let method = GoMethodSignatureV1 {
+                    name: name(),
+                    params: types,
+                    results,
+                };
+                if self.kind == 95 {
+                    GoMethodSetRowV1::InterfaceMethod { method }
+                } else {
+                    GoMethodSetRowV1::Receiver {
+                        type_name: self.receiver.to_owned(),
+                        method,
+                        generic: self.generic,
+                    }
+                }
+            }
+            96 => GoMethodSetRowV1::Promotes {
+                embedded: types.pop()?,
+            },
+            97 => GoMethodSetRowV1::Embeds {
+                embedded: types.pop()?,
+            },
+            _ => return None,
+        })
+    }
+
+    /// A kind, the end of a package name and the end of each token, then a zero
+    /// row that closes the type.
+    fn types(&self, tokens: &[u32]) -> Option<Vec<GoTypeV1>> {
+        let mut types = Vec::new();
+        let mut open = GoTypeV1::new();
+        let mut start = 0;
+        for &[kind, middle, end] in tokens.as_chunks::<3>().0 {
+            let (middle, end) = (middle as usize, end as usize);
+            let text = |from: usize, to: usize| Some(self.signature.get(from..to)?.to_owned());
+            match kind {
+                0 => types.push(std::mem::take(&mut open)),
+                1 => open.push(GoTypeTokenV1::Text(text(start, end)?)),
+                2 => open.push(GoTypeTokenV1::Local(text(start, end)?)),
+                _ => open.push(GoTypeTokenV1::Qualified {
+                    package: text(start, middle)?,
+                    name: text(middle, end)?,
+                }),
+            }
+            start = end;
+        }
+        Some(types)
+    }
 }
 
 /// Blood's copy of one indexed file. Every generation that keeps the file
@@ -428,33 +526,108 @@ pub struct StoredFile {
 }
 
 impl StoredFile {
-    pub(crate) fn new(file: &IndexedFileV1) -> Result<Arc<Self>, String> {
-        let rows = Rows::file(file);
-        let mut bytes = 0;
-        // SAFETY: Blood copies the borrowed text and words during this call.
-        let (handle, trap) = unsafe {
-            let handle = td_store_file(
-                rows.text.as_ptr(),
-                rows.text.len(),
-                rows.words.as_ptr(),
-                rows.words.len(),
-                &mut bytes,
-                1,
-            );
-            (handle, blood_last_trap_code())
+    /// Index one file from the words that `chunks::facts` writes. `source` is
+    /// what the parser read.
+    pub(crate) fn index(
+        text: &[u8],
+        words: &[u64],
+        source: &str,
+        control: &dyn CodeIndexExecutionControlV1,
+    ) -> Result<Arc<Self>, CodeIndexProductionErrorV1> {
+        let mut checking = Checking {
+            control,
+            failure: None,
         };
-        if handle == 0 || trap != 0 {
-            return Err(format!("Blood could not store a file (trap {trap})"));
+        let mut answer = [0; 2];
+        let mut rule = [0; 64];
+        // SAFETY: Blood borrows every slice and the checking context for this
+        // synchronous call alone, and the outputs are disjoint.
+        let (status, trap) = unsafe {
+            let status = td_index_file(
+                text.as_ptr(),
+                text.len(),
+                words.as_ptr(),
+                words.len(),
+                source.as_ptr(),
+                source.len(),
+                std::ptr::from_mut(&mut checking) as usize,
+                check as *const () as usize,
+                answer.as_mut_ptr(),
+                answer.len(),
+                rule.as_mut_ptr(),
+                rule.len(),
+            );
+            (status, blood_last_trap_code())
+        };
+        let [handle, bytes] = answer;
+        match (status, trap, checking.failure) {
+            (_, _, Some(failure)) => Err(failure),
+            (1, 0, None) => Ok(Arc::new(Self {
+                handle,
+                bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
+            })),
+            (3, 0, None) => {
+                let rule = &rule[..rule.len().min(handle as usize)];
+                let rule = String::from_utf8_lossy(rule).into_owned();
+                Err(ChunkingFailureV1::Refused(rule).into())
+            }
+            _ => Err(ChunkingFailureV1::Contract(format!(
+                "Blood could not index a file (status {status}, trap {trap})"
+            ))
+            .into()),
         }
-        Ok(Arc::new(Self {
-            handle,
-            bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
-        }))
+    }
+
+    /// The typed rows of this file.
+    pub(crate) fn rows(self: Arc<Self>) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
+        let handle = self.handle;
+        let mut reading = Reading {
+            read: Some(|text: &[u8], words: &[u64]| {
+                Columns {
+                    text: std::str::from_utf8(text).ok()?,
+                    words: words.iter(),
+                }
+                .file(self)
+            }),
+            result: None,
+        };
+        // SAFETY: the reading outlives this synchronous call, and `lend_file`
+        // has the types it was built from.
+        let (status, trap) = unsafe {
+            let status = td_read_file(
+                handle,
+                std::ptr::from_mut(&mut reading) as usize,
+                lend_file_fn(&reading),
+            );
+            (status, blood_last_trap_code())
+        };
+        match reading.result {
+            Some(Ok(Some(file))) if (status, trap) == (1, 0) => Ok(file),
+            Some(Err(panic)) => resume_unwind(panic),
+            _ => Err(ChunkingFailureV1::Contract(format!(
+                "Blood could not read a file (status {status}, trap {trap})"
+            ))
+            .into()),
+        }
     }
 
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }
+}
+
+struct Checking<'a> {
+    control: &'a dyn CodeIndexExecutionControlV1,
+    failure: Option<CodeIndexProductionErrorV1>,
+}
+
+unsafe extern "C" fn check(context: usize) -> u32 {
+    // SAFETY: Blood serializes these calls over the exclusively lent context.
+    let checking = unsafe { &mut *(context as *mut Checking<'_>) };
+    checking.failure = catch_unwind(AssertUnwindSafe(|| checkpoint(checking.control)))
+        .unwrap_or_else(|_| Err(ChunkingFailureV1::Contract("file check panicked".into()).into()))
+        .err();
+    u32::from(checking.failure.is_none())
 }
 
 /// The file handles for a step that runs before the generation is sealed.
@@ -607,6 +780,44 @@ struct Reading<F, R> {
     result: Option<std::thread::Result<R>>,
 }
 
+/// The rows that Blood lends for one callback.
+unsafe fn lent<'a, T>(rows: *const T, len: usize) -> &'a [T] {
+    if len == 0 {
+        return &[];
+    }
+    // SAFETY: Blood lends initialized rows until the callback returns.
+    unsafe { slice::from_raw_parts(rows, len) }
+}
+
+fn lend_file_fn<F: FnOnce(&[u8], &[u64]) -> R, R>(_: &Reading<F, R>) -> usize {
+    lend_file::<F, R> as *const () as usize
+}
+
+unsafe extern "C" fn lend_file<F: FnOnce(&[u8], &[u64]) -> R, R>(
+    context: usize,
+    text: *const u8,
+    text_len: usize,
+    words: *const u64,
+    words_len: usize,
+) -> u32 {
+    // SAFETY: `rows` lends its exclusive reading for this one callback, and no
+    // column outlives it.
+    let (reading, text, words) = unsafe {
+        (
+            &mut *(context as *mut Reading<F, R>),
+            lent(text, text_len),
+            lent(words, words_len),
+        )
+    };
+    let Some(read) = reading.read.take() else {
+        return 0;
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| read(text, words)));
+    let status = u32::from(result.is_ok());
+    reading.result = Some(result);
+    status
+}
+
 fn lend_fn<F: FnOnce(&SealedTables<'_>) -> R, R>(_: &Reading<F, R>) -> usize {
     lend::<F, R> as *const () as usize
 }
@@ -618,21 +829,14 @@ unsafe extern "C" fn lend<F: FnOnce(&SealedTables<'_>) -> R, R>(
     imports: *const FileRow,
     imports_len: usize,
 ) -> u32 {
-    unsafe fn rows<'a, T>(rows: *const T, len: usize) -> &'a [T] {
-        if len == 0 {
-            return &[];
-        }
-        // SAFETY: Blood lends initialized rows until this callback returns.
-        unsafe { slice::from_raw_parts(rows, len) }
-    }
     // SAFETY: `read` lends its exclusive reading for this one callback, and
     // no table outlives it.
     let (reading, tables) = unsafe {
         (
             &mut *(context as *mut Reading<F, R>),
             SealedTables {
-                edges: rows(edges, edges_len),
-                imports: rows(imports, imports_len),
+                edges: lent(edges, edges_len),
+                imports: lent(imports, imports_len),
             },
         )
     };

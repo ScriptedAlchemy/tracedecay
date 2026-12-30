@@ -1,11 +1,5 @@
 namespace engine
 
-@derive(Copy)
-priv struct LocalTarget {
-    group: u64
-    flags: u64
-}
-
 priv const LOCAL_RUST: u32 = 1
 priv const LOCAL_JAVA: u32 = 2
 priv const LOCAL_SWIFT: u32 = 3
@@ -19,7 +13,6 @@ priv const LOCAL_LEADING_DOT: u32 = 4
 priv const LOCAL_FUNCTION_IMPORT: u32 = 8
 priv const LOCAL_VALUE_IMPORT: u32 = 16
 priv const LOCAL_NAMED_IMPORT: u32 = 32
-priv const LOCAL_FACTS: u32 = 63
 
 priv const TARGET_COMPATIBLE: u64 = 1
 priv const TARGET_MODULE_CONSTANT: u64 = 2
@@ -30,7 +23,6 @@ priv const TARGET_ARITY_MISMATCH: u64 = 32
 priv const TARGET_FUNCTION: u64 = 64
 priv const TARGET_TEST_SIGNATURE: u64 = 128
 priv const TARGET_ENCLOSING_SCOPE: u64 = 256
-priv const TARGET_FLAGS: u64 = 511
 
 priv fn eligible_local_target(language: u32, facts: u32, flags: u64) -> bool {
     let call = facts & LOCAL_CALL != 0
@@ -55,144 +47,111 @@ priv fn eligible_local_target(language: u32, facts: u32, flags: u64) -> bool {
     true
 }
 
-priv fn local_targets(language: u32, facts: u32, targets: [LocalTarget], mut keep: [u8]) -> u32 {
-    if language > LOCAL_GO_OR_PHP || facts & LOCAL_FACTS != facts || keep.len() != targets.len() {
-        return 0
-    }
-    for target in targets {
-        if target.flags & TARGET_FLAGS != target.flags { return 0 }
-    }
-
-    let first = targets.len()
-    let ambiguous = false
-    for i in 0..targets.len() {
-        let target = targets[i]
-        let eligible = eligible_local_target(language, facts, target.flags)
-        keep[i] = if eligible { 1 } else { 0 }
-        if !eligible { continue }
-        if first == targets.len() {
-            first = i
-        } else if language != LOCAL_RUST || target.group != targets[first].group {
-            // Rust cfg variants with the same qualified name and kind bind together.
-            ambiguous = true
-            break
-        }
-    }
-    if first == targets.len() { return 1 }
-    // A Swift member token cannot prove a same-named free function.
-    let swift_member = language == LOCAL_SWIFT && facts & LOCAL_CALL != 0 &&
-        facts & LOCAL_LEADING_DOT != 0 && targets[first].flags & TARGET_FUNCTION != 0
-    if !ambiguous && !swift_member { return 3 }
-
-    for i in 0..keep.len() { keep[i] = 0 }
-    // Java resolves overloads later using its own rules.
-    if language == LOCAL_JAVA { 1 } else { 2 }
-}
-
+// The names that the file imports for itself, as LOCAL_*_IMPORT facts for
+// TypeScript and with the span of each binding for Python.
 priv struct FileImports {
-    names: Set<str>
+    names: Map<str, u32>
     python: Map<str, Vec<ModuleSpan>>
-    typescript: Map<str, u32>
 }
 
-priv fn file_imports(language: u32, imports: [FileImport]) -> FileImports {
-    let names = Set.new<str>()
-    let python = Map.new<str, Vec<ModuleSpan>>()
-    let typescript = Map.new<str, u32>()
-    for binding in imports {
-        names.insert(binding.name.clone())
+priv fn file_imports(language: u32, words: str, imports: [ItemImportFact]) -> FileImports {
+    let found = FileImports { names: Map.new(), python: Map.new() }
+    for row in imports {
+        // A glob and a side effect bind no name.
+        if row.public != 0 || row.glob != 0 || row.namespace_id == 2 { continue }
+        let name: view str = fact_word(words, row.local)
+        let facts = found.names.lookup_str(name) ?? 0
+        facts |= if row.namespace_id == 0 { LOCAL_NAMED_IMPORT | LOCAL_VALUE_IMPORT } else { LOCAL_NAMED_IMPORT }
+        found.names.insert_str_view(name, facts)
         if language == LOCAL_PYTHON {
-            let existing = python.remove(binding.name)
-            let spans = match move existing {
-                .Some(previous) => previous,
-                .None => Vec.new<ModuleSpan>(),
-            }
-            spans.push(ModuleSpan { start: binding.start, end: binding.end })
-            python.insert(binding.name.clone(), move spans)
-        } else if language == LOCAL_TYPESCRIPT && binding.space != 0 {
-            let facts = typescript.lookup_str(binding.name) ?? 0
-            facts |= LOCAL_NAMED_IMPORT
-            if binding.space == 1 { facts |= LOCAL_VALUE_IMPORT }
-            typescript.insert(binding.name.clone(), facts)
+            found.python.push_entry(name.to_owned(), ModuleSpan { start: row.start.to_u64(), end: row.end.to_u64() })
         }
     }
-    FileImports { names: move names, python: move python, typescript: move typescript }
+    found
 }
 
 priv fn local_reference_facts(language: u32, reference: FileRef, caller: FileSymbol,
                               leading_dot: bool, imports: FileImports) -> u32 {
     let facts = 0u32
-    if reference.kind == REFERENCE_CALL { facts |= LOCAL_CALL }
+    if reference.kind == RELATION_CALLS { facts |= LOCAL_CALL }
     if leading_dot { facts |= LOCAL_LEADING_DOT }
     if !reference.name.contains(".") && !reference.name.contains(":") { facts |= LOCAL_BARE_NAME }
     if language == LOCAL_TYPESCRIPT && !reference.name.contains("::") {
-        facts |= (imports.typescript.lookup_str(reference.name) ?? 0)
-    } else if language == LOCAL_PYTHON && caller.kind != "file" &&
-              imports.python.get_view_str(reference.name) is .Some(spans) {
-        for span in spans {
-            if caller.start <= span.start && span.end <= caller.end {
-                facts |= LOCAL_FUNCTION_IMPORT
-                break
-            }
-        }
+        facts |= (imports.names.lookup_str(reference.name) ?? 0)
+    } else if language == LOCAL_PYTHON && imports.python.get_view_str(reference.name) is .Some(spans) &&
+              spans.any({ span => caller.start <= span.start && span.end <= caller.end }) {
+        facts |= LOCAL_FUNCTION_IMPORT
     }
     facts
 }
 
-priv fn local_enclosing_scope(scope: FileSymbol, caller: FileSymbol) -> bool {
-    match scope.kind {
-        "function" | "method" | "constructor" | "arrow_function" =>
-            scope.start <= caller.start && caller.end <= scope.end,
-        _ => false,
+// What a declaration is as a target, whatever refers to it. A module constant
+// is qualified by the file's path and its own name alone.
+priv fn symbol_flags(language: u32, kind: u32, qualified: str, signature: str) -> u64 {
+    match kind {
+        IT_METHOD | IT_STRUCT_METHOD | IT_ABSTRACT_METHOD | IT_CONSTRUCTOR => TARGET_METHOD,
+        IT_STRUCT => TARGET_STRUCT,
+        IT_FUNCTION if language == LOCAL_TYPESCRIPT && ts_test_signature(signature) == 1 =>
+            TARGET_FUNCTION | TARGET_TEST_SIGNATURE,
+        IT_FUNCTION => TARGET_FUNCTION,
+        IT_CONST if qualified.count("::") == 1 => TARGET_MODULE_CONSTANT,
+        _ => 0,
     }
+}
+
+priv fn local_enclosing_scope(scope: FileSymbol, caller: FileSymbol) -> bool {
+    (scope.kind is IT_FUNCTION | IT_METHOD | IT_CONSTRUCTOR | IT_ARROW_FUNCTION) &&
+        scope.start <= caller.start && caller.end <= scope.end
 }
 
 priv fn local_target_flags(language: u32, reference: FileRef, target: FileSymbol,
                            symbols: [FileSymbol], caller: FileSymbol) -> u64 {
-    let flags = match target.kind {
-        "method" | "struct_method" | "abstract_method" | "constructor" => TARGET_METHOD,
-        "struct" => TARGET_STRUCT,
-        "function" => TARGET_FUNCTION,
-        _ => 0u64,
-    }
-    if target.compatible & (1u64 << reference.kind) != 0 { flags |= TARGET_COMPATIBLE }
-    if target.arity != std.u64.MAX { flags |= TARGET_HAS_ARITY }
+    let flags = target.flags
+    if target.relations & reference.kind != 0 { flags |= TARGET_COMPATIBLE }
+    if target.arity.is_some() { flags |= TARGET_HAS_ARITY }
     if language == LOCAL_TYPESCRIPT {
-        if target.constant { flags |= TARGET_MODULE_CONSTANT }
-        if flags & TARGET_FUNCTION != 0 && ts_test_signature(target.signature) == 1 {
-            flags |= TARGET_TEST_SIGNATURE
-        }
-        if target.parent < symbols.len() && local_enclosing_scope(symbols[target.parent], caller) {
+        if target.parent is .Some(parent) && local_enclosing_scope(symbols[parent.to_u64()], caller) {
             flags |= TARGET_ENCLOSING_SCOPE
         }
-    } else if language == LOCAL_JAVA && reference.arguments != std.u64.MAX && target.arity != std.u64.MAX {
-        let accepts = accepts_arguments(target.arity, target.variadic, reference.arguments)
-        if !accepts { flags |= TARGET_ARITY_MISMATCH }
+    } else if language == LOCAL_JAVA && reference.arguments is .Some(arguments) && target.arity is .Some(arity) &&
+              !accepts_arguments(arity.to_u64(), target.variadic, arguments.to_u64()) {
+        flags |= TARGET_ARITY_MISMATCH
     }
     flags
 }
 
-priv struct FileSelection {
-    targets: Vec<LocalTarget>
-    keep: Vec<u8>
+@derive(Copy, Eq)
+priv enum LocalChoice {
+    // Nothing in the file can be meant.
+    Missing
+    // The file cannot tell its candidates apart.
+    Ambiguous
+    Bound
 }
 
-priv fn file_selection() -> FileSelection {
-    FileSelection { targets: Vec.new(), keep: Vec.new() }
-}
-
-priv fn file_select(language: u32, symbols: [FileSymbol], groups: [u64], candidates: [u64],
-                    from: u64, reference: FileRef, leading_dot: bool, imports: FileImports,
-                    mut scratch: FileSelection) -> u32 {
-    scratch.targets.clear()
-    scratch.keep.clear()
-    if reference.kind > 9 || from >= symbols.len() || groups.len() != symbols.len() { return 0 }
-    let facts = local_reference_facts(language, reference, symbols[from], leading_dot, imports)
-    for index in candidates {
-        if index >= symbols.len() { return 0 }
-        let flags = local_target_flags(language, reference, symbols[index], symbols, symbols[from])
-        scratch.targets.push(LocalTarget { group: groups[index], flags })
-        scratch.keep.push(0)
+// Choose what a reference binds in its own file. `chosen` receives the targets
+// when they are bound.
+priv fn file_select(language: u32, symbols: [FileSymbol], candidates: [u32], reference: FileRef, leading_dot: bool,
+                    imports: FileImports, mut chosen: Vec<u32>) -> LocalChoice {
+    chosen.clear()
+    let caller = symbols[reference.caller.to_u64()]
+    let facts = local_reference_facts(language, reference, caller, leading_dot, imports)
+    for row in candidates {
+        let target = symbols[row.to_u64()]
+        let flags = local_target_flags(language, reference, target, symbols, caller)
+        if !eligible_local_target(language, facts, flags) { continue }
+        // Rust cfg variants with the same qualified name and kind bind together.
+        if !chosen.is_empty() && (language != LOCAL_RUST || target.group != symbols[chosen[0].to_u64()].group) {
+            // Java resolves overloads later using its own rules.
+            return if language == LOCAL_JAVA { .Missing } else { .Ambiguous }
+        }
+        chosen.push(row)
     }
-    local_targets(language, facts, scratch.targets, mut scratch.keep)
+    if chosen.is_empty() { return .Missing }
+    // A Swift member token cannot prove a same-named free function.
+    let member = facts & (LOCAL_CALL | LOCAL_LEADING_DOT) == LOCAL_CALL | LOCAL_LEADING_DOT
+    if language == LOCAL_SWIFT && member && symbols[chosen[0].to_u64()].flags & TARGET_FUNCTION != 0 {
+        return .Ambiguous
+    }
+    .Bound
 }
