@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -164,16 +164,22 @@ test.skipIf(!process.env.T3_ROOT)('a killed server resumes without repeating fin
   await f.host.run(f.host.createProject, f.host.infrastructure);
   const leftovers = Array.from({ length: 100 }, (_, index) => index + 1);
   seed(f, leftovers.map(revision => ({ revision })), 100);
-  const child = spawn(process.execPath,
-    [join(import.meta.dirname, '../leftoverAnswersChild.mjs'), projectId, dirname(f.host.workspaceRoot)], { stdio: 'ignore' });
+  const child = fork(join(import.meta.dirname, '../leftoverAnswersChild.mjs'), [projectId, dirname(f.host.workspaceRoot)],
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   const exited = once(child, 'exit');
-  t.onTestFinished(() => { child.kill('SIGKILL'); });
-  const deadline = performance.now() + 60_000;
-  while (child.exitCode === null && performance.now() < deadline && answered(f.stored()) === leftovers.length) await new Promise(resolve => setTimeout(resolve, 5));
-  child.kill('SIGKILL');
+  try {
+    const [ready] = await Promise.race([
+      once(child, 'message', { signal: AbortSignal.any([t.signal, AbortSignal.timeout(60_000)]) }),
+      exited.then(([code, signal]) => assert.fail('Cleanup stopped before the first commit: ' + (code ?? signal))),
+    ]);
+    assert.equal(ready, 'answer-cleared');
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+  }
   assert.equal((await exited)[1], 'SIGKILL');
   const left = answered(f.stored());
-  assert.ok(left > 0 && left < leftovers.length, `the kill landed with ${left} answers left`);
+  assert.equal(left, leftovers.length - 1, `the kill landed with ${left} answers left`);
   await f.host.run(until(() => answered(f.stored()) === 0));
   const { receipts, revisions } = f.stored();
   for (const revision of leftovers) assert.deepEqual(receipts[keyOf(revision)], cleared(revision));

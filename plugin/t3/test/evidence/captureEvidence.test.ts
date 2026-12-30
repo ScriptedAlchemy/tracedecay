@@ -176,14 +176,28 @@ describe.concurrent('capture evidence', () => {
     const writer = new DatabaseSync(f.history);
     t.onTestFinished(() => { if (writer.isOpen) writer.close(); });
     writer.exec('BEGIN IMMEDIATE');
-    const send = (event: object) => deliver(f, Buffer.from(JSON.stringify(event)));
-    const [corrected, same, kept] = await Promise.all([
-      send(f.event('blocked')), send(f.event('blocked', null)), send(f.event('kept')),
+    // Startup under load can consume the hook's entire answer window. End the
+    // first wait at the real lock attempt, with and without time to check for a replay.
+    const send = (event: object, elapsed = 2_000) => {
+      const preload = 'data:text/javascript,' + encodeURIComponent(`
+        import { DatabaseSync } from 'node:sqlite';
+        let now = 0;
+        performance.now = () => now;
+        const { exec } = DatabaseSync.prototype;
+        DatabaseSync.prototype.exec = function (sql) {
+          if (sql === 'BEGIN IMMEDIATE' && this.location() === ${JSON.stringify(f.history)}) now += ${elapsed};
+          return exec.call(this, sql);
+        };`);
+      return deliver(f, Buffer.from(JSON.stringify(event)), preload);
+    };
+    const [corrected, same, kept, expired] = await Promise.all([
+      send(f.event('blocked')), send(f.event('blocked', null)), send(f.event('kept')), send(f.event('kept'), 4_300),
     ]);
     writer.exec('ROLLBACK');
     assert.deepEqual(corrected.receipt, { state: 'conflict' }, 'its text is not in the history');
     assert.deepEqual(same.receipt, { state: 'stale' });
     assert.deepEqual(kept.receipt, { state: 'stale' });
+    assert.deepEqual(expired.receipt, { state: 'conflict' }, 'a saved event cannot be confirmed after the answer deadline');
     assert.equal((await f.hook('blocked')).runId, 'Stop:id:blocked');
   });
 

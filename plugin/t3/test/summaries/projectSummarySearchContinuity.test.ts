@@ -103,6 +103,31 @@ for (const change of ['archive', 'edit']) {
   });
 }
 
+hostTest('a summary opt-out during the last workspace read withholds the cited answer', options, async t => {
+  const app = await projectSummaryHost(t, 'summary-read-revocation');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    yield* app.say('a', 1);
+    yield* app.settle;
+    const read = () => app.invoke(threadReadEvidence, app.thread('a'), { runIds: ['a-1'] });
+    assert.equal((yield* read()).summaries.length, 1);
+
+    const checking = Deferred.makeUnsafe<void>();
+    const disabled = Deferred.makeUnsafe<void>();
+    let reads = 0;
+    app.script.beforeSummaryWorkspace = Effect.suspend(() => ++reads === 2
+      ? Deferred.succeed(checking, undefined).pipe(Effect.andThen(Deferred.await(disabled))) : Effect.void);
+    yield* Effect.forkChild(Effect.gen(function* () {
+      yield* Deferred.await(checking);
+      yield* app.off;
+      yield* Deferred.succeed(disabled, undefined);
+    }));
+    assert.deepEqual(yield* read(), { summaries: [] });
+    assert.equal(reads, 2);
+  }));
+});
+
 hostTest('thread search returns only current, opted-in message references without generating more summaries', options, async t => {
   const app = await projectSummaryHost(t, 'thread-sources', { answer: scripted('Bookkeeping uses transactions.') });
   const search = (query: string) => app.invoke(threadSearchEvidence, app.project, { query, limit: 5 });

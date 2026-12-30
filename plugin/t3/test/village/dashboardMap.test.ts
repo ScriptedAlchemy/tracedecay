@@ -559,30 +559,37 @@ async function worktrees(t: Cleanup) {
     return { directory, routes: await see(side, 'routes', head), file: await see(side, 'file', head),
       places: await see(side, 'places', head), land: await see(side, 'land', head) };
   };
-  /**
-   * Starts a request and returns once it waits halfway through reading `side`,
-   * after its first access check. Only that worktree excludes files by this
-   * pipe, and Git cannot open a pipe that nobody writes to. The returned
-   * function lets Git go on and gives the late answer.
-   */
-  const hold = async <T>(side: Side, start: () => Promise<T>) => {
-    execFileSync('mkfifo', [pipe(side)]);
+  // Git opens core.excludesFile and then the worktree's .gitignore. The first
+  // open proves admission. The second holds only this worktree while its peer reads.
+  const hold = async <T>(side: Side, start: () => Promise<T>, during: () => Promise<void>) => {
+    const admission = pipe(side), exclude = join(roots[side]!, '.gitignore');
+    execFileSync('mkfifo', [admission, exclude]);
     let early = false;
-    const answer = start().finally(() => { early = true; });
-    const listing = new RegExp(`^\\s*${dashboard.pid}\\s.*--exclude-standard`, 'm');
-    while (!listing.test(execFileSync('ps', ['-axo', 'ppid=,args='], { encoding: 'utf8' }))) {
-      if (early) assert.fail('The answer did not wait: ' + JSON.stringify(await answer));
-      await pause(5);
-    }
-    return async () => {
-      assert.ok(!early, 'The read was still held');
-      const opened = pipe(side) + '.open';
-      await rename(pipe(side), opened);
-      // This fails unless Git is waiting at the other end.
-      closeSync(openSync(opened, constants.O_WRONLY | constants.O_NONBLOCK));
-      await rm(opened);
-      return answer;
+    const answer = start();
+    const settled = () => { early = true; };
+    answer.then(settled, settled);
+    const release = async (file: string) => {
+      while (!early) {
+        let writer;
+        try {
+          writer = openSync(file, constants.O_WRONLY | constants.O_NONBLOCK);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENXIO') throw error;
+          await pause(5);
+          continue;
+        }
+        try { await rm(file); } finally { closeSync(writer); }
+        return;
+      }
+      assert.fail('The answer did not wait for ' + file + ': ' + JSON.stringify(await answer));
     };
+    try {
+      await release(admission);
+      try { await during(); } finally { await release(exclude); }
+      return await answer;
+    } finally {
+      await Promise.all([admission, exclude].map(file => rm(file, { force: true })));
+    }
   };
   return { ...made, dashboard, ask, request, rows, paths, body, inputs, source, see, view, hold };
 }
@@ -678,13 +685,13 @@ describe.skipIf(!posix)('two worktrees of one repository', () => {
       const { roots, rows, request, paths, body, source, see, view, hold, left, right } = setup();
       const at = rows.right!;
       await writeFile(join(roots.right!, 'src/part.ts'), source('right'));
-      const release = await hold('right', () => request<Identity & { data?: string }>(method, { ...at, ...input(right, body, paths) }));
-      // The other worktree answers meanwhile, exactly as before.
-      assert.deepEqual(await see('left', method, left.directory.head), left[method]);
-      edits++;
-      await writeFile(join(roots.right!, 'src/part.ts'), source('edit' + edits));
-      await writeFile(join(roots.right!, `src/edit${edits}.ts`), '');
-      const late = await release();
+      const late = await hold('right', () => request<Identity & { data?: string }>(method, { ...at, ...input(right, body, paths) }), async () => {
+        // The other worktree answers meanwhile, exactly as before.
+        assert.deepEqual(await see('left', method, left.directory.head), left[method]);
+        edits++;
+        await writeFile(join(roots.right!, 'src/part.ts'), source('edit' + edits));
+        await writeFile(join(roots.right!, `src/edit${edits}.ts`), '');
+      });
       if (!('current' in check)) return assert.deepEqual(late, stale);
       assert.equal(late.status, 200, JSON.stringify(late.body));
       assert.deepEqual([late.body.projectId, late.body.checkoutId], [at.projectId, at.checkoutId]);
@@ -706,13 +713,14 @@ describe.skipIf(!posix)('two worktrees of one repository', () => {
       const at = rows.right;
       const cases = { ...inputs(right.directory.head), land: { more: true } };
       await dashboard.grant({ right: 'active' });
-      const release = await hold('right', () => request(name, { ...at, ...cases[name] }));
-      // Archiving a row and removing it both withdraw the checkout.
-      await dashboard.grant(i % 2 ? {} : { right: 'archived' });
-      assert.deepEqual(Object.keys(await dashboard.projects()), ['left']);
-      // Its settled land does not wait for the land that is being counted.
-      assert.deepEqual(await see('left', name, left.directory.head), left[name]);
-      assert.deepEqual(await release(), denied);
+      const late = await hold('right', () => request(name, { ...at, ...cases[name] }), async () => {
+        // Archiving a row and removing it both withdraw the checkout.
+        await dashboard.grant(i % 2 ? {} : { right: 'archived' });
+        assert.deepEqual(Object.keys(await dashboard.projects()), ['left']);
+        // Its settled land does not wait for the land that is being counted.
+        assert.deepEqual(await see('left', name, left.directory.head), left[name]);
+      });
+      assert.deepEqual(late, denied);
       for (const other of names) assert.deepEqual(await request(other, { ...at, ...cases[other] }), denied);
       assert.deepEqual(await view('left'), left);
       // Nothing that the refused read worked out was kept, such as more land.
@@ -721,9 +729,8 @@ describe.skipIf(!posix)('two worktrees of one repository', () => {
     });
     test.sequential('the list of projects', async () => {
       const { dashboard, request, hold } = setup();
-      const release = await hold('left', () => request<Answers['projects']>('projects', {}));
-      await dashboard.grant({ right: 'archived' });
-      const { status, body } = await release();
+      const { status, body } = await hold('left', () => request<Answers['projects']>('projects', {}),
+        () => dashboard.grant({ right: 'archived' }));
       assert.deepEqual([status, body.map(row => row.label)], [200, ['left']]);
     });
   });
