@@ -286,10 +286,10 @@ priv fn find_declarations(window: QueryWindow, ranges: [Lines], limit: u64, view
     found
 }
 
-priv fn pick_declarations(window: QueryWindow, query: CodeQuery, view: SealedView, mut out: Picked,
+priv fn pick_declarations(window: QueryWindow, ranges: [Lines], limit: u64, view: SealedView, mut out: Picked,
                           check: () -> bool) -> Matches fails { Stop } {
-    let found = find_declarations(window, query.ranges, query.limit.to_u64(), view, check)?
-    if found.total > query.limit { out.truncated = true }
+    let found = find_declarations(window, ranges, limit, view, check)?
+    if found.total > limit { out.truncated = true }
     found
 }
 
@@ -300,9 +300,8 @@ priv const GROUP_LIMIT: u64 = 20
 priv fn list_declarations(query: CodeQuery, view: SealedView, mut out: Picked, check: () -> bool) fails { Stop } {
     let window = selector_window(query.source, query.restricted, view)
     let grouped = query.operation == .Affected
-    let limit = if grouped { std.num.min(query.limit.to_u64(), GROUP_LIMIT) } else { query.limit.to_u64() }
-    let found = find_declarations(window, query.ranges, limit, view, check)?
-    if found.total > limit { out.truncated = true }
+    let limit = if grouped { std.num.min(out.limit, GROUP_LIMIT) } else { out.limit }
+    let found = pick_declarations(window, query.ranges, limit, view, mut out, check)?
     if window.file != ANY_FILE { out.files.insert(window.file.to_u64()) }
     if grouped { return select_groups(found.ids, query.depth, view, mut out, check)? }
     for id in found.ids { let _shown = add_node(id.to_u64() * 2, view.anchors, mut out) }
@@ -322,13 +321,13 @@ priv fn run_selection(query: CodeQuery, view: SealedView, mut out: Picked, check
         list_declarations(query, view, mut out, check)?
         return .Census
     }
-    let source = pick_declarations(selector_window(query.source, query.restricted, view), query, view, mut out, check)?
+    let source = pick_declarations(selector_window(query.source, query.restricted, view), query.ranges, out.limit, view, mut out, check)?
     let seed = match resolve_endpoint(source.ids, source.total, view.anchors, mut out) {
         .Selected(id) => id,
         .Refused(reason) => return if op == .Path { open_path(.From, reason, mut out) } else { reason },
     }
     if query.target is .Some(end) {
-        let target = pick_declarations(selector_window(end, false, view), query, view, mut out, check)?
+        let target = pick_declarations(selector_window(end, false, view), query.ranges, out.limit, view, mut out, check)?
         return match resolve_endpoint(target.ids, target.total, view.anchors, mut out) {
             .Selected(stop) => if select_path(seed, stop, query.depth, view, mut out, check)? { .Matched } else { .Unavailable },
             .Refused(reason) => open_path(.To, reason, mut out),

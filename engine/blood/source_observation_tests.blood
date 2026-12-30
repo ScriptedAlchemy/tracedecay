@@ -46,7 +46,7 @@ priv fn source_case(mask: u64) -> bool {
     let local = mask & 31 == 1
     let hidden = local || (!alias && present(mask, 5)) || present(mask, 6)
     let .Some(open) = scan_source(text, "a.ts", [120u8], [1u64], names, sites, spans, mode, edges, imports,
-        { => true }, { _binding, _name, _site, _broken => 0 }) else { return false }
+        { => true }, { _binding, _name, _site, _broken => false }) else { return false }
     if open.omitted != 0 { return false }
     if hidden { return open.places.is_empty() }
     open.places.len() == 1 && open.places[0].line == 2 && open.places[0].start == 4 && open.places[0].form == 6
@@ -66,6 +66,6 @@ test "interruption before the last word withholds the entire source result" {
     for i in 0..130 { text[i * 2] = 120 }
     let checks = 0u64
     let stopped = scan_source(text, "notes", [120u8], [1u64], names, sites, spans, mode, edges, edges,
-        { => checks += 1; checks == 1 }, { _binding, _name, _site, _broken => 0 })
+        { => checks += 1; checks == 1 }, { _binding, _name, _site, _broken => false })
     assert stopped.is_none() && checks == 2
 }

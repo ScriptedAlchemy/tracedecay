@@ -1,7 +1,7 @@
 namespace engine
 
 test "lane merge respects shared spelling order" {
-    provide { std.Unsafe, LexicalMemory } {
+    provide { std.Unsafe, IndexMemory } {
         let shared = empty_lexicon()
         assert intern_word(mut shared, [98u8]) == 0
         let lane = empty_lexicon()
@@ -29,7 +29,7 @@ test "a filter looks at the first eight parts only" {
 }
 
 test "vocabulary growth never publishes a prefix of a refused name" {
-    provide { std.Unsafe, LexicalMemory } {
+    provide { std.Unsafe, IndexMemory } {
         let lex = empty_lexicon()
         for i in 0..33 {
             let word = [97u8, i.to_u8()]
@@ -50,94 +50,71 @@ test "vocabulary growth never publishes a prefix of a refused name" {
 test "retained views query only spellings known when their rows were published" {
     let handle = vocabulary_open()
     assert handle != 0
-    provide { std.Unsafe, LexicalMemory } {
+    provide { std.Unsafe, IndexMemory } {
         for word in ["Entry", "entry", "Later"] {
             let lane = empty_lexicon()
             assert intern_word(mut lane, std.bytes.of_str(word)) == 0
-            let merged = with_vocabulary(handle, { mut lex =>
-                let .Some(ids) = merge_words(mut lex, lane) else { return 0 }
-                if ids.len() == 1 { 1 } else { 0 }
-            })
+            let merged = with_vocabulary(handle, { mut lex => (merge_words(mut lex, lane) ?? []).len() == 1 })
             release_lexicon(mut lane)
-            assert merged == 1
+            assert merged
         }
     }
     provide { std.Unsafe } {
         let names = std.bytes.of_str("entryLaterEntryentry")
         let ends = [5u64, 10, 15, 20]
-        let ids = [0u32; 4]
-        assert word_ids(handle, 2, names, ends, mut ids) == 1
-        assert ids[0] == 1 && ids[1] == ID_LIMIT.to_u32() && ids[2] == 0 && ids[3] == 1
-        assert word_ids(handle, 3, names, ends, mut ids) == 1 && ids[1] == 2
-        assert word_ids(handle, 4, names, ends, mut ids) == 0
-        let marks = [WordMark { score: 0, parts: 0 }; 2]
-        assert mark_vocabulary(handle, "entry", [5u64], false, mut marks) == 1
-        assert marks[0].score == 4 && marks[1].score == 4
-        assert mark_vocabulary(handle, "entry", [6u64], false, mut marks) == 0
-        assert mark_vocabulary(handle, "entry", [5u64, 0], false, mut marks) == 0
+        assert word_ids(handle, 2, names, ends) == .Some([1u32, ID_LIMIT.to_u32(), 0, 1])
+        assert word_ids(handle, 3, names, ends) == .Some([1u32, 2, 0, 1])
+        assert word_ids(handle, 4, names, ends).is_none()
+        let marks = mark_vocabulary(handle, 2, "entry", [5u64], false) ?? []
+        assert marks.len() == 2 && marks[0].score == 4 && marks[1].score == 4
+        assert mark_vocabulary(handle, 2, "entry", [6u64], false).is_none()
+        assert mark_vocabulary(handle, 2, "entry", [5u64, 0], false).is_none()
         vocabulary_drop(handle)
-        assert word_ids(handle, 2, names, ends, mut ids) == 0
+        assert word_ids(handle, 2, names, ends).is_none()
     }
 }
 
-@derive(Copy)
-priv struct CompactNames {}
-
-impl verify.Model<u64, u64> for CompactNames {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(1) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state < 64 { for symbol in 0..4 { out.push(symbol) } }
-    }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 4 + action) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        let code = state
+// Bijective base four covers every spelling of up to three of these bytes.
+test "compact prefix and equality match a materialized spelling" {
+    let phrase = b"ab"
+    for state in 0..85 {
         let word = Vec.new<u8>()
         let stripped = Vec.new<u8>()
-        let alphabet: Vec<u8> = [97, 98, 45, 95]
-        while code > 1 {
-            let symbol = code % 4
-            word.push(alphabet[symbol])
-            if symbol < 2 { stripped.push(alphabet[symbol]) }
-            code = code / 4
+        let rest = state
+        while rest != 0 {
+            let symbol = (rest - 1) % 4
+            rest = (rest - 1) / 4
+            word.push(b"ab-_"[symbol])
+            if symbol < 2 { stripped.push(b"ab-_"[symbol]) }
         }
-        let phrase: Vec<u8> = [97, 98]
         let expected = if std.bytes.eq(stripped, phrase) { 2u8 }
                        else if std.bytes.starts_with(stripped, phrase) { 1 } else { 0 }
-        if compact_match(word, phrase) != expected {
-            broken.push(verify.FailureId.invariant("name", .Custom("compact name classification differed")))
-        }
+        assert compact_match(word, phrase) == expected
     }
-}
-
-test "compact prefix and equality match a materialized spelling" {
-    let space = verify.spec<CompactNames, u64, u64>(CompactNames {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 85
 }
 
 test "colliding spellings survive a failed resize and retain their original ids" {
     let lex = empty_lexicon()
-    provide { std.Unsafe, LexicalMemory } {
-        provide { LexicalMemory } {
-            // Hash 7 wraps the first probe chain around the end of the table.
-            for i in 0..24 {
-                let word = [97u8, i.to_u8()]
-                if i == 6 || i == 12 {
-                    let refused = intern_exact(mut lex, word, 7, { _ => 0 }) catch {
-                        InternError.Allocation => std.u32.MAX,
-                        InternError.Full => ID_LIMIT.to_u32(),
-                    }
-                    assert refused == std.u32.MAX && lex.count == i && lex.bytes == i * 2
-                    assert lookup_word(lex, word, 7) is .None
-                    for j in 0..i {
-                        assert lookup_word(lex, [97u8, j.to_u8()], 7) == .Some(j.to_u32())
-                    }
+    provide { std.Unsafe, IndexMemory } {
+        // Hash 7 wraps the first probe chain around the end of the table.
+        for i in 0..24 {
+            let word = [97u8, i.to_u8()]
+            if i == 6 || i == 12 {
+                let refused = intern_exact(mut lex, word, 7, { _ => 0 }) catch {
+                    InternError.Allocation => std.u32.MAX,
+                    InternError.Full => ID_LIMIT.to_u32(),
                 }
-                let id = intern_exact(mut lex, word, 7, { slots => LexicalMemory.zeroed(slots, 8) }) catch { _ => { assert false; return } }
-                assert id == i.to_u32()
-                let again = intern_exact(mut lex, word, 7, { _ => 0 }) catch { _ => { assert false; return } }
-                assert again == id && lex.count == i + 1
+                assert refused == std.u32.MAX && lex.count == i && lex.bytes == i * 2
+                assert lookup_word(lex, word, 7) is .None
+                for j in 0..i {
+                    assert lookup_word(lex, [97u8, j.to_u8()], 7) == .Some(j.to_u32())
+                }
             }
+            let id = intern_exact(mut lex, word, 7, { slots => IndexMemory.zeroed(slots, 8) }) catch { _ => { assert false; return } }
+            assert id == i.to_u32()
+            let again = intern_exact(mut lex, word, 7, { _ => 0 }) catch { _ => { assert false; return } }
+            assert again == id && lex.count == i + 1
         }
+        release_lexicon(mut lex)
     }
-    provide { LexicalMemory } { release_lexicon(mut lex) }
 }

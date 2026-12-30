@@ -163,7 +163,7 @@ priv const PLACE_LIMIT: u64 = 20
 priv fn scan_source(text: [u8], path: str, words: [u8], ends: [u64], names: [AccountName],
                     sites: [SourceSite], modules: [ModuleSpan], mode: SourceMode,
                     edges: [AccountEdge], imports: [AccountEdge], check: () -> bool,
-                    same: (u64, u64, u64, bool) -> u32) -> Option<OpenPlaces> {
+                    same: (u64, u64, u64, bool) -> bool) -> Option<OpenPlaces> {
     let index = source_index(path, sites, mode.open_import, check)?
     let places = Vec.filled(PLACE_LIMIT, OpenSite { start: 0, name: 0, line: 0, form: 0 })
     let count = 0u64
@@ -195,8 +195,8 @@ priv fn scan_source(text: [u8], path: str, words: [u8], ends: [u64], names: [Acc
             (start, cursor, pass, if at is .Some(id) && sites[id].end == cursor { id + 1 } else { 0u64 })
         }
         let m = source_mention(text, start, end, name, slot, alias, names, sites, modules, mode, index)
-        if !join_account(mut m, edges, imports, slot, same) { return .None }
-        if explain(m, mode.calls)? != .Open { continue }
+        join_account(mut m, edges, imports, slot, same)
+        if explain(m, mode.calls) != .Open { continue }
         retain_place(mut places, count, OpenSite { start, name, line: 0, form: if slot == 0 { 0 } else { sites[slot - 1].role } })
         if count < PLACE_LIMIT { count += 1 }
         else if omitted < std.u32.MAX { omitted += 1 }

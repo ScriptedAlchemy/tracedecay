@@ -83,13 +83,12 @@ priv fn correct_inheritance(state: u64) -> bool {
         { member => if member < 6 { 1 } else if member >= 10 { 2 } else { 3 } },
         { => true }) else { return false }
     let groups = Map.new<u64, u64>()
-    let inherited = Set.new<u64>()
     for owner in 0..3 {
         if seeded(state, owner) { groups.insert(owner + 3, 1) }
     }
-    if !account_targets(edges,
+    let .Some(inherited) = account_targets(edges,
         { id => if id < 6 || id >= 10 { 1 } else { 0 } },
-        { => true }, groups, mut inherited) { return false }
+        { => true }, groups) else { return false }
     for id in 0..16 {
         let expected = id >= 3 && id < 6 && seeded(state, id - 3)
         if groups.contains(id) != expected { return false }

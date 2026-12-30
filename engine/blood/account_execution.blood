@@ -1,8 +1,9 @@
 namespace engine
 
-priv const ACCOUNT_FAILED: u32 = 0
-priv const ACCOUNT_COMPLETE: u32 = 1
-priv const ACCOUNT_TRUNCATED: u32 = 2
+// How an account ended. A walk that was cut withholds it. A trap is one in the
+// reading of a file.
+@derive(Copy, Eq)
+priv enum AccountEnd { Complete, Withheld, Stopped, Trapped(i32) }
 
 // The callback of a test framework runs without a caller. The extractor names
 // it by its title and keeps the first line of the call as its signature.
@@ -19,14 +20,15 @@ priv fn followed_name(view: SealedView, id: u64) -> bool {
     })
 }
 
-priv fn run_account(followed: Followed, view: SealedView, check: () -> bool, run: (mut AccountNames) -> bool) -> u32 {
-    if followed.cut { return ACCOUNT_TRUNCATED }
+priv fn run_account(followed: Followed, view: SealedView, check: () -> bool,
+                    run: (mut AccountNames) -> AccountEnd) -> AccountEnd {
+    if followed.cut { return .Withheld }
     let ids = Vec.new<u64>()
     for id in followed.ids {
-        if !check() { return ACCOUNT_FAILED }
+        if !check() { return .Stopped }
         if followed_name(view, id) { ids.push(id) }
     }
-    if !check() { return ACCOUNT_FAILED }
-    let .Some(names) = group_accounts(ids, view) else { return ACCOUNT_FAILED }
-    if run(mut names) { ACCOUNT_COMPLETE } else { ACCOUNT_FAILED }
+    if !check() { return .Stopped }
+    let .Some(names) = group_accounts(ids, view) else { return .Stopped }
+    run(mut names)
 }

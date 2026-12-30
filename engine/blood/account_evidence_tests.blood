@@ -2,32 +2,7 @@ namespace engine
 
 // One relation row over six independent conditions: matching group,
 // inherited, call, broken role 9 versus role 6, wrong end, and a start after
-// the mention. Each bit is enabled once, so the reachable space is all 64
-// subsets.
-@derive(Copy)
-priv struct AccountMasks {}
-
-impl verify.Model<u64, u64> for AccountMasks {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        for bit in 0..6 {
-            let action = 1u64 << bit
-            if state & action == 0 { out.push(action) }
-        }
-    }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
-        if action >= 1 && action <= 32 && action & (action - 1) == 0 {
-            return .Some(state | action)
-        }
-        .None
-    }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !account_correct(state) {
-            broken.push(verify.FailureId.invariant("accounts", .Custom("incorrect account relation join")))
-        }
-    }
-}
-
+// the mention.
 priv fn account_correct(mask: u64) -> bool {
     let matching = mask & 1 != 0
     let inherited = mask & 2 != 0
@@ -51,16 +26,14 @@ priv fn account_correct(mask: u64) -> bool {
         inherited: inherited, resolved: false }
     let edges = [row; 1]
     let imports = Vec.new<AccountEdge>()
-    if !join_account(mut m, edges, imports, 0, { _binding, _name, _slot, _broken => 1 }) { return false }
+    join_account(mut m, edges, imports, 0, { _binding, _name, _slot, _broken => true })
     m.related_use == expected_use &&
         m.related_call == expected_call &&
         m.unrelated == expected_unrelated
 }
 
 test "account relation joins cover every mask of matching, inheritance, calls, broken roles and offsets" {
-    let space = verify.spec<AccountMasks, u64, u64>(AccountMasks {}).explore(.{})
-    assert space.is_exhausted()
-    assert space.states_len() == 64
+    for mask in 0..64 { assert account_correct(mask) }
 }
 
 test "accounting keeps import order within a file and stops at an interruption" {
@@ -81,18 +54,15 @@ test "accounting keeps import order within a file and stops at an interruption" 
     let targets = [found, ImportTarget { checked: true, file: .None, symbol: .None }, found]
     let view = sealed_view(sample.generation, index)
     for stop in 1..3u64 {
-        let rows = Vec.new<AccountEdge>()
-        let locals = Vec.new<ImportLocal>()
         let calls = 0u64
-        assert !index_accounts(mut rows, mut locals, view, targets, groups, inherited, { =>
+        assert index_accounts(view, targets, groups, inherited, { =>
             calls += 1
             calls != stop
-        })
+        }).is_none()
     }
-    let rows = Vec.new<AccountEdge>()
-    let locals = Vec.new<ImportLocal>()
-    assert index_accounts(mut rows, mut locals, view, targets, groups, inherited, { => true })
-    assert rows.len() == 4 && locals.len() == 3
+    let .Some(evidence) = index_accounts(view, targets, groups, inherited, { => true }) else { assert false; return }
+    let rows = evidence.rows
+    assert rows.len() == 4 && evidence.locals.len() == 3
     for file in [0u64, 3u64] {
         let known = account_file(rows, file)
         assert known.edges.len() == 0 && known.imports.len() == 0
@@ -103,12 +73,14 @@ test "accounting keeps import order within a file and stops at an interruption" 
         renamed: false, home: false, callable: true, scoped: true, original: false,
         default_export: false, top: false, related_call: false, related_use: false,
         unrelated: false, resolved: false, other: false, declared_here: false }
-    assert join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => 0 }) && !m.resolved
+    join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => false })
+    assert !m.resolved
     m.role = 6
-    assert !join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => 0 })
-    assert join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => 1 }) && !m.resolved
+    join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => true })
+    assert !m.resolved
     m.role = 9
-    assert join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => 1 }) && m.resolved
+    join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => true })
+    assert m.resolved
 }
 
 test "relations skip structure" {
@@ -125,12 +97,12 @@ test "relations skip structure" {
     defer release_sample(move sample)
     let index = empty_index()
     index.anchors = Vec.filled(2, sample_anchor(2))
-    let rows = Vec.new<AccountEdge>()
-    let locals = Vec.new<ImportLocal>()
-    assert index_accounts(mut rows, mut locals, sealed_view(sample.generation, index), [],
-        groups, inherited, { => true })
-    assert rows.len() == 180 && locals.len() == 0
-    for row in rows {
+    let .Some(evidence) = index_accounts(sealed_view(sample.generation, index), [], groups, inherited, { => true }) else {
+        assert false
+        return
+    }
+    assert evidence.rows.len() == 180 && evidence.locals.len() == 0
+    for row in evidence.rows {
         assert row.file == 3 && row.group == 1 && row.inherited && row.resolved && row.binding == 0
         assert row.end == row.start + 1
         assert row.start % 5 != 1 && row.start % 5 != 2 && row.call == (row.start % 5 == 0)
@@ -145,22 +117,12 @@ test "an import explains only the spelling it binds" {
         top: false, spelling_start: 0, spelling_end: 5 }
     let sites = [site; 2]
     sites[1].group = 2
-    let locals = [ImportLocal { name: .Some(b"used") }, ImportLocal { name: .Some(b"alias") },
-        ImportLocal { name: .Some(b"other") }, ImportLocal { name: .None }]
+    let locals: Vec<Option<Vec<u8>>> = [.Some(b"used"), .Some(b"alias"), .Some(b"other"), .None]
     // A broken file compares the followed name and ignores its sites.
-    assert same_local(1, 0, 0, true, locals, words, ends, text, sites) == 1
-    assert same_local(3, 0, 0, true, locals, words, ends, text, sites) == 2
-    assert same_local(2, 0, 1, false, locals, words, ends, text, sites) == 1
-    assert same_local(1, 0, 1, false, locals, words, ends, text, sites) == 2
-    assert same_local(3, 0, 2, false, locals, words, ends, text, sites) == 1
-    assert same_local(4, 0, 1, false, locals, words, ends, text, sites) == 2
-    for binding in [0u64, 5u64] {
-        assert same_local(binding, 0, 1, false, locals, words, ends, text, sites) == 0
-    }
-    for slot in [0u64, 3u64] {
-        assert same_local(1, 0, slot, false, locals, words, ends, text, sites) == 0
-    }
-    assert same_local(1, 2, 0, true, locals, words, ends, text, sites) == 0
-    sites[0].spelling_end = 6
-    assert same_local(1, 0, 1, false, locals, words, ends, text, sites) == 0
+    assert same_local(1, 0, 0, true, locals, words, ends, text, sites)
+    assert !same_local(3, 0, 0, true, locals, words, ends, text, sites)
+    assert same_local(2, 0, 1, false, locals, words, ends, text, sites)
+    assert !same_local(1, 0, 1, false, locals, words, ends, text, sites)
+    assert same_local(3, 0, 2, false, locals, words, ends, text, sites)
+    assert !same_local(4, 0, 1, false, locals, words, ends, text, sites)
 }

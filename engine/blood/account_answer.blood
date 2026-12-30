@@ -29,19 +29,12 @@ priv fn put_places(mut rows: AccountRows, path: str, places: [OpenSite], words: 
     if places.is_empty() { return true }
     let file = word_cell(mut rows.tape, path)
     for place in places {
-        if place.name >= ends.len() { return false }
-        let name = std.text.from_utf8_slice(group_word(words, ends, place.name)) catch { std.Malformed { .. } => return false }
         let .Some(form) = place_form(place.form) else { return false }
-        let cells = [file, number_cell(place.line), word_cell(mut rows.tape, name), word_cell(mut rows.tape, form)]
+        let name = text_cell(mut rows.tape, group_word(words, ends, place.name))
+        let cells = [file, number_cell(place.line), name, word_cell(mut rows.tape, form)]
         put_record(mut rows.places, SHAPE_PLACE, cells)
     }
     true
-}
-
-// The relations and imports of the whole generation, in the order of files.
-priv struct AccountEvidence {
-    rows: Vec<AccountEdge>
-    locals: Vec<ImportLocal>
 }
 
 priv fn observe_account(file: AccountFile, move seen: Mentions, calls: bool, table: AccountNames,
@@ -67,15 +60,12 @@ needs { JobCell, std.Unsafe } {
     put_places(mut rows, file.path, open.places, table.words, table.ends)
 }
 
-// How an account ended. A trap is one in the reading of a file.
-@derive(Copy, Eq)
-priv enum AccountEnd { Complete, Stopped, Trapped(i32) }
-
 // Files are read in parallel and explained in order, one window at a time.
-priv fn explain_files(files: [AccountFile], sources: [SourceInput], root: [u8], calls: bool, available: u64,
-                      mut table: AccountNames, evidence: AccountEvidence, job: u64, telemetry: u64, mut rows: AccountRows) -> AccountEnd
+priv fn explain_files(inputs: AccountInputs, calls: bool, mut table: AccountNames, evidence: AccountEvidence,
+                      job: u64, mut rows: AccountRows) -> AccountEnd
 needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapCode } {
-    let lanes = width(files.len(), available, 1)
+    let files = inputs.files
+    let lanes = width(files.len(), inputs.available, 1)
     let start = 0u64
     while start < files.len() {
         let end = std.num.min(files.len(), start + ACCOUNT_WINDOW)
@@ -84,9 +74,9 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapC
         let ends = table.ends.view_of()
         let readings = index_units<Result<FileReading, i32>>(lanes, window.len(), { at =>
             let file = window[at]
-            let source: [u8] = if file.origin.kind == ORIGIN_SOURCE { sources[file.origin.source].text } else { [] }
+            let source: [u8] = if file.origin.kind == ORIGIN_SOURCE { inputs.sources[file.origin.source].text } else { [] }
             contain<FileReading>({ mut answer =>
-                AccountUnits.read(file.origin, source, root, file.path, words, ends, job, telemetry, mut answer)
+                AccountUnits.read(file.origin, source, inputs.root, file.path, words, ends, job, inputs.telemetry, mut answer)
             })
         })
         let at = 0u64
@@ -117,14 +107,10 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapC
 
 priv fn account_evidence(table: AccountNames, view: SealedView, job: u64) -> Option<AccountEvidence>
 needs { std.Unsafe, JobCell } {
-    let inherited = Set.new<u64>()
-    if !account_targets(view.edges, { id => account_group(table.words, table.ends, symbol_name(view, id)) },
-        { => job_running(job) }, table.groups, mut inherited) { return .None }
-    let rows = Vec.new<AccountEdge>()
-    let locals = Vec.new<ImportLocal>()
+    let inherited = account_targets(view.edges, { id => account_group(table.words, table.ends, symbol_name(view, id)) },
+        { => job_running(job) }, table.groups)?
     let targets = view_targets(view, { => job_running(job) })?
-    if !index_accounts(mut rows, mut locals, view, targets, table.groups, inherited, { => job_running(job) }) { return .None }
-    .Some(AccountEvidence { rows, locals })
+    index_accounts(view, targets, table.groups, inherited, { => job_running(job) })
 }
 
 // What one account reads beside the generation.
@@ -149,15 +135,13 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapC
     let followed = follow_names(query, view, { => job_running(job) }) catch { Stop.Refused => return no_account(QUERY_FAULT) }
     let calls = query.operation != .References && query.operation != .Impact
     let rows = account_rows()
-    let ended: AccountEnd = .Stopped
-    let status = run_account(followed, view, { => job_running(job) }, { mut table =>
-        let .Some(evidence) = account_evidence(table, view, job) else { return false }
-        ended = explain_files(inputs.files, inputs.sources, inputs.root, calls, inputs.available, mut table, evidence, job,
-                              inputs.telemetry, mut rows)
-        ended == .Complete
+    let ended = run_account(followed, view, { => job_running(job) }, { mut table =>
+        let .Some(evidence) = account_evidence(table, view, job) else { return .Stopped }
+        explain_files(inputs, calls, mut table, evidence, job, mut rows)
     })
-    if status != ACCOUNT_FAILED {
-        return AccountResult { tape: .Some(account_tape(move rows, status == ACCOUNT_TRUNCATED)), fault: "" }
+    match ended {
+        .Complete | .Withheld => AccountResult { tape: .Some(account_tape(move rows, ended == .Withheld)), fault: "" },
+        .Stopped => no_account("invalid accounting directory"),
+        .Trapped(code) => no_account("Blood engine trapped ($code)"),
     }
-    no_account(if ended is .Trapped(code) { "Blood engine trapped ($code)" } else { "invalid accounting directory" })
 }

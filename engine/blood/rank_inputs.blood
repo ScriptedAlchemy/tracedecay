@@ -230,7 +230,6 @@ pub fn run_rank_inputs(handle: u64, context: u64, check: u64, mut outputs: [f64]
     let .Some(inputs) = std.hot.try_box_into_inner<RankInputs>(handle) else { return 0 }
     if !rank_inputs_complete(inputs) { return 0 }
     let .Some(query) = inputs.query else { return 0 }
-    if check == 0 { return 0 }
     provide { std.Unsafe } {
         provide { Math, RankControl } {
             rank_status(query, inputs.candidates, inputs.now, { => RankControl.check(check, context) },

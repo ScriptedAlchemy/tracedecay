@@ -1,10 +1,7 @@
 namespace engine
 
-// Each state is a file of up to three words drawn from two spellings and one
-// word that found no room.
-@derive(Copy)
-priv struct WordFiles {}
-
+// Bijective base three covers every file of up to three words drawn from two
+// spellings and one word that found no room.
 priv fn file_tokens(state: u64) -> Vec<u32> {
     let tokens = Vec.new<u32>()
     let rest = state
@@ -54,23 +51,8 @@ priv fn correct_word_file(state: u64) -> bool {
     true
 }
 
-impl verify.Model<u64, u64> for WordFiles {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state < 13 { for pick in 1..4 { out.push(pick) } }
-    }
-    fn step(_m: Self, state: u64, pick: u64) -> Option<u64> { .Some(state * 3 + pick) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !correct_word_file(state) {
-            broken.push(verify.FailureId.invariant("word refresh",
-                .Custom("repeats, remapping or a word without room diverged")))
-        }
-    }
-}
-
 test "a file keeps one entry per word with all its evidence, or no words at all" {
-    let space = verify.spec<WordFiles, u64, u64>(WordFiles {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 40
+    for state in 0..40 { assert correct_word_file(state) }
 }
 
 test "a reader claims a file only while live and in time" {
@@ -120,20 +102,19 @@ test "a file without readable text keeps its row and version" {
     let row = WordRow { key: 9, size: 7, stamp: 3, flags: 8 }
     assert word_read(buffers, row, [1u8, 2], false, [97u8], [98u8], false) == 1
     assert word_read(buffers, row, [], true, [97u8], [98u8, 32, 99, 32, 98], false) == 1
-    let shared = empty_lexicon()
-    provide { std.Unsafe, LexicalMemory } {
-        assert word_merge(buffers, mut shared) == 1 && shared.count == 2
+    let .Some(taken) = std.hot.try_box_take<WordLane>(buffers) else { assert false; return }
+    let lanes: Vec<WordLane> = [taken]
+    let vocabulary = vocabulary_open()
+    provide { std.Unsafe, IndexMemory, std.tasks.PoolTasks } {
+        assert merge_lanes(mut lanes, vocabulary) is .Ok(batch) && batch.words == 2
     }
-    assert remap_lane(buffers)
-    let taken = std.hot.try_box_take<WordLane>(buffers)
-    assert taken is .Some(_)
-    let .Some(lane) = taken else { return }
+    vocabulary_drop(vocabulary)
+    let lane = lanes[0]
     assert lane.files.len() == 2 && lane.lex.text == 0
     assert !lane.files[0].kept && lane.files[0].words.is_empty() && lane.files[0].version.len() == 2
     assert lane.files[0].row.key == 9 && lane.files[0].row.size == 7
     assert lane.files[1].kept && lane.files[1].words.len() == 2
     assert word_read(buffers, row, [], false, [], [], false) == 0
-    provide { LexicalMemory } { release_lexicon(mut shared) }
 }
 
 test "a missing shared spelling drops only its own file" {

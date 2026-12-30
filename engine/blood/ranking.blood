@@ -99,8 +99,8 @@ priv fn encode_atom(label: str, check: () -> u32) -> Vec<f64> fails { RankError 
 }
 
 // Unicode alphanumeric characters, '_', '/', ':' and '.' continue a token.
-// Lowercasing is per character, matching Rust char::to_lowercase: the dotted
-// capital I expands to "i" plus U+0307 and a lone capital sigma becomes σ.
+// Lowercasing is per character: the dotted capital I expands to "i" plus U+0307
+// and a capital sigma always becomes σ.
 priv fn tokenize_text(text: str, check: () -> u32) -> Vec<str> fails { RankError } {
     let tokens = Vec.new<str>()
     let current = ""
@@ -151,12 +151,7 @@ priv fn bind(move value: Vec<f64>, role: [f64]) -> Vec<f64> {
     value
 }
 
-priv fn blank(value: str) -> bool {
-    for ch in std.text.chars(value) {
-        if !std.text.is_whitespace(ch) { return false }
-    }
-    true
-}
+priv fn blank(value: str) -> bool { skip_source_space(std.bytes.of_str(value), 0) == value.len() }
 
 priv fn encode_fact(content: str, entities: Vec<str>, role_content: [f64], role_entity: [f64],
                     check: () -> u32) -> Vec<f64> fails { RankError } {

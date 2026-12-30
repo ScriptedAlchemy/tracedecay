@@ -41,34 +41,13 @@ pub struct EngineRequest {
     resolve: bool
 }
 
-// JavaScript counts a name in UTF-16 units.
-priv fn utf16_units(text: ReportText) -> u64 needs { std.Unsafe } { text_units(copy_report_span(text)) }
-
-priv fn selector_shape(selector: RequestSelector) -> SelectorShape needs { std.Unsafe } {
-    SelectorShape {
-        has_path: selector.path.address != 0,
-        has_name: selector.name.address != 0,
-        has_line: selector.has_line,
-        name_units: utf16_units(selector.name),
-        line: selector.line,
-    }
-}
-
 @export("td_admit_query")
 pub fn admit_query(request: EngineRequest) -> bool {
     // More ranges than a query may have are refused before any is read.
     if request.range_count > 200 { return false }
     provide { std.Unsafe } {
-        valid_query(QueryShape {
-            source: selector_shape(request.source),
-            target: selector_shape(request.target),
-            operation: request.operation,
-            limit: request.limit,
-            depth: request.depth,
-            has_target: request.has_target,
-            has_ranges: request.has_ranges,
-            has_member: request.has_member,
-        }, lent_rows<Lines>(request.ranges, request.range_count))
+        let .Some(query) = lent_query(request) else { return false }
+        valid_query(query)
     }
 }
 

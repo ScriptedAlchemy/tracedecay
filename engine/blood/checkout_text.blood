@@ -7,19 +7,39 @@ priv struct CheckoutText {
     data: bool
 }
 
-// A byte order mark settles the encoding before a NUL can mean data. An old
-// encoding spoils a comment, not the names around it.
+// The text behind a UTF-16 byte order mark.
+priv fn wide_source(bytes: [u8]) -> Option<str> {
+    if bytes.len() < 2 { return .None }
+    let little = bytes[0] == 0xff && bytes[1] == 0xfe
+    if !little && !(bytes[0] == 0xfe && bytes[1] == 0xff) { return .None }
+    let units = Vec.new<u16>()
+    for i in 1..(bytes.len() / 2) {
+        units.push(if little { std.bytes.load_u16_le(bytes, i * 2) } else { std.bytes.load_u16_be(bytes, i * 2) })
+    }
+    .Some(std.utf16.utf16_to_utf8_lossy(units))
+}
+
+// Bytes that are not text come back. A byte order mark settles the encoding
+// before a NUL can mean data. An old encoding spoils a comment, not the names
+// around it.
+priv fn source_text(move bytes: std.bytes.Bytes) -> Result<str, std.bytes.Bytes> {
+    if wide_source(bytes) is .Some(text) { return .Ok(text) }
+    if std.bytes.find_byte_opt(bytes, 0).is_some() { return .Err(move bytes) }
+    .Ok(std.bytes.Bytes.into_str_lossy(move bytes))
+}
+
 priv fn checkout_text(move bytes: std.bytes.Bytes) -> CheckoutText {
-    if wide_source(bytes) is .Some(text) { return CheckoutText { text, data: false } }
-    if std.bytes.find_byte_opt(bytes, 0).is_none() {
-        return CheckoutText { text: std.bytes.Bytes.into_str_lossy(move bytes), data: false }
+    match move source_text(move bytes) {
+        .Ok(text) => CheckoutText { text, data: false },
+        // UTF-16 without a mark, or source with a stray NUL.
+        .Err(data) => {
+            let kept = std.bytes.Bytes.with_capacity(data.len())
+            for byte in data.view_of() {
+                if byte != 0 { kept.push_byte(byte) }
+            }
+            CheckoutText { text: std.bytes.Bytes.into_str_lossy(move kept), data: true }
+        },
     }
-    // UTF-16 without a mark, or source with a stray NUL.
-    let kept = std.bytes.Bytes.with_capacity(bytes.len())
-    for byte in bytes.view_of() {
-        if byte != 0 { kept.push_byte(byte) }
-    }
-    CheckoutText { text: std.bytes.Bytes.into_str_lossy(move kept), data: true }
 }
 
 // Windows refuses these names instead of not finding them, and std reports

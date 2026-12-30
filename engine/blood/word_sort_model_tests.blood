@@ -1,88 +1,36 @@
 namespace engine
 
-// Every state is a four-word stream encoded in base six: three vocabulary
-// ids (0, 1, 2) and two flag values (0, 1). There are 6^4 = 1296 streams.
-@derive(Copy)
-priv struct WordStreams {}
-
-impl verify.Model<u64, u64> for WordStreams {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 { for i in 1..1296 { out.push(i) } }
-    }
-    fn step(_m: Self, state: u64, input: u64) -> Option<u64> {
-        .Some(state + input)
-    }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !word_stream_sorted_correct(state) {
-            broken.push(verify.FailureId.invariant("words", .Custom("sorted stream or evidence mismatch")))
-        }
-    }
-}
-
-priv fn word_stream_digit(state: u64, position: u64) -> u64 {
-    let stride = if position == 0 { 1u64 } else if position == 1 { 6u64 } else if position == 2 { 36u64 } else { 216u64 }
-    (state / stride) % 6
-}
-
-priv fn word_stream_encode(state: u64) -> Vec<u32> {
-    let words = Vec.new<u32>()
-    for position in 0..4 {
-        let digit = word_stream_digit(state, position)
-        let id = (digit / 2).to_u32()
-        let flag = (digit % 2).to_u32()
-        words.push(id << 3 | flag)
-    }
-    words
-}
-
-// Direct linear scan over the unsorted stream. Sorting ascending puts the
-// smallest packed word for an id first, so the binary search observes the
-// minimum low bits for that id; a missing id observes 8.
-priv fn word_stream_expected_evidence(original: [u32], id: u32) -> u8 {
+// The smallest evidence bits that a stream holds for an id, or 8.
+priv fn least_evidence(words: [u32], id: u32) -> u8 {
     let found = 8u8
-    for word in original {
-        if word >> 3 == id {
-            let low = (word & 7).to_u8()
-            if low < found { found = low }
-        }
+    for word in words {
+        if word >> 3 == id { found = std.num.min(found, (word & 7).to_u8()) }
     }
     found
 }
 
-priv fn word_stream_sorted_correct(state: u64) -> bool {
-    let original = word_stream_encode(state)
-    let sorted = Vec.new<u32>()
-    for word in original { sorted.push(word) }
-    if !translate_words([0u32, 1, 2], mut sorted) { return false }
-    if sorted.len() != 4 { return false }
-    let original_counts = [0u64; 6]
-    let sorted_counts = [0u64; 6]
-    for word in original {
-        let slot = ((word >> 3) * 2 + (word & 1)).to_u64()
-        if slot >= 6 { return false }
-        original_counts[slot] += 1
-    }
-    for word in sorted {
-        let slot = ((word >> 3) * 2 + (word & 1)).to_u64()
-        if slot >= 6 { return false }
-        sorted_counts[slot] += 1
-    }
-    for slot in 0..6 {
-        if original_counts[slot] != sorted_counts[slot] { return false }
-    }
-    for i in 1..4 {
-        if sorted[i - 1] > sorted[i] { return false }
-    }
-    for id in 0..4 {
-        let expected = word_stream_expected_evidence(original, id.to_u32())
-        if word_evidence(sorted.len(), { i => sorted[i] }, id.to_u32()) != expected { return false }
-    }
-    true
-}
-
+// Three vocabulary ids and two evidence values in each of four places give
+// 6^4 streams.
 test "all four-word streams sort packed encodings and preserve evidence" {
-    let space = verify.spec<WordStreams, u64, u64>(WordStreams {}).explore(.{})
-    assert space.is_exhausted()
-    assert space.states_len() == 1296
+    for state in 0..1296u32 {
+        let original = Vec.new<u32>()
+        let rest = state
+        for _ in 0..4 {
+            original.push(rest % 6 / 2 << 3 | (rest % 6 % 2))
+            rest /= 6
+        }
+        let sorted = original.clone()
+        assert translate_words([0u32, 1, 2], mut sorted)
+        assert sorted.len() == 4 && sorted[0] <= sorted[1] && sorted[1] <= sorted[2] && sorted[2] <= sorted[3]
+        for word in original {
+            let before = 0u64
+            let after = 0u64
+            for i in 0..4 {
+                if original[i] == word { before += 1 }
+                if sorted[i] == word { after += 1 }
+            }
+            assert before == after
+        }
+        for id in 0..4u32 { assert word_evidence(4, { i => sorted[i] }, id) == least_evidence(original, id) }
+    }
 }
