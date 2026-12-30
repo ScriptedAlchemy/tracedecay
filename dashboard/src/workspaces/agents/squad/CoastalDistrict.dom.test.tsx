@@ -3455,6 +3455,115 @@ it('walks between neighboring file gates by arrow or touch and offers other surv
   expect(walk.isConnected).toBe(true);
 });
 
+it.each(['focused', 'streamed'])('finishes a walk to a %s door across project updates', async kind => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const page = projectMap([{ ...entry('main.ts'), ...(kind === 'streamed' && { parcel: 0 }) }]);
+  const readMap = async () => page;
+  const home = { id: 'here', label: 'Here', group: 'Walk' };
+  const away = { id: 'away', label: 'Away', group: 'Walk' };
+  const view = (places: typeof home[], refreshed = false) =>
+    <SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ startOnFoot: true, readMap }}
+      projectTravel={{ title: 'Here', currentId: home.id, places, visit: vi.fn(), picker: null, readRegion: readMap,
+        ...(refreshed && { regionPlaces: () => async () => ({ state: 'unavailable' as const }) }) }} />;
+  const { rerender } = render(view([home]));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'main.ts');
+  const door = chooseFootpath(walk, 'main.ts');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Walk to gate' }));
+  rerender(view([home, away]));
+  runFrames(20);
+  const pose = position.mock.lastCall![0];
+  expect(pose.distance).toBeGreaterThan(0);
+  rerender(view([home, away], true));
+  expect(position.mock.lastCall![0]).toEqual(pose);
+  expect(walk.dataset.follow).toBe('walking');
+  runFrames(240);
+  expect(walk.dataset.road).toBe(door);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(walk.dataset.follow).toBeUndefined();
+});
+
+it.each(['verified', 'verified without lots', 'stopped', 'changed', 'missing', 'denied'])('rechecks a guided walk when a new map reader takes over (%s)', async outcome => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const page = projectMap([{ ...entry('main.ts'), ...(outcome !== 'verified without lots' && { parcel: 0 }) }]);
+  const home = { id: 'here', label: 'Here', group: 'Readers' };
+  const view = (readMap: NonNullable<ProjectWork['readMap']>) => <SquadView model={live} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ startOnFoot: true, readMap }}
+    projectTravel={{ title: 'Here', currentId: home.id, places: [home], picker: null, visit: vi.fn() }} />;
+  const { rerender } = render(view(async () => page));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'main.ts');
+  const door = chooseFootpath(walk, 'main.ts');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Walk to gate' }));
+  runFrames(20);
+  const { distance } = position.mock.lastCall![0];
+  expect(distance).toBeGreaterThan(0);
+
+  let answer!: (page: RepositorySurvey) => void;
+  const reply = new Promise<RepositorySurvey>(resolve => { answer = resolve; });
+  const readMap = vi.fn(async () => {
+    const next = await reply;
+    if (outcome === 'denied') throw new FileAccessError('No access');
+    return next;
+  });
+  rerender(view(readMap));
+  runFrames(240);
+  expect(mounted.sites.some(site => site.key === door)).toBe(false);
+  expect(position.mock.lastCall![0]).toMatchObject({ path: 'departure', distance });
+  if (outcome === 'stopped') fireEvent.click(within(walk).getByRole('button', { name: 'Stop walking' }));
+  await waitFor(() => expect(readMap).toHaveBeenCalled());
+  await act(async () => answer(outcome === 'missing' ? projectMap([]) : { ...page, head: outcome === 'changed' ? 'another' : page.head }));
+  runFrames(240);
+  expect(walk.dataset.follow).toBeUndefined();
+  if (outcome === 'verified' || outcome === 'verified without lots') {
+    expect(walk.dataset.road).toBe(door);
+    expect(walk.dataset.zone).toBe('Gate');
+  } else {
+    expect(position.mock.lastCall![0].distance).toBe(distance);
+    if (outcome === 'stopped') expect(walk.textContent).not.toContain('Route unavailable');
+    else expect(walk.textContent).toContain('Route unavailable');
+    if (outcome === 'denied') expect(walk.textContent).toContain('Access to this checkout was withdrawn.');
+  }
+});
+
+it.each(['settles', 'fails', 'has only a gate', 'is invalid'])('waits on the approach until the project’s land claim %s', async outcome => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const readMap = async () => projectMap([entry('main.ts')]);
+  const home = { id: 'here', label: 'Here', group: 'Walk land ' + outcome };
+  let settle!: (claim: LandClaim) => void;
+  const claim = new Promise<LandClaim>(resolve => { settle = resolve; });
+  const readLand = async () => {
+    const result = await claim;
+    if (outcome === 'fails') throw new Error('Unavailable');
+    return result;
+  };
+  const view = (shared: boolean) => <SquadView model={live} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ startOnFoot: true, readMap }}
+    projectTravel={{ title: 'Here', currentId: home.id, places: [home], picker: null, visit: vi.fn(), ...(shared && { readLand }) }} />;
+  const { rerender } = render(view(false));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'main.ts');
+  const door = chooseFootpath(walk, 'main.ts');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Walk to gate' }));
+  runFrames(20);
+  const { distance } = position.mock.lastCall![0];
+  rerender(view(true));
+  runFrames(240);
+  expect(position.mock.lastCall![0]).toMatchObject({ path: 'departure', distance });
+  expect(walk.textContent).toContain('Checking the route');
+  await act(async () => settle({ gate: outcome === 'is invalid' ? -1 : 0,
+    land: outcome === 'has only a gate' ? [] : [{ band: 1, bands: 2, width: 1 }], settled: 1 }));
+  runFrames(240);
+  expect(walk.dataset.follow).toBeUndefined();
+  if (outcome === 'settles') {
+    expect(walk.dataset.road).toBe(door);
+    expect(walk.dataset.zone).toBe('Gate');
+  } else {
+    expect(walk.textContent).toContain('Route unavailable');
+    expect(position.mock.lastCall![0].distance).toBe(distance);
+  }
+});
+
 it('drops an interrupted neighbor route when the checkout changes and hides the picker for one door', async () => {
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
   const readPlaces = vi.fn();
