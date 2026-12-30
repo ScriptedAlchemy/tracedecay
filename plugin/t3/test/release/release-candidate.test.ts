@@ -12,7 +12,7 @@ import { rs, test, type TestContext } from '@rstest/core';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { companionManifest, companionName, pinnedVariants, sha256, targetKey, workerResources } from '../../distribution.mjs';
+import { companionManifest, companionName, pinnedVariants, sha256, targetKey, workerResources } from '../../distribution.ts';
 import { advertisedTargets, checkedPin, packageFile, packageName }
   from '../../companion-release.mjs';
 import { packageRelease as packRelease } from '../../package.mjs';

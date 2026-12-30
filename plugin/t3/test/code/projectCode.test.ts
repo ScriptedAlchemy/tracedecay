@@ -23,7 +23,7 @@ import { codeQuery, readCode } from '../../src/codeQuery.ts';
 import { makeLspFeatures, responseError } from '../../src/core/lspFeatures.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { RepositoryGraph } from '../../src/core/survey.ts';
-import { openStandaloneQueries } from '../../standalone.mjs';
+import { openStandaloneQueries } from '../../standalone.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 

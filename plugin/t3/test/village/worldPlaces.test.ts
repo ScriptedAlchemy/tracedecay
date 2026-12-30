@@ -21,7 +21,7 @@ import { directoryFor, programSchema } from '../../../../dashboard/src/workspace
 import { createReader } from '../../engine.mjs';
 import { dashboardProjectMethods, type DashboardReader } from '../../src/core/dashboardProjectData.ts';
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
-import { openStandaloneQueries } from '../../standalone.mjs';
+import { openStandaloneQueries } from '../../standalone.ts';
 import type { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import type { Analysis } from '../../src/core/impact.ts';
 import type { NativeEngine } from '../nativeFixture.ts';

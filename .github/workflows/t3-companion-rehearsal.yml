@@ -82,10 +82,10 @@ jobs:
           path: .release-automation
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: plugin/t3/distribution.mjs
+          sparse-checkout: plugin/t3/distribution.ts
 
       - name: Use those checks
-        run: cp .release-automation/plugin/t3/distribution.mjs plugin/t3/distribution.mjs
+        run: cp .release-automation/plugin/t3/distribution.ts plugin/t3/distribution.ts
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,7 +149,7 @@ jobs:
           source=()
           [[ "$PUBLISHED" == true ]] || source=("$RUNNER_TEMP/release")
           node plugin/t3/release-candidate.mjs verify-packages "$RUNNER_TEMP/pin.json" "$RUNNER_TEMP/candidate" "${source[@]}"
-          node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/installed" "$COMPANION_SHA256" "$RUNNER_TEMP/candidate/assets"
+          node plugin/t3/distribution.ts install "$T3_ROOT" "$RUNNER_TEMP/installed" "$COMPANION_SHA256" "$RUNNER_TEMP/candidate/assets"
           node plugin/t3/qualification.mjs smoke "$RUNNER_TEMP/installed" "$COMPANION_SHA256"
           if [[ -n "$PREVIOUS" ]]; then
             node plugin/t3/release-candidate.mjs verify-packages "$RUNNER_TEMP/previous.json" "$RUNNER_TEMP/previous"

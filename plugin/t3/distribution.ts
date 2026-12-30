@@ -3,12 +3,12 @@ import { constants } from 'node:fs';
 import { lstat, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { featureSdk } from './sdk.mjs';
+import { featureSdk, type ArtifactStaging, type ArtifactStore } from './sdk.ts';
 import * as Digest from 'effect/crypto/Digest';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { decodeFeaturePluginSelection } from '@t3tools/plugin-api/feature-release';
+import { decodeFeaturePluginSelection, type FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import {
   CompanionLibc, companionHostTarget, decodeCompanionManifest, expandFeatureWorkerResource, FEATURE_COMPANION_MANIFEST,
   NodeApiVersion, readPinnedCompanionVariant, validateCompanionHostCompatibility, verifyCompanionPin,
@@ -27,11 +27,17 @@ export const companionName = FEATURE_COMPANION_MANIFEST;
 export const maxFileBytes = 64 * 1024 * 1024;
 export const maxMetadataBytes = 8 * 1024 * 1024;
 const maxAddonBytes = 192 * 1024 * 1024;
-export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+/** A machine that an addon runs on. Only Linux has a choice of C library. */
+export type Target = { readonly platform: string; readonly architecture: string; readonly libc?: string | undefined };
+/** One target of a companion: its release and the inventory of its files. */
+export type Variant = Target & { readonly minNapi: number; readonly release: FeaturePluginRelease; readonly inventorySha256: string };
+/** A distribution and the digest that its companion manifest has to have. */
+export type Pinned = { readonly directory: string; readonly pin: string };
+export const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 const canRefuseLinksAtOpen = constants.O_NOFOLLOW !== undefined;
 
-export async function boundedFile(file, limit) {
+export async function boundedFile(file: string, limit: number) {
   const named = canRefuseLinksAtOpen ? undefined : await lstat(file);
   if (named && !named.isFile()) throw new Error(`Invalid or oversized file: ${file}`);
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -53,28 +59,32 @@ export async function boundedFile(file, limit) {
   }
 }
 
-export const readAddon = file => boundedFile(file, maxAddonBytes);
-export const targetKey = ({ platform, architecture, libc }) => [platform, architecture, libc].filter(Boolean).join('-');
+export const readAddon = (file: string) => boundedFile(file, maxAddonBytes);
+export const targetKey = ({ platform, architecture, libc }: Target) => [platform, architecture, libc].filter(Boolean).join('-');
 
-const runInstallation = effect => Effect.runPromise(Effect.provide(effect, Digest.layerWebCrypto));
+const runInstallation = <A, E>(effect: Effect.Effect<A, E, Digest.Digest>) => Effect.runPromise(Effect.provide(effect, Digest.layerWebCrypto));
 
-export async function unpackAddon(bytes, { gzip }) {
+export async function unpackAddon(bytes: Uint8Array, { gzip }: { readonly gzip?: FeatureProjectWorkerResource['gzip'] | undefined }) {
   if (!gzip) throw new Error('The expanded addon size and SHA-256 pin are required.');
   if (gzip.size > maxAddonBytes) throw new Error('The expanded addon exceeds the TraceDecay size limit.');
-  return runInstallation(expandFeatureWorkerResource(bytes, gzip));
+  const expanded = await runInstallation(expandFeatureWorkerResource(bytes, gzip));
+  return Buffer.from(expanded.buffer, expanded.byteOffset, expanded.byteLength);
 }
 
-const supported = {
+const supported: Readonly<Record<string, { readonly architectures: readonly string[]; readonly libcs: readonly Target['libc'][] }>> = {
   darwin: { architectures: ['arm64', 'x64'], libcs: [undefined] },
   linux: { architectures: ['arm64', 'x64'], libcs: ['glibc', 'musl'] },
   win32: { architectures: ['x64'], libcs: [undefined] },
 };
-const supportedMachine = (platform, architecture) =>
-  Object.hasOwn(supported, platform) && supported[platform].architectures.includes(architecture);
-export const supportedTarget = ({ platform, architecture, libc }) =>
-  supportedMachine(platform, architecture) && supported[platform].libcs.includes(libc);
+const supportedMachine = (platform: string, architecture: string) =>
+  Object.hasOwn(supported, platform) && !!supported[platform]?.architectures.includes(architecture);
+export const supportedTarget = ({ platform, architecture, libc }: Target) =>
+  supportedMachine(platform, architecture) && !!supported[platform]?.libcs.includes(libc);
 
-export function hostTarget() {
+export type HostTarget = {
+  readonly platform: NodeJS.Platform; readonly architecture: NodeJS.Architecture; readonly libc?: 'glibc' | 'musl'; readonly napi: number;
+};
+export function hostTarget(): HostTarget {
   const { platform, arch: architecture } = process;
   if (!supportedMachine(platform, architecture))
     throw new Error(`Unsupported execution host: ${platform}-${architecture}. TraceDecay supports ${advertisedTargets.join(', ')}.`);
@@ -91,7 +101,7 @@ const peSignature = 0x00004550;
 const peAmd64 = 0x8664;
 const pe32Plus = 0x20b;
 const peExecutableDll = 0x2002;
-function peTarget(bytes) {
+function peTarget(bytes: Buffer): Target {
   const pe = bytes.readUInt32LE(0x3c);
   if (pe < 0x40 || pe + 24 > bytes.length || bytes.readUInt32LE(pe) !== peSignature)
     throw new Error('Invalid PE header.');
@@ -105,7 +115,7 @@ function peTarget(bytes) {
   return { platform: 'win32', architecture: 'x64' };
 }
 
-function elfLibc(bytes) {
+function elfLibc(bytes: Buffer) {
   const phoff = Number(bytes.readBigUInt64LE(32));
   const phentsize = bytes.readUInt16LE(54);
   if (phentsize !== 56 || phoff + phentsize * bytes.readUInt16LE(56) > bytes.length)
@@ -117,27 +127,27 @@ function elfLibc(bytes) {
   });
   if (headers.some(header => header.offset + header.size > bytes.length))
     throw new Error('Invalid ELF segment.');
-  const text = start => {
+  const text = (start: number) => {
     const end = bytes.indexOf(0, start);
     if (start >= bytes.length || end < 0) throw new Error('Invalid ELF string.');
     return bytes.toString('latin1', start, end);
   };
-  const names = [];
+  const names: string[] = [];
   for (const header of headers.filter(header => header.type === 3)) names.push(text(header.offset));
   const dynamic = headers.find(header => header.type === 2);
   if (dynamic) {
-    const needed = [];
-    let table;
+    const needed: number[] = [];
+    let table: number | undefined;
     for (let at = dynamic.offset; at + 16 <= dynamic.offset + dynamic.size; at += 16) {
       const tag = bytes.readBigInt64LE(at);
       if (tag === 0n) break;
       if (tag === 1n) needed.push(Number(bytes.readBigUInt64LE(at + 8)));
       if (tag === 5n) table = Number(bytes.readBigUInt64LE(at + 8));
     }
-    const load = headers.find(header => header.type === 1 && table >= header.address
+    const load = headers.find(header => header.type === 1 && table !== undefined && table >= header.address
       && table < header.address + header.size);
     if (needed.length && !load) throw new Error('Invalid ELF dynamic string table.');
-    for (const offset of needed) names.push(text(table - load.address + load.offset + offset));
+    if (load && table !== undefined) for (const offset of needed) names.push(text(table - load.address + load.offset + offset));
   }
   const glibc = names.some(name => name === 'libc.so.6' || /\/ld-linux[^/]*\.so\.\d$/.test(name));
   const musl = names.some(name => /^libc\.musl-[a-z0-9_]+\.so\.1$/.test(name) || /\/ld-musl-[^/]+\.so\.1$/.test(name));
@@ -146,13 +156,14 @@ function elfLibc(bytes) {
 }
 
 // The runtime identity comes from the addon bytes, not from the packaging host.
-export function nativeTarget(bytes) {
+export function nativeTarget(bytes: Buffer): Target {
+  type Machines = Readonly<Record<number, string | undefined>>;
   if (bytes.length >= 32 && bytes.readUInt32LE(0) === 0xfeedfacf && [6, 8].includes(bytes.readUInt32LE(12))) {
-    const architecture = { 0x0100000c: 'arm64', 0x01000007: 'x64' }[bytes.readUInt32LE(4)];
+    const architecture = ({ 0x0100000c: 'arm64', 0x01000007: 'x64' } as Machines)[bytes.readUInt32LE(4)];
     if (architecture) return { platform: 'darwin', architecture };
   }
   if (bytes.length >= 64 && bytes.readUInt32BE(0) === 0x7f454c46 && bytes[4] === 2 && bytes[5] === 1 && bytes.readUInt16LE(16) === 3) {
-    const architecture = { 0xb7: 'arm64', 0x3e: 'x64' }[bytes.readUInt16LE(18)];
+    const architecture = ({ 0xb7: 'arm64', 0x3e: 'x64' } as Machines)[bytes.readUInt16LE(18)];
     if (architecture) return { platform: 'linux', architecture, libc: elfLibc(bytes) };
   }
   if (bytes.length >= 0x40 && bytes.readUInt16LE(0) === 0x5a4d) return peTarget(bytes);
@@ -163,19 +174,20 @@ export function nativeTarget(bytes) {
 export async function addonNapiLevel() {
   const build = await readFile(new URL('../../engine/node/BUILD.bazel', import.meta.url), 'utf8');
   const levels = [...build.matchAll(/"NAPI_VERSION=(\d+)"/g)].map(match => Number(match[1]));
-  if (levels.length !== 1) throw new Error('The addon declares no single Node-API level.');
-  return levels[0];
+  const [level] = levels;
+  if (level === undefined || levels.length !== 1) throw new Error('The addon declares no single Node-API level.');
+  return level;
 }
 
 // The release descriptor for a build's resources, before installation fills in
 // its artifact entries. build.mjs records it beside the bundle it compiled.
-export const releaseSnapshot = resources => canonicalArtifactJson(traceDecayRelease(
+export const releaseSnapshot = (resources: readonly FeatureProjectWorkerResource[]) => canonicalArtifactJson(traceDecayRelease(
   'http://127.0.0.1:1/unavailable/mf-manifest.json', '/unavailable/mf-manifest.json', resources));
 
 // Bind the emitted remotes and the build-time ABI to the same worker declaration.
 // A later package step must never combine the chunks of two different builds.
-export async function buildSnapshot(dist, release, target) {
-  const files = {};
+export async function buildSnapshot(dist: string, release: string, target: object | null) {
+  const files: Record<string, string> = {};
   for (const directory of ['node', 'web']) {
     const root = join(dist, directory);
     for (const name of await readdir(root, { recursive: true })) {
@@ -188,27 +200,28 @@ export async function buildSnapshot(dist, release, target) {
   return canonicalArtifactJson({ descriptorSha256: sha256(release), target, files });
 }
 
-export function workerResources(release) {
-  const resources = release.projectWorkers.flatMap(worker => worker.resources ?? []);
+type Resource = FeatureProjectWorkerResource;
+export function workerResources(release: Pick<FeaturePluginRelease, 'releaseId' | 'projectWorkers'>): [engine: Resource, addon: Resource & { readonly gzip: NonNullable<Resource['gzip']> }] {
+  const resources = (release.projectWorkers ?? []).flatMap(worker => worker.resources ?? []);
   const engine = resources.find(resource => resource.localId === 'engine');
   const addon = resources.find(resource => resource.localId === 'addon');
   // A published release keeps the protocol it was built with. An upgrade starts from it.
-  const protocols = release.releaseId === identity.releaseId ? ['query-v3'] : ['query-v1', 'query-v2', 'query-v3'];
+  const protocols: readonly Resource['protocol'][] = release.releaseId === identity.releaseId ? ['query-v3'] : ['query-v1', 'query-v2', 'query-v3'];
   if (resources.length !== 2 || engine?.kind !== 'node-worker' || !protocols.includes(engine.protocol)
     || engine.path !== 'engine.mjs' || addon?.kind !== 'data' || addon.path !== 'engine.node.gz')
     throw new Error('Expected the query-v3 engine and its compressed addon.');
   if (!addon.gzip) throw new Error('The expanded addon size and SHA-256 pin are required.');
-  return [engine, addon];
+  return [engine, addon as Resource & { readonly gzip: NonNullable<Resource['gzip']> }];
 }
 
-export async function readWorkerResource(file, resource) {
+export async function readWorkerResource(file: string, resource: Pick<Resource, 'localId' | 'size' | 'sha256'>) {
   const bytes = await boundedFile(file, maxFileBytes);
   if (bytes.length !== resource.size || sha256(bytes) !== resource.sha256)
     throw new Error(`The ${resource.localId} bytes differ from the worker declaration.`);
   return bytes;
 }
 
-async function verifyResources(directory, release) {
+async function verifyResources(directory: string, release: FeaturePluginRelease) {
   const [engine, addon] = workerResources(release);
   const entries = await readdir(directory);
   if (entries.length !== 2 || !entries.includes(engine.path) || !entries.includes(addon.path))
@@ -223,13 +236,13 @@ async function verifyResources(directory, release) {
   return target;
 }
 
-export async function distributionTarget(dist, files = dist) {
-  const resources = JSON.parse(await boundedFile(join(dist, 'resources.json'), maxMetadataBytes));
+export async function distributionTarget(dist: string, files = dist) {
+  const resources: readonly Resource[] = JSON.parse((await boundedFile(join(dist, 'resources.json'), maxMetadataBytes)).toString('utf8'));
   if (!resources.length) throw new Error('Build the native release with --engine before packaging.');
   const snapshot = releaseSnapshot(resources);
   if ((await boundedFile(join(dist, 'release.json'), maxMetadataBytes).catch(missing))?.toString('utf8') !== snapshot)
     throw new Error('Different release descriptor. Rebuild before packaging.');
-  const release = JSON.parse(snapshot);
+  const release: FeaturePluginRelease = JSON.parse(snapshot);
   const directory = join(files, 'resources', featureResourceDirectory(release.pluginId, release.releaseId));
   const target = { ...await verifyResources(directory, release), minNapi: await addonNapiLevel() };
   if ((await boundedFile(join(dist, 'native-build.json'), maxMetadataBytes).catch(missing))?.toString('utf8')
@@ -238,15 +251,15 @@ export async function distributionTarget(dist, files = dist) {
   return { release, target };
 }
 
-function missing(error) {
+function missing(error: NodeJS.ErrnoException): undefined {
   if (error.code !== 'ENOENT') throw error;
 }
 
 // Targets can change the addon bytes and installed web entry. The helper and protocol stay fixed.
-const releaseShape = release => canonicalArtifactJson({
+const releaseShape = (release: FeaturePluginRelease) => canonicalArtifactJson({
   ...release,
   artifacts: { ...release.artifacts, web: { ...release.artifacts.web, entry: undefined } },
-  projectWorkers: release.projectWorkers.map(worker => ({
+  projectWorkers: release.projectWorkers?.map(worker => ({
     ...worker,
     resources: worker.resources?.map(resource => ({
       ...resource, platforms: undefined, architectures: undefined,
@@ -255,10 +268,10 @@ const releaseShape = release => canonicalArtifactJson({
   })),
 });
 
-export function companionManifest(variants) {
+export function companionManifest<Input extends Variant>(variants: readonly Input[]) {
   const [first] = variants;
   if (!first) throw new Error('A companion manifest needs at least one variant.');
-  const keys = new Set();
+  const keys = new Set<string>();
   const shape = releaseShape(first.release);
   for (const variant of variants) {
     const { release } = variant;
@@ -283,7 +296,7 @@ export function companionManifest(variants) {
       ({ platform, architecture, libc, minNapi, release, inventorySha256 })) };
 }
 
-export async function writeCompanion(directory, variants) {
+export async function writeCompanion(directory: string, variants: readonly Variant[]) {
   const bytes = Buffer.from(canonicalArtifactJson(companionManifest(variants)));
   if (bytes.length > maxMetadataBytes) throw new Error('The companion exceeds the host metadata limit.');
   await writeFile(join(directory, companionName), bytes, { flag: 'wx', mode: 0o444 });
@@ -292,19 +305,19 @@ export async function writeCompanion(directory, variants) {
 
 // Staging names carry this machine and process so a later run can reclaim the
 // directory of a killed installer without touching a live one.
-export const stagingPrefix = (pid = process.pid) =>
+export const stagingPrefix = (pid: number | string = process.pid) =>
   `.tracedecay-package-${sha256(hostname()).slice(0, 12)}-${pid}-`;
 
-const running = pid => {
+const running = (pid: number) => {
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return error.code === 'EPERM';
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 };
 
-async function reclaimAbandoned(parent) {
+async function reclaimAbandoned(parent: string) {
   const pattern = new RegExp(`^${stagingPrefix('(\\d+)').replaceAll('.', '\\.')}[^/]+$`);
   for (const name of await readdir(parent).catch(missing) ?? []) {
     const pid = Number(pattern.exec(name)?.[1]);
@@ -313,7 +326,9 @@ async function reclaimAbandoned(parent) {
 }
 
 // Only a complete, verified directory becomes visible to consumers.
-export async function publish(output, produce) {
+export async function publish<Companion extends object | void>(
+  output: string, produce: (directory: string) => Promise<Companion>,
+): Promise<Companion & { readonly manifest: string }> {
   const refuseExisting = async () => {
     if (await lstat(output).catch(missing))
       throw Object.assign(new Error(`EEXIST: choose a new directory: ${output}`), { code: 'EEXIST' });
@@ -331,27 +346,26 @@ export async function publish(output, produce) {
   }
 }
 
-const selectionFor = release => ({ format: 1, plugins: [{ enabled: true, release }] });
+const selectionFor = (release: unknown) => ({ format: 1, plugins: [{ enabled: true, release }] });
 
 /**
  * The hosted engine needs T3-owned checkout byte reads and the T3 file index. A
  * host whose schema lacks the protocol refuses the release anyway, but its message names only a field.
- * @param {Schema.Constraint} protocol
  */
-export function requireCheckoutReads(protocol = FeatureProjectWorkerResource.fields.protocol) {
+export function requireCheckoutReads(protocol: Schema.Constraint = FeatureProjectWorkerResource.fields.protocol) {
   if (!Schema.is(protocol)('query-v3'))
     throw new Error('This T3 does not provide checkout reads to plugins (query-v3), which TraceDecay requires. Update T3 first, or keep the TraceDecay release that is installed.');
 }
 
-export function decodeRelease(release, mismatch) {
+export function decodeRelease(release: unknown, mismatch: string): FeaturePluginRelease {
   requireCheckoutReads();
   const selection = decodeFeaturePluginSelection(selectionFor(release));
-  const decoded = selection.plugins[0].release;
+  const decoded = selection.plugins[0]!.release; // `selectionFor` puts one in.
   if (canonicalArtifactJson(decoded) !== canonicalArtifactJson(release)) throw new Error(mismatch);
   return decoded;
 }
 
-export async function stageSelection(stage, directory, store, variant) {
+export async function stageSelection(stage: ArtifactStaging, directory: string, store: string, variant: Omit<Variant, 'minNapi'>) {
   const { release, platform, architecture, inventorySha256 } = variant;
   const environment = {
     T3CODE_PLUGIN_ARTIFACT_STORE: store,
@@ -362,7 +376,7 @@ export async function stageSelection(stage, directory, store, variant) {
   await stage.stageInstalledPluginStore(join(directory, 'plugin-artifacts'), environment, platform, architecture);
 }
 
-async function inspectCompanion(bytes, directory) {
+async function inspectCompanion(bytes: Buffer, directory: string) {
   requireCheckoutReads();
   const manifest = await Effect.runPromise(decodeCompanionManifest(bytes));
   if (manifest.pluginId !== identity.pluginId) throw new Error('Invalid TraceDecay companion.');
@@ -376,13 +390,13 @@ async function inspectCompanion(bytes, directory) {
   return canonical.variants.map(variant => ({ ...variant, directory }));
 }
 
-export async function pinnedVariants({ directory, pin }) {
+export async function pinnedVariants({ directory, pin }: Pinned) {
   const bytes = await boundedFile(join(directory, companionName), maxMetadataBytes);
   await runInstallation(verifyCompanionPin(bytes, pin));
   return inspectCompanion(bytes, directory);
 }
 
-export async function selectedCompanion({ directory, pin }, host = hostTarget()) {
+export async function selectedCompanion({ directory, pin }: Pinned, host: HostTarget = hostTarget()) {
   if (!supportedMachine(host.platform, host.architecture))
     throw new Error(`Unsupported execution host: ${targetKey(host)}.`);
   const bytes = await boundedFile(join(directory, companionName), maxMetadataBytes);
@@ -397,10 +411,11 @@ export async function selectedCompanion({ directory, pin }, host = hostTarget())
 
 // Import only the selected inventory. The seed can be read-only and need not have
 // a selection, public web copy or writable lease directories.
-async function stageVariants(t3, output, variants, selected) {
+type Located = Variant & { readonly directory: string };
+async function stageVariants(t3: string, output: string, variants: readonly Located[], selected?: Located) {
   const sdk = await featureSdk(t3);
-  const { ArtifactFiles } = await import(sdk.artifacts);
-  const stage = await import(sdk.staging);
+  const { ArtifactFiles }: ArtifactStore = await import(sdk.artifacts.href);
+  const stage: ArtifactStaging = await import(sdk.staging.href);
   const minNapi = await addonNapiLevel();
   return publish(output, async directory => {
     const store = join(directory, selected ? 'seed' : 'plugin-artifacts');
@@ -430,26 +445,27 @@ async function stageVariants(t3, output, variants, selected) {
   });
 }
 
-export async function mergeDistributions(t3, output, inputs) {
+export async function mergeDistributions(t3: string, output: string, inputs: readonly Pinned[]) {
   const variants = (await Promise.all(inputs.map(pinnedVariants))).flat();
   companionManifest(variants);
   return stageVariants(t3, output, variants);
 }
 
 // `host` defaults to this process. Pass another target only to check refusal.
-export async function installDistribution(t3, output, input, host) {
+export async function installDistribution(t3: string, output: string, input: Pinned, host?: HostTarget) {
   const { variants, selected } = await selectedCompanion(input, host);
   return stageVariants(t3, output, variants, selected);
 }
 
 if (import.meta.main) {
   const [command, t3, output, ...args] = process.argv.slice(2);
-  if (!['merge', 'install'].includes(command) || !t3 || !output || !args.length || args.length % 2
+  if (!command || !['merge', 'install'].includes(command) || !t3 || !output || !args.length || args.length % 2
     || (command === 'install' && args.length !== 2))
-    throw new Error('Usage: node plugin/t3/distribution.mjs <merge|install> <t3-root> <new-directory> <sha256> <distribution> [...]');
-  const inputs = [];
-  for (let i = 0; i < args.length; i += 2) inputs.push({ pin: args[i], directory: resolve(args[i + 1]) });
+    throw new Error('Usage: node plugin/t3/distribution.ts <merge|install> <t3-root> <new-directory> <sha256> <distribution> [...]');
+  // Pairs of a pin and a distribution, at least one.
+  const inputs: Pinned[] = [];
+  for (let i = 0; i < args.length; i += 2) inputs.push({ pin: args[i]!, directory: resolve(args[i + 1]!) });
   const result = command === 'merge' ? await mergeDistributions(t3, resolve(output), inputs)
-    : await installDistribution(t3, resolve(output), inputs[0]);
+    : await installDistribution(t3, resolve(output), inputs[0]!);
   console.log(JSON.stringify(result));
 }

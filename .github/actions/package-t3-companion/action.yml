@@ -138,7 +138,7 @@ runs:
       # access and T3 is not restarted. This is not an offline install test.
       shell: bash
       run: |
-        node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/offline" \
+        node plugin/t3/distribution.ts install "$T3_ROOT" "$RUNNER_TEMP/offline" \
           "$COMPANION_SHA256" "$RUNNER_TEMP/verified/companion"
         node plugin/t3/qualification.mjs smoke "$RUNNER_TEMP/offline" "$COMPANION_SHA256"
 

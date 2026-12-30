@@ -128,8 +128,8 @@ test('the launcher forwards everything the application exports', async t => {
   await writeFile(join(scratch, 'package.json'), JSON.stringify({ name: main, version: later, engines: { node: '>=26' }, optionalDependencies: { [platform]: later } }));
   await writeFile(join(installed, 'package.json'), JSON.stringify({ name: platform, version: later }));
   await copyFile(join(source, 'npm/launcher.mjs'), join(scratch, entry));
-  await writeFile(join(installed, entry), `export * from ${JSON.stringify(pathToFileURL(join(source, 'standalone.mjs')).href)};\n`);
-  await forwardsEverything(join(scratch, entry), join(source, 'standalone.mjs'));
+  await writeFile(join(installed, entry), `export * from ${JSON.stringify(pathToFileURL(join(source, 'standalone.ts')).href)};\n`);
+  await forwardsEverything(join(scratch, entry), join(source, 'standalone.ts'));
 });
 
 const npmTest = (name: string, body: (context: TestContext) => Promise<void>) =>

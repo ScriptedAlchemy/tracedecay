@@ -4,7 +4,7 @@ import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from '@rstest/core';
-import { installDistribution } from '../../distribution.mjs';
+import { installDistribution } from '../../distribution.ts';
 import { checkInstalled, pinnedRefusals, pinnedUpgrade } from '../pinnedInstall.mjs';
 import { packageRelease } from '../../package.mjs';
 

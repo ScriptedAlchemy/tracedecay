@@ -376,8 +376,8 @@ Before migrating existing facts, preserve each source store's project, record ID
 After building the addon and installing the [standalone dependencies](STANDALONE.md), use the same Effect read from a standalone Node process without T3 packages. The optional SQLite file stores only decisions explicitly saved through this command. Omit `--remember` to inspect without appending a decision.
 
 ```sh
-node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs target --history "$HISTORY" --remember "Keep the public function"
-node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs target --history "$HISTORY"
+node plugin/t3/standalone.ts "$CHECKOUT" src/lib.rs target --history "$HISTORY" --remember "Keep the public function"
+node plugin/t3/standalone.ts "$CHECKOUT" src/lib.rs target --history "$HISTORY"
 ```
 
 With the same history file, registered Git worktrees share one decision sequence. A citation keeps the identity of the checkout that supplied it. Removing a linked worktree leaves the decision available from the main checkout. Decisions that identify a checkout only by path, as earlier development builds saved them, are refused as `incompatible` and left unchanged.

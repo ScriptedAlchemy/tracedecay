@@ -1,7 +1,7 @@
 # Who owns each workflow?
 
 TraceDecay runs one Effect v4 application in two environments. The
-[standalone entry point](standalone.mjs) resolves a physical Git checkout
+[standalone entry point](standalone.ts) resolves a physical Git checkout
 and opens files selected by the operator. [The T3 server](src/server.ts)
 takes scope, storage, evidence, and tasks from the host. Neither environment
 starts a TraceDecay daemon. The [caller matrix](CALLER-MATRIX.md) links each

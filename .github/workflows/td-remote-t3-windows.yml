@@ -33,7 +33,7 @@ on:
       - "engine/node/resources/**"
       - "plugin/t3/build.mjs"
       - "plugin/t3/companion-release.mjs"
-      - "plugin/t3/distribution.mjs"
+      - "plugin/t3/distribution.ts"
       - "plugin/t3/npm/launcher.mjs"
       - "plugin/t3/package-npm.mjs"
       - "plugin/t3/prepare-contracts.mjs"

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
@@ -16,33 +17,35 @@ import { worktreeList } from './src/core/git.ts';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
 import { clientMethods, ClientOptions } from './src/core/standaloneClient.ts';
-import { DashboardPackageError, startDashboard } from './src/core/dashboard.ts';
+import { DashboardPackageError, startDashboard, type DashboardClient } from './src/core/dashboard.ts';
 import { dashboardLand, defaultMapFile } from './src/core/dashboardLand.ts';
 import { dashboardProjectMethods } from './src/core/dashboardProjectData.ts';
 import { openDashboardProjects } from './src/core/dashboardProjects.ts';
 import { checkoutIdentity, verifyQueryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireQueryReader, openRetained, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
 import { deadlineMs } from './src/core/deadline.ts';
-import { makeReads, standaloneReads } from './src/core/readLimits.ts';
+import { makeReads, standaloneReads, type Reads } from './src/core/readLimits.ts';
 import { runCli, UsageError } from './src/core/exitStatus.ts';
 import { readStdin } from './src/core/stdinFrame.ts';
 import { AutomationError } from './src/automation/contracts.ts';
-import { standaloneAutomationCli, standaloneAutomationProgram } from './src/standaloneAutomation.ts';
+import { standaloneAutomationCli, standaloneAutomationProgram, type StandaloneAutomationOptions } from './src/standaloneAutomation.ts';
 import { makeSourceLookup, readCheckoutFile } from './src/core/codeSource.ts';
 import { makeReadPolicy } from './src/core/readPolicy.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { hookProviders } from './src/core/hookProviders.ts';
 import { describeOperations, operations, options, usageText } from './src/core/cliOperations.ts';
+import type { EditorQueryScope } from './src/core/lspFeatures.ts';
 import { openEditorSources } from './src/core/lspSource.ts';
 import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { decisionTable, historySql, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from './src/historyFile.ts';
 import { conversationHistory, conversationFrameBytes, decodeHistoryFrame } from './src/standaloneHistory.ts';
-import { runHook } from './hook.mjs';
+import { runHook } from './hook.ts';
 import { decisionHistory, retracted } from './src/standaloneDecisions.ts';
 import { failureDetails, isQueryFailure } from './src/core/queryFailure.ts';
+import type { Places, RepositoryGraph } from './src/core/survey.ts';
 
-class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError', {
+class StandaloneError extends Schema.TaggedError<StandaloneError>()('FeatureProjectStorageError', {
   reason: Schema.Literals(['unavailable', 'invalid-input', 'invalid-record', 'incompatible', 'conflict', 'denied', 'stale']),
   diagnostic: Schema.optionalKey(Schema.Struct({
     checkoutPath: Schema.String, query: Schema.Unknown, recovery: Schema.String, ...failureDetails,
@@ -50,9 +53,9 @@ class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError',
 }) {}
 
 // The packed application and a source checkout keep the engine at the same relative path.
-class EngineLoadError extends Schema.TaggedError()('EngineLoadError', { reason: Schema.Literal('unavailable') }) {}
+class EngineLoadError extends Schema.TaggedError<EngineLoadError>()('EngineLoadError', { reason: Schema.Literal('unavailable') }) {}
 const unloadable = () => new EngineLoadError({ reason: 'unavailable' });
-const failed = error => error instanceof EngineLoadError ? 'engine' : undefined;
+const failed = (error: unknown) => error instanceof EngineLoadError ? 'engine' as const : undefined;
 const engineAdvice = 'The code engine could not be loaded, so the request was not checked. If you installed TraceDecay, reinstall it on ' +
   'this machine. In a source checkout, run `bazel build //engine/node:addon`, which writes ' +
   'bazel-bin/engine/node/tracedecay_engine_node.node.';
@@ -61,26 +64,31 @@ const invalidInput = () => new StandaloneError({ reason: 'invalid-input' });
 const invalidRecord = () => new StandaloneError({ reason: 'invalid-record' });
 const unavailable = () => new StandaloneError({ reason: 'unavailable' });
 const conflict = () => new StandaloneError({ reason: 'conflict' });
-const { CodeAnalysis, DecisionHistory, inspect } = makeImpact('standalone', invalidRecord);
+const { CodeAnalysis, DecisionHistory, inspect } = makeImpact<Effect.Error<ReturnType<typeof historyOperation>>>('standalone', invalidRecord);
 const parseDecision = Schema.decodeUnknownSync(Decision);
 const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision));
 
-const identity = root => createHash('sha256').update(root).digest('hex');
+const identity = (root: string) => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/engine/node/tracedecay_engine_node.node');
-const openReader = (project, cache) => Effect.tryPromise({
+/** Where a reader keeps the lots of a repository. */
+type LotCache = { readonly lots: ReturnType<typeof dashboardLand>['lots']; readonly map: string };
+const openReader = (project: { readonly workspaceRoot: string; readonly projectId: string; readonly projectFolder?: string | undefined }, cache?: LotCache) => Effect.tryPromise({
   try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unloadable,
 }).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, undefined, cache),
   unavailable, unloadable)));
-const strict = { onExcessProperty: 'error' };
+const strict = { onExcessProperty: 'error' } as const;
 
-const decisionHistoryError = error => error.diagnostic ? error : new StandaloneError({ reason: error.reason });
-const historyOperation = work => historySql(work, error => error instanceof StandaloneError || error?.name === 'AbortError')
-  .pipe(Effect.mapError(error => error instanceof StandaloneError || error?.name === 'AbortError'
-    ? error : decisionHistoryError(error)));
-const decisionFile = (file, options) => (options
+const decisionHistoryError = <E extends { readonly reason: StandaloneError['reason']; readonly diagnostic?: unknown }>(error: E) =>
+  error.diagnostic ? error : new StandaloneError({ reason: error.reason });
+/** What a caller's own signal threw, and what was refused here, keep their meaning. */
+const isOwn = (error: unknown): error is StandaloneError | DOMException =>
+  error instanceof StandaloneError || (error as { readonly name?: unknown } | null)?.name === 'AbortError';
+const historyOperation = <A>(work: () => A) => historySql(work, isOwn)
+  .pipe(Effect.mapError(error => isOwn(error) ? error : decisionHistoryError(error)));
+const decisionFile = (file: string, options?: Parameters<typeof openHistoryFile>[1]) => (options
   ? openHistoryFile(file, options) : readDecisionHistoryFile(file)).pipe(Effect.mapError(decisionHistoryError));
 
-const beginDecisionWrite = db => historyOperation(() => db.exec('BEGIN IMMEDIATE')).pipe(
+const beginDecisionWrite = (db: DatabaseSync) => historyOperation(() => db.exec('BEGIN IMMEDIATE')).pipe(
   Effect.andThen(requireStandaloneHistory(db)),
 );
 
@@ -88,12 +96,13 @@ const decodeCodeQuery = Schema.decodeUnknownEffect(ProjectCodeQuery, strict);
 const decodeCodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult, strict);
 const decodeSurveyInput = Schema.decodeUnknownEffect(clientMethods.survey.input, strict);
 const decodeSurvey = Schema.decodeUnknownEffect(clientMethods.survey.result, strict);
-const readAnalysis = query => input => query(input).pipe(
+type ReadAnalysis = (input: typeof ImpactQuery.Type) => Effect.Effect<typeof Analysis.Type>;
+const readAnalysis = (query: (input: unknown) => Effect.Effect<unknown, unknown>): ReadAnalysis => input => query(input).pipe(
   Effect.flatMap(Schema.decodeUnknownEffect(Analysis)),
-  Effect.orElseSucceed(() => ({ state: 'unavailable' })),
+  Effect.orElseSucceed(() => ({ state: 'unavailable' as const })),
 );
 
-const checkoutDirectory = Effect.fn('TraceDecay.checkoutDirectory')(function* (root) {
+const checkoutDirectory = Effect.fn('TraceDecay.checkoutDirectory')(function* (root: unknown) {
   if (typeof root !== 'string' || !root || root.includes('\0') || Buffer.byteLength(root) > 4096)
     return yield* invalidInput();
   const workspaceRoot = yield* Effect.tryPromise({ try: () => realpath(root), catch: unavailable });
@@ -102,7 +111,7 @@ const checkoutDirectory = Effect.fn('TraceDecay.checkoutDirectory')(function* (r
   return workspaceRoot;
 });
 
-const guidance = {
+const guidance: Readonly<Record<string, string | undefined>> = {
   stale: 'The checkout changed during the read. Retry after edits have settled.',
   'invalid-input': 'Check the requested operation and arguments.',
   internal: 'The code engine failed. Report the failure to TraceDecay.',
@@ -111,10 +120,10 @@ const guidance = {
 };
 // A Git or discovery timeout is not evidence about the selector, so it never
 // gets path or symbol advice.
-const unansweredAt = root => (request, why) => new StandaloneError({ reason: 'unavailable', diagnostic: {
+const unansweredAt = (root: string) => (request: { readonly operation?: string; readonly directory?: string }, why?: unknown) => new StandaloneError({ reason: 'unavailable', diagnostic: {
   checkoutPath: root, query: request,
   ...(isQueryFailure(why) && { cause: why.cause, retryable: why.retryable }),
-  recovery: guidance[why?.cause] ?? (why === 'engine' ? engineAdvice : why?.cause === 'timeout'
+  recovery: guidance[isQueryFailure(why) ? why.cause : ''] ?? (why === 'engine' ? engineAdvice : isQueryFailure(why) && why.cause === 'timeout'
     ? `Git did not finish reading ${JSON.stringify(root)} in time, so the request was not checked. ` +
       'Retry the query once other Git work in the checkout has finished.'
     : request.operation === 'freshness' || request.operation === 'status'
@@ -127,16 +136,16 @@ const unansweredAt = root => (request, why) => new StandaloneError({ reason: 'un
 // A code query binds the exact Git root it names. A refused checkout carries
 // the searched path, the problem and a rerun command. An answer whose cited
 // files changed after indexing is withheld as `stale`.
-const surveyReader = (root, query) => input => Effect.gen(function* () {
+const surveyReader = (root: string, query: (input: unknown) => Effect.Effect<unknown, unknown>) => (input: unknown) => Effect.gen(function* () {
   const unanswered = unansweredAt(root);
   const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
   const { continuation, limit, ...request } = survey;
-  const refused = reason => new StandaloneError({ reason, diagnostic: {
+  const refused = (reason: StandaloneError['reason']) => new StandaloneError({ reason, diagnostic: {
     checkoutPath: root, query: survey,
     recovery: 'Restart the survey at offset 0 without a continuation. Copy next from the new page to continue.',
   } });
   if ((request.offset > 0) !== (continuation !== undefined)) return yield* refused('invalid-input');
-  const unverified = error => request.offset > 0 && !failed(error) ? refused('unavailable') : unanswered(survey, failed(error));
+  const unverified = (error: unknown) => request.offset > 0 && !failed(error) ? refused('unavailable') : unanswered(survey, failed(error));
   const value = yield* query({ survey: {
     ...request, environmentId: 'standalone', standalone: { continuation: continuation ?? null, ...(limit !== undefined && { limit }) },
   } }).pipe(Effect.mapError(unverified));
@@ -145,24 +154,38 @@ const surveyReader = (root, query) => input => Effect.gen(function* () {
     if (request.offset > 0 && ['stale', 'missing'].includes(value.cause)) return yield* refused('unavailable');
     return yield* unanswered(survey, value);
   }
-  if (value?.state === 'stale') return yield* refused('stale');
+  if ((value as { readonly state?: unknown } | null | undefined)?.state === 'stale') return yield* refused('stale');
   return yield* decodeSurvey(value).pipe(Effect.mapError(unverified));
 });
 
 /** A folder without Git answers surveys only. The caller authorizes the folder around each read. */
-const openFolderQueries = Effect.fn('TraceDecay.openFolderQueries')(function* ({ root, checkoutId, cache, projectFolder }) {
+const openFolderQueries = Effect.fn('TraceDecay.openFolderQueries')(function* ({ root, checkoutId, cache, projectFolder }: {
+  readonly root: string; readonly checkoutId: string; readonly cache?: LotCache | undefined; readonly projectFolder: string;
+}) {
   const query = yield* openReader({ workspaceRoot: root, projectId: checkoutId, projectFolder }, cache);
-  return { checkoutId, survey: surveyReader(root, query) };
+  // The dashboard asks a folder for nothing else, because nothing else could be tied to a revision.
+  return { checkoutId, survey: surveyReader(root, query) } as Queries;
 });
 
 /** Each open checkout holds an engine and its index. The ones read longest ago make room for the next. */
 const openSessions = 8;
-export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(function* (projects, saved, budget) {
+/** What an open checkout answers. */
+type Queries = Effect.Success<ReturnType<typeof openStandaloneQueries>>;
+type UseQueries = <A, E>(use: (queries: Queries) => Effect.Effect<A, E, Scope.Scope>) => Effect.Effect<A, unknown>;
+type Projects = Effect.Success<ReturnType<typeof openDashboardProjects>>;
+type Session = {
+  readonly checkoutId: string; readonly scope: Scope.Closeable; active: number;
+  readonly use: UseQueries;
+};
+export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(function* (
+  projects: Pick<Projects, 'checkouts'>, saved: Pick<ReturnType<typeof dashboardLand>, 'lots'> | undefined, budget: number,
+) {
   const owner = yield* Effect.scope;
-  const sessions = new Map();
-  const open = Effect.fn('TraceDecay.openCheckoutSession')(function* ({ root, checkoutId }) {
-    // Repositories can take turns at one path, and one that returns keeps its row.
-    const { mapId, git, projectFolder } = projects.checkouts.find(row => row.checkoutId === checkoutId);
+  const sessions = new Map<string, Session>();
+  type Place = { readonly root: string; readonly checkoutId: string };
+  const open = Effect.fn('TraceDecay.openCheckoutSession')(function* ({ root, checkoutId }: Place) {
+    // Repositories can take turns at one path, and one that returns keeps its row. Every authorized checkout has one.
+    const { mapId, git, projectFolder } = projects.checkouts.find(row => row.checkoutId === checkoutId)!;
     const held = sessions.get(root);
     sessions.delete(root);
     if (held?.checkoutId === checkoutId) {
@@ -173,12 +196,11 @@ export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(functio
     const cache = saved && { lots: saved.lots, map: mapId };
     const reads = makeReads({ ...standaloneReads, deadlineMs: budget });
     const scope = yield* Scope.fork(owner);
-    const session = { checkoutId, scope, active: 0 };
-    session.use = yield* Scope.provide(openStandaloneQuerySession({ root, reads, ...(git
-      ? { open: options => openStandaloneQueries({ ...options, projectFolder, ...(cache && { cache }) }).pipe(
+    const session: Session = { checkoutId, scope, active: 0, use: yield* Scope.provide(openStandaloneQuerySession<Queries, unknown>({ root, reads, ...(git
+      ? { open: (options: { readonly root: string }) => openStandaloneQueries({ ...options, projectFolder, ...(cache && { cache }) }).pipe(
         // Another repository can take the path after this one was authorized.
         Effect.filterOrFail(queries => queries.checkoutId === checkoutId, unavailable)) }
-      : { open: () => openFolderQueries({ root, checkoutId, cache, projectFolder }), verify: () => Effect.void }) }), scope);
+      : { open: () => openFolderQueries({ root, checkoutId, cache, projectFolder }), verify: () => Effect.void }) }), scope) };
     sessions.set(root, session);
     for (const [path, { active, scope }] of sessions) {
       if (sessions.size <= openSessions) break;
@@ -190,12 +212,18 @@ export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(functio
   });
   const opening = Semaphore.makeUnsafe(1);
   // Each project has its own queue, so a slow read in one never delays another.
-  return (place, use) => Effect.acquireUseRelease(
+  return <A, E>(place: Place, use: (reader: Queries) => Effect.Effect<A, E, Scope.Scope>) => Effect.acquireUseRelease(
     opening.withPermit(Effect.tap(open(place), session => Effect.sync(() => { session.active++; }))),
     session => session.use(use), session => Effect.sync(() => { session.active--; }));
 });
 
-export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries')(function* (options) {
+type OpenOptions = {
+  readonly root: string;
+  /** The folder whose `t3.json` applies, when the checkout is one of several in a project. */
+  readonly projectFolder?: string; readonly cache?: LotCache;
+  readonly readSource?: typeof readFileBytes;
+};
+export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries')(function* (options: OpenOptions) {
   // The native scope is the physical checkout, so a repository recreated at
   // this path or reached through an alias never shares a prior scope.
   const { root: workspaceRoot, checkoutId } = yield* checkoutIdentity(options?.root);
@@ -206,19 +234,17 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   const unanswered = unansweredAt(workspaceRoot);
   const readFile = options?.readSource ?? readFileBytes;
   const readCheckoutSource = readCheckoutFile(workspaceRoot);
-  /**
-   * With `editorSources`, open files answer from their unsaved text.
-   * @param {Effect.Success<ReturnType<typeof openEditorSources>>} [editorSources]
-   * @returns {any}
-   */
-  const queriesOver = editorSources => {
-    const query = input => Effect.flatMap(reader, execute => execute(input, editorSources?.documents));
+  /** With `editorSources`, open files answer from their unsaved text. */
+  const queriesOver = (editorSources?: Effect.Success<ReturnType<typeof openEditorSources>>) => {
+    const query = (input: unknown) => Effect.flatMap(reader, execute => execute(input, editorSources?.documents));
     const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
     // The native answer before its citations are checked. Source lookup checks
     // its own file against the same generation.
-    const nativeCode = (input, partial = false) => Effect.gen(function* () {
+    const nativeCode = (input: unknown, partial = false) => Effect.gen(function* () {
       const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
-      const refusal = editorSources?.refusal(projectCode.filePath ?? projectCode.symbol?.filePath);
+      // Each operation has its own fields.
+      const { filePath, symbol }: { readonly operation: string; readonly filePath?: string; readonly symbol?: { readonly filePath?: string } } = projectCode;
+      const refusal = editorSources?.refusal(filePath ?? symbol?.filePath);
       if (refusal) return yield* refusal;
       const value = yield* query({ projectCode, ...(partial && { partial }) })
         .pipe(Effect.mapError(error => unanswered(projectCode, failed(error))));
@@ -228,39 +254,41 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
         return yield* unanswered(projectCode);
       return result;
     });
-    const checkedCode = partial => input => Effect.gen(function* () {
+    const checkedCode = (partial: boolean) => (input: unknown) => Effect.gen(function* () {
       const result = yield* nativeCode(input, partial);
       const checked = yield* evidence(result);
       if (checked.state === 'current') return result;
       const { operation, changed, unverified } = checked;
-      return { state: 'stale', checkoutPath: workspaceRoot, operation, changed, unverified };
+      return { state: 'stale' as const, checkoutPath: workspaceRoot, operation, changed, unverified };
     });
     const sources = makeSourceLookup({
       checkoutPath: workspaceRoot, projectCode: nativeCode,
-      readFile: editorSources ? path => editorSources.read(path, () => readCheckoutSource(path)) : readCheckoutSource,
+      readFile: editorSources ? (path: string) => editorSources.read(path, () => readCheckoutSource(path)) : readCheckoutSource,
     });
-    const readRangeFile = editorSources?.range ?? (path =>
+    const readRangeFile = editorSources?.range ?? ((path: string) =>
       Effect.flatMap(makeReadPolicy(workspaceRoot, options.projectFolder), policy => policy.readAllowed(path)));
     return {
       analysis: readAnalysis(query),
       source: sources.lookup,
       // Caller-supplied paths pass the read policy: tracked or untracked files
       // only, never ignored files, Git internals or paths outside the checkout.
-      sourceRange: input => readSourceRange(input, readRangeFile),
+      sourceRange: (input: unknown) => readSourceRange(input, readRangeFile),
       projectCode: checkedCode(false),
       // For callers that show the whole answer, including its coverage limitations.
       partialProjectCode: checkedCode(true),
-      worldGraph: ({ head, paths, reviewUnused }) => query({
+      // The reader answers these two only in the shape of their schema.
+      worldGraph: ({ head, paths, reviewUnused }: { readonly head: string | null; readonly paths: readonly string[]; readonly reviewUnused?: boolean }) => query({
         worldGraph: { paths, head, ...worldAddress, ...(reviewUnused === true && { reviewUnused }) },
-      }),
-      worldPlaces: input => query({ worldPlaces: { ...input, ...worldAddress } }),
+      }) as Effect.Effect<typeof RepositoryGraph.Type, Effect.Error<ReturnType<typeof query>>>,
+      worldPlaces: (input: object) => query({ worldPlaces: { ...input, ...worldAddress } }) as
+        Effect.Effect<typeof Places.Type, Effect.Error<ReturnType<typeof query>>>,
       survey: surveyReader(workspaceRoot, query),
     };
   };
   return {
     checkoutId, ...queriesOver(),
     // The graph is kept between requests, the open documents never are.
-    withEditor: (editor, use) => Effect.gen(function* () {
+    withEditor: <A, E>(editor: EditorQueryScope, use: (queries: ReturnType<typeof queriesOver>) => Effect.Effect<A, E, Scope.Scope>) => Effect.gen(function* () {
       if (editor.checkoutId !== checkoutId) return yield* unavailable();
       if (!editor.documents.size) return yield* use(queriesOver());
       const editorSources = yield* openEditorSources(options.root, workspaceRoot, editor);
@@ -273,19 +301,21 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
 
 // Git lists the main checkout first, including when called from a detached worktree.
 // Without a history file, this path alone names the project.
-const projectRoot = Effect.fn('TraceDecay.projectRoot')(function* (workspaceRoot) {
+const projectRoot = Effect.fn('TraceDecay.projectRoot')(function* (workspaceRoot: string) {
   const stdout = yield* worktreeList(workspaceRoot).pipe(Effect.mapError(unavailable));
   const paths = stdout.split('\0').filter(line => line.startsWith('worktree ')).map(line => resolve(line.slice(9)));
   if (!paths[0] || !paths.includes(workspaceRoot)) return yield* invalidInput();
   return yield* checkoutDirectory(paths[0]);
 });
 
-const historyCheckout = root => checkoutIdentity(root).pipe(Effect.mapError(unavailable));
-const historyCheckoutId = root => Effect.map(historyCheckout(root), checkout => checkout.checkoutId);
+const historyCheckout = (root: string) => checkoutIdentity(root).pipe(Effect.mapError(unavailable));
+const historyCheckoutId = (root: string) => Effect.map(historyCheckout(root), checkout => checkout.checkoutId);
 
 // Embedders supply their own signal. CLI and MCP run these same effects inside
 // their invocation scope so interruption waits for open stores and readers.
-const asPromise = program => async options => {
+const asPromise = <Options extends { readonly signal?: AbortSignal | undefined }, A, E>(
+  program: (options: Options) => Effect.Effect<A, E, Scope.Scope>,
+) => async (options: Options) => {
   const signal = options?.signal;
   signal?.throwIfAborted();
   const exit = await Effect.runPromiseExit(Effect.scoped(program(options)), { signal });
@@ -297,7 +327,15 @@ const asPromise = program => async options => {
   throw Cause.squash(exit.cause);
 };
 
-const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, history, path, symbol, note, signal, analysis, expected }) {
+type ImpactOptions = {
+  readonly root: string; readonly history?: string | undefined; readonly path: string; readonly symbol?: string | undefined;
+  /** Saves this decision about the file. Needs a history. */
+  readonly note?: string | undefined; readonly signal?: AbortSignal | undefined;
+  readonly analysis?: ReadAnalysis;
+  /** What the caller read before it decided. A save over anything else is refused. */
+  readonly expected?: { readonly digest: string; readonly worktree: string; readonly projectRevision: number } | undefined;
+};
+const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, history, path, symbol, note, signal, analysis, expected }: ImpactOptions) {
   const request = yield* Schema.decodeUnknownEffect(ImpactQuery)({
     path, ...(symbol !== undefined && { symbol }),
   }).pipe(Effect.mapError(invalidInput));
@@ -326,12 +364,15 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
         ORDER BY revision DESC LIMIT 5) recent ON true
       ORDER BY recent.revision DESC`);
   });
+  type SavedRow = { readonly projectRevision: number; readonly revision: number | null; readonly record: string | null };
   let list = yield* prepareList;
   const decisions = {
-    read: path => Effect.gen(function* () {
-      if (!list) return { revision: 0, more: false, items: [] };
-      const rows = yield* historyOperation(() => list.all(projectId, projectId, path, retracted));
-      const items = [];
+    read: (path: string) => Effect.gen(function* () {
+      const reading = list;
+      if (!reading) return { revision: 0, more: false, items: [] };
+      // The statement names these columns, and gives a row even without a decision.
+      const rows = yield* historyOperation(() => reading.all(projectId, projectId, path, retracted) as [SavedRow, ...SavedRow[]]);
+      const items: (typeof Decision.Type)[] = [];
       for (const row of rows.slice(0, 4)) {
         if (row.record === null) break;
         const item = yield* decodeRecord(row.record).pipe(Effect.mapError(invalidRecord));
@@ -341,15 +382,17 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
       return { revision: rows[0].projectRevision, more: rows.length > 4, items };
     }),
   };
-  if (analysis === undefined) {
-    analysis = yield* openReader({ workspaceRoot, projectId }).pipe(
+  let read = analysis;
+  if (read === undefined) {
+    read = yield* openReader({ workspaceRoot, projectId }).pipe(
       Effect.match({
-        onFailure: () => () => Effect.succeed({ state: 'unavailable' }),
+        onFailure: (): ReadAnalysis => () => Effect.succeed({ state: 'unavailable' }),
         onSuccess: readAnalysis,
       }),
     );
   }
-  const checkedRead = (code = analysis) => Effect.gen(function* () {
+  const reader = read;
+  const checkedRead = (code: ReadAnalysis = reader) => Effect.gen(function* () {
     const result = yield* inspect(request).pipe(
       Effect.provideService(DecisionHistory, decisions),
       Effect.provideService(CodeAnalysis, { read: code }),
@@ -361,7 +404,7 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   });
   const result = yield* checkedRead();
   if (note === undefined) return { result };
-  if (!db || result.analysis.state !== 'ready') return yield* unavailable();
+  if (!opened || !db || result.analysis.state !== 'ready') return yield* unavailable();
   const { digest, worktree } = result.analysis;
   if (expected && (expected.digest !== digest || expected.worktree !== worktree))
     return yield* new StandaloneError({ reason: 'stale' });
@@ -376,7 +419,7 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   // held. The final read reuses this analysis to check the citation, and the
   // revision comparison refuses a save when another decision was appended
   // after the sequence was read above.
-  const current = yield* analysis(request);
+  const current = yield* reader(request);
   signal?.throwIfAborted();
   // A refused save releases the lock at once rather than when the scope
   // closes, which happens only after the native reader is torn down. Closing
@@ -400,74 +443,89 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   }).pipe(Effect.onError(() => rollback));
 });
 
-const finishImpact = Effect.fn('TraceDecay.finishImpact')(function* ({ result, transaction }) {
+const finishImpact = Effect.fn('TraceDecay.finishImpact')(function* <Result>({ result, transaction }: { readonly result: Result; readonly transaction?: DatabaseSync }) {
   if (transaction) yield* historyOperation(() => transaction.exec('COMMIT'));
   return result;
 });
 
-const impact = (input, reads) => {
+const impact = (input: ImpactOptions, reads?: Reads) => {
   const read = prepareImpact(input);
   return Effect.flatMap(reads ? reads.within('file-impact', read) : read, finishImpact);
 };
 
-export const standalone = asPromise(({ root, history, path, symbol, note, signal }) =>
+export const standalone = asPromise(({ root, history, path, symbol, note, signal }: Omit<ImpactOptions, 'analysis' | 'expected'>) =>
   impact({ root, history, path, symbol, note, signal }));
 
+const isStruct = (schema: Schema.Top): schema is Schema.Struct<Record<string, Schema.Top>> => 'mapFields' in schema;
+const isUnion = (schema: Schema.Top): schema is Schema.Union<readonly Schema.Top[]> => 'mapMembers' in schema;
 // SDK callers can pass an optional variable directly. Treat undefined as a missing
 // key only where the encoded schema permits omission, before defaults are applied.
-function sdkInput(schema) {
+function sdkInput<Input extends Schema.Top>(schema: Input): Input {
+  // The decoded shapes are unchanged, including nested symbol selectors and each operation's own keys.
+  return sdkSchema(schema) as Input;
+}
+function sdkSchema(schema: Schema.Top): Schema.Top {
   if (SchemaAST.isOptional(Schema.toEncoded(schema).ast)) {
     return Schema.optionalKey(Schema.Unknown).pipe(Schema.decodeTo(schema, {
-      decode: SchemaGetter.transformOptional(value => Option.filter(value, item => item !== undefined)),
-      encode: SchemaGetter.passthrough(),
+      decode: SchemaGetter.transformOptional((value: Option.Option<unknown>) => Option.filter(value, item => item !== undefined)),
+      encode: SchemaGetter.passthrough<unknown>(),
     }));
   }
-  // The decoded shapes are unchanged, including nested symbol selectors and each operation's own keys.
-  if (schema.mapFields) return schema.mapFields(fields => Object.fromEntries(
+  if (isStruct(schema)) return schema.mapFields(fields => Object.fromEntries(
     Object.entries(fields).map(([key, field]) => [key, sdkInput(field)])), { unsafePreserveChecks: true });
-  if (schema.mapMembers) return schema.mapMembers(members => members.map(sdkInput), { unsafePreserveChecks: true });
+  if (isUnion(schema)) return schema.mapMembers(members => members.map(member => sdkInput(member)), { unsafePreserveChecks: true });
   return schema;
 }
 
-const openClient = Effect.fn('TraceDecay.openClient')(function* (options, session) {
-  const decoder = schema => Schema.decodeUnknownEffect(session ? schema : sdkInput(schema), strict);
+/** An SDK caller can pass a variable that is not set. */
+type OpenClient = { readonly root: string; readonly history?: string | undefined; readonly deadlineMs?: number | undefined; readonly signal?: AbortSignal | undefined };
+type Methods = typeof clientMethods;
+type Client = { readonly [Method in keyof Methods]:
+  (input: Methods[Method]['input']['Encoded'], signal?: AbortSignal) => Promise<Methods[Method]['result']['Type']> };
+const openClient = Effect.fn('TraceDecay.openClient')(function* (options: OpenClient, session?: UseQueries) {
+  const decoder = <Input>(schema: Schema.Decoder<Input>) => Schema.decodeUnknownEffect(session ? schema : sdkInput(schema), strict);
   const { root, history, deadlineMs = standaloneReads.deadlineMs } = yield* decoder(ClientOptions)(options).pipe(Effect.mapError(invalidInput));
   const reads = makeReads({ ...standaloneReads, deadlineMs });
   const checkout = yield* reads.within('checkout', checkoutIdentity(root));
   if (history === ':memory:' || history?.includes('\0')) return yield* invalidInput();
   const store = history === undefined ? undefined : resolve(history);
-  const inputs = Object.fromEntries(Object.entries(clientMethods).map(([method, { input }]) => [method, decoder(input)]));
-  const invoke = asPromise(({ method, input, signal }) => Effect.gen(function* () {
+  const inputs = Object.fromEntries(Object.entries(clientMethods).map(([method, { input }]) => [method, decoder<unknown>(input)])) as
+    Record<keyof Methods, ReturnType<typeof decoder<unknown>>>;
+  const invoke = asPromise(({ method, input, signal }: { readonly method: keyof Methods; readonly input: unknown; readonly signal?: AbortSignal | undefined }) => Effect.gen(function* () {
     const request = yield* inputs[method](input).pipe(Effect.mapError(invalidInput));
     if (method === 'remember' && history === undefined) return yield* invalidInput();
     const useQueries = session ?? (yield* openStandaloneQuerySession({ root: checkout.root, open: openStandaloneQueries, reads }));
     if (method === 'fileImpact' || method === 'remember') {
       const owner = yield* Effect.scope;
-      const read = useQueries(reader => {
+      // The schema of the method has just decoded these.
+      const file = request as typeof ImpactQuery.Type & { readonly note?: string };
+      const expected = method === 'remember' ? request as typeof RememberInput.Type : undefined;
+      const read = useQueries((reader): Effect.Effect<Effect.Success<ReturnType<typeof prepareImpact>>, unknown> => {
         if (reader.checkoutId !== checkout.checkoutId) return Effect.fail(unavailable());
         return Scope.provide(prepareImpact({
-          root: checkout.root, history: store, path: request.path, symbol: request.symbol,
-          note: request.note, expected: method === 'remember' ? request : undefined, analysis: reader.analysis, signal,
+          root: checkout.root, history: store, path: file.path, symbol: file.symbol,
+          note: file.note, expected, analysis: reader.analysis, signal,
         }), owner);
       });
       return yield* finishImpact(yield* reads.within(method, read));
     }
-    const answer = yield* reads.within(method, useQueries(reader =>
+    const answer = yield* reads.within(method, useQueries((reader): Effect.Effect<object, unknown> =>
       reader.checkoutId === checkout.checkoutId ? reader[method](request) : Effect.fail(unavailable())));
-    if (method === 'projectCode' && answer.state === 'stale')
+    if (method === 'projectCode' && 'state' in answer && answer.state === 'stale')
       return yield* Effect.fail({ ...answer, reason: 'stale' });
     return answer;
   }));
-  return Object.fromEntries(Object.keys(clientMethods).map(method =>
-    [method, (input, signal) => invoke({ method, input, signal })]));
+  // Each method answers in the shape of its result schema.
+  return Object.fromEntries((Object.keys(clientMethods) as (keyof Methods)[]).map(method =>
+    [method, (input: unknown, signal?: AbortSignal) => invoke({ method, input, signal })])) as unknown as Client;
 });
 
-export const createClient = asPromise(openClient);
+export const createClient = asPromise((options: OpenClient) => openClient(options));
 
 // Admit the checkout once per invocation. Every subsequent check verifies the
 // original argument and Git common directory without resolving HEAD again.
-const checkedHistoryCheckout = root => {
-  let checkoutId;
+const checkedHistoryCheckout = (root: string) => {
+  let checkoutId: string | undefined;
   return Effect.gen(function* () {
     if (checkoutId === undefined) checkoutId = yield* historyCheckoutId(root);
     else yield* verifyQueryCheckout(root, checkoutId).pipe(Effect.mapError(unavailable));
@@ -475,10 +533,12 @@ const checkedHistoryCheckout = root => {
   });
 };
 
-const conversation = Effect.fn('TraceDecay.standaloneConversation')(function* ({ root, history, request }) {
+type HistoryOptions = { readonly root: string; readonly history: string; readonly request: unknown; readonly signal?: AbortSignal };
+const conversation = Effect.fn('TraceDecay.standaloneConversation')(function* ({ root, history, request }: HistoryOptions) {
   if (typeof history !== 'string' || !history || history === ':memory:' || history.includes('\0'))
     return yield* invalidInput();
-  const reading = request?.operation === 'recall' || request?.operation === 'handoff';
+  const operation = (request as { readonly operation?: unknown } | null | undefined)?.operation;
+  const reading = operation === 'recall' || operation === 'handoff';
   return yield* conversationHistory(history, request, reading ? checkedHistoryCheckout(root) : historyCheckoutId(root));
 });
 
@@ -486,7 +546,7 @@ export const standaloneConversation = asPromise(conversation);
 
 // Saved decisions are shared by every worktree of the repository. Each one
 // cites the bytes of the checkout that saved it.
-const decisions = Effect.fn('TraceDecay.standaloneDecisions')(function* ({ root, history, request }) {
+const decisions = Effect.fn('TraceDecay.standaloneDecisions')(function* ({ root, history, request }: HistoryOptions) {
   if (typeof history !== 'string' || !history || history === ':memory:' || history.includes('\0'))
     return yield* invalidInput();
   return yield* decisionHistory(history, request, Effect.map(historyCheckout(root),
@@ -496,26 +556,31 @@ const decisions = Effect.fn('TraceDecay.standaloneDecisions')(function* ({ root,
 
 export const standaloneDecisions = asPromise(decisions);
 
-const automationOptions = ({ root, history, store, config, output, generators }) => ({
-  store, config, output, generators,
-  ...(history !== undefined && { history: {
+type AutomationOptions = Pick<StandaloneAutomationOptions, 'store' | 'config' | 'output' | 'generators'> & {
+  /** Both or neither. */
+  readonly root?: string | undefined; readonly history?: string | undefined;
+};
+const automationOptions = ({ root, history, store, config, output, generators }: AutomationOptions): StandaloneAutomationOptions => ({
+  store, config, output, ...(generators && { generators }),
+  ...(root !== undefined && history !== undefined && { history: {
     file: history,
     checkout: checkedHistoryCheckout(root).pipe(Effect.mapError(() => new AutomationError({ reason: 'unavailable' }))),
   } }),
 });
 
-export const standaloneAutomation = asPromise(options => {
+export const standaloneAutomation = asPromise((options: AutomationOptions & { readonly request: unknown; readonly signal?: AbortSignal }):
+  Effect.Effect<Effect.Success<ReturnType<typeof standaloneAutomationProgram>>, unknown> => {
   if ((options.root === undefined) !== (options.history === undefined)) return Effect.fail(invalidInput());
   return standaloneAutomationProgram(automationOptions(options), options.request);
 });
 
-const conversationInput = signal => readStdin(signal, conversationFrameBytes, invalidInput);
+const conversationInput = (signal: AbortSignal) => readStdin(signal, conversationFrameBytes, invalidInput);
 
 const streams = { stdout: process.stdout, stderr: process.stderr };
 // Hosts can still hold hooks the Rust application registered. They read exit
 // status 2, a usage error, as a decision to block the prompt or the stop.
 const retiredHook = /^hook-[a-z-]+$/;
-const usage = message => retiredHook.test(process.argv[2])
+const usage = (message: string) => retiredHook.test(process.argv[2] ?? '')
   ? runCli(Effect.fail({ reason: 'retired-command', diagnostic: { recovery: 'The Rust application registered this hook. ' +
     'This version does not have the command, so nothing was recorded. Remove this hook from the host, then register the current one. See ' +
     'https://github.com/ScriptedAlchemy/tracedecay/blob/master/docs/USER-GUIDE.md#upgrade-from-the-rust-application' } }),
@@ -523,7 +588,7 @@ const usage = message => retiredHook.test(process.argv[2])
   : runCli(Effect.fail(new UsageError({ message: 'Usage: ' + message })), streams);
 
 // Only the host knows whether it runs its hooks. The cursor counts what arrived.
-function captureNotice({ operation, provider }, { cursor }) {
+function captureNotice({ operation, provider }: { readonly operation: string; readonly provider: string }, cursor: unknown) {
   const unverified = provider === 'codex'
     ? 'Codex hook registration and trust are unverified. Review disabled or modified hooks in /hooks and compare'
     : 'Whether the host runs its hooks is unverified. Compare';
@@ -533,21 +598,27 @@ function captureNotice({ operation, provider }, { cursor }) {
   return `Capture consent is enabled. ${unverified} the capture-status cursor before and after a turn.${silent}`;
 }
 
-async function main() {
-  let parsed;
+const parseCommand = () => parseArgs({
+  allowPositionals: true, tokens: true,
+  options: Object.fromEntries([
+    ...operations.filter(op => op.flag).map(op => [op.name, { type: op.inputFrom === 'argument' ? 'string' : 'boolean' }] as const),
+    ...options.map(option => [option.name, { type: option.value ? 'string' : 'boolean' }] as const),
+  ]),
+});
+/** What the page asks of the checkout it was opened on. Each decodes its own input. */
+const dashboardAnswers = ({ source, projectCode, fileImpact, remember }: Client) => ({ source, projectCode, fileImpact, remember }) as unknown as DashboardClient;
+
+async function main(): Promise<number> {
+  let parsed: ReturnType<typeof parseCommand>;
   try {
-    parsed = parseArgs({
-      allowPositionals: true, tokens: true,
-      options: Object.fromEntries([
-        ...operations.filter(op => op.flag).map(op => [op.name, { type: op.inputFrom === 'argument' ? 'string' : 'boolean' }]),
-        ...options.map(option => [option.name, { type: option.value ? 'string' : 'boolean' }]),
-      ]),
-    });
+    parsed = parseCommand();
   } catch (error) {
-    if (!error.code?.startsWith('ERR_PARSE_ARGS_')) throw error;
+    if (!(error as NodeJS.ErrnoException).code?.startsWith('ERR_PARSE_ARGS_')) throw error;
     return usage('tracedecay <checkout> <operation> [options]. Run tracedecay --help for details.');
   }
-  const { positionals, values, tokens } = parsed;
+  const { positionals, tokens } = parsed;
+  // Those with a value are strings. Of the others, only whether they were given is ever asked.
+  const values = parsed.values as Readonly<Record<string, string | undefined>>;
   const flags = tokens.filter(token => token.kind === 'option').map(token => token.name);
   if (new Set(flags).size !== flags.length) return usage('Supply each option only once.');
   if (values.help || values['list-operations']) {
@@ -559,7 +630,7 @@ async function main() {
   }
   const selected = operations.filter(op => op.flag && values[op.name] !== undefined);
   if (selected.length > 1) return usage('Choose one operation per invocation.');
-  const operation = selected[0] ?? operations.find(op => op.flag === null);
+  const operation = selected[0] ?? operations.find(op => op.flag === null)!; // The table has one without a flag.
   const [root, path, symbol] = positionals;
   const { history, remember: note } = values;
   if ([history, values['dashboard-map']].some(file => file === '' || file === ':memory:')) return usage('tracedecay ' + operation.usage);
@@ -575,25 +646,28 @@ async function main() {
     const store = values['automation-store'];
     const config = values['automation-config'];
     const output = values['automation-output'];
+    const provider = values['automation-provider'], everyMs = values['automation-every-ms'];
     if (positionals.length !== (history === undefined ? 0 : 1) || !store || !config || !output)
       return usage('tracedecay ' + operation.usage);
     return runCli(standaloneAutomationCli({
-      ...automationOptions({ root, history, store, config, output }), request: values.automation, deadlineMs: budget,
-      provider: values['automation-provider'], everyMs: values['automation-every-ms'],
+      ...automationOptions({ root, history, store, config, output }), request: values.automation ?? '', deadlineMs: budget,
+      ...(provider !== undefined && { provider }), ...(everyMs !== undefined && { everyMs }),
     }), streams);
   }
   if (operation.name === 'file-impact') {
-    if (positionals.length < 2 || positionals.length > 3 || (note !== undefined && !history))
+    if (root === undefined || path === undefined || positionals.length > 3 || (note !== undefined && !history))
       return usage('tracedecay <checkout> <file> [symbol] [--history file [--remember text]]');
     return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, reads)), streams);
   }
-  if (positionals.length !== 1) return usage('tracedecay ' + operation.usage);
-  if (operation.name === 'hook') return runHook({ root, history, provider: values.hook }, streams);
+  if (root === undefined || positionals.length !== 1) return usage('tracedecay ' + operation.usage);
+  /** What an operation with a JSON argument was given. */
+  const argument = values[operation.name] ?? '';
+  if (operation.name === 'hook') return runHook({ root, history, provider: argument }, streams);
   if (operation.name === 'decisions') {
     if (!history) return usage('tracedecay ' + operation.usage);
     const program = Effect.gen(function* () {
-      if (Buffer.byteLength(values.decisions) > queryFrameBytes) return yield* invalidInput();
-      const request = yield* Effect.try({ try: () => JSON.parse(values.decisions), catch: invalidInput });
+      if (Buffer.byteLength(argument) > queryFrameBytes) return yield* invalidInput();
+      const request: unknown = yield* Effect.try({ try: () => JSON.parse(argument), catch: invalidInput });
       return yield* decisions({ root, history, request });
     });
     return runCli(Effect.scoped(program), streams);
@@ -604,9 +678,9 @@ async function main() {
       const frame = yield* Effect.tryPromise({ try: conversationInput, catch: invalidInput });
       const request = yield* decodeHistoryFrame(frame);
       const result = yield* conversation({ root, history, request });
-      if (hookProviders.includes(request.provider) && result.state === 'enabled' &&
+      if (hookProviders.some(name => name === request.provider) && 'state' in result && result.state === 'enabled' &&
           (request.operation === 'capture-grant' || request.operation === 'capture-status'))
-        console.warn(captureNotice(request, result));
+        console.warn(captureNotice(request, 'cursor' in result ? result.cursor : undefined));
       return result;
     });
     return runCli(Effect.scoped(program), streams);
@@ -628,18 +702,18 @@ async function main() {
       });
       const useReader = yield* checkoutSessions(projects, saved, budget);
       // Symbol lookups and saved decisions belong to a checkout, which a folder is not.
-      const { source, projectCode, fileImpact, remember } = projects.main.git ? yield* openClient(
+      const client = projects.main.git ? yield* openClient(
         { root, ...(history !== undefined && { history }), deadlineMs: budget },
         use => useReader(projects.main, use),
-      ) : {};
-      const run = operation => {
-        const invoke = asPromise(({ input }) => reads.within('dashboard', operation(input)));
-        return (input, signal) => invoke({ input, signal });
+      ) : undefined;
+      const run = <A>(operation: (input: unknown) => Effect.Effect<A, unknown>) => {
+        const invoke = asPromise(({ input }: { readonly input: unknown; readonly signal?: AbortSignal | undefined }) => reads.within('dashboard', operation(input)));
+        return (input: unknown, signal?: AbortSignal) => invoke({ input, signal });
       };
       const data = dashboardProjectMethods(projects, useReader, run, invalidInput, saved);
       const dashboard = yield* Effect.acquireRelease(
         Effect.tryPromise({
-          try: () => startDashboard({ ...(projects.main.git && { source, projectCode, fileImpact, remember }), ...data }, history !== undefined),
+          try: () => startDashboard({ ...(client && dashboardAnswers(client)), ...data }, history !== undefined),
           catch: error => error instanceof DashboardPackageError ? new StandaloneError({ reason: error.reason }) : unavailable(),
         }),
         server => Effect.promise(() => server.close()),
@@ -654,15 +728,17 @@ async function main() {
     const checkoutPath = resolve(root);
     const serve = Effect.scoped(Effect.gen(function* () {
       const useQueries = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries, reads });
-      const withQueries = (stage, use, editor) => reads.within(stage,
-        useQueries(queries => editor ? queries.withEditor(editor, use) : use(queries)));
+      const withQueries = <A, E>(
+        stage: string, use: (queries: Omit<Queries, 'checkoutId' | 'withEditor'>) => Effect.Effect<A, E, Scope.Scope>, editor?: EditorQueryScope,
+      ) => reads.within(stage, useQueries((queries): Effect.Effect<A, unknown, Scope.Scope> => editor ? queries.withEditor(editor, use) : use(queries)));
       if (operation.name === 'lsp') {
         const { serveLspStdio } = yield* Effect.promise(() => import(/* webpackMode: "eager" */ './src/core/lsp.ts'));
         return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);
       }
       const { makeMcpSurface, serveMcpStdio } = yield* Effect.promise(() =>
         import(/* webpackMode: "eager" */ './src/core/mcpSurface.ts'));
-      const read = (stage, method) => input => withQueries(stage, queries => queries[method](input));
+      const read = (stage: string, method: 'source' | 'partialProjectCode' | 'survey') => (input: unknown) =>
+        withQueries(stage, (queries): Effect.Effect<unknown, unknown> => queries[method](input));
       const surface = makeMcpSurface({ checkoutPath, answers: process.env.TRACEDECAY_MCP_ANSWERS === 'text' ? 'text' : 'json', queries: {
         source: read('source', 'source'), projectCode: read('project-code', 'partialProjectCode'),
         survey: read('survey', 'survey'),
@@ -670,8 +746,8 @@ async function main() {
           impact({ root, history, path: input.path, symbol: input.symbol, analysis: queries.analysis })),
         ...(history !== undefined && {
           decisions: request => withQueries('decisions', () => decisions({ root, history, request })),
-          history: input => withQueries('history', queries =>
-            conversationHistory(history, input, Effect.succeed(queries.checkoutId))),
+          history: input => reads.within('history', useQueries(queries =>
+            conversationHistory(history, input, Effect.succeed(queries.checkoutId)))),
         }),
       } });
       yield* serveMcpStdio(surface, stdio);
@@ -685,15 +761,16 @@ async function main() {
     if (controller.signal.aborted && Cause.hasInterruptsOnly(exit.cause)) return controller.signal.reason;
     throw Cause.squash(exit.cause);
   }
-  const methods = { 'project-code': 'partialProjectCode', survey: 'survey', source: 'source', 'source-range': 'sourceRange' };
+  // The operations that are left each have a schema for their argument and a method that takes it.
+  const methods = { 'project-code': 'partialProjectCode', survey: 'survey', source: 'source', 'source-range': 'sourceRange' } as const;
+  const method = methods[operation.name as keyof typeof methods], schema = operation.input as Schema.Decoder<unknown>;
   const read = Effect.gen(function* () {
-    const json = values[operation.name];
-    if (Buffer.byteLength(json) > queryFrameBytes) return yield* invalidInput();
-    const input = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(operation.input), strict)(json)
+    if (Buffer.byteLength(argument) > queryFrameBytes) return yield* invalidInput();
+    const input = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema), strict)(argument)
       .pipe(Effect.mapError(invalidInput));
     const reader = yield* openStandaloneQueries({ root });
-    const answer = yield* reader[methods[operation.name]](input);
-    if (answer.state === 'stale' || answer.state === 'unavailable') {
+    const answer: object = yield* reader[method](input);
+    if ('state' in answer && (answer.state === 'stale' || answer.state === 'unavailable')) {
       const { state, ...citations } = answer;
       return yield* Effect.fail({ reason: state, ...citations });
     }
@@ -702,7 +779,7 @@ async function main() {
   return runCli(reads.within(operation.name, Effect.scoped(read)), streams);
 }
 
-// standalone.mjs and the npm launcher run this for every command except a hook.
+// standalone.ts and the npm launcher run this for every command except a hook.
 export async function runCommand() {
   const code = await main();
   // runCli has flushed its output. A second signal can leave a stuck finalizer

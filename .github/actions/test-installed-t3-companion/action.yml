@@ -49,7 +49,7 @@ runs:
         installed="$RUNNER_TEMP/installed"
         pin=$(tr -d '\r\n' < "$RUNNER_TEMP/verified/manifest.sha256")
         offline=.github/tools/remote-canary/offline.sh
-        bash "$offline" node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$pin" "$companion"
+        bash "$offline" node plugin/t3/distribution.ts install "$T3_ROOT" "$installed" "$pin" "$companion"
         bash "$offline" node plugin/t3/qualification.mjs smoke "$installed" "$pin"
         export TD_CANDIDATE_DISTRIBUTION="$companion" TD_CANDIDATE_SHA256="$pin" TD_QUALIFY_SHA256="$pin"
         export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$installed/plugin-artifacts"

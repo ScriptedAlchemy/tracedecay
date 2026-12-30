@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from '@rstest/core';
 import { promisify } from 'node:util';
-import { featureSdk } from '../../sdk.mjs';
+import { featureSdk } from '../../sdk.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import { copyPluginSource } from '../pluginSource.mjs';
 
@@ -72,7 +72,7 @@ test.skipIf(!process.env.TD_TEST_SDK_EXPORT)('a clean consumer builds, packages 
   await invoke('build.mjs', sdk, '--engine', '--addon', addon, '--addon-sha256', pin);
   const { stdout } = await invoke('package.mjs', sdk, 'release');
   const manifest = JSON.parse(stdout);
-  await invoke('distribution.mjs', 'install', sdk, 'installed', manifest.sha256, 'release');
+  await invoke('distribution.ts', 'install', sdk, 'installed', manifest.sha256, 'release');
   const lock = JSON.parse(await readFile(join(cwd, 'installed/plugin-artifacts/lock.json'), 'utf8'));
   assert.deepEqual(lock, manifest.lock);
   const web = JSON.parse(await readFile(join(cwd, 'installed/public', manifest.web), 'utf8'));

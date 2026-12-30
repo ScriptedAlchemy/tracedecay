@@ -2,10 +2,10 @@ import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { featureSdk } from './sdk.mjs';
+import { featureSdk } from './sdk.ts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { identity } from './src/schema.ts';
-import { decodeRelease, distributionTarget, publish, stageSelection, targetKey, writeCompanion } from './distribution.mjs';
+import { decodeRelease, distributionTarget, publish, stageSelection, targetKey, writeCompanion } from './distribution.ts';
 
 // Produce a separate distribution. Never replace the operator's installed selection.
 export async function packageRelease(t3, output, { dist = join(import.meta.dirname, 'dist'), expectedTarget } = {}) {

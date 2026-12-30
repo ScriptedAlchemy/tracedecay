@@ -17,7 +17,7 @@ overhead=false
 add() { sed "s|^|${2:+$2@}|" "$1" >> "$queue"; }
 install_companion() {
   pin=$(tr -d '\r\n' < "$RUNNER_TEMP/verified/manifest.sha256")
-  [[ -d "$installed" ]] || node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$pin" "$companion"
+  [[ -d "$installed" ]] || node plugin/t3/distribution.ts install "$T3_ROOT" "$installed" "$pin" "$companion"
 }
 (($#)) || { echo 'Name at least one part.' >&2; exit 2; }
 for part in "$@"; do

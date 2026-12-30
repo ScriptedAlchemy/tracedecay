@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 // import on the hook path must be added here on purpose. hookBoundary checks the
 // source, and package-standalone.mjs refuses a hook bundle that holds any other.
 export const captureModules = [
-  'hookCapture.mjs',
+  'hookCapture.ts',
   'src/core/checkoutRoot.ts',
   'src/core/exitStatus.ts',
   'src/core/git.ts',
@@ -30,7 +30,7 @@ export const captureModules = [
   'src/standaloneHistory.ts',
 ];
 // Without a history file a hook loads these alone, and not effect either.
-export const unconfiguredHookModules = ['hook.mjs', 'src/core/hookProviders.ts'];
+export const unconfiguredHookModules = ['hook.ts', 'src/core/hookProviders.ts'];
 export const hookSourceModules = [...new Set([...unconfiguredHookModules, ...captureModules])];
 
 // A preload that writes every module URL the process resolves to TD_MODULE_LOG.

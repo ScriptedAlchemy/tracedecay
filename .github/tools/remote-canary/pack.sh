@@ -35,7 +35,7 @@ npm install --prefix "$stage/consumer" --offline --ignore-scripts --no-audit --n
 TD_CANARY_ARCHIVE="$out/$name" TD_CANDIDATE_SHA256="$pin" T3_ROOT="$T3_ROOT" \
   bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/canary.test.ts
 installed="$stage/consumer/node_modules/@tracedecay/t3-darwin-arm64/store"
-node plugin/t3/distribution.mjs install "$T3_ROOT" "$stage/verified" "$pin" "$installed"
+node plugin/t3/distribution.ts install "$T3_ROOT" "$stage/verified" "$pin" "$installed"
 cmp "$stage/verified/plugin-artifacts/lock.json" "$installed/plugin-artifacts/lock.json"
 cmp "$stage/verified/federation-artifacts.json" "$installed/federation-artifacts.json"
 export TD_QUALIFY_SHA256="$pin"

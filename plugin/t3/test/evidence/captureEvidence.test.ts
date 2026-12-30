@@ -20,7 +20,7 @@ import { conversationFrameBytes, conversationHistory } from '../../src/standalon
 rs.setConfig({ maxConcurrency: 8 });
 
 // Every message is synthetic.
-const cli = resolve(import.meta.dirname, '../../standalone.mjs');
+const cli = resolve(import.meta.dirname, '../../standalone.ts');
 const gitEnv = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const init = (root: string) => execFileSync('git', ['init', '-q', '--template=', root], { env: gitEnv });
 const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));

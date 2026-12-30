@@ -7,13 +7,13 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, rs, type TestContext } from '@rstest/core';
 import type { FileImpactResult } from '../../../../sdks/typescript/src/standalone.d.ts';
-import { standalone as inspect } from '../../standalone.mjs';
+import { standalone as inspect } from '../../standalone.ts';
 import { createReader } from '../../engine.mjs';
 import { checkoutAddon } from '../engineResources.mjs';
 
 assert.ok(inspect);
 type Inspection = { root: string; path: string; symbol?: string; history?: string; note?: string; signal?: AbortSignal };
-const standalone: (input: Inspection) => Promise<FileImpactResult> = inspect;
+const standalone = inspect as unknown as (input: Inspection) => Promise<FileImpactResult>;
 type Ready = Extract<FileImpactResult['analysis'], { state: 'ready' }>;
 
 const options = test.skipIf(!existsSync(checkoutAddon()));

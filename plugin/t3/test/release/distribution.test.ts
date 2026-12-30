@@ -10,7 +10,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { boundedFile, buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
-  nativeTarget, pinnedVariants, publish, releaseSnapshot, requireCheckoutReads, selectedCompanion, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.mjs';
+  nativeTarget, pinnedVariants, publish, releaseSnapshot, requireCheckoutReads, selectedCompanion, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.ts';
 import { packageRelease as packRelease } from '../../package.mjs';
 import { identity } from '../../src/schema.ts';
 import { elf, machO, pe, syntheticBuild } from '../syntheticTargets.mjs';
@@ -40,7 +40,7 @@ test('a local install promptly refuses a companion that is a named pipe', async 
   execFileSync('mkfifo', [join(root, companionName)]);
   const output = join(root, 'install');
   assert.throws(() => execFileSync(process.execPath, [
-    new URL('../../distribution.mjs', import.meta.url).pathname, 'install', root, output, '0'.repeat(64), root,
+    new URL('../../distribution.ts', import.meta.url).pathname, 'install', root, output, '0'.repeat(64), root,
   ], { timeout: 4000, stdio: 'pipe' }), error => {
     assert.ok(error instanceof Error && 'status' in error && 'stderr' in error && Buffer.isBuffer(error.stderr));
     assert.equal(error.status, 1, error.message);
@@ -208,7 +208,7 @@ test('a companion holds one release with distinct, explicit targets', () => {
     sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 65536, maxFrameBytes: 65536,
     gzip: { size: 1, sha256: '2'.repeat(64) } }];
   const variant = (platform: 'linux' | 'darwin' | 'win32', architecture: 'x64' | 'arm64', libc?: string, release: unknown = traceDecayRelease('n', 'w', resource(platform, architecture))) =>
-    ({ platform, architecture, libc, minNapi: 8, release, inventorySha256: 'a'.repeat(64) });
+    ({ platform, architecture, libc, minNapi: 8, release, inventorySha256: 'a'.repeat(64) }) as Variant;
   const manifest = companionManifest([variant('linux', 'x64', 'glibc'), variant('darwin', 'arm64')]);
   assert.deepEqual(manifest.variants.map((entry: Target) => [entry.platform, entry.architecture, entry.libc]),
     [['darwin', 'arm64', undefined], ['linux', 'x64', 'glibc']]);

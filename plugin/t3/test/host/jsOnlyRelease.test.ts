@@ -7,8 +7,8 @@ import { test } from '@rstest/core';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
-import { companionName, decodeRelease, hostTarget, publish, sha256, stageSelection } from '../../distribution.mjs';
-import { featureSdk } from '../../sdk.mjs';
+import { companionName, decodeRelease, hostTarget, publish, sha256, stageSelection } from '../../distribution.ts';
+import { featureSdk } from '../../sdk.ts';
 
 const run = promisify(execFile);
 

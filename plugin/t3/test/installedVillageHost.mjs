@@ -9,7 +9,7 @@ import { AuthOrchestrationReadScope, OrchestrationV2DomainEvent, OrchestrationV2
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { installDistribution } from '../distribution.mjs';
+import { installDistribution } from '../distribution.ts';
 import { packageRelease } from '../package.mjs';
 import { fixtureHost, workspaceFiles } from './fixtureHost.mjs';
 

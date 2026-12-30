@@ -23,20 +23,22 @@ const run = promisify(execFile);
 
 // Bundles the named entries and returns the path of every module they hold.
 async function bundle(directory, version, names, { externals = [], ...options }) {
-  const separate = new Set(['engine', ...entries].map(name => `./${name}.mjs`));
+  const separate = new Map([['engine.mjs', './engine.mjs'], ...entries.map(name => [`${name}.ts`, `./${name}.mjs`])]
+    .map(([source, packed]) => [join(plugin, source), packed]));
   const stats = await new Promise((done, fail) => {
     rspack.rspack({
       context: plugin,
-      entry: Object.fromEntries(names.map(name => [name, `./${name}.mjs`])),
+      entry: Object.fromEntries(names.map(name => [name, `./${name}.ts`])),
       mode: 'none',
       target: 'node',
       devtool: false,
       experiments: { outputModule: true },
-      externalsType: 'module',
+      // A lazy import of another entry stays lazy.
+      externalsType: 'module-import',
       ...options,
       // An entry is built once. Another module that imports it, or the engine worker, loads that file at run time.
-      externals: [...externals, ({ request, contextInfo }, callback) =>
-        callback(undefined, contextInfo.issuer && separate.has(request) ? request : undefined)],
+      externals: [...externals, ({ context, request, contextInfo }, callback) =>
+        callback(undefined, contextInfo.issuer ? separate.get(resolve(context, request)) : undefined)],
       module: {
         parser: { javascript: { importMeta: false, url: false } },
         rules: [{

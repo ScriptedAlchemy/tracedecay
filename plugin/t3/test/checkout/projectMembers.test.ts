@@ -22,7 +22,7 @@ import { makeReadPolicy } from '../../src/core/readPolicy.ts';
 import { checkoutMembers, folderCensus, maxMembers, proveMember, withheldCheckouts } from '../../src/core/memberCheckouts.ts';
 import { listMembers } from '../../src/projectMembers.ts';
 import type { MemberIdentity, Members, Places, StandaloneSurvey, Survey } from '../../src/core/survey.ts';
-import { checkoutSessions as openSessions } from '../../standalone.mjs';
+import { checkoutSessions as openSessions } from '../../standalone.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import { hostReadFrames } from '../hostGitFixture.mjs';
 

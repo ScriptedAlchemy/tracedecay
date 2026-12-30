@@ -62,7 +62,7 @@ async function install() {
   await mkdir(root, { recursive: true });
   await apart(join(source, 'build.mjs'), [t3, '--engine', '--dist', join(root, 'dist'), '--addon', addon, '--addon-sha256', pin(addon)], env);
   await apart(join(source, 'package.mjs'), [t3, join(root, 'seed'), '--dist', join(root, 'dist')], env);
-  await apart(join(source, 'distribution.mjs'), ['install', t3, join(root, 'installed'), pin(join(root, 'seed/federation-artifacts.json')), join(root, 'seed')], env);
+  await apart(join(source, 'distribution.ts'), ['install', t3, join(root, 'installed'), pin(join(root, 'seed/federation-artifacts.json')), join(root, 'seed')], env);
 }
 
 async function report() {

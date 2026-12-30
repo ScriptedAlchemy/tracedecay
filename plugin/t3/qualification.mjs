@@ -9,7 +9,7 @@ import { classifyLinuxLibc } from '@t3tools/shared/linuxLibc';
 import { windowsGit } from './src/core/git.ts';
 import { addonNapiLevel, boundedFile, maxFileBytes, maxMetadataBytes, nativeTarget, pinnedVariants, readAddon,
   readWorkerResource, selectedCompanion, sha256, targetKey, unpackAddon, workerResources }
-  from './distribution.mjs';
+  from './distribution.ts';
 
 // A target may be advertised only after its exact inventory ran on a matching
 // host. The receipt binds that run to the inventory and descriptor, which a

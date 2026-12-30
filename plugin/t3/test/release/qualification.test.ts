@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from '@rstest/core';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { companionName, hostTarget, pinnedVariants, targetKey } from '../../distribution.mjs';
+import { companionName, hostTarget, pinnedVariants, targetKey } from '../../distribution.ts';
 import { checkDistribution, expectedImpact, expectedQuery, isolationCheck, probeRuntime, qualifyDistribution, receiptKind, requireQualified, requiredChecks }
   from '../../qualification.mjs';
 import { traceDecayRelease } from '../../src/release.ts';

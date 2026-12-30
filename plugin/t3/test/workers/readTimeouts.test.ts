@@ -14,7 +14,7 @@ import { openDashboardProjects, type DashboardProjectError } from '../../src/cor
 import { Places, RepositoryGraph, type StandaloneSurvey } from '../../src/core/survey.ts';
 import { createReader } from '../../engine.mjs';
 import type { ReadLimits } from '../../src/core/readLimits.ts';
-import { openStandaloneQueries as openQueries } from '../../standalone.mjs';
+import { openStandaloneQueries as openQueries } from '../../standalone.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 type StandaloneReader = {

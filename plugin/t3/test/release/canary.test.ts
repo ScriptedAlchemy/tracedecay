@@ -9,7 +9,7 @@ import { afterAll, beforeAll, test } from '@rstest/core';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionName, distributionTarget, installDistribution, pinnedVariants, stagingPrefix, targetKey }
-  from '../../distribution.mjs';
+  from '../../distribution.ts';
 import { checkDistribution, isolationCheck, qualifyDistribution } from '../../qualification.mjs';
 
 // Local rehearsal of the packaged canary in .github/tools/remote-canary/pack.sh:
@@ -25,7 +25,7 @@ const previous = { directory: process.env.TD_PREVIOUS_DISTRIBUTION, pin: process
 const ready = Boolean(t3 && candidate.pin && (candidate.archive || candidate.directory));
 const run = promisify(execFile);
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-const distributionScript = new URL('../../distribution.mjs', import.meta.url).pathname;
+const distributionScript = new URL('../../distribution.ts', import.meta.url).pathname;
 const qualificationScript = new URL('../../qualification.mjs', import.meta.url).pathname;
 const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), '../lib/node_modules/npm/bin/npm-cli.js');
 const restrictedPath = '/usr/bin:/bin';
@@ -201,7 +201,7 @@ test.skipIf(!ready)('a consumer on another OS cannot install the server package 
     assert.ok(candidateInstall, 'Run the clean install first.');
     assert.ok(t3 && candidate.pin && candidateVariant);
     const foreign = (candidateVariant.platform === 'darwin'
-      ? { platform: 'linux', architecture: 'x64', libc: 'glibc', napi: 10 }
+      ? { platform: 'linux', architecture: 'x64', libc: 'glibc' as const, napi: 10 }
       : { platform: 'darwin', architecture: 'arm64', napi: 10 }) satisfies Target & { napi: number };
     // npm compares the package's os and cpu with the real machine, and --os/--cpu
     // do not apply to a direct install. Mirror the case: the same store declared

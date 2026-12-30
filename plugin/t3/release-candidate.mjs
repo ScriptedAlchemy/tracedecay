@@ -3,7 +3,7 @@ import { cp, lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:
 import { basename, dirname, join, resolve } from 'node:path';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { boundedFile, companionManifest, companionName, maxFileBytes, maxMetadataBytes, mergeDistributions,
-  pinnedVariants, publish, sha256, stagingPrefix, targetKey } from './distribution.mjs';
+  pinnedVariants, publish, sha256, stagingPrefix, targetKey } from './distribution.ts';
 import { advertisedTargets, checkedPin, matches, npmRegistry, openPackages, packPackages, pinnedTargets, pinShape } from './companion-release.mjs';
 import { requireQualified } from './qualification.mjs';
 

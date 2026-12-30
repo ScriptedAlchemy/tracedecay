@@ -11,7 +11,7 @@ Run from the TraceDecay root with `DOWNLOAD` set to the unzipped directory, `T3_
 trial=$(mktemp -d)
 npm install --prefix "$trial" --offline --ignore-scripts --no-audit --no-fund "$DOWNLOAD"/*.tgz
 node plugin/t3/build.mjs "$T3_ROOT" --prepare
-node plugin/t3/distribution.mjs install "$T3_ROOT" "$trial/verified" "$PIN" \
+node plugin/t3/distribution.ts install "$T3_ROOT" "$trial/verified" "$PIN" \
   "$trial/node_modules/@tracedecay/t3-darwin-arm64/store"
 T3_ROOT="$T3_ROOT" TD_QUALIFY_SHA256="$PIN" TD_INSTALLED_TEST_STATE="$trial/state" \
   T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$trial/verified/plugin-artifacts" \

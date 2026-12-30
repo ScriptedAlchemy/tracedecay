@@ -46,7 +46,7 @@ newer, set `T3_SDK` to the exported directory and `OUT` to an empty directory.
 node plugin/t3/build.mjs "$T3_SDK" --engine --dist "$OUT/build"
 node plugin/t3/package.mjs "$T3_SDK" "$OUT/release" --dist "$OUT/build"
 # Use the sha256 printed by the producer, verified through your release channel.
-node plugin/t3/distribution.mjs install "$T3_SDK" "$OUT/installed" "$PIN" "$OUT/release"
+node plugin/t3/distribution.ts install "$T3_SDK" "$OUT/installed" "$PIN" "$OUT/release"
 node plugin/t3/qualification.mjs smoke "$OUT/release" "$PIN"
 ```
 
@@ -109,7 +109,7 @@ manifest and the exact `query-v3` worker and addon declarations. Each variant's 
 `descriptorSha256` that T3's lock expects. Each inventory hashes to its directory
 name.
 
-The target identity comes from the addon bytes. `distribution.mjs` reads the
+The target identity comes from the addon bytes. `distribution.ts` reads the
 Mach-O, ELF or PE header for the platform and CPU. For Linux it reads the C
 library from the addon's `DT_NEEDED` and interpreter entries. Windows x64
 requires a PE32+ DLL and omits libc.
@@ -179,7 +179,7 @@ and rechecks the native headers against the manifest. It emits a new pin for the
 combined companion. A merged source has no selected lock or selection.
 
 ```sh
-node plugin/t3/distribution.mjs merge "$T3_ROOT" "$OUT/combined" \
+node plugin/t3/distribution.ts merge "$T3_ROOT" "$OUT/combined" \
   "$MAC_PIN" "$MAC_RELEASE" "$LINUX_PIN" "$LINUX_RELEASE"
 ```
 
@@ -191,7 +191,7 @@ installs only the matching inventory, recreates the browser tree, lock and
 selection, and preserves the exact companion bytes and pin.
 
 ```sh
-node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$SOURCE"
+node plugin/t3/distribution.ts install "$T3_ROOT" "$OUT/installed" "$PIN" "$SOURCE"
 ```
 
 ### The T3 that a release needs
@@ -467,7 +467,7 @@ node plugin/t3/release-candidate.mjs verify-hosted "$STAGED_RELEASE" "$MANIFEST_
 This reads the manifest and every inventory and file from the HTTPS origin
 and verifies the received bytes. Then use the pinned installer rehearsal
 below against the exact staged candidate and the previous approved release.
-On a compatible host, run `distribution.mjs install` on both staged asset
+On a compatible host, run `distribution.ts install` on both staged asset
 trees with their independently reviewed pins before passing the resulting
 directories to the rehearsal. The installer recreates the test's selected
 store and preserves the original companion and selected inventory bytes.
@@ -597,7 +597,7 @@ release's `t3-companion.json` as `pin.json`.
 
 ```sh
 node plugin/t3/release-candidate.mjs verify-packages pin.json "$OUT/candidate"
-node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$OUT/candidate/assets"
+node plugin/t3/distribution.ts install "$T3_ROOT" "$OUT/installed" "$PIN" "$OUT/candidate/assets"
 ```
 
 The first command downloads all packages in the pin, checks each against its pin
@@ -733,7 +733,7 @@ T3_ROOT=/path/to/t3code TD_PREVIOUS_DISTRIBUTION=/path/to/previous-release \
 ```
 
 CI archives omit the `public/` tree. Unpack one, then use
-`distribution.mjs install` with its pin and point `TD_PREVIOUS_DISTRIBUTION` at
+`distribution.ts install` with its pin and point `TD_PREVIOUS_DISTRIBUTION` at
 the installed directory.
 
 Companions are published on npm as `@tracedecay/t3-companion-<target>`.

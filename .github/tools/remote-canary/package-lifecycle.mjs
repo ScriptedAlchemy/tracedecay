@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { cp, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { workerResources } from '../../../plugin/t3/distribution.mjs';
+import { workerResources } from '../../../plugin/t3/distribution.ts';
 import { packageRelease } from '../../../plugin/t3/package.mjs';
 
 const { T3_ROOT, FEATURE_SDK, TRACEDECAY_ENGINE_ADDON } = process.env;

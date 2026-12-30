@@ -2,7 +2,7 @@
 import { bundleSquadVisual } from "./bundleSquadVisual.mjs";
 import { bundleWorker } from "./bundleWorker.mjs";
 import { replacePackageLink } from "./prepare-contracts.mjs";
-import { featureSdk } from "./sdk.mjs";
+import { featureSdk } from "./sdk.ts";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
@@ -95,7 +95,7 @@ async function stageEngine() {
     await rm(directory, { recursive: true, force: true });
     return { resources: [] };
   }
-  const { addonNapiLevel, hostTarget, maxFileBytes, nativeTarget, targetKey, readAddon, sha256 } = await import("./distribution.mjs");
+  const { addonNapiLevel, hostTarget, maxFileBytes, nativeTarget, targetKey, readAddon, sha256 } = await import("./distribution.ts");
   const host = hostTarget();
   if (values.target !== undefined && values.target !== targetKey(host))
     throw new Error(`Requested ${values.target}, but the build process runs on ${targetKey(host)}.`);
@@ -147,7 +147,7 @@ async function build() {
   const { readSkillMarkdown } = await import("./src/skillMarkdown.ts");
   const { resources, target: engineTarget } = await stageEngine();
   // The descriptor this bundle implements; packaging refuses a release that differs from it.
-  const { releaseSnapshot, buildSnapshot, sha256 } = await import("./distribution.mjs");
+  const { releaseSnapshot, buildSnapshot, sha256 } = await import("./distribution.ts");
   const { identity } = await import("./src/schema.ts");
   const release = releaseSnapshot(resources);
   const visual = await bundleSquadVisual();
