@@ -36,6 +36,14 @@ macro_rules! wire_enum {
                     $(Self::$variant => $wire,)+
                 }
             }
+
+            /// The variant that `as_str` spells this way.
+            pub fn from_wire(wire: &str) -> Option<Self> {
+                match wire {
+                    $($wire => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
         }
     };
 }

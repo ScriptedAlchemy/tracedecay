@@ -30,10 +30,6 @@ impl LanguageExtractor for Scripted {
         "Scripted"
     }
 
-    fn extensions(&self) -> &[&str] {
-        &[]
-    }
-
     fn grammar_key(&self, _: &str) -> Result<String, ParseError> {
         Ok(self.key.to_owned())
     }
@@ -253,23 +249,6 @@ fn local_python_imports_do_not_hide_calls_in_sibling_functions() {
         .map(|r| r.reference_name.as_str())
         .collect::<Vec<_>>();
     assert_eq!(calls, ["p.run", "q.get"]);
-}
-
-#[cfg(feature = "lang-protobuf")]
-#[test]
-fn stale_protobuf_identifier_cannot_publish_rows() {
-    let before = "syntax = \"proto3\"; message A {}/*12345é*/";
-    let after = "syntax = \"proto3\"; /*12345é*/message B {}";
-    let tree = ts_provider::parse_extractor_source("protobuf", "Protobuf", before).unwrap();
-    assert_eq!(before.len(), after.len());
-    let parsed = crate::extractor_for("api.proto").extract_parsed_artifact_prepared(
-        "api.proto",
-        after,
-        after,
-        &tree,
-    );
-    assert!(parsed.result.nodes.is_empty());
-    assert_eq!(parsed.result.errors.len(), 1);
 }
 
 #[cfg(feature = "lang-markdown")]

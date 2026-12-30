@@ -216,22 +216,24 @@ priv fn item_node(source: [u8], node: TSNode, kind: u32) -> ItemNode needs { Syn
 
 priv fn item_flag(value: bool) -> u32 { if value { 1 } else { 0 } }
 
-// Tree-sitter already counted newlines through the end of the root. Only
-// scan uncovered trivia, and exclude a final line terminator like str::lines.
-priv fn item_file(mut g: ItemGraph, root: TSNode, source: [u8], path: str) -> bool
-needs { SyntaxWalkTree } {
-    if root.id == 0 || root.tree == 0 { return false }
-    let covered = cpp_end(root)
-    if covered > source.len() { return false }
-    let last = item_end(root).row.to_u64()
+// Tree-sitter already counted the newlines through the end of the root. Only
+// scan trivia that it leaves out, and exclude a final line terminator like
+// str::lines. `.None` for a tree of another, longer source.
+priv fn last_line(source: [u8], covered: u64, row: u32) -> Option<u32> {
+    if covered > source.len() { return .None }
+    let last = row
     for byte in source[covered..source.len()] {
         if byte == '\n' { last += 1 }
     }
-    if last > 0 && std.bytes.ends_with(source, "\n") { last -= 1 }
-    if last > std.u32.MAX.to_u64() { return false }
+    .Some(if last > 0 && std.bytes.ends_with(source, "\n") { last - 1 } else { last })
+}
+
+priv fn item_file(mut g: ItemGraph, root: TSNode, source: [u8], path: str) -> bool needs { SyntaxWalkTree } {
+    if root.id == 0 || root.tree == 0 { return false }
+    let .Some(end) = last_line(source, cpp_end(root), item_end(root).row) else { return false }
     let file = ItemNode {
         kind: IT_FILE_ROOT, id_line: 0, id_column: ITEM_ABSENT,
-        line: 0, attrs: 0, end: last.to_u32(), column: 0, end_column: 0,
+        line: 0, attrs: 0, end, column: 0, end_column: 0,
         visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
     }
     item_record_node(mut g.facts, path, file, path, path, "")
@@ -263,6 +265,22 @@ priv fn item_open_module(mut g: ItemGraph, e: ItemEvent, name: str) -> str needs
     g.scopes.push(ItemScope { owner, outer })
     g.prefix = path
     ""
+}
+
+test "the last line counts trivia after the root and never a final terminator" {
+    // As str::lines counts them, whatever part of the source the root covers.
+    for (text, last) in [("", 0u32), ("\n", 0), ("\n\n", 1), ("\r", 0), ("\r\n", 0), (" \n\t\n", 1), ("x", 0), ("x\n", 0),
+                         ("x\n\n", 1), ("x\n\n\n", 2), ("x\ny", 1), ("x\ny\n", 1), ("x\r\ny", 1), ("x\r\ny\r\n", 1),
+                         ("x\r\ny\r\n\r\n", 2), ("x\ry\n", 0), ("é\n界", 1), ("é\n界\n", 1), ("é\r\n界\r\n", 1),
+                         ("fn f() {}\r\n\n", 1), ("fn f() {}\n  \n ", 2)] {
+        let source = std.bytes.of_str(text)
+        let row = 0u32
+        for covered in 0..=source.len() {
+            if covered > 0 && source[covered - 1] == '\n' { row += 1 }
+            assert last_line(source, covered, row) == .Some(last)
+        }
+        assert last_line(source, source.len() + 1, 0).is_none()
+    }
 }
 
 test "an ID carries its column only after other source on the line" {

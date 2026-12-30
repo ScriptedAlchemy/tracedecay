@@ -1,0 +1,53 @@
+namespace engine
+
+priv fn declared(mut f: FileFacts, kind: u32, name: str) {
+    let node = ItemNode {
+        kind, id_line: 0, id_column: ITEM_ABSENT, line: 0, attrs: 0, end: 0, column: 0,
+        end_column: 0, visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
+    }
+    item_record_node(mut f, "a.ts", node, name, name, "")
+}
+
+test "declared names are sorted, distinct and leave out files, uses and annotations" {
+    let f = file_facts()
+    for kind in [IT_FILE_ROOT, IT_USE, IT_ANNOTATION, IT_INCLUDE_DECL, IT_DECORATOR, IT_EXPORT] {
+        declared(mut f, kind, "hidden")
+    }
+    for name in ["run", "Worker", "", "run"] { declared(mut f, IT_FUNCTION, name) }
+    declared(mut f, IT_MODULE, "é")
+    order_facts(mut f)
+    let names = fact_names(f)
+    assert names.len() == 3
+    assert names[0] == "Worker" && names[1] == "run" && names[2] == "é"
+}
+
+test "a path names its parser by the case and bytes after its last dot" {
+    for (path, id) in [("src/App.svelte", "svelte"), ("go.mod", "go"), ("Dockerfile", "dockerfile"),
+                       ("a.R", "r"), ("a.b.TS.ts", "typescript")] {
+        assert (language_for_path(path) is .Some(row) && row.id == id)
+    }
+    for path in ["src/Dockerfile", "a.TS", "a.", "", "style.css"] { assert language_for_path(path).is_none() }
+}
+
+test "a document that breaks a rule keeps its errors and loses every row" {
+    for (fault, complete, reason) in [
+        ("", false, "Blood item extraction failed (status 0, trap 0)"),
+        (FAULT_CALLEE, false, "Invalid Blood item event: callee span"),
+        (FAULT_GO_TYPE_LIMIT, false, "Go type expansion exceeds the traversal budget"),
+        ("", true, "Invalid Blood item event: unclosed scope"),
+    ] {
+        let g = item_graph("a.ts", 47, 1)
+        declared(mut g.facts, IT_FUNCTION, "run")
+        item_error(mut g.facts, "earlier")
+        g.fault = fault.clone()
+        item_enter(mut g, 0, "run")
+        let facts = finish_items(mut g, complete)
+        assert facts.declarations.is_empty() && facts.order.is_empty()
+        assert facts.errors.len() == 2
+        assert std.bytes.cmp(fact_bytes(facts.text, facts.errors[0]), "earlier") == .Equal
+        assert std.bytes.cmp(fact_bytes(facts.text, facts.errors[1]), reason) == .Equal
+    }
+    let empty = item_graph("a.ts", 47, 1)
+    let rootless = finish_items(mut empty, true)
+    assert std.bytes.cmp(fact_bytes(rootless.text, rootless.errors[0]), "Invalid Blood item event: missing file root") == .Equal
+}
