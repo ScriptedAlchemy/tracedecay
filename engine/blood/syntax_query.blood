@@ -67,17 +67,22 @@ priv fn syntax_answer(outcome: SyntaxOutcome, move table: SyntaxTable) -> Syntax
     }
 }
 
-// Every other language names its grammar.
-priv fn syntax_grammar(language: str) -> str {
-    if language == "csharp" { "c_sharp" } else { language.clone() }
+// A script's grammar depends on its path. Every other language but one is
+// called like its grammar.
+priv fn syntax_grammar(language: str, path: [u8]) -> str {
+    match language {
+        "csharp" => "c_sharp",
+        "typescript" => parser_grammar(language, path),
+        _ => language.clone(),
+    }
 }
 
 // The document's plan and repair. The nesting cut is for recursive extractors,
 // and would put a literal the author never wrote in the rows. `.Stopped` says
 // that the job stopped, and its owner knows why.
-priv fn read_syntax(language: str, source: [u8], job: u64) -> SyntaxRead
+priv fn read_syntax(language: str, path: [u8], source: [u8], job: u64) -> SyntaxRead
 needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal } {
-    let key = syntax_grammar(language)
+    let key = syntax_grammar(language, path)
     let entry = grammar_entry(key)
     if entry == 0 { return syntax_unread("unsupported") }
     let watch = SyntaxWatch { job, deadline: std.u64.saturating_add(std.perf.now_ns(), SYNTAX_MAX_NANOSECONDS) }

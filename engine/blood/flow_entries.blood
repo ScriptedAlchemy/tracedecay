@@ -42,7 +42,7 @@ needs { std.Unsafe, GrammarTable, ParseHost } {
     let .Some(.Some(file)) = move found else { return .Files([]) }
     let read: Option<SyntaxRead> = .None
     if flow_language(source.language).is_some() {
-        read = .Some(read_syntax(file.language, source.text, job) catch { refusal => return .Refused(refusal_text(file.language, refusal)) })
+        read = .Some(read_syntax(file.language, source.path, source.text, job) catch { refusal => return .Refused(refusal_text(file.language, refusal)) })
     }
     let deadline = std.perf.now_ns() + PLACE_NANOSECONDS
     .Files([json_opened_file(move file, source, move read, { => std.perf.now_ns() > deadline || !job_running(job) })])

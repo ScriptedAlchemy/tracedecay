@@ -644,6 +644,18 @@ test('syntax rows are preorder with nested spans, fields and operators', async t
   assert.ok((await engine.syntax('a.cs')).names.includes('class_declaration'));
 });
 
+test('markup and plain JavaScript are read with the grammar that their path names', async t => {
+  const engine = open(t);
+  // The TypeScript grammar takes `<b>` for a type assertion, and JavaScript has no assertions.
+  await engine.index([{ path: 'a.tsx', source: 'const a = <b>text</b>;\n' }, { path: 'a.jsx', source: 'const a = <b>text</b>;\n' },
+    { path: 'a.ts', source: 'const a = <b>c;\n' }]);
+  for (const path of ['a.tsx', 'a.jsx']) {
+    const { names } = await engine.syntax(path);
+    assert.ok(names.includes('jsx_element') && !names.includes('ERROR'), path);
+  }
+  assert.ok((await engine.syntax('a.ts')).names.includes('type_assertion'));
+});
+
 test('a tree past the row limit returns no prefix', async t => {
   const engine = open(t);
   // The module, two rows per statement and one per comment.
