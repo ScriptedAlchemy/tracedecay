@@ -128,6 +128,9 @@ export function player({ page, reads, errors, cdp }) {
   }
 
   async function ready() {
+    const start = page.getByRole('button', { name: 'Walk Bramblewick' });
+    await walk.or(start).first().waitFor({ timeout: 120_000 });
+    if (!await walk.count()) await start.click();
     await walk.waitFor({ timeout: 120_000 });
     // The first street has to be surveyed before a file can be found.
     await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Village footpath"] option')]

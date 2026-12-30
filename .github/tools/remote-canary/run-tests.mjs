@@ -22,13 +22,15 @@ if (!runs.length) {
   console.error('Pass at least one test file.');
   process.exit(2);
 }
-const jobs = Number(process.env.TEST_JOBS || 1);
-if (!Number.isInteger(jobs) || jobs < 1) throw new Error('TEST_JOBS must be a positive integer.');
+const requestedJobs = Number(process.env.TEST_JOBS || 1);
+if (!Number.isInteger(requestedJobs) || requestedJobs < 1) throw new Error('TEST_JOBS must be a positive integer.');
 
-// xyOps t3-linux.sh starts the suite with T3_CLEAN=1. Keep its disposable
-// Git checkouts and SQLite journals off the disk shared with concurrent builds.
-const inMemory = process.env.T3_CLEAN === '1' && process.platform === 'linux';
-const scratch = mkdtempSync(join(inMemory ? '/dev/shm' : tmpdir(), 'td-tests-'));
+// xyOps can run two suites alongside T3 on the same worker. Each file starts
+// its own processes. Use the hosted Linux limit to keep host deadlines intact.
+const sharedLinux = process.env.T3_CLEAN === '1' && process.platform === 'linux';
+const jobs = sharedLinux ? Math.min(requestedJobs, 5) : requestedJobs;
+// Keep disposable Git checkouts and SQLite journals off the shared disk.
+const scratch = mkdtempSync(join(sharedLinux ? '/dev/shm' : tmpdir(), 'td-tests-'));
 const results = [];
 // One run at a time streams its output. Several would mix theirs, so each is printed when it ends.
 const output = jobs === 1 ? 'inherit' : 'pipe';
@@ -40,7 +42,7 @@ async function run({ name, file, env }, index) {
     : ['--test', '--test-concurrency=1',
       '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=tap', `--test-reporter-destination=${tap}`, file];
   const child = spawn(process.execPath, args, {
-    env: { ...process.env, ...(inMemory && { TMPDIR: scratch }), ...env, ...(rstest && { CI: 'true' }) },
+    env: { ...process.env, ...(sharedLinux && { TMPDIR: scratch }), ...env, ...(rstest && { CI: 'true' }) },
     stdio: ['ignore', output, output],
   });
   const printed = [];

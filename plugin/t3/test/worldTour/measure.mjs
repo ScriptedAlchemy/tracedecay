@@ -27,16 +27,14 @@ function squad(size, options) {
 /** From mounting the page to the first drawn world and the first click it answers. */
 async function opening(play) {
   const { page } = play;
-  const button = page.getByRole('button', { name: 'Map overview' });
+  const button = page.getByRole('button', { name: 'Walk Bramblewick' });
   await button.waitFor({ timeout: 120_000 });
   const controlsAt = await page.evaluate(() => performance.now());
   const box = await button.boundingBox();
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  const answeredAt = await page.waitForFunction(() => document.querySelector('canvas[data-view="map"]') && performance.now(),
+  const answeredAt = await page.waitForFunction(() => document.querySelector('canvas[data-view="walk"]') && performance.now(),
     undefined, { timeout: 120_000 }).then(handle => handle.jsonValue());
   const { mountAt, draws: [firstDraw], clicks: [clickAt] } = await page.evaluate(() => window.tourLog);
-  await page.keyboard.press('m');
-  await play.walk.waitFor();
   await play.ready();
   const readyAt = await page.evaluate(() => performance.now());
   return { firstFrameMs: firstDraw - mountAt, controlsMs: controlsAt - mountAt, clickToAnswerMs: answeredAt - clickAt,

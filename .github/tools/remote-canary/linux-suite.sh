@@ -63,12 +63,15 @@ if [[ -s "$queue" ]]; then
   # slow-first.txt keeps the long files from starting last. Its order need not be exact.
   mapfile -t files < <(awk -F@ 'NR == FNR { rank[$0] = NR; next } { print ($NF in rank ? rank[$NF] : 9999) "\t" $0 }' \
     .github/tools/remote-canary/tests/slow-first.txt "$queue" | sort -s -n -k1,1 | cut -f2-)
-  # Keep model compilation, the capture lock check and the host's paced roster
-  # refreshes out of contention with the parallel worker processes.
+  # Keep model compilation, capture and paced roster refreshes out of the
+  # parallel queue. Hook admission launches eight processes together.
+  # Checkout listing runs two Git histories, and alias recall must reach
+  # the storage read before the host drops an overdue optional contribution.
   parallel=()
   for file in "${files[@]}"; do
     case "$file" in
-      */checkModels.test.ts|*/captureEvidence.test.ts|*/host/host.test.ts)
+      */checkModels.test.ts|*/captureEvidence.test.ts|*/providers/hookAdmission.test.ts|*/host/host.test.ts|\
+      */checkout/checkoutListing.test.ts|*/checkout/checkoutIdentity.test.ts)
         TEST_JOBS=1 bash "$run" "$file" || failed=1 ;;
       *) parallel+=("$file") ;;
     esac

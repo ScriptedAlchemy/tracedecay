@@ -156,7 +156,7 @@ upstream_compat() {
     --incompatible_exclude_starlark_flags_from_exec_config \
     --incompatible_no_implicit_file_export \
     --rewind_lost_inputs \
-    //crates/...
+    //engine/... //scripts/...
 }
 
 install_dashboard() {

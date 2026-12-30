@@ -1,6 +1,8 @@
+import { defineFeatureSkillPack } from '@t3tools/plugin-api/feature-skill-pack';
 import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
+import { agentReads } from './agentReads.ts';
 import { decisionReviewDomain, decisionReviewReceiptCollection, readModelReview } from './curation/assistDefinition.ts';
 import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuration } from './curation/definition.ts';
 import { factsCollection, factsDomain, factTools, searchMemory } from './facts/definition.ts';
@@ -12,13 +14,18 @@ import { linkedWorkEvidence } from './linkedWorkDefinition.ts';
 import { landCollection } from './land.ts';
 import { mapCollection } from './savedMaps.ts';
 import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
+import { readCodeSource } from './codeSourceDefinition.ts';
 import { readCode, readRepositories } from './codeQueryDefinition.ts';
 import { readCodeLineage } from './lineage/definition.ts';
 import { discoverDelegationTool, readDelegationDiscovery } from './delegation/discover.ts';
 import { readDelegation } from './delegation/expand.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
+import { readSquadScreen, squadScreen } from './squadScreen.ts';
+import { readSymbolSearchScreen, symbolSearchScreen } from './symbolSearchDefinition.ts';
 import { generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
+
+export const skills = defineFeatureSkillPack({ prefix: 'tracedecay' });
 
 export const recall = {
   localId: 'recall', version: 4, order: 30, policy: 'optional', maxTokens: 1024,
@@ -58,11 +65,15 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     }, {
       localId: readCode.localId, access: 'read', operationId: readCode.localId,
       title: 'Query project code',
-      description: 'Search symbols, references, callers, dependencies and tests in this thread’s checkout. For unused private functions and private Java methods use operation dead-code and filePath. Dynamic entrypoints can still be live, and an answer without users does not show that a symbol is unused. Use repository-relative paths. For a registered folder, pass repository from code-repositories. Check coverage and freshness before relying on static candidates. Requires filesystem read access.',
+      description: 'Search symbols, references, callers, dependencies and tests in this thread’s checkout. For unused private functions and private Java methods use operation dead-code and filePath. Dynamic entrypoints can still be live, and an answer without users does not show that a symbol is unused. Use repository-relative paths. Pass repository or worktreeId from code-repositories. A thread branch alone does not select a checkout. Compare checkoutPath, index.headCommit and index.indexedCommit. Check coverage and freshness before relying on static candidates. Requires filesystem read access.',
+    }, {
+      localId: readCodeSource.localId, access: 'read', operationId: readCodeSource.localId,
+      title: 'Read project source',
+      description: 'Read saved source in this thread’s checkout with {symbol: {name, filePath?, line?}} or {path, startLine, endLine} (inclusive, up to 2000 lines). Use repository-relative paths. Optional repository from code-repositories and maxBytes up to 65536. Check digest and truncation. Reduce maxBytes if the JSON reply exceeds the frame limit. Requires filesystem read access.',
     }, {
       localId: readRepositories.localId, access: 'read', operationId: readRepositories.localId, descendantRead: true,
       title: 'List code repositories',
-      description: 'List the available Git folders for this thread with empty input. Use the returned id as repository in code-query or code-lineage. IDs belong to this thread and checkout. If a selection becomes unavailable, list again and verify the new ID.',
+      description: 'Use {} for registered folders. Pass the id as repository to code-query, code-source or code-lineage. For linked checkouts use {worktrees:true}, follow nextOffset with offset, and pass the id as worktreeId to code-query. IDs are scoped to this thread and checkout. List again if unavailable.',
     }, {
       localId: readCodeLineage.localId, access: 'read', operationId: readCodeLineage.localId, descendantRead: true,
       title: 'Trace recorded edits to current symbols',
@@ -75,14 +86,16 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       localId: readDecisions.localId, access: 'read', operationId: readDecisions.localId,
       title: 'Search project decisions',
       description: 'List saved decisions for this project, optionally filtered by repository-relative path. Supply a query for ranked matches with score and decay. Ranking requires filesystem read access. Use code impact to verify citations.',
-    }, discoverDelegationTool, threadActivityTool, comparePeerActivityTool, ...factTools, ...projectSummaryTools],
+    }, discoverDelegationTool, threadActivityTool, comparePeerActivityTool, ...factTools, ...projectSummaryTools, ...agentReads],
+    skillPack: skills.skillPack,
     operations: [
-      projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
+      skills.operation,
+      projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readCodeSource, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readDecisionCuration, readModelReview, generationModels,
       searchMemory, threadSearchEvidence, threadReadEvidence, linkedWorkEvidence,
-      readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
+      readSquadScreen, readSymbolSearchScreen, readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
-    screens: [conversationSummariesScreen],
+    screens: [conversationSummariesScreen, squadScreen, symbolSearchScreen],
     contributions: [
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },
       { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },

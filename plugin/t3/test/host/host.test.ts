@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
-import { AuthOrchestrationReadScope, type ThreadId } from '@t3tools/contracts';
+import { AuthOrchestrationReadScope, type ServerProviderSkill, type ThreadId } from '@t3tools/contracts';
 import * as Context from 'effect/Context';
 import * as McpSchema from 'effect/ai/McpSchema';
 import * as McpServer from 'effect/ai/McpServer';
@@ -136,9 +137,33 @@ test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence 
     const Mcp = await load('mcp/McpHttpServer');
     const { McpInvocationContext } = await load('mcp/McpInvocationContext');
     const { ThreadManagementService } = await load('orchestration-v2/ThreadManagementService');
+    const packs = await load('skillPacks/SkillPacks');
+    const binding = await load('skillPacks/SkillPackHost');
+    const { dependencies } = await load('skillPacks/SkillPacks.testkit');
+    const settings = await load('serverSettings');
+    const skills = packs.layer.pipe(Layer.provideMerge(binding.layer),
+      Layer.provide(dependencies(host.cacheRoot, [], settings.layerTest())));
+    const checkSkills = Effect.gen(function* () {
+      yield* packs.bindFeatureRuntime(yield* Runtime.FeatureRuntime);
+      const service = yield* packs.SkillPacks;
+      const catalog: readonly ServerProviderSkill[] | undefined = yield* service.catalog;
+      const shipped = readdirSync(join(import.meta.dirname, '../../../skills'), { withFileTypes: true })
+        .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'));
+      for (const { name } of shipped) {
+        const skill = catalog?.find(entry => entry.name === 'tracedecay:' + name);
+        assert.ok(skill?.enabled && skill.userInvocationOnly, name);
+        const file = `skills/${name}/SKILL.md`;
+        assert.deepEqual(readFileSync(skill.path), readFileSync(join(import.meta.dirname, '../..', file)));
+        const { text } = yield* service.expandComposer({
+          projectId, text: '$' + skill.name, records: [], supportsOrchestrationTools: false,
+        }, { createdBy: 'user' });
+        assert.ok(text.includes(file), text);
+      }
+    }).pipe(Effect.provide(skills));
     if (resources.length === 0) {
       console.log('Squad-only build. Native worktree checks require --engine.');
       await run(Effect.gen(function* () {
+        yield* checkSkills;
         assert.equal((yield* read).analysis.state, 'unavailable');
         yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' });
       }));
@@ -146,6 +171,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence 
     }
     assert.deepEqual(resources.map((entry: { localId: string }) => entry.localId), ['engine', 'addon']);
     const first = await run(Effect.gen(function* () {
+      yield* checkSkills;
       const runtime = yield* Runtime.FeatureRuntime;
       const domain = yield* Domain.DomainCommit;
       const start = performance.now();

@@ -98,8 +98,9 @@ export const threadSummaries = implementFeatureOperation(threadReadEvidence, ({ 
       .map(({ messageId, digest }) => ({ messageId, digest }));
     return [{ runId: row.runId, text: statement.text, sources }];
   });
-  if ((yield* readProjectSettingsSnapshot()).revision !== revision ||
-      (yield* workspaceFor(scope)).revision !== workspace.revision) return { summaries: [] };
+  if ((yield* workspaceFor(scope)).revision !== workspace.revision) return { summaries: [] };
+  const latest = yield* readProjectSettingsSnapshot();
+  if (!latest.settings?.enabled || latest.revision !== revision) return { summaries: [] };
   return { summaries };
 }).pipe(Effect.orElseSucceed(() => ({ summaries: [] }))));
 

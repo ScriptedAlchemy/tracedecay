@@ -71,10 +71,15 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     await button("Back").click();
     await button("Street").click();
     await gate(address).waitFor();
+    // The gate controls can be ready while the software renderer is still
+    // painting the room. Verify both sides of the camera transition.
+    const street = dialog.locator('canvas[data-view="walk"]');
+    await street.waitFor();
     await button("Map overview").click();
-    await page.locator('canvas[data-view="map"]').waitFor();
+    await dialog.locator('canvas[data-view="map"]').waitFor();
     await button("Walk Bramblewick").click();
     await gate(address).waitFor();
+    await street.waitFor();
     await button("Back to source").click();
     await button("Walk to file").waitFor();
     assert.equal(await page.locator("#file-source").textContent(), initial);
@@ -144,6 +149,10 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     console.log("Installed Bramblewick source, gate, map, touch replay and withdrawal passed");
   } catch (error) {
     console.error("Refused reads: " + JSON.stringify(refusals));
+    console.error("World canvases:", await dialog.locator("canvas").evaluateAll(nodes => nodes.map(canvas => ({
+      scene: canvas.dataset.scene, view: canvas.dataset.view, visibility: getComputedStyle(canvas).visibility,
+      buffer: [canvas.width, canvas.height], layout: [canvas.clientWidth, canvas.clientHeight],
+    }))));
     console.error(errors, (await page.locator("body").innerText()).slice(-1500));
     throw error;
   } finally {

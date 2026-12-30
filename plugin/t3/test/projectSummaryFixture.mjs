@@ -9,7 +9,7 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import {
   projectSummaryDomain, readConversationSummariesScreen, readEarlierTurns, readProjectSummary, readProjectSummarySettings, saveConversationSummaries, searchProjectSummaries,
-  setProjectSummaries,
+  setProjectSummaries, threadReadEvidence,
 } from '../src/lcm/projectDefinition.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
@@ -107,7 +107,7 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const itemReads = [];
   /** @type {{ thread: string, task: string, attempt: number, revision: number }[]} */
   const starts = [];
-  const script = { answer, handoffReadMs: 0, beforeThread: /** @type {(id: string) => Effect.Effect<void>} */ (() => Effect.void) };
+  const script = { answer, handoffReadMs: 0, beforeSummaryWorkspace: Effect.void, beforeThread: /** @type {(id: string) => Effect.Effect<void>} */ (() => Effect.void) };
   const counted = evidence => ({
     ...evidence,
     readWorkspace: Effect.suspend(() => { reads.push('readWorkspace'); return evidence.readWorkspace; }),
@@ -154,6 +154,11 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
             ...invocation, generationModels: id === readConversationSummariesScreen.localId && generationModels
               ? beforeScreenModelRead.pipe(Effect.andThen(generationModels), Effect.map(models => offersModels() ? models : [])) : generationModels,
           } : invocation))),
+      };
+      if (id === threadReadEvidence.localId) return {
+        ...handler, handle: input => handler.handle(input).pipe(Effect.updateService(FeatureEvidence, evidence => ({
+          ...evidence, readWorkspace: Effect.suspend(() => Effect.andThen(script.beforeSummaryWorkspace, evidence.readWorkspace)),
+        }))),
       };
       if (![readEarlierTurns, readProjectSummary, searchProjectSummaries].some(operation => operation.localId === id)) return handler;
       return { ...handler, handle: input => handler.handle(input).pipe(countProject, Effect.updateService(FeatureEvidence, counted)) };

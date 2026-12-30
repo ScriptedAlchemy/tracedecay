@@ -11,6 +11,7 @@ import { codePath } from './path.ts';
 import { ProjectCodeQueryResult } from './projectCode.ts';
 
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
+export const defaultLookupBytes = 16_384;
 export const SourceLookupQuery = Schema.Struct({
   symbol: Schema.Struct({
     name: Schema.String.check(Schema.isBetweenLength(1, 512)),
@@ -18,7 +19,7 @@ export const SourceLookupQuery = Schema.Struct({
     line: Schema.optionalKey(positive),
   }),
   maxBytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_536 }))
-    .pipe(Schema.withDecodingDefaultKey(Effect.succeed(16_384))),
+    .pipe(Schema.withDecodingDefaultKey(Effect.succeed(defaultLookupBytes))),
 });
 
 const { checkoutPath: checkout, nodes, index, sourceDigests } = ProjectCodeQueryResult.fields;

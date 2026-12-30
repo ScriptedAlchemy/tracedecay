@@ -40,6 +40,8 @@ import { HostedEngineCodeResult, ProjectCodeQuery, ProjectCodeQueryResult, untra
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readWordSources, searchAhead, walkNames } from './src/core/wordIndex.mjs';
 import { readSources, sourceHost } from './src/core/sourceReader.mjs';
+import { HostedSourceResult, WorkerSourceQuery } from './src/core/hostedSource.ts';
+import { workerSource } from './src/core/workerSource.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxSourceBytes } from './src/core/path.ts';
 import { checkoutIndex, checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, maxFolderFiles, maxMembers, ownSample, submoduleCheckout, localExclusions } from './src/core/memberCheckouts.mjs';
@@ -105,6 +107,8 @@ function validates(schema) {
   return input => Option.isSome(decode(input));
 }
 const validQuery = validates(ProjectCodeQuery);
+const validSourceQuery = validates(WorkerSourceQuery);
+const validSourceResult = validates(HostedSourceResult);
 const validWorldGraph = validates(workerGraphInput);
 const validWorldPlaces = validates(workerPlacesInput);
 const validSurveyInput = validates(workerSurveyInput);
@@ -1008,7 +1012,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   const query = (worktreePath, input, editorDocuments) => answer(worktreePath, input, editorDocuments).pipe(
     Effect.catchIf(error => error instanceof MapAsk, ({ reply }) => Effect.succeed(reply)),
     Effect.catchCauseIf(cause => !Cause.hasInterrupts(cause) &&
-      Boolean(input?.projectCode || input?.codeLineage || input?.worldGraph || input?.worldPlaces || input?.survey),
+      Boolean(input?.codeSource || input?.projectCode || input?.codeLineage || input?.worldGraph || input?.worldPlaces || input?.survey),
       cause => Effect.sync(() => {
         const error = Cause.squash(cause);
         return isQueryFailure(error) ? error : failedRead(input, error);
@@ -1031,6 +1035,10 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         return result;
       }
       return validPlaces(result) ? result : internalFailure('places', 'invalid-result');
+    }
+    if (input?.codeSource !== undefined) {
+      if (Buffer.byteLength(JSON.stringify(result)) > resultBytes) return tooLarge;
+      return validSourceResult(result) ? result : internalFailure('code-source', 'invalid-result');
     }
     if (input?.projectCode !== undefined) return validCodeResult(result) ? result : internalFailure('code', 'invalid-result');
     if (input?.survey !== undefined) {
@@ -1059,6 +1067,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     return result;
   });
   const read = Effect.fn('TraceDecay.workerRead')(function* (worktreePath, input, editorDocuments) {
+    if (input?.codeSource !== undefined && (standalone || Object.keys(input).length !== 1 ||
+        !validSourceQuery(input.codeSource) || !(yield* HostSources))) return invalidInput;
     const places = input?.worldPlaces;
     if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return invalidInput;
     if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).some(key => key !== 'survey' && key !== 'map') ||
@@ -1079,7 +1089,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (!validLineage(input.codeLineage)) return invalidInput;
     } else if (input?.citedFiles !== undefined) {
       if (Object.keys(input).length !== 1 || !validCitedPaths(input.citedFiles)) return invalidInput;
-    } else if (!code && !input?.worldGraph && !places && !input?.survey && (!impactPath(input?.path) ||
+    } else if (!input?.codeSource && !code && !input?.worldGraph && !places && !input?.survey && (!impactPath(input?.path) ||
         (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256)))) {
       return { state: 'invalid-path' };
     }
@@ -1145,6 +1155,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       }, input.survey);
     }
     const { root } = checkout;
+    if (input.codeSource) return yield* workerSource(root, checkoutPath, input.codeSource,
+      projectCode => query(checkoutPath, { projectCode }),
+      (head, files) => verified(root, { head, files }, confirmSample).pipe(Effect.map(Boolean)));
     const code = input.projectCode;
     const graph = input.worldGraph;
     if (graph) {
@@ -1744,6 +1757,7 @@ export function createWorker(project, api, cache, limits = workerReads, { standa
         .map(([path, member]) => ({ path, key: memberKey(home, join(base, path)), ...member })) };
   });
   const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ input: request, ...frame }, editorDocuments) {
+    if (request?.codeSource !== undefined && request.submodule !== undefined) return invalidInput;
     const { submodule, ...input } = request ?? {};
     const { members, member } = input;
     if (((members !== undefined || member !== undefined) && Object.keys(input).length !== 1) ||

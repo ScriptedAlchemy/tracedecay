@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { constants } from "node:fs";
-import { copyFile, mkdir, mkdtemp, open, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, open, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -20,30 +20,35 @@ const dashboard = process.env.TD_DASHBOARD_TARBALL;
 // The server closes idle connections. A kept one can close just as the next request takes it.
 const fetch = (url, options) => globalThis.fetch(url, { ...options, headers: { ...options?.headers, Connection: "close" } });
 
-// Hold a read inside Git, after its first access check, and withdraw the checkout
-// before it can answer. Git opens info/exclude to list files, and opening a FIFO
-// waits for a writer. The access check itself lists nothing.
-async function withdrawDuring(read, server, commonDirectory, withdraw) {
-  const exclude = join(commonDirectory, "info", "exclude");
-  const plain = exclude + ".plain";
-  await mkdir(dirname(exclude), { recursive: true });
-  await writeFile(plain, "");
-  await rm(exclude, { force: true });
-  execFileSync("mkfifo", [exclude]);
+// Git opens core.excludesFile before info/exclude when listing untracked files.
+// Opening the first FIFO proves admission. Git can skip reading a zero-size
+// exclude file, so a second unopened FIFO holds it through withdrawal.
+async function withdrawDuring(name, read, admission, exclude, withdraw) {
+  execFileSync("mkfifo", [admission, exclude]);
   let answered = false;
-  const answer = read().finally(() => { answered = true; });
-  const listing = () => execFileSync("ps", ["-A", "-o", "ppid=,args="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
-    .split("\n").some(line => Number.parseInt(line, 10) === server.pid && /--exclude-standard|check-ignore/.test(line));
-  while (!listing()) {
-    assert.equal(answered, false, "The read answered before Git listed the checkout");
-    await sleep(20);
+  const answer = read();
+  const settled = () => { answered = true; };
+  answer.then(settled, settled);
+  async function release(pipe) {
+    while (!answered) {
+      let writer;
+      try {
+        writer = await open(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
+      } catch (error) {
+        if (error.code !== "ENXIO") throw error;
+        await sleep(20);
+        continue;
+      }
+      // Subsequent Git calls in this read should see no excludes.
+      try { await rm(pipe); } finally { await writer.close(); }
+      return;
+    }
+    const response = await answer;
+    assert.fail(name + " answered before " + pipe + " opened: " + response.status + " " + await response.text());
   }
+  await release(admission);
   await withdraw();
-  assert.equal(answered, false, "The read answered before its access was withdrawn");
-  const writer = await open(exclude, constants.O_WRONLY);
-  // Later Git calls in the same read must find an ordinary file.
-  await rename(plain, exclude);
-  await writer.close();
+  await release(exclude);
   return answer;
 }
 
@@ -310,10 +315,15 @@ test(dashboard ? "installed SDK and dashboard share cited decisions across " + (
     const active = await readFile(registry);
     const archived = JSON.stringify([{ ...grant, state: "archived" }]);
     const common = join(linked ? root : quiet, ".git");
+    const admission = join(common, "admission");
+    const exclude = join(common, "info", "exclude");
+    await mkdir(dirname(exclude), { recursive: true });
+    await rm(exclude, { force: true });
+    git("-C", quiet, "config", "core.excludesFile", admission);
     for (const [name, input] of [["directory", directory(other)], ["routes", routeQuery], ["file", sourceInput], ["places", room],
       ["land", { ...address(other), more: true }]]) {
       assert.equal((await post(name, input)).status, 200, name);
-      const response = await withdrawDuring(() => post(name, input), server, common, () => writeFile(registry, archived));
+      const response = await withdrawDuring(name, () => post(name, input), admission, exclude, () => writeFile(registry, archived));
       assert.deepEqual([name, response.status, await response.json()], [name, 403, { state: "denied" }]);
       await writeFile(registry, active);
     }

@@ -182,7 +182,11 @@ export function peerFixture(options = {}) {
           .pipe(Effect.mapError(() => remoteFailure));
       }),
     });
-    const forwarding = Forwarding.layer.pipe(Layer.provide(Layer.mergeAll(client, Digest.layerWebCrypto, threads, links)));
+    const environment = Layer.succeed(Environment.ServerEnvironment, {
+      getEnvironmentId: Effect.succeed(here),
+      getDescriptor: Effect.die('A targeted comparison must not request the local environment descriptor'),
+    });
+    const forwarding = Forwarding.layer.pipe(Layer.provide(Layer.mergeAll(client, Digest.layerWebCrypto, threads, links, environment)));
     const localRuntime = options.origin?.runtime ?? (yield* buildRuntime(here));
     assert.equal(localRuntime.catalog[0].available, true);
     assert.equal(localRuntime.catalog[0].releaseId, identity.releaseId);

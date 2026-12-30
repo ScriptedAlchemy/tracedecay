@@ -126,7 +126,7 @@ REPOSITORIES = {
                     "Cargo.toml",
                     "Cargo.lock",
                     "rust-toolchain.toml",
-                    "crates/**",
+                    "engine/**",
                     "dashboard/**",
                     "plugin/t3/**",
                     "sdks/typescript/**",

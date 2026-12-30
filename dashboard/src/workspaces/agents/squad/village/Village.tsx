@@ -378,7 +378,7 @@ export function Village({
     rewind(null);
     if (!outing || file) {
       lastStreetOwner.current = undefined;
-      setOuting({ owner: streetOwner()?.actor.id, file });
+      setOuting({ owner: streetOwner()?.actor.id, file, gate: file ? undefined : projectWork?.returnGate });
     }
     setOverview(false);
   }

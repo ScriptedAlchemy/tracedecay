@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import { ProjectCodeQueryResult } from '@t3tools/contracts/projectCode';
+import { FeatureServiceInvocation, FeatureServiceError } from '@t3tools/plugin-api/feature-services';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import { FeatureProjectWorkerError } from '@t3tools/plugin-api/feature-project-workers';
@@ -37,6 +38,10 @@ test('the code operation bounds selectors, traversal and ranges before dispatch'
     { operation: 'status', workspaceRoot: '/other' },
     { operation: 'freshness', projectId: 'other' },
     { operation: 'refresh' },
+    { operation: 'status', worktreeId: '/private' },
+    { operation: 'status', worktreeId: 'topic' },
+    { operation: 'status', worktreeId: ['a'.repeat(64), 'b'.repeat(64)].join('.') },
+    { operation: 'status', worktreeId: Array(3).fill('a'.repeat(64)).join('.'), repository: 'folder' },
     { operation: 'symbols' },
     { operation: 'symbols', filePath: '界'.repeat(121) },
     { operation: 'search', text: 'x'.repeat(2049) },
@@ -55,6 +60,42 @@ test('the code operation bounds selectors, traversal and ranges before dispatch'
   }
   const query = { operation: 'affected', filePath: 'file.ts', lineRanges: Array(200).fill(range), limit: 200 };
   assert.deepEqual(decode(query), query);
+});
+
+test('worktree discovery pages host IDs and a withdrawn selection never reaches the default worker', async () => {
+  const worktrees = Array.from({ length: 512 }, (_, i) => ({
+    id: [i.toString(16).padStart(64, '0'), 'b'.repeat(64), 'c'.repeat(64)].join('.'),
+    repositoryId: 'a'.repeat(129), name: '界'.repeat(256), branch: 'topic/' + i, head: null,
+  }));
+  const workspace = double<Workspace>({ scope, workspaceRoot: '/root', cwd: '/root', worktreePath: null });
+  const asked: string[] = [];
+  const run = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.runPromise(effect.pipe(
+    Effect.provideService(FeatureInvocation, double<Invocation>({
+      scope, queryProjectWorker: () => assert.fail('fell back to the thread'),
+    })),
+    Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspace: Effect.succeed(workspace) })),
+    Effect.provideService(FeatureServiceInvocation, double<typeof FeatureServiceInvocation.Service>({
+      readProjectWorktrees: Effect.succeed({ worktrees, partial: true, truncated: false, observedAt: '' }),
+      queryProjectWorktree: (_worker, _resource, input, id) => {
+        asked.push(id);
+        assert.deepEqual(input, { projectCode: { operation: 'freshness' } });
+        return Effect.fail(new FeatureServiceError({ reason: 'unavailable' }));
+      },
+    })),
+  ) as Effect.Effect<A, E>);
+  const ids: string[] = [];
+  for (let offset = 0; offset < 512; offset += 32) {
+    const page = await run(codeRepositories.handle({ worktrees: true, offset }));
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) < 65536);
+    const listed = Schema.decodeUnknownSync(readRepositories.output)(page);
+    assert.equal(listed.partial, true);
+    assert.equal(listed.nextOffset, offset === 480 ? null : offset + 32);
+    ids.push(...listed.worktrees!.map(row => row.id));
+  }
+  assert.deepEqual(ids, worktrees.map(row => row.id));
+  await assert.rejects(run(codeQuery.handle(decode({ operation: 'freshness', worktreeId: ids[0] }))),
+    { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
+  assert.deepEqual(asked, [ids[0]]);
 });
 
 async function fixture(t: TestContext) {
@@ -81,6 +122,40 @@ async function fixture(t: TestContext) {
   });
   return { workspace, invoke, read };
 }
+
+test('an explicit worktree uses its own caller graph and reports its head and index', async t => {
+  const { workspace, read } = await fixture(t);
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=test', '-c',
+    'user.email=test@example.invalid', ...args], { cwd, encoding: 'utf8',
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+  git(workspace.cwd, 'add', '.');
+  git(workspace.cwd, 'commit', '-qm', 'main');
+  const path = await realpath(await mkdtemp(join(tmpdir(), 'graph-topic-')));
+  t.onTestFinished(() => rm(path, { recursive: true, force: true }));
+  git(workspace.cwd, 'worktree', 'add', '-qb', 'topic', path);
+  await writeFile(join(path, 'file.ts'), 'export function load() {}\nexport function topic() { load(); }\n');
+  git(path, 'commit', '-qam', 'topic');
+  const head = git(path, 'rev-parse', 'HEAD');
+  const worker = createWorker({ projectId: scope.projectId, workspaceRoot: path }, createRequire(import.meta.url)(nativeAddon));
+  t.onTestFinished(() => worker.close());
+  const worktreeId = Array(3).fill('a'.repeat(64)).join('.');
+  const query = { operation: 'callers', symbol };
+  const home = await read(query);
+  assert.ok(home.nodes.some(row => row.name === 'run'));
+  const result = await Effect.runPromise(codeQuery.handle(decode({ ...query, worktreeId })).pipe(
+    Effect.provideService(FeatureInvocation, double<Invocation>({ scope, queryProjectWorker: () => assert.fail('default read') })),
+    Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspace: Effect.succeed(workspace) })),
+    Effect.provideService(FeatureServiceInvocation, double<typeof FeatureServiceInvocation.Service>({
+      queryProjectWorktree: (id, resource, input, selected) => {
+        assert.deepEqual([id, resource, input, selected], ['project', 'engine', { projectCode: query }, worktreeId]);
+        return Effect.promise((): Promise<Json> => worker.query({ input }));
+      },
+    })),
+  ) as Effect.Effect<ProjectCodeAnswer, unknown>);
+  assert.deepEqual([result.checkoutPath, result.index.headCommit, result.index.indexedCommit], [path, head, head]);
+  assert.ok(result.nodes.some(row => row.name === 'topic'));
+  assert.ok(!result.nodes.some(row => row.name === 'run'));
+});
 
 test('the read preserves uncertain selection, limits, and unresolved path endpoints from the engine', async t => {
   const { read } = await fixture(t);

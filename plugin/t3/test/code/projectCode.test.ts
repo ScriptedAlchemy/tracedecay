@@ -114,7 +114,7 @@ test('hosted and T3 decode shared operations with one worker dispatch and exact 
     threadArchived: false, threadDeleted: false, projectArchived: false, projectDeleted: false,
   }));
   let calls = 0;
-  const invoke = (query: unknown, checkDraft = false) => Effect.runPromise(codeQuery.handle(decodeHostedQuery(query)).pipe(
+  const invoke = (query: unknown) => Effect.runPromise(codeQuery.handle(decodeHostedQuery(query)).pipe(
     Effect.provideService(FeatureInvocation, double<typeof FeatureInvocation.Service>({
       scope,
       queryProjectWorker: (workerId, resourceId, input) => {
@@ -123,7 +123,7 @@ test('hosted and T3 decode shared operations with one worker dispatch and exact 
         return Effect.promise(async () => {
           const result = validateFrame(await worker.query({ input }));
           // The draft path consumes the worker reply without going through the operation.
-          if (checkDraft) assert.deepEqual(decodeT3Result(result), result);
+          assert.deepEqual(decodeT3Result(result), result);
           return result;
         });
       },
@@ -134,6 +134,7 @@ test('hosted and T3 decode shared operations with one worker dispatch and exact 
   const queries = [
     { operation: 'freshness' },
     { operation: 'status' },
+    { operation: 'dead-code', filePath: symbol.filePath },
     { operation: 'search', text: 'greet', limit: 200 },
     { operation: 'symbols', filePath: symbol.filePath },
     { operation: 'callers', symbol: { name: 'greet' }, limit: 1 },
@@ -148,7 +149,7 @@ test('hosted and T3 decode shared operations with one worker dispatch and exact 
 
   for (const [index, query] of queries.entries()) {
     assert.deepEqual(decodeT3Query(query), decodeHostedQuery(query));
-    const result = await invoke(query, true);
+    const result = await invoke(query);
     assert.equal(calls, index + 1, query.operation);
     assert.deepEqual(decodeT3Result(result), result);
     assert.equal(result.operation, query.operation);
@@ -173,10 +174,7 @@ test('hosted and T3 decode shared operations with one worker dispatch and exact 
     }
   }
 
-  const deadCode = { operation: 'dead-code', filePath: symbol.filePath };
-  assert.throws(() => decodeT3Query(deadCode), Schema.isSchemaError);
-  assert.equal((await invoke(deadCode)).operation, 'dead-code');
-  assert.equal((await run(deadCode)).operation, 'dead-code');
+  assert.equal((await run({ operation: 'dead-code', filePath: symbol.filePath })).operation, 'dead-code');
   const standalone = await run({ operation: 'search', text: 'greet' });
   assert.ok(standalone.matches.some(({ symbol }) => symbol.identity));
   assert.throws(() => decodeT3Result(standalone), Schema.isSchemaError);
@@ -186,6 +184,7 @@ test('the hosted decoder preserves checkout restrictions and rejects excess fiel
   for (const query of [
     { operation: 'symbols' },
     { operation: 'status', checkoutPath: '/private' },
+    { operation: 'dead-code' },
     { operation: 'callers', symbol: { ...symbol, repository: 'nested' } },
     { operation: 'search', text: 'greet', limit: 201 },
     { operation: 'affected', filePath: symbol.filePath, lineRanges: Array.from({ length: 201 }, () => ({ start: 1, end: 1 })) },

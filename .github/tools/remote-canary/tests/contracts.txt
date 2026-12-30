@@ -6,10 +6,12 @@ plugin/t3/test/memory/citation.test.ts
 plugin/t3/test/standalone/cliOperations.test.ts
 plugin/t3/test/standalone/cliOperationsSchema.test.ts
 plugin/t3/test/code/codeSource.test.ts
+plugin/t3/test/code/hostedSource.test.ts
 plugin/t3/test/standalone/delegationDiscover.test.ts
 plugin/t3/test/evidence/evidenceFreshness.test.ts
 plugin/t3/test/standalone/exitStatus.test.ts
 plugin/t3/test/standalone/exitStatusProcess.test.ts
+plugin/t3/test/host/agentReads.test.ts
 plugin/t3/test/host/featureFederation.test.ts
 plugin/t3/test/checkout/gitProcess.test.ts
 plugin/t3/test/history/historyCapture.test.ts

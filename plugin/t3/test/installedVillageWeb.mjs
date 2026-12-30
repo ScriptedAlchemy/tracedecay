@@ -37,6 +37,7 @@ export const subscribeProjects = () => () => {};
 export const readProject = ref => readProjects().find(project =>
   project.environmentId === ref.environmentId && project.id === ref.projectId) ?? null;
 export const useProject = ref => ref && readProject(ref);
+export const useThreadPopoutStore = { getState: () => ({ workingKey: null }) };
 export const threadPopoutWindow = () => null;
 export const isThreadPoppedOut = () => false;
 export const revealThreadPopout = () => { throw new Error('Unexpected popout'); };

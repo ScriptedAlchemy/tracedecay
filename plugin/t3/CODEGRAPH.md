@@ -292,6 +292,25 @@ unresolved calls that belong to the returned declarations, then repeated call
 sites of one relation, then signatures, and then shortens identifiers. It sets
 `resultLimitReached` only when relations were cut.
 
+## Selecting a linked checkout in T3
+
+A branch label alone does not select a checkout. Without an explicit selector, a
+thread uses its worktree path when set and otherwise uses the project folder.
+
+| Entry point | List linked checkouts | Read one without indexing |
+| --- | --- | --- |
+| `t3_project_code_query` | `{"query":{"operation":"worktrees"}}` | `{"worktreeId":"<id>","query":{"operation":"freshness"}}` |
+| Plugin `code-repositories` then `code-query` | `{"worktrees":true}` | `{"worktreeId":"<id>","operation":"freshness"}` |
+
+Pass `nextOffset` back as `offset` in the listing request (inside `query` for
+the native tool). A partial or truncated list cannot prove a checkout is gone.
+Select by the returned opaque ID. Omit the repository selector. A missing or
+withdrawn ID fails the read. Older hosts may lack worktree support.
+
+Check `checkoutPath` and `index.headCommit` first. Compare `index.indexedCommit`
+and `index.state` for that checkout. A matching commit can still have partial
+coverage or changed files. A deadline gives no evidence about missing callers.
+
 ## Comparing results after a save
 
 Record the checkout, HEAD, and edited bytes independently. Time the first

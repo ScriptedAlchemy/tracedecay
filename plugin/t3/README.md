@@ -6,9 +6,11 @@ When T3 provides project navigation, choose a project in the **Project** selecto
 
 The [standalone dashboard](../../docs/dashboard.md) serves checkout review. Use the T3 remote for the live Squad view and host activity.
 
+On mobile, choose a project and open **Squad** from project actions to see Bramblewick. Tap a resident to inspect their activity, or choose **List** for pending requests, agents and recent work. The list also works when the world cannot load. To answer a request, open its thread. From the composer's **More actions**, **Find symbol** searches the project checkout using the installed engine. A thread's worktree can contain different files.
+
 ## Native T3 reads
 
-On a compatible host, T3 calls versioned JavaScript operations in the active TraceDecay release. These reads need no standalone TraceDecay MCP server. T3 owns the conversation, checkout, link permissions and forge credentials.
+If one T3 action answers your question, use it directly. For example, use `t3_project_code_query` to find a symbol's callers. T3 calls the active TraceDecay release and owns the conversation, checkout, link permissions and forge credentials. These actions and the [T3 skills](#t3-skills) need no extra MCP server.
 
 | Use in T3 | What TraceDecay supplies |
 | --- | --- |
@@ -18,7 +20,28 @@ On a compatible host, T3 calls versioned JavaScript operations in the active Tra
 | `t3_project_file_history` and Prior work | `code-lineage` adds recorded thread edits alongside T3's checkpoint observations. Current symbol names require a verified checkout and a matched change. |
 | `pull_request_read` and `read_issue` | `linked-work-evidence` adds up to five file observations from the linked calling thread, prioritizing unresolved current review paths T3 already fetched. The bounded sample may miss files. Check the forge diff and check head before attributing work to a PR. |
 
-Search and history honor the project's existing opt-ins. Reading saved evidence never enables recall, schedules a summary or calls a model. Missing or invalid evidence leaves the original host read intact. A graph query needs an available selected provider. For standalone use see [routing TraceDecay](../skills/routing-tracedecay/SKILL.md).
+Search and history honor the project's existing opt-ins. Reading saved evidence never enables recall, schedules a summary or calls a model. Missing or invalid evidence leaves the original host read intact. A graph query needs an available selected provider.
+
+## T3 skills
+
+On a T3 host that supports skill packs, open **Settings → Plugins** and select the environment that runs the thread. Enable a trusted TraceDecay release that includes the pack. For code queries, also turn on **Code search in drafts and threads** under **Project intelligence**. Restart the environment when prompted and open a project.
+
+For a task that takes several steps, choose a skill in the composer or type its full name in your message. Try `$tracedecay:assessing-impact Which tests should I run for my edits?`
+
+| Skill | When to use it |
+| --- | --- |
+| `$tracedecay:routing-tracedecay` | Choose the right T3 action for a question about code, memory or history. |
+| `$tracedecay:exploring-code` | Find a definition, follow calls and check the implementation in the thread's checkout. |
+| `$tracedecay:tracing-functions` | Follow callers, callees or a path between functions. |
+| `$tracedecay:reviewing-changes` | Review a diff against callers, tests and prior decisions. |
+| `$tracedecay:assessing-impact` | Trace a change to affected callers and identify candidate tests. Static matches cannot show which tests ran. |
+| `$tracedecay:project-memory` | Find a saved decision or add, correct or forget a shared [project fact](#project-memory). |
+| `$tracedecay:managing-session-context` | Recover an earlier conversation or prepare a handoff. Check summaries against the original messages. |
+| `$tracedecay:using-the-cli` | Get a shell command for the separately installed standalone CLI. |
+
+T3 sends the provider a path to the selected skill on the execution host. The provider needs access to that file and the tools the skill uses. Skills grant no permissions and leave recall and summary settings unchanged.
+
+To withdraw the pack, disable or uninstall TraceDecay in that environment and restart when prompted. T3 stops offering the pack for new messages. This leaves separately installed provider skills and instructions already sent to a provider intact. For standalone use, see [routing TraceDecay](../skills/routing-tracedecay/SKILL.md).
 
 ## Explore the squad
 
@@ -28,7 +51,7 @@ Choose **Follow in world** on a live resident to travel toward their observed wo
 
 **Map** (M) raises the camera above the same street. Zoom, drag or select a home, creature or roster entry. Choose **Walk** (M) to return to the street. Escape closes the current drawer first. If WebGL 2 is unavailable, the accessible deployment map, roster and requests remain available. Choose **Retry village** to restore 3D.
 
-With project travel enabled, the world opens on foot. From the village overview choose **Walk** to enter Market Square. Choose a footpath from the sign or with Left and Right. Hold Up to walk and Down to retrace the route. The on-screen arrows also support touch. Drag to look around. **Overlook** and **Harbor** change the camera without moving you. **Map** or Escape returns to the village.
+The project opens in the village overview. Choose **Walk** to enter Market Square. Visiting another project starts you on foot. Choose a footpath from the sign or with Left and Right. Hold Up to walk and Down to retrace the route. The on-screen arrows also support touch. Drag to look around. **Overlook** and **Harbor** change the camera without moving you. **Map** or Escape returns to the village.
 
 Select a resident before walking to bring their latest completed file change to the workshop. Otherwise the walk favors a resident with a pending request. At the door, **Open source** uses the owning checkout when available. **Show requests** opens the list where you can review the owner before choosing **Open request**. The wharf shows up to three linked pull requests in that checkout and branch. From the wharf or **Harbor**, choose **Sail under bridge** to send a boat up the canal and back. The channel admits one vessel at a time. The PR number opens the linked work. Empty landmarks remain accessible. Pedestrian routes stay open even when the graph has no verified connections.
 
@@ -128,17 +151,17 @@ Use the same release in the server's `T3CODE_FEATURE_PLUGINS` and the web build'
 
 ## Evidence and limits
 
-The worker reads canonical host records and stores a per-project checkpoint and bounded thread summaries. It reads threads only while a panel or a delegation query asks for them, and stops about 30 seconds after the last request. These include display names, operation labels, pending request reasons, identities and statuses. The owning thread can also supply its checkout label and branch, an opaque checkout identifier, and saved issue and pull request links. The village displays the last saved pull request snapshot and its sync time. A branch match alone does not associate an agent with a pull request. Raw transcripts, native item references and tool output bodies stay out of the collection. Removing a thread removes its summary on catch-up. Disabling the worker stops updates and does not purge the collection.
+The worker reads canonical host records and stores a per-project checkpoint and bounded thread summaries. It reads threads only while a panel, the Squad roster or a delegation query asks for them, and stops about 30 seconds after the last request. These include display names, operation labels, pending request reasons, identities and statuses. The owning thread can also supply its checkout label and branch, an opaque checkout identifier, and saved issue and pull request links. The village displays the last saved pull request snapshot and its sync time. A branch match alone does not associate an agent with a pull request. Raw transcripts, native item references and tool output bodies stay out of the collection. Removing a thread removes its summary on catch-up. Disabling the worker stops updates and does not purge the collection.
 
 Saved threads fall behind while nobody asks, so the first answer after a pause is never called current. While the worker catches up, readers get the saved threads marked as updating. T3 confirms each one first, so archived, deleted and moved threads disappear at once. Counts then carry a plus because newer threads can be missing. A rebuild starts with the threads that are running, keeps the saved rows and withholds the checkpoint until it finishes. If the last reader leaves first, the next one continues it. T3 keeps about a day of change events, so a project that nobody opened for longer is read again in full. Rows from an older worker version are cleared first. Incomplete reads are labelled. Replay reconstructs retained observations, with gaps when the host lacks evidence, a record exceeds a read limit or ownership is unknown. It does not rerun tools or reconstruct every intervening state. If the project page lacks request navigation, open the conversation’s workspace panel to follow a request. Inspection results stay read-only when T3 cannot verify the owning checkout. The panel refreshes after activity and checks the stored revision every five seconds while visible.
 
-### Native mobile apps
+### Project screens on web, desktop and mobile
 
-On T3 hosts that support plugin screens, open **Settings → Plugins → TraceDecay → Conversation summaries** for the selected project. On a phone, first choose the project under **Applies to** on the TraceDecay plugin page. The screen stays hidden while **All projects** is selected. The same host-drawn screen is available on web, desktop, iOS and Android, including Nitro. Review your model and hourly limit before saving. The screen shows why summaries stopped and lets you pause or retry them. T3 asks you to confirm before deleting saved summaries from deleted threads.
+Open **Squad** from the project's sidebar menu to see agents, pending requests and recorded operations. The roster is read-only. Choose **Next page** for more threads or **Refresh squad** to start again with the latest activity. If the roster changes between pages, refresh to continue.
 
-Summary settings are shared by every client connected to that project. T3 manages **Background model calls** and the plugin's daily quota separately under **Model use** in Settings. To summarize earlier turns, open Tools in a thread’s TraceDecay panel.
+Open [**Conversation summaries**](#conversation-summaries) in **Settings → Plugins → TraceDecay**. Choose a project under **Applies to**. Changes apply to the whole project.
 
-The workspace panel, squad page, file actions and search results use the web remote in T3's web and desktop clients. The mobile clients can still use enabled TraceDecay tools in a conversation because those run on the execution host. A `tracedecay recall <path>` message sent from a phone is accepted like one sent from the web.
+On a phone, Squad opens the Bramblewick scene when the installed release includes it and the device supports 3D. Choose **List** to read the same roster or see more activity. The list also works if the scene cannot load. Web and desktop offer the workspace panel, file actions and search results. To summarize earlier turns, use the thread's TraceDecay panel there. You can use enabled TraceDecay tools in a conversation on mobile because they run on the execution host. A `tracedecay recall <path>` message sent from a phone is accepted like one sent from the web.
 
 ### Provider lifecycle and compaction
 
@@ -182,7 +205,7 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 | --- | --- |
 | `impact` | Inspects a path and optional symbol in the admitted checkout. Reading source requires filesystem read permission. |
 | `code-query` | Runs a bounded code query through the native worker with filesystem read permission. Use `dead-code` with a file path for conservative [review hints](CODEGRAPH.md). |
-| `code-repositories` | Returns all authorized checkout IDs and display names for this thread in one call. Names can repeat. Pass the selected ID as `repository`. |
+| `code-repositories` | Use `{}` for registered folders or `{"worktrees":true}` for linked checkouts. Pass the selected ID to `code-query` as `repository` or `worktreeId`, respectively. |
 | `code-lineage` | Checks recorded tool edits against saved lines and declaration ranges for a file and optional symbol. |
 | `discover-delegation` | Finds local delegated threads. Follow `next` even when a path filter gives an empty page. |
 | `expand-delegation` | Reads one authorized descendant’s repository list or edit evidence. [Follow an edit to its run](HOSTED-EVIDENCE.md). |
@@ -256,7 +279,7 @@ Stopping cannot recall a request already sent. If T3 cannot confirm the outcome 
 
 **Connected T3 provider** is the default for new requests. Choose the provider instance and model in the panel. T3 uses that instance's existing sign-in and settings. TraceDecay needs no separate API key or server. A subscription can cover a request when the provider supports it. Quotas, configured API credentials and provider billing still apply. An instance configured to use an API key can bill that key.
 
-Use the model picker to see which providers support plugin requests for this project. A provider can support chat alone. For example, the OpenCode driver in the pinned T3 host supports chat but does not offer plugin generation. The list reflects project settings, availability and known usage limits. Both forms omit model IDs longer than 256 characters, the command input limit. T3 checks the selected provider account and settings again at dispatch. A change, a pre-v6 selection or a restart with an unidentified account requires fresh consent. T3 can only detect account changes the driver reports. To choose again, reopen the review form or disable and re-enable summaries. T3 never substitutes a configured HTTP generator. To use a separate endpoint, choose **Configured HTTP text generator** and enter its T3 instance ID and model. Earlier HTTP summary opt-ins keep their original route. Disable summaries and opt in again to change it.
+Use the model picker to see which providers support plugin requests for this project. A provider can support chat alone. For example, the OpenCode driver in the pinned T3 host supports chat but does not offer plugin generation. The list reflects project settings, availability and known usage limits. Both forms omit model IDs longer than 256 characters, the command input limit. T3 checks the selected provider account and settings again at dispatch. A change, a pre-v6 selection or a restart with an unidentified account requires fresh consent. T3 can only detect account changes the driver reports. To choose again, reopen the review form or change **Summary model** in [Conversation summaries](#conversation-summaries). T3 never substitutes a configured HTTP generator. To use a separate endpoint for assisted review, choose **Configured HTTP text generator** and enter its T3 instance ID and model.
 
 T3 runs the model in a temporary directory without supplying T3 tools, conversation history or workspace files. The provider's own instructions, built-in tools, sandbox and output limits vary. For example, Claude can load user settings. Codex and Muse cannot guarantee every native tool is disabled. Review the note or messages before sending them.
 
@@ -286,11 +309,21 @@ Use `yield* provider.models` inside a task to check eligibility before reserving
 
 ## Conversation summaries
 
-Summaries are off after an installation or an update. Until you turn them on, nothing is summarized and no model is called.
+In T3, TraceDecay's lossless context memory (LCM) saves short summaries of completed turns with citations to the original messages. You can search summaries across a project, and T3 can reuse them when handing a thread to another provider. T3 keeps the original conversation. The switch leaves provider compaction and [project memory](#project-memory) unchanged. It does not import standalone LCM history.
 
-They need a T3 with plugin screens, project model lists for plugins (`FeatureServiceInvocation.generationModels`), project commands and handoff summaries. A T3 without them, or without the [file index](DISTRIBUTION.md#the-t3-that-a-release-needs) that TraceDecay reads, refuses this release.
+This release requires a T3 host with plugin screens, project model lists for plugins (`FeatureServiceInvocation.generationModels`), project commands, handoff summaries and a [file index](DISTRIBUTION.md#the-t3-that-a-release-needs).
 
-Open **Settings → Plugins → TraceDecay → Conversation summaries** and select one project at the top of Settings. Choose a model from T3’s list and a limit for requests per hour, then select **Review settings** and **Enable summaries**. Your provider settings determine whether requests use subscription quota or incur API charges. There is no default model, and no other model is used in its place. T3 also has its own switch and daily limit for a plugin’s model calls, under **Model use** in the TraceDecay plugin settings. That switch must be on too. It applies to all projects: select **All projects** at the top of Settings, turn on **Background model calls**, then select your project again. T3 does not tell TraceDecay whether the switch is on, so the summary settings show only your choice for the project and, after a stop, why it stopped at that time. If summaries stopped, review the model and limit again, then select **Retry summaries**.
+Summaries are off by default. T3 controls whether TraceDecay can call models in the background. You choose which projects to summarize. Requests may use your subscription quota or incur API charges.
+
+1. In the environment that runs the project, open **Settings → Plugins → TraceDecay**.
+2. Select **All projects**. Under **Model use**, turn on **Background model calls** or **Call a model in the background** on mobile. This permission and the daily limit apply to TraceDecay across the environment. Granting permission alone leaves summaries off.
+3. Choose one project at the top of Settings or under **Applies to** on mobile. Open **Conversation summaries**.
+4. Turn on **Summarize conversations**. Choose a provider and model in T3's **Summary model** picker. Set **Requests per hour** for this project. TraceDecay has no default or fallback model.
+5. Select **Review settings**. Check the model and limit, then select **Enable summaries** to confirm.
+
+To change the model or hourly limit, select **Review settings** after editing, then **Save changes**. If summaries stopped, fix the cause shown under **Project status**. Select **Review settings**, then **Retry summaries**. The project switch can stay on even when T3 blocks background calls.
+
+To pause, turn off **Summarize conversations**, select **Review settings**, then confirm with **Pause summaries**. You can pause even if the model is unavailable. To resume, turn the switch back on, review the settings and select **Enable summaries**.
 
 A choice is tied to the provider’s account and settings. If they change, T3 no longer accepts the saved choice, and the settings ask you to choose again. For a Claude instance with a custom endpoint, set `T3CODE_CLAUDE_PIN_ROUTE=1` in its environment next to the endpoint and token. Without it, T3 cannot recognize the instance after a restart, and you have to choose the model again each time.
 

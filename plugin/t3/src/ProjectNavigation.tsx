@@ -15,6 +15,14 @@ const projectPage = 'tracedecay/workspace/squad';
 /** A neighbor's roster is bounded to its first threads. Its own workspace reads the rest. */
 const regionSquadPages = 4;
 
+// A thread panel and its destination page need not share a scene. The host
+// replaces the source during openProject, before the destination roster is ready.
+const visits = new Set<{ environmentId: string; destination: string }>();
+
+export function openingProject(environmentId: string, projectId: string) {
+  return [...visits].some(visit => visit.environmentId === environmentId && visit.destination === projectId);
+}
+
 const Travel = createContext<ProjectTravel | undefined>(undefined);
 const Settling = createContext(false);
 
@@ -86,7 +94,8 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       setResult({ status: 'refused', reason: 'unavailable' });
       return;
     }
-    const attempt = {};
+    const attempt = { environmentId, destination };
+    visits.add(attempt);
     active.current = attempt;
     setResult('pending');
     try {
@@ -95,6 +104,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
     } catch {
       if (active.current === attempt) setResult({ status: 'failed' });
     } finally {
+      visits.delete(attempt);
       if (active.current === attempt) active.current = undefined;
     }
   }

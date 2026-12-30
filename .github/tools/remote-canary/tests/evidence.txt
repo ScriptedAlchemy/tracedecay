@@ -25,6 +25,7 @@ plugin/t3/test/memory/memorySearchContinuity.test.ts
 plugin/t3/test/memory/projectStorageRetention.test.ts
 plugin/t3/test/code/codeLineage.test.ts
 plugin/t3/test/code/codeQuery.test.ts
+plugin/t3/test/code/symbolSearchScreen.test.ts
 plugin/t3/test/checkout/repositorySelection.test.ts
 plugin/t3/test/evidence/hostedEvidenceReads.test.ts
 plugin/t3/test/summaries/projectSummaries.test.ts

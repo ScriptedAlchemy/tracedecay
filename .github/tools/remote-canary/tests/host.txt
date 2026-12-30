@@ -4,6 +4,7 @@ plugin/t3/test/history/compactionHost.test.ts
 plugin/t3/test/workers/comparison.test.ts
 plugin/t3/test/history/deliveryScanRetry.test.ts
 plugin/t3/test/host/host.test.ts
+plugin/t3/test/host/codeSource.test.ts
 plugin/t3/test/host/hostCode.test.ts
 plugin/t3/test/host/hostDelegation.test.ts
 plugin/t3/test/evidence/hostEditLineage.test.ts
