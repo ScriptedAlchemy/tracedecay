@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { rename, symlink, unlink } from 'node:fs/promises';
+import { realpath, rename, symlink, unlink } from 'node:fs/promises';
 import { test } from '@rstest/core';
 import { FeatureProjectStorage } from '@t3tools/plugin-api/feature-project-storage';
 import * as Effect from 'effect/Effect';
@@ -78,7 +78,8 @@ test.skipIf(!process.env.T3_ROOT)('recall withdraws a project alias retargeted d
       await rename(alias + '-next', alias);
     };
     assert.equal(yield* deliver(first), '');
-    assert.equal(retarget, undefined);
+    assert.equal(retarget, undefined, 'recall must reach the decision list during collection');
+    assert.equal(yield* Effect.promise(() => realpath(alias)), linked, 'the alias must have switched checkouts');
     assert.deepEqual(yield* evidence.readWorkspace, before);
 
     yield* Effect.promise(() => unlink(alias));

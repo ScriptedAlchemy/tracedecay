@@ -64,12 +64,14 @@ if [[ -s "$queue" ]]; then
   mapfile -t files < <(awk -F@ 'NR == FNR { rank[$0] = NR; next } { print ($NF in rank ? rank[$NF] : 9999) "\t" $0 }' \
     .github/tools/remote-canary/tests/slow-first.txt "$queue" | sort -s -n -k1,1 | cut -f2-)
   # Keep model compilation, capture and paced roster refreshes out of the
-  # parallel queue. Hook admission launches eight processes together and
-  # checkout listing runs two Git histories under the real host deadlines.
+  # parallel queue. Hook admission launches eight processes together.
+  # Checkout listing runs two Git histories, and alias recall must reach
+  # the storage read before the host drops an overdue optional contribution.
   parallel=()
   for file in "${files[@]}"; do
     case "$file" in
-      */checkModels.test.ts|*/captureEvidence.test.ts|*/providers/hookAdmission.test.ts|*/host/host.test.ts|*/checkout/checkoutListing.test.ts)
+      */checkModels.test.ts|*/captureEvidence.test.ts|*/providers/hookAdmission.test.ts|*/host/host.test.ts|\
+      */checkout/checkoutListing.test.ts|*/checkout/checkoutIdentity.test.ts)
         TEST_JOBS=1 bash "$run" "$file" || failed=1 ;;
       *) parallel+=("$file") ;;
     esac
