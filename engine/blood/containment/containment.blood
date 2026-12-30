@@ -13,7 +13,7 @@ priv const PROBE_BYTES: u64 = 1000
 
 @export("td_probe_unit")
 pub fn probe_unit(rows: [u64], ordinal: u64, telemetry: u64, operation: MemoryOperation, mut answer: u64) -> bool {
-    let .Ok(reservation) = open_reservation(operation) else { return false }
+    let .Ok(reservation) = try open_reservation(operation) else { return false }
     provide { MemoryHost, std.sys.Host } { assert resize_reservation(mut reservation, PROBE_BYTES).is_ok() }
     let filled = provide { std.sys.SystemStdio } {
         timed<Vec<u64>>(telemetry, "code_index.probe", { =>
@@ -66,7 +66,7 @@ needs { ProbeUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio }
 priv fn probe_job(job: ProbeJob) -> Option<ProbeResult>
 needs { ProbeUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio }
 {
-    let .Ok(scope) = begin_operation(job.ledger) else { return .None }
+    let .Ok(scope) = try begin_operation(job.ledger) else { return .None }
     let result = probe_units(job, scope.operation)
     end_operation(move scope)
     .Some(result)

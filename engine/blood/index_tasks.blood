@@ -60,11 +60,6 @@ needs { TrapCode, std.sys.Stdio }
 }
 
 priv fn answer_unit<T: std.Portable + std.Storable>(move value: T, mut answer: u64) -> bool {
-    match move std.hot.try_box_new_shared<T>(move value) {
-        .Ok(handle) => {
-            answer = handle
-            true
-        },
-        .Err(_) => false,
-    }
+    answer = keep_boxed<T>(move value, { move _ => () })
+    answer != 0
 }

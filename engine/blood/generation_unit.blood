@@ -11,33 +11,28 @@ priv fn memory_stop(refusal: MemoryRefusal) -> str {
     "building the generation exceeds the resident-memory budget: ${memory_refusal_text(refusal)}"
 }
 
+// Whether the job goes on with `bytes` charged. Zero only asks. A denied charge
+// ends the work like a stop does, so `denied` keeps the cause.
+priv fn hold_charge(job: u64, mut reservation: Reservation, bytes: u64, mut denied: Option<MemoryRefusal>) -> bool
+needs { std.Unsafe, JobCell, MemoryHost, std.sys.Fs } {
+    if !job_running(job) { return false }
+    if bytes == 0 { return true }
+    let .Err(refusal) = resize_reservation(mut reservation, bytes) else { return true }
+    denied = .Some(refusal)
+    false
+}
+
 // Parse one source and fit its facts to the budget. The charge ends with the
-// selection it pays for. A stopped job and a denied charge both end the fit
-// without facts, so the cause is read afterwards.
+// selection it pays for.
 priv fn read_charged(language: ParserLanguage, path: str, source: [u8], job: u64, telemetry: u64,
                      operation: MemoryOperation) -> AdmittedFacts
 needs { std.Unsafe, HostTree, MemoryHost, std.sys.Fs } fails { FileStop } {
-    let reservation = match move open_reservation(operation) {
-        .Ok(opened) => opened,
-        .Err(refusal) => fail .Refused(memory_stop(refusal)),
-    }
+    let reservation = open_reservation(operation) catch { refusal => fail .Refused(memory_stop(refusal)) }
+    defer release_reservation(move reservation)
     let denied: Option<MemoryRefusal> = .None
-    let read = try read_admitted(language, path, source, job, telemetry, { bytes =>
-        if !job_running(job) { return false }
-        if bytes == 0 { return true }
-        match resize_reservation(mut reservation, bytes) {
-            .Ok(_) => true,
-            .Err(refusal) => {
-                denied = .Some(refusal)
-                false
-            },
-        }
-    })
-    release_reservation(move reservation)
-    let found = match move read {
-        .Ok(admitted) => admitted,
-        .Err(refusal) => fail .Refused("Tree-sitter parsing failed: ${refusal_text(language.id, refusal)}"),
-    }
+    let found = read_admitted(language, path, source, job, telemetry, { bytes =>
+        hold_charge(job, mut reservation, bytes, mut denied)
+    }) catch { refusal => fail .Refused("Tree-sitter parsing failed: ${refusal_text(language.id, refusal)}") }
     if move found is .Some(facts) { return facts }
     if denied is .Some(refusal) && job_running(job) { fail .Refused(memory_stop(refusal)) }
     fail .Stopped

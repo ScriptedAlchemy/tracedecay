@@ -4,5 +4,5 @@ namespace engine
 priv fn add_charge(retained: u64, bytes: u64) -> u64
 ensures { total => total >= retained }
 {
-    retained + std.num.min(bytes, std.u64.MAX - retained)
+    retained.saturating_add(bytes)
 }

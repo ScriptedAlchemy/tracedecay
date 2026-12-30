@@ -2,7 +2,13 @@ namespace engine
 
 // The generation's tables name a row by its file and its place in that file,
 // so sealing sorts ordinals and moves no record.
-priv enum SymbolOrder { Ordered(Vec<FileRow>), Duplicate, Stopped }
+
+// Compare one text of two files.
+priv fn stored_order(files: [Shared<StoredFile>], a: u64, b: u64, text: StoredFile -> FactText) -> Ordering {
+    Shared.with(files[a], { left => Shared.with(files[b], { right =>
+        std.bytes.cmp(fact_bytes(left.text, text(left)), fact_bytes(right.text, text(right)))
+    }) })
+}
 
 // The first eight bytes of an occurrence that differ between symbols. Every
 // occurrence is "symbol.v1.sha256:" and a digest, so they settle all but a
@@ -31,21 +37,15 @@ priv fn occurrence_order(files: [Shared<StoredFile>], a: SymbolKey, b: SymbolKey
     std.bytes.cmp(row_occurrence(files, a.row), row_occurrence(files, b.row))
 }
 
-priv fn count_symbols(files: [Shared<StoredFile>]) -> u64 {
-    let count = 0u64
-    for i in 0..files.len() { count += Shared.with(files[i], { file => file.symbols.len() }) }
-    count
-}
-
 // Every symbol of `files` by occurrence. The table and its sort keys are
 // admitted before either exists.
-priv fn order_symbols(files: [Shared<StoredFile>], admit: u64 -> bool) -> SymbolOrder {
-    let count = count_symbols(files)
-    let table = binding_bytes(count, std.mem.size_of<FileRow>())
-    if !admit(add_charge(table, binding_bytes(count, std.mem.size_of<SymbolKey>()))) { return .Stopped }
+priv fn order_symbols(files: [Shared<StoredFile>], admit: u64 -> bool) -> Vec<FileRow> fails { JobStop } {
+    let count = 0u64
+    for file in files { count += Shared.with(file, { row => row.symbols.len() }) }
+    if !admit(add_rows<SymbolKey>(add_rows<FileRow>(0, count), count)) { fail .Stopped }
     let keys = Vec.with_capacity<SymbolKey>(count)
     for i in 0..files.len() {
-        if !admit(0) { return .Stopped }
+        if !admit(0) { fail .Stopped }
         Shared.with(files[i], { file =>
             for row in 0..file.symbols.len() {
                 keys.push(SymbolKey {
@@ -58,10 +58,12 @@ priv fn order_symbols(files: [Shared<StoredFile>], admit: u64 -> bool) -> Symbol
     keys.sort_unstable_by { a, b => occurrence_order(files, a, b) }
     let rows = Vec.with_capacity<FileRow>(count)
     for i in 0..count {
-        if i > 0 && occurrence_order(files, keys[i - 1], keys[i]) == .Equal { return .Duplicate }
+        if i > 0 && occurrence_order(files, keys[i - 1], keys[i]) == .Equal {
+            fail .Failed("symbol ordering failed: a symbol occurrence appears twice in one generation index")
+        }
         rows.push(keys[i].row)
     }
-    .Ordered(move rows)
+    rows
 }
 
 priv fn import_count(files: [Shared<StoredFile>]) -> u64 {
@@ -74,11 +76,7 @@ priv fn import_count(files: [Shared<StoredFile>]) -> u64 {
 priv fn order_imports(files: [Shared<StoredFile>]) -> Vec<FileRow> {
     let order = Vec.with_capacity<u64>(files.len())
     for i in 0..files.len() { order.push(i) }
-    order.sort_by { a, b =>
-        Shared.with(files[a], { left => Shared.with(files[b], { right =>
-            std.bytes.cmp(fact_bytes(left.text, left.path), fact_bytes(right.text, right.path))
-        }) })
-    }
+    order.sort_by { a, b => stored_order(files, a, b, { file => file.path }) }
     let rows = Vec.with_capacity<FileRow>(import_count(files))
     for i in order {
         let count = Shared.with(files[i], { file => file.imports.len() })

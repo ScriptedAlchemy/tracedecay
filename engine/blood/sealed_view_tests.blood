@@ -82,7 +82,7 @@ priv fn imported_sample(move files: Vec<StoredFile>, edges: [StoredEdge], statem
     Sample { generation: move generation, sources: move sources }
 }
 
-priv fn seal_sample(sample: Sample, ranks: [u32], check: () -> bool) -> SealedIndex fails { SealError } {
+priv fn seal_sample(sample: Sample, ranks: [u32], check: () -> bool) -> SealedIndex fails { JobStop } {
     provide { std.sys.Stdio.Null } { seal_index(sample.generation, sample.sources.view_linear(), ranks, 0, check)? }
 }
 

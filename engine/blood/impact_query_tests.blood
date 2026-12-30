@@ -28,7 +28,7 @@ priv fn keys_of(rows: [DisplayRow]) -> Vec<u64> {
 // Symbols 6 and 7 are attributed tests. A stopped answer has no selection. A
 // check that has refused stays refused.
 priv fn deliver(file: u32, name: Option<[u8]>, edges: [StoredEdge], limit: u64, limited: bool, allowed: u64,
-                mut checks: u64) -> Delivered fails { SealError } {
+                mut checks: u64) -> Delivered fails { JobStop } {
     let sample = sample_generation(impact_files(), edges)
     defer release_sample(move sample)
     let index = seal_sample(sample, [0u32, 1, 2], { => true })?

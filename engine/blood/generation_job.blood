@@ -89,19 +89,11 @@ priv fn roster_registry(parsers: [u32]) -> Option<LanguageCatalog> {
 }
 
 priv fn plan_identity(scope: BuildScope, chunker: [u8], snapshot: [u8], parsers: [u32], parent: [u8]) -> [u8; 96]
-fails { BuildStop } {
-    let id = [0u8; 96]
+fails { JobStop } {
     let .Some(registry) = roster_registry(parsers) else {
-        fail .Refused("code-index contract failed: present snapshot language has no compiled descriptor")
+        fail .Failed("code-index contract failed: present snapshot language has no compiled descriptor")
     }
-    let plan = PlanScope { project: scope.project, repository: scope.repository, parent, snapshot, chunker }
-    match plan_generation(plan, registry, mut id) {
-        PLAN_MINTED => id,
-        PLAN_FOREIGN_PARENT => {
-            fail .Refused("generation planning failed: the parent generation identity is foreign to this repository planner")
-        },
-        _ => fail .Refused("generation planning failed: contract violation: generation sequence overflow"),
-    }
+    plan_generation(PlanScope { project: scope.project, repository: scope.repository, parent, snapshot, chunker }, registry)?
 }
 
 // What a build held when it asked for `bytes`. Only growth can be refused.
@@ -110,110 +102,73 @@ priv fn refused_charge(prior: u64, bytes: u64, refusal: MemoryRefusal) -> str {
     "prior_charged_bytes=$prior attempted_bytes=$bytes additional_bytes=$additional error=${memory_refusal_text(refusal)}"
 }
 
-// Build under one construction charge, which is gone when this returns. A
-// denied charge and a stopped job both end the build at a checkpoint, so the
-// cause is read afterwards.
+// Build under one construction charge, which is gone when this returns.
 priv fn charged_build(id: [u8], scope: BuildScope, run: BuildRun, roster: SourceRoster, parsers: [u32],
-                      parent: [Shared<StoredFile>], operation: MemoryOperation) -> Result<StoredGeneration, BuildStop>
-needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
-    let reservation = match move open_reservation(operation) {
-        .Ok(opened) => opened,
-        .Err(refusal) => return .Err(.Refused(memory_stop(refusal))),
-    }
+                      parent: [Shared<StoredFile>], operation: MemoryOperation) -> StoredGeneration
+needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { JobStop } {
+    let reservation = open_reservation(operation) catch { refusal => fail .Failed(memory_stop(refusal)) }
+    defer release_reservation(move reservation)
     let denied: Option<MemoryRefusal> = .None
-    let charged = 0u64
     let sources = roster.files.view_linear()
-    let built = try build_generation_files(id, sources, parent, run.workers,
+    build_generation_files(id, sources, parent, run.workers,
         { fresh =>
             timed(run.telemetry, "code_index.workers.install", { =>
                 read_window(sources, parsers, scope.repository, fresh, run, operation)
             })
         },
         { bytes =>
-            if !job_running(run.job) { return false }
-            if bytes == 0 { return true }
-            match resize_reservation(mut reservation, bytes) {
-                .Ok(_) => {
-                    charged = bytes
-                    true
-                },
-                .Err(refusal) => {
-                    log_state(run.telemetry, "code_index.construction_refused", refused_charge(charged, bytes, refusal))
-                    denied = .Some(refusal)
-                    false
-                },
+            let kept = hold_charge(run.job, mut reservation, bytes, mut denied)
+            if denied is .Some(refusal) {
+                log_state(run.telemetry, "code_index.construction_refused", refused_charge(reservation.held, bytes, refusal))
             }
-        }, { => job_running(run.job) })
-    release_reservation(move reservation)
-    match move built {
-        .Ok(generation) => .Ok(move generation),
-        .Err(stop) => {
-            if !job_running(run.job) { .Err(.Stopped) }
-            else if denied is .Some(refusal) { .Err(.Refused(memory_stop(refusal))) }
-            else { .Err(move stop) }
+            kept
+        }, { => job_running(run.job) }) catch {
+        // A denied charge and a stopped job both end the build at a checkpoint.
+        stop => {
+            if !job_running(run.job) { fail .Stopped }
+            if denied is .Some(refusal) { fail .Failed(memory_stop(refusal)) }
+            fail move stop
         },
     }
 }
 
 // The files, symbols and relations of a new generation, without its index.
 priv fn build_generation(scope: BuildScope, run: BuildRun, roster: SourceRoster, catalog: LanguageCatalog,
-                         parent: [Shared<StoredFile>], parent_id: [u8]) -> Result<StoredGeneration, BuildStop>
-needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+                         parent: [Shared<StoredFile>], parent_id: [u8]) -> StoredGeneration
+needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { JobStop } {
     log_state(run.telemetry, "code_index_generation_state", if parent_id.len() == 0 { "value=\"initial\"" } else { "value=\"resume\"" })
     let parsers = roster_parsers(roster, catalog)
     let snapshot = timed(run.telemetry, "code_index.intake.admission", { => roster_digest(scope, roster) })
-    let planned = try timed(run.telemetry, "code_index.build.plan_generation", { =>
+    let id = timed(run.telemetry, "code_index.build.plan_generation", { =>
         plan_identity(scope, CHUNKER_REVISION, snapshot, parsers, parent_id)?
-    })
-    let id = match planned {
-        .Ok(minted) => minted,
-        .Err(stop) => return .Err(stop.clone()),
-    }
-    let memory = match move begin_operation(run.ledger) {
-        .Ok(opened) => opened,
-        .Err(refusal) => return .Err(.Refused(memory_stop(refusal))),
-    }
+    })?
+    let memory = begin_operation(run.ledger) catch { refusal => fail .Failed(memory_stop(refusal)) }
+    defer end_operation(move memory)
     let operation = memory.operation
-    let built = timed(run.telemetry, "code_index.build.materialize", { =>
-        charged_build(id, scope, run, roster, parsers, parent, operation)
-    })
-    end_operation(move memory)
-    built
+    timed(run.telemetry, "code_index.build.materialize", { =>
+        charged_build(id, scope, run, roster, parsers, parent, operation)?
+    })?
 }
 
 // One sealed and charged generation from a captured roster that has readable
 // files. `parent` and `parent_id` are empty for a first build. The parent stays
 // as it is, and a failure keeps nothing.
 priv fn make_generation(scope: BuildScope, run: BuildRun, roster: SourceRoster, catalog: LanguageCatalog,
-                        parent: [Shared<StoredFile>], parent_id: [u8]) -> Result<SealedGeneration, BuildStop>
-needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
-    let built = timed(run.telemetry, "code_index.build", { => build_generation(scope, run, roster, catalog, parent, parent_id) })
-    match move built {
-        .Ok(generation) => index_generation(move generation, run, roster),
-        .Err(stop) => .Err(move stop),
-    }
-}
-
-priv fn index_generation(move generation: StoredGeneration, run: BuildRun, roster: SourceRoster)
--> Result<SealedGeneration, BuildStop>
-needs { std.Unsafe, JobCell, std.sys.Stdio } {
-    let sealed = try seal_index(generation, roster.files.view_linear(), roster.ranks, run.telemetry, { => job_running(run.job) })
-    let index = match move sealed {
-        .Ok(tables) => tables,
-        .Err(error) => {
+                        parent: [Shared<StoredFile>], parent_id: [u8]) -> SealedGeneration
+needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { JobStop } {
+    let generation = timed(run.telemetry, "code_index.build", { => build_generation(scope, run, roster, catalog, parent, parent_id)? })?
+    let index = seal_index(generation, roster.files.view_linear(), roster.ranks, run.telemetry, { => job_running(run.job) }) catch {
+        stop => {
             release_generation(move generation)
-            return .Err(if error is .Interrupted { .Stopped } else { .Refused(seal_reason(error)) })
+            fail move stop
         },
     }
     let bytes = add_charge(add_charge(generation_bytes(generation), index_bytes(index)), roster.bytes)
-    let retained = timed(run.telemetry, "runtime_core.resident.reserve", { => retain_memory(run.ledger, bytes) })
-    match move retained {
-        .Ok(lease) => .Ok(SealedGeneration {
-            rows: Shared.new(SealedRows { generation: move generation, index: move index }), lease: move lease,
-        }),
-        .Err(refusal) => {
+    let lease = timed(run.telemetry, "runtime_core.resident.reserve", { => retain_memory(run.ledger, bytes)? }) catch {
+        refusal => {
             release_generation(move generation)
-            .Err(.Refused(memory_refusal_text(refusal)))
+            fail .Failed(memory_refusal_text(refusal))
         },
     }
+    SealedGeneration { rows: Shared.new(SealedRows { generation: move generation, index: move index }), lease: move lease }
 }

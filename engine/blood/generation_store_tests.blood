@@ -4,12 +4,7 @@ namespace engine
 priv fn calling_file(path: str, digits: [str]) -> StoredFile {
     let file = named_file(path)
     let none = FactText { at: 0, len: 0 }
-    for text in digits {
-        file.symbols.push(StoredSymbol {
-            occurrence: fact_text(mut file.text, ordered_occurrence(text)), identity: none, qualified: none, name: none,
-            kind: none, visibility: none, signature: .None, line_span: 1, start_line: 0, async_fn: false, start: 0, end: 1,
-        })
-    }
+    for text in digits { add_digits(mut file, text) }
     file.edges.push(StoredEdge { from: 0, to: digits.len().to_u32() - 1, kind: RELATION_CALLS, authority: 1, start: 5, end: 6 })
     file.abstentions.push(StoredAbstention { source: none, target: none, kind: 8, unsupported: false })
     file
@@ -44,10 +39,7 @@ priv fn repeat_rows<T: std.Clone>(mut rows: Vec<T>) {
 priv fn every_table() -> StoredFile {
     let none = FactText { at: 0, len: 0 }
     let file = empty_file()
-    file.symbols = [StoredSymbol {
-        occurrence: none, identity: none, qualified: none, name: none, kind: none, visibility: none, signature: .None,
-        line_span: 1, start_line: 0, async_fn: false, start: 0, end: 1,
-    }]
+    add_digits(mut file, "")
     file.edges = [StoredEdge { from: 0, to: 0, kind: RELATION_CALLS, authority: 1, start: 0, end: 1 }]
     file.abstentions = [StoredAbstention { source: none, target: none, kind: IT_CALL, unsupported: false }]
     file.imports = [StoredImport {

@@ -9,9 +9,8 @@ priv fn tape_says(handle: u64, code: str, message: str) -> bool {
 
 test "a stopped job leaves no tape and a refusal keeps its code" {
     assert stop_tape(.Stopped) == 0
-    assert stop_tape(job_failure(.Stopped)) == 0
     assert tape_says(stop_tape(.Invalid("bad path")), "InvalidArg", "bad path")
-    assert tape_says(stop_tape(job_failure(.Refused("no memory"))), "GenericFailure", "no memory")
+    assert tape_says(stop_tape(.Failed("no memory")), "GenericFailure", "no memory")
 }
 
 // What a header names, over the files of `build_roster`. The index shows every
@@ -26,7 +25,7 @@ priv fn published(ledger: u64) -> Generation {
     for source in sources.view_linear() { roster.files.push_linear(source.share()) }
     drop_sources(move sources)
     let report = unread_report(b"content", roster.files.view_linear(), [])
-    let sealed = match move retain_memory(ledger, bytes) {
+    let sealed = match move (try retain_memory(ledger, bytes)) {
         .Ok(lease) => keep_boxed<SealedGeneration>(
             SealedGeneration {
                 rows: Shared.new(SealedRows { generation: move generation, index: move index }), lease: move lease,
@@ -63,7 +62,7 @@ test "a build keeps the files of a generation that is dropped meanwhile" {
 }
 
 test "a generation without records lends only its sources" {
-    let none = previous_build(Generation { roster: 0, sealed: 0, report: 0 })
+    let none = previous_build(NO_GENERATION)
     assert none.sources.len_linear() == 0 && none.records.len_linear() == 0 && none.id.is_empty()
     release_previous(move none)
     let roster = empty_roster()

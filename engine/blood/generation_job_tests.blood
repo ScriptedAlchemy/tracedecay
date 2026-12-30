@@ -32,8 +32,8 @@ priv fn planned_id(roster: SourceRoster, repository: [u8], parent: [u8]) -> str 
     let scope = BuildScope { project: b"project.worker", repository, worktree: b"", commit: b"", captured_at: 1000000 }
     let .Some(catalog) = language_catalog(RUST_AND_PYTHON) else { return "" }
     let id = plan_identity(scope, b"chunker.v2", roster_digest(scope, roster), roster_parsers(roster, catalog), parent) catch {
-        BuildStop.Stopped => return "stopped",
-        BuildStop.Refused(reason) => return reason.clone(),
+        JobStop.Failed(reason) => return reason.clone(),
+        JobStop.Invalid(_) | JobStop.Stopped => return "stopped",
     }
     std.text.from_utf8_lossy(id)
 }
