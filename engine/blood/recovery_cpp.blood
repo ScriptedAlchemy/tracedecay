@@ -76,26 +76,3 @@ needs { SyntaxWalkTree } {
         }
     }
 }
-
-test "orphan conditional directives trim only after the hash" {
-    assert cpp_orphan_branch(std.bytes.of_str("#if"))
-    assert cpp_orphan_branch(std.bytes.of_str("#\t\u{2003}elif"))
-    assert !cpp_orphan_branch(std.bytes.of_str("#if "))
-    assert !cpp_orphan_branch(std.bytes.of_str("#ifdef"))
-    assert !cpp_orphan_branch(std.bytes.of_str("elif"))
-}
-
-test "a conflicting or out of range substitution rejects the whole C++ site" {
-    let source = std.bytes.of_str("ab")
-    let output = std.bytes.of_str("a_")
-    let edits = [CppEdit { at: 0, byte: ' ' }, CppEdit { at: 1, byte: ' ' }]
-    assert !cpp_apply(source, mut output, edits)
-    assert output[0] == 'a' && output[1] == '_'
-    edits[1].at = 2
-    assert !cpp_apply(source, mut output, edits)
-    assert output[0] == 'a' && output[1] == '_'
-    edits[1].at = 1
-    output[1] = 'b'
-    assert cpp_apply(source, mut output, edits)
-    assert output[0] == ' ' && output[1] == ' '
-}

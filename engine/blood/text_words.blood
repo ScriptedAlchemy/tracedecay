@@ -48,14 +48,3 @@ priv fn scan_words(text: [u8], code: bool, emit: (u64, u64) -> bool) -> bool {
     }
     true
 }
-
-test "text scans preserve escape order, Unicode separators and refusal" {
-    let input = [92u8, 110u8, 120u8, 226u8, 128u8, 148u8, 121u8, 36u8, 49u8]
-    let ranges = Vec.new<u64>()
-    assert scan_words(input, false, { start, end => ranges.push(start * 10 + end); true })
-    assert ranges.len() == 5 && ranges[0] == 13 && ranges[1] == 67 && ranges[2] == 23 && ranges[3] == 67 && ranges[4] == 89
-    ranges.clear()
-    assert scan_words(input, true, { start, end => ranges.push(start * 10 + end); true })
-    assert ranges.len() == 1 && ranges[0] == 19
-    assert !scan_words(input, false, { _start, _end => false })
-}

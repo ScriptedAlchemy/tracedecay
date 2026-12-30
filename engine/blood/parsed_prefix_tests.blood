@@ -1,0 +1,43 @@
+namespace engine
+
+test "parsed prefix stops at the first gap and earliest excluded range" {
+    let parsed = [0u64, 8, 8, 16, 20, 24]
+    let stopped = [18u64, 19, 10, 11]
+    let end = [999u64]
+    assert export_parsed_prefix_end(32, parsed, stopped, mut end) == 1
+    assert end[0] == 10
+
+    let gapped = [0u64, 8, 9, 16]
+    assert export_parsed_prefix_end(32, gapped, [], mut end) == 1
+    assert end[0] == 8
+}
+
+test "parsed prefix clips the parsed range to the source and refuses malformed pairs" {
+    let end = [999u64]
+    assert export_parsed_prefix_end(12, [0u64, 20], [], mut end) == 1
+    assert end[0] == 12
+    assert export_parsed_prefix_end(12, [0u64, 20, 12], [], mut end) == 0
+}
+
+test "line starts include the initial line and trailing empty line" {
+    let source = [97u8, 10, 10, 226, 130, 172, 10]
+    let count = [0u64]
+    assert export_line_start_count(source, mut count) == 1
+    assert count[0] == 4
+    let starts = [99u64, 99, 99, 99]
+    assert export_line_starts(source, mut starts) == 1
+    assert starts[0] == 0 && starts[1] == 2 &&
+           starts[2] == 3 && starts[3] == 7
+    let short = [99u64, 99, 99]
+    assert export_line_starts(source, mut short) == 0
+}
+
+test "empty source has one zero line start" {
+    let source = Vec.new<u8>()
+    let count = [0u64]
+    assert export_line_start_count(source, mut count) == 1
+    assert count[0] == 1
+    let starts = [99u64]
+    assert export_line_starts(source, mut starts) == 1
+    assert starts[0] == 0
+}

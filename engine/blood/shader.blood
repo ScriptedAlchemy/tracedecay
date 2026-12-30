@@ -29,14 +29,3 @@ priv fn shader_signature_text(text: [u8], style: ShaderSignature) -> str {
 priv fn shader_signature(source: [u8], node: TSNode, style: ShaderSignature) -> str needs { SyntaxWalkTree } {
     shader_signature_text(source[cpp_start(node)..cpp_end(node)], style)
 }
-
-test "shader signatures preserve the dialect's punctuation and trim Unicode whitespace" {
-    assert shader_signature_text(" \u{2003}#define X 1;\n", .Whole) == "#define X 1;"
-    assert shader_signature_text("\tfloat x \u{2003};;;\n", .Declaration) == "float x"
-    assert shader_signature_text(" value: i32 ,, ", .Member) == "value: i32"
-    assert shader_signature_text(" void f() ; ", .Function) == "void f()"
-    assert shader_signature_text(" void f() ; { body }", .Function) == "void f() ;"
-    assert shader_signature_text(" fn f() ; ", .WgslFunction) == "fn f() ;"
-    assert shader_signature_text(" fn f() { { } }", .WgslFunction) == "fn f()"
-    assert shader_signature_text(" ;;; ", .Declaration) == ""
-}

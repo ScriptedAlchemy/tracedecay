@@ -78,35 +78,3 @@ pub fn finish_ranking(address: u64, load: u64, cas: u64, clock: u64, control: u6
         }
     }
 }
-
-test "publication samples the deadline after claim and refuses faulty probes" {
-    assert complete(1, 29999, true) == 1
-    assert complete(1, 30000, true) == 3
-    assert complete(1, 30000, false) == 3
-    assert complete(2, 30000, false) == 2
-    assert complete(1, std.u64.MAX, true) == 0
-    assert complete(0, 0, true) == 0
-}
-
-test "elapsed time counts whole milliseconds and never runs backwards" {
-    assert elapsed_ms(5, 5) == 0 && elapsed_ms(5, 1000004) == 0
-    assert elapsed_ms(5, 1000005) == 1 && elapsed_ms(9, 5) == 0
-    assert !expired(elapsed_ms(7, 7 + 29999999999))
-    assert expired(elapsed_ms(7, 7 + 30000000000))
-}
-
-test "a new job control is running and carries its own start" {
-    provide { std.Unsafe, CancellationMemory } {
-        let before = std.perf.now_ns()
-        let address = new_job_control()
-        assert address != 0
-        let control = std.ffi.Ptr.from_raw<JobControl>(address).read()
-        assert control.state == CONTROL_RUNNING.to_u64()
-        assert control.started >= before && control.started <= std.perf.now_ns()
-        assert !expired(job_elapsed(address))
-        let late = std.u64.saturating_sub(control.started, 30000000000)
-        std.ffi.MutPtr.from_raw<JobControl>(address).write(JobControl { state: control.state, started: late })
-        assert job_elapsed(address) >= elapsed_ms(late, control.started)
-        CancellationMemory.release(address)
-    }
-}

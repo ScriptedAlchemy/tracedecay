@@ -1,0 +1,101 @@
+namespace engine
+
+test "only exact resolved sites suppress references and their receivers" {
+    let bound = ReferenceSite { caller: 0, kind: 0, start: 4, end: 8 }
+    let caller = ReferenceSite { caller: 1, kind: 0, start: 4, end: 8 }
+    let kind = ReferenceSite { caller: 0, kind: 1, start: 4, end: 8 }
+    let start = ReferenceSite { caller: 0, kind: 0, start: 5, end: 8 }
+    let end = ReferenceSite { caller: 0, kind: 0, start: 4, end: 9 }
+    let retained = [bound, caller, kind, start, bound, end, caller]
+    let receivers = [caller, bound, end, caller, start, bound]
+    let keep = [2u8; 7]
+    let keep_receivers = [2u8; 6]
+    assert reference_sites([bound, bound], retained, receivers, mut keep, mut keep_receivers) == 1
+    assert keep == [0u8, 1, 1, 1, 0, 1, 1]
+    assert keep_receivers == [1u8, 0, 1, 1, 1, 0]
+}
+
+test "a resolved non-call suppresses only its own kind without receiver rows" {
+    let call = ReferenceSite { caller: 0, kind: 0, start: 4, end: 8 }
+    let other = ReferenceSite { caller: 0, kind: 1, start: 4, end: 8 }
+    let keep = [2u8; 2]
+    let empty = Vec.new<u8>()
+    assert reference_sites([other], [call, other], [], mut keep, mut empty) == 1
+    assert keep == [1u8, 0]
+}
+
+test "an empty call span matches exactly and a non-call cannot retain a receiver" {
+    let call = ReferenceSite { caller: 0, kind: 0, start: 5, end: 5 }
+    let other = ReferenceSite { caller: 1, kind: 1, start: 5, end: 5 }
+    let receiver = ReferenceSite { caller: 1, kind: 0, start: 5, end: 5 }
+    let keep = [0u8; 2]
+    let keep_receivers = [1u8; 2]
+    assert reference_sites([], [call, other], [receiver, call], mut keep, mut keep_receivers) == 1
+    assert keep == [1u8, 1] && keep_receivers == [0u8, 1]
+}
+
+test "empty reference batches succeed and unmatched receivers are removed" {
+    let keep = Vec.new<u8>()
+    let empty = Vec.new<u8>()
+    assert reference_sites([], [], [], mut keep, mut empty) == 1
+    let receiver = ReferenceSite { caller: 0, kind: 0, start: 0, end: 1 }
+    let mask = [1u8]
+    assert reference_sites([], [], [receiver], mut keep, mut mask) == 1
+    assert mask[0] == 0
+}
+
+test "invalid reference batches leave both masks untouched" {
+    let call = ReferenceSite { caller: 0, kind: 0, start: 2, end: 3 }
+    let reversed = ReferenceSite { caller: 0, kind: 0, start: 3, end: 2 }
+    let other = ReferenceSite { caller: 0, kind: 1, start: 2, end: 3 }
+    let keep = [2u8]
+    let mask = [2u8]
+    assert reference_sites([], [], [call], mut keep, mut mask) == 0
+    assert reference_sites([], [call], [call, call], mut keep, mut mask) == 0
+    assert reference_sites([reversed], [call], [call], mut keep, mut mask) == 0
+    assert reference_sites([], [reversed], [call], mut keep, mut mask) == 0
+    assert reference_sites([], [call], [reversed], mut keep, mut mask) == 0
+    assert reference_sites([], [call], [other], mut keep, mut mask) == 0
+    assert keep[0] == 2 && mask[0] == 2
+}
+
+test "file proofs join different symbol rows by occurrence and keep receivers in input order" {
+    let symbols = Vec.new<FileSymbol>()
+    for occurrence in ["shared", "other", "shared"] {
+        let index = symbols.len()
+        symbols.push(FileSymbol {
+            node: "node$index", occurrence: occurrence.clone(), name: "run", qualified: "run",
+            kind: "function", nominal: "", alias: "", signature: "", start: 0, end: 20,
+            parent: std.u64.MAX, arity: std.u64.MAX, variadic: false, compatible: 1, constant: false,
+        })
+    }
+    let receivers = [
+        FileReceiver { occurrence: "other", start: 4, end: 8, scoped: false },
+        FileReceiver { occurrence: "shared", start: 4, end: 8, scoped: false },
+        FileReceiver { occurrence: "missing", start: 4, end: 8, scoped: true },
+        FileReceiver { occurrence: "other", start: 4, end: 8, scoped: true },
+        FileReceiver { occurrence: "shared", start: 9, end: 13, scoped: true },
+    ]
+    let proofs = file_proofs(symbols, receivers)
+    let span = ModuleSpan { start: 4, end: 8 }
+    assert !file_scoped(proofs, 0, span)
+    assert file_scoped(proofs, 1, span)
+    assert file_scoped(proofs, 2, ModuleSpan { start: 9, end: 13 })
+    file_cover(mut proofs, 0, REFERENCE_CALL, span)
+
+    let refs = Vec.new<FileRef>()
+    for kind in [0u64, 0, 1] {
+        let node = if refs.is_empty() { "node1" } else { "node2" }
+        refs.push(FileRef {
+            node: move node, name: "work", kind,
+            line: 0, column: 4, arguments: std.u64.MAX, path: 5,
+        })
+    }
+    let open = FileDecision { input: 0, caller: 1, target: std.u64.MAX, start: 4, end: 8, member: 0, ambiguous: true }
+    let bound = FileDecision { input: 1, caller: 2, target: std.u64.MAX, start: 4, end: 8, member: 0, ambiguous: false }
+    let other = FileDecision { input: 2, caller: 2, target: std.u64.MAX, start: 4, end: 8, member: 0, ambiguous: false }
+    let mask = [2u8; 5]
+    let .Some(rows) = file_filter(proofs, refs, [open, bound, other], mut mask) else { assert false; return }
+    assert rows.len() == 2 && rows[0].input == 0 && rows[0].ambiguous && rows[1].input == 2
+    assert mask == [1u8, 0, 0, 1, 0]
+}

@@ -1,0 +1,33 @@
+namespace engine
+
+test "an annotation marks its declaration but not the marker or its neighbors" {
+    // Row 0 marks row 1, row 1 annotates row 2 and row 3 is a plain annotation of row 4.
+    let annotations = [
+        OutlineAnnotation { marker: 0, declaration: 1 },
+        OutlineAnnotation { marker: 1, declaration: 2 },
+        OutlineAnnotation { marker: 3, declaration: 4 },
+    ]
+    let flags = [1u8, 0, 0, 0, 0]
+    assert mark_outline_tests("src/lib.rs", annotations, mut flags)
+    assert flags[0] == 0 && flags[1] == 1 && flags[2] == 0 && flags[3] == 0 && flags[4] == 0
+}
+
+test "every declaration of a test file is a test" {
+    let flags = [0u8, 1, 0]
+    assert mark_outline_tests("tests/helper.rs", [], mut flags)
+    assert flags[0] == 1 && flags[1] == 1 && flags[2] == 1
+}
+
+test "a plain file without annotations has no tests" {
+    let flags = [0u8, 0]
+    assert mark_outline_tests("src/lib.rs", [], mut flags)
+    assert flags[0] == 0 && flags[1] == 0
+}
+
+test "an annotation outside the file or an unknown flag is refused" {
+    let flags = [1u8, 0]
+    assert !mark_outline_tests("src/lib.rs", [OutlineAnnotation { marker: 0, declaration: 2 }], mut flags)
+    assert !mark_outline_tests("src/lib.rs", [OutlineAnnotation { marker: 2, declaration: 0 }], mut flags)
+    let unknown = [2u8, 0]
+    assert !mark_outline_tests("src/lib.rs", [], mut unknown)
+}

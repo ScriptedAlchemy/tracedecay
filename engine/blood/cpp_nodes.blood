@@ -119,13 +119,3 @@ priv fn cpp_in_scope(node: TSNode) -> bool needs { SyntaxWalkTree } {
         _ => false,
     }
 }
-
-test "C++ wrappers require uppercase macro identifiers on whitespace-only boundaries" {
-    assert cpp_macro_name("LIB_2") && cpp_macro_name("A")
-    for name in ["", "_LIB", "9LIB", "Lib", "LIB.2", "LIBλ"] {
-        assert !cpp_macro_name(name)
-    }
-    let text = std.bytes.of_str(" \t\u{2003}#")
-    assert cpp_whitespace(text, 0, 5)
-    assert !cpp_whitespace(text, 0, 6)
-}

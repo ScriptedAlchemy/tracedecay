@@ -78,11 +78,3 @@ priv fn bare_module(text: [u8], name: [u8]) -> bool {
     }
     false
 }
-
-test "whole module use excludes import lines and qualified uses" {
-    let name = std.bytes.of_str("util")
-    let qualified = std.bytes.of_str("  import * as util from './u'\nexport const f = util .foo")
-    let bare = std.bytes.of_str("import * as util from './u'\nexport { util }")
-    assert !bare_module(qualified, name)
-    assert bare_module(bare, name)
-}

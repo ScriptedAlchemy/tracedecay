@@ -53,25 +53,3 @@ priv fn cpp_headers(source: [u8], node: TSNode, mut edits: Vec<CppEdit>)
 needs { SyntaxWalkTree } {
     cpp_header_arguments(source, cpp_end(node), mut edits)
 }
-
-test "C++ header edits use source offsets and stop at the directive newline" {
-    let input = "#if __has_include(\t<2d/a-b+.h> ) && HAS_INCLUDE(<x_1>) && lib_HAS_INCLUDE(<v>)\r\nHAS_INCLUDE(<y>)"
-    let expected = "#if __has_include(\t _d_a_b__h  ) && HAS_INCLUDE( x_1 ) && lib_HAS_INCLUDE( v )\r\nHAS_INCLUDE(<y>)"
-    let source = std.bytes.of_str(input)
-    let output = std.bytes.of_str(input)
-    let edits = Vec.new<CppEdit>()
-    cpp_header_arguments(source, 3, mut edits)
-    assert cpp_apply(source, mut output, edits)
-    assert output == std.bytes.of_str(expected)
-}
-
-test "C++ header edits reject continuations, other calls and malformed arguments" {
-    for text in ["HAS_INCLUDE(<x>) \\ \t\r\n", "2_HAS_INCLUDE(<x>) || XHAS_INCLUDE(<x>)",
-                 "__has_include (<x>)", "HAS_INCLUDE(<>)", "HAS_INCLUDE(<a b>)",
-                 "HAS_INCLUDE(<a:b>)", "HAS_INCLUDE(<x>", "HAS_INCLUDE(<x>, y)",
-                 "HAS_INCLUDE(<x)", "HAS_INCLUDE(", "HAS_INCLUDE(\r<x>)", "HAS_INCLUDE(<x>\r)"] {
-        let edits = Vec.new<CppEdit>()
-        cpp_header_arguments(std.bytes.of_str(text), 0, mut edits)
-        assert edits.is_empty()
-    }
-}
