@@ -1,0 +1,124 @@
+namespace engine
+
+priv fn perl_doc(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let blocks = Vec.new<TSNode>()
+    let prev = item_prev_named(node)
+    while recovery_kind(prev, "comments") {
+        blocks.push(prev)
+        prev = item_prev_named(prev)
+    }
+    let doc = ""
+    for i in 0..blocks.len() {
+        let block = blocks[blocks.len() - 1 - i]
+        for line in cpp_text(source, block).lines() {
+            let start: u64 = 0
+            while start < line.len() && line.byte(start) == '#' { start += 1 }
+            let text = item_trim(line[start..line.len()])
+            if text.is_empty() { continue }
+            if !doc.is_empty() { doc.push("\n") }
+            doc.push(text)
+        }
+    }
+    doc
+}
+
+priv fn perl_package_end(node: TSNode) -> u32 needs { SyntaxWalkTree } {
+    let last = node
+    loop {
+        let current = last
+        let next = SyntaxWalkTree.node_next_named(move current)
+        if next.id == 0 { return SyntaxWalkTree.node_end_point(move last).row }
+        if recovery_kind(next, "package_statement") {
+            let row = SyntaxWalkTree.node_start_point(move next).row
+            return if row == 0 { 0u32 } else { row - 1 }
+        }
+        last = next
+    }
+}
+
+priv fn perl_constant(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let variable = cpp_field(node, "variable")
+    if !recovery_kind(variable, "variable_declaration") { return true }
+    let scope = item_find_child(s, variable, ["scope"])
+    if cpp_text(source, scope) != "our" { return true }
+    let name = cpp_text(source, cpp_field(variable, "variable_name"))
+    let start: u64 = 0
+    while start < name.len() && name.byte(start) == '$' { start += 1 }
+    if start == name.len() { return true }
+    for i in start..name.len() {
+        let byte = name.byte(i)
+        if byte != '_' && !std.text.is_ascii_upper(byte) { return true }
+    }
+    item_emit(s, node, IT_CONST, IT_SIGNATURE, name[start..name.len()].clone(),
+              item_trim(cpp_text(source, node)), perl_doc(source, node))
+}
+
+priv fn perl_builtin(name: str) -> bool {
+    match name {
+        "my" | "our" | "local" | "return" | "print" | "say" | "die" | "warn" |
+        "push" | "pop" | "shift" | "unshift" | "chomp" | "chop" | "defined" |
+        "exists" | "delete" | "keys" | "values" | "each" | "map" | "grep" |
+        "sort" | "reverse" | "join" | "split" | "length" | "substr" | "index" |
+        "rindex" | "sprintf" | "printf" | "open" | "close" | "read" | "write" |
+        "seek" | "tell" | "eof" | "binmode" | "stat" | "chmod" | "chown" |
+        "mkdir" | "rmdir" | "unlink" | "rename" | "ref" | "bless" => true,
+        _ => false,
+    }
+}
+
+priv fn perl_call(s: ItemSink, source: [u8], site: TSNode, kind: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let target = match kind {
+        "call_expression_with_spaced_args" | "call_expression_with_args_with_brackets" =>
+            item_child(site, "call_expression_with_bareword"),
+        "method_invocation" => site,
+        _ => return true,
+    }
+    let ident = cpp_field(target, "function_name")
+    if ident.id == 0 { return true }
+    let name = cpp_text(source, ident)
+    let receiver = cpp_field(target, "package_name")
+    if kind == "method_invocation" {
+        if receiver.id == 0 { receiver = cpp_field(site, "object_return_value") }
+        if receiver.id == 0 { return item_call(s, site, name) }
+        return item_call(s, site, "${cpp_text(source, receiver)}->$name")
+    }
+    if !perl_builtin(name) && !item_call(s, site, name) { return false }
+    receiver.id == 0 || item_call(s, site, "${cpp_text(source, receiver)}::$name")
+}
+
+priv fn item_perl(s: ItemSink, source: [u8], node: TSNode, mut member: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 { return false }
+    let tag = complexity_child_kind(node)
+    match tag {
+        "use_no_statement" => {
+            let package_name = cpp_field(node, "package_name")
+            let name = if package_name.id == 0 { "<unknown>" } else { cpp_text(source, package_name) }
+            return item_emit(s, node, IT_USE, IT_SIGNATURE, name, item_trim(cpp_text(source, node)), "")
+        },
+        "binary_expression" => return perl_constant(s, source, node),
+        "function_definition" | "package_statement" => (),
+        _ => return true,
+    }
+
+    let signature = item_first_line(source, node)
+    let flags = if signature.is_empty() { 0u32 } else { IT_SIGNATURE }
+    if tag == "package_statement" {
+        if member && !item_close(s, node) { return false }
+        let name = item_name(source, item_find_child(s, node, ["package_name"]))
+        member = name != "main"
+        return !member || item_end_line(s, node, IT_MODULE, flags | IT_SCOPE, name, signature,
+                                        perl_doc(source, node), perl_package_end(node))
+    }
+
+    let kind = if member { IT_METHOD } else { IT_FUNCTION }
+    let name = item_name(source, cpp_field(node, "name"))
+    if !item_measured(s, source, node, kind, flags, name, signature, perl_doc(source, node), node, 21) {
+        return false
+    }
+    item_walk(s, cpp_field(node, "body"), ["function_definition"], { site, site_kind =>
+        perl_call(s, source, site, site_kind)
+    })
+}

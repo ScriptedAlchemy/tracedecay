@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::time::Instant;
 
 use thiserror::Error;
@@ -18,7 +19,8 @@ use crate::extraction_artifact::{
     ImportBindingV1, ImportNamespaceV1,
 };
 use crate::parsed_extraction::{
-    ParsedExtractionArtifactV1, ParsedExtractionScope, visit_root_children,
+    ParsedExtractionArtifactV1, ParsedExtractionResetReason, ParsedExtractionScope,
+    ParsedTraversalMetrics,
 };
 use crate::types::{Edge, EdgeKind, NodeKind, Visibility};
 
@@ -89,7 +91,13 @@ const IT_IMPORT_GLOB: u32 = 63;
 const IT_IMPORT_SIDE_EFFECT: u32 = 64;
 const IT_ARITY: u32 = 65;
 const IT_COUNTED_CALL: u32 = 66;
-const IT_DOCUMENT_SCOPE: u32 = 8388608;
+const IT_TEMPLATE: u32 = 67;
+const IT_SCRIPT: u32 = 68;
+const IT_IMPORT_NAMESPACE: u32 = 69;
+const IT_DECORATOR: u32 = 70;
+const IT_LOOSE_DECORATOR: u32 = 71;
+const IT_PARENT_ID: u32 = 8388608;
+const IT_END_LINE: u32 = 16777216;
 const IT_VALUE: u32 = 2097152;
 const IT_VARIADIC: u32 = 4194304;
 
@@ -116,7 +124,8 @@ const IT_AUX: u32 = 524288;
 const IT_ANNOTATED: u32 = 1048576;
 
 unsafe extern "C" {
-    fn td_extract_item(
+    fn td_extract_document(
+        document: *mut TSTreeCursor,
         cursor: *mut TSTreeCursor,
         dialect: u32,
         source: *const u8,
@@ -144,6 +153,11 @@ unsafe extern "C" {
             *const u32,
             usize,
         ) -> u32,
+        full: u32,
+        ranges: *const u64,
+        range_words: usize,
+        metrics: *mut u64,
+        metric_words: usize,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -169,7 +183,8 @@ fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
         IT_STATIC => NodeKind::Static,
         IT_ALIAS => NodeKind::TypeAlias,
         IT_CLASS => NodeKind::Class,
-        IT_MODULE => NodeKind::Module,
+        IT_MODULE | IT_SCRIPT => NodeKind::Module,
+        IT_TEMPLATE => NodeKind::Template,
         IT_USE => NodeKind::Use,
         IT_MACRO => NodeKind::Macro,
         IT_METHOD => NodeKind::Method,
@@ -226,7 +241,7 @@ struct Sink<'a, 's> {
     evidence: &'a mut Evidence,
     state: &'a mut ExtractionState<'s>,
     tree: *const TSTree,
-    document_depth: usize,
+    dialect: u32,
     latest: Option<usize>,
     failure: Option<ItemError>,
 }
@@ -244,34 +259,31 @@ impl Sink<'_, '_> {
         let latest = self.latest.and_then(|index| state.nodes.get(index));
         if matches!(
             kind,
-            IT_IMPORT_NAMED | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT
+            IT_IMPORT_NAMED | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT | IT_IMPORT_NAMESPACE
         ) {
-            let (language, binding, namespace) = if kind == IT_IMPORT_SIDE_EFFECT && flags == 0 {
-                (
-                    "ruby",
-                    ImportBindingV1::SideEffect,
-                    ImportNamespaceV1::SideEffect,
-                )
-            } else {
-                let namespace = match flags {
-                    0 => ImportNamespaceV1::Type,
-                    IT_VALUE => ImportNamespaceV1::Value,
-                    _ => return Err(ItemError::Invalid("import namespace")),
-                };
-                let binding = match kind {
-                    IT_IMPORT_NAMED => ImportBindingV1::Named {
-                        imported: signature,
-                        local: signature,
-                    },
-                    IT_IMPORT_GLOB => ImportBindingV1::Glob,
-                    _ => return Err(ItemError::Invalid("import binding")),
-                };
-                ("java", binding, namespace)
+            let (language, namespace) = match (self.dialect, kind, flags) {
+                (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, 0) => ("java", ImportNamespaceV1::Type),
+                (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, IT_VALUE) => {
+                    ("java", ImportNamespaceV1::Value)
+                }
+                (28, IT_IMPORT_SIDE_EFFECT, 0) => ("ruby", ImportNamespaceV1::SideEffect),
+                (34, IT_IMPORT_NAMESPACE | IT_IMPORT_NAMED | IT_IMPORT_GLOB, IT_VALUE) => {
+                    ("python", ImportNamespaceV1::Value)
+                }
+                _ => return Err(ItemError::Invalid("import language or namespace")),
+            };
+            let (module, imported, local) = (name, signature, doc);
+            let binding = match kind {
+                IT_IMPORT_NAMED => ImportBindingV1::Named { imported, local },
+                IT_IMPORT_NAMESPACE => ImportBindingV1::Namespace { local },
+                IT_IMPORT_GLOB => ImportBindingV1::Glob,
+                IT_IMPORT_SIDE_EFFECT => ImportBindingV1::SideEffect,
+                _ => return Err(ItemError::Invalid("import binding")),
             };
             match ExtractedImportEvidenceV1::private_binding(
                 &state.file_path,
                 language,
-                name,
+                module,
                 binding,
                 namespace,
                 site,
@@ -312,11 +324,25 @@ impl Sink<'_, '_> {
             state.push_annotation(name.to_owned(), signature.to_owned(), site, &id);
             return Ok(());
         }
-        if matches!(kind, IT_ATTRIBUTE | IT_LOOSE_ATTRIBUTE) {
-            let mut usage = state.declaration(NodeKind::AnnotationUsage, name, site);
+        if matches!(
+            kind,
+            IT_ATTRIBUTE | IT_LOOSE_ATTRIBUTE | IT_DECORATOR | IT_LOOSE_DECORATOR
+        ) {
+            let decorator = matches!(kind, IT_DECORATOR | IT_LOOSE_DECORATOR);
+            let usage_kind = if decorator {
+                NodeKind::Decorator
+            } else {
+                NodeKind::AnnotationUsage
+            };
+            let mut usage = state.declaration(usage_kind, name, site);
+            if decorator {
+                usage.visibility = Visibility::Private;
+            }
             usage.qualified_name = format!("{}::@{name}", state.qualified_prefix());
             usage.signature = Some(signature.to_owned());
-            let target = if kind == IT_ATTRIBUTE {
+            let target = if kind == IT_LOOSE_DECORATOR {
+                None
+            } else if matches!(kind, IT_ATTRIBUTE | IT_DECORATOR) {
                 Some(
                     latest
                         .ok_or(ItemError::Invalid("attribute without a declaration"))?
@@ -354,7 +380,7 @@ impl Sink<'_, '_> {
             return Ok(());
         }
         if kind == IT_CLOSE {
-            if state.node_stack.len() <= self.document_depth {
+            if state.node_stack.len() <= 1 {
                 return Err(ItemError::Invalid("cannot close the file scope"));
             }
             state.node_stack.pop();
@@ -415,6 +441,7 @@ impl Sink<'_, '_> {
             state.push_reference_at(owner, name, edge, line, column, argument_count);
             return Ok(());
         }
+        let script = kind == IT_SCRIPT;
         let kind = declaration_kind(kind)?;
         if flags
             & !(IT_PRIVATE
@@ -422,7 +449,8 @@ impl Sink<'_, '_> {
                 | IT_PUB_SUPER
                 | IT_AUX
                 | IT_ANNOTATED
-                | IT_DOCUMENT_SCOPE
+                | IT_PARENT_ID
+                | IT_END_LINE
                 | IT_SCOPE
                 | IT_SIGNATURE
                 | IT_COMMENT
@@ -442,7 +470,13 @@ impl Sink<'_, '_> {
         {
             return Err(ItemError::Invalid("declaration flags"));
         }
-        let name = if flags & IT_OWNER_NAME != 0 {
+        let name = if script {
+            Path::new(&state.file_path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or(&state.file_path)
+        } else if flags & IT_OWNER_NAME != 0 {
             state
                 .node_stack
                 .last()
@@ -457,6 +491,18 @@ impl Sink<'_, '_> {
             None => state.declaration(kind, name, site),
         };
         node.is_async = flags & IT_ASYNC != 0;
+        if flags & IT_PARENT_ID != 0 {
+            node.parent_id = Some(
+                state
+                    .parent_node_id()
+                    .ok_or(ItemError::Invalid("missing parent"))?
+                    .to_owned(),
+            );
+        }
+        if flags & IT_END_LINE != 0 {
+            node.end_line = detail;
+            node.end_column = 0;
+        }
         if let Some(span) = span {
             if flags & IT_END_BODY == 0 {
                 let start = span.start_position();
@@ -536,16 +582,22 @@ impl Sink<'_, '_> {
             state.push_declaration(node);
             state.node_stack.pop();
         } else {
-            let scope = (flags & (IT_SCOPE | IT_DOCUMENT_SCOPE) != 0)
-                .then(|| (node.name.clone(), node.id.clone()));
-            state.push_declaration(node);
+            let scope = (flags & IT_SCOPE != 0).then(|| (node.name.clone(), node.id.clone()));
+            if script {
+                state.edges.push(Edge {
+                    source: node
+                        .parent_id
+                        .clone()
+                        .ok_or(ItemError::Invalid("missing file parent"))?,
+                    target: node.id.clone(),
+                    kind: EdgeKind::Contains,
+                    line: Some(0),
+                });
+                state.nodes.push(node);
+            } else {
+                state.push_declaration(node);
+            }
             if let Some(frame) = scope {
-                if flags & IT_DOCUMENT_SCOPE != 0 {
-                    if state.node_stack.len() != self.document_depth {
-                        return Err(ItemError::Invalid("document scope inside local scope"));
-                    }
-                    self.document_depth += 1;
-                }
                 state.node_stack.push(frame);
             }
         }
@@ -583,7 +635,7 @@ unsafe extern "C" fn emit(
     metrics: *const u32,
     metrics_len: usize,
 ) -> u32 {
-    // SAFETY: td_extract_item passes back the exclusive sink address synchronously.
+    // SAFETY: td_extract_document passes back the exclusive sink address synchronously.
     let Some(sink) = (unsafe { context.cast::<Sink<'_, '_>>().as_mut() }) else {
         return 0;
     };
@@ -601,7 +653,11 @@ unsafe extern "C" fn emit(
             return Err(ItemError::Invalid("foreign or missing site"));
         }
         let site = TsNode::from_raw(sites[0]);
+        if flags & IT_END_LINE != 0 && kind != IT_MODULE {
+            return Err(ItemError::Invalid("end line without module"));
+        }
         if detail != 0
+            && flags & IT_END_LINE == 0
             && !matches!(kind, IT_ARITY | IT_COUNTED_CALL | IT_LOOSE_ATTRIBUTE)
             && (!matches!(kind, IT_EXTENDS | IT_IMPLEMENTS)
                 || flags != IT_ZERO_COLUMNS
@@ -652,53 +708,6 @@ extern "C" fn unicode_uppercase(codepoint: u32) -> u32 {
     u32::from(char::from_u32(codepoint).is_some_and(char::is_uppercase))
 }
 
-fn visit(state: &mut ExtractionState<'_>, evidence: &mut Evidence, item: TsNode<'_>, dialect: u32) {
-    if !state.errors.is_empty() {
-        return;
-    }
-    let source = state.source;
-    let mut cursor = item.walk().into_raw();
-    let mut sink = Sink {
-        evidence,
-        document_depth: state.node_stack.len(),
-        state,
-        tree: item.into_raw().tree,
-        latest: None,
-        failure: None,
-    };
-    // SAFETY: The item, source and sink outlive the synchronous export. Rust
-    // reclaims the cursor on all return paths, including a Blood trap.
-    let (status, trap) = unsafe {
-        let status = td_extract_item(
-            &mut cursor,
-            dialect,
-            source.as_ptr(),
-            source.len(),
-            sink.state.file_path.as_ptr(),
-            sink.state.file_path.len(),
-            TRAVERSAL_BUDGET as u64,
-            std::ptr::from_mut(&mut sink).cast(),
-            unicode_uppercase,
-            emit,
-        );
-        let trap = blood_last_trap_code();
-        drop(TreeCursor::from_raw(cursor));
-        (status, trap)
-    };
-    let error = match (status, trap, sink.failure.take()) {
-        (1, 0, None) if sink.state.node_stack.len() == sink.document_depth => return,
-        (1, 0, None) => ItemError::Invalid("unclosed scope"),
-        (_, 0, Some(error)) => error,
-        _ => ItemError::Walk { status, trap },
-    };
-    evidence.imports.clear();
-    evidence.arities.clear();
-    state.nodes.clear();
-    state.edges.clear();
-    state.unresolved_refs.clear();
-    state.errors.push(error.to_string());
-}
-
 fn extract_items(
     file_path: &str,
     source: &str,
@@ -708,14 +717,81 @@ fn extract_items(
 ) -> ParsedExtractionArtifactV1 {
     let start = Instant::now();
     let mut state = ExtractionState::new(file_path, source);
-    let mut evidence = Evidence::default();
     state.open_file(source, tree);
-    let metrics = visit_root_children(tree, scope, |child| {
-        visit(&mut state, &mut evidence, child, dialect);
+    let mut evidence = Evidence::default();
+    let mut sink = Sink {
+        evidence: &mut evidence,
+        state: &mut state,
+        tree: tree.root_node().into_raw().tree,
+        dialect,
+        latest: None,
+        failure: None,
+    };
+    let mut ranges = Vec::new();
+    if let ParsedExtractionScope::ChangedRegions(changes) = scope {
+        ranges.reserve(changes.len() * 2);
+        for range in changes {
+            ranges.extend([range.start_byte as u64, range.end_byte as u64]);
+        }
+    }
+    let mut counts = [0u64; 2];
+    let (status, trap) = crate::observe::measure_query(|| {
+        let mut document = tree.walk().into_raw();
+        let mut scratch = tree.walk().into_raw();
+        // SAFETY: Both cursors borrow this live tree exclusively for the synchronous
+        // walk. Rust reclaims them even when a visitor traps.
+        unsafe {
+            let status = td_extract_document(
+                &mut document,
+                &mut scratch,
+                dialect,
+                source.as_ptr(),
+                source.len(),
+                file_path.as_ptr(),
+                file_path.len(),
+                TRAVERSAL_BUDGET as u64,
+                std::ptr::from_mut(&mut sink).cast(),
+                unicode_uppercase,
+                emit,
+                u32::from(matches!(scope, ParsedExtractionScope::FullDocument)),
+                ranges.as_ptr(),
+                ranges.len(),
+                counts.as_mut_ptr(),
+                counts.len(),
+            );
+            let trap = blood_last_trap_code();
+            drop(TreeCursor::from_raw(scratch));
+            drop(TreeCursor::from_raw(document));
+            (status, trap)
+        }
     });
+    let failure = match (status, trap, sink.failure.take()) {
+        (1 | 3, 0, None) if sink.state.node_stack.len() == 1 => None,
+        (1 | 3, 0, None) => Some(ItemError::Invalid("unclosed scope")),
+        (_, 0, Some(error)) => Some(error),
+        _ => Some(ItemError::Walk { status, trap }),
+    };
+    if let Some(error) = failure {
+        evidence = Evidence::default();
+        state.nodes.clear();
+        state.edges.clear();
+        state.unresolved_refs.clear();
+        state.errors.push(error.to_string());
+    }
     let mut artifact =
         ExtractionArtifactV1::with_imports(state.into_result(start), evidence.imports);
     artifact.callable_arities = evidence.arities;
+    if matches!(status, 2 | 3) && trap == 0 {
+        return ParsedExtractionArtifactV1::reset(
+            artifact,
+            ParsedExtractionResetReason::ChangedRootIdentity,
+            source.len(),
+        );
+    }
+    let metrics = ParsedTraversalMetrics {
+        visited_top_level_nodes: counts[0] as usize,
+        visited_bytes: counts[1] as usize,
+    };
     ParsedExtractionArtifactV1::complete(artifact, scope, metrics)
 }
 
@@ -832,3 +908,26 @@ item_extractor!(RubyExtractor, 28, "Ruby", &["rb"]);
 
 #[cfg(feature = "lang-cobol")]
 item_extractor!(CobolExtractor, 29, "COBOL", &["cob", "cbl", "cpy"]);
+
+item_extractor!(
+    CppExtractor,
+    30,
+    "C++",
+    &["cpp", "cc", "cxx", "hpp", "hxx", "hh"]
+);
+#[cfg(feature = "lang-metal")]
+item_extractor!(MetalExtractor, 30, "Metal", &["metal"]);
+#[cfg(feature = "lang-bash")]
+item_extractor!(BashExtractor, 31, "Bash", &["sh", "bash"]);
+#[cfg(feature = "lang-batch")]
+item_extractor!(BatchExtractor, 32, "Batch", &["bat", "cmd"]);
+#[cfg(feature = "lang-perl")]
+item_extractor!(PerlExtractor, 33, "Perl", &["pl", "pm"]);
+
+item_extractor!(PythonExtractor, 34, "Python", &["py"]);
+
+#[cfg(feature = "lang-json")]
+item_extractor!(JsonExtractor, 35, "JSON", &["json"]);
+
+#[cfg(feature = "lang-toml")]
+item_extractor!(TomlExtractor, 36, "TOML", &["toml"]);

@@ -19,25 +19,6 @@ needs { SyntaxWalkTree } {
     }
 }
 
-@export("td_call_expressions")
-pub fn td_call_expressions(cursor: u64, context: u64, emit: u64) -> u32 {
-    if cursor == 0 || context == 0 || emit == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { SyntaxWalkTree, ItemOutput } {
-            let ok = walk_call_sites(cursor, "call_expression", { site, callee =>
-                let call = site
-                let point = SyntaxWalkTree.node_start_point(move call)
-                let start = callee
-                let end = callee
-                ItemOutput.call(emit, context, point.row, point.column,
-                                  SyntaxWalkTree.node_start(move start),
-                                  SyntaxWalkTree.node_end(move end)) == 1
-            })
-            if ok { 1 } else { 0 }
-        }
-    }
-}
-
 priv fn item_call_sites(s: ItemSink, source: [u8], body: TSNode, kind: str, flags: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let root = body

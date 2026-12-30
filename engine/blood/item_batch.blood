@@ -1,0 +1,73 @@
+namespace engine
+
+priv fn batch_label_name(text: str) -> Option<str> {
+    let start: u64 = 0
+    while start < text.len() && text.byte(start) == ':' { start += 1 }
+    let name = item_trim(text[start..text.len()])
+    if name.is_empty() || (name.len() == 3 && std.text.ascii_lower_str(name) == "eof") { return .None }
+    .Some(name)
+}
+
+priv fn batch_call(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let text = item_trim_bytes(source[cpp_start(node)..cpp_end(node)])
+    if !text.starts_with("call ") && !text.starts_with("CALL ") { return true }
+    let .Some(target) = item_word(text[5..text.len()], 0) else { return true }
+    if !target.starts_with(":") { return true }
+    let .Some(name) = batch_label_name(target) else { return true }
+    item_call(s, node, name)
+}
+
+priv fn batch_assignment(s: ItemSink, node: TSNode, text: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let start: u64 = 0
+    if text.starts_with("set ") || text.starts_with("SET ") || text.starts_with("Set ") {
+        start = 4
+    }
+    let rest = text[start..text.len()]
+    if rest.starts_with("/a ") || rest.starts_with("/A ") ||
+       rest.starts_with("/p ") || rest.starts_with("/P ") { start += 3 }
+    let end = std.bytes.find_byte(text, start, text.len(), '=')
+    if start == end { return true }
+    item_emit(s, node, IT_CONST, IT_SIGNATURE, item_trim(text[start..end]), item_trim(text), "")
+}
+
+priv fn item_batch(s: ItemSink, source: [u8], children: [TSNode], index: u64) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if index >= children.len() || children[index].id == 0 { return false }
+    let node = children[index]
+    let kind = complexity_child_kind(node)
+    if kind != "variable_assignment" && kind != "label" { return true }
+    let text = std.text.from_utf8_slice(source[cpp_start(node)..cpp_end(node)]) ?? "<invalid utf8>"
+    if kind == "variable_assignment" { return batch_assignment(s, node, text) }
+    let .Some(name) = batch_label_name(text) else { return true }
+
+    let flags = IT_SIGNATURE | IT_END_BODY
+    let first = index
+    while first > 0 && recovery_kind(children[first - 1], "comment") { first -= 1 }
+    let doc = ""
+    if first < index { flags |= IT_DOC }
+    for i in first..index {
+        if i > first { doc.push("\n") }
+        let line = children[i]
+        let comment = item_trim_bytes(source[cpp_start(line)..cpp_end(line)])
+        let offset: u64 = if comment.starts_with("REM ") || comment.starts_with("rem ") { 4 }
+            else if comment.starts_with("::") { 2 } else { 0 }
+        doc.push(item_trim(comment[offset..comment.len()]))
+    }
+
+    let next = index + 1
+    while next < children.len() && !recovery_kind(children[next], "label") { next += 1 }
+    if !item_spanned(s, node, children[next - 1], IT_FUNCTION, flags, name, item_trim(text), doc) {
+        return false
+    }
+    for i in (index + 1)..next {
+        let sibling = children[i]
+        if recovery_kind(sibling, "call_stmt") && !batch_call(s, source, sibling) { return false }
+        let ok = item_walk(s, sibling, [], { site, tag =>
+            tag != "call_stmt" || batch_call(s, source, site)
+        })
+        if !ok { return false }
+    }
+    true
+}

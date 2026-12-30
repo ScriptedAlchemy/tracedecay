@@ -84,3 +84,32 @@ fn array_documents_and_oversized_pairs_stay_bounded() {
         .expect("pair symbol");
     assert_eq!(packages.signature.as_deref(), Some("\"packages\": {"));
 }
+
+#[test]
+fn package_exports_keep_multiline_signatures_up_to_the_larger_limit() {
+    for (path, bytes, complete) in [
+        ("nested/package.json", 20_000, true),
+        ("nested/data.json", 20_000, false),
+        ("nested/package.json", 270_000, false),
+    ] {
+        let pair = format!(
+            "\"exports\": {{\r\n  \".\": \"{}\"\r\n}}",
+            "a".repeat(bytes)
+        );
+        let result = JsonExtractor
+            .extract_artifact(path, &format!("{{{pair}}}"))
+            .result;
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let exports = result
+            .nodes
+            .iter()
+            .find(|node| node.name == "exports")
+            .unwrap();
+        let expected = if complete {
+            pair.as_str()
+        } else {
+            "\"exports\": {"
+        };
+        assert_eq!(exports.signature.as_deref(), Some(expected));
+    }
+}

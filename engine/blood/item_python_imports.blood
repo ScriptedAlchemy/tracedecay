@@ -1,0 +1,115 @@
+namespace engine
+
+priv fn python_use_pair(s: ItemSink, node: TSNode, name: str, signature: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_emit(s, node, IT_USE, IT_PRIVATE | IT_SIGNATURE, name, signature, "") &&
+        item_emit(s, node, IT_USES, 0, name, "", "")
+}
+
+priv fn python_use(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let signature = item_trim(cpp_text(source, node))
+    let from = recovery_kind(node, "import_from_statement")
+    let module = ""
+    let aliases_only = false
+    if from {
+        let path = item_find_child(s, node, ["dotted_name"])
+        if path.id == 0 { path = item_find_child(s, node, ["relative_import"]) }
+        module = cpp_text(source, path)
+        if item_find_child(s, node, ["wildcard_import"]).id != 0 {
+            return python_use_pair(s, node, "${module}.*", signature)
+        }
+        aliases_only = item_find_child(s, node, ["aliased_import"]).id != 0
+    }
+    let past_import = !from
+    for child in item_children(s, node) {
+        let target = child
+        match complexity_child_kind(child) {
+            "import" => {
+                past_import = true
+                continue
+            },
+            "dotted_name" if past_import && !aliases_only => (),
+            "aliased_import" => {
+                let original = item_find_child(s, child, ["dotted_name"])
+                if original.id != 0 { target = original }
+            },
+            _ => continue,
+        }
+        let name = cpp_text(source, target)
+        if !module.is_empty() { name = "${module}.$name" }
+        if !python_use_pair(s, node, name, signature) { return false }
+    }
+    true
+}
+
+priv fn python_bindings(s: ItemSink, source: [u8], node: TSNode, from: bool, publish: bool,
+                        mut imports: Set<str>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let module = ""
+    if from {
+        let path = cpp_field(node, "module_name")
+        if path.id == 0 { return true }
+        module = cpp_text(source, path)
+    }
+    if !SyntaxWalkTree.first_child(s.cursor) { return true }
+    let names = Vec.new<TSNode>()
+    loop {
+        let child = SyntaxWalkTree.current_node(s.cursor)
+        if from && recovery_kind(child, "wildcard_import") {
+            return SyntaxWalkTree.parent(s.cursor) &&
+                (!publish || item_emit(s, node, IT_IMPORT_GLOB, IT_VALUE, module, "", ""))
+        }
+        if SyntaxWalkTree.current_field_name(s.cursor) is .Some(field) {
+            let key = field.to_str() catch { std.Malformed { .. } => return false, }
+            if key == "name" { names.push(child) }
+        }
+        if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+    }
+    if !SyntaxWalkTree.parent(s.cursor) { return false }
+    for site in names {
+        let target = site
+        let alias = site
+        match complexity_child_kind(site) {
+            "dotted_name" => (),
+            "aliased_import" => {
+                target = cpp_field(site, "name")
+                alias = cpp_field(site, "alias")
+                if target.id == 0 || alias.id == 0 { continue }
+            },
+            _ => continue,
+        }
+        let name = cpp_text(source, target)
+        let local = if alias.id == target.id { name.clone() } else { cpp_text(source, alias) }
+        if publish {
+            if from {
+                if !item_emit(s, site, IT_IMPORT_NAMED, IT_VALUE, module, name, local) { return false }
+            } else if !item_emit(s, site, IT_IMPORT_NAMESPACE, IT_VALUE, name, "", local) { return false }
+        }
+        let _ = imports.insert(move local)
+    }
+    true
+}
+
+priv fn python_imports(s: ItemSink, source: [u8], node: TSNode, mut imports: Set<str>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 { return true }
+    let root = node
+    ItemOutput.reset(s.cursor, move root)
+    loop {
+        let site = SyntaxWalkTree.current_node(s.cursor)
+        let named = site
+        if site.id == node.id || SyntaxWalkTree.node_named(move named) {
+            let kind = complexity_child_kind(site)
+            let from = kind == "import_from_statement"
+            if from || kind == "import_statement" {
+                if !python_bindings(s, source, site, from, true, mut imports) { return false }
+            } else if SyntaxWalkTree.first_child(s.cursor) { continue }
+        }
+        if site.id == node.id { return true }
+        while !SyntaxWalkTree.next_sibling(s.cursor) {
+            if !SyntaxWalkTree.parent(s.cursor) { return false }
+            if SyntaxWalkTree.current_node(s.cursor).id == node.id { return true }
+        }
+    }
+}

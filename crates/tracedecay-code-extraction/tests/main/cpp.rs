@@ -797,3 +797,26 @@ fn test_cpp_docstring_needs_an_adjacent_own_line_comment() {
         .collect();
     assert_eq!(docs, [("documented", "Adjacent doc.")]);
 }
+
+#[test]
+fn pure_specifiers_require_a_direct_zero_token() {
+    let source = r#"struct A {
+        virtual void f() noexcept(1 == 0);
+        virtual void g() = 0;
+        virtual void h() /* = 0 */;
+        virtual void i() = /* pure */ 0;
+        virtual void j() = 00;
+        virtual void k() = 0UL;
+    };"#;
+    let result = CppExtractor.extract_artifact("methods.cpp", source).result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    for name in ["f", "g", "h", "i", "j", "k"] {
+        let method = result.nodes.iter().find(|node| node.name == name).unwrap();
+        let expected = if matches!(name, "g" | "i") {
+            NodeKind::AbstractMethod
+        } else {
+            NodeKind::Method
+        };
+        assert_eq!(method.kind, expected, "{name}");
+    }
+}

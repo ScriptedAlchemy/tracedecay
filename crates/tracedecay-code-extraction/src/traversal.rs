@@ -3,16 +3,6 @@ use std::collections::HashSet;
 use crate::types::{EdgeKind, UnresolvedRef};
 use tree_sitter::Node as TsNode;
 
-/// Returns whether `node` has a direct child whose tree-sitter kind exactly
-/// matches `kind`.
-///
-/// This helper is intentionally language-agnostic: callers provide the raw
-/// `kind()` string they expect, and the traversal checks direct children in
-/// source order without filtering to named nodes.
-pub(crate) fn has_direct_child_kind(node: TsNode<'_>, kind: &str) -> bool {
-    find_direct_child_by_kind(node, kind).is_some()
-}
-
 /// Returns the first direct child whose tree-sitter kind exactly matches
 /// `kind`.
 ///
@@ -40,6 +30,7 @@ pub(crate) fn find_direct_child_by_kind<'tree>(
 /// Descendants are visited with a pre-order depth-first traversal over all
 /// children so callers can replace the duplicated recursive extractor helpers
 /// without changing search order.
+#[cfg(test)]
 pub(crate) fn find_descendant_by_kind<'tree>(
     node: TsNode<'tree>,
     kind: &str,

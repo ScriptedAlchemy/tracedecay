@@ -1,0 +1,148 @@
+namespace engine
+
+@derive(Copy)
+priv struct PythonBindingNode {
+    node: TSNode
+    pattern: bool
+}
+
+priv fn python_binding_names(s: ItemSink, source: [u8], root: TSNode, pattern: bool,
+                             mut names: Set<str>) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let pending = Vec.new<PythonBindingNode>()
+    pending.push(PythonBindingNode { node: root, pattern })
+    while !pending.is_empty() {
+        let step = pending.pop() catch { std.NotFound { .. } => return false, }
+        let node = step.node
+        if node.id == 0 { continue }
+        let kind = complexity_child_kind(node)
+        if step.pattern {
+            match kind {
+                "identifier" => {
+                    let _ = names.insert(cpp_text(source, node))
+                    continue
+                },
+                "default_parameter" | "typed_default_parameter" => {
+                    pending.push(PythonBindingNode { node: cpp_field(node, "name"), pattern: true })
+                    continue
+                },
+                "parameters" | "lambda_parameters" | "typed_parameter" | "tuple_pattern" |
+                "list_pattern" | "pattern_list" | "list_splat_pattern" | "dictionary_splat_pattern" => (),
+                _ => continue,
+            }
+        } else {
+            match kind {
+                "function_definition" | "class_definition" | "named_expression" => {
+                    pending.push(PythonBindingNode { node: cpp_field(node, "name"), pattern: true })
+                    if kind != "named_expression" { continue }
+                },
+                "lambda" => continue,
+                "assignment" | "augmented_assignment" | "for_statement" => {
+                    pending.push(PythonBindingNode { node: cpp_field(node, "left"), pattern: true })
+                },
+                _ => (),
+            }
+        }
+        if cpp_named_count(node) == 0 { continue }
+        ItemOutput.reset(s.cursor, move node)
+        if !SyntaxWalkTree.first_child(s.cursor) { return false }
+        loop {
+            let child = SyntaxWalkTree.current_node(s.cursor)
+            let named = child
+            if SyntaxWalkTree.node_named(move named) {
+                pending.push(PythonBindingNode { node: child, pattern: step.pattern })
+            }
+            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+        }
+    }
+    true
+}
+
+priv fn python_bound(scopes: Vec<Set<str>>, name: str) -> bool {
+    for i in 0..scopes.len() {
+        if scopes[i].contains(name) { return true }
+    }
+    false
+}
+
+priv fn python_call(s: ItemSink, source: [u8], root: TSNode, callee: TSNode, imports: Set<str>,
+                    scopes: Vec<Set<str>>, owner_class: str, instance: bool, mut init: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if callee.id == 0 { return true }
+    let site = callee
+    if instance && recovery_kind(callee, "attribute") && !cpp_damaged(callee) &&
+       cpp_text(source, cpp_field(callee, "object")) == "self" {
+        let token = cpp_field(callee, "attribute")
+        if token.id != 0 { site = token }
+    }
+    let name = if site.id == callee.id { cpp_text(source, callee) }
+               else { "${owner_class}::${cpp_text(source, site)}" }
+    let dot = std.bytes.find_byte(name, 0, name.len(), '.')
+    let head = name[0..dot]
+    if (dot == name.len() || imports.contains(head)) && python_bound(scopes, head) { return true }
+    if init {
+        if !item_emit(s, root, IT_INIT_BLOCK, IT_PRIVATE | IT_SIGNATURE, "<module>",
+                      item_first_line(source, root), "") { return false }
+        init = false
+    }
+    item_call(s, site, name)
+}
+
+@derive(Copy)
+priv enum PythonCallStep { Visit(TSNode, bool), Body(TSNode, TSNode), Leave }
+
+priv fn python_calls(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>,
+                     owner_class: str, module: bool) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    if root.id == 0 { return true }
+    let init = module
+    let scopes = Vec.new<Set<str>>()
+    let pending = Vec.new<PythonCallStep>()
+    pending.push(.Visit(root, false))
+    while !pending.is_empty() {
+        let step = pending.pop() catch { std.NotFound { .. } => return false, }
+        match step {
+            .Visit(node, instance) => {
+                let kind = complexity_child_kind(node)
+                if kind == "call" && !python_call(s, source, root, cpp_named(node, 0), imports,
+                                                  scopes, owner_class, instance, mut init) { return false }
+                let body_id: u64 = 0
+                if kind == "function_definition" || kind == "lambda" {
+                    let body = cpp_field(node, "body")
+                    if body.id != 0 {
+                        body_id = body.id
+                        pending.push(.Body(node, body))
+                    }
+                }
+                if cpp_named_count(node) == 0 { continue }
+                let children = item_children(s, node)
+                let i = children.len()
+                while i > 0 {
+                    i -= 1
+                    let child = children[i]
+                    let named = child
+                    if child.id != body_id && SyntaxWalkTree.node_named(move named) {
+                        pending.push(.Visit(child, instance))
+                    }
+                }
+            },
+            .Body(node, body) => {
+                let bound = Set.new<str>()
+                if !python_binding_names(s, source, body, false, mut bound) { return false }
+                let parameters = cpp_field(node, "parameters")
+                let method = !owner_class.is_empty() && recovery_kind(node, "function_definition") &&
+                    !bound.contains("self") && !python_bound(scopes, "self") &&
+                    cpp_text(source, cpp_named(parameters, 0)) == "self" &&
+                    recovery_kind(cpp_parent(cpp_parent(node)), "class_definition")
+                if parameters.id != 0 && !python_binding_names(s, source, parameters, true, mut bound) {
+                    return false
+                }
+                scopes.push(move bound)
+                pending.push(.Leave)
+                pending.push(.Visit(body, method))
+            },
+            .Leave => {
+                let _ = scopes.pop() catch { std.NotFound { .. } => return false, }
+            },
+        }
+    }
+    true
+}

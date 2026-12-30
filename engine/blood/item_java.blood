@@ -39,7 +39,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     if split == 0 { return true }
     let module = qualified[0..split - 1].clone()
     let imported = qualified[split..qualified.len()].clone()
-    item_emit(s, node, IT_IMPORT_NAMED, flags, module, imported, "")
+    item_emit(s, node, IT_IMPORT_NAMED, flags, module, imported, imported)
 }
 
 priv fn java_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {

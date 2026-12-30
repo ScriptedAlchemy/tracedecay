@@ -1,5 +1,9 @@
 use std::time::Duration;
 
+#[cfg(feature = "lang-clojure")]
+use tracedecay_code_extraction::ClojureExtractor;
+#[cfg(feature = "lang-perl")]
+use tracedecay_code_extraction::PerlExtractor;
 use tracedecay_code_extraction::incremental::{
     ParseChangedRange, ParseCompleteness, ParseDocumentIdentity, ParseError, ParseLimits,
     ParsePartialReason, ParsePoint, ParseReuse, RetainedParseDocument,
@@ -8,9 +12,9 @@ use tracedecay_code_extraction::parsed_extraction::{
     ParsedExtractionDisposition, ParsedExtractionResetReason, ParsedExtractionScope,
 };
 use tracedecay_code_extraction::{
-    CExtractor, CSharpExtractor, ExtractionArtifactV1, ImportModuleKindV1, ImportNamespaceV1,
-    KotlinExtractor, LanguageExtractor, RustExtractor, SwiftExtractor, TypeScriptExtractor,
-    TypeScriptReceiverV1, TypeScriptTypeRowV1, ts_provider,
+    CExtractor, CSharpExtractor, CppExtractor, ExtractionArtifactV1, ImportModuleKindV1,
+    ImportNamespaceV1, KotlinExtractor, LanguageExtractor, PythonExtractor, RustExtractor,
+    SwiftExtractor, TypeScriptExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1, ts_provider,
 };
 use tracedecay_domain::{
     CommitId, ContentDigest, ExtractionResult, ManifestDigest, NodeKind, ProjectId, RefId,
@@ -1295,11 +1299,18 @@ fn inserted_terminator_outside_any_callable_stays_unaccounted() {
 
 #[test]
 fn changed_regions_limit_item_visitors_to_the_edited_declaration() {
-    let cases: [(&dyn LanguageExtractor, &str, &str, &str, NodeKind); 4] = [
+    let cases: [(&dyn LanguageExtractor, &str, &str, &str, NodeKind); 6] = [
         (
             &CExtractor,
             "sample.c",
             "int untouched(void) { return 1; }\n\nint changed(void) { return 2; }\n",
+            "function_definition",
+            NodeKind::Function,
+        ),
+        (
+            &CppExtractor,
+            "sample.cpp",
+            "int untouched() { return 1; }\n\nint changed() { return 2; }\n",
             "function_definition",
             NodeKind::Function,
         ),
@@ -1315,6 +1326,13 @@ fn changed_regions_limit_item_visitors_to_the_edited_declaration() {
             "sample.kt",
             "fun untouched() = 1\n\nfun changed() = 2\n",
             "function_declaration",
+            NodeKind::Function,
+        ),
+        (
+            &PythonExtractor,
+            "sample.py",
+            "def untouched(): pass\n\ndef changed(): pass\n",
+            "function_definition",
             NodeKind::Function,
         ),
         (
@@ -1366,4 +1384,87 @@ fn changed_regions_limit_item_visitors_to_the_edited_declaration() {
             .collect::<Vec<_>>();
         assert_eq!(declarations, ["changed"], "{path}");
     }
+}
+
+#[cfg(feature = "lang-clojure")]
+#[test]
+fn clojure_sibling_declarations_own_their_docs_and_calls() {
+    let source = "(defn hello [] 1)\n(defn greet \"Greeting\" [] (hello))\n";
+    let result = ClojureExtractor
+        .extract_artifact("example.clj", source)
+        .result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let greet = result
+        .nodes
+        .iter()
+        .find(|node| node.name == "greet")
+        .unwrap();
+    assert_eq!(greet.docstring.as_deref(), Some("Greeting"));
+    let calls = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_name == "hello")
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].from_node_id, greet.id);
+}
+
+#[cfg(feature = "lang-perl")]
+#[test]
+fn stale_perl_tree_keeps_the_root_reset_on_failure() {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&ts_provider::try_language("perl").unwrap())
+        .unwrap();
+    let tree = parser.parse("# stale\n", None).unwrap();
+    let parsed = PerlExtractor.extract_parsed_artifact_prepared(
+        "stale.pl",
+        "",
+        "",
+        &tree,
+        ParsedExtractionScope::ChangedRegions(&[]),
+    );
+    assert_eq!(
+        parsed.disposition,
+        ParsedExtractionDisposition::Reset {
+            reason: ParsedExtractionResetReason::ChangedRootIdentity,
+        }
+    );
+    assert_eq!(parsed.artifact.result.errors.len(), 1);
+    assert!(parsed.artifact.result.nodes.is_empty());
+}
+
+#[test]
+fn python_edit_keeps_shadowing_without_republishing_unchanged_imports() {
+    let source = "import dep as ns\nfrom utils import helper as h\ndef changed(ns, h): return ns.new(), h.get(), visible()\n";
+    let tree = ts_provider::parse_extractor_source("python", "Python", source).unwrap();
+    let call = tree.root_node().named_child(2).unwrap();
+    let range = ParseChangedRange {
+        start_byte: call.start_byte(),
+        end_byte: call.end_byte(),
+        start_position: call.start_position().into(),
+        end_position: call.end_position().into(),
+    };
+    let delta = PythonExtractor.extract_parsed_artifact_prepared(
+        "sample.py",
+        source,
+        source,
+        &tree,
+        ParsedExtractionScope::ChangedRegions(&[range]),
+    );
+    assert_eq!(
+        delta.disposition,
+        ParsedExtractionDisposition::ChangedRegions
+    );
+    assert_eq!(delta.metrics.visited_top_level_nodes, 1);
+    assert!(delta.artifact.imports.is_empty());
+    assert!(delta.artifact.result.errors.is_empty());
+    let calls = delta
+        .artifact
+        .result
+        .unresolved_refs
+        .iter()
+        .map(|r| r.reference_name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(calls, ["visible"]);
 }

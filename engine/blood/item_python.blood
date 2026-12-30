@@ -1,0 +1,206 @@
+namespace engine
+
+priv fn python_constant(name: str) -> bool {
+    let upper = false
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 'A' && c <= 'Z' { upper = true }
+        else if c != '_' && (i == 0 || c < '0' || c > '9') { return false }
+    }
+    upper
+}
+
+priv fn python_signature(source: [u8], node: TSNode, block: TSNode) -> str needs { SyntaxWalkTree } {
+    let body = if block.id == 0 { cpp_field(node, "body") } else { block }
+    let start = cpp_start(node)
+    if body.id == 0 { return item_trim_bytes(source[start..cpp_end(node)]) }
+    let end = token_trim_end(source, start, cpp_start(body))
+    while end > start && source[end - 1] == ':' { end -= 1 }
+    item_trim_bytes(source[start..end])
+}
+
+priv fn python_async(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let keyword = item_find_child(s, site, ["async", "function_definition"])
+    while recovery_kind(keyword, "function_definition") {
+        keyword = item_find_child(s, keyword, ["async", "function_definition"])
+    }
+    keyword.id != 0
+}
+
+priv fn python_doc_text(text: str) -> str {
+    let size = text.len()
+    if size >= 6 && ((text.starts_with("\"\"\"") && text.ends_with("\"\"\"")) ||
+                     (text.starts_with("'''") && text.ends_with("'''"))) {
+        return item_trim(text[3..size - 3])
+    }
+    if size >= 2 && (text.byte(0) == '"' || text.byte(0) == '\'') && text.byte(0) == text.byte(size - 1) {
+        return item_trim(text[1..size - 1])
+    }
+    text.clone()
+}
+
+priv fn python_doc(s: ItemSink, source: [u8], block: TSNode) -> Option<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    if block.id == 0 { return .None }
+    let root = block
+    ItemOutput.reset(s.cursor, move root)
+    if !SyntaxWalkTree.first_child(s.cursor) { return .None }
+    let first = SyntaxWalkTree.current_node(s.cursor)
+    while recovery_kind(first, "comment") {
+        if !SyntaxWalkTree.next_sibling(s.cursor) { return .None }
+        first = SyntaxWalkTree.current_node(s.cursor)
+    }
+    if !recovery_kind(first, "expression_statement") { return .None }
+    let literal = item_find_child(s, first, ["string"])
+    if literal.id == 0 { return .None }
+    .Some(python_doc_text(item_trim_bytes(source[cpp_start(literal)..cpp_end(literal)])))
+}
+
+priv fn python_decorators(s: ItemSink, source: [u8], wrapper: TSNode, imports: Set<str>,
+                          owner: str, attached: bool) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let kind = if attached { IT_DECORATOR } else { IT_LOOSE_DECORATOR }
+    for site in item_children(s, wrapper) {
+        if !recovery_kind(site, "decorator") { continue }
+        let text = cpp_text(source, site)
+        let start: u64 = 0
+        while start < text.len() && text.byte(start) == '@' { start += 1 }
+        let end = std.bytes.find_byte(text, start, text.len(), '(')
+        let name = item_trim(text[start..end])
+        if !item_emit(s, site, kind, IT_PRIVATE, name, text, "") { return false }
+        if attached && !python_calls(s, source, site, imports, owner, false) { return false }
+    }
+    true
+}
+
+priv fn python_bases(s: ItemSink, source: [u8], node: TSNode, imports: Set<str>, owner: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let bases = item_find_child(s, node, ["argument_list"])
+    for base in item_children(s, bases) {
+        if recovery_kind(base, "identifier") || recovery_kind(base, "attribute") {
+            if !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, base), "", "") { return false }
+        }
+    }
+    let arguments = cpp_field(node, "superclasses")
+    arguments.id == 0 || python_calls(s, source, arguments, imports, owner, false)
+}
+
+priv enum PythonStep {
+    Visit(TSNode),
+    Close(TSNode, str),
+}
+
+priv fn python_class_body(s: ItemSink, source: [u8], block: TSNode, imports: Set<str>,
+                          owner: str, mut pending: Vec<PythonStep>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let children = item_children(s, block)
+    let count: u64 = 0
+    for i in 0..children.len() {
+        let child = children[i]
+        let tag = complexity_child_kind(child)
+        let definition = tag == "function_definition" || tag == "class_definition" || tag == "decorated_definition"
+        if definition || tag == "import_statement" || tag == "import_from_statement" {
+            children[count] = child
+            count += 1
+        }
+        if definition { continue }
+        let named = child
+        if SyntaxWalkTree.node_named(move named) && !python_calls(s, source, child, imports, owner, false) {
+            return false
+        }
+    }
+    while count > 0 {
+        count -= 1
+        pending.push(.Visit(children[count]))
+    }
+    true
+}
+
+priv fn python_definitions(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let pending = Vec.new<PythonStep>()
+    pending.push(.Visit(root))
+    let owner = ""
+    while !pending.is_empty() {
+        let step = pending.pop() catch { std.NotFound { .. } => return false, }
+        let site = match move step {
+            .Close(node, parent) => {
+                if !item_close(s, node) { return false }
+                owner = move parent
+                continue
+            },
+            .Visit(child) => child,
+        }
+        let tag = complexity_child_kind(site)
+        if tag == "import_statement" || tag == "import_from_statement" {
+            if !python_use(s, source, site) { return false }
+            continue
+        }
+        let decorated = tag == "decorated_definition"
+        let node = site
+        if decorated {
+            node = item_find_child(s, site, ["function_definition"])
+            if node.id == 0 { node = item_find_child(s, site, ["class_definition"]) }
+            if node.id == 0 {
+                if !python_decorators(s, source, site, imports, owner, false) { return false }
+                continue
+            }
+        }
+        let name = item_name(source, item_find_child(s, node, ["identifier"]))
+        let block = item_find_child(s, node, ["block"])
+        let signature = python_signature(source, node, block)
+        let doc = python_doc(s, source, block)
+        let flags = IT_SIGNATURE
+        if doc.is_some() { flags |= IT_DOC }
+        if name.starts_with("_") && !(name.len() > 4 && name.starts_with("__") && name.ends_with("__")) {
+            flags |= IT_PRIVATE
+        }
+        let is_class = recovery_kind(node, "class_definition")
+        if is_class {
+            if !item_emit(s, node, IT_CLASS, flags, name, signature, doc ?? "") { return false }
+        } else {
+            let kind = if site.id == root.id { IT_FUNCTION } else { IT_METHOD }
+            if python_async(s, site) { flags |= IT_ASYNC }
+            if !item_measured(s, source, node, kind, flags, name, signature, doc ?? "", node, 4) {
+                return false
+            }
+        }
+        if decorated && !python_decorators(s, source, site, imports, owner, true) { return false }
+        if !is_class {
+            if !python_calls(s, source, node, imports, owner, false) { return false }
+            continue
+        }
+        if !python_bases(s, source, node, imports, owner) || !item_open(s, node) { return false }
+        let path = if site.id == root.id { name.clone() } else { "${owner}::$name" }
+        let parent = std.mem.replace(mut owner, move path)
+        pending.push(.Close(node, move parent))
+        if !python_class_body(s, source, block, imports, owner, mut pending) { return false }
+    }
+    true
+}
+
+priv fn item_python(s: ItemSink, source: [u8], node: TSNode, mut imports: Set<str>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let module_calls = true
+    match complexity_child_kind(node) {
+        "function_definition" | "class_definition" | "decorated_definition" |
+        "import_statement" | "import_from_statement" => {
+            if !python_definitions(s, source, node, imports) { return false }
+            module_calls = false
+        },
+        "future_import_statement" | "comment" => module_calls = false,
+        "expression_statement" => {
+            for child in item_children(s, node) {
+                if !recovery_kind(child, "assignment") { continue }
+                let name = cpp_text(source, cpp_field(child, "left"))
+                if !python_constant(name) { continue }
+                let signature = item_trim_bytes(source[cpp_start(child)..cpp_end(child)])
+                if !item_emit(s, child, IT_CONST, IT_SIGNATURE, name, signature, "") ||
+                   !python_calls(s, source, child, imports, "", false) { return false }
+                module_calls = false
+            }
+        },
+        _ => (),
+    }
+    if !python_imports(s, source, node, mut imports) { return false }
+    !module_calls || python_calls(s, source, node, imports, "", true)
+}

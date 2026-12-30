@@ -11,10 +11,8 @@ mod types;
 
 // Lite. Always available (no cfg needed)
 mod astro_extractor;
-mod cpp_extractor;
 mod go_extractor;
 mod item_extraction;
-mod python_extractor;
 mod rust_extractor;
 mod svelte_extractor;
 mod typescript_extractor;
@@ -34,32 +32,21 @@ pub mod syntax;
 pub(crate) mod traversal;
 pub mod ts_provider;
 
-#[cfg(feature = "lang-bash")]
-mod bash_extractor;
-
 // Medium
 #[cfg(feature = "lang-protobuf")]
 mod proto_extractor;
 
 // Full
-#[cfg(feature = "lang-batch")]
-mod batch_extractor;
 #[cfg(feature = "lang-dockerfile")]
 mod dockerfile_extractor;
 #[cfg(feature = "lang-gwbasic")]
 mod gwbasic_extractor;
-#[cfg(feature = "lang-json")]
-mod json_extractor;
 #[cfg(feature = "lang-lean")]
 mod lean_extractor;
 #[cfg(feature = "lang-markdown")]
 mod markdown_extractor;
-#[cfg(feature = "lang-metal")]
-mod metal_extractor;
 #[cfg(feature = "lang-msbasic2")]
 mod msbasic2_extractor;
-#[cfg(feature = "lang-perl")]
-mod perl_extractor;
 #[cfg(feature = "lang-qbasic")]
 pub(crate) mod qbasic_extractor;
 #[cfg(feature = "lang-qbasic")]
@@ -68,12 +55,9 @@ mod quickbasic_extractor;
 mod quint_extractor;
 #[cfg(feature = "lang-sql")]
 mod sql_extractor;
-#[cfg(feature = "lang-toml")]
-mod toml_extractor;
 
 // Lite. Always available (no cfg needed)
 pub use astro_extractor::AstroExtractor;
-pub use cpp_extractor::CppExtractor;
 pub use extraction_artifact::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
     ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedSchemaFactV1,
@@ -84,9 +68,9 @@ pub use extraction_artifact::{
 };
 pub use go_extractor::GoExtractor;
 pub use item_extraction::{
-    CExtractor, CSharpExtractor, JavaExtractor, KotlinExtractor, ScalaExtractor, SwiftExtractor,
+    CExtractor, CSharpExtractor, CppExtractor, JavaExtractor, KotlinExtractor, PythonExtractor,
+    ScalaExtractor, SwiftExtractor,
 };
-pub use python_extractor::PythonExtractor;
 pub use rust_extractor::RustExtractor;
 pub use svelte_extractor::SvelteExtractor;
 pub use typescript_extractor::{
@@ -95,7 +79,7 @@ pub use typescript_extractor::{
 
 // Medium
 #[cfg(feature = "lang-bash")]
-pub use bash_extractor::BashExtractor;
+pub use item_extraction::BashExtractor;
 #[cfg(feature = "lang-dart")]
 pub use item_extraction::DartExtractor;
 #[cfg(feature = "lang-nix")]
@@ -114,12 +98,12 @@ pub use item_extraction::VbNetExtractor;
 pub use proto_extractor::ProtoExtractor;
 
 // Full
-#[cfg(feature = "lang-batch")]
-pub use batch_extractor::BatchExtractor;
 #[cfg(feature = "lang-dockerfile")]
 pub use dockerfile_extractor::DockerfileExtractor;
 #[cfg(feature = "lang-gwbasic")]
 pub use gwbasic_extractor::GwBasicExtractor;
+#[cfg(feature = "lang-batch")]
+pub use item_extraction::BatchExtractor;
 #[cfg(feature = "lang-clojure")]
 pub use item_extraction::ClojureExtractor;
 #[cfg(feature = "lang-cobol")]
@@ -138,32 +122,34 @@ pub use item_extraction::GlslExtractor;
 pub use item_extraction::HaskellExtractor;
 #[cfg(feature = "lang-hlsl")]
 pub use item_extraction::HlslExtractor;
+#[cfg(feature = "lang-json")]
+pub use item_extraction::JsonExtractor;
 #[cfg(feature = "lang-julia")]
 pub use item_extraction::JuliaExtractor;
 #[cfg(feature = "lang-lua")]
 pub use item_extraction::LuaExtractor;
+#[cfg(feature = "lang-metal")]
+pub use item_extraction::MetalExtractor;
 #[cfg(feature = "lang-objc")]
 pub use item_extraction::ObjcExtractor;
 #[cfg(feature = "lang-ocaml")]
 pub use item_extraction::OcamlExtractor;
+#[cfg(feature = "lang-perl")]
+pub use item_extraction::PerlExtractor;
 #[cfg(feature = "lang-r")]
 pub use item_extraction::RExtractor;
+#[cfg(feature = "lang-toml")]
+pub use item_extraction::TomlExtractor;
 #[cfg(feature = "lang-wgsl")]
 pub use item_extraction::WgslExtractor;
 #[cfg(feature = "lang-zig")]
 pub use item_extraction::ZigExtractor;
-#[cfg(feature = "lang-json")]
-pub use json_extractor::JsonExtractor;
 #[cfg(feature = "lang-lean")]
 pub use lean_extractor::LeanExtractor;
 #[cfg(feature = "lang-markdown")]
 pub use markdown_extractor::{HEADING_PATH_SEPARATOR, MarkdownExtractor};
-#[cfg(feature = "lang-metal")]
-pub use metal_extractor::MetalExtractor;
 #[cfg(feature = "lang-msbasic2")]
 pub use msbasic2_extractor::MsBasic2Extractor;
-#[cfg(feature = "lang-perl")]
-pub use perl_extractor::PerlExtractor;
 #[cfg(feature = "lang-qbasic")]
 pub use qbasic_extractor::QBasicExtractor;
 #[cfg(feature = "lang-qbasic")]
@@ -172,8 +158,6 @@ pub use quickbasic_extractor::QuickBasicExtractor;
 pub use quint_extractor::QuintExtractor;
 #[cfg(feature = "lang-sql")]
 pub use sql_extractor::SqlExtractor;
-#[cfg(feature = "lang-toml")]
-pub use toml_extractor::TomlExtractor;
 
 use crate::types::ExtractionResult;
 use parsed_extraction::{ParsedExtractionArtifactV1, ParsedExtractionScope};

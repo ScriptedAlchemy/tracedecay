@@ -67,7 +67,13 @@ priv const IT_IMPORT_GLOB: u32 = 63
 priv const IT_IMPORT_SIDE_EFFECT: u32 = 64
 priv const IT_ARITY: u32 = 65
 priv const IT_COUNTED_CALL: u32 = 66
-priv const IT_DOCUMENT_SCOPE: u32 = 8388608
+priv const IT_TEMPLATE: u32 = 67
+priv const IT_SCRIPT: u32 = 68
+priv const IT_IMPORT_NAMESPACE: u32 = 69
+priv const IT_DECORATOR: u32 = 70
+priv const IT_LOOSE_DECORATOR: u32 = 71
+priv const IT_PARENT_ID: u32 = 8388608
+priv const IT_END_LINE: u32 = 16777216
 priv const IT_VALUE: u32 = 2097152
 priv const IT_VARIADIC: u32 = 4194304
 
@@ -101,62 +107,165 @@ priv struct ItemSink {
     budget: u64
     dialect: u32
     flake: bool
+    package_json: bool
 }
 
 extern service ItemOutput {
     @indirect priv fn uppercase(callback: u64, codepoint: u32) -> u32;
     @indirect priv fn send(callback: u64, context: u64, kind: u32, flags: u32, detail: u32, sites: [TSNode],
                            name: [u8], signature: [u8], doc: [u8], suffix: [u8], metrics: [u32]) -> u32;
-    @indirect priv fn call(callback: u64, context: u64, line: u32, column: u32,
-                           start: u32, end: u32) -> u32;
     priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";
 }
 
-@export("td_extract_item")
-pub fn td_extract_item(cursor: u64, dialect: u32, source: [u8], path: [u8], budget: u64,
-                      context: u64, uppercase: u64, emit: u64) -> u32 {
-    if cursor == 0 || context == 0 || uppercase == 0 || emit == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { SyntaxWalkTree, ItemOutput } {
-            let node = SyntaxWalkTree.current_node(cursor)
-            if node.id == 0 || node.tree == 0 || cpp_end(node) > source.len() { return 0 }
-            let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
-            let s = ItemSink { cursor, context, emit, budget, dialect, flake }
-            let ok = match dialect {
-                1 => shader_glsl(s, source, node),
-                2 => shader_hlsl(s, source, node),
-                3 => shader_wgsl(s, source, node),
-                4 => item_fsharp(s, source, node),
-                5 => item_ocaml(s, source, node),
-                6 => item_haskell(s, source, node, uppercase),
-                7 => item_elixir(s, source, node),
-                8 => item_erlang(s, source, node),
-                9 => item_clojure(s, source, node),
-                10 => item_julia(s, source, node),
-                11 => item_r(s, source, node),
-                12 => item_powershell(s, source, node),
-                13 => item_fortran(s, source, node),
-                14 => item_zig(s, source, node),
-                15 => item_dart(s, source, node),
-                16 => item_php(s, source, node),
-                17 => item_objc(s, source, node),
-                18 => item_lua(s, source, node),
-                19 => item_nix(s, source, node),
-                20 => item_kotlin(s, source, node),
-                21 => item_scala(s, source, node),
-                22 => item_swift(s, source, node),
-                23 => item_vbnet(s, source, node),
-                24 => item_pascal(s, source, node),
-                25 => item_c(s, source, node),
-                26 => item_csharp(s, source, node),
-                27 => item_java(s, source, node),
-                28 => item_ruby(s, source, node),
-                29 => item_cobol(s, source, node),
-                _ => false,
+priv fn item_selected(start: u64, end: u64, ranges: [u64]) -> bool {
+    let i: u64 = 0
+    while i < ranges.len() {
+        let left = ranges[i]
+        let right = ranges[i + 1]
+        if left == right {
+            if start <= left && end >= left { return true }
+        } else if start < right && end > left { return true }
+        i += 2
+    }
+    false
+}
+
+priv fn visit_item(s: ItemSink, source: [u8], node: TSNode, uppercase: u64) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    match s.dialect {
+        1 => shader_glsl(s, source, node),
+        2 => shader_hlsl(s, source, node),
+        3 => shader_wgsl(s, source, node),
+        4 => item_fsharp(s, source, node),
+        5 => item_ocaml(s, source, node),
+        6 => item_haskell(s, source, node, uppercase),
+        7 => item_elixir(s, source, node),
+        8 => item_erlang(s, source, node),
+        9 => item_clojure(s, source, node),
+        10 => item_julia(s, source, node),
+        11 => item_r(s, source, node),
+        12 => item_powershell(s, source, node),
+        13 => item_fortran(s, source, node),
+        14 => item_zig(s, source, node),
+        15 => item_dart(s, source, node),
+        16 => item_php(s, source, node),
+        17 => item_objc(s, source, node),
+        18 => item_lua(s, source, node),
+        19 => item_nix(s, source, node),
+        20 => item_kotlin(s, source, node),
+        21 => item_scala(s, source, node),
+        22 => item_swift(s, source, node),
+        23 => item_vbnet(s, source, node),
+        24 => item_pascal(s, source, node),
+        25 => item_c(s, source, node),
+        26 => item_csharp(s, source, node),
+        27 => item_java(s, source, node),
+        28 => item_ruby(s, source, node),
+        30 => item_cpp(s, source, node),
+        31 => item_bash(s, source, node),
+        _ => false,
+    }
+}
+
+// Visitors reset the scratch cursor freely. The document cursor always stays
+// on the current root child, including across nested declarations.
+priv fn item_document(s: ItemSink, document: u64, source: [u8], uppercase: u64,
+                      full: bool, ranges: [u64], mut metrics: [u64]) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let root = SyntaxWalkTree.current_node(document)
+    if root.id == 0 || root.tree == 0 || cpp_end(root) > source.len() { return false }
+    let script = s.dialect == 31
+    if script && !item_emit(s, root, IT_SCRIPT, IT_SCOPE | IT_PARENT_ID, "", "", "") { return false }
+    let batch = if s.dialect == 32 { item_children(s, root) } else { Vec.new<TSNode>() }
+    let index: u64 = 0
+    let modules: u64 = 0
+    let member = false
+    let imports = Set.new<str>()
+    let last_start = std.u64.MAX
+    let last_end = std.u64.MAX
+    if SyntaxWalkTree.first_child(document) {
+        loop {
+            let node = SyntaxWalkTree.current_node(document)
+            let start = cpp_start(node)
+            let end = cpp_end(node)
+            if full || item_selected(start, end, ranges) {
+                // Equal sibling spans are adjacent, including missing tokens at EOF.
+                if start != last_start || end != last_end {
+                    metrics[0] += 1
+                    metrics[1] += end - start
+                    last_start = start
+                    last_end = end
+                }
+                // Each visitor starts at its declaration, regardless of where the last walk stopped.
+                let selected = node
+                ItemOutput.reset(s.cursor, move selected)
+                let ok = match s.dialect {
+                    29 => item_cobol(s, source, node, mut modules),
+                    32 => item_batch(s, source, batch, index),
+                    33 => item_perl(s, source, node, mut member),
+                    34 => item_python(s, source, node, mut imports),
+                    35 => item_json(s, source, node, s.package_json),
+                    36 => item_toml(s, source, node),
+                    _ => visit_item(s, source, node, uppercase),
+                }
+                if !ok { return false }
+            } else if s.dialect == 34 && !ranges.is_empty() {
+                // Unchanged imports still determine which receivers a parameter shadows.
+                let from = recovery_kind(node, "import_from_statement")
+                if from || recovery_kind(node, "import_statement") {
+                    let context = node
+                    ItemOutput.reset(s.cursor, move context)
+                    if !python_bindings(s, source, node, from, false, mut imports) { return false }
+                }
             }
-            if ok { 1 } else { 0 }
+            index += 1
+            if !SyntaxWalkTree.next_sibling(document) { break }
         }
     }
+    if (script || member) && !item_close(s, root) { return false }
+    while modules > 0 {
+        if !item_close(s, root) { return false }
+        modules -= 1
+    }
+    true
+}
+
+@export("td_extract_document")
+pub fn td_extract_document(document: u64, cursor: u64, dialect: u32, source: [u8], path: [u8],
+                           budget: u64, context: u64, uppercase: u64, emit: u64, full: u32,
+                           ranges: [u64], mut metrics: [u64]) -> u32 {
+    if document == 0 || cursor == 0 || document == cursor || context == 0 ||
+       uppercase == 0 || emit == 0 || full > 1 || ranges.len() % 2 != 0 || metrics.len() != 2 { return 0 }
+    metrics[0] = 0
+    metrics[1] = 0
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree, ItemOutput } {
+            let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
+            let package_json = dialect == 35 && std.bytes.ends_with(path, "package.json")
+            let s = ItemSink { cursor, context, emit, budget, dialect, flake, package_json }
+            // Script and package owners span siblings outside the changed region.
+            let reset = full == 0 && (dialect == 31 || dialect == 32 || dialect == 33)
+            // Reset remains authoritative even if a full walk rejects a stale tree.
+            let ok = item_document(s, document, source, uppercase, full == 1 || reset, ranges, mut metrics)
+            let status: u32 = if ok { 1 } else { 0 }
+            if reset { status | 2 } else { status }
+        }
+    }
+}
+
+test "document regions include both sides of an insertion and exclude abutting replacements" {
+    assert item_selected(1, 4, [4, 4])
+    assert item_selected(4, 8, [4, 4])
+    assert !item_selected(1, 4, [4, 6])
+    assert !item_selected(6, 7, [4, 6])
+    assert item_selected(10, 18, [1, 4, 11, 14, 14, 17])
+    assert !item_selected(0, 4, [])
+}
+
+priv fn item_end_line(s: ItemSink, node: TSNode, kind: u32, flags: u32, name: str,
+                      signature: str, doc: str, line: u32) -> bool needs { ItemOutput } {
+    ItemOutput.send(s.emit, s.context, kind, flags | IT_END_LINE, line, [node],
+                    name, signature, doc, "", []) == 1
 }
 
 priv fn item_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {

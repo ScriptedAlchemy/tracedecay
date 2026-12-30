@@ -3,13 +3,10 @@
 //! Adapters with language-specific state share the file root with those
 //! using [`ExtractionState`] so their containment edges use the same keys.
 
-use std::ffi::c_void;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use thiserror::Error;
-use tracedecay_domain::{ELIDED_CALL_TEXT, bounded_call_name};
-use tree_sitter::{Node as TsNode, Tree, TreeCursor, ffi::TSTreeCursor};
+use tracedecay_domain::ELIDED_CALL_TEXT;
+use tree_sitter::{Node as TsNode, Tree};
 
 use crate::complexity::ComplexityMetrics;
 use crate::types::{
@@ -50,9 +47,6 @@ pub(crate) struct ExtractionState<'s, L = ()> {
     /// of one small item pay for the full file.
     pub(crate) source: &'s [u8],
     pub(crate) timestamp: u64,
-    /// Depth of enclosing type bodies, for languages whose functions become
-    /// methods inside one.
-    pub(crate) class_depth: usize,
     pub(crate) language: L,
 }
 
@@ -74,7 +68,6 @@ impl<'s, L> ExtractionState<'s, L> {
             file_path: file_path.to_string(),
             source: source.as_bytes(),
             timestamp: unix_timestamp_secs(),
-            class_depth: 0,
             language,
         }
     }
@@ -260,14 +253,6 @@ impl<'s, L> ExtractionState<'s, L> {
     pub(crate) fn node_text(&self, node: TsNode<'_>) -> &'s str {
         node.utf8_text(self.source).unwrap_or("<invalid utf8>")
     }
-
-    /// Source from the start of `node` up to `end_byte`. Callers pass a body
-    /// child's start, so a large body is neither borrowed nor copied.
-    pub(crate) fn text_before(&self, node: TsNode<'_>, end_byte: usize) -> &'s str {
-        let start = node.start_byte();
-        let end = end_byte.min(self.source.len()).max(start);
-        std::str::from_utf8(&self.source[start..end]).unwrap_or("<invalid utf8>")
-    }
 }
 
 /// The canonical `File` root shared by every tree-sitter adapter.
@@ -324,6 +309,7 @@ pub(crate) fn file_node_with_id_and_end_line(
 /// The file frame gives top-level items a parent for qualified names and
 /// containment. [`crate::parsed_extraction`] selects the children to visit
 /// and orders the result for both full and changed-region reads.
+#[cfg(any(test, feature = "lang-dockerfile"))]
 pub(crate) fn extract_root_children<L: Default>(
     file_path: &str,
     source: &str,
@@ -576,30 +562,6 @@ pub(crate) fn docstring_from_preceding_comments(
     }
 }
 
-/// Extract a docstring from the run of `#` comment siblings immediately
-/// preceding `node`.
-#[cfg(feature = "lang-bash")]
-pub(crate) fn docstring_from_hash_comments(source: &[u8], node: TsNode<'_>) -> Option<String> {
-    let mut comments: Vec<String> = Vec::new();
-    let mut prev = node.prev_named_sibling();
-    while let Some(prev_node) = prev {
-        if prev_node.kind() == "comment" {
-            let text = node_text(source, prev_node);
-            let stripped = text.trim_start_matches('#').trim().to_string();
-            comments.push(stripped);
-            prev = prev_node.prev_named_sibling();
-        } else {
-            break;
-        }
-    }
-    if comments.is_empty() {
-        return None;
-    }
-    // Comments were collected in reverse order; reverse them back.
-    comments.reverse();
-    Some(comments.join("\n"))
-}
-
 /// The full identifier lexeme around `identifier`.
 ///
 /// The BASIC grammars lex `_` inside a name as an error token, splitting
@@ -625,103 +587,6 @@ pub(crate) fn basic_identifier_text<'s>(source: &'s [u8], identifier: TsNode<'_>
     std::str::from_utf8(&source[start..end]).unwrap_or("<invalid utf8>")
 }
 
-unsafe extern "C" {
-    fn td_call_expressions(
-        cursor: *mut TSTreeCursor,
-        context: *mut c_void,
-        emit: unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32) -> u32,
-    ) -> u32;
-    fn blood_last_trap_code() -> i32;
-}
-
-#[derive(Debug, Error)]
-enum CallWalkError {
-    #[error("Blood call expression walk failed (status {status}, trap {trap})")]
-    Walk { status: u32, trap: i32 },
-    #[error("Invalid callee byte range {start}..{end}")]
-    InvalidSpan { start: u32, end: u32 },
-    #[error("Call expression callback panicked")]
-    CallbackPanicked,
-}
-
-struct CallSites<'a, 's, L> {
-    state: &'a mut ExtractionState<'s, L>,
-    fn_node_id: &'a str,
-    failure: Option<CallWalkError>,
-}
-
-unsafe extern "C" fn emit_call<L>(
-    context: *mut c_void,
-    line: u32,
-    column: u32,
-    start: u32,
-    end: u32,
-) -> u32 {
-    // SAFETY: Blood returns the exclusive context to the matching callback synchronously.
-    let Some(sites) = (unsafe { context.cast::<CallSites<'_, '_, L>>().as_mut() }) else {
-        return 0;
-    };
-    if sites.failure.is_some() {
-        return 0;
-    }
-    let Some(name) = sites
-        .state
-        .source
-        .get(start as usize..end as usize)
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-    else {
-        sites.failure = Some(CallWalkError::InvalidSpan { start, end });
-        return 0;
-    };
-    if catch_unwind(AssertUnwindSafe(|| {
-        sites.state.push_reference_at(
-            sites.fn_node_id,
-            bounded_call_name(name),
-            EdgeKind::Calls,
-            line,
-            column,
-            None,
-        );
-    }))
-    .is_err()
-    {
-        sites.failure = Some(CallWalkError::CallbackPanicked);
-        return 0;
-    }
-    1
-}
-
-impl<L> ExtractionState<'_, L> {
-    pub(crate) fn extract_call_expression_sites(&mut self, node: TsNode<'_>, fn_node_id: &str) {
-        let before = self.unresolved_refs.len();
-        let mut sites = CallSites {
-            state: self,
-            fn_node_id,
-            failure: None,
-        };
-        let mut cursor = node.walk().into_raw();
-        // SAFETY: Blood only borrows the cursor and context during this walk.
-        // Rust reclaims the cursor even if the walk traps.
-        let (status, trap) = unsafe {
-            let status = td_call_expressions(
-                &mut cursor,
-                std::ptr::from_mut(&mut sites).cast(),
-                emit_call::<L>,
-            );
-            let trap = blood_last_trap_code();
-            drop(TreeCursor::from_raw(cursor));
-            (status, trap)
-        };
-        let error = match (status, trap, sites.failure) {
-            (1, 0, None) => return,
-            (_, 0, Some(error)) => error,
-            _ => CallWalkError::Walk { status, trap },
-        };
-        self.unresolved_refs.truncate(before);
-        self.errors.push(error.to_string());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -729,8 +594,8 @@ mod tests {
     use tree_sitter::{Parser, Tree};
 
     use super::{
-        ExtractionState, extract_root_children, file_end_line, file_node,
-        file_node_with_id_and_end_line, unparsed_file_end_line,
+        extract_root_children, file_end_line, file_node, file_node_with_id_and_end_line,
+        unparsed_file_end_line,
     };
     use crate::{
         LanguageRegistry,
@@ -792,19 +657,22 @@ mod tests {
     }
 
     #[test]
-    fn stale_callee_span_rolls_back_only_the_current_walk() {
+    fn stale_tree_cannot_publish_partial_calls() {
         let source = "void a() { keep(); } void b() { discard(); ";
-        let tree = parse("c", &format!("{source}missing(); }}"));
-        let root = tree.root_node();
-        let mut state = ExtractionState::<()>::new("calls.c", source);
-        state.extract_call_expression_sites(root.named_child(0).unwrap(), "a");
-        assert!(state.errors.is_empty());
-        assert_eq!(state.unresolved_refs[0].reference_name, "keep");
-
-        state.extract_call_expression_sites(root.named_child(1).unwrap(), "b");
-        assert_eq!(state.errors.len(), 1);
-        assert_eq!(state.unresolved_refs.len(), 1);
-        assert_eq!(state.unresolved_refs[0].from_node_id, "a");
+        let tree = parse("cpp", &format!("{source}missing(); }}"));
+        let extracted = crate::LanguageExtractor::extract_parsed_artifact_prepared(
+            &crate::CppExtractor,
+            "calls.cpp",
+            source,
+            source,
+            &tree,
+            ParsedExtractionScope::FullDocument,
+        );
+        let result = extracted.artifact.result;
+        assert_eq!(result.errors.len(), 1);
+        assert!(result.nodes.is_empty());
+        assert!(result.unresolved_refs.is_empty());
+        assert!(result.edges.is_empty());
     }
 
     #[test]
