@@ -92,6 +92,12 @@ unsafe extern "C" {
         rows: *const Row<'_>,
         len: usize,
     ) -> usize;
+    fn td_store_unread(
+        content: *const u8,
+        content_len: usize,
+        rows: *const Row<'_>,
+        len: usize,
+    ) -> usize;
     fn td_release_report(handle: usize);
 }
 
@@ -105,7 +111,7 @@ impl Report {
     ) -> Result<Self> {
         // SAFETY: the rows borrow their text through this synchronous call,
         // and Blood copies what the report keeps.
-        let handle = blood::checked(unsafe {
+        Self::stored(blood::checked(unsafe {
             td_store_report(
                 id.as_ptr(),
                 id.len(),
@@ -116,7 +122,19 @@ impl Report {
                 rows.as_ptr(),
                 rows.len(),
             )
-        })?;
+        })?)
+    }
+
+    /// The report of a generation without a readable file. Blood names the
+    /// generation by its content and omissions.
+    pub(super) fn unread(content: &str, rows: &[Row<'_>]) -> Result<Self> {
+        // SAFETY: as in `new`.
+        Self::stored(blood::checked(unsafe {
+            td_store_unread(content.as_ptr(), content.len(), rows.as_ptr(), rows.len())
+        })?)
+    }
+
+    fn stored(handle: usize) -> Result<Self> {
         if handle == 0 {
             return Err(native_error("cannot store Blood generation report"));
         }

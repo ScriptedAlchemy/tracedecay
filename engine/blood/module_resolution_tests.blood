@@ -1,0 +1,7 @@
+namespace engine
+
+test "module paths accept Unicode identifiers and one Ruby suffix" {
+    assert module_identifier("été_1") && module_identifier("_") && module_identifier("valid?")
+    assert !module_identifier("") && !module_identifier("1a") && !module_identifier("?")
+    assert !module_identifier("a!?") && !module_identifier("items[0]") && !module_identifier("$$x")
+}

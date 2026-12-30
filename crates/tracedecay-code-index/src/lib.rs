@@ -19,6 +19,7 @@ pub mod lineage;
 mod observe;
 pub mod parallelism;
 pub mod production;
+mod stored;
 
 pub use tracedecay_code_extraction::{
     ImportNamespaceV1, LanguageRegistry as ParserRegistry, name_sites,

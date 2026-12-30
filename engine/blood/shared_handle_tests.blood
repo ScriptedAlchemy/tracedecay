@@ -1,0 +1,34 @@
+namespace engine
+
+priv fn boxed_word(value: u64) -> u64 {
+    match move std.hot.try_box_new_shared<Shared<u64>>(Shared.new<u64>(value)) {
+        .Ok(handle) => handle,
+        .Err(refused) => {
+            Shared.release<u64>(move refused)
+            0
+        },
+    }
+}
+
+priv fn read_word(handle: u64) -> Result<u64, u32> {
+    match move share_handle<u64>(handle) {
+        .Ok(shared) => {
+            let value = shared.with<u64, u64> { word => word }
+            Shared.release<u64>(move shared)
+            .Ok(value)
+        },
+        .Err(refusal) => .Err(refusal),
+    }
+}
+
+test "an abandoned claim stalls its users until it is returned" {
+    let handle = boxed_word(7)
+    let .Some(owner) = std.hot.try_box_take<Shared<u64>>(handle) else { assert false; return }
+    assert read_word(handle).err() == .Some(HANDLE_STALLED)
+    std.hot.box_put<Shared<u64>>(handle, move owner)
+    assert read_word(handle).ok() == .Some(7)
+    let .Some(last) = std.hot.try_box_into_inner<Shared<u64>>(handle) else { assert false; return }
+    Shared.release<u64>(move last)
+    assert read_word(handle).err() == .Some(HANDLE_STALE)
+    assert read_word(0).err() == .Some(HANDLE_STALE)
+}

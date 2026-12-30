@@ -51,13 +51,20 @@ priv fn write_shapes(mut c: Canonical) {
     canonical_array(mut c)
     for value in [0u64, 9, 10, std.u64.MAX] { canonical_number(mut c, value) }
     canonical_array_end(mut c)
+    canonical_key(mut c, "v")
+    canonical_array(mut c)
+    canonical_flag(mut c, true)
+    canonical_flag(mut c, false)
+    canonical_optional(mut c, [])
+    canonical_optional(mut c, b"x")
+    canonical_array_end(mut c)
     canonical_key(mut c, "é")
     canonical_text(mut c, b"last")
     canonical_object_end(mut c)
 }
 
 test "every canonical shape matches the host's bytes" {
-    let expected = "{\"a\":[null,\"\",\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\\\"\\\\/\u{7f}\u{80}\u{2028}雪😀é\"],\"b\":{\"m\":[],\"n\":{},\"z\":[[],[1]]},\"u\":[0,9,10,18446744073709551615],\"é\":\"last\"}"
+    let expected = "{\"a\":[null,\"\",\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\\\"\\\\/\u{7f}\u{80}\u{2028}雪😀é\"],\"b\":{\"m\":[],\"n\":{},\"z\":[[],[1]]},\"u\":[0,9,10,18446744073709551615],\"v\":[true,false,null,\"x\"],\"é\":\"last\"}"
     let c = canonical()
     // A finished writer starts over.
     for _ in 0..2 {
@@ -76,8 +83,31 @@ test "text longer than a batch hashes the same as one document" {
     assert is_text(canonical_digest(mut c), "sha256:cd64c51e5726758bbce99a50faf2a8681a1261b725cc60e33b05b3c1c91001fc")
 }
 
+test "text that ends at any side of a batch hashes the same as one document" {
+    let c = canonical()
+    for length in CANONICAL_BATCH - 4..CANONICAL_BATCH + 4 {
+        let text = repeated("x", length).to_str() ?? ""
+        canonical_text(mut c, text)
+        assert std.bytes.eq(canonical_digest(mut c), content_digest("\"$text\""))
+        canonical_array(mut c)
+        canonical_text(mut c, "$text\n")
+        canonical_number(mut c, 7)
+        canonical_array_end(mut c)
+        assert std.bytes.eq(canonical_digest(mut c), content_digest("[\"$text\\n\",7]"))
+    }
+}
+
+test "ID families hash as plain strings" {
+    let c = canonical()
+    canonical_array(mut c)
+    for id in ["entity-1", "gen-1", "profile-1"] { canonical_text(mut c, id) }
+    canonical_array_end(mut c)
+    assert is_text(canonical_digest(mut c), "sha256:ce15bad543e467611bf917557ef0834cdc4a43f27a7192b44d016652632ee0b2")
+}
+
 test "content digests cover the exact bytes" {
     assert is_text(content_digest(b""), "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert is_text(content_digest(b"tracedecay"), "sha256:2d9273d4038f6fb8310e342aee294267d0ba54b30789d748b257bbc814d25e40")
     assert is_text(content_digest(b"abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     assert is_text(content_digest("雪😀é\n"), "sha256:6c6e6bf5705e2f48d2f1feb3220ba20d05c85263bae3723c351a9e3b6cbc18f1")
     assert is_text(content_digest(repeated("x", 1048576)), "sha256:8f990ba0b577b51cf009ea049368c16bbda1b21e1b93be07a824758bb253c39b")
@@ -124,6 +154,45 @@ test "symbol identities match the host" {
         assert is_text(symbol, symbols[i])
         assert is_text(symbol_occurrence_id(mut c, source, symbol), occurrences[i])
     }
+}
+
+test "repository identities match the host" {
+    let c = canonical()
+    let projects = [std.bytes.of_str("project.fixture"), [], repeated("r", 512), odd_text()]
+    let expected = ["sha256:c4899561aa94f9684241f7cb45c9b6ca5daae6c753bab2c7c67e5402a6367969", "sha256:caabebc414cc74caa446bad4655512186cb038b36d7ed48aa1b77333698709ef",
+        "sha256:764fdb293e781442e13dafea9408b47f38d9ba09d642d65b9a3130a0a069d4a0", "sha256:05b0f0ab9be2aa5e46fea67c5de95784d6be477ac379efc083abb6d70973fd18"]
+    for i in 0..4 { assert is_text(repository_identity(mut c, projects[i]), expected[i]) }
+    let digest = [0u8; 71]
+    assert td_scope_repository(projects[0], mut digest) && is_text(digest, expected[0])
+    assert !td_scope_repository(projects[0], mut digest[0..70])
+}
+
+test "snapshot digests match the host with and without optional fields" {
+    let c = canonical()
+    let content = content_digest(b"abc")
+    let long = repeated("r", 512)
+    snapshot_open(mut c, 0, content)
+    assert is_text(snapshot_digest(mut c, b"repository.fixture", [], []), "sha256:f0ed72967e821a367275c16c6fdac148d38f2a644598c8d585ff10bf8ebfd2f4")
+
+    snapshot_open(mut c, 1000000, content)
+    snapshot_file(mut c, b"src/lib.rs", b"file.one", content_digest(b"src/lib.rs"), b"rust")
+    assert is_text(snapshot_digest(mut c, b"repository.fixture", b"worktree.fixture", []),
+        "sha256:68138ddaa15b0d97bb85ffc436d6cd98ae59e61705687b53054906575b831eda")
+
+    let quoted = "src/naïve \"quoted\".rs"
+    snapshot_open(mut c, 9223372036854775807, content)
+    snapshot_file(mut c, b"LICENSE", b"file.two", content_digest(b"LICENSE"), [])
+    snapshot_file(mut c, quoted, "file.雪", content_digest(quoted), b"rust")
+    assert is_text(snapshot_digest(mut c, long, long, long), "sha256:9d8d40f07b86bc0073715585701386b6839f2b84a30a93136701056ea99f50ab")
+}
+
+test "unread generations match the host" {
+    let c = canonical()
+    let content = content_digest(b"abc")
+    assert is_text(unread_generation_id(mut c, content, [], []), "sha256:09d062b60df9f9f0f7f31c4e53a4a5d7e9056c44ecc45ab92d00c997bb717752")
+    let paths = [std.bytes.of_str("src/big.rs"), [], odd_text()]
+    let reasons = [std.bytes.of_str("source exceeds the 1 MiB file limit"), [], repeated("r", 512)]
+    assert is_text(unread_generation_id(mut c, content, paths, reasons), "sha256:52165bb53f2f194edd06459b738bc988a4e28457ef501e3fe6c0c7ab27446853")
 }
 
 test "IDs are trimmed, short and free of control characters" {

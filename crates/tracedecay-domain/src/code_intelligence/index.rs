@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::canonical_text::validate_code_logical_path;
 use crate::research::DomainError;
 use crate::research::id::{CommitId, RefId, RepositoryId, WorktreeId};
 use crate::research::time::UtcMicros;
@@ -138,29 +139,6 @@ impl CodeSnapshotFileV1 {
         }
         Ok(())
     }
-}
-
-/// Validate the canonical repository-relative logical-path grammar shared by
-/// snapshot files and production admission evidence.
-pub fn validate_code_logical_path(logical_path: &str) -> Result<(), DomainError> {
-    if logical_path.is_empty() {
-        return Err(DomainError::Empty {
-            field: "snapshot logical path",
-        });
-    }
-    if logical_path.trim() != logical_path
-        || logical_path.starts_with('/')
-        || logical_path.contains('\\')
-        || logical_path.chars().any(char::is_control)
-        || logical_path
-            .split('/')
-            .any(|segment| segment.is_empty() || matches!(segment, "." | ".."))
-    {
-        return Err(DomainError::NonCanonical {
-            field: "snapshot logical path",
-        });
-    }
-    Ok(())
 }
 
 /// Explicit handling of deletions, renames, ignored, binary, generated, and

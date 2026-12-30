@@ -1,42 +1,59 @@
 namespace engine
 
-priv fn ts_add_config(mut modules: TsModules, dir: str, settings: [TsSetting]) {
+// Every configuration of one directory adds to the same row.
+priv fn ts_add_config(mut modules: TsModules, dir: str) -> u64 {
     let id = modules.directories.lookup_str(dir) ?? modules.configs.len()
     if id == modules.configs.len() {
         modules.directories.insert(dir.clone(), id)
         modules.configs.push(TsConfig { parents: Vec.new(), aliases: Vec.new(), base: .None })
     }
+    id
+}
 
+priv fn ts_config_pair(mut modules: TsModules, id: u64, dir: str, key: str, value: std.json.DocNode) {
+    if key == "compilerOptions" {
+        ts_compiler_options(mut modules, id, dir, value)
+        return
+    }
+    let parents = Vec.new<str>()
+    manifest_strings(value, mut parents)
+    for parent in parents {
+        if !parent.starts_with(".") { continue }
+        let home = module_parent(module_join(dir, parent))
+        ts_measure(mut modules, home)
+        modules.configs[id].parents.push(move home)
+    }
+}
+
+priv fn ts_option(options: std.json.DocNode, key: str) -> Option<str> {
+    let .Some(value) = options.get(key) else { return .None }
+    value.as_str()
+}
+
+priv fn ts_enabled(options: std.json.DocNode, key: str) -> bool {
+    options.get(key) is .Some(value) && value.as_bool() == .Some(true)
+}
+
+priv fn ts_compiler_options(mut modules: TsModules, id: u64, dir: str, options: std.json.DocNode) {
+    // Aliases use their file's baseUrl. Bare imports use the directory's first baseUrl.
     let alias_base = dir.clone()
-    let source: Option<str> = .None
-    let output: Option<str> = .None
-    let emits = true
-    for setting in settings {
-        match setting.kind {
-            5 if setting.value.starts_with(".") =>
-                modules.configs[id].parents.push(module_parent(module_join(dir, setting.value))),
-            6 => {
-                // Aliases use their file's baseUrl. Bare imports use the directory's first baseUrl.
-                alias_base = module_join(dir, setting.value)
-                if modules.configs[id].base.is_none() { modules.configs[id].base = .Some(alias_base.clone()) }
-            },
-            8 => source = .Some(setting.value.clone()),
-            9 => output = .Some(setting.value.clone()),
-            10 | 11 => emits = false,
-            _ => {},
-        }
+    if ts_option(options, "baseUrl") is .Some(base) {
+        alias_base = module_join(dir, base)
+        ts_measure(mut modules, alias_base)
+        if modules.configs[id].base.is_none() { modules.configs[id].base = .Some(alias_base.clone()) }
     }
-    if emits && source is .Some(root) && output is .Some(out) {
-        ts_add_mapping(mut modules, dir, root, out)
+    if !ts_enabled(options, "noEmit") && !ts_enabled(options, "emitDeclarationOnly") &&
+       ts_option(options, "rootDir") is .Some(source) && ts_option(options, "outDir") is .Some(output) {
+        ts_add_mapping(mut modules, dir, source, output)
     }
-
-    for setting in settings {
-        if setting.kind != 7 && setting.kind != 0 { continue }
-        if setting.kind == 7 {
-            modules.configs[id].aliases.push(TsPattern { pattern: setting.key.clone(), targets: Vec.new() })
+    let .Some(paths) = options.get("paths") else { return }
+    for member in manifest_members(paths) {
+        let .Some(rule) = ts_path_rule(mut modules, member.0, member.1) else { continue }
+        for target in mut rule.targets {
+            target = module_join(alias_base, target)
+            ts_measure(mut modules, target)
         }
-        let last = modules.configs[id].aliases.len() - 1
-        modules.configs[id].aliases[last].targets.push(module_join(alias_base, setting.value))
+        modules.configs[id].aliases.push(move rule)
     }
 }
 

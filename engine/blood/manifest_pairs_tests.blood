@@ -1,0 +1,60 @@
+namespace engine
+
+priv fn pair_strings(source: str, key: str) -> Option<str> {
+    let shown: Option<str> = .None
+    manifest_value(source, key, { value =>
+        let found = Vec.new<str>()
+        manifest_strings(value, mut found)
+        shown = .Some(std.text.join(found, ","))
+    })
+    shown
+}
+
+priv fn nested_pair(depth: u64, inner: str) -> str {
+    let source = "\"a\": "
+    for _ in 0..depth { source.push("[") }
+    source.push(inner)
+    for _ in 0..depth { source.push("]") }
+    source
+}
+
+test "a JSON pair ignores comments and refuses every malformed value" {
+    assert pair_strings("\"a\": /* \"b\" */ [\"x//y\", // \"c\"\n \"z\"]", "a") == .Some("x//y,z")
+    assert pair_strings(r#""a": "b" // open"#, "a") == .Some("b")
+    assert pair_strings(r#""a": "b" /* open"#, "a") == .Some("b")
+    assert pair_strings(r#""a": 1"#, "a") == .Some("")
+    assert pair_strings(r#""a": "b""#, "c") == .None
+    assert pair_strings(r#""\u0061": "\ud83d\ude00\n""#, "a") == .Some("😀\n")
+    for source in [r#""a": ["b",]"#, r#""a": {"b""#, r#""a": "b" "c""#, r#""a": 'b'"#, r#""a": "\ud83d""#,
+                   r#""a": 01"#, "\"a\": \"b\tc\"", "",
+                   r#""a": ["b", 1e999]"#, r#""a": {"b": -1e999, "b": 1}"#] {
+        assert pair_strings(source, "a") == .None
+    }
+    assert pair_strings(nested_pair(126, "\"x\""), "a") == .Some("x")
+    assert pair_strings(nested_pair(127, "\"x\""), "a") == .None
+    assert pair_strings(nested_pair(127, ""), "a") == .None
+}
+
+test "JSON members read in key order and the last value of a repeated key counts" {
+    let source = r#""a": {"b": "1", "B": "2", "a": ["3", {"z": "4", "y": "5"}], "b": "6", "é": "7"}"#
+    assert pair_strings(source, "a") == .Some("2,3,5,4,6,7")
+}
+
+test "a TOML line gives the text of its string" {
+    assert toml_string("name = \"a-b\"\r", "name") == .Some("a-b")
+    assert toml_string("name=''  # é 'x'", "name") == .Some("")
+    assert toml_string("name\t= 'C:\\x'", "name") == .Some("C:\\x")
+    assert toml_string(r#"name = "\b\e\f\n\r\t\\\"\x41\u00e9\U0001F600""#, "name") ==
+        .Some("\x08\x1b\x0c\n\r\t\\\"Aé😀")
+    assert toml_string(r#"path = """a "b" c""""" # d"#, "path") == .Some("a \"b\" c\"\"")
+    assert toml_string("path = '''a\\'''", "path") == .Some("a\\")
+}
+
+test "a TOML line of another key, another type or a broken string has no text" {
+    for line in ["names = 'a'", "name.workspace = true", "name = 1", "name = ['a']", "name = 'a", "name = \"a'",
+                 r#"name = """a"""#, "name = '''a''''''", "name = 'a' b", "name = 'a' # \x7f", "name = 'a\x01'",
+                 "name 'a'", "name = a", "name", "", r#"name = "\q""#, r#"name = "\x4""#, r#"name = "\x4g""#,
+                 r#"name = "\ud800""#, r#"name = "\U00110000""#, r#"name = "a\"#] {
+        assert toml_string(line, "name") == .None
+    }
+}

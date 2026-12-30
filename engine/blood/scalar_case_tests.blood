@@ -1,0 +1,37 @@
+namespace engine
+
+@overflow(wrap)
+priv fn mix_scalar(hash: u64, value: u64) -> u64 { (hash ^ value) * 0x100000001b3 }
+
+// Rust 1.101 computed every expected value here over all 1,112,064 scalars.
+test "uppercase and alphanumeric scalars are the ones Rust knows" {
+    let upper = 0xcbf29ce484222325u64
+    let alphanumeric = upper
+    for value in 0u32..0x110000 {
+        let .Some(c) = std.text.Char.check(value) else { continue }
+        if scalar_uppercase(c) { upper = mix_scalar(upper, value.to_u64()) }
+        if std.text.is_alphanumeric(c) { alphanumeric = mix_scalar(alphanumeric, value.to_u64()) }
+    }
+    assert upper == 0x961e6bb123025cb8
+    assert alphanumeric == 0x844f8104266fb81b
+}
+
+test "every scalar lowers as in Rust alone and on both sides of a sigma" {
+    let hash = 0xcbf29ce484222325u64
+    for value in 0u32..0x110000 {
+        let .Some(c) = std.text.Char.check(value) else { continue }
+        let scalar = ""
+        std.text.push_char(mut scalar, c)
+        for text in ["${scalar}Σ", "A${scalar}Σ$scalar", "AΣ${scalar}A"] {
+            for byte in std.bytes.of_str(lowercase_text(text)) { hash = mix_scalar(hash, byte.to_u64()) }
+        }
+    }
+    assert hash == 0x0da672a671986a14
+}
+
+test "a sigma ends a word only after a cased letter and before none" {
+    assert lowercase_text("ΟΔΟΣ ΟΔΟΣ.") == "οδος οδος."
+    assert lowercase_text("Σ ΣΑ Α'Σ' Α'Σ'Α") == "σ σα α'ς' α'σ'α"
+    assert lowercase_text("İSTANBUL") == "i\u{307}stanbul"
+    assert lowercase_text("") == ""
+}
