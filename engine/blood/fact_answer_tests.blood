@@ -15,7 +15,7 @@ priv fn list_column(tape: Tape, cell: u64, column: u64) -> Vec<u64> {
 priv fn column_texts(tape: Tape, cell: u64, column: u64) -> str {
     let out = ""
     for text in list_column(tape, cell, column) {
-        if text != CELL_ABSENT { out.push(std.text.from_utf8_slice(cell_text(tape.text, text)) ?? "?") }
+        if text != CELL_ABSENT { out.push(tape_word(tape, text)) }
         out.push(";")
     }
     out
