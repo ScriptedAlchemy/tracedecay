@@ -3,11 +3,6 @@ namespace engine
 priv const IDENTITY_BYTES: u64 = 96
 priv const LAST_SEQUENCE: u64 = 99999999
 
-priv fn tagged_digest(text: [u8]) -> bool {
-    if text.len() != 71 || !std.bytes.starts_with(text, std.bytes.of_str("sha256:")) { return false }
-    lowercase_digest(text[7..71])
-}
-
 priv fn lowercase_digest(text: [u8]) -> bool {
     for c in text {
         if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
@@ -15,38 +10,110 @@ priv fn lowercase_digest(text: [u8]) -> bool {
     true
 }
 
+// The texts that one generation identity commits to. A first build has no
+// parent. The identity of a parent already covers its snapshot and revisions.
+@repr(C) @derive(Copy)
+pub struct PlanScope {
+    project: ReportText
+    repository: ReportText
+    parent: ReportText
+    snapshot: ReportText
+    registry: ReportText
+    chunker: ReportText
+}
+
+@repr(C) @derive(Copy)
+pub struct PlanLanguage {
+    language: ReportText
+    grammar: ReportText
+    extractor: ReportText
+}
+
+priv const PLAN_MINTED: u32 = 1
+priv const PLAN_FOREIGN_PARENT: u32 = 2
+priv const PLAN_EXHAUSTED: u32 = 3
+
+priv fn repository_digest(mut c: Canonical, repository: [u8]) -> [u8; 71] {
+    canonical_array(mut c)
+    canonical_text(mut c, b"tracedecay.code-generation-id.v1")
+    canonical_text(mut c, repository)
+    canonical_array_end(mut c)
+    canonical_digest(mut c)
+}
+
+priv fn canonical_revisions(mut c: Canonical, languages: [PlanLanguage], grammar: bool) needs { std.Unsafe } {
+    canonical_array(mut c)
+    for row in languages {
+        canonical_array(mut c)
+        canonical_text(mut c, copy_report_span(row.language))
+        canonical_text(mut c, copy_report_span(if grammar { row.grammar } else { row.extractor }))
+        canonical_array_end(mut c)
+    }
+    canonical_array_end(mut c)
+}
+
+// Two fields are always empty. They stay because every identity hashes them.
+priv fn invalidation_digest(mut c: Canonical, scope: PlanScope, languages: [PlanLanguage]) -> [u8; 71]
+needs { std.Unsafe } {
+    canonical_object(mut c)
+    canonical_key(mut c, "chunker_revision")
+    canonical_text(mut c, copy_report_span(scope.chunker))
+    canonical_key(mut c, "domain")
+    canonical_text(mut c, b"tracedecay.code-generation-invalidation.v1")
+    canonical_key(mut c, "extractor_revisions")
+    canonical_revisions(mut c, languages, false)
+    canonical_key(mut c, "grammar_revisions")
+    canonical_revisions(mut c, languages, true)
+    canonical_key(mut c, "parent_generation")
+    if scope.parent.length == 0 { canonical_null(mut c) } else { canonical_text(mut c, copy_report_span(scope.parent)) }
+    canonical_key(mut c, "parent_publication_fence")
+    canonical_null(mut c)
+    canonical_key(mut c, "planner")
+    canonical_text(mut c, b"code-index-generation-planner.v1")
+    canonical_key(mut c, "project_id")
+    canonical_text(mut c, copy_report_span(scope.project))
+    canonical_key(mut c, "rebuild_triggers")
+    canonical_array(mut c)
+    canonical_array_end(mut c)
+    canonical_key(mut c, "registry_revision")
+    canonical_text(mut c, copy_report_span(scope.registry))
+    canonical_key(mut c, "repository")
+    canonical_text(mut c, copy_report_span(scope.repository))
+    canonical_key(mut c, "snapshot_digest")
+    canonical_text(mut c, copy_report_span(scope.snapshot))
+    canonical_object_end(mut c)
+    canonical_digest(mut c)
+}
+
 // An identity is "generation.v1.", eight digits of the repository digest, an
 // eight-digit sequence and the invalidation digest, joined by dots. Zero
-// padding keeps byte order equal to sequence order. Returns 2 for a parent of
-// another repository or a malformed one, and 3 after the last sequence.
-@export("td_generation_sequence")
-pub fn generation_sequence(parent: [u8], repository: [u8], mut sequence: [u64]) -> u32 {
-    if sequence.len() != 1 || !tagged_digest(repository) { return 0 }
+// padding keeps byte order equal to sequence order. Returns
+// PLAN_FOREIGN_PARENT also for a malformed parent.
+priv fn next_sequence(parent: [u8], repository: [u8], mut sequence: u64) -> u32 {
     if parent.len() == 0 {
-        sequence[0] = 1
-        return 1
+        sequence = 1
+        return PLAN_MINTED
     }
     if parent.len() != IDENTITY_BYTES ||
        !std.bytes.starts_with(parent, std.bytes.of_str("generation.v1.")) ||
        !std.bytes.starts_with(parent[14..22], repository[7..15]) || parent[22] != '.' || parent[31] != '.' {
-        return 2
+        return PLAN_FOREIGN_PARENT
     }
     let value = 0u64
     for i in 23..31 {
         let digit = parent[i]
-        if digit < '0' || digit > '9' { return 2 }
+        if digit < '0' || digit > '9' { return PLAN_FOREIGN_PARENT }
         value = value * 10 + digit.to_u64() - 48
     }
-    if !lowercase_digest(parent[32..96]) { return 2 }
-    if value == LAST_SEQUENCE { return 3 }
-    sequence[0] = value + 1
-    1
+    if !lowercase_digest(parent[32..96]) { return PLAN_FOREIGN_PARENT }
+    if value == LAST_SEQUENCE { return PLAN_EXHAUSTED }
+    sequence = value + 1
+    PLAN_MINTED
 }
 
-@export("td_generation_identity")
-pub fn generation_identity(repository: [u8], sequence: u64, invalidation: [u8], mut identity: [u8]) -> u32 {
-    if identity.len() != IDENTITY_BYTES || sequence == 0 || sequence > LAST_SEQUENCE ||
-       !tagged_digest(repository) || !tagged_digest(invalidation) { return 0 }
+priv fn mint_identity(repository: [u8], sequence: u64, invalidation: [u8], mut identity: [u8])
+requires identity.len() == IDENTITY_BYTES && sequence > 0 && sequence <= LAST_SEQUENCE
+{
     let scheme = std.bytes.of_str("generation.v1.")
     for i in 0..14 { identity[i] = scheme[i] }
     for i in 0..8 { identity[14 + i] = repository[7 + i] }
@@ -58,7 +125,23 @@ pub fn generation_identity(repository: [u8], sequence: u64, invalidation: [u8], 
     }
     identity[31] = 46u8
     for i in 0..64 { identity[32 + i] = invalidation[7 + i] }
-    1
+}
+
+priv fn plan_generation(scope: PlanScope, languages: [PlanLanguage], mut identity: [u8]) -> u32
+needs { std.Unsafe } {
+    let c = canonical()
+    let repository = repository_digest(mut c, copy_report_span(scope.repository))
+    let sequence = 0u64
+    let status = next_sequence(copy_report_span(scope.parent), repository, mut sequence)
+    if status != PLAN_MINTED { return status }
+    mint_identity(repository, sequence, invalidation_digest(mut c, scope, languages), mut identity)
+    PLAN_MINTED
+}
+
+@export("td_plan_generation")
+pub fn td_plan_generation(scope: PlanScope, languages: [PlanLanguage], mut identity: [u8]) -> u32 {
+    if identity.len() != IDENTITY_BYTES { return 0 }
+    provide { std.Unsafe } { plan_generation(scope, languages, mut identity) }
 }
 
 // Mark the registry in bounded batches. Repeated files need no extra storage.

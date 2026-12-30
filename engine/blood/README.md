@@ -215,9 +215,10 @@ out of order. Names must be source literals. Blood refuses new names after 128
 and Rust reports the refusal.
 
 [Generation planning](generation_planning.blood) identifies the languages
-present in a snapshot and checks the repository prefix and sequence number
-of its parent. Rust hashes the snapshot and revision inputs. The selector
-receives a generation identifier only after assembly succeeds.
+present in a snapshot, checks the repository prefix and sequence number of
+its parent and hashes the inputs of the next identity. Rust supplies the
+snapshot digest and the revision texts. The selector receives a generation
+identifier only after assembly succeeds.
 
 [Generation assembly](assembly.blood) selects reuse or fresh extraction,
 allocates the prepared index and reservation slots, and charges the index
