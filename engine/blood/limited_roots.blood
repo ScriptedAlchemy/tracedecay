@@ -22,16 +22,3 @@ priv fn limited_roots(flags: [u8], edges: [RelationInput], check: () -> u32,
     }
     true
 }
-
-@export("td_limited_roots")
-pub fn build_limited_roots(flags: [u8], edges: [RelationInput], control: u64, check: u64,
-                           mut result: [u64]) -> u32 {
-    if result.len() != 2 || control == 0 || check == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { Graph } {
-            let ids = Vec.new<u64>()
-            if !limited_roots(flags, edges, { => Graph.check(check, control) }, mut ids) { return 0 }
-            build_ordinals(flags.len(), ids, mut result)
-        }
-    }
-}

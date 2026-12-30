@@ -253,6 +253,31 @@ fn a_declared_invalidation_extracts_unchanged_files_under_its_own_identity() {
     assert_eq!(rebuilt, replay.manifest());
 }
 
+#[test]
+fn a_new_projection_key_replays_every_chunk_without_recapturing_unchanged_files() {
+    let parent = build(&owner("chunker.v2"), request(&[A, B], 3_000), None);
+    let mut next = request(&[A, B], 4_000);
+    next.captured_files.clear();
+    next.target_projection_key.schema_revision = "lexical.v2".to_owned();
+    let target = next.target_projection_key.clone();
+    let child = build(&owner("chunker.v2"), next, Some(&parent));
+    assert_eq!(
+        child.manifest().parent_generation.as_ref(),
+        Some(&parent.manifest().generation_id)
+    );
+    for path in [A.0, B.0] {
+        assert!(shares_file(&parent, &child, path));
+    }
+    let projection = child.projection().request();
+    assert_eq!(projection.target_projection_key, target);
+    assert_eq!(projection.changes.reused_count, 0);
+    assert_eq!(
+        projection.changes.added_or_changed.len(),
+        child.chunks().chunks().len()
+    );
+    assert!(projection.changes.deleted.is_empty());
+}
+
 /// A generation sealed by an older chunker cannot be a parent at all.
 #[test]
 fn a_chunker_upgrade_starts_a_new_chain_and_extracts_every_file() {

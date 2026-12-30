@@ -4,8 +4,10 @@ use tracedecay_code_index::capabilities::{
     BaseCapabilityEmitter, capability_manifest_digest, expected_seal_digest,
 };
 use tracedecay_code_index::chunks::DeterministicCodeChunker;
-use tracedecay_code_index::extract::{LanguageExtractor, NeverCancelled, TreeSitterExtractor};
+use tracedecay_code_index::extract::NeverCancelled;
+use tracedecay_code_index::extract::fixture::ExtractionFixture;
 use tracedecay_code_index::languages::LanguageRegistry;
+use tracedecay_code_index::production::UninterruptibleCodeIndexControlV1;
 use tracedecay_domain::{
     ChunkerRevision, CodeGenerationManifestV1, CodeSearchChunkGrainV1, ComponentVersion,
     CoverageSummaryV1, ExactTechnicalTermKindV1, GenerationSealV1, MAX_CHUNK_TEXT_BYTES,
@@ -22,8 +24,9 @@ use tracedecay_code_index::chunks::CodeSearchEligibilityV1;
 fn extraction_to_chunks_is_deterministic_and_covers_all_grains() {
     let file = validated_rust_file(RUST_SOURCE.as_bytes());
     let descriptor = rust_descriptor();
-    let batch = TreeSitterExtractor::new()
-        .extract(&file, &descriptor, &NeverCancelled)
+    let batch = ExtractionFixture::new()
+        .unwrap()
+        .parse(&file, &descriptor, &UninterruptibleCodeIndexControlV1)
         .expect("extract source");
     let chunker = DeterministicCodeChunker::new(
         file.generation_id.clone(),
@@ -70,8 +73,9 @@ fn partial_extraction_never_chunks_unsupported_tail_bytes() {
     let source = rust_source_with_unsupported_tail();
     let file = validated_rust_file(source.as_bytes());
     let descriptor = rust_descriptor();
-    let batch = TreeSitterExtractor::new()
-        .extract(&file, &descriptor, &NeverCancelled)
+    let batch = ExtractionFixture::new()
+        .unwrap()
+        .parse(&file, &descriptor, &UninterruptibleCodeIndexControlV1)
         .expect("bounded extraction");
     let parsed_end = batch.batch().parsed_ranges[0].end_byte;
     let result = DeterministicCodeChunker::new(
@@ -110,8 +114,9 @@ fn exact_term_kinds_cover_the_supported_search_contract() {
                   pub fn alpha() {}\n";
     let file = validated_rust_file(source.as_bytes());
     let descriptor = rust_descriptor();
-    let batch = TreeSitterExtractor::new()
-        .extract(&file, &descriptor, &NeverCancelled)
+    let batch = ExtractionFixture::new()
+        .unwrap()
+        .parse(&file, &descriptor, &UninterruptibleCodeIndexControlV1)
         .expect("extract exact-term fixture");
     let result = DeterministicCodeChunker::new(
         file.generation_id.clone(),
@@ -170,8 +175,9 @@ fn oversized_symbol_bodies_use_bounded_deterministic_fallback_windows() {
     source.push_str("}\n");
     let file = validated_rust_file(source.as_bytes());
     let descriptor = rust_descriptor();
-    let batch = TreeSitterExtractor::new()
-        .extract(&file, &descriptor, &NeverCancelled)
+    let batch = ExtractionFixture::new()
+        .unwrap()
+        .parse(&file, &descriptor, &UninterruptibleCodeIndexControlV1)
         .expect("extract oversized body");
     let chunker = DeterministicCodeChunker::new(
         file.generation_id.clone(),
@@ -211,8 +217,9 @@ fn multiple_file_windows_have_unique_stable_ids_and_ordinals() {
         format!("pub fn first() {{}}\n{gap}pub fn second() {{}}\n{gap}pub fn third() {{}}\n");
     let file = validated_rust_file(source.as_bytes());
     let descriptor = rust_descriptor();
-    let batch = TreeSitterExtractor::new()
-        .extract(&file, &descriptor, &NeverCancelled)
+    let batch = ExtractionFixture::new()
+        .unwrap()
+        .parse(&file, &descriptor, &UninterruptibleCodeIndexControlV1)
         .expect("extract multiple file windows");
     let chunker = DeterministicCodeChunker::new(
         file.generation_id.clone(),

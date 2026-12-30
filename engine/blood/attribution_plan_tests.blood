@@ -24,7 +24,7 @@ priv fn authority_offset(column: u64, row: u64, second: u64) -> u64 {
     if column == AUTHORITY_PATH { return 35 }
     if column == AUTHORITY_CHUNK { return chunks[row] }
     if column == AUTHORITY_CHUNK_FILE { return if row == 4 { second } else { 5 } }
-    if column == AUTHORITY_SYMBOL { return row }
+    if column == AUTHORITY_SYMBOL { return if row == 3 { row } else { 2 - row } }
     if column == AUTHORITY_KIND { return if row == 3 { 15 } else { 7 } }
     if column == AUTHORITY_NAME { return 31 }
     if column == AUTHORITY_EDGE_FROM { return sources[row] }
@@ -38,31 +38,34 @@ priv fn authority_length(column: u64, row: u64) -> u64 {
     1
 }
 
-// Decimal digits record placed chunks, then a 9, then each covered ordinal.
 @derive(Copy)
 priv struct AuthorityTrace {
     status: u32
-    events: u64
-    roots: u64
+    published: bool
+    exact: bool
 }
 
 priv fn trace_authority(words: u64, second: u64, limit: u64, check: () -> u32) -> AuthorityTrace
 needs { std.Unsafe } {
-    let events = Atomic.new(0u64)
-    let found = 0u64
+    let published = false
+    let exact = false
     let status = plan_authority(1, 5, 4, 4, limit,
-        { column, row, _item, mut field =>
+        { column, row, mut field =>
             field.address = words + authority_offset(column, row, second)
             field.length = authority_length(column, row)
             if (column == AUTHORITY_CHUNK && row == 2) || (column == AUTHORITY_EDGE_FROM && row == 0) { 2 } else { 1 }
         },
-        { chunk, _file => note_event(events, chunk); 1 },
-        { roots => found = roots; note_event(events, 9); 1 },
-        { _root, ids =>
-            for id in ids { note_event(events, id) }
+        { occurrences, roots, ids, bits =>
+            published = true
+            // Chunks 3, 0, 1 name a, b, c. Symbol order is c, b, a, d.
+            exact = occurrences.len() == 3 && occurrences[0].chunk == 3 && occurrences[1].chunk == 0 &&
+                occurrences[2].chunk == 1 && occurrences[2].file == 0 && roots.len() == 1 &&
+                roots[0].occurrence == 2 && roots[0].symbol == 0 && roots[0].end == 3 &&
+                ids.len() == 3 && ids[0] == 0 && ids[1] == 1 && ids[2] == 2 &&
+                bits.len() == 1 && bits[0] == 1
             1
         }, check)
-    AuthorityTrace { status, events: events.load(.Relaxed), roots: found }
+    AuthorityTrace { status, published, exact }
 }
 
 test "a marker without a chunk attests its target and reachability follows placed symbols" {
@@ -70,10 +73,8 @@ test "a marker without a chunk attests its target and reachability follows place
         provide { IndexMemory } {
             let words = authority_words()
             assert words != 0
-            // a, b and c come from chunks 3, 0 and 1. Only c is a root.
             let trace = trace_authority(words, 5, 3, { => 1 })
-            assert trace.status == 1 && trace.roots == 1
-            assert trace.events == 3019012
+            assert trace.status == 1 && trace.published && trace.exact
             IndexMemory.release(words)
         }
     }
@@ -84,16 +85,19 @@ test "authority limits and conflicting chunk files keep their own answers" {
         provide { IndexMemory } {
             let words = authority_words()
             assert words != 0
-            assert trace_authority(words, 5, 2, { => 1 }).status == 3
+            let no_room_for_root = trace_authority(words, 5, 0, { => 1 })
+            assert no_room_for_root.status == 3 && !no_room_for_root.published
+            let limited = trace_authority(words, 5, 2, { => 1 })
+            assert limited.status == 3 && !limited.published
             assert trace_authority(words, 6, 3, { => 1 }).status == AUTHORITY_MISSING_FILE
             assert plan_authority(2, 5, 0, 0, 3,
-                { column, row, _item, mut field =>
+                { column, row, mut field =>
                     field.address = words + (if column == AUTHORITY_FILE { 5 + row }
                         else { authority_offset(column, row, 6) })
                     field.length = authority_length(column, row)
                     if column == AUTHORITY_CHUNK && row == 2 { 2 } else { 1 }
                 },
-                { _chunk, _file => 1 }, { _roots => 1 }, { _root, _ids => 1 }, { => 1 }) == AUTHORITY_CROSSES_FILES
+                { _, _, _, _ => 1 }, { => 1 }) == AUTHORITY_CROSSES_FILES
             IndexMemory.release(words)
         }
     }
@@ -112,7 +116,7 @@ test "cancellation at every authority checkpoint is reported" {
                 let seen = 0u64
                 let trace = trace_authority(words, 5, 3,
                     { => seen += 1; if seen == stop + 1 { 0 } else { 1 } })
-                assert trace.status == 2 && seen == stop + 1
+                assert trace.status == 2 && !trace.published && seen == stop + 1
             }
             IndexMemory.release(words)
         }

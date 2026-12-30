@@ -166,10 +166,6 @@ pub fn td_compiled_languages(text: [u8], ends: [u64], context: u64, field: u64, 
     }
 }
 
-extern service LanguagePins {
-    @indirect priv fn read(callback: u64, context: u64, index: u64) -> u32;
-}
-
 priv const PIN_GRAMMAR_LANGUAGE: u32 = 1
 priv const PIN_GRAMMAR_REVISION: u32 = 2
 priv const PIN_EXTRACTOR_LANGUAGE: u32 = 4
@@ -178,28 +174,17 @@ priv const PIN_MEMBER_SPANS: u32 = 16
 
 // A stale pin anywhere invalidates the generation, even after a member-capable
 // descriptor. Both ordered revision lists must cover exactly this snapshot.
-priv fn language_capabilities(registry_matches: bool, count: u64, grammars: u64, extractors: u64,
-                              read: u64 -> u32) -> u32 {
+@export("td_language_capabilities")
+pub fn language_capabilities(registry_matches: bool, count: u64, grammars: u64, extractors: u64,
+                             rows: [u32]) -> u32 {
     if !registry_matches || count != grammars || count != extractors { return 1 }
+    if rows.len() != count { return 0 }
     let required = PIN_GRAMMAR_LANGUAGE | PIN_GRAMMAR_REVISION | PIN_EXTRACTOR_LANGUAGE | PIN_EXTRACTOR_REVISION
     let result = 2u32
-    for i in 0..count {
-        let facts = read(i)
+    for facts in rows {
         if facts > (required | PIN_MEMBER_SPANS) { return 0 }
         if facts & required != required { return 1 }
         if facts & PIN_MEMBER_SPANS != 0 { result = 3 }
     }
     result
-}
-
-@export("td_language_capabilities")
-pub fn td_language_capabilities(registry_matches: bool, count: u64, grammars: u64, extractors: u64,
-                                context: u64, read: u64) -> u32 {
-    if context == 0 || read == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { LanguagePins } {
-            language_capabilities(registry_matches, count, grammars, extractors,
-                { index => LanguagePins.read(read, context, index) })
-        }
-    }
 }

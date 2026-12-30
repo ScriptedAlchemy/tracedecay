@@ -280,11 +280,29 @@ priv fn item_node(source: [u8], node: TSNode, kind: u32) -> ItemNode needs { Syn
 
 priv fn item_flag(value: bool) -> u32 { if value { 1 } else { 0 } }
 
-// Returns the new ordinal, or none when the host refuses the row.
-priv fn item_add(mut g: ItemGraph, e: ItemEvent, node: ItemNode, name: str, qualified: Vec<u8>,
-                 signature: str, doc: str, metrics: [u32]) -> Option<u32> needs { ItemHost } {
-    if g.decls.len() >= ITEM_ABSENT.to_u64() || metrics.len() > 8 { return .None }
-    let ordinal = g.decls.len().to_u32()
+// Tree-sitter already counted newlines through the end of the root. Only
+// scan uncovered trivia, and exclude a final line terminator like str::lines.
+priv fn item_file(callback: u64, context: u64, root: TSNode, source: [u8], path: str) -> bool
+needs { SyntaxWalkTree, ItemHost } {
+    if root.id == 0 || root.tree == 0 { return false }
+    let covered = cpp_end(root)
+    if covered > source.len() { return false }
+    let last = item_end(root).row.to_u64()
+    for byte in source[covered..source.len()] {
+        if byte == '\n' { last += 1 }
+    }
+    if last > 0 && std.bytes.ends_with(source, "\n") { last -= 1 }
+    if last > std.u32.MAX.to_u64() { return false }
+    let file = ItemNode {
+        kind: IT_FILE_ROOT, id_line: 0, id_column: ITEM_ABSENT, by_signature: false,
+        line: 0, attrs: 0, end: last.to_u32(), column: 0, end_column: 0,
+        visibility: 0, async_fn: false, signed: false, documented: false, parent: ITEM_ABSENT,
+    }
+    item_record_node(callback, context, file, path, path, "", "", [])
+}
+
+priv fn item_record_node(callback: u64, context: u64, node: ItemNode, name: str, qualified: [u8],
+                         signature: str, doc: str, metrics: [u32]) -> bool needs { ItemHost } {
     let row = [0u32; 21]
     row[0] = node.id_line
     row[1] = node.id_column
@@ -299,10 +317,18 @@ priv fn item_add(mut g: ItemGraph, e: ItemEvent, node: ItemNode, name: str, qual
     row[10] = item_flag(node.signed)
     row[11] = item_flag(node.documented)
     row[12] = node.parent
+    row[13 + ANALYSIS_SLOT] = COMPLEXITY_COMPLETE
     for i in 0..metrics.len() { row[13 + i] = metrics[i] }
-    if ItemHost.record(e.callback, e.context, RECORD_NODE, node.kind, row[0..13 + metrics.len()], [],
-                       name, qualified, signature, doc) != 1 { return .None }
-    if node.kind == IT_MODULE || node.kind == IT_SCRIPT {
+    ItemHost.record(callback, context, RECORD_NODE, node.kind, row, [], name, qualified, signature, doc) == 1
+}
+
+// Returns the new ordinal, or none when the host refuses the row.
+priv fn item_add(mut g: ItemGraph, e: ItemEvent, node: ItemNode, name: str, qualified: Vec<u8>,
+                 signature: str, doc: str, metrics: [u32]) -> Option<u32> needs { ItemHost } {
+    if g.decls.len() >= ITEM_ABSENT.to_u64() { return .None }
+    let ordinal = g.decls.len().to_u32()
+    if !item_record_node(e.callback, e.context, node, name, qualified, signature, doc, metrics) { return .None }
+    if node.kind == IT_MODULE {
         g.module = .Some(ItemModule { owner: ordinal, column: node.column, path: qualified.clone() })
     }
     g.decls.push(ItemDecl { kind: node.kind, line: node.line, name: name.clone() })

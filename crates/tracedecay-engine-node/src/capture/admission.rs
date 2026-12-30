@@ -1,17 +1,16 @@
-//! Synchronous providers for the Blood source admission and capture walks.
-//! Each callback reads, compares or materializes one file and decides nothing
-//! about order, budgets, duplicates or reuse.
+//! Node owns JS reads and record construction. Blood orders admission and
+//! compares borrowed source and snapshot tables during capture.
+use std::iter::Zip;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::ptr;
 use std::sync::Arc;
+use std::{ptr, vec};
 
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
 use napi::{JsString, Result};
 use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, import_statements};
 use tracedecay_code_index::languages::StaticLanguageRegistry;
-use tracedecay_domain::{ContentDigest, LanguageId, RepositoryId};
+use tracedecay_domain::{ContentDigest, LanguageId, RepositoryId, SnapshotFileDispositionV1};
 
-use super::roster::path_side;
 use super::{
     MAX_PATH_BYTES, MAX_SOURCE_BYTES, PreparedFile, Roster, SourceFile, SourceInput, extension,
     owned_string, present, registered_language, unsupported, validate_path,
@@ -59,16 +58,14 @@ unsafe extern "C" {
         load: usize,
         measure: usize,
         accept: usize,
-        place: usize,
     ) -> u32;
     fn td_capture_sources(
-        inputs: *const Input,
+        inputs: *const CaptureInput,
         len: usize,
-        prior: usize,
+        prior: *const Identity,
+        prior_len: usize,
         context: usize,
         check: usize,
-        compare: usize,
-        describe: usize,
         materialize: usize,
         commit: usize,
     ) -> u32;
@@ -97,7 +94,6 @@ struct Intake<'a> {
     text: Option<JsString<'a>>,
     // Blood borrows path bytes by address until the walk ends. Moving a String
     // into this list, or growing the list, leaves those bytes in place.
-    accepted: Vec<Option<SourceFile>>,
     ordered: Vec<SourceFile>,
 }
 
@@ -131,7 +127,7 @@ impl Intake<'_> {
         Ok(bytes as u64)
     }
 
-    fn accept(&mut self, kind: u32) -> Result<u32> {
+    fn accept(&mut self, kind: u32, at: usize) -> Result<u32> {
         let row = self
             .row
             .take()
@@ -145,21 +141,17 @@ impl Intake<'_> {
             }
             _ => return Err(native_error("invalid source kind")),
         };
-        self.accepted.push(Some(SourceFile {
-            path: std::mem::take(&mut self.path),
-            input,
-            path_rank: row.get_named_property("pathRank")?,
-        }));
-        Ok(1)
-    }
-
-    fn place(&mut self, input: u64) -> Result<u32> {
-        let file = usize::try_from(input)
-            .ok()
-            .and_then(|input| self.accepted.get_mut(input))
-            .and_then(Option::take)
-            .ok_or_else(|| native_error("invalid source position"))?;
-        self.ordered.push(file);
+        if at > self.ordered.len() {
+            return Err(native_error("invalid source position"));
+        }
+        self.ordered.insert(
+            at,
+            SourceFile {
+                path: std::mem::take(&mut self.path),
+                input,
+                path_rank: row.get_named_property("pathRank")?,
+            },
+        );
         Ok(1)
     }
 }
@@ -198,18 +190,11 @@ unsafe extern "C" fn measure(context: usize) -> u64 {
     step(&mut context.error, REFUSED_LENGTH, || provider.measure())
 }
 
-unsafe extern "C" fn accept(context: usize, kind: u32) -> u32 {
+unsafe extern "C" fn accept(context: usize, kind: u32, at: usize) -> u32 {
     // SAFETY: same loan as load.
     let context = unsafe { &mut *(context as *mut Context<Intake<'_>>) };
     let provider = &mut context.provider;
-    step(&mut context.error, REFUSED, || provider.accept(kind))
-}
-
-unsafe extern "C" fn place(context: usize, input: u64) -> u32 {
-    // SAFETY: same loan as load.
-    let context = unsafe { &mut *(context as *mut Context<Intake<'_>>) };
-    let provider = &mut context.provider;
-    step(&mut context.error, REFUSED, || provider.place(input))
+    step(&mut context.error, REFUSED, || provider.accept(kind, at))
 }
 
 pub(crate) fn source_files(
@@ -225,7 +210,6 @@ pub(crate) fn source_files(
             row: None,
             path: String::new(),
             text: None,
-            accepted: Vec::new(),
             ordered: Vec::new(),
         },
         error: None,
@@ -241,7 +225,6 @@ pub(crate) fn source_files(
             load as *const () as usize,
             measure as *const () as usize,
             accept as *const () as usize,
-            place as *const () as usize,
         )
     };
     if let Some(error) = context.error {
@@ -256,78 +239,57 @@ pub(crate) fn source_files(
     }
 }
 
+fn span(text: &str) -> [usize; 2] {
+    [text.as_ptr() as usize, text.len()]
+}
+
+#[repr(C)]
+struct CaptureInput {
+    input: Input,
+    path: [usize; 2],
+    payload: [usize; 2],
+    language: [usize; 2],
+}
+
+#[repr(C)]
+struct Identity {
+    path: [usize; 2],
+    occurrence: [usize; 2],
+    content: [usize; 2],
+    language: [usize; 2],
+    present: bool,
+}
+
+impl From<&PreparedFile> for Identity {
+    fn from(row: &PreparedFile) -> Self {
+        let file = &row.file;
+        Self {
+            path: span(&file.logical_path),
+            occurrence: span(file.file_occurrence_id.as_str()),
+            content: span(file.content_digest.as_str()),
+            language: span(file.language.as_ref().map_or("", LanguageId::as_str)),
+            present: file.disposition == SnapshotFileDispositionV1::Present,
+        }
+    }
+}
+
 struct Capturing<'a> {
-    files: Vec<Option<SourceFile>>,
+    files: Zip<vec::IntoIter<SourceFile>, vec::IntoIter<Option<&'a LanguageId>>>,
     previous: &'a [PreparedFile],
     repository: &'a RepositoryId,
-    registry: StaticLanguageRegistry,
     control: &'a Control,
-    // Blood reads the name by address between describe and materialize.
-    language: Option<LanguageId>,
     pending: Option<PreparedFile>,
     prepared: Roster,
     not_read: Vec<NotRead>,
 }
 
 impl Capturing<'_> {
-    fn compare(&self, field: u32, file: usize, prior: usize) -> Result<u32> {
-        let prior = self
-            .previous
-            .get(prior)
-            .ok_or_else(|| native_error("invalid prior file"))?;
-        let equality = |equal| if equal { 2 } else { 1 };
-        match field {
-            1 | 2 => {
-                let file = self
-                    .files
-                    .get(file)
-                    .and_then(Option::as_ref)
-                    .ok_or_else(|| native_error("invalid source file"))?;
-                match (field, &file.input) {
-                    (1, _) => Ok(path_side(&file.path, prior.file.logical_path.as_str())),
-                    (_, SourceInput::Retained(digest)) => Ok(equality(prior.digest == *digest)),
-                    _ => Err(native_error("source file has no retained digest")),
-                }
-            }
-            3 => {
-                let pending = self
-                    .pending
-                    .as_ref()
-                    .ok_or_else(|| native_error("missing prepared file"))?;
-                Ok(equality(prior.file == pending.file))
-            }
-            _ => Err(native_error("invalid source comparison")),
-        }
-    }
-
-    fn describe(&mut self, file: usize) -> Result<Option<[u64; 4]>> {
-        let (path, source) = match self.files.get(file) {
-            Some(Some(SourceFile {
-                path,
-                input: SourceInput::Read(source),
-                ..
-            })) => (path, source),
-            _ => return Err(native_error("invalid source file")),
-        };
-        self.language = registered_language(path, &self.registry);
-        Ok(self.language.as_ref().map(|language| {
-            let language = language.as_str();
-            [
-                language.as_ptr() as u64,
-                language.len() as u64,
-                source.as_ptr() as u64,
-                source.len() as u64,
-            ]
-        }))
-    }
-
-    fn materialize(&mut self, kind: u32, file: usize, prior: usize, rank: u32) -> Result<u32> {
-        let SourceFile { path, input, .. } = self
+    fn materialize(&mut self, kind: u32, prior: usize, rank: u32) -> Result<Option<Identity>> {
+        let (SourceFile { path, input, .. }, language) = self
             .files
-            .get_mut(file)
-            .and_then(Option::take)
+            .next()
             .ok_or_else(|| native_error("invalid source file"))?;
-        let row = match (kind, input, self.language.take()) {
+        self.pending = match (kind, input, language) {
             (OVERSIZED, SourceInput::TooLarge, None) => {
                 self.not_read.push(NotRead {
                     path,
@@ -343,7 +305,7 @@ impl Capturing<'_> {
                 source,
                 rank,
                 self.repository,
-                language,
+                language.clone(),
                 Arc::default(),
             )?),
             (IMPORTS, SourceInput::Read(source), Some(language)) => {
@@ -355,7 +317,7 @@ impl Capturing<'_> {
                         source,
                         rank,
                         self.repository,
-                        language,
+                        language.clone(),
                         statements.into(),
                     )?),
                     Err(reason) => {
@@ -376,8 +338,7 @@ impl Capturing<'_> {
             }
             _ => return Err(native_error("invalid source kind")),
         };
-        self.pending = row;
-        Ok(if self.pending.is_some() { 1 } else { 2 })
+        Ok(self.pending.as_ref().map(Identity::from))
     }
 
     fn commit(&mut self, identical: bool) -> Result<u32> {
@@ -399,44 +360,28 @@ unsafe extern "C" fn check(context: usize) -> u32 {
     })
 }
 
-unsafe extern "C" fn compare(context: usize, field: u32, file: usize, prior: usize) -> u32 {
-    // SAFETY: same loan as check.
-    let context = unsafe { &mut *(context as *mut Context<Capturing<'_>>) };
-    let provider = &context.provider;
-    step(&mut context.error, REFUSED, || {
-        provider.compare(field, file, prior)
-    })
-}
-
-unsafe extern "C" fn describe(context: usize, file: usize, lent: *mut u64, len: usize) -> u32 {
-    // SAFETY: same loan as check.
-    let context = unsafe { &mut *(context as *mut Context<Capturing<'_>>) };
-    let provider = &mut context.provider;
-    step(&mut context.error, REFUSED, || {
-        if lent.is_null() || len != 4 {
-            return Err(native_error("invalid source text slot"));
-        }
-        let Some(text) = provider.describe(file)? else {
-            return Ok(1);
-        };
-        // SAFETY: Blood lends four exclusive words for the duration of the call.
-        unsafe { lent.cast::<[u64; 4]>().write(text) };
-        Ok(2)
-    })
-}
-
 unsafe extern "C" fn materialize(
     context: usize,
     kind: u32,
-    file: usize,
     prior: usize,
     rank: u32,
+    output: *mut Identity,
+    len: usize,
 ) -> u32 {
     // SAFETY: same loan as check.
     let context = unsafe { &mut *(context as *mut Context<Capturing<'_>>) };
     let provider = &mut context.provider;
     step(&mut context.error, REFUSED, || {
-        provider.materialize(kind, file, prior, rank)
+        if output.is_null() || len != 1 {
+            return Err(native_error("invalid source identity slot"));
+        }
+        let Some(identity) = provider.materialize(kind, prior, rank)? else {
+            return Ok(2);
+        };
+        // SAFETY: Blood lends one exclusive slot. The pending row owns its
+        // strings until Blood has compared the identity and calls commit.
+        unsafe { output.write(identity) };
+        Ok(1)
     })
 }
 
@@ -455,33 +400,51 @@ pub(super) fn prepare_sources(
     repository: &RepositoryId,
     control: &Control,
 ) -> Result<(Roster, Vec<NotRead>)> {
-    let inputs = files.iter().map(Input::from).collect::<Vec<_>>();
+    let prepared = Roster::new(files.len())?;
+    let registry = StaticLanguageRegistry::try_new().map_err(native_error)?;
     let previous = previous.map(Roster::rows).unwrap_or_default();
+    let prior = previous.iter().map(Identity::from).collect::<Vec<_>>();
+    let mut inputs = Vec::with_capacity(files.len());
+    let mut languages = Vec::with_capacity(files.len());
+    for file in &files {
+        control.checkpoint()?;
+        let (payload, language) = match &file.input {
+            SourceInput::Read(source) => {
+                (source.as_str(), registered_language(&file.path, &registry))
+            }
+            SourceInput::Retained(digest) => (digest.as_str(), None),
+            SourceInput::TooLarge => ("", None),
+        };
+        inputs.push(CaptureInput {
+            input: Input::from(file),
+            path: span(&file.path),
+            payload: span(payload),
+            language: span(language.map_or("", LanguageId::as_str)),
+        });
+        languages.push(language);
+    }
     let mut context = Context {
         provider: Capturing {
-            prepared: Roster::new(files.len())?,
-            files: files.into_iter().map(Some).collect(),
+            prepared,
+            files: files.into_iter().zip(languages),
             previous,
             repository,
-            registry: StaticLanguageRegistry::try_new().map_err(native_error)?,
             control,
-            language: None,
             pending: None,
             not_read: Vec::new(),
         },
         error: None,
     };
-    // SAFETY: inputs outlive the call, the callbacks match the declared ABI and
-    // neither they nor their context escape it.
+    // SAFETY: prior and registry live throughout the call. Blood finishes
+    // reading each input's string buffers before materialize consumes it.
     let status = unsafe {
         td_capture_sources(
             inputs.as_ptr(),
             inputs.len(),
-            previous.len(),
+            prior.as_ptr(),
+            prior.len(),
             ptr::from_mut(&mut context) as usize,
             check as *const () as usize,
-            compare as *const () as usize,
-            describe as *const () as usize,
             materialize as *const () as usize,
             commit as *const () as usize,
         )

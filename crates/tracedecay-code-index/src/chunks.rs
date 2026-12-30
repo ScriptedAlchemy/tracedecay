@@ -17,9 +17,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracedecay_code_extraction::ExtractionArtifactV1;
 use tracedecay_domain::{
-    BoundedChunkText, CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision,
-    CodeGenerationId, CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId,
-    CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, Edge, EdgeKind,
+    CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision, CodeGenerationId,
+    CodeSearchChunkId, CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, Edge, EdgeKind,
     ExactTechnicalTermKindV1, ExactTechnicalTermV1, FileIdentityDigest, FileOccurrenceId,
     LanguageDescriptorV1, NodeKind, RelationEdgeKindV1, RepositoryId, SourceSpan,
     SymbolIdentityDigest, SymbolOccurrenceId, ValidatedCodeFileV1, canonical_sha256,
@@ -506,23 +505,6 @@ impl DeterministicCodeChunker {
     fn file_identity(&self, logical_path: &str) -> Result<FileIdentityDigest, ChunkingFailureV1> {
         code_file_identity(self.repository.as_str(), logical_path)
     }
-
-    fn chunk_id(
-        &self,
-        file_identity: &FileIdentityDigest,
-        symbol_identity: Option<&SymbolIdentityDigest>,
-        grain: CodeSearchChunkGrainV1,
-        split_path: Vec<u32>,
-    ) -> Result<CodeSearchChunkId, ChunkingFailureV1> {
-        code_chunk_id(ChunkLogicalIdentityV1 {
-            repository: self.repository.clone(),
-            file_identity: file_identity.clone(),
-            symbol_identity: symbol_identity.cloned(),
-            grain,
-            split_path,
-            chunker_revision: self.chunker_revision.clone(),
-        })
-    }
 }
 
 /// The one authority for the logical chunk identity → chunk id binding.
@@ -633,6 +615,7 @@ pub(crate) fn snap_down(source: &str, mut offset: usize) -> usize {
 fn classify_chunk_text(
     text: &str,
     base_offset: u64,
+    whole_symbol: Option<ExactTechnicalTermV1>,
 ) -> Result<(Vec<ExactTechnicalTermV1>, Vec<String>), ChunkingFailureV1> {
     let mut terms = Vec::new();
     let mut seen_terms = BTreeSet::new();
@@ -653,6 +636,7 @@ fn classify_chunk_text(
         }
     }
     error_terms::mint_terms(text, base_offset, &mut terms, &mut seen_terms)?;
+    terms.extend(whole_symbol);
     terms.sort_by(|left, right| {
         (
             left.span().start_byte,
@@ -691,42 +675,6 @@ fn mint_exact_term(
     {
         terms.push(term);
     }
-}
-
-fn symbol_name_span(source: &str, symbol: &SymbolRow) -> Option<SourceSpan> {
-    if symbol.name.is_empty() {
-        return None;
-    }
-    let start = usize::try_from(symbol.span.start_byte).ok()?;
-    let end = usize::try_from(symbol.span.end_byte).ok()?;
-    let body = source.get(start..end)?;
-    let is_identifier = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    body.match_indices(&symbol.name)
-        .find_map(|(relative, name)| {
-            let before = relative
-                .checked_sub(1)
-                .and_then(|index| body.as_bytes().get(index))
-                .copied();
-            let after = body.as_bytes().get(relative + name.len()).copied();
-            if before.is_some_and(is_identifier) || after.is_some_and(is_identifier) {
-                return None;
-            }
-            Some(SourceSpan {
-                start_byte: symbol.span.start_byte + relative as u64,
-                end_byte: symbol.span.start_byte + (relative + name.len()) as u64,
-            })
-        })
-}
-
-/// One not-yet-identified chunk: everything except the ids, digest and
-/// ordinal, which are assigned during canonical materialization.
-struct PendingChunk {
-    grain: CodeSearchChunkGrainV1,
-    symbol: Option<usize>,
-    /// The planned piece whose ID this chunk records as its parent.
-    parent: Option<usize>,
-    split_path: Vec<u32>,
-    span: SourceSpan,
 }
 
 impl DeterministicCodeChunker {
@@ -842,23 +790,22 @@ impl DeterministicCodeChunker {
                 )
             }
         }?;
-        let (chunks, published) = {
+        let plan::Materialized {
+            chunk_ids,
+            chunks,
+            symbols,
+        } = {
             let _span = tracedecay_domain::telemetry::span("code_index.chunk.build");
-            {
-                self.build_chunks(
-                    source,
-                    &offsets,
-                    batch,
-                    descriptor,
-                    &file_identity,
-                    &symbol_rows,
-                    cancellation,
-                )
+            plan::File {
+                chunker: self,
+                source,
+                batch,
+                descriptor,
+                file_identity: &file_identity,
+                rows: &symbol_rows,
+                cancellation,
             }
-        }?;
-        let symbols = {
-            let _span = tracedecay_domain::telemetry::span("code_index.chunk.lineage");
-            self.lineage_symbols(source, &file_identity, &symbol_rows, &published)
+            .materialize(&offsets)
         }?;
         let file_resolution::FileGraph {
             edges,
@@ -899,13 +846,10 @@ impl DeterministicCodeChunker {
             file_occurrence_id: file.file.file_occurrence_id.clone(),
             content_digest: file.file.content_digest.clone(),
             eligibility,
-            chunk_ids: chunks.iter().map(|chunk| chunk.id.clone()).collect(),
+            chunk_ids,
         };
         CodeFileIndexArtifactsV1::from_parser_artifact(
-            CodeFileChunksV1 {
-                document,
-                chunks: chunks.into_iter().map(Arc::new).collect(),
-            },
+            CodeFileChunksV1 { document, chunks },
             symbols,
             edges,
             edge_abstentions,
@@ -917,193 +861,74 @@ impl DeterministicCodeChunker {
             batch,
         )
     }
+}
 
-    fn lineage_symbols(
+impl SymbolRow {
+    fn lineage_record(
         &self,
         source: &str,
         file_identity: &FileIdentityDigest,
-        rows: &[SymbolRow],
-        published: &[SourceSpan],
-    ) -> Result<Vec<LineageSymbolRecordV1>, ChunkingFailureV1> {
-        let mut symbols = Vec::with_capacity(rows.len());
-        for (ordinal, row) in rows.iter().enumerate() {
-            let span = published
-                .get(ordinal)
-                .filter(|span| !span.is_empty())
-                .ok_or_else(|| {
-                    ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::NonCanonicalCauseV1::new(
-                        crate::noncanonical::NonCanonicalReasonCodeV1::SymbolMissingPublishedSpan,
-                    )
-                    .with(
-                        crate::noncanonical::NonCanonicalDetailKeyV1::QualifiedName,
-                        row.qualified_name.clone(),
-                    ),
+        span: SourceSpan,
+    ) -> Result<LineageSymbolRecordV1, ChunkingFailureV1> {
+        if span.is_empty() {
+            return Err(ChunkingFailureV1::NonCanonicalIdentity(
+                crate::noncanonical::NonCanonicalCauseV1::new(
+                    crate::noncanonical::NonCanonicalReasonCodeV1::SymbolMissingPublishedSpan,
                 )
-                })?;
-            let start = usize::try_from(span.start_byte).map_err(|error| {
-                ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::NonCanonicalCauseV1::new(
-                        crate::noncanonical::NonCanonicalReasonCodeV1::SymbolStartHostFit,
-                    )
-                    .with(
-                        crate::noncanonical::NonCanonicalDetailKeyV1::Error,
-                        error.to_string(),
-                    ),
-                )
-            })?;
-            let end = usize::try_from(span.end_byte).map_err(|error| {
-                ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::NonCanonicalCauseV1::new(
-                        crate::noncanonical::NonCanonicalReasonCodeV1::SymbolEndHostFit,
-                    )
-                    .with(
-                        crate::noncanonical::NonCanonicalDetailKeyV1::Error,
-                        error.to_string(),
-                    ),
-                )
-            })?;
-            let text = source.get(start..end).ok_or_else(|| {
-                ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::NonCanonicalCauseV1::new(
-                        crate::noncanonical::NonCanonicalReasonCodeV1::SymbolSpanNotUtf8,
-                    ),
-                )
-            })?;
-            symbols.push(LineageSymbolRecordV1 {
-                occurrence: row.occurrence.clone(),
-                identity: row.identity.clone(),
-                qualified_name: row.qualified_name.clone(),
-                simple_name: row.name.clone(),
-                kind: row.kind.clone(),
-                visibility: row.visibility.clone(),
-                branches: row.branches,
-                loops: row.loops,
-                max_nesting: row.max_nesting,
-                complexity_analysis: row.complexity_analysis,
-                line_span: row.line_span,
-                start_line: row.start_line,
-                signature: row.signature.clone(),
-                docstring: row.docstring.clone(),
-                is_async: row.is_async,
-                derives: row.derives.clone(),
-                skip_test_coverage: row.skip_test_coverage,
-                file_identity: file_identity.clone(),
-                content_digest: content_digest(text.as_bytes()),
-            });
+                .with(
+                    crate::noncanonical::NonCanonicalDetailKeyV1::QualifiedName,
+                    self.qualified_name.clone(),
+                ),
+            ));
         }
-        symbols.sort_by(|left, right| left.occurrence.cmp(&right.occurrence));
-        Ok(symbols)
-    }
-
-    /// Build, identify, and canonically order every chunk for the file, with
-    /// the span each symbol row publishes.
-    #[allow(clippy::too_many_arguments)]
-    fn build_chunks(
-        &self,
-        source: &str,
-        lines: &[u64],
-        batch: &ExtractionBatchV1,
-        descriptor: &LanguageDescriptorV1,
-        file_identity: &FileIdentityDigest,
-        symbols: &[SymbolRow],
-        cancellation: &dyn ExtractionCancellation,
-    ) -> Result<(Vec<CodeSearchChunkV1>, Vec<SourceSpan>), ChunkingFailureV1> {
-        let plan::ChunkPlan {
-            mut pieces,
-            published,
-        } = {
-            let _span = tracedecay_domain::telemetry::span("code_index.chunk.plan");
-            plan::plan(
-                source,
-                lines,
-                symbols,
-                descriptor.stable_member_spans,
-                cancellation,
-            )?
-        };
-
-        // Canonical materialization: identify, order, and number.
-        let _span = tracedecay_domain::telemetry::span("code_index.chunk.identify");
-        let mut ids = Vec::with_capacity(pieces.len());
-        for (index, piece) in pieces.iter_mut().enumerate() {
-            if index.is_multiple_of(64) && cancellation.is_cancelled() {
-                return Err(ChunkingFailureV1::Cancelled);
-            }
-            ids.push(self.chunk_id(
-                file_identity,
-                piece.symbol.map(|symbol| &symbols[symbol].identity),
-                piece.grain,
-                std::mem::take(&mut piece.split_path),
-            )?);
-        }
-        let order = plan::canonical_order(&pieces, &ids, cancellation)?;
-        let mut pieces = pieces.into_iter().map(Some).collect::<Vec<_>>();
-        let mut chunks = Vec::with_capacity(order.len());
-        for (ordinal, slot) in order.into_iter().enumerate() {
-            if ordinal.is_multiple_of(64) && cancellation.is_cancelled() {
-                return Err(ChunkingFailureV1::Cancelled);
-            }
-            // Taking each piece refuses an order that repeats or invents one.
-            let piece = pieces
-                .get_mut(slot)
-                .and_then(Option::take)
-                .ok_or_else(|| ChunkingFailureV1::Contract("invalid Blood chunk order".into()))?;
-            let text = &source[piece.span.start_byte as usize..piece.span.end_byte as usize];
-            let symbol = piece.symbol.map(|symbol| &symbols[symbol]);
-            let (mut exact_terms, subtokens) = classify_chunk_text(text, piece.span.start_byte)?;
-            if let Some(symbol) = symbol
-                && let Some(span) = symbol_name_span(source, symbol)
-                && span.start_byte >= piece.span.start_byte
-                && span.end_byte <= piece.span.end_byte
-                && let Ok(term) = ExactTechnicalTermV1::untrusted_whole_symbol_candidate(
-                    source.as_bytes()[span.start_byte as usize..span.end_byte as usize].to_vec(),
-                    span,
-                    symbol.occurrence.clone(),
+        let start = usize::try_from(span.start_byte).map_err(|error| {
+            ChunkingFailureV1::NonCanonicalIdentity(
+                crate::noncanonical::NonCanonicalCauseV1::new(
+                    crate::noncanonical::NonCanonicalReasonCodeV1::SymbolStartHostFit,
                 )
-            {
-                exact_terms.push(term);
-                exact_terms.sort_by(|left, right| {
-                    (
-                        left.span().start_byte,
-                        left.span().end_byte,
-                        left.kind(),
-                        left.canonical_bytes(),
-                        left.original_bytes(),
-                    )
-                        .cmp(&(
-                            right.span().start_byte,
-                            right.span().end_byte,
-                            right.kind(),
-                            right.canonical_bytes(),
-                            right.original_bytes(),
-                        ))
-                });
-            }
-            chunks.push(CodeSearchChunkV1 {
-                id: ids[slot].clone(),
-                anchor: CodeSearchChunkAnchorV1 {
-                    generation_id: self.generation_id.clone(),
-                    file_occurrence_id: batch.file_occurrence_id.clone(),
-                    symbol_occurrence_id: symbol.map(|symbol| symbol.occurrence.clone()),
-                    parent_chunk_id: piece.parent.map(|parent| ids[parent].clone()),
-                    source_span: piece.span,
-                    grain: piece.grain,
-                    ordinal: ordinal as u32,
-                },
-                content_digest: content_digest(text.as_bytes()),
-                language_descriptor_revision: descriptor.descriptor_revision.clone(),
-                chunker_revision: self.chunker_revision.clone(),
-                exact_terms,
-                subtokens,
-                text: BoundedChunkText::new(text).map_err(|error| {
-                    ChunkingFailureV1::NonCanonicalIdentity(
-                        crate::noncanonical::noncanonical_from_domain(error),
-                    )
-                })?,
-            });
-        }
-        Ok((chunks, published))
+                .with(
+                    crate::noncanonical::NonCanonicalDetailKeyV1::Error,
+                    error.to_string(),
+                ),
+            )
+        })?;
+        let end = usize::try_from(span.end_byte).map_err(|error| {
+            ChunkingFailureV1::NonCanonicalIdentity(
+                crate::noncanonical::NonCanonicalCauseV1::new(
+                    crate::noncanonical::NonCanonicalReasonCodeV1::SymbolEndHostFit,
+                )
+                .with(
+                    crate::noncanonical::NonCanonicalDetailKeyV1::Error,
+                    error.to_string(),
+                ),
+            )
+        })?;
+        let text = source.get(start..end).ok_or_else(|| {
+            ChunkingFailureV1::NonCanonicalIdentity(crate::noncanonical::NonCanonicalCauseV1::new(
+                crate::noncanonical::NonCanonicalReasonCodeV1::SymbolSpanNotUtf8,
+            ))
+        })?;
+        Ok(LineageSymbolRecordV1 {
+            occurrence: self.occurrence.clone(),
+            identity: self.identity.clone(),
+            qualified_name: self.qualified_name.clone(),
+            simple_name: self.name.clone(),
+            kind: self.kind.clone(),
+            visibility: self.visibility.clone(),
+            branches: self.branches,
+            loops: self.loops,
+            max_nesting: self.max_nesting,
+            complexity_analysis: self.complexity_analysis,
+            line_span: self.line_span,
+            start_line: self.start_line,
+            signature: self.signature.clone(),
+            docstring: self.docstring.clone(),
+            is_async: self.is_async,
+            derives: self.derives.clone(),
+            skip_test_coverage: self.skip_test_coverage,
+            file_identity: file_identity.clone(),
+            content_digest: content_digest(text.as_bytes()),
+        })
     }
 }
 
@@ -1204,12 +1029,11 @@ mod tests {
     };
     use tracedecay_process_resources::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1;
 
-    use crate::extract::{
-        ExtractionCancellation, LanguageExtractor as CanonicalLanguageExtractor, NeverCancelled,
-        TreeSitterExtractor,
-    };
+    use crate::extract::fixture::ExtractionFixture;
+    use crate::extract::{ExtractionCancellation, NeverCancelled};
     use crate::intake::{CodeIndexIntake, SnapshotCodeIntake};
     use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
+    use crate::production::UninterruptibleCodeIndexControlV1;
 
     fn span_is_whitespace_only(source: &str, span: SourceSpan) -> bool {
         source[span.start_byte as usize..span.end_byte as usize]
@@ -1479,8 +1303,9 @@ mod tests {
     }
 
     fn extract_rust(file: &BoundCodeFileV1) -> ExtractedCodeFileV1 {
-        TreeSitterExtractor::new()
-            .extract(file, &rust_descriptor(), &NeverCancelled)
+        ExtractionFixture::new()
+            .unwrap()
+            .parse(file, &rust_descriptor(), &UninterruptibleCodeIndexControlV1)
             .expect("fixture extraction")
     }
 
@@ -1493,6 +1318,37 @@ mod tests {
             &rust_descriptor(),
             &NeverCancelled,
         )
+    }
+
+    #[test]
+    fn binding_and_reordering_imports_preserve_parser_authority_but_a_rename_does_not() {
+        let file = validated_file("src/lib.rs", b"use std::io::Write;\nuse std::fmt::Debug;\n");
+        let extraction = extract_rust(&file);
+        let (mut artifacts, _) = chunker()
+            .index_file_with_authority_from_extraction(
+                &file,
+                &extraction,
+                &rust_descriptor(),
+                &NeverCancelled,
+            )
+            .unwrap();
+        assert_eq!(artifacts.imports.len(), 2);
+        let mut rows = extraction.parse_artifact().imports.clone();
+        rows.sort();
+        assert_eq!(
+            extraction.batch().parser_import_rows_digest,
+            canonical_sha256(&("tracedecay.code-index-parser-import-rows.v1", rows)).unwrap()
+        );
+        artifacts.imports.reverse();
+        artifacts
+            .validate_generation_import_authority(extraction.batch())
+            .unwrap();
+        artifacts.imports[0].local_name = Some("other".to_owned());
+        assert!(matches!(
+            artifacts.validate_generation_import_authority(extraction.batch()),
+            Err(ChunkingFailureV1::NonCanonicalIdentity(cause))
+                if cause.reason_code() == crate::noncanonical::NonCanonicalReasonCodeV1::ImportAuthorityMismatch
+        ));
     }
 
     fn rust_descriptor() -> tracedecay_domain::LanguageDescriptorV1 {
@@ -2262,6 +2118,7 @@ mod tests {
         let (terms, subtokens) = classify_chunk_text(
             "std::collections::HashMap src/main.rs --release tracedecay.data.dir E0308 pub fn alpha() {} betaValue",
             0,
+            None,
         )
         .expect("error-term classification");
         let kinds: BTreeSet<ExactTechnicalTermKindV1> =
@@ -2312,6 +2169,7 @@ mod tests {
         let again = classify_chunk_text(
             "std::collections::HashMap src/main.rs --release tracedecay.data.dir E0308 pub fn alpha() {} betaValue",
             0,
+            None,
         )
         .expect("error-term classification");
         assert_eq!(terms, again.0);
@@ -2326,7 +2184,8 @@ mod tests {
             compiler error:   \r\n\
             panic: exploded";
         let base_offset = 5_000;
-        let (terms, _) = classify_chunk_text(text, base_offset).expect("error-term classification");
+        let (terms, _) =
+            classify_chunk_text(text, base_offset, None).expect("error-term classification");
         let contextual = terms
             .iter()
             .filter(|term| {
@@ -2365,6 +2224,7 @@ mod tests {
              fn\nnewline_fake\n\
              fn;;;punctuation_fake\n",
             0,
+            None,
         )
         .expect("error-term classification");
 
@@ -2965,46 +2825,59 @@ pub fn real_symbol() {}
         }
     }
 
-    /// Every checkpoint, before and during the native sort, has to report the
-    /// typed cancellation rather than a partial order.
     #[test]
-    fn canonical_order_is_cancellable_at_every_checkpoint() {
-        const PIECES: usize = 3_000;
-        let pieces = (0..PIECES)
-            .map(|_| PendingChunk {
-                grain: CodeSearchChunkGrainV1::SymbolBody,
-                symbol: Some(0),
-                parent: None,
-                split_path: Vec::new(),
-                span: SourceSpan {
-                    start_byte: 0,
-                    end_byte: 1,
-                },
-            })
-            .collect::<Vec<_>>();
-        let ids = (0..PIECES)
-            .rev()
-            .map(|index| {
-                CodeSearchChunkId::new(format!("chunk.v1.{index:05}")).expect("valid chunk ID")
-            })
-            .collect::<Vec<_>>();
-        let order = |limit: usize| {
+    fn equal_spans_order_by_grain_then_id_and_cancellation_discards_the_file() {
+        let source = "fn a() {}";
+        let file = validated_file("src/lib.rs", source.as_bytes());
+        let extraction = extract_rust(&file);
+        let span = SourceSpan {
+            start_byte: 0,
+            end_byte: source.len() as u64,
+        };
+        let rows = [
+            fixture_function_row(source, "b", "occ.b", "b", 'b', span),
+            fixture_function_row(source, "a", "occ.a", "a", 'a', span),
+        ];
+        let run = |limit: usize| {
             let control = StopAfter(std::cell::Cell::new(limit));
-            let result = plan::canonical_order(&pieces, &ids, &control);
+            let result = plan::File {
+                chunker: &chunker(),
+                source,
+                batch: extraction.batch(),
+                descriptor: &rust_descriptor(),
+                file_identity: &code_file_identity("repo.fixture", "src/lib.rs").unwrap(),
+                rows: &rows,
+                cancellation: &control,
+            }
+            .materialize(&[0]);
             (result, limit - control.0.get())
         };
-        let (finished, asked) = order(usize::MAX);
-        assert_eq!(
-            finished.expect("an uncancelled order finishes"),
-            (0..PIECES).rev().collect::<Vec<_>>(),
-            "equal spans and grains order by ID"
-        );
+        let (finished, asked) = run(usize::MAX);
+        let output = finished.unwrap();
+        assert_eq!(output.symbols[0].occurrence, rows[1].occurrence);
+        assert_eq!(output.symbols[1].occurrence, rows[0].occurrence);
+        assert_eq!(output.chunks.len(), 4);
+        for (ordinal, chunk) in output.chunks.iter().enumerate() {
+            assert_eq!(chunk.anchor.ordinal as usize, ordinal);
+            assert_eq!(chunk.id, output.chunk_ids[ordinal]);
+            assert_eq!(chunk.anchor.source_span, span);
+            if ordinal < 2 {
+                assert_eq!(chunk.anchor.grain, CodeSearchChunkGrainV1::SymbolSignature);
+                let body = output.chunks[2..]
+                    .iter()
+                    .find(|body| {
+                        body.anchor.symbol_occurrence_id == chunk.anchor.symbol_occurrence_id
+                    })
+                    .unwrap();
+                assert_eq!(chunk.anchor.parent_chunk_id.as_ref(), Some(&body.id));
+            } else {
+                assert_eq!(chunk.anchor.grain, CodeSearchChunkGrainV1::SymbolBody);
+            }
+        }
+        assert!(output.chunk_ids[0] < output.chunk_ids[1]);
+        assert!(output.chunk_ids[2] < output.chunk_ids[3]);
         for limit in 0..asked {
-            assert_eq!(
-                order(limit).0,
-                Err(ChunkingFailureV1::Cancelled),
-                "checkpoint {limit} of {asked}"
-            );
+            assert_eq!(run(limit).0.err(), Some(ChunkingFailureV1::Cancelled));
         }
     }
 
@@ -3123,8 +2996,9 @@ pub fn real_symbol() {}
             .descriptor(&id::<LanguageId>(language))
             .expect("descriptor")
             .clone();
-        let extraction = TreeSitterExtractor::new()
-            .extract(&file, &descriptor, &NeverCancelled)
+        let extraction = ExtractionFixture::new()
+            .unwrap()
+            .parse(&file, &descriptor, &UninterruptibleCodeIndexControlV1)
             .expect("fixture extraction");
         chunker()
             .index_file_with_authority_from_extraction(

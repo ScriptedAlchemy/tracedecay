@@ -15,8 +15,7 @@ use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::is_test_marker;
 use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexFileOutlineV1,
-    CodeIndexGenerationScopeV1, CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1,
-    CodeIndexRepositoryParseIdentityV1,
+    CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
 };
 use tracedecay_domain::{
     ChunkerRevision, CodeSnapshotV1, CommitId, ProjectionKeyV1, ProjectionKindV1,
@@ -336,40 +335,21 @@ pub(crate) fn build_generation(
         control,
     )?;
     let config = production_config(scope)?;
-    let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
     let owner = CodeIndexProductionOwnerV1::new(config).map_err(native_error)?;
-    let previous_index = match previous.and_then(|prior| prior.sealed.as_index()) {
-        Some(index)
-            if owner
-                .can_reuse(&index.sealed, &generation_scope)
-                .map_err(production_error)? =>
-        {
-            Some(index)
-        }
-        _ => None,
-    };
     control.checkpoint()?;
-    let mut snapshot = Some(snapshot);
-    let assembled = match assembly::build(
-        &owner,
-        previous_index,
-        &mut snapshot,
-        &mut prepared,
-        scope,
-        memory,
-        control,
-    )? {
-        None => {
-            return unread_generation(
-                snapshot
-                    .as_ref()
-                    .ok_or_else(|| native_error("missing unread snapshot"))?,
-                prepared,
-                &not_read,
-            );
-        }
-        Some(value) => value,
-    };
+    if !prepared.readable() {
+        return unread_generation(&snapshot, prepared, &not_read);
+    }
+    let plan = owner
+        .prepare_build(
+            build_request(snapshot, Vec::new(), memory)?,
+            previous
+                .and_then(|prior| prior.sealed.as_index())
+                .map(|index| &index.sealed),
+            control,
+        )
+        .map_err(production_error)?;
+    let assembled = assembly::build(plan, &mut prepared, scope, memory, control)?;
     let index = assembled
         .as_index()
         .ok_or_else(|| native_error("missing sealed index"))?;

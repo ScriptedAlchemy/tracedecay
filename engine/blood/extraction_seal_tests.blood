@@ -1,0 +1,75 @@
+namespace engine
+
+priv const TEST_IMPORT_DOMAIN: str = "tracedecay.code-index-parser-import-rows.v1"
+
+priv fn collect_seal(mut out: std.bytes.Bytes, data: [u8], spans: [SealSpan]) {
+    if spans.len() == 0 { out.push_bytes(data) }
+    for span in spans { out.push_bytes(data[span.start..span.end]) }
+}
+
+priv fn fixture_arrays(input: str) -> Vec<SealArray> fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(input)
+    let arrays = Vec.new<SealArray>()
+    loop {
+        let .Some(field) = cursor.next_field()? else { break }
+        let bytes = field.value.raw()?
+        if bytes[0] != '[' { continue }
+        let rows = field.value
+        let count = 0u64
+        loop {
+            let .Some(_) = rows.next_elem()? else { break }
+            count += 1
+        }
+        arrays.push(SealArray { start: cursor.offset() - bytes.len(), end: cursor.offset(), count })
+    }
+    arrays
+}
+
+test "extraction orders selected fields and preserves escaped text and import order" {
+    let input = r#"{"edges":[{"target":"z"},{"target":"a"}],"imports":[{"name":"z"},{"name":"a"}],"nodes":[{"unsafe_blocks":10,"updated_at":0,"visibility":"public"},{"unsafe_blocks":1,"updated_at":9,"visibility":"public"},{"unsafe_blocks":1,"updated_at":99,"visibility":"private"}],"schema_evidence":{"updated_at":1},"unresolved_refs":[{"argument_count":2,"column":4,"reference_name":"x\"y","unmodeled_import":"block_glob"},{"column":1,"reference_name":"é"}]}"#
+    let rows = std.bytes.Bytes.new()
+    let imports = std.bytes.Bytes.new()
+    let arrays = fixture_arrays(input) ?? []
+    let result = seal_extraction(input, arrays, TEST_IMPORT_DOMAIN, { parser, data, spans =>
+        if parser { collect_seal(mut imports, data, spans) }
+        else { collect_seal(mut rows, data, spans) }
+        1
+    }) ?? 0
+    assert result == 1
+    let expected = r#"{"edges":[{"target":"a"},{"target":"z"}],"imports":[{"name":"z"},{"name":"a"}],"nodes":[{"unsafe_blocks":1,"visibility":"private"},{"unsafe_blocks":1,"visibility":"public"},{"unsafe_blocks":10,"visibility":"public"}],"schema_evidence":{"updated_at":1},"unresolved_refs":[{"column":1,"reference_name":"é"},{"column":4,"reference_name":"x\"y"}]}"#
+    assert std.bytes.eq(rows.view_of(), expected)
+    assert std.bytes.eq(imports.view_of(), r#"["tracedecay.code-index-parser-import-rows.v1",[{"name":"z"},{"name":"a"}]]"#)
+}
+
+test "sealing refuses missing import authority and stops at cancellation" {
+    assert (seal_extraction("{}", [], "imports", { _parser, _data, _spans => 1 }) ?? 0) == 0
+    let stopped = false
+    let input = r#"{"edges":[],"imports":[],"nodes":[],"unresolved_refs":[]}"#
+    let arrays = fixture_arrays(input) ?? []
+    let result = seal_extraction(input, arrays, TEST_IMPORT_DOMAIN,
+        { parser, _data, _spans =>
+            assert !stopped
+            if parser { stopped = true; return 2 }
+            1
+        }) ?? 0
+    assert stopped && result == 2
+}
+
+test "a cancelled array scan emits no sorted rows or subsequent imports" {
+    let input = "{\"edges\":["
+    for i in 0..1024 {
+        if i > 0 { input.push(",") }
+        input.push("{\"line\":$i}")
+    }
+    input.push("],\"imports\":[],\"nodes\":[],\"unresolved_refs\":[]}")
+    let arrays = fixture_arrays(input) ?? []
+    let output = std.bytes.Bytes.new()
+    let result = seal_extraction(input, arrays, TEST_IMPORT_DOMAIN, { parser, data, spans =>
+        assert !parser
+        if data.len() == 0 { return 2 }
+        collect_seal(mut output, data, spans)
+        1
+    }) ?? 0
+    assert result == 2
+    assert std.bytes.eq(output.view_of(), "{\"edges\":")
+}

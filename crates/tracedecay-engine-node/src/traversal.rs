@@ -10,11 +10,12 @@ mod bridge;
 use napi::Result;
 use tracedecay_domain::CanonicalRelationEdgeV1;
 
-use crate::selector::{GenerationIndex, SelectionHost};
+use crate::declarations::QueryWindow;
+use crate::selector::{GenerationIndex, LineRange, SelectionHost, VISIT_LIMIT};
 use crate::{Control, blood, native_error};
 use bridge::{
-    Checkpoint, Cursor, GraphState, GraphView, ImportSource, Query, ReachCursor, SelectionWalk,
-    Visit, WalkInput,
+    Checkpoint, Cursor, GraphState, GraphView, ImportSource, Query, ReachCursor, ReachInput,
+    SelectionWalk, Visit,
 };
 
 // Blood's graph arrays use 64-bit words on every supported native target.
@@ -103,14 +104,6 @@ pub(crate) enum Report<'a> {
         attributed: &'a [u64],
         direct: bool,
     },
-}
-
-/// Which visits a reach report returns. `total` counts the seeds before any
-/// limit shortened their list.
-#[derive(Clone, Copy)]
-pub(crate) struct Reach {
-    pub accounting: bool,
-    pub total: usize,
 }
 
 /// The visits are valid only inside the synchronous completion callback.
@@ -326,27 +319,21 @@ impl Rows<'_, '_> {
     }
 
     /// Visit nodes breadth first and lend the visits to `run`.
-    pub(crate) fn with_walk<I, T>(
+    pub(crate) fn with_walk<T>(
         &mut self,
-        seeds: I,
+        window: &QueryWindow<'_>,
+        ranges: &[LineRange],
         depth: u32,
-        budget: usize,
-        reach: Reach,
+        accounting: bool,
         control: &Control,
         run: impl FnOnce(Walk<'_>) -> Result<T>,
-    ) -> Result<T>
-    where
-        I: IntoIterator<Item = Node>,
-        I::IntoIter: ExactSizeIterator,
-    {
-        let mut seeds = seeds.into_iter();
+    ) -> Result<T> {
         let graph = self.graph;
-        let input = WalkInput {
-            report: 1 + u32::from(reach.accounting),
+        let declarations = graph.index.declarations();
+        let input = ReachInput {
             depth,
-            budget,
-            seeds: seeds.len(),
-            argument: reach.total as u64,
+            budget: VISIT_LIMIT,
+            accounting,
             incoming: graph.state.incoming,
             dependencies: graph.state.dependencies,
         };
@@ -357,7 +344,6 @@ impl Rows<'_, '_> {
                 graph,
                 checkpoint: Checkpoint::new(control),
             },
-            seeds: &mut seeds,
             complete: &mut |walk| {
                 let consume = run
                     .take()
@@ -367,12 +353,18 @@ impl Rows<'_, '_> {
             },
         };
         let (_, _, anchors) = graph.index.graph_inputs();
+        let labels = graph.index.labels();
         let (selected, imports) = (graph.state.selected(), graph.state.imports());
         // SAFETY: the ID permutation is disjoint from the immutable evidence.
         // Only the synchronous completion callback borrows the walk output.
         let state = blood::checked(unsafe {
             bridge::td_walk(
                 &input,
+                window,
+                ranges.as_ptr(),
+                ranges.len(),
+                declarations.as_ptr(),
+                declarations.len(),
                 self.base,
                 self.offsets.as_ptr(),
                 self.offsets.len(),
@@ -386,10 +378,10 @@ impl Rows<'_, '_> {
                 imports.len(),
                 anchors.as_ptr(),
                 anchors.len(),
+                labels.as_ptr(),
+                labels.len(),
                 std::ptr::from_mut(&mut lent) as u64,
-                bridge::fill_seeds as *const () as u64,
                 bridge::describe as *const () as u64,
-                bridge::titles as *const () as u64,
                 bridge::check_walk as *const () as u64,
                 bridge::finish as *const () as u64,
             )
@@ -416,7 +408,6 @@ impl Rows<'_, '_> {
         storage: &mut [u64],
     ) -> Result<u32> {
         let graph = self.graph;
-        // Codes 1 and 2 belong to reach reports.
         let (report, argument, tests, direct): (_, _, &[u64], _) = match report {
             Report::Edges => (0, 0, &[], false),
             Report::Tests { attributed, direct } => (3, 0, attributed, direct),
@@ -437,6 +428,7 @@ impl Rows<'_, '_> {
             checkpoint: Checkpoint::new(control),
         };
         let (_, _, anchors) = graph.index.graph_inputs();
+        let labels = graph.index.labels();
         let (selected, imports) = (graph.state.selected(), graph.state.imports());
         // SAFETY: the ID permutation and the result storage are disjoint from
         // each other and from the immutable evidence. Every callback is serial
@@ -460,9 +452,10 @@ impl Rows<'_, '_> {
                 imports.len(),
                 anchors.as_ptr(),
                 anchors.len(),
+                labels.as_ptr(),
+                labels.len(),
                 std::ptr::from_mut(&mut cursor) as u64,
                 bridge::describe as *const () as u64,
-                bridge::titles as *const () as u64,
                 bridge::check_walk as *const () as u64,
                 storage.as_mut_ptr(),
                 storage.len(),

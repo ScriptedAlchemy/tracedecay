@@ -10,8 +10,6 @@ use std::collections::HashMap;
 mod item_extraction;
 mod typescript_extractor;
 
-pub(crate) mod common;
-pub mod complexity;
 pub mod depth;
 mod extraction_artifact;
 mod grammar_limits;

@@ -39,3 +39,16 @@ test "unknown profiles give no credit for recognized syntax or calls" {
     assert complexity_kind(30, "if_statement") == 0
     assert complexity_name(30, "Assert") == 0
 }
+
+test "empty source keeps branches and skips only name lookups" {
+    let counts = [0u32; 8]
+    let branch = complexity_kind(1, "if_expression")
+    let call = complexity_kind(1, "call_expression")
+    let invocation = complexity_kind(1, "macro_invocation")
+    assert !count_syntax(branch, [], mut counts)
+    assert !count_syntax(call, [], mut counts)
+    assert !count_syntax(invocation, [], mut counts)
+    assert counts[BRANCHES_SLOT] == 1 && counts[UNCHECKED_CALLS_SLOT] == 0 && counts[ASSERTIONS_SLOT] == 0
+    assert count_syntax(call, "v.unwrap()", mut counts)
+    assert count_syntax(invocation, "assert!(true)", mut counts)
+}

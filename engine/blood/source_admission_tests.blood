@@ -21,7 +21,7 @@ impl verify.Model<u64, u64> for SourceRosters {
 }
 
 // Decimal digits record the callbacks in order: 1 load, 2 measure, 3 new,
-// 4 oversized, 5 retained and 6 through 8 for the placed input.
+// 4 oversized, 5 retained and 6 through 8 for the insertion slot.
 @derive(Copy)
 priv struct SourceTrace {
     result: SourceAdmission
@@ -49,15 +49,12 @@ priv fn trace_sources(rows: [u64], fresh: u64, files: u64) -> SourceTrace {
             note_event(events, 2)
             rows[current.load(.Relaxed)] / 3
         },
-        { kind =>
+        { kind, at =>
             note_event(events, 2 + kind.to_u64())
+            note_event(events, 6 + at)
             true
         },
-        { a, b => a.address.cmp(b.address) },
-        { input =>
-            note_event(events, 6 + input)
-            true
-        })
+        { a, b => a.address.cmp(b.address) })
     SourceTrace { result, events: events.load(.Relaxed) }
 }
 
@@ -66,21 +63,25 @@ priv fn expected_sources(rows: [u64], fresh: u64) -> SourceTrace {
     let spent = 0u64
     for i in 0..rows.len() {
         events = events * 10 + 1
+        let at = 0u64
         for j in 0..i {
             if rows[j] % 3 == rows[i] % 3 { return SourceTrace { result: .Duplicate, events } }
+            if rows[j] % 3 < rows[i] % 3 { at += 1 }
         }
-        if i >= fresh { events = events * 10 + 5; continue }
-        events = events * 10 + 2
-        let bytes = rows[i] / 3
-        if bytes > 2 { events = events * 10 + 4; continue }
-        spent += bytes
-        if spent > 3 { return SourceTrace { result: .RosterLimit, events } }
-        events = events * 10 + 3
-    }
-    for path in 0..3 {
-        for i in 0..rows.len() {
-            if rows[i] % 3 == path { events = events * 10 + 6 + i }
+        if i >= fresh {
+            events = events * 10 + 5
+        } else {
+            events = events * 10 + 2
+            let bytes = rows[i] / 3
+            if bytes > 2 {
+                events = events * 10 + 4
+            } else {
+                spent += bytes
+                if spent > 3 { return SourceTrace { result: .RosterLimit, events } }
+                events = events * 10 + 3
+            }
         }
+        events = events * 10 + 6 + at
     }
     SourceTrace { result: .Complete, events }
 }
@@ -110,7 +111,7 @@ test "source admission matches direct duplicate, budget and order checks" {
 }
 
 test "a refused source callback ends admission before the next one" {
-    for stop in 0..8 {
+    for stop in 0..6 {
         let calls = Atomic.new(0u64)
         let result = admit_sources(1, 1, SourceLimits { files: 2, file: 2, roster: 3 },
             { reuse, _index, mut path =>
@@ -119,11 +120,10 @@ test "a refused source callback ends admission before the next one" {
                 calls.fetch_add(1, .Relaxed) != stop
             },
             { => if calls.fetch_add(1, .Relaxed) == stop { std.u64.MAX } else { 1 } },
-            { _kind => calls.fetch_add(1, .Relaxed) != stop },
-            { a, b => a.address.cmp(b.address) },
-            { _input => calls.fetch_add(1, .Relaxed) != stop })
-        if stop == 7 {
-            assert result == .Complete && calls.load(.Relaxed) == 7
+            { _kind, _at => calls.fetch_add(1, .Relaxed) != stop },
+            { a, b => a.address.cmp(b.address) })
+        if stop == 5 {
+            assert result == .Complete && calls.load(.Relaxed) == 5
         } else {
             assert result == .Refused && calls.load(.Relaxed) == stop + 1
         }
@@ -133,7 +133,7 @@ test "a refused source callback ends admission before the next one" {
 test "file counts and source charges cannot wrap past their limits" {
     let limits = SourceLimits { files: 2, file: 2, roster: 3 }
     assert admit_sources(1, std.u64.MAX, limits, { _reuse, _index, mut _path => false }, { => 0 },
-        { _kind => false }, { _a, _b => .Equal }, { _input => false }) == .FileLimit
+        { _kind, _at => false }, { _a, _b => .Equal }) == .FileLimit
     assert charge_source(3, 2, 2) == .Some(1) && charge_source(1, 2, 2) == .None
     assert charge_source(1, 3, 2) == .Some(1) && charge_source(0, 0, 2) == .Some(0)
     assert charge_source(std.u64.MAX, std.u64.MAX, std.u64.MAX) == .Some(0)
@@ -163,43 +163,38 @@ test "paths compare as unsigned bytes and a prefix sorts first" {
     }
 }
 
-// Three ordered paths. A file is absent, readable, unsupported, unparsable,
-// oversized or retained. Its prior record is absent, equal or different.
-@derive(Copy)
-priv struct SourceCaptures {}
-
-impl verify.Model<u64, u64> for SourceCaptures {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 { for input in 1..5833 { out.push(input) } }
-    }
-    fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if state != 0 && !correct_source_capture(state - 1) {
-            broken.push(verify.FailureId.invariant("source capture",
-                .Custom("reuse, omission, rank or outcome diverged")))
-        }
-    }
-}
-
 // Paths one and two carry an explicit rank. A retained third path has no
 // readable source, so reuse alone cannot make a roster admissible.
-priv fn correct_source_capture(code: u64) -> bool {
+priv fn correct_source_capture(code: u64) -> bool needs { std.Unsafe } {
+    let bytes = c"abcxytsximport"
+    let base = bytes.as_ptr()
+    let digest = ReportText { address: base + 3, length: 1 }
+    let changed = ReportText { address: base + 4, length: 1 }
+    let tsx = ReportText { address: base + 5, length: 3 }
+    let statement = ReportText { address: base + 8, length: 6 }
+    let empty = ReportText { address: base, length: 0 }
     let actions = [code % 6, (code / 18) % 6, (code / 324) % 6]
     let priors = [(code / 6) % 3, (code / 108) % 3, (code / 1944) % 3]
     let files = Vec.new<u64>()
-    let prior = Vec.new<u64>()
-    let inputs = Vec.new<SourceInput>()
+    let prior = Vec.new<BuildIdentity>()
+    let inputs = Vec.new<CaptureInput>()
     let expected = 0u64
     let outcome: CaptureResult = .Complete
     let unread = false
     let source = false
     for path in 0..3 {
-        if priors[path] != 0 { prior.push(path) }
+        let name = ReportText { address: base + path, length: 1 }
         let action = actions[path]
+        let language = if action == 2 { empty } else { tsx }
+        if priors[path] != 0 {
+            let content = if priors[path] == 1 { digest } else { changed }
+            prior.push(BuildIdentity { path: name, occurrence: name, content, language, present: action != 2 })
+        }
         if action == 0 { continue }
         let kind = if action == 5 { SOURCE_RETAINED } else if action == 4 { SOURCE_OVERSIZED } else { SOURCE_NEW }
-        inputs.push(SourceInput { kind, rank: 10 + path.to_u32(), ranked: path != 0 })
+        let input = SourceInput { kind, rank: 10 + path.to_u32(), ranked: path != 0 }
+        let payload = if action == 3 { statement } else { digest }
+        inputs.push(CaptureInput { input, path: name, payload, language })
         files.push(path)
         if outcome == .Stale { continue }
         expected = expected * 10 + 1
@@ -218,37 +213,30 @@ priv fn correct_source_capture(code: u64) -> bool {
     let faults = Atomic.new(0u64)
     let pending = Atomic.new(0u64)
     let readable = Atomic.new(0u64)
-    let result = capture_sources(inputs, prior.len(),
+    let next = Atomic.new(0u64)
+    let result = capture_sources(inputs, prior,
         { =>
             note_event(events, 1)
             true
         },
-        { field, file, at =>
-            let a = files[file]
-            let b = prior[at]
-            if field == PATH_FIELD { return if a < b { FIELD_BEFORE } else if a == b { FIELD_EQUAL } else { FIELD_AFTER } }
-            if a != b { faults.store(1, .Relaxed) }
-            if priors[a] == 1 { FIELD_EQUAL } else { FIELD_BEFORE }
-        },
-        { file, mut lent =>
-            let path = files[file]
-            if actions[path] == 2 { return LANGUAGE_UNKNOWN }
-            lent[0] = path
-            LANGUAGE_KNOWN
-        },
-        { lent => actions[lent.language] == 3 },
-        { kind, file, at, rank =>
+        { kind, at, rank, mut output =>
+            let file = next.fetch_add(1, .Relaxed)
             let path = files[file]
             let action = actions[path]
             let kinds = [0u32, SOURCE_NEW, SOURCE_UNSUPPORTED, SOURCE_IMPORTS, SOURCE_OVERSIZED, SOURCE_RETAINED]
             if kind != kinds[action] { faults.store(1, .Relaxed) }
             if rank != (if path == 0 { file.to_u32() } else { 10 + path.to_u32() }) { faults.store(1, .Relaxed) }
-            if kind == SOURCE_RETAINED && prior[at] != path { faults.store(1, .Relaxed) }
+            if kind == SOURCE_RETAINED && (at >= prior.len() || prior[at].path.address != base + path) {
+                faults.store(1, .Relaxed)
+            }
             if action == 3 || action == 4 {
                 note_event(events, 3)
                 return SOURCE_UNREAD
             }
             note_event(events, 2)
+            let name = ReportText { address: base + path, length: 1 }
+            let language = if action == 2 { empty } else { tsx }
+            output[0] = BuildIdentity { path: name, occurrence: name, content: digest, language, present: action != 2 }
             pending.store(if action == 1 || (action == 5 && path != 2) { 1 } else { 0 }, .Relaxed)
             SOURCE_READY
         },
@@ -261,55 +249,75 @@ priv fn correct_source_capture(code: u64) -> bool {
 }
 
 test "capture agrees with direct lookup of every prior file" {
-    let space = verify.spec<SourceCaptures, u64, u64>(SourceCaptures {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 5833
+    // Each of three paths has six source states and three possible prior records.
+    provide { std.Unsafe } {
+        for code in 0..(18 * 18 * 18) {
+            assert correct_source_capture(code)
+        }
+    }
 }
 
-// A retained file and a changed one use every callback. Cancellation arrives
-// through the same refusal as a failed provider.
-test "a refused capture callback leaves no later file touched" {
-    let inputs = [
-        SourceInput { kind: SOURCE_RETAINED, rank: 0, ranked: false },
-        SourceInput { kind: SOURCE_NEW, rank: 0, ranked: false },
-    ]
-    for stop in 0..13 {
-        let calls = Atomic.new(0u64)
-        let result = capture_sources(inputs, 2,
-            { => calls.fetch_add(1, .Relaxed) != stop },
-            { field, file, at =>
-                if calls.fetch_add(1, .Relaxed) == stop { 0 }
-                else if field == PATH_FIELD && file > at { FIELD_AFTER }
-                else { FIELD_EQUAL }
-            },
-            { _file, mut _lent => if calls.fetch_add(1, .Relaxed) == stop { 0 } else { LANGUAGE_KNOWN } },
-            { _lent => false },
-            { _kind, _file, _at, _rank => if calls.fetch_add(1, .Relaxed) == stop { 0 } else { SOURCE_READY } },
-            { _identical => if calls.fetch_add(1, .Relaxed) == stop { 0 } else { 2 } })
-        if stop == 12 {
-            assert result == .Complete && calls.load(.Relaxed) == 12
-        } else {
-            assert result == .Refused && calls.load(.Relaxed) == stop + 1
+test "capture stops on cancellation, failed materialization or refused commit" {
+    provide { std.Unsafe } {
+        let bytes = c"ab"
+        let a = ReportText { address: bytes.as_ptr(), length: 1 }
+        let b = ReportText { address: bytes.as_ptr() + 1, length: 1 }
+        let prior = [BuildIdentity { path: a, occurrence: a, content: a, language: a, present: true }]
+        let inputs = [
+            CaptureInput { input: SourceInput { kind: SOURCE_RETAINED, rank: 0, ranked: false }, path: a, payload: a, language: a },
+            CaptureInput { input: SourceInput { kind: SOURCE_NEW, rank: 0, ranked: false }, path: b, payload: b, language: b },
+        ]
+        for stop in 0..7 {
+            let calls = Atomic.new(0u64)
+            let result = capture_sources(inputs, prior,
+                { => calls.fetch_add(1, .Relaxed) != stop },
+                { _kind, _at, _rank, mut output =>
+                    output[0] = prior[0]
+                    if calls.fetch_add(1, .Relaxed) == stop { 0 } else { SOURCE_READY }
+                },
+                { _identical => if calls.fetch_add(1, .Relaxed) == stop { 0 } else { 2 } })
+            if stop == 6 {
+                assert result == .Complete && calls.load(.Relaxed) == 6
+            } else {
+                assert result == .Refused && calls.load(.Relaxed) == stop + 1
+            }
         }
+    }
+}
+
+test "a fresh record requires the entire snapshot identity for reuse" {
+    provide { std.Unsafe } {
+        let bytes = c"aba"
+        let a = ReportText { address: bytes.as_ptr(), length: 1 }
+        let b = ReportText { address: bytes.as_ptr() + 1, length: 1 }
+        let equal = ReportText { address: bytes.as_ptr() + 2, length: 1 }
+        let prior = BuildIdentity { path: a, occurrence: a, content: a, language: a, present: true }
+        let row = BuildIdentity { path: equal, occurrence: equal, content: equal, language: equal, present: true }
+        assert same_snapshot_file(row, prior)
+        row.language = b
+        assert !same_snapshot_file(row, prior)
+        row = prior
+        row.occurrence = b
+        assert !same_snapshot_file(row, prior)
+        row = prior
+        row.present = false
+        assert !same_snapshot_file(row, prior)
     }
 }
 
 test "only import languages with the word import are parsed" {
     provide { std.Unsafe } {
-        provide { IndexMemory } {
-            let text = "tsxpythonrustimpor import"
-            let address = IndexMemory.zeroed(1, text.len())
-            assert address != 0
-            copy_tail(address, text)
-            let tsx = LentSource { language: address, language_length: 3, source: address, source_length: text.len() }
-            assert holds_imports(tsx)
-            assert holds_imports(LentSource { language: address + 3, language_length: 6, source: address + 19, source_length: 6 })
-            assert !holds_imports(LentSource { language: address + 9, language_length: 4, source: address, source_length: text.len() })
-            assert !holds_imports(LentSource { language: address, language_length: 2, source: address, source_length: text.len() })
-            assert !holds_imports(LentSource { language: address, language_length: 3, source: address, source_length: text.len() - 1 })
-            assert !holds_imports(LentSource { language: address, language_length: 3, source: address + 20, source_length: 5 })
-            assert !holds_imports(LentSource { language: address, language_length: 3, source: address, source_length: 0 })
-            IndexMemory.release(address)
-        }
+        let text = c"tsxpythonrustimpor import"
+        let address = text.as_ptr()
+        let tsx = ReportText { address, length: 3 }
+        let source = ReportText { address, length: 25 }
+        assert holds_imports(tsx, source)
+        assert holds_imports(ReportText { address: address + 3, length: 6 }, ReportText { address: address + 19, length: 6 })
+        assert !holds_imports(ReportText { address: address + 9, length: 4 }, source)
+        assert !holds_imports(ReportText { address, length: 2 }, source)
+        assert !holds_imports(tsx, ReportText { address, length: 24 })
+        assert !holds_imports(tsx, ReportText { address: address + 20, length: 5 })
+        assert !holds_imports(tsx, ReportText { address, length: 0 })
     }
 }
 

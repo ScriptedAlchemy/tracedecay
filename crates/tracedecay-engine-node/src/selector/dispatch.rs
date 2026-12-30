@@ -6,7 +6,7 @@ use super::execution::{Host, SelectionHost};
 use super::{GenerationIndex, LineRange, Query, Selection, Selector};
 use crate::Control;
 use crate::capture::Roster;
-use crate::declarations::Anchor;
+use crate::declarations::{Anchor, Declaration, QueryWindow, SymbolLabel};
 use crate::{blood, native_error};
 
 #[repr(C)]
@@ -60,6 +60,15 @@ unsafe extern "C" {
         operation: u32,
         files: &Availability,
         host: &SelectionHost,
+        source: &QueryWindow<'_>,
+        target: *const QueryWindow<'_>,
+        target_count: usize,
+        ranges: *const LineRange,
+        range_count: usize,
+        declarations: *const Declaration,
+        declared: usize,
+        labels: *const SymbolLabel,
+        symbol_count: usize,
         slots: *const u64,
         slot_count: usize,
         anchors: *const Anchor,
@@ -96,21 +105,24 @@ impl GenerationIndex {
         query: &Query,
         control: &Control,
     ) -> Result<Selection> {
-        let admitted = |selector: &Selector| {
-            selector
-                .path
-                .as_ref()
-                .is_none_or(|path| self.admitted(path))
-        };
+        let source = self.window(&query.selector, query.ranges.is_some())?;
+        let target = query
+            .to
+            .as_ref()
+            .map(|to| self.window(to, false))
+            .transpose()?;
         let files = Availability {
             indexed: self.indexed_count() != 0,
-            source: admitted(&query.selector),
-            target: query.to.as_ref().is_none_or(admitted),
+            source: self.store.available(&source),
+            target: target.as_ref().is_none_or(|to| self.store.available(to)),
             limited: self.tests.limited(),
         };
         let mut result = Selection::empty(self.summary.clone(), query.operation);
         let (_, _, anchors) = self.graph_inputs();
         let slots = self.reference_slots();
+        let ranges = query.ranges.as_deref().unwrap_or_default();
+        let declarations = self.declarations();
+        let labels = self.labels();
         let mut host = Host::new(self, prepared, query, control, &mut result);
         // SAFETY: Blood borrows this host only for synchronous, serial callbacks.
         // The slots and anchors belong to the immutable generation.
@@ -119,6 +131,15 @@ impl GenerationIndex {
                 query.operation as u32,
                 &files,
                 host,
+                &source,
+                target.as_slice().as_ptr(),
+                target.as_slice().len(),
+                ranges.as_ptr(),
+                ranges.len(),
+                declarations.as_ptr(),
+                declarations.len(),
+                labels.as_ptr(),
+                labels.len(),
                 slots.as_ptr(),
                 slots.len(),
                 anchors.as_ptr(),

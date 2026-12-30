@@ -1,15 +1,13 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
 use tracedecay_domain::{SourceSpan, bounded_call_name, generate_node_id, generate_node_id_at};
 use tree_sitter::ffi::{TSNode, TSTree, TSTreeCursor};
 use tree_sitter::{Node as TsNode, Range, Tree, TreeCursor};
 
-use crate::common::ExtractionState;
-use crate::complexity::{ComplexityError, TRAVERSAL_BUDGET, decode_metrics};
 use crate::extraction_artifact::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
     ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedSchemaFactV1,
@@ -23,80 +21,21 @@ use crate::parsed_extraction::{
     ParsedTraversalMetrics,
 };
 use crate::types::{
-    Edge, EdgeKind, Node, NodeKind, UnmodeledImportShapeV1, UnresolvedRef, Visibility,
+    ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnmodeledImportShapeV1, UnresolvedRef,
+    Visibility,
 };
 use crate::{
     ExtractedTypeScriptTypeRowV1, LanguageExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
 
-const IT_FUNCTION: u32 = 1;
-const IT_STRUCT: u32 = 2;
-const IT_FIELD: u32 = 3;
-const IT_CONST: u32 = 4;
-const IT_STATIC: u32 = 5;
-const IT_ALIAS: u32 = 6;
-const IT_CALL: u32 = 8;
-const IT_CLASS: u32 = 9;
-const IT_MODULE: u32 = 10;
-const IT_USE: u32 = 11;
-const IT_MACRO: u32 = 12;
-const IT_METHOD: u32 = 13;
-const IT_ENUM: u32 = 14;
-const IT_VARIANT: u32 = 15;
-const IT_INTERFACE: u32 = 16;
-const IT_EXTENDS: u32 = 17;
-const IT_CONSTRUCTOR: u32 = 19;
-const IT_LIBRARY: u32 = 20;
-const IT_EXTENSION: u32 = 21;
-const IT_MIXIN: u32 = 22;
-const IT_TRAIT: u32 = 23;
-const IT_IMPL: u32 = 24;
-const IT_INCLUDE_DECL: u32 = 25;
-const IT_PREPROCESSOR_DEF: u32 = 26;
-const IT_PROPERTY: u32 = 27;
-const IT_TYPEDEF: u32 = 28;
-const IT_USES: u32 = 29;
-const IT_IMPLEMENTS: u32 = 30;
-const IT_ANNOTATION: u32 = 31;
-const IT_ABSTRACT_METHOD: u32 = 33;
-const IT_CASE_CLASS: u32 = 34;
-const IT_COMPANION_OBJECT: u32 = 35;
-const IT_DATA_CLASS: u32 = 36;
-const IT_GENERIC_PARAM: u32 = 37;
-const IT_INNER_CLASS: u32 = 38;
-const IT_KOTLIN_OBJECT: u32 = 39;
-const IT_KOTLIN_PACKAGE: u32 = 40;
-const IT_PASCAL_PROGRAM: u32 = 41;
-const IT_PASCAL_RECORD: u32 = 42;
-const IT_PASCAL_UNIT: u32 = 43;
-const IT_PROCEDURE: u32 = 44;
-const IT_SCALA_OBJECT: u32 = 45;
-const IT_SCALA_PACKAGE: u32 = 46;
-const IT_SEALED_CLASS: u32 = 47;
-const IT_VAL_FIELD: u32 = 48;
-const IT_VAR_FIELD: u32 = 49;
-const IT_RECEIVES: u32 = 50;
+/// Per-body visit limit shared by complexity and Go type expansion.
+pub(crate) const TRAVERSAL_BUDGET: u64 = 500_000;
 
-const IT_UNION: u32 = 51;
-const IT_CSHARP_PROPERTY: u32 = 52;
-const IT_NAMESPACE: u32 = 53;
-const IT_RECORD: u32 = 54;
-const IT_DELEGATE: u32 = 55;
-const IT_EVENT: u32 = 56;
-const IT_PACKAGE: u32 = 57;
-const IT_INIT_BLOCK: u32 = 58;
-const IT_ANNOTATION_TYPE: u32 = 59;
 const IT_IMPORT_NAMED: u32 = 62;
 const IT_IMPORT_GLOB: u32 = 63;
 const IT_IMPORT_SIDE_EFFECT: u32 = 64;
 const IT_ARITY: u32 = 65;
-const IT_TEMPLATE: u32 = 67;
-const IT_SCRIPT: u32 = 68;
 const IT_IMPORT_NAMESPACE: u32 = 69;
-const IT_DECORATOR: u32 = 70;
-const IT_PROTO_MESSAGE: u32 = 76;
-const IT_PROTO_SERVICE: u32 = 77;
-const IT_PROTO_RPC: u32 = 78;
 const IT_MESSAGE_FACT: u32 = 79;
 const IT_SERVICE_FACT: u32 = 80;
 const IT_FIELD_FACT: u32 = 81;
@@ -106,10 +45,6 @@ const IT_SCHEMA_ISSUE: u32 = 84;
 const SC_PARSE: u32 = 1;
 const SC_DYNAMIC: u32 = 2;
 const SC_UNSUPPORTED: u32 = 3;
-const IT_GO_PACKAGE: u32 = 85;
-const IT_STRUCT_METHOD: u32 = 87;
-const IT_STRUCT_TAG: u32 = 88;
-const IT_INTERFACE_TYPE: u32 = 89;
 const IT_GO_FIELD: u32 = 90;
 const IT_GO_NAMED: u32 = 91;
 const IT_GO_EMPTY: u32 = 92;
@@ -118,13 +53,7 @@ const IT_GO_RECEIVER: u32 = 94;
 const IT_GO_METHOD: u32 = 95;
 const IT_GO_PROMOTES: u32 = 96;
 const IT_GO_EMBEDS: u32 = 97;
-const IT_TYPE_OF: u32 = 99;
-const IT_RETURNS: u32 = 100;
-const IT_DERIVES: u32 = 101;
-const IT_MACRO_INVOCATION: u32 = 104;
 const IT_RS_INCOMPLETE: u32 = 105;
-const IT_ARROW_FUNCTION: u32 = 107;
-const IT_EXPORT: u32 = 108;
 const IT_TS_INSTANCE: u32 = 109;
 const IT_TS_RETURN: u32 = 110;
 const IT_TS_NAMED: u32 = 111;
@@ -132,9 +61,6 @@ const IT_TS_FACTORY: u32 = 112;
 const IT_TS_MODULE: u32 = 113;
 const IT_VALUE: u32 = 2097152;
 const IT_VARIADIC: u32 = 4194304;
-const IT_CONTAINS: u32 = 115;
-const IT_ANNOTATES: u32 = 116;
-const IT_FILE_ROOT: u32 = 117;
 
 const IT_PRIVATE: u32 = 1;
 const IT_PUB_CRATE: u32 = 131072;
@@ -217,8 +143,6 @@ enum ItemError {
     Invalid(&'static str),
     #[error("Blood item callback panicked")]
     Panicked,
-    #[error(transparent)]
-    Complexity(#[from] ComplexityError),
 }
 
 /// Names a fault that Blood reported for the document's graph.
@@ -269,118 +193,109 @@ fn graph_fault(code: u64) -> Option<ItemError> {
     }))
 }
 
+// Extraction tags are independent of enum order and persistence spellings.
 fn node_kind(kind: u32) -> Result<NodeKind, ItemError> {
     Ok(match kind {
-        IT_FILE_ROOT => NodeKind::File,
-        IT_ANNOTATION => NodeKind::AnnotationUsage,
-        IT_DECORATOR => NodeKind::Decorator,
-        IT_ARROW_FUNCTION => NodeKind::ArrowFunction,
-        IT_EXPORT => NodeKind::Export,
-        IT_MACRO_INVOCATION => NodeKind::MacroInvocation,
-        IT_PROTO_MESSAGE => NodeKind::ProtoMessage,
-        IT_PROTO_SERVICE => NodeKind::ProtoService,
-        IT_PROTO_RPC => NodeKind::ProtoRpc,
-        IT_GO_PACKAGE => NodeKind::GoPackage,
-        IT_STRUCT_METHOD => NodeKind::StructMethod,
-        IT_STRUCT_TAG => NodeKind::StructTag,
-        IT_INTERFACE_TYPE => NodeKind::InterfaceType,
-        IT_FUNCTION => NodeKind::Function,
-        IT_STRUCT => NodeKind::Struct,
-        IT_FIELD => NodeKind::Field,
-        IT_CONST => NodeKind::Const,
-        IT_STATIC => NodeKind::Static,
-        IT_ALIAS => NodeKind::TypeAlias,
-        IT_CLASS => NodeKind::Class,
-        IT_MODULE | IT_SCRIPT => NodeKind::Module,
-        IT_TEMPLATE => NodeKind::Template,
-        IT_USE => NodeKind::Use,
-        IT_MACRO => NodeKind::Macro,
-        IT_METHOD => NodeKind::Method,
-        IT_ENUM => NodeKind::Enum,
-        IT_VARIANT => NodeKind::EnumVariant,
-        IT_INTERFACE => NodeKind::Interface,
-        IT_CONSTRUCTOR => NodeKind::Constructor,
-        IT_LIBRARY => NodeKind::Library,
-        IT_EXTENSION => NodeKind::Extension,
-        IT_MIXIN => NodeKind::Mixin,
-        IT_TRAIT => NodeKind::Trait,
-        IT_IMPL => NodeKind::Impl,
-        IT_INCLUDE_DECL => NodeKind::Include,
-        IT_PREPROCESSOR_DEF => NodeKind::PreprocessorDef,
-        IT_PROPERTY => NodeKind::Property,
-        IT_TYPEDEF => NodeKind::Typedef,
-        IT_ABSTRACT_METHOD => NodeKind::AbstractMethod,
-        IT_CASE_CLASS => NodeKind::CaseClass,
-        IT_COMPANION_OBJECT => NodeKind::CompanionObject,
-        IT_DATA_CLASS => NodeKind::DataClass,
-        IT_GENERIC_PARAM => NodeKind::GenericParam,
-        IT_INNER_CLASS => NodeKind::InnerClass,
-        IT_KOTLIN_OBJECT => NodeKind::KotlinObject,
-        IT_KOTLIN_PACKAGE => NodeKind::KotlinPackage,
-        IT_PASCAL_PROGRAM => NodeKind::PascalProgram,
-        IT_PASCAL_RECORD => NodeKind::PascalRecord,
-        IT_PASCAL_UNIT => NodeKind::PascalUnit,
-        IT_PROCEDURE => NodeKind::Procedure,
-        IT_SCALA_OBJECT => NodeKind::ScalaObject,
-        IT_SCALA_PACKAGE => NodeKind::ScalaPackage,
-        IT_SEALED_CLASS => NodeKind::SealedClass,
-        IT_VAL_FIELD => NodeKind::ValField,
-        IT_VAR_FIELD => NodeKind::VarField,
-        IT_UNION => NodeKind::Union,
-        IT_CSHARP_PROPERTY => NodeKind::CSharpProperty,
-        IT_NAMESPACE => NodeKind::Namespace,
-        IT_RECORD => NodeKind::Record,
-        IT_DELEGATE => NodeKind::Delegate,
-        IT_EVENT => NodeKind::Event,
-        IT_PACKAGE => NodeKind::Package,
-        IT_INIT_BLOCK => NodeKind::InitBlock,
-        IT_ANNOTATION_TYPE => NodeKind::Annotation,
+        1 => NodeKind::Function,
+        2 => NodeKind::Struct,
+        3 => NodeKind::Field,
+        4 => NodeKind::Const,
+        5 => NodeKind::Static,
+        6 => NodeKind::TypeAlias,
+        9 => NodeKind::Class,
+        10 => NodeKind::Module,
+        11 => NodeKind::Use,
+        12 => NodeKind::Macro,
+        13 => NodeKind::Method,
+        14 => NodeKind::Enum,
+        15 => NodeKind::EnumVariant,
+        16 => NodeKind::Interface,
+        19 => NodeKind::Constructor,
+        20 => NodeKind::Library,
+        21 => NodeKind::Extension,
+        22 => NodeKind::Mixin,
+        23 => NodeKind::Trait,
+        24 => NodeKind::Impl,
+        25 => NodeKind::Include,
+        26 => NodeKind::PreprocessorDef,
+        27 => NodeKind::Property,
+        28 => NodeKind::Typedef,
+        31 => NodeKind::AnnotationUsage,
+        33 => NodeKind::AbstractMethod,
+        34 => NodeKind::CaseClass,
+        35 => NodeKind::CompanionObject,
+        36 => NodeKind::DataClass,
+        37 => NodeKind::GenericParam,
+        38 => NodeKind::InnerClass,
+        39 => NodeKind::KotlinObject,
+        40 => NodeKind::KotlinPackage,
+        41 => NodeKind::PascalProgram,
+        42 => NodeKind::PascalRecord,
+        43 => NodeKind::PascalUnit,
+        44 => NodeKind::Procedure,
+        45 => NodeKind::ScalaObject,
+        46 => NodeKind::ScalaPackage,
+        47 => NodeKind::SealedClass,
+        48 => NodeKind::ValField,
+        49 => NodeKind::VarField,
+        51 => NodeKind::Union,
+        52 => NodeKind::CSharpProperty,
+        53 => NodeKind::Namespace,
+        54 => NodeKind::Record,
+        55 => NodeKind::Delegate,
+        56 => NodeKind::Event,
+        57 => NodeKind::Package,
+        58 => NodeKind::InitBlock,
+        59 => NodeKind::Annotation,
+        67 => NodeKind::Template,
+        70 => NodeKind::Decorator,
+        76 => NodeKind::ProtoMessage,
+        77 => NodeKind::ProtoService,
+        78 => NodeKind::ProtoRpc,
+        85 => NodeKind::GoPackage,
+        87 => NodeKind::StructMethod,
+        88 => NodeKind::StructTag,
+        89 => NodeKind::InterfaceType,
+        104 => NodeKind::MacroInvocation,
+        107 => NodeKind::ArrowFunction,
+        108 => NodeKind::Export,
+        117 => NodeKind::File,
         _ => return Err(ItemError::Invalid("declaration kind")),
     })
 }
 
 fn edge_kind(kind: u32) -> Result<EdgeKind, ItemError> {
     Ok(match kind {
-        IT_CONTAINS => EdgeKind::Contains,
-        IT_ANNOTATES => EdgeKind::Annotates,
-        IT_CALL => EdgeKind::Calls,
-        IT_USES => EdgeKind::Uses,
-        IT_EXTENDS => EdgeKind::Extends,
-        IT_IMPLEMENTS => EdgeKind::Implements,
-        IT_RECEIVES => EdgeKind::Receives,
-        IT_TYPE_OF => EdgeKind::TypeOf,
-        IT_RETURNS => EdgeKind::Returns,
-        IT_DERIVES => EdgeKind::DerivesMacro,
+        8 => EdgeKind::Calls,
+        17 => EdgeKind::Extends,
+        29 => EdgeKind::Uses,
+        30 => EdgeKind::Implements,
+        50 => EdgeKind::Receives,
+        99 => EdgeKind::TypeOf,
+        100 => EdgeKind::Returns,
+        101 => EdgeKind::DerivesMacro,
+        115 => EdgeKind::Contains,
+        116 => EdgeKind::Annotates,
         _ => return Err(ItemError::Invalid("relation kind")),
     })
 }
 
-#[derive(Default)]
-struct Evidence {
-    imports: Vec<ExtractedImportEvidenceV1>,
-    arities: Vec<ExtractedCallableArityV1>,
-    typescript_types: Vec<ExtractedTypeScriptTypeRowV1>,
-    go_method_sets: Vec<ExtractedGoMethodSetRowV1>,
-    schema: Option<ExtractedSchemaEvidenceV1>,
-}
-
-impl Evidence {
+impl ExtractionArtifactV1 {
     fn for_document(dialect: u32, file_path: &str) -> Self {
+        let mut artifact = Self::empty();
         let language = match dialect {
             43 => SchemaEvidenceLanguageV1::Protobuf,
             44 => SchemaEvidenceLanguageV1::Sql,
-            _ => return Self::default(),
+            _ => return artifact,
         };
-        Self {
-            schema: Some(ExtractedSchemaEvidenceV1 {
-                logical_path: file_path.to_owned(),
-                language,
-                status: SchemaEvidenceStatusV1::Complete,
-                issues: Vec::new(),
-                facts: Vec::new(),
-            }),
-            ..Self::default()
-        }
+        artifact.schema_evidence = Some(ExtractedSchemaEvidenceV1 {
+            logical_path: file_path.to_owned(),
+            language,
+            status: SchemaEvidenceStatusV1::Complete,
+            issues: Vec::new(),
+            facts: Vec::new(),
+        });
+        artifact
     }
 
     fn schema_event(
@@ -392,7 +307,7 @@ impl Evidence {
         [qualified, name, value, response]: [&str; 4],
     ) -> Result<(), ItemError> {
         let schema = self
-            .schema
+            .schema_evidence
             .as_mut()
             .ok_or(ItemError::Invalid("unexpected schema evidence"))?;
         if kind == IT_SCHEMA_ISSUE {
@@ -532,8 +447,9 @@ fn go_method_row(
 
 struct Sink<'a> {
     source: &'a str,
-    evidence: &'a mut Evidence,
-    state: &'a mut ExtractionState,
+    file_path: &'a str,
+    timestamp: u64,
+    artifact: ExtractionArtifactV1,
     tree: *const TSTree,
     embedded: HashMap<*const TSTree, Tree>,
     dialect: u32,
@@ -549,14 +465,15 @@ impl Sink<'_> {
         if *kind == NodeKind::File {
             generate_node_id(name, kind, name, line)
         } else if column == ABSENT {
-            generate_node_id(&self.state.file_path, kind, name, line)
+            generate_node_id(self.file_path, kind, name, line)
         } else {
-            generate_node_id_at(&self.state.file_path, kind, name, line, column)
+            generate_node_id_at(self.file_path, kind, name, line, column)
         }
     }
 
     fn owner(&self, ordinal: u32) -> Result<String, ItemError> {
-        self.state
+        self.artifact
+            .result
             .nodes
             .get(ordinal as usize)
             .map(|node| node.id.clone())
@@ -582,42 +499,45 @@ impl Sink<'_> {
         [name, qualified, signature, doc]: [&str; 4],
     ) -> Result<(), ItemError> {
         let kind = node_kind(kind)?;
-        let Some((
-            &[
-                id_line,
-                id_column,
-                by_signature,
-                start_line,
-                attrs_start_line,
-                end_line,
-                start_column,
-                end_column,
-                visibility,
-                is_async,
-                signed,
-                documented,
-                parent,
-            ],
-            metrics,
-        )) = row.split_first_chunk::<13>()
+        let &[
+            id_line,
+            id_column,
+            by_signature,
+            start_line,
+            attrs_start_line,
+            end_line,
+            start_column,
+            end_column,
+            visibility,
+            is_async,
+            signed,
+            documented,
+            parent,
+            branches,
+            loops,
+            returns,
+            max_nesting,
+            unsafe_blocks,
+            unchecked_calls,
+            assertions,
+            analysis,
+        ] = row
         else {
             return Err(ItemError::Invalid("node row"));
         };
-        let [counters @ .., status]: [u32; 8] = if metrics.is_empty() {
-            [0, 0, 0, 0, 0, 0, 0, 1]
-        } else {
-            metrics
-                .try_into()
-                .map_err(|_| ItemError::Invalid("metrics slice"))?
-        };
-        let metrics = decode_metrics(counters, status)?;
+        if (kind == NodeKind::File) != self.artifact.result.nodes.is_empty() {
+            return Err(ItemError::Invalid("file ordinal"));
+        }
+        if (by_signature | is_async | signed | documented) > 1 {
+            return Err(ItemError::Invalid("node flags"));
+        }
         let identity = if by_signature == 1 { signature } else { name };
         let node = Node {
             id: self.node_id(&kind, identity, id_line, id_column),
             kind,
             name: name.to_owned(),
             qualified_name: qualified.to_owned(),
-            file_path: self.state.file_path.clone(),
+            file_path: self.file_path.to_owned(),
             start_line,
             attrs_start_line,
             end_line,
@@ -633,21 +553,25 @@ impl Sink<'_> {
                 _ => return Err(ItemError::Invalid("node visibility")),
             },
             is_async: is_async == 1,
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            updated_at: self.state.timestamp,
+            branches,
+            loops,
+            returns,
+            max_nesting,
+            unsafe_blocks,
+            unchecked_calls,
+            assertions,
+            complexity_analysis: match analysis {
+                1 => ComplexityAnalysisV1::Complete,
+                2 => ComplexityAnalysisV1::TraversalBudgetExhausted,
+                _ => return Err(ItemError::Invalid("complexity analysis")),
+            },
+            updated_at: self.timestamp,
             parent_id: match parent {
                 ABSENT => None,
                 ordinal => Some(self.owner(ordinal)?),
             },
         };
-        self.state.nodes.push(node);
+        self.artifact.result.nodes.push(node);
         Ok(())
     }
 
@@ -661,7 +585,7 @@ impl Sink<'_> {
             kind: edge_kind(kind)?,
             line: Some(line),
         };
-        self.state.edges.push(edge);
+        self.artifact.result.edges.push(edge);
         Ok(())
     }
 
@@ -696,19 +620,13 @@ impl Sink<'_> {
                 1 => bounded_call_name(name).into_owned(),
                 // Slicing checks only the two ends. Validating the text again
                 // would rescan every earlier link of a call chain.
-                2 => {
-                    let callee = self
-                        .source
-                        .get(start as usize..end as usize)
-                        .ok_or(ItemError::Invalid("callee span"))?;
-                    bounded_call_name(callee).into_owned()
-                }
+                2 => callee_name(self.source, start as usize, end as usize)?,
                 _ => return Err(ItemError::Invalid("reference spelling")),
             },
             reference_kind: edge_kind(kind)?,
             line,
             column,
-            file_path: self.state.file_path.clone(),
+            file_path: self.file_path.to_owned(),
             unmodeled_import: match glob {
                 0 => None,
                 1 => Some(UnmodeledImportShapeV1::BlockGlob),
@@ -717,7 +635,7 @@ impl Sink<'_> {
             },
             argument_count: (counted == 1).then_some(arguments),
         };
-        self.state.unresolved_refs.push(reference);
+        self.artifact.result.unresolved_refs.push(reference);
         Ok(())
     }
 
@@ -739,12 +657,12 @@ impl Sink<'_> {
         };
         match kind {
             IT_MESSAGE_FACT..=IT_SCHEMA_ISSUE => {
-                self.evidence.schema_event(kind, flags, detail, span, texts)
+                self.artifact.schema_event(kind, flags, detail, span, texts)
             }
             IT_TS_INSTANCE..=IT_TS_MODULE => {
                 let node_id = self.owner(owner)?;
                 let row = typescript_row(kind, flags, span, name, signature)?;
-                self.evidence
+                self.artifact
                     .typescript_types
                     .push(ExtractedTypeScriptTypeRowV1 { node_id, row });
                 Ok(())
@@ -760,20 +678,22 @@ impl Sink<'_> {
                     IT_GO_GENERIC => GoMethodSetRowV1::GenericInterface,
                     _ => go_method_row(kind, flags, detail, name, signature, doc, tokens)?,
                 };
-                self.evidence
+                self.artifact
                     .go_method_sets
                     .push(ExtractedGoMethodSetRowV1 { node_id, row });
                 Ok(())
             }
             IT_ARITY => {
                 let node_id = self.owner(owner)?;
-                self.evidence.arities.push(ExtractedCallableArityV1 {
-                    node_id,
-                    arity: CallableArityV1 {
-                        parameters: detail,
-                        variadic: flags == IT_VARIADIC,
-                    },
-                });
+                self.artifact
+                    .callable_arities
+                    .push(ExtractedCallableArityV1 {
+                        node_id,
+                        arity: CallableArityV1 {
+                            parameters: detail,
+                            variadic: flags == IT_VARIADIC,
+                        },
+                    });
                 Ok(())
             }
             _ => {
@@ -825,7 +745,7 @@ impl Sink<'_> {
             _ => return Err(ItemError::Invalid("import binding")),
         };
         match ExtractedImportEvidenceV1::private_binding(
-            &self.state.file_path,
+            self.file_path,
             language,
             module,
             binding,
@@ -848,12 +768,19 @@ impl Sink<'_> {
                         _ => return Err(ItemError::Invalid("Rust import visibility")),
                     };
                 }
-                self.evidence.imports.push(row);
+                self.artifact.imports.push(row);
             }
-            Err(error) => self.state.errors.push(error),
+            Err(error) => self.artifact.result.errors.push(error),
         }
         Ok(())
     }
+}
+
+fn callee_name(source: &str, start: usize, end: usize) -> Result<String, ItemError> {
+    let callee = source
+        .get(start..end)
+        .ok_or(ItemError::Invalid("callee span"))?;
+    Ok(bounded_call_name(callee).into_owned())
 }
 
 fn typescript_row(
@@ -969,7 +896,7 @@ unsafe extern "C" fn parse_fragment(
             }
             Ok(None) => Ok(2),
             Err(error) => {
-                sink.state.errors.push(error.to_string());
+                sink.artifact.result.errors.push(error.to_string());
                 Ok(2)
             }
         }
@@ -1027,8 +954,8 @@ unsafe extern "C" fn emit(
             RECORD_ERROR => {
                 // One incomplete call target is enough to mark the file, and an
                 // earlier error already does.
-                if kind != IT_RS_INCOMPLETE || sink.state.errors.is_empty() {
-                    sink.state.errors.push(texts[0].to_owned());
+                if kind != IT_RS_INCOMPLETE || sink.artifact.result.errors.is_empty() {
+                    sink.artifact.result.errors.push(texts[0].to_owned());
                 }
                 Ok(())
             }
@@ -1093,7 +1020,8 @@ pub(crate) fn extract_items(
     scope: ParsedExtractionScope<'_>,
     dialect: u32,
 ) -> ParsedExtractionArtifactV1 {
-    let (artifact, reset, metrics) = walk_items(file_path, source, tree, scope, dialect);
+    let (artifact, reset, metrics) =
+        walk_items(file_path, source, tree, scope, dialect, TRAVERSAL_BUDGET);
     if reset {
         return ParsedExtractionArtifactV1::reset(
             artifact,
@@ -1112,14 +1040,24 @@ pub(crate) fn walk_items(
     tree: &Tree,
     scope: ParsedExtractionScope<'_>,
     dialect: u32,
+    budget: u64,
 ) -> (ExtractionArtifactV1, bool, ParsedTraversalMetrics) {
     let start = Instant::now();
-    let mut state = ExtractionState::new(file_path, source, tree);
-    let mut evidence = Evidence::for_document(dialect, file_path);
+    let timestamp = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs(),
+        Err(error) => {
+            return (
+                ExtractionArtifactV1::unread(error.to_string()),
+                false,
+                ParsedTraversalMetrics::default(),
+            );
+        }
+    };
     let mut sink = Sink {
         source,
-        evidence: &mut evidence,
-        state: &mut state,
+        file_path,
+        timestamp,
+        artifact: ExtractionArtifactV1::for_document(dialect, file_path),
         tree: tree.root_node().into_raw().tree,
         embedded: HashMap::new(),
         dialect,
@@ -1162,7 +1100,7 @@ pub(crate) fn walk_items(
                     source.len(),
                     file_path.as_ptr(),
                     file_path.len(),
-                    TRAVERSAL_BUDGET as u64,
+                    budget,
                     context,
                     unicode_properties,
                     parse_fragment,
@@ -1185,39 +1123,37 @@ pub(crate) fn walk_items(
         crate::typescript_extractor::SCOPE_LOOKUP_NODE_VISITS
             .with(|visits| visits.set(counts[2] as usize));
     }
-    let failure = match (status, trap, sink.failure.take()) {
+    let mut artifact = sink.artifact;
+    let failure = match (status, trap, sink.failure) {
         (_, 0, Some(error)) => Some(error),
-        (1 | 3, 0, None) if counts[3] == 0 => None,
+        (1 | 3, 0, None) if counts[3] == 0 => artifact
+            .result
+            .nodes
+            .is_empty()
+            .then_some(ItemError::Invalid("missing file root")),
         (_, 0, None) => graph_fault(counts[3]).or(Some(ItemError::Walk { status, trap })),
         _ => Some(ItemError::Walk { status, trap }),
     };
     if let Some(error) = failure {
-        evidence = Evidence::default();
-        state.nodes.clear();
-        state.edges.clear();
-        state.unresolved_refs.clear();
-        state.errors.push(error.to_string());
+        let mut errors = artifact.result.errors;
+        errors.push(error.to_string());
+        artifact = ExtractionArtifactV1::empty();
+        artifact.result.errors = errors;
+    } else if let Some(schema) = &mut artifact.schema_evidence
+        && !schema.issues.is_empty()
+    {
+        schema.status = if schema.language == SchemaEvidenceLanguageV1::Sql
+            && schema.facts.is_empty()
+            && schema
+                .issues
+                .contains(&SchemaEvidenceIssueV1::UnsupportedSyntax)
+        {
+            SchemaEvidenceStatusV1::Unsupported
+        } else {
+            SchemaEvidenceStatusV1::Partial
+        };
     }
-    let mut artifact =
-        ExtractionArtifactV1::with_imports(state.into_result(start), evidence.imports);
-    artifact.callable_arities = evidence.arities;
-    artifact.typescript_types = evidence.typescript_types;
-    artifact.go_method_sets = evidence.go_method_sets;
-    artifact.schema_evidence = evidence.schema.map(|mut schema| {
-        if !schema.issues.is_empty() {
-            schema.status = if schema.language == SchemaEvidenceLanguageV1::Sql
-                && schema.facts.is_empty()
-                && schema
-                    .issues
-                    .contains(&SchemaEvidenceIssueV1::UnsupportedSyntax)
-            {
-                SchemaEvidenceStatusV1::Unsupported
-            } else {
-                SchemaEvidenceStatusV1::Partial
-            };
-        }
-        schema
-    });
+    artifact.result.duration_ms = start.elapsed().as_millis() as u64;
     let metrics = ParsedTraversalMetrics {
         visited_top_level_nodes: counts[0] as usize,
         visited_bytes: counts[1] as usize,
@@ -1392,65 +1328,45 @@ item_extractor!(GoExtractor, 45, "Go", &["go", "mod"]);
 item_extractor!(RustExtractor, 46, "Rust", &["rs"]);
 
 #[cfg(test)]
+mod complexity_budget;
+#[cfg(test)]
+mod file_root;
+
+#[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use tracedecay_domain::MAX_CALL_NAME_BYTES;
 
-    use tracedecay_domain::{ELIDED_CALL_TEXT, MAX_CALL_NAME_BYTES};
-
-    use super::{ABSENT, Evidence, IT_CALL, Sink, graph_fault};
-    use crate::common::ExtractionState;
+    use super::{ItemError, callee_name, graph_fault};
     use crate::{LanguageExtractor, TypeScriptExtractor};
-
-    /// The names one reference row per callee span produces, or the first refusal.
-    fn callee_names(source: &str, spans: &[(usize, usize)]) -> Result<Vec<String>, String> {
-        let tree = TypeScriptExtractor::parse_source(source, "ts").expect("parse");
-        let mut state = ExtractionState::new("calls.ts", source, &tree);
-        let mut evidence = Evidence::default();
-        let mut sink = Sink {
-            source,
-            evidence: &mut evidence,
-            state: &mut state,
-            tree: tree.root_node().into_raw().tree,
-            embedded: HashMap::new(),
-            dialect: 47,
-            failure: None,
-        };
-        for &(start, end) in spans {
-            let row = [0, 0, 0, 0, 0, 2, start as u32, end as u32, 0, 0, 0, ABSENT];
-            sink.reference(IT_CALL, &row, "", "")
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(state
-            .unresolved_refs
-            .into_iter()
-            .map(|reference| reference.reference_name)
-            .collect())
-    }
 
     #[test]
     fn a_callee_is_read_from_its_source_span() {
         let source = "é().run();";
-        assert_eq!(
-            callee_names(source, &[(0, 2), (0, 8)]),
-            Ok(vec!["é".to_owned(), "é().run".to_owned()])
-        );
-        for span in [(1, 8), (0, 1), (8, 0), (0, source.len() + 1)] {
-            assert_eq!(
-                callee_names(source, &[span]),
-                Err("Invalid Blood item event: callee span".to_owned()),
-                "{span:?}"
-            );
+        assert_eq!(callee_name(source, 0, 2).unwrap(), "é");
+        assert_eq!(callee_name(source, 0, 8).unwrap(), "é().run");
+        for (start, end) in [(1, 8), (0, 1), (8, 0), (0, source.len() + 1)] {
+            assert!(matches!(
+                callee_name(source, start, end),
+                Err(ItemError::Invalid("callee span"))
+            ));
         }
     }
 
     #[test]
     fn an_oversized_callee_keeps_only_its_member() {
-        let source = format!("{}.run();", "x".repeat(MAX_CALL_NAME_BYTES));
-        let end = source.len() - "();".len();
-        assert_eq!(
-            callee_names(&source, &[(0, end)]),
-            Ok(vec![format!("{ELIDED_CALL_TEXT}.run")])
-        );
+        let receiver = "x".repeat(MAX_CALL_NAME_BYTES);
+        let source = format!("function f() {{ {receiver}.run(); }}\n");
+        let result = TypeScriptExtractor
+            .extract_artifact("long.ts", &source)
+            .result;
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let calls = result
+            .unresolved_refs
+            .iter()
+            .filter(|reference| reference.reference_kind == crate::types::EdgeKind::Calls)
+            .map(|reference| reference.reference_name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(calls, ["….run"]);
     }
 
     #[test]

@@ -4,7 +4,10 @@ The Node addon links Blood 0.0.25 statically. Both the standalone CLI and T3
 enter through the existing Node-API methods. Consumers need no Blood installation.
 Bazel pins the compiler, standard library and verification package. The build
 stages regular files in an isolated directory because Blood rejects symlinked
-manifests. Build with Clang 16 or newer on Apple silicon macOS or Linux.
+manifests. Both archive formats require the same checked, linted and tested
+workspace. The release workspace omits test dependencies and files ending in
+`_tests.blood`, so edits to those files rerun verification without rebuilding
+the static library. Build with Clang 16 or newer on Apple silicon macOS or Linux.
 
 ```sh
 bazel build //engine/blood:archive
@@ -139,8 +142,16 @@ facts per file. Only oversized files need a selection table. Blood computes
 [admission costs and source order](extraction_admission.blood) from borrowed
 declarations and calls. Blood reserves a
 containment edge for each admitted declaration, then fits other edges,
-imports and calls in order. Missing endpoints cost nothing. Rust applies
-the selections to the typed records and marks incomplete evidence partial.
+imports and calls in order. Missing endpoints cost nothing. The host reserves
+the selection workspace before allocating it, and Blood checks for
+cancellation while scanning and sorting. Rust applies the selections to the
+typed records and marks incomplete evidence partial.
+
+[Extraction sealing](extraction_seal.blood) orders graph rows by their
+canonical bytes and omits operational timestamps and reference extensions
+from the digest. Rust lends serialized records and hashes the selected byte
+ranges. The same ordered import rows feed both the extraction digest and
+the independent parser evidence digest.
 
 [Parsed ranges](parsed_prefix.blood) stop at the first gap or earlier
 excluded byte. Blood computes the line starts for this prefix and
@@ -247,7 +258,7 @@ A close line carries its own time plus the count, total and longest close for
 that name. With any other value Blood allocates no state and only errors are
 logged. Blood reads the monotonic clock, measures one in 32 hot-loop passes
 and writes each line whole. The sampling count is shared by every hot loop.
-Rust reads the setting once and holds a lock only while Blood updates the
+Rust reads the setting once. Blood locks its shared mutex only to update
 totals or the sampling count. Lines from concurrent spans can therefore appear
 out of order. Names must be source literals. Blood refuses new names after 128
 and Rust reports the refusal.
@@ -296,6 +307,11 @@ sharing modes against direct enumeration, including the emitted ordinals.
 It assumes truthful comparisons and does not prove digest serialization,
 callback safety or correctness for unbounded manifests.
 
+[Generation planning](generation_planning.blood) compares revision pins
+for the languages present in the snapshot and records rebuild causes.
+A changed projection can reuse eligible files while requiring a complete
+projection. The Node addon consumes the same prepared plan as the index.
+
 [Generation assembly](assembly.blood) selects reuse or fresh extraction,
 allocates the prepared index and reservation slots, and charges the index
 plus the roster with saturating arithmetic. The [generation
@@ -337,9 +353,14 @@ merges vocabularies in reader order, remaps each reader's rows in parallel
 and publishes to the word pool and the checkout in read order within each
 reader. If a spelling cannot fit,
 the view lists the whole file as omitted. Rust supplies checkout bytes, file
-stamps, the clock, vocabulary locks and the references held by Node.
+stamps, the clock and the references held by Node.
 [View queries](word_queries.blood) read the pinned rows once per call for
-ranking, part coverage and exact holders.
+ranking, part coverage and exact holders. Blood locks the shared vocabulary
+only while looking up identifiers or scoring the prefix visible to the view.
+It releases the lock before calling [Node-API](node_values.blood) on the JS
+thread. The host resolves the functions at addon load and supplies the C
+property descriptor and typed-array layouts. Each result owns its buffers,
+including repeated names in a single request.
 
 The [word index](words.blood) admits up to 33,554,432 packed entries
 (128 MiB of identifiers and evidence). Blood allocates immutable rows,
@@ -414,8 +435,10 @@ statement spans within those records. Outlines use the same roster. Source
 validation at the Node boundary still bounds incoming JavaScript strings.
 
 [Source indexing](anchors.blood) allocates one zeroed layout for file ranks,
-admission and symbol anchors. Each file uses eight bytes and each symbol
-uses twenty. A zero file slot distinguishes an absent anchor from file zero.
+admission, symbol labels and anchors. Each file uses eight bytes. Each
+symbol has a 20-byte anchor and a 56-byte label on supported 64-bit hosts.
+The label borrows simple names, qualified names and kinds from the immutable
+symbol records. Rust keeps those records alive until the layout is released. A zero file slot distinguishes an absent anchor from file zero.
 A zero site slot with a valid anchor means the declaration cannot be rendered.
 The provider resolves occurrence IDs and lends source bytes and chunk spans.
 Blood merges spans, rejects cross-file anchors, computes sites with one file's
@@ -446,7 +469,9 @@ sealed generation, places every occurrence that owns a chunk and resolves
 symbols and edges to those ordinals.
 [Coverage traversal](coverage_walk.blood) builds its graph from the resolved
 ordinal pairs and emits unique reachability for each root, including the root,
-in sorted order. It checks cancellation. Blood refuses output beyond the
+in sorted order. Blood publishes the occurrence table, coverage offsets,
+covered ordinals and root bitmap together after the final cancellation check.
+The selector borrows the same bitmap. Blood refuses output beyond the
 cumulative 128 Ki occurrence limit supplied by Rust. For a limited generation,
 [limited roots](limited_roots.blood) uses fallback annotations and test paths
 only to mark potential roots. The three-node model covers all 64 directed
@@ -501,7 +526,8 @@ indexes the canonical evidence and decides what each record still proves.
   path rank, line, byte offset and ordinal once when sealing. Blood retains
   16 bytes per declaration, charged to the generation. Queries filter files,
   lines and ranges in that order and count matches beyond the display limit.
-  The extraction provider compares names in batches and checks cancellation.
+  Blood compares the borrowed names directly and checks cancellation
+  every 256 rows.
   File impact uses all matches, even when its display rows are truncated.
   Blood lends the ordered prefix directly to each consumer. For affected
   symbols it compacts admitted ordinals in place and visits every caller
@@ -587,7 +613,8 @@ indexes the canonical evidence and decides what each record still proves.
   so Bash, Batch and Perl restart from the document root after an edit.
   The [item graph](item_graph.blood) owns declaration ordinals, scope
   transitions, qualified names, documentation and relation endpoints.
-  Blood validates visitor events and Rust binds canonical graph IDs.
+  Blood emits the file root at ordinal zero and computes the declaration
+  metrics. Rust binds canonical graph IDs as it collects the artifact.
   Haskell uses Rust’s Unicode
   uppercase predicate for non-ASCII initials.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.

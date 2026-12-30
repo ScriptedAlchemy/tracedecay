@@ -6,8 +6,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde::ser::{Error as _, SerializeSeq, Serializer};
 use tracedecay_domain::{
-    ChangedCodeChunkV1, CodeChunkProjectionReceiptV1, ProjectionBatchRequestV1,
-    ProjectionOperationV1, ProjectionOutcomeV1, ProjectionReplayReasonV1,
+    ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeChunkProjectionReceiptV1,
+    ProjectionBatchRequestV1, ProjectionOperationV1, ProjectionOutcomeV1, ProjectionReplayReasonV1,
 };
 
 use super::ProjectionReceiptErrorV1 as ReceiptError;
@@ -76,24 +76,28 @@ pub(super) fn check_replay(request: &ProjectionBatchRequestV1) -> Result<(), Rec
     }
 }
 
-fn change_at(
-    request: &ProjectionBatchRequestV1,
+pub(crate) fn change_at(
+    changes: &ChangedCodeChunkSetV1,
     partition: u32,
     ordinal: usize,
 ) -> Option<&ChangedCodeChunkV1> {
     match partition {
-        UPSERTED => request.changes.added_or_changed.get(ordinal),
-        DELETED => request.changes.deleted.get(ordinal),
+        UPSERTED => changes.added_or_changed.get(ordinal),
+        DELETED => changes.deleted.get(ordinal),
         _ => None,
     }
 }
 
-unsafe extern "C" fn compare_chunks(context: usize, upserted: usize, removed: usize) -> u32 {
-    // SAFETY: the export borrows this request until it returns.
-    let request = unsafe { &*(context as *const ProjectionBatchRequestV1) };
+pub(crate) unsafe extern "C" fn compare_chunks(
+    context: usize,
+    upserted: usize,
+    removed: usize,
+) -> u32 {
+    // SAFETY: the export borrows these changes until it returns.
+    let changes = unsafe { &*(context as *const ChangedCodeChunkSetV1) };
     let (Some(upserted), Some(removed)) = (
-        change_at(request, UPSERTED, upserted),
-        change_at(request, DELETED, removed),
+        change_at(changes, UPSERTED, upserted),
+        change_at(changes, DELETED, removed),
     ) else {
         return 0;
     };
@@ -104,10 +108,10 @@ unsafe extern "C" fn compare_chunks(context: usize, upserted: usize, removed: us
     }
 }
 
-unsafe extern "C" fn read_change(context: usize, partition: u32, ordinal: usize) -> u32 {
-    // SAFETY: the export borrows this request until it returns.
-    let request = unsafe { &*(context as *const ProjectionBatchRequestV1) };
-    change_at(request, partition, ordinal).map_or(0, |change| {
+pub(crate) unsafe extern "C" fn read_change(context: usize, partition: u32, ordinal: usize) -> u32 {
+    // SAFETY: the export borrows these changes until it returns.
+    let changes = unsafe { &*(context as *const ChangedCodeChunkSetV1) };
+    change_at(changes, partition, ordinal).map_or(0, |change| {
         1 | u32::from(change.prior_digest.is_some()) << 1
             | u32::from(change.current_digest.is_some()) << 2
     })
@@ -155,7 +159,7 @@ unsafe extern "C" fn write_receipt<Q: SerializeSeq>(
             3 => ProjectionOperationV1::Deleted,
             _ => return false,
         };
-        let Some(change) = change_at(sink.request, partition, ordinal) else {
+        let Some(change) = change_at(&sink.request.changes, partition, ordinal) else {
             return false;
         };
         // One receipt is live at a time.
@@ -189,7 +193,7 @@ pub(crate) fn replay_rows<S: Serializer>(
         let status = td_replay_changed_chunks(
             upserts,
             removals,
-            std::ptr::from_ref(request) as usize,
+            std::ptr::from_ref(&request.changes) as usize,
             compare_chunks as *const () as usize,
             read_change as *const () as usize,
             std::ptr::from_mut(&mut sink) as usize,

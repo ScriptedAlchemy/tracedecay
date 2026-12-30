@@ -1,6 +1,6 @@
 use tree_sitter::Tree;
 
-use crate::item_extraction::{MARKDOWN, walk_items};
+use crate::item_extraction::{MARKDOWN, TRAVERSAL_BUDGET, walk_items};
 use crate::parsed_extraction::{
     ParsedExtractionArtifactV1, ParsedExtractionResetReason, ParsedExtractionScope,
 };
@@ -16,6 +16,7 @@ fn extract(path: &str, source: &str, tree: &Tree) -> ExtractionArtifactV1 {
         tree,
         ParsedExtractionScope::FullDocument,
         MARKDOWN,
+        TRAVERSAL_BUDGET,
     )
     .0
 }

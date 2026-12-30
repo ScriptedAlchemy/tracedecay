@@ -1,10 +1,16 @@
 //! Compact observations for files that exceed the facts transfer allowance.
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use tracedecay_code_extraction::{ExtractedImportEvidenceV1, ExtractionArtifactV1};
 use tracedecay_domain::{EdgeKind, Node};
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use super::ExtractionFailureV1;
+use crate::production::resident_bytes::{hash_table_bytes, hash_table_capacity};
+use crate::production::{
+    CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, ConstructionMemoryV1, checkpoint,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -49,14 +55,66 @@ unsafe extern "C" {
         import_decisions_len: usize,
         call_decisions: *mut u8,
         call_decisions_len: usize,
+        context: usize,
+        check: usize,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
 
-fn file_budget_error(message: impl Into<String>) -> ExtractionFailureV1 {
-    ExtractionFailureV1::ParseFailed {
+fn file_budget_error(message: impl Into<String>) -> CodeIndexProductionErrorV1 {
+    CodeIndexProductionErrorV1::Extraction(ExtractionFailureV1::ParseFailed {
         detail: format!("file fact budget: {}", message.into()),
+    })
+}
+
+struct Selecting<'a> {
+    control: &'a dyn CodeIndexExecutionControlV1,
+    interruption: Option<CodeIndexProductionErrorV1>,
+}
+
+unsafe extern "C" fn check(context: usize) -> u32 {
+    // SAFETY: Blood calls back serially on this thread while the caller's
+    // exclusively lent context is alive.
+    let selecting = unsafe { &mut *(context as *mut Selecting<'_>) };
+    match catch_unwind(AssertUnwindSafe(|| checkpoint(selecting.control))) {
+        Ok(Ok(())) => 1,
+        Ok(Err(interruption)) => {
+            selecting.interruption = Some(interruption);
+            0
+        }
+        Err(_) => 0,
     }
+}
+
+/// Both sides of the selection: ordinals, rows and decisions here, then
+/// Blood's cost rows with the larger of its two sort buffers.
+fn selection_workspace_bytes(
+    ordinals: usize,
+    nodes: usize,
+    edges: usize,
+    imports: usize,
+    calls: usize,
+) -> usize {
+    const COST_BYTES: usize = 16;
+    const CALL_BYTES: usize = 24;
+    let rows = |count: usize, bytes: usize| count.saturating_mul(bytes);
+    [
+        hash_table_bytes::<(&str, u64)>(ordinals),
+        rows(nodes, size_of::<ExtractionSite>()),
+        rows(edges, size_of::<ExtractionBudgetEdge>()),
+        rows(imports, size_of::<u64>()),
+        rows(calls, size_of::<ExtractionSite>()),
+        nodes,
+        edges,
+        imports,
+        calls,
+        rows(nodes, COST_BYTES),
+        rows(imports, COST_BYTES),
+        rows(calls, CALL_BYTES),
+        rows(nodes, COST_BYTES).max(rows(calls, CALL_BYTES)),
+    ]
+    .into_iter()
+    .fold(0, usize::saturating_add)
 }
 
 fn declaration_text_bytes(node: &Node) -> usize {
@@ -86,10 +144,13 @@ fn retain_selected<T>(rows: &mut Vec<T>, decisions: &[u8]) {
 ///
 /// Declarations come first in source order, each with the edge that says what
 /// contains it, so a declaration never loses the one that encloses it. Other
-/// edges, imports and then calls take what remains.
+/// edges, imports and then calls take what remains. An oversized file reserves
+/// the selection workspace before allocating any of it.
 pub(super) fn fit_file_budget(
     artifact: &mut ExtractionArtifactV1,
-) -> Result<bool, ExtractionFailureV1> {
+    operation: &ResidentMemoryOperationV1,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<bool, CodeIndexProductionErrorV1> {
     let result = &mut artifact.result;
     let text = result
         .nodes
@@ -127,7 +188,17 @@ pub(super) fn fit_file_budget(
         }
     }
 
-    let mut ordinals = HashMap::with_capacity(result.nodes.len());
+    checkpoint(control)?;
+    let mut memory = ConstructionMemoryV1::new(operation.clone())?;
+    let capacity = hash_table_capacity::<(&str, u64)>(result.nodes.len())?;
+    memory.resize(selection_workspace_bytes(
+        capacity,
+        result.nodes.len(),
+        result.edges.len(),
+        artifact.imports.len(),
+        result.unresolved_refs.len(),
+    ) as u64)?;
+    let mut ordinals = HashMap::with_capacity(capacity);
     let declarations = result
         .nodes
         .iter()
@@ -171,8 +242,13 @@ pub(super) fn fit_file_budget(
     let mut edge_decisions = vec![0; edges.len()];
     let mut import_decisions = vec![0; imports.len()];
     let mut call_decisions = vec![0; calls.len()];
+    let mut selecting = Selecting {
+        control,
+        interruption: None,
+    };
     // SAFETY: every row and decision buffer is initialized and outlives this
-    // synchronous call. Blood retains no pointers and writes only decisions.
+    // synchronous call, as does the exclusively lent context. Blood retains no
+    // pointers and writes only decisions.
     let (status, trap) = unsafe {
         let status = td_select_file_facts(
             declarations.as_ptr(),
@@ -191,9 +267,14 @@ pub(super) fn fit_file_budget(
             import_decisions.len(),
             call_decisions.as_mut_ptr(),
             call_decisions.len(),
+            std::ptr::from_mut(&mut selecting) as usize,
+            check as *const () as usize,
         );
         (status, blood_last_trap_code())
     };
+    if let Some(interruption) = selecting.interruption.take() {
+        return Err(interruption);
+    }
     if trap != 0 {
         return Err(file_budget_error(format!(
             "Blood file budget trapped ({trap})"

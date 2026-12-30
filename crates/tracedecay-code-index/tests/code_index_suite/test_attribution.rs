@@ -1,14 +1,18 @@
 use std::borrow::Borrow;
+use std::cell::Cell;
+use std::sync::Arc;
 
 use tracedecay_code_index::generations::GenerationPlanner;
 use tracedecay_code_index::intake::{CodeIndexIntake, SnapshotCodeIntake};
+use tracedecay_code_index::languages::StaticLanguageRegistry;
+use tracedecay_code_index::production::UninterruptibleCodeIndexControlV1;
 use tracedecay_code_index::provider::{
     GenerationProviderContractErrorV1, GenerationProviderCoverageV1, GenerationProviderReadV1,
 };
 use tracedecay_code_index::test_attribution::{
     GenerationTestJoinCoverageV1, GenerationTestJoinDispositionV1, GenerationTestJoinErrorV1,
-    GenerationTestJoinV1, TestAttributionJoinInputCoverageV1, TestAttributionOccurrenceV1,
-    TestAttributionWatermarkV1,
+    GenerationTestJoinV1, TestAttributionClaimV1, TestAttributionJoinInputCoverageV1,
+    TestAttributionOccurrenceV1, TestAttributionSealV1, TestAttributionWatermarkV1,
 };
 use tracedecay_domain::{
     CodeGenerationManifestV1, CodeSnapshotFileV1, CodeSnapshotV1, ContentDigest,
@@ -16,7 +20,7 @@ use tracedecay_domain::{
     SnapshotFileDispositionV1, TestAttributionEvidenceClassV1, UtcMicros,
 };
 
-use super::support::{id, registry};
+use super::support::{id, registry, rust_descriptor};
 use tracedecay_code_index::intake::ValidatedCodeSnapshotV1;
 
 fn content(byte: char) -> ContentDigest {
@@ -57,13 +61,19 @@ fn generation() -> (ValidatedCodeSnapshotV1, CodeGenerationManifestV1) {
     let validated = intake
         .validate(snapshot)
         .expect("validated fixture snapshot");
-    let manifest = GenerationPlanner::new(
+    let (manifest, _) = GenerationPlanner::new(
         id("project.fixture"),
         id("repository.fixture"),
-        registry(),
+        StaticLanguageRegistry::try_from_descriptors(vec![rust_descriptor()]).unwrap(),
         id("chunker.v1"),
     )
-    .plan_generation(&validated, None, UtcMicros(30))
+    .plan_build(
+        &validated,
+        None,
+        &Default::default(),
+        UtcMicros(30),
+        &UninterruptibleCodeIndexControlV1,
+    )
     .expect("sealed fixture generation");
     (validated, manifest)
 }
@@ -75,19 +85,64 @@ fn watermark(
     attributions: &[GenerationTestAttributionV1],
     occurrences: &[TestAttributionOccurrenceV1],
 ) -> TestAttributionWatermarkV1 {
-    let mut watermark = TestAttributionWatermarkV1 {
-        generation_id: manifest.generation_id.clone(),
-        snapshot_digest: manifest.snapshot_digest.clone(),
-        content_identity: snapshot.snapshot.content_identity.clone(),
-        source_revision: snapshot.snapshot.source_revision.clone(),
-        attribution_revision: id("test-map.v1"),
-        evidence_digest: manifest_digest('9'),
-        coverage,
+    produce(
+        manifest,
+        snapshot,
+        attributions,
+        occurrences,
+        TestAttributionSealV1::Issue {
+            revision: id("test-map.v1"),
+            coverage,
+        },
+    )
+    .unwrap()
+    .test_watermark
+}
+
+fn produce(
+    manifest: &CodeGenerationManifestV1,
+    snapshot: &ValidatedCodeSnapshotV1,
+    claims: &[GenerationTestAttributionV1],
+    occurrences: &[TestAttributionOccurrenceV1],
+    seal: TestAttributionSealV1<'_>,
+) -> Result<GenerationTestJoinV1, GenerationTestJoinErrorV1> {
+    let ordinal = |id: &tracedecay_domain::SymbolOccurrenceId| {
+        occurrences.iter().position(|row| &row.occurrence_id == id)
     };
-    watermark.evidence_digest = watermark
-        .recompute_evidence_digest(attributions, occurrences)
-        .expect("canonical attribution evidence digest");
-    watermark
+    let claims = claims
+        .iter()
+        .map(|claim| TestAttributionClaimV1 {
+            attribution: claim.clone(),
+            test_row: ordinal(&claim.test_occurrence),
+            covered_rows: claim
+                .covered_occurrences
+                .iter()
+                .filter_map(ordinal)
+                .collect(),
+        })
+        .collect();
+    let rows = occurrences
+        .iter()
+        .cloned()
+        .map(Arc::new)
+        .collect::<Vec<_>>();
+    GenerationTestJoinV1::produce(manifest, snapshot, claims, &rows, seal, &|| false)
+}
+
+fn join(
+    manifest: &CodeGenerationManifestV1,
+    snapshot: &ValidatedCodeSnapshotV1,
+    claims: &[GenerationTestAttributionV1],
+    occurrences: &[TestAttributionOccurrenceV1],
+    mark: &TestAttributionWatermarkV1,
+) -> Result<GenerationTestJoinV1, GenerationTestJoinErrorV1> {
+    produce(
+        manifest,
+        snapshot,
+        claims,
+        occurrences,
+        TestAttributionSealV1::Verify(mark),
+    )
 }
 
 fn occurrences() -> Vec<TestAttributionOccurrenceV1> {
@@ -136,7 +191,7 @@ fn every_declared_attribution_evidence_class_stays_typed() {
         .collect();
     let occurrence_evidence = occurrences();
 
-    let joined = GenerationTestJoinV1::join(
+    let joined = join(
         &manifest,
         &snapshot,
         &attributions,
@@ -192,10 +247,28 @@ fn tampered_evidence_digest_never_binds_attribution_as_current() {
         &attributions,
         &occurrence_evidence,
     );
+    let mut altered = occurrence_evidence.clone();
+    altered[0].content_digest = content('c');
+    assert_eq!(
+        join(&manifest, &snapshot, &attributions, &altered, &evidence),
+        Err(GenerationTestJoinErrorV1::StaleAttributionWatermark)
+    );
+    let mut unsealed = manifest.clone();
+    unsealed.seal.expected_digest = manifest_digest('8');
+    assert_eq!(
+        join(
+            &unsealed,
+            &snapshot,
+            &attributions,
+            &occurrence_evidence,
+            &evidence
+        ),
+        Err(GenerationTestJoinErrorV1::StaleGenerationWatermark)
+    );
     evidence.evidence_digest = manifest_digest('8');
 
     assert_eq!(
-        GenerationTestJoinV1::join(
+        join(
             &manifest,
             &snapshot,
             &attributions,
@@ -247,15 +320,7 @@ fn attribution_evidence_digest_is_canonical_across_input_order() {
     let mut reversed_occurrences = occurrences.clone();
     reversed_occurrences.reverse();
 
-    assert_eq!(
-        watermark
-            .recompute_evidence_digest(&attributions, &occurrences)
-            .expect("canonical digest"),
-        watermark
-            .recompute_evidence_digest(&reversed_attributions, &reversed_occurrences)
-            .expect("canonical digest")
-    );
-    let joined = GenerationTestJoinV1::join(
+    let joined = join(
         &manifest,
         &snapshot,
         &attributions,
@@ -263,7 +328,7 @@ fn attribution_evidence_digest_is_canonical_across_input_order() {
         &watermark,
     )
     .unwrap();
-    let reversed = GenerationTestJoinV1::join(
+    let reversed = join(
         &manifest,
         &snapshot,
         &reversed_attributions,
@@ -275,6 +340,8 @@ fn attribution_evidence_digest_is_canonical_across_input_order() {
         serde_json::to_vec(&joined).unwrap(),
         serde_json::to_vec(&reversed).unwrap()
     );
+    assert_eq!(joined.test_watermark.evidence_digest, legacy_digest);
+    assert_eq!(reversed.test_watermark.evidence_digest, legacy_digest);
     assert_eq!(joined.retained_bytes(), reversed.retained_bytes());
 }
 
@@ -295,11 +362,13 @@ fn generation_source_and_content_drift_are_typed_partial_not_current() {
         &manifest,
         TestAttributionEvidenceClassV1::PredictiveRankedCandidates,
     );
+    let mut wrong_revision = current.clone();
+    wrong_revision.attribution_revision = id("test-map.v2");
     let mut occurrence_evidence = occurrences();
     occurrence_evidence[0].content_digest = content('c');
-    let attributions = vec![stale_generation, stale_source, current];
+    let attributions = vec![stale_generation, stale_source, wrong_revision, current];
 
-    let joined = GenerationTestJoinV1::join(
+    let joined = join(
         &manifest,
         &snapshot,
         &attributions,
@@ -329,8 +398,14 @@ fn generation_source_and_content_drift_are_typed_partial_not_current() {
         GenerationTestJoinDispositionV1::StaleSourceRevision { .. }
     )));
     assert!(joined.records.iter().any(|record| matches!(
-        record.disposition,
-        GenerationTestJoinDispositionV1::StaleContent { .. }
+        &record.disposition,
+        GenerationTestJoinDispositionV1::AttributionRevisionMismatch { expected, observed }
+            if expected.as_str() == "test-map.v1" && observed.as_str() == "test-map.v2"
+    )));
+    assert!(joined.records.iter().any(|record| matches!(
+        &record.disposition,
+        GenerationTestJoinDispositionV1::StaleContent { occurrence_id, expected, observed }
+            if occurrence_id.as_str() == "symbol.source" && *expected == content('a') && *observed == content('c')
     )));
     assert!(joined.records.iter().all(|record| !matches!(
         record.disposition,
@@ -352,7 +427,7 @@ fn records_covering_one_occurrence_share_a_single_resident_copy() {
         ),
     ];
     let occurrence_evidence = occurrences();
-    let joined = GenerationTestJoinV1::join(
+    let joined = join(
         &manifest,
         &snapshot,
         &attributions,
@@ -366,6 +441,20 @@ fn records_covering_one_occurrence_share_a_single_resident_copy() {
         ),
     )
     .expect("joined attribution");
+
+    let mut changed = joined.clone();
+    let claim = &mut changed.records[0].attribution;
+    let old = claim.generation_id.as_str().len()
+        + claim.source_revision.as_ref().unwrap().as_str().len()
+        + claim.attribution_revision.as_str().len();
+    claim.generation_id = id("generation.changed");
+    claim.source_revision = None;
+    claim.attribution_revision = id("test-map.revision.changed");
+    let new = "generation.changed".len() + "test-map.revision.changed".len();
+    assert_eq!(
+        changed.retained_bytes() + old as u64,
+        joined.retained_bytes() + new as u64
+    );
 
     let covered = |record: usize| -> &TestAttributionOccurrenceV1 {
         joined.records[record].covered_occurrences[0].borrow()
@@ -397,9 +486,7 @@ fn join_preserves_first_duplicate_and_first_stale_covered_occurrence() {
         &evidence,
     );
     evidence.reverse();
-    let joined =
-        GenerationTestJoinV1::join(&manifest, &snapshot, &attributions, &evidence, &watermark)
-            .unwrap();
+    let joined = join(&manifest, &snapshot, &attributions, &evidence, &watermark).unwrap();
     assert!(matches!(
         &joined.records[0].disposition,
         GenerationTestJoinDispositionV1::StaleContent { occurrence_id, .. }
@@ -407,7 +494,7 @@ fn join_preserves_first_duplicate_and_first_stale_covered_occurrence() {
     ));
     evidence.extend(evidence.clone());
     assert_eq!(
-        GenerationTestJoinV1::join(&manifest, &snapshot, &attributions, &evidence, &watermark),
+        join(&manifest, &snapshot, &attributions, &evidence, &watermark),
         Err(GenerationTestJoinErrorV1::DuplicateOccurrence(id(
             "symbol.test"
         ))),
@@ -431,9 +518,7 @@ fn join_checks_missing_test_and_covered_occurrences_without_content_drift() {
             &attributions,
             &evidence,
         );
-        let joined =
-            GenerationTestJoinV1::join(&manifest, &snapshot, &attributions, &evidence, &watermark)
-                .unwrap();
+        let joined = join(&manifest, &snapshot, &attributions, &evidence, &watermark).unwrap();
         assert_eq!(
             joined.records[0].disposition,
             GenerationTestJoinDispositionV1::MissingOccurrence {
@@ -441,6 +526,164 @@ fn join_checks_missing_test_and_covered_occurrences_without_content_drift() {
             },
         );
     }
+}
+
+#[test]
+fn missing_file_precedes_unsupported_evidence_and_keeps_known_bindings() {
+    let (snapshot, manifest) = generation();
+    let mut claim = attribution(
+        &manifest,
+        TestAttributionEvidenceClassV1::UnknownUnsupported,
+    );
+    claim.covered_occurrences.push(id("symbol.test"));
+    let mut rows = occurrences();
+    rows[0].file_occurrence_id = id("file.absent");
+    let joined = produce(
+        &manifest,
+        &snapshot,
+        &[claim],
+        &rows,
+        TestAttributionSealV1::Issue {
+            revision: id("test-map.v1"),
+            coverage: TestAttributionJoinInputCoverageV1::Complete,
+        },
+    )
+    .unwrap();
+    let record = &joined.records[0];
+    assert_eq!(
+        record.disposition,
+        GenerationTestJoinDispositionV1::MissingOccurrence {
+            occurrence_id: id("symbol.source")
+        },
+    );
+    assert_eq!(record.test_occurrence.as_ref(), Some(&rows[1]));
+    assert!(record.covered_occurrences.iter().map(Arc::as_ref).eq(&rows));
+}
+
+#[test]
+fn missing_ordinal_is_valid_only_for_an_absent_identity() {
+    let (snapshot, manifest) = generation();
+    let mut claim = attribution(&manifest, TestAttributionEvidenceClassV1::StaleEvidence);
+    claim.covered_occurrences.insert(0, id("symbol.absent"));
+    let rows = occurrences().into_iter().map(Arc::new).collect::<Vec<_>>();
+    let issue = |test_row, covered_rows| {
+        GenerationTestJoinV1::produce(
+            &manifest,
+            &snapshot,
+            vec![TestAttributionClaimV1 {
+                attribution: claim.clone(),
+                test_row,
+                covered_rows,
+            }],
+            &rows,
+            TestAttributionSealV1::Issue {
+                revision: claim.attribution_revision.clone(),
+                coverage: TestAttributionJoinInputCoverageV1::Complete,
+            },
+            &|| false,
+        )
+    };
+    let joined = issue(Some(1), vec![0]).unwrap();
+    let record = &joined.records[0];
+    assert_eq!(
+        record.disposition,
+        GenerationTestJoinDispositionV1::MissingOccurrence {
+            occurrence_id: id("symbol.absent"),
+        }
+    );
+    assert_eq!(record.covered_occurrences, rows[..1]);
+    for (test, covered) in [(None, vec![0]), (Some(1), vec![]), (Some(1), vec![1])] {
+        assert!(matches!(
+            issue(test, covered),
+            Err(GenerationTestJoinErrorV1::Contract(_))
+        ));
+    }
+}
+
+#[test]
+fn drift_precedes_missing_evidence_and_retains_the_original_source() {
+    let (snapshot, manifest) = generation();
+    let mut claim = attribution(
+        &manifest,
+        TestAttributionEvidenceClassV1::UnknownUnsupported,
+    );
+    claim.source_revision = None;
+    claim.attribution_revision = id("test-map.other");
+    let mut other = claim.clone();
+    other.generation_id = id("generation.other");
+    let joined = produce(
+        &manifest,
+        &snapshot,
+        &[claim, other],
+        &[],
+        TestAttributionSealV1::Issue {
+            revision: id("test-map.v1"),
+            coverage: TestAttributionJoinInputCoverageV1::Complete,
+        },
+    )
+    .unwrap();
+    assert!(joined.records.iter().any(|record| record.disposition
+        == GenerationTestJoinDispositionV1::StaleSourceRevision {
+            expected: Some(id("commit.fixture")),
+            observed: None,
+        }));
+    assert!(joined.records.iter().any(|record| record.disposition
+        == GenerationTestJoinDispositionV1::StaleGeneration {
+            record_generation: id("generation.other"),
+        }));
+}
+
+#[test]
+fn attribution_stops_within_a_long_claim_and_refuses_invalid_bindings() {
+    let (snapshot, manifest) = generation();
+    let mut claim = attribution(
+        &manifest,
+        TestAttributionEvidenceClassV1::ObservedCoverageCandidates,
+    );
+    let mut rows = occurrences().into_iter().map(Arc::new).collect::<Vec<_>>();
+    let revision = claim.attribution_revision.clone();
+    let seal = || TestAttributionSealV1::Issue {
+        revision: revision.clone(),
+        coverage: TestAttributionJoinInputCoverageV1::Complete,
+    };
+    let invalid = TestAttributionClaimV1 {
+        attribution: claim.clone(),
+        test_row: Some(1),
+        covered_rows: vec![rows.len()],
+    };
+    assert!(matches!(
+        GenerationTestJoinV1::produce(&manifest, &snapshot, vec![invalid], &rows, seal(), &|| {
+            false
+        }),
+        Err(GenerationTestJoinErrorV1::Contract(_))
+    ));
+    for index in 0..4096 {
+        rows.push(Arc::new(TestAttributionOccurrenceV1 {
+            occurrence_id: id(&format!("symbol.z{index:04}")),
+            ..rows[0].as_ref().clone()
+        }));
+    }
+    claim.covered_occurrences = rows.iter().map(|row| row.occurrence_id.clone()).collect();
+    let long = TestAttributionClaimV1 {
+        attribution: claim,
+        test_row: Some(1),
+        covered_rows: (0..rows.len()).collect(),
+    };
+    let cancelled = Cell::new(false);
+    let cancel = || {
+        assert!(!cancelled.get(), "must stop after cancellation");
+        if Arc::strong_count(&rows[0]) > 1 {
+            assert_eq!(Arc::strong_count(rows.last().unwrap()), 1);
+            cancelled.set(true);
+        }
+        cancelled.get()
+    };
+    assert_eq!(
+        GenerationTestJoinV1::produce(&manifest, &snapshot, vec![long], &rows, seal(), &cancel),
+        Err(GenerationTestJoinErrorV1::Interrupted)
+    );
+    assert!(cancelled.get());
+    assert!(rows.iter().all(|row| Arc::strong_count(row) == 1));
 }
 
 #[test]

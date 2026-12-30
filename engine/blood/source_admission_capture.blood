@@ -9,122 +9,89 @@ pub struct SourceInput {
     ranked: bool
 }
 
-// The language name and text of one new file. The host keeps both in place
-// until it materializes that file.
-@derive(Copy)
-priv struct LentSource {
-    language: u64
-    language_length: u64
-    source: u64
-    source_length: u64
+// Payload borrows the source bytes for a read or the digest for a retained
+// file. Materialization consumes the current row's buffers.
+@repr(C) @derive(Copy)
+pub struct CaptureInput {
+    input: SourceInput
+    path: ReportText
+    payload: ReportText
+    language: ReportText
 }
 
 extern service CaptureProvider {
     @indirect priv fn check(callback: u64, context: u64) -> u32;
-    @indirect priv fn compare(callback: u64, context: u64, field: u32, file: u64, prior: u64) -> u32;
-    @indirect priv fn describe(callback: u64, context: u64, file: u64, mut lent: [u64]) -> u32;
-    @indirect priv fn materialize(callback: u64, context: u64, kind: u32, file: u64, prior: u64, rank: u32) -> u32;
+    @indirect priv fn materialize(callback: u64, context: u64, kind: u32, prior: u64, rank: u32, mut output: [BuildIdentity]) -> u32;
     @indirect priv fn commit(callback: u64, context: u64, identical: bool) -> u32;
 }
 
-// Logical paths have an order. A digest or a snapshot record is only equal
-// or different, reported as FIELD_EQUAL or FIELD_BEFORE.
-priv const PATH_FIELD: u32 = 1
-priv const DIGEST_FIELD: u32 = 2
-priv const RECORD_FIELD: u32 = 3
-
-priv const FIELD_BEFORE: u32 = 1
-priv const FIELD_EQUAL: u32 = 2
-priv const FIELD_AFTER: u32 = 3
-
-// A materialized record waits in the provider until its commit. An unread file
-// has already been reported there and occupies no prepared slot.
 priv const SOURCE_READY: u32 = 1
 priv const SOURCE_UNREAD: u32 = 2
 
-priv const LANGUAGE_UNKNOWN: u32 = 1
-priv const LANGUAGE_KNOWN: u32 = 2
-
-priv fn lent_text(address: u64, length: u64, text: str) -> bool needs { std.Unsafe } {
-    length == text.len() && same_tail(address, text)
+priv fn lent_text(field: ReportText, text: str) -> bool needs { std.Unsafe } {
+    field.length == text.len() && same_tail(field.address, text)
 }
 
-// Only these languages show whole import statements. A source without the word
-// has none, so it is not parsed here.
-priv fn holds_imports(lent: LentSource) -> bool needs { std.Unsafe } {
-    let LentSource { language, language_length, source, source_length } = lent
-    if !lent_text(language, language_length, "typescript") && !lent_text(language, language_length, "tsx") &&
-       !lent_text(language, language_length, "javascript") && !lent_text(language, language_length, "python") {
+priv fn holds_imports(language: ReportText, source: ReportText) -> bool needs { std.Unsafe } {
+    if !lent_text(language, "typescript") && !lent_text(language, "tsx") &&
+       !lent_text(language, "javascript") && !lent_text(language, "python") {
         return false
     }
-    if source_length < 6 { return false }
-    let bytes = std.ffi.Ptr.from_raw<u8>(source)
-    for at in 0..(source_length - 5) {
-        if bytes.read_at(at) == 'i' && same_tail(source + at, "import") { return true }
+    if source.length < 6 { return false }
+    let bytes = std.ffi.Ptr.from_raw<u8>(source.address)
+    for at in 0..(source.length - 5) {
+        if bytes.read_at(at) == 'i' && same_tail(source.address + at, "import") { return true }
     }
     false
+}
+
+priv fn same_snapshot_file(a: BuildIdentity, b: BuildIdentity) -> bool needs { std.Unsafe } {
+    a.present == b.present && same_build_text(a.path, b.path) &&
+        same_build_text(a.occurrence, b.occurrence) && same_build_text(a.content, b.content) &&
+        same_build_text(a.language, b.language)
 }
 
 @derive(Copy, Eq)
 priv enum CaptureResult { Complete, Refused, Stale, Empty }
 
-// Commit returns 2 once the prepared roster holds a readable file, 1 before
-// that and 0 on refusal. The roster remains the authority for that count.
-priv fn capture_sources(inputs: [SourceInput], prior: u64, check: () -> bool,
-                        compare: (u32, u64, u64) -> u32,
-                        describe: (u64, mut [u64]) -> u32, imports: LentSource -> bool,
-                        materialize: (u32, u64, u64, u32) -> u32,
-                        commit: bool -> u32) -> CaptureResult {
+// Commit reports whether the roster now has a readable file. A record's
+// identity is borrowed only between materialization and commit.
+priv fn capture_sources(inputs: [CaptureInput], prior: [BuildIdentity], check: () -> bool,
+                        materialize: (u32, u64, u32, mut [BuildIdentity]) -> u32,
+                        commit: bool -> u32) -> CaptureResult needs { std.Unsafe } {
     let cursor = 0u64
     let unread = false
     let readable = false
-    let lent = [0u64; 4]
+    let empty = ReportText { address: 0, length: 0 }
+    let pending = [BuildIdentity { path: empty, occurrence: empty, content: empty, language: empty, present: false }]
     for file in 0..inputs.len() {
         if !check() { return .Refused }
-        let input = inputs[file]
+        let CaptureInput { input, path, payload, language } = inputs[file]
         if input.kind < SOURCE_NEW || input.kind > SOURCE_RETAINED { return .Refused }
         let rank = if input.ranked { input.rank } else { file.to_u32() }
         let matched = false
-        while cursor < prior && !matched {
-            let side = compare(PATH_FIELD, file, cursor)
-            if side == FIELD_BEFORE { break }
-            if side == FIELD_EQUAL { matched = true }
-            else if side == FIELD_AFTER { cursor += 1 }
-            else { return .Refused }
-        }
-        if input.kind == SOURCE_RETAINED {
-            if !matched { return .Stale }
-            let digest = compare(DIGEST_FIELD, file, cursor)
-            if digest == FIELD_BEFORE { return .Stale }
-            if digest != FIELD_EQUAL { return .Refused }
+        while cursor < prior.len() {
+            let side = path_order(build_key(path), build_key(prior[cursor].path))
+            if side != .Greater {
+                matched = side == .Equal
+                break
+            }
+            cursor += 1
         }
         let kind = input.kind
-        if kind == SOURCE_NEW {
-            let language = describe(file, mut lent)
-            if language == LANGUAGE_UNKNOWN {
-                kind = SOURCE_UNSUPPORTED
-            } else if language == LANGUAGE_KNOWN {
-                let text = LentSource {
-                    language: lent[0], language_length: lent[1], source: lent[2], source_length: lent[3],
-                }
-                if imports(text) { kind = SOURCE_IMPORTS }
-            } else {
-                return .Refused
-            }
+        if kind == SOURCE_RETAINED {
+            if !matched || !same_build_text(payload, prior[cursor].content) { return .Stale }
+        } else if kind == SOURCE_NEW {
+            if language.length == 0 { kind = SOURCE_UNSUPPORTED }
+            else if holds_imports(language, payload) { kind = SOURCE_IMPORTS }
         }
-        let status = materialize(kind, file, cursor, rank)
+        let status = materialize(kind, cursor, rank, mut pending)
         if status == SOURCE_UNREAD && (kind == SOURCE_OVERSIZED || kind == SOURCE_IMPORTS) {
             unread = true
             continue
         }
-        if status != SOURCE_READY || input.kind == SOURCE_OVERSIZED { return .Refused }
-        // A retained record is a copy of its prior file and needs no comparison.
-        let identical = input.kind == SOURCE_RETAINED
-        if !identical && matched {
-            let record = compare(RECORD_FIELD, file, cursor)
-            if record != FIELD_BEFORE && record != FIELD_EQUAL { return .Refused }
-            identical = record == FIELD_EQUAL
-        }
+        if status != SOURCE_READY || kind == SOURCE_OVERSIZED { return .Refused }
+        let identical = kind == SOURCE_RETAINED || (matched && same_snapshot_file(pending[0], prior[cursor]))
         let total = commit(identical)
         if total != 1 && total != 2 { return .Refused }
         readable = total == 2
@@ -134,17 +101,14 @@ priv fn capture_sources(inputs: [SourceInput], prior: u64, check: () -> bool,
 }
 
 @export("td_capture_sources")
-pub fn source_capture(inputs: [SourceInput], prior: u64, context: u64, check: u64,
-                      compare: u64, describe: u64, materialize: u64, commit: u64) -> u32 {
-    if context == 0 || inputs.len() > SOURCE_FILES { return 0 }
+pub fn source_capture(inputs: [CaptureInput], prior: [BuildIdentity], context: u64, check: u64,
+                      materialize: u64, commit: u64) -> u32 {
+    if context == 0 || inputs.len() > SOURCE_FILES || prior.len() > SOURCE_FILES { return 0 }
     provide { std.Unsafe } {
         provide { CaptureProvider } {
             let result = capture_sources(inputs, prior,
                 { => CaptureProvider.check(check, context) == 1 },
-                { field, file, at => CaptureProvider.compare(compare, context, field, file, at) },
-                { file, mut lent => CaptureProvider.describe(describe, context, file, mut lent) },
-                { lent => holds_imports(lent) },
-                { kind, file, at, rank => CaptureProvider.materialize(materialize, context, kind, file, at, rank) },
+                { kind, at, rank, mut output => CaptureProvider.materialize(materialize, context, kind, at, rank, mut output) },
                 { identical => CaptureProvider.commit(commit, context, identical) })
             match result {
                 .Refused => 0,

@@ -8,14 +8,9 @@ use super::{
     GenerationSymbolIndexV1, LineageResolutionErrorV1, LineageSymbolRecordV1,
     SymbolLineageCandidateV1,
 };
+use crate::ReportText;
 
 mod decode;
-
-#[repr(C)]
-struct Text {
-    address: usize,
-    length: usize,
-}
 
 unsafe extern "C" {
     fn td_resolve_lineage(
@@ -23,7 +18,7 @@ unsafe extern "C" {
         current_len: usize,
         incremental: bool,
         context: usize,
-        read: unsafe extern "C" fn(usize, bool, usize, usize, *mut Text) -> u32,
+        read: unsafe extern "C" fn(usize, bool, usize, usize, *mut ReportText) -> u32,
         emit: unsafe extern "C" fn(usize, u64, u64, u64, u64, *const u64, usize) -> u32,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
@@ -69,7 +64,7 @@ unsafe extern "C" fn read(
     current: bool,
     index: usize,
     column: usize,
-    field: *mut Text,
+    field: *mut ReportText,
 ) -> u32 {
     if context == 0 || field.is_null() || !field.is_aligned() {
         return 0;
@@ -92,10 +87,7 @@ unsafe extern "C" fn read(
         };
         // SAFETY: Blood lends one exclusive, aligned text span for this call.
         unsafe {
-            field.write(Text {
-                address: text.as_ptr() as usize,
-                length: text.len(),
-            });
+            field.write(text.into());
         }
         if column == 0 && current && sink.is_shared(row) {
             2

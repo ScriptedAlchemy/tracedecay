@@ -4,6 +4,8 @@
 //! graph edge-authority classes, source coverage,
 //! exclusions, partial states, and manifest digest.
 
+use std::borrow::Borrow;
+
 use serde::Serialize;
 use thiserror::Error;
 use tracedecay_domain::{
@@ -13,7 +15,7 @@ use tracedecay_domain::{
     LanguageDescriptorV1, LanguageId, LanguageRegistryRevision, ManifestDigest, canonical_sha256,
 };
 
-use super::languages::LanguageRegistry;
+use super::languages::{LanguageRegistry, StaticLanguageRegistry};
 
 /// Capability-emission failures.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -89,7 +91,7 @@ pub fn capability_manifest_digest(
 }
 
 /// The registry and coverage belong to the same snapshot as the generation.
-pub struct BaseCapabilityEmitter<R: LanguageRegistry> {
+pub struct BaseCapabilityEmitter<R: Borrow<StaticLanguageRegistry>> {
     registry: R,
     source_coverage: CoverageSummaryV1,
 }
@@ -100,32 +102,10 @@ unsafe extern "C" {
         count: usize,
         grammars: usize,
         extractors: usize,
-        context: usize,
-        read: unsafe extern "C" fn(usize, usize) -> u32,
+        facts: *const u32,
+        facts_len: usize,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
-}
-
-struct LanguagePins<'a> {
-    generation: &'a CodeGenerationManifestV1,
-    descriptors: &'a [&'a LanguageDescriptorV1],
-}
-
-unsafe extern "C" fn pin_facts(context: usize, index: usize) -> u32 {
-    // SAFETY: the caller lends an immutable view for the synchronous traversal.
-    let pins = unsafe { &*(context as *const LanguagePins<'_>) };
-    let (Some(row), Some((grammar_id, grammar)), Some((extractor_id, extractor))) = (
-        pins.descriptors.get(index),
-        pins.generation.grammar_revisions.get(index),
-        pins.generation.extractor_revisions.get(index),
-    ) else {
-        return u32::MAX;
-    };
-    u32::from(grammar_id == &row.language)
-        | (u32::from(grammar == &row.grammar_revision) << 1)
-        | (u32::from(extractor_id == &row.language) << 2)
-        | (u32::from(extractor == &row.extractor_revision) << 3)
-        | (u32::from(row.stable_member_spans) << 4)
 }
 
 fn member_capability(
@@ -133,19 +113,29 @@ fn member_capability(
     registry_revision: LanguageRegistryRevision,
     descriptors: &[&LanguageDescriptorV1],
 ) -> Result<bool, CapabilityEmissionErrorV1> {
-    let pins = LanguagePins {
-        generation,
-        descriptors,
-    };
-    // SAFETY: Blood borrows the pins and callback only for this call.
+    let facts = descriptors
+        .iter()
+        .zip(&generation.grammar_revisions)
+        .zip(&generation.extractor_revisions)
+        .map(
+            |((row, (grammar_id, grammar)), (extractor_id, extractor))| {
+                u32::from(grammar_id == &row.language)
+                    | (u32::from(grammar == &row.grammar_revision) << 1)
+                    | (u32::from(extractor_id == &row.language) << 2)
+                    | (u32::from(extractor == &row.extractor_revision) << 3)
+                    | (u32::from(row.stable_member_spans) << 4)
+            },
+        )
+        .collect::<Vec<_>>();
+    // SAFETY: the export borrows the pin facts only for this call.
     let (status, trap) = unsafe {
         let status = td_language_capabilities(
             generation.registry_revision == registry_revision,
             descriptors.len(),
             generation.grammar_revisions.len(),
             generation.extractor_revisions.len(),
-            std::ptr::from_ref(&pins) as usize,
-            pin_facts,
+            facts.as_ptr(),
+            facts.len(),
         );
         (status, blood_last_trap_code())
     };
@@ -159,28 +149,19 @@ fn member_capability(
     }
 }
 
-/// Whether a sealed generation carries exactly the registry, grammar, and
-/// extractor revisions supplied by its snapshot-scoped language registry.
-///
-/// Callers must supply the registry narrowed to the languages present in the
-/// generation's snapshot. An unavailable current descriptor must therefore be
-/// rejected while constructing that registry rather than omitted here.
-pub fn generation_language_revisions_match<R: LanguageRegistry>(
+pub(crate) fn generation_language_revisions_match(
     generation: &CodeGenerationManifestV1,
-    registry: &R,
+    revision: LanguageRegistryRevision,
+    descriptors: &[&LanguageDescriptorV1],
 ) -> Result<bool, CapabilityEmissionErrorV1> {
-    match member_capability(
-        generation,
-        registry.registry_revision(),
-        &registry.descriptors(),
-    ) {
+    match member_capability(generation, revision, descriptors) {
         Ok(_) => Ok(true),
         Err(CapabilityEmissionErrorV1::MixedGeneration) => Ok(false),
         Err(error) => Err(error),
     }
 }
 
-impl<R: LanguageRegistry> BaseCapabilityEmitter<R> {
+impl<R: Borrow<StaticLanguageRegistry>> BaseCapabilityEmitter<R> {
     pub fn new(registry: R, source_coverage: CoverageSummaryV1) -> Self {
         Self {
             registry,
@@ -208,9 +189,12 @@ impl<R: LanguageRegistry> BaseCapabilityEmitter<R> {
             return Err(CapabilityEmissionErrorV1::GenerationNotSealed);
         }
 
-        let descriptors = self.registry.descriptors();
-        let admit_members =
-            member_capability(generation, self.registry.registry_revision(), &descriptors)?;
+        let descriptors = self.registry.borrow().descriptors();
+        let admit_members = member_capability(
+            generation,
+            self.registry.borrow().registry_revision(),
+            &descriptors,
+        )?;
         let (supported_languages, language_descriptor_revisions) = descriptors
             .into_iter()
             .map(|row| (row.language.clone(), row.descriptor_revision.clone()))
@@ -248,8 +232,6 @@ impl<R: LanguageRegistry> BaseCapabilityEmitter<R> {
 mod tests {
     use super::*;
     use tracedecay_domain::{GenerationSealV1, UtcMicros};
-
-    use crate::languages::StaticLanguageRegistry;
 
     use tracedecay_domain::test_fixtures::digest;
 
@@ -325,7 +307,14 @@ mod tests {
                 StaticLanguageRegistry::try_from_descriptors(vec![rust.clone()]).unwrap();
             let generation = generation_manifest(&registry);
             let emitter = BaseCapabilityEmitter::new(registry, coverage());
-            assert!(generation_language_revisions_match(&generation, &emitter.registry).unwrap());
+            assert!(
+                generation_language_revisions_match(
+                    &generation,
+                    emitter.registry.registry_revision(),
+                    &emitter.registry.descriptors()
+                )
+                .unwrap()
+            );
             let manifest = emitter.emit(&generation).unwrap();
             assert_eq!(
                 manifest
@@ -345,7 +334,14 @@ mod tests {
                 ExtractorRevision::new("extractor.rust.v99").unwrap();
             for mut stale in [stale_grammar, stale_extractor] {
                 stale.seal.expected_digest = expected_seal_digest(&stale).unwrap();
-                assert!(!generation_language_revisions_match(&stale, &emitter.registry).unwrap());
+                assert!(
+                    !generation_language_revisions_match(
+                        &stale,
+                        emitter.registry.registry_revision(),
+                        &emitter.registry.descriptors()
+                    )
+                    .unwrap()
+                );
                 assert_eq!(
                     emitter.emit(&stale),
                     Err(CapabilityEmissionErrorV1::MixedGeneration)

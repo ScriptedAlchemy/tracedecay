@@ -4,53 +4,43 @@ priv const ACCOUNT_FAILED: u32 = 0
 priv const ACCOUNT_COMPLETE: u32 = 1
 priv const ACCOUNT_TRUNCATED: u32 = 2
 
-priv const SYMBOL_IGNORED: u32 = 0
-priv const SYMBOL_CALLABLE: u32 = 2
-priv const SYMBOL_FAILED: u32 = 3
-
-// Test framework callbacks, unindexed declarations and unsearchable names are
-// not followed. Describe appends the spelling of a symbol that is. The followed
-// rows live only as long as the run that reads them.
-priv fn run_account(truncated: bool, reached: [u64], anchors: [Anchor], check: () -> u32,
-                    describe: (u64, mut Vec<u8>) -> u32, run: ([AccountSymbol], [u8]) -> bool) -> u32 {
-    // Thousands of names would take long and list too much to look at.
+// The walk lends its ordinals as scratch. Only the admitted prefix is sorted,
+// so neither ignored names nor duplicate spellings need a second buffer.
+priv fn run_account(truncated: bool, mut reached: [u64], anchors: [Anchor], labels: [SymbolLabel],
+                    check: () -> u32, run: (mut AccountNames) -> bool) -> u32 needs { std.Unsafe } {
     if truncated { return ACCOUNT_TRUNCATED }
-    let followed = Vec.new<AccountSymbol>()
-    let spellings = Vec.new<u8>()
-    let at = 0u64
-    loop {
-        // One check before each row and one before the run.
+    if labels.len() != anchors.len() { return ACCOUNT_FAILED }
+    let count = 0u64
+    for i in 0..reached.len() {
         if check() != 1 { return ACCOUNT_FAILED }
-        if at == reached.len() { break }
-        let id = reached[at]
-        at += 1
+        let id = reached[i]
         if id >= anchors.len() { return ACCOUNT_FAILED }
-        let file = anchors[id].file_slot.to_u64()
-        if file == 0 { continue }
-        let start = spellings.len()
-        let kind = describe(id, mut spellings)
-        if kind >= SYMBOL_FAILED { return ACCOUNT_FAILED }
-        if kind == SYMBOL_IGNORED { continue }
-        followed.push(AccountSymbol { id: id, file: file, callable: kind == SYMBOL_CALLABLE,
-            start: start, end: spellings.len() })
+        if anchors[id].file_slot == 0 || labels[id].test_callback { continue }
+        let label = labels[id]
+        if !valid_report_span(label.simple) || !valid_report_span(label.kind) { return ACCOUNT_FAILED }
+        if !account_searchable(label.simple) { continue }
+        reached[count] = id
+        count += 1
     }
-    if !run(followed, spellings) { return ACCOUNT_FAILED }
+    if check() != 1 { return ACCOUNT_FAILED }
+    let .Some(names) = group_accounts(mut reached[0..count], anchors, labels) else { return ACCOUNT_FAILED }
+    if !run(mut names) { return ACCOUNT_FAILED }
     ACCOUNT_COMPLETE
 }
 
 // Files are numbered in reading order. Omitted receives the count of places
 // beyond the listed ones, and only when the whole account is complete.
 @export("td_account_execute")
-pub fn account_execute(truncated: bool, calls: bool, reached: [u64], anchors: [Anchor], pairs: [u64],
-                       classes: [u8], files: u64, host: AccountHost, mut omitted: [u32]) -> u32 {
+pub fn account_execute(truncated: bool, calls: bool, mut reached: [u64], anchors: [Anchor], labels: [SymbolLabel],
+                       pairs: [u64], classes: [u8], files: u64, host: AccountHost, mut omitted: [u32]) -> u32 {
     if omitted.len() != 1 { return ACCOUNT_FAILED }
     provide { std.Unsafe } {
         provide { Graph, AccountProvider, IndexMemory } {
             let more = 0u32
-            let status = run_account(truncated, reached, anchors, { => Graph.check(host.check, host.control) },
-                { id, mut spellings => describe_account(id, mut spellings, host) },
-                { followed, spellings =>
-                    let .Some(count) = account_evidence(files, calls, followed, spellings, anchors, pairs,
+            let status = run_account(truncated, mut reached, anchors, labels,
+                { => Graph.check(host.check, host.control) },
+                { mut names =>
+                    let .Some(count) = account_evidence(files, calls, mut names, anchors, labels, pairs,
                                                         classes, host) else { return false }
                     more = count
                     true

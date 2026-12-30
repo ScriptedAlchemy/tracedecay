@@ -1,5 +1,5 @@
 //! Answer Blood's typed questions about sealed rows, write the response values
-//! it names and lend candidate lists and graphs for one synchronous call.
+//! it names and lend graphs for one synchronous call.
 use std::cmp::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -25,18 +25,6 @@ pub(crate) struct SelectionHost {
 }
 
 unsafe extern "C" {
-    fn td_selection_candidates(
-        host: &SelectionHost,
-        purpose: u32,
-        limit: u64,
-        ids: *const u32,
-        count: usize,
-        total: u64,
-        reply: *mut u64,
-        reply_len: usize,
-        storage: *mut u64,
-        len: usize,
-    ) -> u32;
     fn td_selection_admit(host: &SelectionHost, symbol: u64, storage: *mut u64, len: usize) -> u32;
     fn td_selection_edge(
         host: &SelectionHost,
@@ -323,22 +311,7 @@ impl<'a, 'r> Host<'a, 'r> {
                 };
                 words.copy_from_slice(&[edge.source.key(), edge.target.key(), evidence]);
             }
-            5 => return Ok(index.sealed.symbols().symbols[id].kind == "method"),
-            6 => {
-                let symbols = &index.sealed.symbols().symbols;
-                let (row, selected) = (&symbols[id], &symbols[second as usize]);
-                return Ok(row.kind == selected.kind && row.simple_name == selected.simple_name);
-            }
             7 => return self.member_site(id, second as usize, words),
-            8 => {
-                words[0] = self
-                    .query
-                    .selector
-                    .path
-                    .as_ref()
-                    .and_then(|path| index.file(path))
-                    .map_or(0, |file| file as u64 + 1);
-            }
             9 => {
                 let row = self.reference(id)?;
                 if let Err(at) = self.retained_at(id) {
@@ -535,51 +508,6 @@ impl<'a, 'r> Host<'a, 'r> {
         })
     }
 
-    fn lend_candidates(
-        &mut self,
-        purpose: u32,
-        limit: usize,
-        plan: GraphPlan,
-        reply: &mut [u64],
-        storage: &mut [u64],
-    ) -> Result<u32> {
-        let query = self.query;
-        let (selector, ranges) = match purpose {
-            1 | 3 => (&query.selector, None),
-            2 => (
-                query
-                    .to
-                    .as_ref()
-                    .ok_or_else(|| native_error("missing path destination"))?,
-                None,
-            ),
-            4 => (&query.selector, query.ranges.as_deref()),
-            _ => return Err(native_error("unknown Blood query request")),
-        };
-        let (index, control) = (self.index, self.control);
-        index.with_candidates(selector, ranges, limit, control, |ids, total| {
-            // SAFETY: candidates, reply and storage are disjoint and lent only here.
-            let status = self.call(|host| unsafe {
-                td_selection_candidates(
-                    host,
-                    purpose,
-                    limit as u64,
-                    ids.as_ptr(),
-                    ids.len(),
-                    total as u64,
-                    reply.as_mut_ptr(),
-                    reply.len(),
-                    storage.as_mut_ptr(),
-                    storage.len(),
-                )
-            })?;
-            if purpose == 4 {
-                self.affected(ids, plan, storage)?;
-            }
-            Ok(status)
-        })
-    }
-
     fn lend_graph(
         &mut self,
         seed: usize,
@@ -653,32 +581,38 @@ unsafe extern "C" fn ask(
 
 unsafe extern "C" fn lend(
     context: usize,
-    scope: u32,
     first: u64,
     second: u64,
     plan: u64,
-    reply: *mut u64,
-    reply_len: usize,
+    groups: *mut u32,
+    group_count: usize,
     storage: *mut u64,
     len: usize,
 ) -> u32 {
-    if reply.is_null() || reply_len == 0 || storage.is_null() || len == 0 {
+    if storage.is_null() || len == 0 || (group_count != 0 && groups.is_null()) {
         return 0;
     }
     let plan = GraphPlan::from(plan);
-    // SAFETY: Blood lends the host, reply words and result storage
-    // until this callback returns, and does not touch them meanwhile.
-    let (host, reply, storage) = unsafe {
+    // SAFETY: Blood lends disjoint group and result buffers exclusively
+    // to this synchronous graph call. An empty vector may have a null base.
+    let (host, groups, storage) = unsafe {
         (
             &mut *(context as *mut Host<'_, '_>),
-            std::slice::from_raw_parts_mut(reply, reply_len),
+            if group_count == 0 {
+                &mut []
+            } else {
+                std::slice::from_raw_parts_mut(groups, group_count)
+            },
             std::slice::from_raw_parts_mut(storage, len),
         )
     };
-    match catch_unwind(AssertUnwindSafe(|| match scope {
-        1 => host.lend_candidates(first as u32, second as usize, plan, reply, storage),
-        2 => host.lend_graph(first as usize, second as usize, plan, storage),
-        _ => Err(native_error("unknown Blood query request")),
+    match catch_unwind(AssertUnwindSafe(|| {
+        if plan.shape == 5 {
+            host.affected(groups, plan, storage)?;
+            Ok(1)
+        } else {
+            host.lend_graph(first as usize, second as usize, plan, storage)
+        }
     }))
     .unwrap_or_else(|_| Err(native_error("query provider panicked")))
     {

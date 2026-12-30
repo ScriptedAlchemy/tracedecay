@@ -14,13 +14,12 @@ pub struct AccountEdge {
     resolved: bool
 }
 
-// Where a sealed relation stands. Roles are those of RelationInput, which
-// the evidence class drops for a relation without an exact authority.
+// Accounting needs the kind even when the authority excludes a public walk.
 @repr(C) @derive(Copy)
 pub struct AccountSpan {
     start: u64
     end: u64
-    role: u32
+    kind: u64
 }
 
 // A zero target is an unresolved import. Other targets are one-based. A zero
@@ -41,7 +40,6 @@ pub struct AccountHost {
     control: u64
     check: u64
     stride: u64
-    spell: u64
     spans: u64
     imports: u64
     load: u64
@@ -68,8 +66,6 @@ pub struct AccountReading {
 }
 
 extern service AccountProvider {
-    // The name and kind of a symbol. Two marks a test framework callback.
-    @indirect priv fn spell(callback: u64, context: u64, symbol: u64, mut texts: [ReportText]) -> u32;
     @indirect priv fn spans(callback: u64, context: u64, first: u64, mut rows: [AccountSpan]) -> u32;
     @indirect priv fn imports(callback: u64, context: u64, mut rows: [AccountImport]) -> u64;
     @indirect priv fn load(callback: u64, context: u64, address: u64, start: u64, count: u64, words: [u8], ends: [u64]) -> u32;
@@ -90,22 +86,24 @@ priv fn index_accounts(mut rows: Vec<AccountEdge>, mut locals: Vec<ReportText>, 
                        spans: (u64, mut [AccountSpan]) -> u32, imports: (mut [AccountImport]) -> u64) -> bool
 requires rows.len() == 0 && locals.len() == 0
 {
-    let batch = [AccountSpan { start: 0, end: 0, role: 0 }; 128]
+    let batch = [AccountSpan { start: 0, end: 0, kind: 0 }; 128]
     let first = 0u64
     while first < pairs.len() {
         if spans(first, mut batch) != 1 { return false }
         let count = std.num.min(pairs.len() - first, batch.len())
         for i in 0..count {
             let span = batch[i]
+            let role = relation_role(span.kind)
+            if role == 0 { return false }
             let source = pairs[first + i] & 0xffffffffu64
             let target = pairs[first + i] >> 32
             // Containment and annotations are structure, not uses.
-            if span.role == 2 || span.role == 3 || source == 0 || target == 0 { continue }
+            if role == 2 || role == 3 || source == 0 || target == 0 { continue }
             if source > anchors.len() || target > anchors.len() { return false }
             let file = anchors[source - 1].file_slot.to_u64()
             if file == 0 { continue }
             rows.push(AccountEdge { file: file, start: span.start, end: span.end,
-                group: groups.lookup(target - 1) ?? 0, binding: 0, call: span.role == 1,
+                group: groups.lookup(target - 1) ?? 0, binding: 0, call: role == 1,
                 inherited: inherited.contains(target - 1), resolved: true })
         }
         first += count
@@ -192,21 +190,6 @@ ensures { n => n > 0 && n <= remaining && n <= 64 }
     std.num.min(remaining, 64u64)
 }
 
-// Append the spelling of a symbol whose uses need an explanation.
-priv fn describe_account(id: u64, mut spellings: Vec<u8>, host: AccountHost) -> u32
-needs { AccountProvider, std.Unsafe } {
-    let texts = [ReportText { address: 0, length: 0 }; 2]
-    let status = AccountProvider.spell(host.spell, host.context, id, mut texts)
-    if status == 2 { return SYMBOL_IGNORED }
-    if status != 1 || !valid_report_span(texts[0]) || !valid_report_span(texts[1]) { return SYMBOL_FAILED }
-    let name = copy_report_span(texts[0])
-    let kind = account_kind(name, copy_report_span(texts[1]))
-    if kind != SYMBOL_IGNORED {
-        for b in name { spellings.push(b) }
-    }
-    kind
-}
-
 priv fn publish_places(places: [OpenSite], file: u64, words: [u8], ends: [u64], host: AccountHost) -> u32
 needs { AccountProvider } {
     for row in places {
@@ -287,29 +270,21 @@ needs { AccountProvider, Graph, IndexMemory, std.Unsafe } {
     .Some(omitted)
 }
 
-priv fn account_evidence(files: u64, calls: bool, followed: [AccountSymbol], spellings: [u8], anchors: [Anchor],
+priv fn account_evidence(files: u64, calls: bool, mut table: AccountNames, anchors: [Anchor], labels: [SymbolLabel],
                          pairs: [u64], classes: [u8], host: AccountHost) -> Option<u32>
 needs { std.Unsafe, AccountProvider, Graph, IndexMemory } {
-    let groups = Map.new<u64, u64>()
-    let names = Vec.new<AccountName>()
-    let words = Vec.new<u8>()
-    let ends = Vec.new<u64>()
-    let homes = Vec.new<AccountHome>()
-    if !group_accounts(anchors.len(), followed, spellings, mut names, mut words, mut ends, mut homes, mut groups) {
-        return .None
-    }
     let inherited = Set.new<u64>()
-    if !account_targets(anchors.len(), pairs, classes, { id =>
-        let texts = [ReportText { address: 0, length: 0 }; 2]
-        if AccountProvider.spell(host.spell, host.context, id, mut texts) == 0 { return std.u64.MAX }
-        account_group(words, ends, texts[0])
-    }, { => Graph.check(host.check, host.control) }, groups, mut inherited) { return .None }
+    if !account_targets(labels.len(), pairs, classes, { id =>
+        let name = labels[id].simple
+        if !valid_report_span(name) { return std.u64.MAX }
+        account_group(table.words, table.ends, name)
+    }, { => Graph.check(host.check, host.control) }, table.groups, mut inherited) { return .None }
     let rows = Vec.new<AccountEdge>()
     let locals = Vec.new<ReportText>()
-    if !index_accounts(mut rows, mut locals, pairs, anchors, groups, inherited,
+    if !index_accounts(mut rows, mut locals, pairs, anchors, table.groups, inherited,
         { first, mut batch => AccountProvider.spans(host.spans, host.context, first, mut batch) },
         { mut batch => AccountProvider.imports(host.imports, host.context, mut batch) }) { return .None }
-    visit_accounts(files, calls, words, ends, mut names, homes, rows, locals, host)
+    visit_accounts(files, calls, table.words, table.ends, mut table.names, table.homes, rows, locals, host)
 }
 
 priv fn join_account(mut m: Mention, edges: [AccountEdge], imports: [AccountEdge],

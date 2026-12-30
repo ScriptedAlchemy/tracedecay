@@ -22,7 +22,7 @@ test "a missing caller spends nothing and tied call sites keep their input order
     let links = Vec.new<u8>()
     let names = [9u8]
     let refs = [9u8; 5]
-    assert select_file_facts(nodes, [], imports, calls, mut symbols, mut links, mut names, mut refs) == 2
+    assert select_file_facts(nodes, [], imports, calls, mut symbols, mut links, mut names, mut refs, { => 1 }) == 2
     assert symbols[0] == 1 && names[0] == 1
     assert refs == [0u8, 0, 1, 0, 1]
 }
@@ -33,6 +33,29 @@ test "a declaration cannot borrow an unknown identity slot" {
     let links = Vec.new<u8>()
     let names = Vec.new<u8>()
     let refs = Vec.new<u8>()
-    assert select_file_facts(nodes, [], [], [], mut symbols, mut links, mut names, mut refs) == 0
+    assert select_file_facts(nodes, [], [], [], mut symbols, mut links, mut names, mut refs, { => 1 }) == 0
     assert symbols[0] == 9
+}
+
+test "a stopped selection leaves every decision unwritten" {
+    let nodes = Vec.with_capacity<ExtractionSite>(4096)
+    for i in 0..4096 {
+        nodes.push(ExtractionSite { line: (4096 - i).to_u32(), column: 0, source: i, text: 0 })
+    }
+    let imports: Vec<u64> = []
+    // Four scan polls, at least three from the sort, then one before selection.
+    for allowed in [0u64, 3, 5, 7] {
+        let symbols = Vec.filled(nodes.len(), 9u8)
+        let links = Vec.new<u8>()
+        let names = Vec.new<u8>()
+        let refs = Vec.new<u8>()
+        let polls = 0u64
+        let status = select_file_facts(nodes, [], imports, [], mut symbols, mut links, mut names, mut refs,
+            { =>
+                polls += 1
+                if polls > allowed { 0 } else { 1 }
+            })
+        assert status == 3 && polls == allowed + 1
+        for symbol in symbols { assert symbol == 9 }
+    }
 }

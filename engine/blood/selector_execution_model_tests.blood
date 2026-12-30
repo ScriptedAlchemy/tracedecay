@@ -170,10 +170,10 @@ priv fn check_endpoints(ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
     let storage = result_storage(2, false)
     let reply = [0u64; 2]
     let hidden = [1u32, 3]
-    assert consume_candidates(SOURCE, 2, hidden, 2, mut reply, mut storage, ask)? == 2
+    assert consume_candidates(SOURCE, std.u32.MAX, 2, hidden, 2, mut reply, mut storage, ask)? == 2
     assert reply[0] == 0
     let shown = [1u32, 2]
-    assert consume_candidates(SOURCE, 2, shown, 5, mut reply, mut storage, ask)? == 1
+    assert consume_candidates(SOURCE, std.u32.MAX, 2, shown, 5, mut reply, mut storage, ask)? == 1
     assert reply[0] == 5 && reply[1] == 1
 }
 
@@ -189,25 +189,34 @@ test "each traversal mode names one view and unknown modes are refused" {
 
 test "member calls count anchored namesakes and list each calling source once" {
     let storage = result_storage(2, true)
-    let anchors = [sited(1), sited(2), sited(0), sited(3)]
+    let anchors = [sited(1), sited(2), sited(0), sited(3), sited(4), sited(5)]
     // Bound, two sites in symbol 1, another name, a hidden source, symbol 3.
     let slots = [std.u64.MAX, 2, 2, 2, 3, 4]
     let writes = Vec.new<u64>()
-    trace_members(slots, anchors, mut storage, { question, a, _b, mut words =>
-        if question == ASK_MEMBER_SITE {
-            words[0] = 10
-            words[1] = 12
-            return if a == 3 { 2 } else { 1 }
-        }
-        if question >= WRITE_FAILURE { writes.push(a * 100 + question.to_u64()) }
-        1
-    })?
+    provide { std.Unsafe } {
+        trace_members(slots, anchors, mut storage, { question, a, _b, mut words =>
+            if question == ASK_MEMBER_SITE {
+                words[0] = 10
+                words[1] = 12
+                return if a == 3 { 2 } else { 1 }
+            }
+            if question >= WRITE_FAILURE { writes.push(a * 100 + question.to_u64()) }
+            1
+        })?
+    }
     // Three namesakes, then each source followed by its file.
     assert writes == [333u64, 134, 122, 334, 222]
     assert apply_result(mut storage, 8, 2, 2, 0, 0) == 3 && apply_result(mut storage, 8, 3, 2, 0, 0) == 2
 }
 
 priv fn trace_members(slots: [u64], anchors: [Anchor], mut storage: [u64],
-                      ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
-    member_calls(0, slots, anchors, true, mut storage, ask)?
+                      ask: (u32, u64, u64, mut [u64]) -> u32) needs { std.Unsafe } fails { Stop } {
+    let method = c"method"
+    let run = c"run"
+    let kind = ReportText { address: method.as_ptr(), length: 6 }
+    let simple = ReportText { address: run.as_ptr(), length: 3 }
+    let labels = [SymbolLabel { simple, qualified: simple, kind, start: 0, test_callback: false }; 6]
+    labels[4].kind = simple
+    labels[5].simple = kind
+    member_calls(0, slots, anchors, labels, true, mut storage, ask)?
 }

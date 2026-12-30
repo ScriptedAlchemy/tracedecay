@@ -1,37 +1,36 @@
 namespace engine
 
-// Rust lends identity spans and observes drift. Blood indexes the evidence,
-// joins every claim to it and decides what each claim still proves.
-extern service AttributionHost {
-    @indirect priv fn check(callback: u64, context: u64) -> u32;
-    @indirect priv fn compare(callback: u64, context: u64, left: u64, right: u64) -> u32;
-    @indirect priv fn read(callback: u64, context: u64, column: u64, row: u64, item: u64,
-                           mut field: ReportText) -> u32;
-    @indirect priv fn claim(callback: u64, context: u64, row: u64, mut claim: AttributionClaim) -> u32;
-    @indirect priv fn bind(callback: u64, context: u64, row: u64) -> u32;
-    @indirect priv fn judged(callback: u64, context: u64, disposition: u64, subject: u64,
-                             row: u64, home: u64, test_row: u64) -> u32;
-}
-
-// `drift` sets 1 for another generation, 2 for another source revision and 4
-// for another attribution revision. `covered` counts the claim's identities.
 @repr(C) @derive(Copy)
-pub struct AttributionClaim {
-    drift: u64
-    class: u64
-    covered: u64
+pub struct JoinContent {
+    file: ReportText
+    digest: ReportText
 }
 
-// The borrowed columns a join reads. Only covered identities use the item.
-priv const JOIN_FILE: u64 = 0
-priv const JOIN_FILE_CONTENT: u64 = 1
-priv const JOIN_OCCURRENCE: u64 = 2
-priv const JOIN_OCCURRENCE_FILE: u64 = 3
-priv const JOIN_OCCURRENCE_CONTENT: u64 = 4
-priv const JOIN_TEST: u64 = 5
-priv const JOIN_COVERED: u64 = 6
+@repr(C) @derive(Copy)
+pub struct JoinClaim {
+    generation: ReportText
+    source: ReportText
+    revision: ReportText
+    class: u64
+    end: u64
+}
 
-priv const ATTRIBUTION_NONE: u64 = std.u64.MAX
+@repr(C) @derive(Copy)
+pub struct JoinVerdict {
+    disposition: u64
+    subject: u64
+    row: u64
+    home: u64
+}
+
+@derive(Copy)
+priv struct OccurrenceEvidence {
+    disposition: u64
+    home: u64
+}
+
+priv const EVIDENCE_CLASS_STALE: u64 = 3
+priv const EVIDENCE_CLASS_UNKNOWN: u64 = 4
 
 priv const ATTRIBUTION_CURRENT: u64 = 0
 priv const ATTRIBUTION_STALE_GENERATION: u64 = 1
@@ -42,201 +41,108 @@ priv const ATTRIBUTION_STALE_CONTENT: u64 = 5
 priv const ATTRIBUTION_STALE_EVIDENCE: u64 = 6
 priv const ATTRIBUTION_UNSUPPORTED: u64 = 7
 
-// Lower evidence classes are candidates and stay current.
-priv const EVIDENCE_CLASS_STALE: u64 = 3
-priv const EVIDENCE_CLASS_UNKNOWN: u64 = 4
-
-// What the snapshot says about one occurrence row.
-priv const EVIDENCE_MISSING: u8 = 0
-priv const EVIDENCE_STALE: u8 = 1
-priv const EVIDENCE_CURRENT: u8 = 2
-
-// Put rows in key order and report the earliest arrival whose key an earlier
-// arrival already used. The producer usually lends rows in order, so prove
-// that with one pass before allocating a permutation.
-priv fn order_attribution(count: u64, compare: (u64, u64) -> u32,
-                          swap: (u64, u64) -> bool) -> Option<u64> {
-    if count < 2 { return .Some(NO_REPEAT) }
-    let repeated = NO_REPEAT
-    let ordered = true
-    for i in 1..count {
-        let verdict = compare(i - 1, i)
-        if verdict == 0 || verdict > 3 { return .None }
-        if verdict == 2 {
-            ordered = false
-            break
-        }
-        if verdict == 3 && repeated == NO_REPEAT { repeated = i }
-    }
-    if ordered { return .Some(repeated) }
-    let .Some(order) = ordinal_order(count, compare) else { return .None }
-    repeated = NO_REPEAT
-    for i in 1..count {
-        let verdict = compare(order[i - 1], order[i])
-        if verdict == 3 { repeated = std.num.min(repeated, order[i]) }
-        else if verdict != 1 { return .None }
-    }
-    if !apply_order(mut order, swap) { return .None }
-    .Some(repeated)
+priv fn valid_join_content(item: JoinContent) -> bool {
+    item.file.length != 0 && valid_report_span(item.file) &&
+        item.digest.length != 0 && valid_report_span(item.digest)
 }
 
-// Later rows come first among equal names, so a lookup finds the last one.
-priv fn attribution_name_order(a: SourcePath, b: SourcePath) -> Ordering needs { std.Unsafe } {
-    let side = lineage_text_order(a, b)
-    if side == .Equal { b.input.cmp(a.input) } else { side }
-}
-
-// The first position holding this name in byte order, or ATTRIBUTION_NONE.
-priv fn attribution_row(names: [SourcePath], name: SourcePath) -> u64 needs { std.Unsafe } {
-    let low = 0u64
-    let high = names.len()
-    while low < high {
-        let middle = low + (high - low) / 2
-        if lineage_text_order(names[middle], name) == .Less { low = middle + 1 } else { high = middle }
-    }
-    if low < names.len() && lineage_text_order(names[low], name) == .Equal { return low }
-    ATTRIBUTION_NONE
-}
-
-priv fn attribution_name(column: u64, row: u64, item: u64,
-                         read: (u64, u64, u64, mut ReportText) -> u32) -> Option<SourcePath> {
-    let field = ReportText { address: 0, length: 0 }
-    if read(column, row, item, mut field) != 1 { return .None }
-    if field.length == 0 || !valid_report_span(field) { return .None }
-    .Some(SourcePath { address: field.address, length: field.length, input: row })
-}
-
-// Occurrences keep the canonical order of their rows, so a position in `names`
-// is an occurrence row. `homes` holds the snapshot file behind each one.
-priv struct AttributionIndex {
-    names: Vec<SourcePath>
-    homes: Vec<u64>
-    evidence: Vec<u8>
-}
-
-priv fn attribution_index(files: u64, occurrences: u64,
-                          read: (u64, u64, u64, mut ReportText) -> u32,
-                          check: () -> u32) -> Option<AttributionIndex> needs { std.Unsafe } {
-    let paths = Vec.new<SourcePath>()
-    for i in 0..files {
-        if i % 1024 == 0 && check() == 0 { return .None }
-        let .Some(name) = attribution_name(JOIN_FILE, i, 0, read) else { return .None }
-        paths.push(name)
-    }
-    paths.sort_unstable_by { a, b => attribution_name_order(a, b) }
-    let index = AttributionIndex {
-        names: Vec.new<SourcePath>(), homes: Vec.new<u64>(), evidence: Vec.new<u8>(),
-    }
-    for i in 0..occurrences {
-        if i % 1024 == 0 && check() == 0 { return .None }
-        let .Some(name) = attribution_name(JOIN_OCCURRENCE, i, 0, read) else { return .None }
-        if i != 0 && lineage_text_order(index.names[i - 1], name) != .Less { return .None }
-        let .Some(file) = attribution_name(JOIN_OCCURRENCE_FILE, i, 0, read) else { return .None }
-        let at = attribution_row(paths, file)
-        let home = ATTRIBUTION_NONE
-        let state = EVIDENCE_MISSING
-        if at != ATTRIBUTION_NONE {
-            home = paths[at].input
-            let .Some(sealed) = attribution_name(JOIN_FILE_CONTENT, home, 0, read) else { return .None }
-            let .Some(seen) = attribution_name(JOIN_OCCURRENCE_CONTENT, i, 0, read) else { return .None }
-            state = if lineage_text_order(sealed, seen) == .Equal { EVIDENCE_CURRENT } else { EVIDENCE_STALE }
-        }
-        index.names.push(name)
-        index.homes.push(home)
-        index.evidence.push(state)
-    }
-    .Some(move index)
-}
-
-priv fn occurrence_evidence(evidence: [u8], row: u64) -> u8 {
-    if row == ATTRIBUTION_NONE { EVIDENCE_MISSING } else { evidence[row] }
-}
-
-// The evidence class only matters once every identity holds.
-priv fn attribution_disposition(claim: AttributionClaim, state: u8) -> u64 {
-    if claim.drift & 1 != 0 { return ATTRIBUTION_STALE_GENERATION }
-    if claim.drift & 2 != 0 { return ATTRIBUTION_STALE_SOURCE }
-    if claim.drift != 0 { return ATTRIBUTION_REVISION_MISMATCH }
-    if state == EVIDENCE_MISSING { return ATTRIBUTION_MISSING }
-    if state == EVIDENCE_STALE { return ATTRIBUTION_STALE_CONTENT }
-    if claim.class == EVIDENCE_CLASS_STALE { return ATTRIBUTION_STALE_EVIDENCE }
-    if claim.class == EVIDENCE_CLASS_UNKNOWN { return ATTRIBUTION_UNSUPPORTED }
+priv fn attribution_drift(expected: [ReportText], claim: JoinClaim) -> u64 needs { std.Unsafe } {
+    if !same_build_text(expected[0], claim.generation) { return ATTRIBUTION_STALE_GENERATION }
+    if !same_build_text(expected[1], claim.source) { return ATTRIBUTION_STALE_SOURCE }
+    if !same_build_text(expected[2], claim.revision) { return ATTRIBUTION_REVISION_MISMATCH }
     ATTRIBUTION_CURRENT
 }
 
-// Every covered identity with evidence is bound, whatever the verdict. A claim
-// from another generation, source or producer cannot be judged by its
-// occurrences. Otherwise its first fault stands for it, the test before what
-// it covers. `subject` is 0 for the test and otherwise a one-based covered
-// position. Rows delivered before a refusal are partial and must be discarded.
-priv fn join_attribution(files: u64, occurrences: u64, claims: u64,
-                         read: (u64, u64, u64, mut ReportText) -> u32,
-                         claim_at: (u64, mut AttributionClaim) -> u32,
-                         bind: (u64) -> u32,
-                         judged: (u64, u64, u64, u64, u64) -> u32,
-                         check: () -> u32) -> bool needs { std.Unsafe } {
-    let .Some(index) = attribution_index(files, occurrences, read, check) else { return false }
-    for i in 0..claims {
-        if check() == 0 { return false }
-        let claim = AttributionClaim { drift: 0, class: 0, covered: 0 }
-        if claim_at(i, mut claim) != 1 { return false }
-        if claim.drift > 7 || claim.class > EVIDENCE_CLASS_UNKNOWN { return false }
-        let .Some(test_name) = attribution_name(JOIN_TEST, i, 0, read) else { return false }
-        let test_row = attribution_row(index.names, test_name)
-        let state = occurrence_evidence(index.evidence, test_row)
-        let subject = 0u64
-        let subject_row = test_row
-        for at in 0..claim.covered {
-            if at != 0 && at % 1024 == 0 && check() == 0 { return false }
-            let .Some(name) = attribution_name(JOIN_COVERED, i, at, read) else { return false }
-            let row = attribution_row(index.names, name)
-            if row != ATTRIBUTION_NONE && bind(row) != 1 { return false }
-            if state == EVIDENCE_CURRENT {
-                state = occurrence_evidence(index.evidence, row)
-                if state != EVIDENCE_CURRENT {
-                    subject = at + 1
-                    subject_row = row
-                }
+// Each claim borrows the test ordinal followed by one slot per declared identity.
+// Keep the first fault, but reject malformed ordinals even after a fault.
+priv fn join_attribution(files: [JoinContent], occurrences: [JoinContent], expected: [ReportText],
+                         claims: [JoinClaim], rows: [u64], mut verdicts: [JoinVerdict],
+                         check: () -> u32) -> u32 needs { std.Unsafe } {
+    if expected.len() != 3 || verdicts.len() != claims.len() { return 0 }
+    for text in expected {
+        if !valid_report_span(text) { return 0 }
+    }
+    let paths = Vec.with_capacity<SourcePath>(files.len())
+    for i in 0..files.len() {
+        if i % 1024 == 0 {
+            let status = check()
+            if status != 1 { return status }
+        }
+        if !valid_join_content(files[i]) { return 0 }
+        paths.push(authority_name(files[i].file, i))
+    }
+    let refusal = Stop.Refused
+    let comparisons = 0u64
+    let poll = 1u32
+    paths.sort_by({ a, b =>
+        comparisons += 1
+        if comparisons % 1024 == 0 {
+            poll = check()
+            if poll != 1 { fail refusal }
+        }
+        attribution_name_order(a, b)
+    }) catch { Stop.Refused => return poll }
+    let evidence = Vec.with_capacity<OccurrenceEvidence>(occurrences.len())
+    for i in 0..occurrences.len() {
+        if i % 1024 == 0 {
+            let status = check()
+            if status != 1 { return status }
+        }
+        let item = occurrences[i]
+        if !valid_join_content(item) { return 0 }
+        let at = attribution_row(paths, authority_name(item.file, i))
+        let home = ATTRIBUTION_NONE
+        let disposition = ATTRIBUTION_MISSING
+        if at != ATTRIBUTION_NONE {
+            home = paths[at].input
+            disposition = if same_build_text(files[home].digest, item.digest) {
+                ATTRIBUTION_CURRENT
+            } else { ATTRIBUTION_STALE_CONTENT }
+        }
+        evidence.push(OccurrenceEvidence { disposition, home })
+    }
+    let start = 0u64
+    for i in 0..claims.len() {
+        let claim = claims[i]
+        if claim.end <= start || claim.end > rows.len() || claim.class > EVIDENCE_CLASS_UNKNOWN ||
+            !valid_report_span(claim.generation) || !valid_report_span(claim.source) ||
+            !valid_report_span(claim.revision) { return 0 }
+        let result = JoinVerdict { disposition: attribution_drift(expected, claim),
+            subject: 0, row: rows[start], home: ATTRIBUTION_NONE }
+        for at in start..claim.end {
+            if at % 1024 == 0 {
+                let status = check()
+                if status != 1 { return status }
+            }
+            let row = rows[at]
+            if row != ATTRIBUTION_NONE && row >= evidence.len() { return 0 }
+            if result.disposition != ATTRIBUTION_CURRENT { continue }
+            let fact = if row == ATTRIBUTION_NONE {
+                OccurrenceEvidence { disposition: ATTRIBUTION_MISSING, home: ATTRIBUTION_NONE }
+            } else { evidence[row] }
+            if fact.disposition != ATTRIBUTION_CURRENT {
+                result = JoinVerdict { disposition: fact.disposition, subject: at - start, row, home: fact.home }
             }
         }
-        if claim.drift != 0 {
-            subject = 0
-            subject_row = test_row
+        if result.disposition == ATTRIBUTION_CURRENT {
+            if claim.class == EVIDENCE_CLASS_STALE { result.disposition = ATTRIBUTION_STALE_EVIDENCE }
+            if claim.class == EVIDENCE_CLASS_UNKNOWN { result.disposition = ATTRIBUTION_UNSUPPORTED }
         }
-        let home = if subject_row == ATTRIBUTION_NONE { ATTRIBUTION_NONE } else { index.homes[subject_row] }
-        if judged(attribution_disposition(claim, state), subject, subject_row, home, test_row) != 1 { return false }
+        verdicts[i] = result
+        start = claim.end
     }
-    true
-}
-
-@export("td_order_attribution")
-pub fn td_order_attribution(count: u64, context: u64, compare: u64, swap: u64, mut repeated: [u64]) -> u32 {
-    if repeated.len() != 1 || context == 0 || compare == 0 || swap == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { ChunkOrder, AttributionHost } {
-            let .Some(row) = order_attribution(count,
-                { i, j => AttributionHost.compare(compare, context, i, j) },
-                { i, j => ChunkOrder.swap(swap, context, i, j) == 1 }) else { return 0 }
-            repeated[0] = row
-            1
-        }
-    }
+    if start == rows.len() { 1 } else { 0 }
 }
 
 @export("td_join_attribution")
-pub fn td_join_attribution(files: u64, occurrences: u64, claims: u64, context: u64, read: u64,
-                           claim: u64, bind: u64, judged: u64, check: u64) -> u32 {
-    if context == 0 || read == 0 || claim == 0 || bind == 0 || judged == 0 || check == 0 { return 0 }
+pub fn td_join_attribution(files: [JoinContent], occurrences: [JoinContent], expected: [ReportText],
+                           claims: [JoinClaim], rows: [u64], mut verdicts: [JoinVerdict],
+                           context: u64, check: u64) -> u32 {
+    if context == 0 || check == 0 { return 0 }
     provide { std.Unsafe } {
-        provide { AttributionHost } {
-            if join_attribution(files, occurrences, claims,
-                { column, row, item, mut field =>
-                    AttributionHost.read(read, context, column, row, item, mut field) },
-                { row, mut facts => AttributionHost.claim(claim, context, row, mut facts) },
-                { row => AttributionHost.bind(bind, context, row) },
-                { disposition, subject, row, home, test_row =>
-                    AttributionHost.judged(judged, context, disposition, subject, row, home, test_row) },
-                { => AttributionHost.check(check, context) }) { 1 } else { 0 }
+        provide { Graph } {
+            join_attribution(files, occurrences, expected, claims, rows, mut verdicts,
+                { => Graph.check(check, context) })
         }
     }
 }

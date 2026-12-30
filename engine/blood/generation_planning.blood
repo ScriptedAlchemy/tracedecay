@@ -66,76 +66,89 @@ pub fn generation_identity(repository: [u8], sequence: u64, invalidation: [u8], 
     1
 }
 
-extern service GenerationProvider {
-    @indirect priv fn language(callback: u64, context: u64, input: u64, mut span: [u64]) -> u32;
-    @indirect priv fn revision(callback: u64, context: u64, kind: u32, input: u64) -> u32;
+@repr(C) @derive(Copy)
+pub struct RevisionPin {
+    language: ReportText
+    grammar: ReportText
+    extractor: ReportText
 }
 
-priv const GEN_PRESENT: u32 = 1
-priv const GEN_GRAMMAR: u32 = 2
-priv const GEN_EXTRACTOR: u32 = 4
-priv const GEN_CHUNKER: u32 = 8
-priv const GEN_OMITTED: u32 = 16
+@repr(C) @derive(Copy)
+pub struct RevisionCause {
+    kind: u64
+    ordinal: u64
+}
 
-// Snapshot languages precede declared causes. A declaration for a language
-// absent from the snapshot still invalidates, but never creates a revision pin.
-// One permits reuse of the parent's files. Two asks for every file again,
-// because a cause was found or there is no parent.
-priv fn generation_revisions(count: u64, parent: bool, chunk_changed: bool,
-                             read: (u64, mut [u64]) -> u32,
-                             order: (SourcePath, SourcePath) -> Ordering,
-                             write: (u32, u64) -> u32) -> u32 {
-    let languages = Vec.new<SourcePath>()
-    let flags = Vec.new<u32>()
-    let chunk = chunk_changed
-    let span = [0u64; 2]
-    for i in 0..count {
-        let kind = read(i, mut span)
-        if kind == GEN_OMITTED { continue }
-        if kind == GEN_CHUNKER { chunk = true; continue }
-        if kind != GEN_PRESENT && kind != GEN_GRAMMAR && kind != GEN_EXTRACTOR { return 0 }
-        if span[0] == 0 || span[1] == 0 || span[1] > std.i64.MAX.to_u64() { return 0 }
-        let name = SourcePath { address: span[0], length: span[1], input: i }
-        let at = path_slot(languages, name, order)
-        if at < languages.len() && order(languages[at], name) == .Equal {
-            flags[at] = flags[at] | kind
-        } else {
-            if (try languages.insert_copy(at, name)).is_err() { return 0 }
-            if (try flags.insert_copy(at, kind)).is_err() { return 0 }
+// Mark the registry in bounded batches. Repeated files need no extra storage.
+@export("td_generation_languages")
+pub fn generation_languages(descriptors: [RevisionPin], names: [ReportText], mut present: [u8]) -> u32 {
+    if descriptors.len() != present.len() { return 0 }
+    provide { std.Unsafe } {
+        for i in 0..names.len() {
+            let key = build_key(names[i])
+            let at = std.slice.partition_point(descriptors, { row =>
+                path_order(build_key(row.language), key) == .Less
+            })
+            if at == descriptors.len() || !same_build_text(names[i], descriptors[at].language) {
+                return 2
+            }
+            present[at] = 1
         }
     }
-    for i in 0..languages.len() {
-        if flags[i] & GEN_PRESENT == 0 { continue }
-        let pins = write(GEN_PRESENT, languages[i].input)
-        // A new language has no prior pins. For a retained language the
-        // provider reports which fields match, independently of declarations.
-        if pins == 1 { continue }
-        if pins & 9 != 9 || pins > 15 { return 0 }
-        if pins & GEN_GRAMMAR == 0 { flags[i] = flags[i] | GEN_GRAMMAR }
-        if pins & GEN_EXTRACTOR == 0 { flags[i] = flags[i] | GEN_EXTRACTOR }
-    }
-    let rebuild = chunk
-    for cause in [GEN_GRAMMAR, GEN_EXTRACTOR] {
-        for i in 0..languages.len() {
-            if flags[i] & cause == 0 { continue }
-            if write(cause, languages[i].input) != 1 { return 0 }
-            rebuild = true
+    1
+}
+
+@export("td_generation_parent")
+pub fn generation_parent(scope: bool, project: bool, policy: bool, chunker: bool, revisions: bool) -> u32 {
+    if scope && project && policy && chunker && revisions { 1 } else { 2 }
+}
+
+// Cause ordinals name the descriptor table followed by declarations of
+// the same kind. Declarations can name languages absent from this snapshot.
+priv fn merge_causes(kind: u64, descriptors: [RevisionPin], prior: [RevisionPin], declared: [ReportText],
+                     mut causes: [RevisionCause], start: u64) -> u64 needs { std.Unsafe } {
+    let used = start
+    let j = 0u64
+    for i in 0..descriptors.len() {
+        let pin = descriptors[i]
+        let key = build_key(pin.language)
+        let at = std.slice.partition_point(prior, { row =>
+            path_order(build_key(row.language), key) == .Less
+        })
+        if at == prior.len() || !same_build_text(pin.language, prior[at].language) { continue }
+        let same = if kind == 1 { same_build_text(pin.grammar, prior[at].grammar) }
+                   else { same_build_text(pin.extractor, prior[at].extractor) }
+        if same { continue }
+        while j < declared.len() && path_order(build_key(declared[j]), key) == .Less {
+            causes[used] = RevisionCause { kind, ordinal: descriptors.len() + j }
+            used += 1
+            j += 1
         }
+        if j < declared.len() && same_build_text(declared[j], pin.language) { j += 1 }
+        causes[used] = RevisionCause { kind, ordinal: i }
+        used += 1
     }
-    if chunk && write(GEN_CHUNKER, 0) != 1 { return 0 }
-    if parent && !rebuild { 1 } else { 2 }
+    while j < declared.len() {
+        causes[used] = RevisionCause { kind, ordinal: descriptors.len() + j }
+        used += 1
+        j += 1
+    }
+    used
 }
 
 @export("td_generation_revisions")
-pub fn plan_revisions(count: u64, parent: bool, chunk_changed: bool,
-                      context: u64, read: u64, write: u64) -> u32 {
-    if context == 0 || read == 0 || write == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { GenerationProvider } {
-            generation_revisions(count, parent, chunk_changed,
-                { input, mut span => GenerationProvider.language(read, context, input, mut span) },
-                { a, b => path_order(a, b) },
-                { kind, input => GenerationProvider.revision(write, context, kind, input) })
-        }
+pub fn plan_revisions(descriptors: [RevisionPin], prior: [RevisionPin], grammar: [ReportText],
+                      extractor: [ReportText], parent: bool, chunk: bool, same_projection: bool,
+                      mut causes: [RevisionCause], mut count: [u64]) -> u32 {
+    if count.len() != 1 || causes.len() < 2 * descriptors.len() + grammar.len() + extractor.len() + 1 { return 0 }
+    let used = provide { std.Unsafe } {
+        let first = merge_causes(1, descriptors, prior, grammar, mut causes, 0)
+        merge_causes(2, descriptors, prior, extractor, mut causes, first)
     }
+    if chunk {
+        causes[used] = RevisionCause { kind: 3, ordinal: 0 }
+        used += 1
+    }
+    count[0] = used
+    if !parent || used != 0 { 1 } else if !same_projection { 2 } else { 3 }
 }

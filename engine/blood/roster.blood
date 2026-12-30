@@ -1,5 +1,9 @@
 namespace engine
 
+priv const FIELD_BEFORE: u32 = 1
+priv const FIELD_EQUAL: u32 = 2
+priv const FIELD_AFTER: u32 = 3
+
 extern service RosterOrder {
     @indirect priv fn compare(callback: u64, context: u64, row: u64) -> u32;
 }

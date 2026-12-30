@@ -23,16 +23,16 @@ test "a malformed final extension refuses the whole registry" {
 
 test "member eligibility cannot hide a later language or revision mismatch" {
     let valid = PIN_GRAMMAR_LANGUAGE | PIN_GRAMMAR_REVISION | PIN_EXTRACTOR_LANGUAGE | PIN_EXTRACTOR_REVISION
-    assert language_capabilities(true, 2, 2, 2, { _ => valid }) == 2
-    assert language_capabilities(true, 2, 2, 2, { i => if i == 0 { valid | PIN_MEMBER_SPANS } else { valid } }) == 3
+    assert language_capabilities(true, 2, 2, 2, [valid, valid]) == 2
+    assert language_capabilities(true, 2, 2, 2, [valid | PIN_MEMBER_SPANS, valid]) == 3
     for stale in [PIN_GRAMMAR_LANGUAGE, PIN_GRAMMAR_REVISION, PIN_EXTRACTOR_LANGUAGE, PIN_EXTRACTOR_REVISION] {
         assert language_capabilities(true, 2, 2, 2,
-            { i => if i == 0 { valid | PIN_MEMBER_SPANS } else { valid - stale } }) == 1
+            [valid | PIN_MEMBER_SPANS, valid - stale]) == 1
     }
-    assert language_capabilities(true, 1, 1, 1, { _ => std.u32.MAX }) == 0
-    assert language_capabilities(false, 2, 2, 2, { _ => valid }) == 1
-    assert language_capabilities(true, 2, 2, 1, { _ => valid }) == 1
-    assert language_capabilities(true, 2, 3, 2, { _ => valid }) == 1
+    assert language_capabilities(true, 1, 1, 1, [std.u32.MAX]) == 0
+    assert language_capabilities(false, 2, 2, 2, [valid, valid]) == 1
+    assert language_capabilities(true, 2, 2, 1, [valid, valid]) == 1
+    assert language_capabilities(true, 2, 3, 2, [valid, valid]) == 1
 }
 
 priv fn grammar_named(language: str, path: str, expected: str) -> bool {

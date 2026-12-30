@@ -1,15 +1,15 @@
 //! The synchronous boundary between a Blood graph and its sealed rows.
 //!
 //! Blood owns every table and scratch buffer. Callbacks fill lent storage
-//! with sealed evidence, lend declaration text and consume a reach report.
+//! with sealed evidence and consume a reach report.
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
 use napi::Result;
 
 use super::{Graph, ImportFact, Node, Rows, Walk};
-use crate::declarations::Anchor;
-use crate::selector::SelectionHost;
+use crate::declarations::{Anchor, Declaration, QueryWindow, SymbolLabel};
+use crate::selector::{LineRange, SelectionHost};
 use crate::{Control, native_error};
 
 unsafe extern "C" {
@@ -50,7 +50,12 @@ unsafe extern "C" {
         query: u64,
     ) -> u32;
     pub(super) fn td_walk(
-        input: *const WalkInput,
+        input: *const ReachInput,
+        window: &QueryWindow<'_>,
+        ranges: *const LineRange,
+        range_count: usize,
+        declarations: *const Declaration,
+        declared: usize,
         base: u64,
         offsets: *const usize,
         offsets_len: usize,
@@ -64,10 +69,10 @@ unsafe extern "C" {
         imports_len: usize,
         anchors: *const Anchor,
         anchors_len: usize,
+        labels: *const SymbolLabel,
+        label_count: usize,
         context: u64,
-        seeds: u64,
         describe: u64,
-        titles: u64,
         check: u64,
         finish: u64,
     ) -> u32;
@@ -89,9 +94,10 @@ unsafe extern "C" {
         imports_len: usize,
         anchors: *const Anchor,
         anchors_len: usize,
+        labels: *const SymbolLabel,
+        label_count: usize,
         context: u64,
         describe: u64,
-        titles: u64,
         check: u64,
         storage: *mut u64,
         storage_len: usize,
@@ -157,12 +163,10 @@ pub(super) struct ImportLink {
 }
 
 #[repr(C)]
-pub(super) struct WalkInput {
-    pub(super) report: u32,
+pub(super) struct ReachInput {
     pub(super) depth: u32,
     pub(super) budget: usize,
-    pub(super) seeds: usize,
-    pub(super) argument: u64,
+    pub(super) accounting: bool,
     pub(super) incoming: bool,
     pub(super) dependencies: bool,
 }
@@ -194,12 +198,6 @@ pub(super) struct EdgeKey {
 }
 
 #[repr(C)]
-pub(super) struct Spelling {
-    address: usize,
-    length: usize,
-}
-
-#[repr(C)]
 pub(super) struct Visit {
     pub(super) key: u64,
     pub(super) hops: u64,
@@ -223,12 +221,11 @@ pub(super) struct Cursor<'g, 'a> {
     pub(super) checkpoint: Checkpoint<'g>,
 }
 
-/// A reach report also borrows its seeds and hands the visits back. The
+/// A reach report hands the visits back to the consumer. The
 /// cursor comes first so that evidence callbacks can share its address.
 #[repr(C)]
 pub(super) struct ReachCursor<'g, 'a> {
     pub(super) cursor: Cursor<'g, 'a>,
-    pub(super) seeds: &'g mut dyn Iterator<Item = Node>,
     pub(super) complete: &'g mut dyn FnMut(Walk<'_>) -> Result<()>,
 }
 
@@ -358,30 +355,6 @@ where
     u32::from(success)
 }
 
-pub(super) unsafe extern "C" fn fill_seeds(context: u64, keys: *mut u64, len: usize) -> u32 {
-    // SAFETY: only td_walk calls this, with the reach cursor it was lent and
-    // one initialized buffer.
-    let reach = unsafe { &mut *(context as *mut ReachCursor<'_, '_>) };
-    settle(
-        &mut reach.cursor.checkpoint.error,
-        "traversal seed provider panicked",
-        || {
-            // ExactSizeIterator is safe to implement, so its length is only a claim.
-            for key in unsafe { lent_mut(keys, len) }? {
-                *key = reach
-                    .seeds
-                    .next()
-                    .ok_or_else(|| native_error("missing traversal seed"))?
-                    .key();
-            }
-            if reach.seeds.next().is_some() {
-                return Err(native_error("unexpected traversal seed"));
-            }
-            Ok(())
-        },
-    )
-}
-
 pub(super) unsafe extern "C" fn check_walk(context: u64) -> u32 {
     // SAFETY: the walk returns its caller's live cursor.
     let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
@@ -411,44 +384,6 @@ pub(super) unsafe extern "C" fn describe(context: u64, rows: *mut EdgeKey, len: 
                     row.end = edge.evidence_span.end_byte;
                     row.authority = edge.authority as u32;
                 }
-            }
-            Ok(())
-        },
-    )
-}
-
-pub(super) unsafe extern "C" fn titles(
-    context: u64,
-    left: usize,
-    right: usize,
-    fields: *mut Spelling,
-    len: usize,
-) -> u32 {
-    // SAFETY: the walk exclusively lends four slots. The symbols and their
-    // strings belong to the generation borrowed until the walk returns.
-    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
-    let index = cursor.graph.index;
-    settle(
-        &mut cursor.checkpoint.error,
-        "graph name provider panicked",
-        || {
-            let fields = unsafe { lent_mut(fields, len) }?;
-            let [left_name, left_kind, right_name, right_kind] = fields else {
-                return Err(native_error("invalid traversal name storage"));
-            };
-            let spelling = |text: &str| Spelling {
-                address: text.as_ptr() as usize,
-                length: text.len(),
-            };
-            for (id, name, kind) in [
-                (left, left_name, left_kind),
-                (right, right_name, right_kind),
-            ] {
-                let (_, qualified, category) = index
-                    .declaration(Node::Symbol(id))
-                    .ok_or_else(|| native_error("missing traversal declaration"))?;
-                *name = spelling(qualified);
-                *kind = spelling(category);
             }
             Ok(())
         },

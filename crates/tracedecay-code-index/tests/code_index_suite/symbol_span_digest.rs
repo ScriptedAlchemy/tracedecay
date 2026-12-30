@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use tracedecay_code_index::chunks::{CodeFileIndexArtifactsV1, DeterministicCodeChunker};
-use tracedecay_code_index::extract::{LanguageExtractor, NeverCancelled, TreeSitterExtractor};
+use tracedecay_code_index::extract::NeverCancelled;
+use tracedecay_code_index::extract::fixture::ExtractionFixture;
+use tracedecay_code_index::production::UninterruptibleCodeIndexControlV1;
 use tracedecay_domain::{
     ChunkerRevision, CodeSearchChunkGrainV1, CodeSearchChunkV1, ContentDigest, RepositoryId,
     SourceSpan, SymbolOccurrenceId,
@@ -47,8 +49,9 @@ const NESTED_SOURCE: &str = r#"mod outer {
 fn index_rust_source(source: &str) -> CodeFileIndexArtifactsV1 {
     let file = validated_rust_file(source.as_bytes());
     let descriptor = rust_descriptor();
-    let extraction = TreeSitterExtractor::new()
-        .extract(&file, &descriptor, &NeverCancelled)
+    let extraction = ExtractionFixture::new()
+        .unwrap()
+        .parse(&file, &descriptor, &UninterruptibleCodeIndexControlV1)
         .expect("extract Rust source");
     DeterministicCodeChunker::new(
         file.generation_id.clone(),

@@ -82,7 +82,7 @@ priv fn item_declare(mut g: ItemGraph, e: ItemEvent, source: [u8], given: str, s
         }
         else { given.clone() }
 
-    let node = item_node(source, e.site, e.kind)
+    let node = item_node(source, e.site, if script { IT_MODULE } else { e.kind })
     node.by_signature = e.kind == IT_EXPORT
     node.async_fn = flags & IT_ASYNC != 0
     node.signed = flags & IT_SIGNATURE != 0

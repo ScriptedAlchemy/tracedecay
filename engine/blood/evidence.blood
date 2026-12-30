@@ -92,12 +92,6 @@ pub struct SealedReference {
     end: u64
 }
 
-@repr(C) @derive(Copy)
-pub struct SealedTest {
-    occurrence: ReportText
-    current: bool
-}
-
 // Each relation stores two one-based symbol slots in a word. References follow
 // in canonical order, and a class byte per relation follows the words.
 priv fn evidence_words(edges: u64, references: u64) -> u64 { std.num.max(1u64, edges + references) }
@@ -169,22 +163,4 @@ needs { std.Unsafe } fails { SealError } {
     }
     if at != index.references { fail .Refused }
     pending
-}
-
-priv fn read_tests(symbols: u64, known: Occurrences, mut tests: Vec<u64>,
-                   read: (mut [SealedTest]) -> u64, check: () -> u32)
-needs { std.Unsafe } fails { SealError } {
-    let batch = [SealedTest { occurrence: absent_text(), current: false }; 128]
-    loop {
-        if check() == 0 { fail .Interrupted }
-        let count = read(mut batch)
-        if count > batch.len() { fail .Refused }
-        for i in 0..count {
-            if !batch[i].current { continue }
-            let .Some(id) = find_occurrence(known, batch[i].occurrence) else { fail .Test }
-            if id >= symbols { fail .Test }
-            tests.push(id)
-        }
-        if count < batch.len() { break }
-    }
 }

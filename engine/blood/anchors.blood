@@ -46,11 +46,18 @@ pub struct SealedCoverage {
 }
 
 @repr(C) @derive(Copy)
-pub struct SealedSymbol {
-    occurrence: ReportText
+pub struct SymbolLabel {
     simple: ReportText
     qualified: ReportText
+    kind: ReportText
     start: u32
+    test_callback: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct SealedSymbol {
+    occurrence: ReportText
+    label: SymbolLabel
     span: u32
     declaration: bool
     marker: bool
@@ -78,14 +85,15 @@ priv const SEAL_BATCH: u64 = 128
 
 priv fn absent_text() -> ReportText { ReportText { address: 0, length: 0 } }
 
-// The file prefix and anchor suffix share one allocation. Both require
-// four-byte alignment.
+// File entries and labels each occupy a multiple of eight bytes, keeping
+// the borrowed spans aligned. The trailing anchors need only four.
 priv fn allocate_layout(files: u64, symbols: u64) -> u64 needs { IndexMemory } {
     if files == 0 || files >= std.u32.MAX.to_u64() || symbols >= std.u32.MAX.to_u64() { return 0 }
-    IndexMemory.zeroed(1, files * std.mem.size_of<FileEntry>() + symbols * std.mem.size_of<Anchor>())
+    let per_symbol = std.mem.size_of<SymbolLabel>() + std.mem.size_of<Anchor>()
+    IndexMemory.zeroed(1, files * std.mem.size_of<FileEntry>() + symbols * per_symbol)
 }
 
-priv fn anchor_address(layout: u64, files: u64) -> u64 { layout + files * std.mem.size_of<FileEntry>() }
+priv fn label_address(layout: u64, files: u64) -> u64 { layout + files * std.mem.size_of<FileEntry>() }
 
 // Occurrences in arrival order. A published one has its symbol's ordinal. Each
 // slot packs a hash above a one-based ordinal, and a quarter stay empty.
@@ -226,12 +234,13 @@ needs { std.Unsafe } fails { SealError } {
 }
 
 // Flag bits match limited_roots: 1 is a test marker and 2 a test file.
-priv fn read_symbols(count: u64, limited: bool, mut known: Occurrences, mut symbols: Vec<SymbolInfo>,
+priv fn read_symbols(count: u64, labels_at: u64, limited: bool, mut known: Occurrences, mut symbols: Vec<SymbolInfo>,
                      mut flags: Vec<u8>, read: (mut [SealedSymbol]) -> u64, check: () -> u32)
 needs { std.Unsafe } fails { SealError } {
     let none = absent_text()
-    let batch = [SealedSymbol { occurrence: none, simple: none, qualified: none,
-        start: 0, span: 0, declaration: false, marker: false }; 128]
+    let labels = std.ffi.MutPtr.from_raw<SymbolLabel>(labels_at)
+    let empty = SymbolLabel { simple: none, qualified: none, kind: none, start: 0, test_callback: false }
+    let batch = [SealedSymbol { occurrence: none, label: empty, span: 0, declaration: false, marker: false }; 128]
     loop {
         if check() == 0 { fail .Interrupted }
         let rows = read(mut batch)
@@ -240,8 +249,9 @@ needs { std.Unsafe } fails { SealError } {
             let row = batch[i]
             // Sealing rejects duplicate occurrences, so arrival gives the ordinal.
             if add_occurrence(mut known, row.occurrence, occurrence_hash(row.occurrence)).is_none() { fail .Refused }
-            symbols.push(SymbolInfo { start: row.start, span: row.span, declaration: row.declaration,
-                named: name_fits(row.simple, 512) && name_fits(row.qualified, 2048) })
+            labels.write_at(symbols.len(), row.label)
+            symbols.push(SymbolInfo { start: row.label.start, span: row.span, declaration: row.declaration,
+                named: name_fits(row.label.simple, 512) && name_fits(row.label.qualified, 2048) })
             if limited { flags.push(if row.marker { 1u8 } else { 0u8 }) }
         }
         if rows < batch.len() { break }

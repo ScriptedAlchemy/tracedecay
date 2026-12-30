@@ -1,4 +1,4 @@
-//! Parser-backed evidence emitted alongside the legacy extraction graph.
+//! Parser-backed evidence emitted alongside the extraction graph.
 
 use std::cmp::Ordering;
 
@@ -411,7 +411,7 @@ pub struct ExtractedTypeScriptTypeRowV1 {
     pub row: TypeScriptTypeRowV1,
 }
 
-/// Legacy graph extraction plus structured evidence from the same traversal.
+/// Graph extraction and structured evidence from the same traversal.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractionArtifactV1 {
@@ -436,11 +436,17 @@ pub struct ExtractionArtifactV1 {
 impl ExtractionArtifactV1 {
     /// A failed file contributes no declarations, imports or other evidence.
     pub fn unread(reason: String) -> Self {
+        let mut artifact = Self::empty();
+        artifact.result.errors.push(reason);
+        artifact
+    }
+
+    pub(crate) fn empty() -> Self {
         Self::from_result(ExtractionResult {
             nodes: Vec::new(),
             edges: Vec::new(),
             unresolved_refs: Vec::new(),
-            errors: vec![reason],
+            errors: Vec::new(),
             duration_ms: 0,
         })
     }
@@ -453,17 +459,6 @@ impl ExtractionArtifactV1 {
             callable_arities: Vec::new(),
             go_method_sets: Vec::new(),
             typescript_types: Vec::new(),
-        }
-    }
-
-    /// A graph extraction with the import rows the same traversal attested.
-    pub(crate) fn with_imports(
-        result: ExtractionResult,
-        imports: Vec<ExtractedImportEvidenceV1>,
-    ) -> Self {
-        Self {
-            imports,
-            ..Self::from_result(result)
         }
     }
 

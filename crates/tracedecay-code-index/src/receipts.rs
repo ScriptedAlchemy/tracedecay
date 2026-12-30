@@ -12,7 +12,7 @@ mod native;
 use thiserror::Error;
 use tracedecay_domain::{DomainError, ManifestDigest, ProjectionBatchRequestV1, canonical_sha256};
 
-pub(crate) use native::replay_rows;
+pub(crate) use native::{change_at, compare_chunks, read_change, replay_rows};
 
 /// Domain separator for the canonical projection-batch-request digest.
 const PROJECTION_REQUEST_SEPARATOR: &str = "tracedecay.projection-batch-request.v1";

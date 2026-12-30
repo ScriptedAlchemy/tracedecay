@@ -1,402 +1,337 @@
-//! Typed materialization of Blood's chunk plan.
-//!
-//! Blood owns member grouping, structural splits, fallback windows, preamble
-//! and gap placement, signatures, whitespace folding, parent binding, symbol
-//! spans and canonical order. Rust lends the canonical inputs, validates the
-//! planned pieces and mints the typed identities.
+//! Loan a file to Blood. Only the canonical serializer and the constructors
+//! for published domain records need Rust's typed values.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::slice;
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    slice,
+    sync::Arc,
+};
 
-use tracedecay_domain::{CodeSearchChunkGrainV1, CodeSearchChunkId, SourceSpan};
+use tracedecay_domain::{
+    BoundedChunkText, ChunkLogicalIdentityV1, CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1,
+    CodeSearchChunkId, CodeSearchChunkV1, ExactTechnicalTermV1, FileIdentityDigest,
+    LanguageDescriptorV1, SourceSpan,
+};
 
-use super::{ChunkingFailureV1, PendingChunk, SymbolRow};
-use crate::extract::ExtractionCancellation;
+use super::{
+    ChunkingFailureV1, DeterministicCodeChunker, SymbolRow, classify_chunk_text, code_chunk_id,
+    content_digest,
+};
+use crate::ReportText;
+use crate::extract::{ExtractionBatchV1, ExtractionCancellation};
+use crate::lineage::LineageSymbolRecordV1;
 
 #[repr(C)]
-struct PlannedPiece {
-    symbol: u64,
+struct ChunkSymbol {
     start: u64,
     end: u64,
     parent: u64,
-    grain: u32,
-    split_len: u32,
-    split: [u32; 3],
-}
-
-#[repr(C)]
-struct ChunkPlace {
-    start: u64,
-    end: u64,
-    grain: u64,
-    id: *const u8,
-    id_len: usize,
+    occurrence: ReportText,
+    name: ReportText,
 }
 
 unsafe extern "C" {
-    fn td_plan_chunks(
+    fn td_materialize_chunks(
         source: *const u8,
         source_len: usize,
         lines: *const u64,
         lines_len: usize,
-        spans: *const u64,
-        spans_len: usize,
-        parents: *const u64,
-        parents_len: usize,
+        symbols: *const ChunkSymbol,
+        symbols_len: usize,
         stable_member_spans: bool,
-        published: *mut u64,
-        published_len: usize,
         context: usize,
-        check: usize,
-        emit: usize,
-    ) -> u32;
-    fn td_order_chunks(
-        places: *const ChunkPlace,
-        places_len: usize,
-        order: *mut usize,
-        order_len: usize,
-        context: usize,
-        check: usize,
+        check: unsafe extern "C" fn(usize) -> u32,
+        mint: unsafe extern "C" fn(usize, usize, u32, *const u32, usize, *mut ReportText) -> u32,
+        chunk: unsafe extern "C" fn(
+            usize,
+            usize,
+            usize,
+            usize,
+            u32,
+            u32,
+            usize,
+            usize,
+            usize,
+        ) -> u32,
+        lineage: unsafe extern "C" fn(usize, usize, u64, u64) -> u32,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
 
-/// Blood's grain codes, in canonical grain order.
-const GRAINS: [(u32, CodeSearchChunkGrainV1); 5] = [
-    (1, CodeSearchChunkGrainV1::SymbolSignature),
-    (2, CodeSearchChunkGrainV1::SymbolBody),
-    (3, CodeSearchChunkGrainV1::SymbolMember),
-    (4, CodeSearchChunkGrainV1::FilePreamble),
-    (5, CodeSearchChunkGrainV1::FileWindow),
-];
-
-/// The pieces of one file and the span each symbol publishes, by symbol row.
-pub(super) struct ChunkPlan {
-    pub(super) pieces: Vec<PendingChunk>,
-    pub(super) published: Vec<SourceSpan>,
+pub(super) struct File<'a> {
+    pub(super) chunker: &'a DeterministicCodeChunker,
+    pub(super) source: &'a str,
+    pub(super) batch: &'a ExtractionBatchV1,
+    pub(super) descriptor: &'a LanguageDescriptorV1,
+    pub(super) file_identity: &'a FileIdentityDigest,
+    pub(super) rows: &'a [SymbolRow],
+    pub(super) cancellation: &'a dyn ExtractionCancellation,
 }
 
-/// The job's cancellation as one Blood call sees it.
-struct Poll<'a> {
-    control: &'a dyn ExtractionCancellation,
-    failure: Option<ChunkingFailureV1>,
-}
-
-impl<'a> Poll<'a> {
-    fn new(control: &'a dyn ExtractionCancellation) -> Self {
-        Self {
-            control,
-            failure: None,
-        }
-    }
-
-    /// Unwinding must not cross Blood frames. Keep the first typed failure
-    /// and tell Blood to stop.
-    fn guard(
-        &mut self,
-        run: impl FnOnce(&dyn ExtractionCancellation) -> Result<(), ChunkingFailureV1>,
-    ) -> u32 {
-        let control = self.control;
-        let outcome = catch_unwind(AssertUnwindSafe(|| run(control))).unwrap_or_else(|_| {
-            Err(ChunkingFailureV1::Contract(
-                "chunk planning callback panicked".into(),
-            ))
-        });
-        match outcome {
-            Ok(()) => 1,
-            Err(error) => {
-                self.failure.get_or_insert(error);
-                0
-            }
-        }
-    }
-
-    fn check(&mut self) -> u32 {
-        self.guard(|control| {
-            if control.is_cancelled() {
-                Err(ChunkingFailureV1::Cancelled)
-            } else {
-                Ok(())
-            }
-        })
-    }
-
-    /// The callback's own failure outranks the status Blood reports for it.
-    fn finish(self, operation: &str, status: u32, trap: i32) -> Result<(), ChunkingFailureV1> {
-        if let Some(error) = self.failure {
-            return Err(error);
-        }
-        if trap != 0 {
-            return Err(contract(format!("Blood {operation} trapped ({trap})")));
-        }
-        match status {
-            1 => Ok(()),
-            2 => Err(ChunkingFailureV1::Cancelled),
-            status => Err(contract(format!(
-                "Blood {operation} refused input (status {status})"
-            ))),
-        }
-    }
-}
-
-struct Pieces<'a> {
-    source: &'a str,
-    symbol_count: usize,
-    pending: Vec<PendingChunk>,
+#[derive(Default)]
+pub(super) struct Materialized {
+    pub(super) chunk_ids: Vec<CodeSearchChunkId>,
+    pub(super) chunks: Vec<Arc<CodeSearchChunkV1>>,
+    pub(super) symbols: Vec<LineageSymbolRecordV1>,
 }
 
 struct Sink<'a> {
-    poll: Poll<'a>,
-    pieces: Pieces<'a>,
+    file: File<'a>,
+    // The string allocations lent to Blood stay live even when the vector grows.
+    ids: Vec<CodeSearchChunkId>,
+    output: Materialized,
+    failure: Option<ChunkingFailureV1>,
 }
 
-impl Pieces<'_> {
-    fn accept(
-        &mut self,
-        rows: &[PlannedPiece],
-        control: &dyn ExtractionCancellation,
-    ) -> Result<(), ChunkingFailureV1> {
-        self.pending
-            .try_reserve_exact(rows.len())
-            .map_err(|error| contract(format!("chunk plan allocation was refused: {error}")))?;
-        for (index, row) in rows.iter().enumerate() {
-            if index.is_multiple_of(64) && control.is_cancelled() {
-                return Err(ChunkingFailureV1::Cancelled);
-            }
-            let piece = self.piece(rows, row)?;
-            self.pending.push(piece);
-        }
-        Ok(())
-    }
-
-    fn piece(
-        &self,
-        rows: &[PlannedPiece],
-        row: &PlannedPiece,
-    ) -> Result<PendingChunk, ChunkingFailureV1> {
-        let grain = grain(row.grain)?;
-        let symbol = ordinal(row.symbol, self.symbol_count)
-            .ok_or_else(|| contract("chunk planner emitted an unknown symbol ordinal"))?;
-        if is_symbol_grain(grain) != symbol.is_some() {
-            return Err(contract(
-                "chunk planner emitted inconsistent grain and symbol ordinal",
-            ));
-        }
-        let parent = ordinal(row.parent, rows.len())
-            .ok_or_else(|| contract("chunk planner emitted an unknown parent piece"))?;
-        let parent_allowed = match parent {
-            Some(parent) => {
-                symbol.is_some()
-                    && matches!(
-                        self::grain(rows[parent].grain)?,
-                        CodeSearchChunkGrainV1::SymbolBody | CodeSearchChunkGrainV1::SymbolMember
-                    )
-            }
-            None => grain != CodeSearchChunkGrainV1::SymbolSignature,
-        };
-        if !parent_allowed {
-            return Err(contract("chunk planner emitted an invalid parent piece"));
-        }
-        if row.start >= row.end
-            || row.end > self.source.len() as u64
-            || !self.source.is_char_boundary(row.start as usize)
-            || !self.source.is_char_boundary(row.end as usize)
-        {
-            return Err(contract(
-                "chunk planner emitted an invalid UTF-8 source span",
-            ));
-        }
-        let split_path = row
-            .split
-            .get(..row.split_len as usize)
-            .ok_or_else(|| contract("chunk planner emitted an invalid split path"))?
-            .to_vec();
-        Ok(PendingChunk {
-            grain,
-            symbol,
-            parent,
-            split_path,
-            span: SourceSpan {
-                start_byte: row.start,
-                end_byte: row.end,
-            },
-        })
-    }
-}
-
-fn contract(message: impl Into<String>) -> ChunkingFailureV1 {
-    ChunkingFailureV1::Contract(message.into())
+fn invalid() -> ChunkingFailureV1 {
+    ChunkingFailureV1::Contract("invalid Blood chunk materialization".into())
 }
 
 fn grain(code: u32) -> Result<CodeSearchChunkGrainV1, ChunkingFailureV1> {
-    GRAINS
-        .iter()
-        .find_map(|(known, grain)| (*known == code).then_some(*grain))
-        .ok_or_else(|| contract("chunk planner emitted an unknown grain"))
-}
-
-fn is_symbol_grain(grain: CodeSearchChunkGrainV1) -> bool {
-    matches!(
-        grain,
-        CodeSearchChunkGrainV1::SymbolSignature
-            | CodeSearchChunkGrainV1::SymbolBody
-            | CodeSearchChunkGrainV1::SymbolMember
-    )
-}
-
-/// `Some(None)` is an absent ordinal; `None` is one outside `count`.
-fn ordinal(value: u64, count: usize) -> Option<Option<usize>> {
-    if value == u64::MAX {
-        return Some(None);
+    match code {
+        1 => Ok(CodeSearchChunkGrainV1::SymbolSignature),
+        2 => Ok(CodeSearchChunkGrainV1::SymbolBody),
+        3 => Ok(CodeSearchChunkGrainV1::SymbolMember),
+        4 => Ok(CodeSearchChunkGrainV1::FilePreamble),
+        5 => Ok(CodeSearchChunkGrainV1::FileWindow),
+        _ => Err(invalid()),
     }
-    usize::try_from(value)
-        .ok()
-        .filter(|value| *value < count)
-        .map(Some)
 }
 
-unsafe extern "C" fn check_plan(context: usize) -> u32 {
-    // SAFETY: Blood serializes callbacks over the sink borrowed by `plan`.
+impl Sink<'_> {
+    fn symbol(&self, index: usize) -> Result<Option<&SymbolRow>, ChunkingFailureV1> {
+        if index == usize::MAX {
+            Ok(None)
+        } else {
+            self.file.rows.get(index).map(Some).ok_or_else(invalid)
+        }
+    }
+
+    // A panic must not unwind through Blood. Preserve the first typed failure.
+    fn guard(&mut self, run: impl FnOnce(&mut Self) -> Result<(), ChunkingFailureV1>) -> u32 {
+        if self.failure.is_some() {
+            return 0;
+        }
+        match catch_unwind(AssertUnwindSafe(|| run(self))) {
+            Ok(Ok(())) => return 1,
+            Ok(Err(error)) => self.failure = Some(error),
+            Err(_) => {
+                self.failure = Some(ChunkingFailureV1::Contract(
+                    "chunk materialization callback panicked".into(),
+                ));
+            }
+        }
+        0
+    }
+}
+
+unsafe extern "C" fn check(context: usize) -> u32 {
+    // SAFETY: Blood serializes all callbacks on the live sink in materialize.
     let sink = unsafe { &mut *(context as *mut Sink<'_>) };
-    sink.poll.check()
-}
-
-unsafe extern "C" fn check_order(context: usize) -> u32 {
-    // SAFETY: Blood serializes callbacks over the poll borrowed by
-    // `canonical_order`.
-    let poll = unsafe { &mut *(context as *mut Poll<'_>) };
-    poll.check()
-}
-
-unsafe extern "C" fn emit(context: usize, rows: *const PlannedPiece, rows_len: usize) -> u32 {
-    // SAFETY: Blood serializes callbacks over the sink borrowed by `plan`.
-    let Sink { poll, pieces } = unsafe { &mut *(context as *mut Sink<'_>) };
-    poll.guard(|control| {
-        if rows_len == 0 {
-            return Ok(());
+    sink.guard(|sink| {
+        if sink.file.cancellation.is_cancelled() {
+            Err(ChunkingFailureV1::Cancelled)
+        } else {
+            Ok(())
         }
-        if rows.is_null() || !rows.is_aligned() {
-            return Err(contract("chunk planner emitted an invalid piece table"));
-        }
-        // SAFETY: Blood lends `rows_len` initialized rows for the duration of
-        // this synchronous callback.
-        pieces.accept(unsafe { slice::from_raw_parts(rows, rows_len) }, control)
     })
 }
 
-/// Lend canonical inputs to Blood and materialize the planned pieces.
-pub(super) fn plan(
-    source: &str,
-    lines: &[u64],
-    symbols: &[SymbolRow],
-    stable_member_spans: bool,
-    cancellation: &dyn ExtractionCancellation,
-) -> Result<ChunkPlan, ChunkingFailureV1> {
-    let mut spans = Vec::with_capacity(symbols.len().saturating_mul(2));
-    let mut parents = Vec::with_capacity(symbols.len());
-    for (index, symbol) in symbols.iter().enumerate() {
-        if index.is_multiple_of(64) && cancellation.is_cancelled() {
-            return Err(ChunkingFailureV1::Cancelled);
+unsafe extern "C" fn mint(
+    context: usize,
+    symbol: usize,
+    code: u32,
+    split: *const u32,
+    len: usize,
+    out: *mut ReportText,
+) -> u32 {
+    // SAFETY: as for check. Blood lends its bounded split path and a disjoint
+    // output field for this invocation only.
+    let sink = unsafe { &mut *(context as *mut Sink<'_>) };
+    sink.guard(|sink| {
+        if len > 3 || out.is_null() || !out.is_aligned() {
+            return Err(invalid());
         }
-        spans.push(symbol.span.start_byte);
-        spans.push(symbol.span.end_byte);
-        parents.push(symbol.parent.map_or(u64::MAX, |parent| parent as u64));
-    }
-    let mut published = vec![0_u64; spans.len()];
-    let mut sink = Sink {
-        poll: Poll::new(cancellation),
-        pieces: Pieces {
-            source,
-            symbol_count: symbols.len(),
-            pending: Vec::new(),
-        },
-    };
-    // SAFETY: the parsed prefix, line table, spans, parents and the disjoint
-    // published-span output outlive this synchronous call. Blood retains no
-    // pointers, and both callbacks match the exported signatures.
-    let (status, trap) = unsafe {
-        let status = td_plan_chunks(
-            source.as_ptr(),
-            source.len(),
-            lines.as_ptr(),
-            lines.len(),
-            spans.as_ptr(),
-            spans.len(),
-            parents.as_ptr(),
-            parents.len(),
-            stable_member_spans,
-            published.as_mut_ptr(),
-            published.len(),
-            &mut sink as *mut Sink<'_> as usize,
-            check_plan as *const () as usize,
-            emit as *const () as usize,
-        );
-        (status, blood_last_trap_code())
-    };
-    sink.poll.finish("chunk planner", status, trap)?;
-
-    Ok(ChunkPlan {
-        pieces: sink.pieces.pending,
-        published: published
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|span| SourceSpan {
-                start_byte: span[0],
-                end_byte: span[1],
-            })
-            .collect(),
+        let split_path = if len == 0 {
+            Vec::new()
+        } else {
+            if split.is_null() || !split.is_aligned() {
+                return Err(invalid());
+            }
+            // SAFETY: these are the initialized entries of the lent path.
+            unsafe { slice::from_raw_parts(split, len) }.to_vec()
+        };
+        let id = code_chunk_id(ChunkLogicalIdentityV1 {
+            repository: sink.file.chunker.repository.clone(),
+            file_identity: sink.file.file_identity.clone(),
+            symbol_identity: sink.symbol(symbol)?.map(|row| row.identity.clone()),
+            grain: grain(code)?,
+            split_path,
+            chunker_revision: sink.file.chunker.chunker_revision.clone(),
+        })?;
+        sink.ids.try_reserve(1).map_err(|error| {
+            ChunkingFailureV1::Contract(format!("chunk ID allocation was refused: {error}"))
+        })?;
+        let text = ReportText::from(id.as_str());
+        sink.ids.push(id);
+        // SAFETY: Blood keeps this view only until td_materialize_chunks returns.
+        unsafe { out.write(text) };
+        Ok(())
     })
 }
 
-/// The canonical position of every piece once its ID is minted: each entry
-/// names the planned piece that belongs there.
-pub(super) fn canonical_order(
-    pieces: &[PendingChunk],
-    ids: &[CodeSearchChunkId],
-    cancellation: &dyn ExtractionCancellation,
-) -> Result<Vec<usize>, ChunkingFailureV1> {
-    if pieces.len() != ids.len() {
-        return Err(contract("chunk ordering needs one ID for each piece"));
-    }
-    let places = pieces
-        .iter()
-        .zip(ids)
-        .enumerate()
-        .map(|(index, (piece, id))| {
-            if index.is_multiple_of(1024) && cancellation.is_cancelled() {
+unsafe extern "C" fn chunk(
+    context: usize,
+    slot: usize,
+    parent: usize,
+    symbol: usize,
+    code: u32,
+    ordinal: u32,
+    start: usize,
+    end: usize,
+    name: usize,
+) -> u32 {
+    // SAFETY: as for check. No pointer into Blood storage escapes this call.
+    let sink = unsafe { &mut *(context as *mut Sink<'_>) };
+    sink.guard(|sink| {
+        let file = &sink.file;
+        let text = file.source.get(start..end).ok_or_else(invalid)?;
+        if text.is_empty() || ordinal as usize != sink.output.chunks.len() {
+            return Err(invalid());
+        }
+        let id = sink.ids.get(slot).ok_or_else(invalid)?;
+        let parent_chunk_id = if parent == usize::MAX {
+            None
+        } else {
+            Some(sink.ids.get(parent).ok_or_else(invalid)?.clone())
+        };
+        let row = sink.symbol(symbol)?;
+        let whole_symbol = if name == usize::MAX {
+            None
+        } else {
+            let row = row.ok_or_else(invalid)?;
+            let stop = name.checked_add(row.name.len()).ok_or_else(invalid)?;
+            if name < start || stop > end || file.source.get(name..stop) != Some(row.name.as_str())
+            {
+                return Err(invalid());
+            }
+            ExactTechnicalTermV1::untrusted_whole_symbol_candidate(
+                row.name.as_bytes().to_vec(),
+                SourceSpan {
+                    start_byte: name as u64,
+                    end_byte: stop as u64,
+                },
+                row.occurrence.clone(),
+            )
+            .ok()
+        };
+        let (exact_terms, subtokens) = classify_chunk_text(text, start as u64, whole_symbol)?;
+        let record = CodeSearchChunkV1 {
+            id: id.clone(),
+            anchor: CodeSearchChunkAnchorV1 {
+                generation_id: file.chunker.generation_id.clone(),
+                file_occurrence_id: file.batch.file_occurrence_id.clone(),
+                symbol_occurrence_id: row.map(|row| row.occurrence.clone()),
+                parent_chunk_id,
+                source_span: SourceSpan {
+                    start_byte: start as u64,
+                    end_byte: end as u64,
+                },
+                grain: grain(code)?,
+                ordinal,
+            },
+            content_digest: content_digest(text.as_bytes()),
+            language_descriptor_revision: file.descriptor.descriptor_revision.clone(),
+            chunker_revision: file.chunker.chunker_revision.clone(),
+            exact_terms,
+            subtokens,
+            text: BoundedChunkText::new(text).map_err(|error| {
+                ChunkingFailureV1::NonCanonicalIdentity(
+                    crate::noncanonical::noncanonical_from_domain(error),
+                )
+            })?,
+        };
+        sink.output.chunk_ids.push(id.clone());
+        sink.output.chunks.push(Arc::new(record));
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn lineage(context: usize, symbol: usize, start: u64, end: u64) -> u32 {
+    // SAFETY: as for check.
+    let sink = unsafe { &mut *(context as *mut Sink<'_>) };
+    sink.guard(|sink| {
+        let row = sink.file.rows.get(symbol).ok_or_else(invalid)?;
+        let span = SourceSpan {
+            start_byte: start,
+            end_byte: end,
+        };
+        sink.output.symbols.push(row.lineage_record(
+            sink.file.source,
+            sink.file.file_identity,
+            span,
+        )?);
+        Ok(())
+    })
+}
+
+impl File<'_> {
+    pub(super) fn materialize(self, lines: &[u64]) -> Result<Materialized, ChunkingFailureV1> {
+        let mut symbols = Vec::with_capacity(self.rows.len());
+        for (index, row) in self.rows.iter().enumerate() {
+            if index.is_multiple_of(64) && self.cancellation.is_cancelled() {
                 return Err(ChunkingFailureV1::Cancelled);
             }
-            let grain = GRAINS
-                .iter()
-                .find_map(|(code, grain)| (*grain == piece.grain).then_some(*code))
-                .ok_or_else(|| contract("chunk ordering met an unknown grain"))?;
-            let id = id.as_str();
-            Ok(ChunkPlace {
-                start: piece.span.start_byte,
-                end: piece.span.end_byte,
-                grain: u64::from(grain),
-                id: id.as_ptr(),
-                id_len: id.len(),
-            })
-        })
-        .collect::<Result<Vec<_>, ChunkingFailureV1>>()?;
-    let mut order = vec![usize::MAX; places.len()];
-    let mut poll = Poll::new(cancellation);
-    // SAFETY: the rows, the ID text they borrow, the output and the poll
-    // outlive this synchronous call. Blood retains no pointers, and the
-    // callback matches the exported signature.
-    let (status, trap) = unsafe {
-        let status = td_order_chunks(
-            places.as_ptr(),
-            places.len(),
-            order.as_mut_ptr(),
-            order.len(),
-            &mut poll as *mut Poll<'_> as usize,
-            check_order as *const () as usize,
-        );
-        (status, blood_last_trap_code())
-    };
-    poll.finish("chunk ordering", status, trap)?;
-    Ok(order)
+            symbols.push(ChunkSymbol {
+                start: row.span.start_byte,
+                end: row.span.end_byte,
+                parent: row.parent.map_or(u64::MAX, |parent| parent as u64),
+                occurrence: row.occurrence.as_str().into(),
+                name: row.name.as_str().into(),
+            });
+        }
+        let mut sink = Sink {
+            file: self,
+            ids: Vec::new(),
+            output: Materialized::default(),
+            failure: None,
+        };
+        // SAFETY: all slices and borrowed text outlive the synchronous call.
+        // Blood invokes the matching callbacks serially and retains no pointers.
+        let (status, trap) = unsafe {
+            let status = td_materialize_chunks(
+                sink.file.source.as_ptr(),
+                sink.file.source.len(),
+                lines.as_ptr(),
+                lines.len(),
+                symbols.as_ptr(),
+                symbols.len(),
+                sink.file.descriptor.stable_member_spans,
+                &mut sink as *mut Sink<'_> as usize,
+                check,
+                mint,
+                chunk,
+                lineage,
+            );
+            (status, blood_last_trap_code())
+        };
+        if let Some(error) = sink.failure {
+            return Err(error);
+        }
+        if trap != 0 {
+            return Err(ChunkingFailureV1::Contract(format!(
+                "Blood chunk materialization trapped ({trap})"
+            )));
+        }
+        if status == 2 {
+            return Err(ChunkingFailureV1::Cancelled);
+        }
+        if status != 1
+            || sink.output.chunks.len() != sink.ids.len()
+            || sink.output.symbols.len() != symbols.len()
+        {
+            return Err(invalid());
+        }
+        Ok(sink.output)
+    }
 }

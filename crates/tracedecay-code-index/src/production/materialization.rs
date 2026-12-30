@@ -32,6 +32,7 @@ use super::{
     collect_source_files_bounded_ordered, emit_capability, extract_file, manifest_hash_workspace,
     missing_source_commitments, resident_bytes,
 };
+use crate::ReportText;
 use crate::capabilities::expected_seal_digest;
 use crate::chunks::DeterministicCodeChunker;
 use crate::extract::TreeSitterExtractor;
@@ -48,26 +49,11 @@ type FileHandle = Arc<FileGenerationArtifactsV1>;
 const _: () = assert!(size_of::<FileHandle>() == 8 && align_of::<FileHandle>() == 8);
 
 #[repr(C)]
-struct Text {
-    address: *const u8,
-    length: usize,
-}
-
-impl From<&str> for Text {
-    fn from(value: &str) -> Self {
-        Self {
-            address: value.as_ptr(),
-            length: value.len(),
-        }
-    }
-}
-
-#[repr(C)]
 struct Source {
-    path: Text,
-    occurrence: Text,
-    content: Text,
-    language: Text,
+    path: ReportText,
+    occurrence: ReportText,
+    content: ReportText,
+    language: ReportText,
     present: bool,
 }
 
@@ -241,6 +227,7 @@ impl Builder<'_> {
             .iter()
             .map(|job| snapshot.files.get(job.source).ok_or_else(unplanned))
             .collect::<Result<Vec<_>, Error>>()?;
+        let operation = &self.memory.operation;
         let extracted = collect_source_files_bounded_ordered(
             &files,
             |file| (&file.logical_path, &file.content_digest),
@@ -258,6 +245,7 @@ impl Builder<'_> {
                     repository_parse_identity,
                     file,
                     captured_files,
+                    operation,
                     control,
                 )
             },

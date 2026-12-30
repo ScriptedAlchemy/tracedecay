@@ -1150,6 +1150,28 @@ test('source admission rejects duplicate paths before reading their payload', t 
   assert.equal(reads, 0);
 });
 
+test('source capture orders UTF-8 paths and retains only the digest at the same path', async t => {
+  const engine = new CodeEngine('fixture.source-order', 'checkout');
+  t.after(() => engine.close());
+  // UTF-16 sorts the surrogate pair before the fullwidth letter.
+  const last = { path: 'src/\u{1f40c}.ts', source: 'export function last() {}' };
+  const first = { path: 'src/\uff21.ts', source: 'export function first() {}' };
+  const rows = await engine.declarationNames([last, first]);
+  assert.deepEqual(rows.map(row => [row.path, row.names]), [
+    [first.path, ['first']], [last.path, ['last']],
+  ]);
+  await engine.index([last, first]);
+  const before = await engine.impact(last.path, 'last');
+  const edit = { ...first, source: 'export function changed() {}' };
+  await assert.rejects(engine.indexRetained([edit], [
+    { path: last.path, digest: digest(first.source) },
+  ]), { code: 'InvalidArg' });
+  assert.deepEqual(await engine.impact(last.path, 'last'), before);
+  await engine.indexRetained([edit], [{ path: last.path, digest: digest(last.source) }]);
+  assert.equal((await engine.impact(last.path, 'last')).sourceDigest, digest(last.source));
+  assert.equal((await engine.impact(first.path, 'changed')).sourceDigest, digest(edit.source));
+});
+
 test('retained indexing matches a full rebuild and rejects an invalid or cancelled replacement', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   const other = new CodeEngine('fixture.project', 'other.worktree');
@@ -1929,6 +1951,22 @@ test('reach includes the frontier while accounting only follows names inside it'
   assert.deepEqual(deep.places.map(row => row.line), Array.from({ length: 20 }, (_, i) => i + 1));
   assert.equal(deep.places[0].name, 'caller');
   assert.equal(deep.morePlaces, 6);
+});
+
+test('accounting withholds observations when matching declarations alone exceed the visit limit', async t => {
+  const engine = new CodeEngine('fixture.account.seeds', 'checkout');
+  t.after(() => engine.close());
+  const path = 'lib.rs';
+  const source = Array.from({ length: 2001 }, (_, i) => `pub fn item${i}() {}`).join('\n');
+  const sources = [{ path, source }];
+  await engine.index(sources);
+  const hosted = [{ path: 'notes.txt', bytes: Buffer.from('item0'), size: 5, missing: false }];
+  const read = end => engine.account('affected', 1, sources, 'unused', ['notes.txt'], path, undefined,
+    { ranges: [{ start: 1, end }] }, hosted);
+  const complete = await read(2000);
+  assert.equal(complete.truncated, false);
+  assert.ok(complete.places.some(row => row.path === 'notes.txt' && row.name === 'item0'));
+  assert.deepEqual(await read(2001), { truncated: true, places: [], morePlaces: 0, unreadable: [] });
 });
 
 test('accounting withholds partial observations when the caller walk is truncated', async t => {

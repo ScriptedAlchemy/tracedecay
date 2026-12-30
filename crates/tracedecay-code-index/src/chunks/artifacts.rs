@@ -462,12 +462,12 @@ impl CodeFileIndexArtifactsV1 {
             .parser_import_rows_digest
             .validate()
             .map_err(from_domain)?;
-        let parser_rows = self
+        let mut parser_rows = self
             .imports
             .iter()
             .map(CodeIndexImportEvidenceV1::to_extracted)
             .collect::<Vec<_>>();
-        let observed = parser_import_rows_digest(&parser_rows).map_err(|error| {
+        let observed = parser_import_rows_digest(&mut parser_rows).map_err(|error| {
             ChunkingFailureV1::NonCanonicalIdentity(
                 NonCanonicalCauseV1::new(Reason::ParserImportRowsDigest)
                     .with(NonCanonicalDetailKeyV1::Error, format!("{error:?}")),

@@ -1,76 +1,38 @@
 use super::resolution_view::ResolutionMemoryChangeV1;
 use super::*;
 
-use std::collections::{BTreeMap, BTreeSet};
+use crate::generations::snapshot_descriptors;
+use crate::languages::descriptor_revision;
+use std::collections::BTreeMap;
 use tracedecay_domain::{CodeSourceOmissionReasonV1, EdgeAuthorityV1};
 
 use crate::chunks::is_typescript_family;
 use crate::production::binding_facts::is_module_import_language;
 use crate::production::resolution_view::{ResolutionFileV1, reserve_resolution_vec};
 
-/// Pin one descriptor registry to the languages this generation can actually
-/// index. The same registry instance shape is used by intake, generation
-/// sealing, and capability emission, so capability pins cannot disagree with
-/// the generation's language revision set.
-pub(crate) fn registry_for_snapshot(
-    snapshot: &CodeSnapshotV1,
-) -> Result<StaticLanguageRegistry, CodeIndexProductionErrorV1> {
-    compiled_snapshot_registry(snapshot)?.ok_or_else(|| {
-        CodeIndexProductionErrorV1::Contract(
-            "present snapshot language has no compiled descriptor".to_owned(),
-        )
-    })
-}
-
-// A prior snapshot may name a grammar absent from this build. That makes
-// the generation stale. Failure to construct the registry aborts the build.
-fn compiled_snapshot_registry(
-    snapshot: &CodeSnapshotV1,
-) -> Result<Option<StaticLanguageRegistry>, CodeIndexProductionErrorV1> {
-    let available = StaticLanguageRegistry::try_new()?;
-    let mut languages = BTreeSet::new();
-    for file in &snapshot.files {
-        if file.disposition == SnapshotFileDispositionV1::Present {
-            let language = file.language.clone().ok_or_else(|| {
-                CodeIndexProductionErrorV1::Contract(
-                    "present snapshot file has no declared language".to_owned(),
-                )
-            })?;
-            languages.insert(language);
-        }
-    }
-    if languages.is_empty() {
-        return Err(CodeIndexInputErrorV1::NoExtractableFiles.into());
-    }
-    let mut descriptors = Vec::with_capacity(languages.len());
-    for language in languages {
-        let Some(descriptor) = available.descriptor(&language) else {
-            return Ok(None);
-        };
-        descriptors.push(descriptor.clone());
-    }
-    let registry = StaticLanguageRegistry::try_from_descriptors(descriptors)
-        .map_err(LanguageRegistryError::from)?;
-    Ok(Some(registry))
-}
-
-/// Whether a generation's language pins match the currently compiled
-/// descriptors for every present file in its authenticated snapshot.
-pub fn generation_language_revisions_are_current(
+// A retired grammar makes the parent stale. Malformed metadata and failures
+// to compute the canonical revision still refuse the build.
+pub(super) fn generation_language_revisions_are_current(
+    available: &StaticLanguageRegistry,
     manifest: &CodeGenerationManifestV1,
     snapshot: &CodeSnapshotV1,
+    control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<bool, CodeIndexProductionErrorV1> {
-    let Some(registry) = compiled_snapshot_registry(snapshot)? else {
+    let Some(descriptors) = snapshot_descriptors(available, snapshot, control)? else {
         return Ok(false);
     };
-    generation_language_revisions_match(manifest, &registry)
+    let revision = descriptor_revision(&descriptors).map_err(LanguageRegistryError::from)?;
+    generation_language_revisions_match(manifest, revision, &descriptors)
         .map_err(CodeIndexProductionErrorV1::Capability)
 }
 
+/// Bind each capture to its admitted file. An interrupted build stops before
+/// hashing the next one.
 pub(crate) fn captured_files(
     snapshot: &CodeSnapshotV1,
     captured: Vec<CodeIndexCapturedFileV1>,
-) -> Result<BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>, CodeIndexInputErrorV1> {
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>, CodeIndexProductionErrorV1> {
     let present = snapshot
         .files
         .iter()
@@ -79,17 +41,18 @@ pub(crate) fn captured_files(
         .collect::<BTreeMap<_, _>>();
     let mut captured_files = BTreeMap::new();
     for captured in captured {
+        checkpoint(control)?;
         let Some(file) = present.get(&captured.file_occurrence_id) else {
-            return Err(CodeIndexInputErrorV1::UnexpectedCapturedFile);
+            return Err(CodeIndexInputErrorV1::UnexpectedCapturedFile.into());
         };
         if content_digest(&captured.source_bytes) != file.content_digest {
-            return Err(CodeIndexInputErrorV1::ContentDigestMismatch);
+            return Err(CodeIndexInputErrorV1::ContentDigestMismatch.into());
         }
         if captured_files
             .insert(captured.file_occurrence_id.clone(), captured)
             .is_some()
         {
-            return Err(CodeIndexInputErrorV1::DuplicateCapturedFile);
+            return Err(CodeIndexInputErrorV1::DuplicateCapturedFile.into());
         }
     }
     Ok(captured_files)

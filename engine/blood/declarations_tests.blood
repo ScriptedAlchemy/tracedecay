@@ -1,61 +1,70 @@
 namespace engine
 
 test "candidate prefixes agree with an exhaustive scan in source order" {
-    verify.property(seed: 713, trials: 96) { mut t =>
-        let rows = Vec.new<Declaration>()
-        let expected = Vec.new<u32>()
-        let file = if t.bool() { 1u32 } else { std.u32.MAX }
-        let line = t.pick(9).to_u32()
-        let restricted = t.bool()
-        let limit = t.pick(21)
-        let count = t.pick(600)
-        for i in 0..count {
-            let start = t.pick(8).to_u32()
-            let span = t.pick(4).to_u32() + 1
-            let path = t.pick(3).to_u32()
-            rows.push(Declaration { id: i.to_u32(), file: path, start, span })
-            if (file == std.u32.MAX || file == path) && i % 3 != 0 {
-                let hit_line = line == 0
-                let hit_range = !restricted
-                for n in 1..=span.to_u64() {
-                    let at = start.to_u64() + n
-                    if at == line.to_u64() { hit_line = true }
-                    if at == 2 || at == 3 || at == 7 { hit_range = true }
+    provide { std.Unsafe } {
+        verify.property(seed: 713, trials: 96) { mut t =>
+            let wanted = c"run"
+            let other = c"Run"
+            let name = ReportText { address: wanted.as_ptr(), length: 3 }
+            let miss = ReportText { address: other.as_ptr(), length: 3 }
+            let rows = Vec.new<Declaration>()
+            let labels = Vec.new<SymbolLabel>()
+            let expected = Vec.new<u32>()
+            let file = if t.bool() { 1u32 } else { std.u32.MAX }
+            let line = t.pick(9).to_u32()
+            let restricted = t.bool()
+            let limit = t.pick(21)
+            let count = t.pick(600)
+            for i in 0..count {
+                let start = t.pick(8).to_u32()
+                let span = t.pick(4).to_u32() + 1
+                let path = t.pick(3).to_u32()
+                let id = (count - i - 1).to_u32()
+                rows.push(Declaration { id, file: path, start, span })
+                labels.push(SymbolLabel { simple: if i % 3 == 1 { name } else { miss },
+                    qualified: if i % 3 == 2 { name } else { miss }, kind: miss, start, test_callback: false })
+                if (file == std.u32.MAX || file == path) && id % 3 != 0 {
+                    let hit_line = line == 0
+                    let hit_range = !restricted
+                    for n in 1..=span.to_u64() {
+                        let at = start.to_u64() + n
+                        if at == line.to_u64() { hit_line = true }
+                        if at == 2 || at == 3 || at == 7 { hit_range = true }
+                    }
+                    if hit_line && hit_range { expected.push(id) }
                 }
-                if hit_line && hit_range { expected.push(i.to_u32()) }
             }
-        }
-        let query = QueryWindow { file, line, limit, restricted }
-        let ranges = [Lines { start: 2, end: 3 }, Lines { start: 7, end: 7 }]
-        let .Some(result) = select_declarations(rows, query, ranges, { mut batch =>
-            for i in 0..batch.len() {
-                if batch[i] % 3 == 0 { batch[i] = std.u32.MAX }
+            let query = QueryWindow { name, file, line, restricted }
+            let ranges = [Lines { start: 2, end: 3 }, Lines { start: 7, end: 7 }]
+            let .Some(result) = select_declarations(rows, labels, query, ranges, limit, { => 1 }) else { return false }
+            if result.total != expected.len() || result.ids.len() != std.num.min(expected.len(), limit) { return false }
+            for i in 0..result.ids.len() {
+                if result.ids[i] != expected[i] { return false }
             }
-            1
-        }) else { return false }
-        if result.total != expected.len() || result.ids.len() != std.num.min(expected.len(), limit) { return false }
-        for i in 0..result.ids.len() {
-            if result.ids[i] != expected[i] { return false }
+            true
         }
-        true
     }
 }
 
 test "an empty range filter matches nothing and a late interruption discards the prefix" {
-    let rows = Vec.filled(257, Declaration { id: 1, file: 0, start: 0, span: 1 })
-    let q = QueryWindow { file: 0, line: 0, limit: 1, restricted: true }
-    let .Some(result) = select_declarations(rows, q, [], { mut _batch => 1 }) else {
-        assert false
-        return
+    provide { std.Unsafe } {
+        let rows = Vec.filled(257, Declaration { id: 0, file: 0, start: 0, span: 1 })
+        let none = absent_text()
+        let labels = [SymbolLabel { simple: none, qualified: none, kind: none, start: 0, test_callback: false }]
+        let q = QueryWindow { name: none, file: 0, line: 0, restricted: true }
+        let .Some(result) = select_declarations(rows, labels, q, [], 1, { => 1 }) else {
+            assert false
+            return
+        }
+        assert result.total == 0
+        q.restricted = false
+        let calls = 0u32
+        assert select_declarations(rows, labels, q, [], 1, { =>
+            calls += 1
+            if calls == 1 { 1 } else { 0 }
+        }) is .None
+        assert calls == 2
     }
-    assert result.total == 0
-    q.restricted = false
-    let calls = 0u32
-    assert select_declarations(rows, q, [], { mut _batch =>
-        calls += 1
-        if calls == 1 { 1 } else { 0 }
-    }) is .None
-    assert calls == 2
 }
 
 // Check every subset and every provider failure position, including

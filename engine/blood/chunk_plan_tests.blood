@@ -176,3 +176,67 @@ test "gap spans and split paths agree for sorted and shuffled symbols" {
         assert a.split1 == 0 && b.split1 == 0 && a.split2 == b.split2
     }
 }
+
+test "materialization uses the first whole name and publishes the folded signature span" {
+    provide { std.Unsafe } {
+        let source = std.bytes.of_str("x_ x\n\n")
+        let text = c"xy"
+        let first = ReportText { address: text.as_ptr(), length: 1 }
+        let symbols = [ChunkSymbol { start: 0, end: 4, parent: std.u64.MAX, occurrence: first, name: first }]
+        let address = text.as_ptr()
+        let minted = 0u64
+        let emitted = 0u32
+        let published = false
+        let status = materialize_chunks(source, [0, 5, 6], symbols, true, { => 1 }, { => 1 },
+            { symbol, grain, split, mut id =>
+                assert symbol == 0 && split.len() == 0
+                assert grain == GRAIN_BODY || grain == GRAIN_SIGNATURE
+                id.address = address + minted
+                id.length = 1
+                minted += 1
+                1
+            },
+            { slot, piece, ordinal, name =>
+                assert ordinal == emitted && name == 3 && piece.start == 0
+                if ordinal == 0 {
+                    assert slot == 0 && piece.grain == GRAIN_BODY && piece.end == 4
+                    assert piece.parent == std.u64.MAX
+                } else {
+                    assert slot == 1 && piece.grain == GRAIN_SIGNATURE && piece.end == 6
+                    assert piece.parent == 0
+                }
+                emitted += 1
+                1
+            },
+            { symbol, start, end =>
+                assert symbol == 0 && start == 0 && end == 6
+                published = true
+                1
+            })
+        assert status == 1 && minted == 2 && emitted == 2 && published
+    }
+}
+
+test "refusing a gap identity or cancelling its window publishes no records" {
+    provide { std.Unsafe } {
+        let source = std.bytes.of_str("gap")
+        let symbols = Vec.new<ChunkSymbol>()
+        for cancel in 0..2 {
+            let calls = 0u64
+            let emitted = false
+            let status = materialize_chunks(source, [0], symbols, false,
+                { => 1 }, { => if cancel == 1 { 0 } else { 1 } },
+                { symbol, grain, split, mut _id =>
+                    assert symbol == std.u64.MAX && grain == GRAIN_WINDOW
+                    assert split.len() == 3 && split[0] == 0 && split[1] == 0 && split[2] == 3
+                    calls += 1
+                    0
+                },
+                { _slot, _piece, _ordinal, _name => emitted = true; 1 },
+                { _symbol, _start, _end => 0 })
+            assert !emitted
+            if cancel == 1 { assert status == 2 && calls == 0 }
+            else { assert status == 0 && calls == 1 }
+        }
+    }
+}

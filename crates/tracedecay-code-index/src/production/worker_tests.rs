@@ -286,7 +286,12 @@ fn retained_worker_artifact(
 ) -> (ManifestDigest, Arc<FileGenerationArtifactsV1>) {
     let config = worker_config();
     let intake = SnapshotCodeIntake::new(
-        StaticLanguageRegistry::try_new().unwrap(),
+        registry_for_snapshot(
+            &StaticLanguageRegistry::try_new().unwrap(),
+            &request.snapshot,
+            &UninterruptibleCodeIndexControlV1,
+        )
+        .unwrap(),
         request.sealed_at,
     );
     let capability = intake
@@ -295,15 +300,16 @@ fn retained_worker_artifact(
     let planner = GenerationPlanner::new(
         config.project_id.clone(),
         config.repository.clone(),
-        StaticLanguageRegistry::try_new().unwrap(),
+        intake.registry(),
         config.chunker_revision.clone(),
     );
-    let manifest = planner
-        .plan_generation_with_invalidation(
-            capability.snapshot(),
+    let (manifest, _) = planner
+        .plan_admitted(
+            &capability,
             None,
             &request.invalidations,
             request.sealed_at,
+            &UninterruptibleCodeIndexControlV1,
         )
         .expect("artifact generation plan");
     let chunker = DeterministicCodeChunker::new(
@@ -330,6 +336,7 @@ fn retained_worker_artifact(
         &request.repository_parse_identity,
         &request.snapshot.files[0],
         &captured,
+        &request.resident_memory.begin_operation(),
         &UninterruptibleCodeIndexControlV1,
     )
     .expect("canonical retained file extraction");
@@ -483,14 +490,23 @@ fn language_reuse_distinguishes_a_missing_grammar_from_invalid_snapshot_metadata
         .unwrap();
     let manifest = generation.manifest();
     let mut snapshot = generation.snapshot().clone();
-    assert!(generation_language_revisions_are_current(manifest, &snapshot).unwrap());
+    let registry = StaticLanguageRegistry::try_new().unwrap();
+    let current = |snapshot: &CodeSnapshotV1| {
+        generation_language_revisions_are_current(
+            &registry,
+            manifest,
+            snapshot,
+            &UninterruptibleCodeIndexControlV1,
+        )
+    };
+    assert!(current(&snapshot).unwrap());
 
     snapshot.files[0].language = Some(worker_id("unavailable"));
-    assert!(!generation_language_revisions_are_current(manifest, &snapshot).unwrap());
+    assert!(!current(&snapshot).unwrap());
 
     snapshot.files[0].language = None;
     assert!(matches!(
-        generation_language_revisions_are_current(manifest, &snapshot),
+        current(&snapshot),
         Err(CodeIndexProductionErrorV1::Contract(_))
     ));
 }
@@ -856,4 +872,45 @@ fn candidate_refusal_preserves_parent_and_releases_construction_memory() {
     request.resident_memory = construction_ledger(64 * 1024 * 1024);
     let next = owner.build(request, Some(&parent), control).unwrap();
     assert_eq!(next.symbols.symbols[0].simple_name, "second");
+}
+
+#[test]
+fn a_cancelled_plan_reports_the_interruption_before_hashing_captures() {
+    struct Switch(std::sync::atomic::AtomicBool);
+
+    impl CodeIndexExecutionControlV1 for Switch {
+        fn is_cancelled(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+
+        fn is_deadline_exceeded(&self) -> bool {
+            false
+        }
+    }
+
+    let owner = CodeIndexProductionOwnerV1::new(worker_config()).expect("production owner");
+    let mut request =
+        worker_request_with_source("file.worker.cancelled", 1_100_000, b"pub fn target() {}\n");
+    request.captured_files[0].source_bytes = Arc::from(&b"pub fn other() {}\n"[..]);
+    let control = Switch(false.into());
+    let materialize = |cancelled| {
+        control.0.store(false, Ordering::Relaxed);
+        let plan = owner
+            .prepare_build(request.clone(), None, &control)
+            .expect("the plan does not read captures");
+        control.0.store(cancelled, Ordering::Relaxed);
+        plan.materialize().map(|_| ())
+    };
+    assert!(matches!(
+        materialize(true),
+        Err(CodeIndexProductionErrorV1::Interrupted(
+            CodeIndexInterruptionV1::Cancelled
+        ))
+    ));
+    assert!(matches!(
+        materialize(false),
+        Err(CodeIndexProductionErrorV1::Input(
+            CodeIndexInputErrorV1::ContentDigestMismatch
+        ))
+    ));
 }

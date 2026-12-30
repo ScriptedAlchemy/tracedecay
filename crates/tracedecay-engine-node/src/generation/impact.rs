@@ -1,5 +1,5 @@
 //! File and symbol impact. Blood selects, walks, bounds and lists. This side
-//! borrows the sealed rows, lends display labels and hydrates the answer.
+//! borrows the sealed rows and hydrates the answer.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
@@ -7,15 +7,17 @@ use std::slice;
 use napi::Result;
 
 use super::{Entry, Generation, Impact};
-use crate::declarations::Anchor;
-use crate::selector::{GenerationIndex, Selector};
+use crate::declarations::{Anchor, Declaration, QueryWindow, SymbolLabel};
+use crate::selector::GenerationIndex;
 use crate::{Control, blood, native_error};
 
 unsafe extern "C" {
     fn td_impact(
-        named: bool,
-        seeds: *const u32,
-        seeds_len: usize,
+        window: &QueryWindow<'_>,
+        declarations: *const Declaration,
+        declared: usize,
+        labels: *const SymbolLabel,
+        symbol_count: usize,
         pairs: *const u64,
         pairs_len: usize,
         classes: *const u8,
@@ -27,7 +29,6 @@ unsafe extern "C" {
         control: usize,
         check: usize,
         context: usize,
-        label: usize,
         emit: usize,
     ) -> u32;
 }
@@ -49,26 +50,6 @@ fn key(index: &GenerationIndex, slot: usize) -> Option<(&str, &str, u32)> {
         row.simple_name.as_str(),
         row.start_line.saturating_add(1),
     ))
-}
-
-unsafe extern "C" fn label(context: usize, slot: usize, words: *mut u64, len: usize) -> u32 {
-    // SAFETY: Blood calls back serially while `impact` holds the answer.
-    let answer = unsafe { &mut *(context as *mut Answer<'_>) };
-    let Some((_, name, line)) = key(answer.index, slot).filter(|_| !words.is_null() && len == 3)
-    else {
-        answer.error.get_or_insert_with(|| {
-            native_error("sealed relation references an unavailable symbol anchor")
-        });
-        return 0;
-    };
-    // SAFETY: Blood lends three exclusive words for the duration of the call.
-    // The name stays in the sealed generation until the walk returns.
-    unsafe {
-        words
-            .cast::<[u64; 3]>()
-            .write([name.as_ptr() as u64, name.len() as u64, line.into()]);
-    }
-    1
 }
 
 /// # Safety
@@ -141,14 +122,15 @@ unsafe extern "C" fn emit(
     }
 }
 
-/// Run the walk over `seeds`, the declarations the selector matched.
 fn answer(
     index: &GenerationIndex,
-    seeds: &[u32],
-    named: bool,
+    window: &QueryWindow<'_>,
     control: &Control,
     result: &mut Impact,
 ) -> Result<()> {
+    control.checkpoint()?;
+    let declarations = index.declarations();
+    let labels = index.labels();
     let (pairs, classes, anchors) = index.graph_inputs();
     let tests = index.tests.routes();
     let mut answer = Answer {
@@ -160,9 +142,11 @@ fn answer(
     // Blood retains neither them nor the answer after returning.
     let status = blood::checked(unsafe {
         td_impact(
-            named,
-            seeds.as_ptr(),
-            seeds.len(),
+            window,
+            declarations.as_ptr(),
+            declarations.len(),
+            labels.as_ptr(),
+            labels.len(),
             pairs.as_ptr(),
             pairs.len(),
             classes.as_ptr(),
@@ -174,7 +158,6 @@ fn answer(
             control as *const Control as usize,
             blood::check_control as *const () as usize,
             std::ptr::from_mut(&mut answer) as usize,
-            label as *const () as usize,
             emit as *const () as usize,
         )
     })?;
@@ -216,25 +199,15 @@ impl Generation {
         let Some(index) = self.sealed.as_index() else {
             return Ok(result);
         };
-        let Some(file) = self
-            .prepared
-            .get(path)
-            .map(|row| &row.file)
-            .filter(|_| index.admitted(path))
-        else {
+        let Some(file) = index.file(path).filter(|&id| index.admitted_file(id)) else {
             return Ok(result);
         };
-        result.source_digest = Some(file.content_digest.to_string());
-
-        // The display cap never restricts ambiguity checks or traversal seeds.
-        let selector = Selector {
-            path: Some(path.to_owned()),
-            name: name.map(str::to_owned),
-            line: None,
+        let Some(row) = self.prepared.get(path) else {
+            return Ok(result);
         };
-        index.with_candidates(&selector, None, usize::MAX, control, |seeds, _| {
-            answer(index, seeds, name.is_some(), control, &mut result)
-        })?;
+        result.source_digest = Some(row.file.content_digest.to_string());
+        let window = QueryWindow::new(u32::try_from(file).map_err(native_error)?, 0, name, false);
+        answer(index, &window, control, &mut result)?;
         Ok(result)
     }
 }

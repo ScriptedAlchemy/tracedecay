@@ -1,5 +1,7 @@
 //! Bounded project-code reads over the retained sealed generation.
 
+use std::sync::Arc;
+
 use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::production::{
@@ -8,16 +10,12 @@ use tracedecay_code_index::production::{
 use tracedecay_domain::{SourceSpan, SymbolOccurrenceId};
 
 use crate::capture::Roster;
-use crate::declarations::{Anchor, Census, QueryWindow, Store};
+use crate::declarations::{Anchor, Census, Declaration, QueryWindow, Store, SymbolLabel};
 use crate::facts::{File, Reference, Relation, Symbol};
-use crate::traversal::{Direction, Follow, Graph, Node, Reach, Walk};
-use crate::{
-    Control,
-    blood::{self, OrdinalSet},
-    native_error, production_error,
-};
+use crate::traversal::{Direction, Follow, Graph, Node, Walk};
+use crate::{Control, blood, native_error, production_error};
 
-const VISIT_LIMIT: usize = 2000;
+pub(crate) const VISIT_LIMIT: usize = 2000;
 
 unsafe extern "C" {
     fn td_selection_reach(operation: u32, has_target: bool) -> u32;
@@ -170,36 +168,43 @@ pub(crate) struct GenerationIndex {
 }
 
 pub(crate) enum TestRoots {
-    Current(OrdinalSet),
-    Limited(OrdinalSet),
+    Current(Arc<[u64]>),
+    Limited(Vec<u64>),
 }
 
 impl TestRoots {
+    fn contains(bits: &[u64], id: usize) -> bool {
+        bits.get(id / 64)
+            .is_some_and(|word| word & (1 << (id % 64)) != 0)
+    }
+
     pub(crate) fn limited(&self) -> bool {
         matches!(self, Self::Limited(_))
     }
 
     pub(crate) fn confirmed(&self, id: usize) -> bool {
-        matches!(self, Self::Current(bits) if bits.contains(id))
+        matches!(self, Self::Current(bits) if Self::contains(bits, id))
     }
 
     pub(crate) fn potential(&self, id: usize) -> Option<bool> {
         match self {
-            Self::Limited(bits) => Some(bits.contains(id)),
+            Self::Limited(bits) => Some(Self::contains(bits, id)),
             Self::Current(_) => None,
         }
     }
 
     pub(crate) fn routes(&self) -> &[u64] {
         match self {
-            Self::Current(bits) => bits.words(),
+            Self::Current(bits) => bits,
             Self::Limited(_) => &[],
         }
     }
 
     fn bytes(&self) -> usize {
         match self {
-            Self::Current(bits) | Self::Limited(bits) => std::mem::size_of_val(bits.words()),
+            // The sealed generation already accounts for its current roots.
+            Self::Current(_) => 0,
+            Self::Limited(bits) => bits.capacity() * size_of::<u64>(),
         }
     }
 }
@@ -211,20 +216,10 @@ impl GenerationIndex {
         control: &Control,
     ) -> Result<Self> {
         // Finish attribution before allocating the index and its line tables.
-        let limited = match sealed.prepare_test_attribution(control) {
-            Ok(_) => false,
-            Err(CodeIndexProductionErrorV1::TestAttributionLimit) => true,
+        let current = match sealed.prepare_test_attribution(control) {
+            Ok(authority) => Some(authority.root_words()),
+            Err(CodeIndexProductionErrorV1::TestAttributionLimit) => None,
             Err(error) => return Err(production_error(error)),
-        };
-        let read = sealed.test_attribution_read();
-        let records = if limited {
-            None
-        } else {
-            let evidence = read
-                .evidence
-                .as_ref()
-                .ok_or_else(|| native_error("generation test attribution unavailable"))?;
-            Some(evidence.records.as_slice())
         };
         let (
             store,
@@ -232,7 +227,7 @@ impl GenerationIndex {
                 tests,
                 indexed_languages,
             },
-        ) = Store::seal(&sealed, prepared, records, control)?;
+        ) = Store::seal(&sealed, prepared, current, control)?;
         let count = |rows: usize| u32::try_from(rows).map_err(native_error);
         let summary = Summary {
             nodes: count(sealed.symbols().symbols.len())?,
@@ -312,16 +307,12 @@ impl GenerationIndex {
         ))
     }
 
-    pub(crate) fn declaration(&self, node: Node) -> Option<(SourceSpan, &str, &str)> {
-        let Node::Symbol(id) = node else {
-            return None;
-        };
-        let row = &self.sealed.symbols().symbols[id];
-        Some((
-            self.store.anchor(id)?.span(),
-            &row.qualified_name,
-            &row.kind,
-        ))
+    pub(crate) fn declarations(&self) -> &[Declaration] {
+        self.store.declarations()
+    }
+
+    pub(crate) fn labels(&self) -> &[SymbolLabel] {
+        self.store.labels()
     }
 
     pub(crate) fn indexed_count(&self) -> u32 {
@@ -374,28 +365,18 @@ impl GenerationIndex {
         } else {
             Follow::Calls
         };
-        self.with_candidates(
-            selector,
-            query.ranges.as_deref(),
-            VISIT_LIMIT,
-            control,
-            |seeds, seeds_total| {
-                let graph = Graph::collect(self, Direction::Incoming, follow, None, control)?;
-                graph.with_rows(control, |rows| {
-                    rows.with_walk(
-                        seeds.iter().map(|&id| Node::Symbol(id as usize)),
-                        query.depth,
-                        VISIT_LIMIT,
-                        Reach {
-                            accounting,
-                            total: seeds_total,
-                        },
-                        control,
-                        consume,
-                    )
-                })
-            },
-        )
+        let window = self.window(selector, query.ranges.is_some())?;
+        let graph = Graph::collect(self, Direction::Incoming, follow, None, control)?;
+        graph.with_rows(control, |rows| {
+            rows.with_walk(
+                &window,
+                query.ranges.as_deref().unwrap_or_default(),
+                query.depth,
+                accounting,
+                control,
+                consume,
+            )
+        })
     }
 
     pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
@@ -421,37 +402,22 @@ impl GenerationIndex {
         })
     }
 
-    /// The first `limit` matching declarations in source order, and the total.
-    pub(crate) fn with_candidates<T>(
-        &self,
-        selector: &Selector,
-        ranges: Option<&[LineRange]>,
-        limit: usize,
-        control: &Control,
-        consume: impl FnOnce(&mut [u32], usize) -> Result<T>,
-    ) -> Result<T> {
-        let path = selector.path.as_deref();
-        let file = match path {
-            Some(path) => {
-                let Some(file) = self.file(path) else {
-                    return consume(&mut [], 0);
-                };
-                u32::try_from(file).map_err(native_error)?
-            }
+    fn window<'a>(&self, selector: &'a Selector, restricted: bool) -> Result<QueryWindow<'a>> {
+        let file = match selector.path.as_deref() {
+            // A missing path is outside the roster. Only an omitted path
+            // searches every file, including for reach and accounting.
+            Some(path) => u32::try_from(
+                self.file(path)
+                    .unwrap_or(self.sealed.snapshot().files.len()),
+            )
+            .map_err(native_error)?,
             None => u32::MAX,
         };
-        self.store.select(
-            &self.sealed.symbols().symbols,
+        Ok(QueryWindow::new(
+            file,
+            selector.line.unwrap_or(0),
             selector.name.as_deref(),
-            QueryWindow {
-                file,
-                line: selector.line.unwrap_or(0),
-                limit,
-                restricted: ranges.is_some(),
-            },
-            ranges.unwrap_or_default(),
-            control,
-            consume,
-        )
+            restricted,
+        ))
     }
 }

@@ -1,18 +1,23 @@
 use tracedecay_code_index::chunks::DeterministicCodeChunker;
-use tracedecay_code_index::extract::{
-    ExtractionCancellation, LanguageExtractor, MAX_EXTRACTION_SOURCE_BYTES, NeverCancelled,
-    TreeSitterExtractor,
+use tracedecay_code_index::extract::fixture::ExtractionFixture;
+use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, NeverCancelled, ParseOutcomeV1};
+use tracedecay_code_index::production::{
+    CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
+    UninterruptibleCodeIndexControlV1,
 };
 use tracedecay_domain::{ChunkerRevision, RepositoryId, SourceSpan};
 
 use crate::support::{
     RUST_SOURCE, id, rust_descriptor, rust_source_with_unsupported_tail, validated_rust_file,
 };
-use tracedecay_code_index::extract::{ExtractionFailureV1, ParseOutcomeV1};
 
 struct AlwaysCancelled;
 
-impl ExtractionCancellation for AlwaysCancelled {
+impl CodeIndexExecutionControlV1 for AlwaysCancelled {
+    fn is_deadline_exceeded(&self) -> bool {
+        false
+    }
+
     fn is_cancelled(&self) -> bool {
         true
     }
@@ -20,25 +25,27 @@ impl ExtractionCancellation for AlwaysCancelled {
 
 #[test]
 fn extraction_reports_cancellation_after_intake() {
-    let extractor = TreeSitterExtractor::new();
+    let extractor = ExtractionFixture::new().unwrap();
     let descriptor = rust_descriptor();
     let source = validated_rust_file(RUST_SOURCE.as_bytes());
 
     assert!(matches!(
-        extractor.extract(&source, &descriptor, &AlwaysCancelled),
-        Err(ExtractionFailureV1::Cancelled)
+        extractor.parse(&source, &descriptor, &AlwaysCancelled),
+        Err(CodeIndexProductionErrorV1::Interrupted(
+            CodeIndexInterruptionV1::Cancelled
+        ))
     ));
 }
 
 #[test]
 fn extraction_caps_large_sources_as_partial_evidence() {
-    let extractor = TreeSitterExtractor::new();
+    let extractor = ExtractionFixture::new().unwrap();
     let descriptor = rust_descriptor();
     let source = rust_source_with_unsupported_tail();
     let file = validated_rust_file(source.as_bytes());
 
     let extraction = extractor
-        .extract(&file, &descriptor, &NeverCancelled)
+        .parse(&file, &descriptor, &UninterruptibleCodeIndexControlV1)
         .expect("bounded extraction succeeds");
     let batch = extraction.batch();
 
@@ -76,8 +83,9 @@ fn partial_extraction_snaps_utf8_and_isolates_the_crlf_suffix() {
 
     let file = validated_rust_file(source.as_bytes());
     let descriptor = rust_descriptor();
-    let extraction = TreeSitterExtractor::new()
-        .extract(&file, &descriptor, &NeverCancelled)
+    let extraction = ExtractionFixture::new()
+        .unwrap()
+        .parse(&file, &descriptor, &UninterruptibleCodeIndexControlV1)
         .expect("bounded extraction succeeds");
     let batch = extraction.batch();
     let parsed_end = MAX_EXTRACTION_SOURCE_BYTES - 1;
@@ -151,8 +159,13 @@ fn partial_extraction_snaps_utf8_and_isolates_the_crlf_suffix() {
 fn a_file_over_the_facts_budget_keeps_the_part_that_fits() {
     let source = RUST_SOURCE.repeat((MAX_EXTRACTION_SOURCE_BYTES / RUST_SOURCE.len()) + 2);
     let file = validated_rust_file(source.as_bytes());
-    let extraction = TreeSitterExtractor::new()
-        .extract(&file, &rust_descriptor(), &NeverCancelled)
+    let extraction = ExtractionFixture::new()
+        .unwrap()
+        .parse(
+            &file,
+            &rust_descriptor(),
+            &UninterruptibleCodeIndexControlV1,
+        )
         .expect("bounded extraction succeeds");
     let batch = extraction.batch();
     assert!(matches!(

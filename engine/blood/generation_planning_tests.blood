@@ -1,60 +1,54 @@
 namespace engine
 
-test "revision planning merges declarations with pins in cause and language order" {
-    let names = [3u64, 1, 3, 2, 3, 1, 0]
-    let kinds = [GEN_PRESENT, GEN_PRESENT, GEN_PRESENT, GEN_EXTRACTOR,
-                 GEN_GRAMMAR, GEN_GRAMMAR, GEN_CHUNKER]
-    let emitted = Vec.new<u64>()
-    let result = generation_revisions(names.len(), true, true, { i, mut span =>
-        span[0] = names[i]
-        span[1] = 1
-        kinds[i]
-    }, { a, b => a.address.cmp(b.address) }, { kind, input =>
-        let name = if kind == GEN_CHUNKER { 0u64 } else { names[input] }
-        emitted.push(kind.to_u64() * 10 + name)
-        if kind == GEN_PRESENT && name == 3 { 9 } else { 1 }
-    })
-    assert result == 2
-    let expected = [11u64, 13, 21, 23, 42, 43, 80]
-    assert emitted.len() == expected.len()
-    for i in 0..expected.len() { assert emitted[i] == expected[i] }
-}
-
-test "a refused language read stops planning before any pins are emitted" {
-    let reads = 0u64
-    let writes = 0u64
-    let result = generation_revisions(3, true, false, { i, mut span =>
-        reads += 1
-        span[0] = i + 1
-        span[1] = 1
-        if i == 1 { 0 } else { GEN_PRESENT }
-    }, { a, b => a.address.cmp(b.address) }, { _, _ =>
-        writes += 1
-        1
-    })
-    assert result == 0 && reads == 2 && writes == 0
-}
-
-test "only a parent with matching pins permits reuse" {
-    for pins in [9u32, 11, 13, 15] {
-        for parent in [false, true] {
-            let causes = 0u64
-            let result = generation_revisions(1, parent, false, { _, mut span =>
-                span[0] = 1
-                span[1] = 1
-                GEN_PRESENT
-            }, { a, b => a.address.cmp(b.address) }, { kind, _ =>
-                if kind == GEN_PRESENT { pins } else {
-                    causes += 1
-                    1
-                }
-            })
-            let changed = if pins == 9 { 2u64 } else if pins == 15 { 0 } else { 1 }
-            assert causes == changed
-            let expected = if parent && changed == 0 { 1u32 } else { 2 }
-            assert result == expected
-        }
+test "snapshot selection keeps registry order across duplicate and missing languages" {
+    provide { std.Unsafe } {
+        let bytes = c"abc"
+        let a = ReportText { address: bytes.as_ptr(), length: 1 }
+        let b = ReportText { address: bytes.as_ptr() + 1, length: 1 }
+        let c = ReportText { address: bytes.as_ptr() + 2, length: 1 }
+        let rows = [RevisionPin { language: a, grammar: a, extractor: a },
+                    RevisionPin { language: c, grammar: c, extractor: c }]
+        let selected = [0u8; 2]
+        assert generation_languages(rows, [c, c], mut selected) == 1
+        assert selected[0] == 0 && selected[1] == 1
+        assert generation_languages(rows, [a], mut selected) == 1
+        assert selected[0] == 1 && selected[1] == 1
+        assert generation_languages(rows, [a, b], mut selected) == 2
     }
+}
+
+test "inferred and declared causes merge once in language and trigger order" {
+    provide { std.Unsafe } {
+        let bytes = c"abc"
+        let a = ReportText { address: bytes.as_ptr(), length: 1 }
+        let b = ReportText { address: bytes.as_ptr() + 1, length: 1 }
+        let c = ReportText { address: bytes.as_ptr() + 2, length: 1 }
+        let rows = [RevisionPin { language: a, grammar: a, extractor: a },
+                    RevisionPin { language: c, grammar: c, extractor: c }]
+        let prior = [RevisionPin { language: c, grammar: a, extractor: a }]
+        let causes = [RevisionCause { kind: 0, ordinal: 0 }; 8]
+        let used = [0u64]
+        assert plan_revisions(rows, prior, [a, c], [b], true, true, true, mut causes, mut used) == 1
+        assert used[0] == 5
+        assert causes[0].kind == 1 && causes[0].ordinal == 2
+        assert causes[1].kind == 1 && causes[1].ordinal == 1
+        assert causes[2].kind == 2 && causes[2].ordinal == 2
+        assert causes[3].kind == 2 && causes[3].ordinal == 1
+        assert causes[4].kind == 3
+        assert plan_revisions(rows, rows, [], [], true, false, false, mut causes, mut used) == 2
+        assert used[0] == 0
+        assert plan_revisions(rows, rows, [], [], true, false, true, mut causes, mut used) == 3
+        assert plan_revisions(rows, [], [], [], false, false, true, mut causes, mut used) == 1
+    }
+}
+
+test "only an exact owner and scope may advance a published chain" {
+    assert generation_parent(true, true, true, true, true) == 1
+    assert generation_parent(false, true, true, true, true) == 2
+    assert generation_parent(true, false, true, true, true) == 2
+    assert generation_parent(true, true, false, true, true) == 2
+    assert generation_parent(true, true, true, false, true) == 2
+    assert generation_parent(true, true, true, true, false) == 2
 }
 
 test "a minted identity is canonical and admits exactly one successor" {

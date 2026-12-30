@@ -2,8 +2,6 @@ namespace engine
 
 extern service Graph {
     @indirect priv fn query(callback: u64, context: u64, base: u64, offsets: [u64], mut ids: [u64]) -> u32;
-    @indirect priv fn seeds(callback: u64, context: u64, mut keys: [u64]) -> u32;
-    @indirect priv fn titles(callback: u64, context: u64, left: u64, right: u64, mut fields: [ReportText]) -> u32;
     @indirect priv fn describe(callback: u64, context: u64, mut rows: [EdgeKey]) -> u32;
     @indirect priv fn check(callback: u64, context: u64) -> u32;
     @indirect priv fn finish(callback: u64, context: u64, truncated: bool, visits: [WalkVisit]) -> u32;

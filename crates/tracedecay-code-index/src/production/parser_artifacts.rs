@@ -4,30 +4,71 @@ use tracedecay_code_extraction::incremental::{
 use tracedecay_code_extraction::{
     ExtractionArtifactV1, LanguageExtractor as ParserLanguageExtractor, SchemaEvidenceIssueV1,
 };
-use tracedecay_domain::{CodeSnapshotFileV1, ExtractorRevision};
+use tracedecay_domain::{ExtractorRevision, LanguageDescriptorV1};
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
+use crate::extract::{ExtractedCodeFileV1, TreeSitterExtractor, seal_extraction};
+use crate::intake::BoundCodeFileV1;
 use crate::retained_parse::SharedRetainedParsePool;
 
-use super::{CodeIndexCapturedFileV1, CodeIndexExecutionControlV1, CodeIndexProductionErrorV1};
+use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint};
 
+/// Parse and seal the admitted source through the same path for cold and retained trees.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn parse_for_indexing(
+pub(crate) fn parse_for_indexing(
+    extractor: &TreeSitterExtractor,
     retained_parses: &SharedRetainedParsePool,
     retain_parse: bool,
     identity: ParseDocumentIdentity,
-    file: &CodeSnapshotFileV1,
-    captured: &CodeIndexCapturedFileV1,
+    bound: &BoundCodeFileV1,
+    descriptor: &LanguageDescriptorV1,
+    operation: &ResidentMemoryOperationV1,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<ExtractedCodeFileV1, CodeIndexProductionErrorV1> {
+    checkpoint(control)?;
+    if identity.logical_path() != bound.authority().logical_path {
+        return Err(CodeIndexProductionErrorV1::Contract(
+            "parse document path differs from the bound file".to_owned(),
+        ));
+    }
+    let parser = extractor
+        .resolve_parser(bound, descriptor)
+        .map_err(CodeIndexProductionErrorV1::Extraction)?;
+    let (artifact, parsed_len) = match parse_artifact(
+        retained_parses,
+        retain_parse,
+        identity,
+        bound,
+        parser,
+        &descriptor.extractor_revision,
+        control,
+    ) {
+        // A parse quantum is scheduling state, never unsupported evidence.
+        Err(error @ CodeIndexProductionErrorV1::RetainedParse(ParseError::TimedOut { .. })) => {
+            checkpoint(control)?;
+            return Err(error);
+        }
+        result => result?,
+    };
+    seal_extraction(bound, descriptor, artifact, parsed_len, operation, control)
+}
+
+fn parse_artifact(
+    retained_parses: &SharedRetainedParsePool,
+    retain_parse: bool,
+    identity: ParseDocumentIdentity,
+    bound: &BoundCodeFileV1,
     parser: &dyn ParserLanguageExtractor,
     extractor_revision: &ExtractorRevision,
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<(ExtractionArtifactV1, usize), CodeIndexProductionErrorV1> {
     let _span = tracedecay_domain::telemetry::span("code_index.extract.parser_artifact");
-    let language = file.language.as_ref().ok_or_else(|| {
+    let language = bound.file.language.as_ref().ok_or_else(|| {
         CodeIndexProductionErrorV1::Contract(
             "present snapshot file has no declared language".to_owned(),
         )
     })?;
-    let source = std::str::from_utf8(&captured.source_bytes).map_err(|error| {
+    let source = std::str::from_utf8(bound.source_bytes()).map_err(|error| {
         CodeIndexProductionErrorV1::Contract(format!("admitted source is not UTF-8: {error}"))
     })?;
     let parsed_len = crate::chunks::snap_down(

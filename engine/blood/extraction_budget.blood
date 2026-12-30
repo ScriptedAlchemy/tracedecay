@@ -24,7 +24,6 @@ pub struct ExtractionBudgetCall {
 // A file may consume half of the eight MiB transfer allowance.
 priv const MAX_FILE_FACTS_BYTES: u64 = 4 * 1024 * 1024
 
-@export("td_file_facts_fit")
 pub fn file_facts_fit(total: u64) -> u32 {
     if total <= MAX_FILE_FACTS_BYTES { 1 } else { 2 }
 }
@@ -109,7 +108,6 @@ priv fn fit_extraction_budget(limit: u64, declarations: [ExtractionBudgetCost],
     true
 }
 
-@export("td_fit_extraction_budget")
 pub fn fit_file_facts(declarations: [ExtractionBudgetCost], edges: [ExtractionBudgetEdge],
                       imports: [ExtractionBudgetCost], calls: [ExtractionBudgetCall],
                       mut declaration_decisions: [u8], mut edge_decisions: [u8],

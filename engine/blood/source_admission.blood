@@ -35,8 +35,7 @@ priv enum SourceAdmission { Complete, Refused, FileLimit, Duplicate, RosterLimit
 extern service SourceProvider {
     @indirect priv fn load(callback: u64, context: u64, retained: bool, index: u64, mut path: [u64]) -> u32;
     @indirect priv fn measure(callback: u64, context: u64) -> u64;
-    @indirect priv fn accept(callback: u64, context: u64, kind: u32) -> u32;
-    @indirect priv fn place(callback: u64, context: u64, input: u64) -> u32;
+    @indirect priv fn accept(callback: u64, context: u64, kind: u32, at: u64) -> u32;
 }
 
 priv fn path_order(a: SourcePath, b: SourcePath) -> Ordering needs { std.Unsafe } {
@@ -74,14 +73,13 @@ ensures { at => at <= ordered.len() }
     low
 }
 
-// Every accepted input keeps its arrival ordinal until the whole roster is
-// valid. Any refusal stops the walk, so a later row is never read.
+// The provider inserts each accepted file into its final relative order.
+// A refusal drops the prefix without reading any later row.
 priv fn admit_sources(fresh: u64, retained: u64, limits: SourceLimits,
                       load: (bool, u64, mut [u64]) -> bool, measure: () -> u64,
-                      accept: u32 -> bool, order: (SourcePath, SourcePath) -> Ordering,
-                      place: u64 -> bool) -> SourceAdmission {
+                      accept: (u32, u64) -> bool, order: (SourcePath, SourcePath) -> Ordering) -> SourceAdmission {
     if fresh > limits.files || retained > limits.files - fresh { return .FileLimit }
-    let ordered = Vec.new<SourcePath>()
+    let ordered = Vec.with_capacity<SourcePath>(fresh + retained)
     let remaining = limits.roster
     let span = [0u64; 2]
     for input in 0..(fresh + retained) {
@@ -100,18 +98,15 @@ priv fn admit_sources(fresh: u64, retained: u64, limits: SourceLimits,
             remaining = left
             kind = if bytes > limits.file { SOURCE_OVERSIZED } else { SOURCE_NEW }
         }
-        if !accept(kind) { return .Refused }
+        if !accept(kind, at) { return .Refused }
         if (try ordered.insert_copy(at, path)).is_err() { return .Refused }
-    }
-    for row in ordered {
-        if !place(row.input) { return .Refused }
     }
     .Complete
 }
 
 @export("td_admit_sources")
 pub fn source_roster(fresh: u64, retained: u64, file_limit: u64, roster_limit: u64, context: u64,
-                     load: u64, measure: u64, accept: u64, place: u64) -> u32 {
+                     load: u64, measure: u64, accept: u64) -> u32 {
     if context == 0 { return 0 }
     provide { std.Unsafe } {
         provide { SourceProvider } {
@@ -119,9 +114,8 @@ pub fn source_roster(fresh: u64, retained: u64, file_limit: u64, roster_limit: u
             let result = admit_sources(fresh, retained, limits,
                 { reuse, index, mut path => SourceProvider.load(load, context, reuse, index, mut path) == 1 },
                 { => SourceProvider.measure(measure, context) },
-                { kind => SourceProvider.accept(accept, context, kind) == 1 },
-                { a, b => path_order(a, b) },
-                { input => SourceProvider.place(place, context, input) == 1 })
+                { kind, at => SourceProvider.accept(accept, context, kind, at) == 1 },
+                { a, b => path_order(a, b) })
             match result {
                 .Refused => 0,
                 .Complete => 1,

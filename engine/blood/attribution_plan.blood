@@ -1,9 +1,22 @@
 namespace engine
 
+@repr(C) @derive(Copy)
+pub struct AttributionOccurrence {
+    chunk: u64
+    file: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct AttributionRoot {
+    occurrence: u64
+    symbol: u64
+    end: u64
+}
+
 extern service AttributionPlan {
-    @indirect priv fn place(callback: u64, context: u64, chunk: u64, file: u64) -> u32;
-    @indirect priv fn ready(callback: u64, context: u64, roots: u64) -> u32;
-    @indirect priv fn emit(callback: u64, context: u64, root: u64, ids: [u64]) -> u32;
+    @indirect priv fn read(callback: u64, context: u64, column: u64, row: u64, mut field: ReportText) -> u32;
+    @indirect priv fn finish(callback: u64, context: u64, occurrences: [AttributionOccurrence],
+                              roots: [AttributionRoot], covered: [u64], bits: [u64]) -> u32;
 }
 
 // The borrowed columns of a sealed generation. A read answers 2 instead of 1
@@ -29,15 +42,35 @@ priv struct AuthorityText {
 }
 
 priv fn authority_text(column: u64, row: u64,
-                       read: (u64, u64, u64, mut ReportText) -> u32) -> Option<AuthorityText> {
+                       read: (u64, u64, mut ReportText) -> u32) -> Option<AuthorityText> {
     let field = ReportText { address: 0, length: 0 }
-    let status = read(column, row, 0, mut field)
+    let status = read(column, row, mut field)
     if (status != 1 && status != 2) || !valid_report_span(field) { return .None }
     .Some(AuthorityText { text: field, marked: status == 2 })
 }
 
 priv fn authority_name(text: ReportText, input: u64) -> SourcePath {
     SourcePath { address: text.address, length: text.length, input }
+}
+
+priv const ATTRIBUTION_NONE: u64 = std.u64.MAX
+
+// Later rows come first among equal names, so a lookup finds the last one.
+priv fn attribution_name_order(a: SourcePath, b: SourcePath) -> Ordering needs { std.Unsafe } {
+    let side = lineage_text_order(a, b)
+    if side == .Equal { b.input.cmp(a.input) } else { side }
+}
+
+// The first position holding this name in byte order, or ATTRIBUTION_NONE.
+priv fn attribution_row(names: [SourcePath], name: SourcePath) -> u64 needs { std.Unsafe } {
+    let low = 0u64
+    let high = names.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if lineage_text_order(names[middle], name) == .Less { low = middle + 1 } else { high = middle }
+    }
+    if low < names.len() && lineage_text_order(names[low], name) == .Equal { return low }
+    ATTRIBUTION_NONE
 }
 
 // The earliest chunk of an occurrence stands for it.
@@ -49,8 +82,8 @@ priv fn authority_chunk_order(a: SourcePath, b: SourcePath) -> Ordering needs { 
 // Place every occurrence that owns a chunk in identity order. Its position is
 // its ordinal, and its first flags say whether a test path holds it.
 priv fn authority_nodes(files: u64, chunks: u64,
-                        read: (u64, u64, u64, mut ReportText) -> u32,
-                        place: (u64, u64) -> u32, check: () -> u32,
+                        read: (u64, u64, mut ReportText) -> u32,
+                        check: () -> u32, mut occurrences: Vec<AttributionOccurrence>,
                         mut names: Vec<SourcePath>, mut flags: Vec<u8>) -> u32
 needs { std.Unsafe } {
     let paths = Vec.new<SourcePath>()
@@ -85,7 +118,7 @@ needs { std.Unsafe } {
             if homes[rows[i - 1].input] != home { return AUTHORITY_CROSSES_FILES }
             continue
         }
-        if place(row.input, home) != 1 { return 0 }
+        occurrences.push(AttributionOccurrence { chunk: row.input, file: home })
         names.push(row)
         flags.push(tests[home])
     }
@@ -106,8 +139,8 @@ priv fn authority_callable(kind: ReportText) -> bool needs { std.Unsafe } {
 // A symbol with an empty span has no chunk, yet a test marker among them still
 // attests its target, so it takes an ordinal past the placed ones.
 priv fn authority_symbols(symbols: u64, names: [SourcePath],
-                          read: (u64, u64, u64, mut ReportText) -> u32, check: () -> u32,
-                          mut flags: Vec<u8>, mut markers: Vec<SourcePath>) -> u32
+                          read: (u64, u64, mut ReportText) -> u32, check: () -> u32,
+                          mut flags: Vec<u8>, mut markers: Vec<SourcePath>, mut slots: [u64]) -> u32
 needs { std.Unsafe } {
     for i in 0..symbols {
         if i % 64 == 0 && check() == 0 { return 2 }
@@ -123,8 +156,10 @@ needs { std.Unsafe } {
         let .Some(id) = authority_text(AUTHORITY_SYMBOL, i, read) else { return 0 }
         let name = authority_name(id.text, i)
         let at = attribution_row(names, name)
-        if at != ATTRIBUTION_NONE { flags[at] |= bits }
-        else if bits == 2 { markers.push(name) }
+        if at != ATTRIBUTION_NONE {
+            flags[at] |= bits
+            if bits == 1 { slots[at] = i }
+        } else if bits == 2 { markers.push(name) }
     }
     markers.sort_unstable_by { a, b => authority_chunk_order(a, b) }
     for _ in 0..markers.len() { flags.push(2u8) }
@@ -141,7 +176,7 @@ needs { std.Unsafe } {
 
 // Edges to unplaced symbols are dropped. Markers annotate but are not walked.
 priv fn authority_edges(edges: u64, names: [SourcePath], markers: [SourcePath],
-                        read: (u64, u64, u64, mut ReportText) -> u32, check: () -> u32,
+                        read: (u64, u64, mut ReportText) -> u32, check: () -> u32,
                         mut annotations: Vec<u64>, mut pairs: Vec<u64>) -> u32
 needs { std.Unsafe } {
     for i in 0..edges {
@@ -164,19 +199,35 @@ needs { std.Unsafe } {
     1
 }
 
-// `ready` learns the root count before the first row, so the host can tell a
-// complete walk from one that omitted roots.
+priv fn collect_authority(count: u64, pairs: [u64], roots: [u64], slots: [u64], symbols: u64,
+                          limit: u64, check: () -> u32, mut rows: Vec<AttributionRoot>,
+                          mut covered: Vec<u64>, mut bits: Vec<u64>) -> u32 {
+    coverage_walk(count, pairs, roots, limit, check, { root, ids =>
+        let symbol = slots[root]
+        if symbol >= symbols { 0 } else {
+            for id in ids { covered.push(id) }
+            rows.push(AttributionRoot { occurrence: root, symbol, end: covered.len() })
+            bits[symbol / 64] = mark(bits[symbol / 64], symbol)
+            1
+        }
+    })
+}
+
+// The covered ordinals for a root start at the preceding end. Publish once,
+// only after every walk fits the cumulative budget.
 priv fn plan_authority(files: u64, chunks: u64, symbols: u64, edges: u64, limit: u64,
-                       read: (u64, u64, u64, mut ReportText) -> u32,
-                       place: (u64, u64) -> u32, ready: (u64) -> u32,
-                       emit: (u64, [u64]) -> u32, check: () -> u32) -> u32
+                       read: (u64, u64, mut ReportText) -> u32,
+                       finish: ([AttributionOccurrence], [AttributionRoot], [u64], [u64]) -> u32,
+                       check: () -> u32) -> u32
 needs { std.Unsafe } {
     let names = Vec.new<SourcePath>()
     let flags = Vec.new<u8>()
-    let placed = authority_nodes(files, chunks, read, place, check, mut names, mut flags)
+    let occurrences = Vec.new<AttributionOccurrence>()
+    let placed = authority_nodes(files, chunks, read, check, mut occurrences, mut names, mut flags)
     if placed != 1 { return placed }
     let markers = Vec.new<SourcePath>()
-    let marked = authority_symbols(symbols, names, read, check, mut flags, mut markers)
+    let slots = Vec.filled(names.len(), ATTRIBUTION_NONE)
+    let marked = authority_symbols(symbols, names, read, check, mut flags, mut markers, mut slots)
     if marked != 1 { return marked }
     let annotations = Vec.new<u64>()
     let pairs = Vec.new<u64>()
@@ -185,23 +236,29 @@ needs { std.Unsafe } {
     let roots = Vec.new<u64>()
     let selected = coverage_roots(names.len(), flags, annotations, check, mut roots)
     if selected != 1 { return selected }
-    if ready(roots.len()) != 1 { return 0 }
-    coverage_walk(names.len(), pairs, roots, limit, check, emit)
+    // Every root covers itself, even in an edgeless graph.
+    if roots.len() > limit { return 3 }
+    let rows = Vec.with_capacity<AttributionRoot>(roots.len())
+    let covered = Vec.new<u64>()
+    let bits = Vec.filled(word_count(symbols), 0u64)
+    let walked = collect_authority(names.len(), pairs, roots, slots, symbols, limit, check,
+                                   mut rows, mut covered, mut bits)
+    if walked != 1 { return walked }
+    if check() == 0 { return 2 }
+    finish(occurrences, rows, covered, bits)
 }
 
 @export("td_plan_attribution")
 pub fn td_plan_attribution(files: u64, chunks: u64, symbols: u64, edges: u64, limit: u64,
-                           context: u64, read: u64, place: u64, ready: u64, emit: u64, check: u64) -> u32 {
-    if context == 0 || read == 0 || place == 0 || ready == 0 || emit == 0 || check == 0 { return 0 }
+                           context: u64, read: u64, finish: u64, check: u64) -> u32 {
+    if context == 0 || read == 0 || finish == 0 || check == 0 { return 0 }
     provide { std.Unsafe } {
-        provide { AttributionHost, AttributionPlan } {
+        provide { Graph, AttributionPlan } {
             plan_authority(files, chunks, symbols, edges, limit,
-                { column, row, item, mut field =>
-                    AttributionHost.read(read, context, column, row, item, mut field) },
-                { chunk, file => AttributionPlan.place(place, context, chunk, file) },
-                { roots => AttributionPlan.ready(ready, context, roots) },
-                { root, ids => AttributionPlan.emit(emit, context, root, ids) },
-                { => AttributionHost.check(check, context) })
+                { column, row, mut field => AttributionPlan.read(read, context, column, row, mut field) },
+                { occurrences, roots, covered, bits =>
+                    AttributionPlan.finish(finish, context, occurrences, roots, covered, bits) },
+                { => Graph.check(check, context) })
         }
     }
 }

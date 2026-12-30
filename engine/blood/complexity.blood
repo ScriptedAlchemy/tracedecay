@@ -7,6 +7,10 @@ priv const MAX_NESTING_SLOT: u64 = 3
 priv const UNSAFE_BLOCKS_SLOT: u64 = 4
 priv const UNCHECKED_CALLS_SLOT: u64 = 5
 priv const ASSERTIONS_SLOT: u64 = 6
+priv const ANALYSIS_SLOT: u64 = 7
+
+priv const COMPLEXITY_COMPLETE: u32 = 1
+priv const COMPLEXITY_EXHAUSTED: u32 = 2
 
 priv fn complexity_node_flags(profile: u32, node: TSNode) -> Option<u32>
 needs { SyntaxWalkTree } {
@@ -24,43 +28,36 @@ priv fn count_call_flags(flags: u32, mut output: [u32]) {
     if flags & COMPLEXITY_ASSERTION != 0 { output[ASSERTIONS_SLOT] += 1 }
 }
 
-@export("td_complexity")
-pub fn td_complexity(cursor: u64, profile: u32, source: [u8], budget: u64,
-                     mut output: [u32]) -> u32 {
-    if cursor == 0 || profile < 1 || profile > 29 || output.len() != 7 { return 0 }
-    provide { std.Unsafe } {
-        provide { SyntaxWalkTree } {
-            walk_complexity(cursor, profile, source, budget, mut output)
-        }
-    }
+// Structural counts survive a missing source. Only named calls need a lookup.
+priv fn count_syntax(flags: u32, source: [u8], mut output: [u32]) -> bool {
+    if flags & COMPLEXITY_BRANCH != 0 { output[BRANCHES_SLOT] += 1 }
+    if flags & COMPLEXITY_LOOP != 0 { output[LOOPS_SLOT] += 1 }
+    if flags & COMPLEXITY_RETURN != 0 { output[RETURNS_SLOT] += 1 }
+    if flags & COMPLEXITY_UNSAFE != 0 { output[UNSAFE_BLOCKS_SLOT] += 1 }
+    if flags & COMPLEXITY_UNCHECKED != 0 { output[UNCHECKED_CALLS_SLOT] += 1 }
+    source.len() != 0 && flags & (COMPLEXITY_CALL | COMPLEXITY_MACRO) != 0
 }
 
 priv fn walk_complexity(cursor: u64, profile: u32, source: [u8], budget: u64,
-                        mut output: [u32]) -> u32 needs { SyntaxWalkTree } {
+                        mut output: [u32]) -> bool needs { SyntaxWalkTree } {
     let root = SyntaxWalkTree.current_node(cursor)
-    if root.id == 0 || root.tree == 0 { return 0 }
-    for i in 0..output.len() { output[i] = 0 }
-    if !SyntaxWalkTree.first_child(cursor) { return 1 }
+    if root.id == 0 || root.tree == 0 { return false }
+    output[ANALYSIS_SLOT] = COMPLEXITY_COMPLETE
+    if !SyntaxWalkTree.first_child(cursor) { return true }
 
     let depth: u32 = 0
     let visited: u64 = 0
     loop {
-        if visited == budget { return 2 }
+        if visited == budget {
+            output[ANALYSIS_SLOT] = COMPLEXITY_EXHAUSTED
+            return true
+        }
         visited += 1
         let node = SyntaxWalkTree.current_node(cursor)
-        let .Some(flags) = complexity_node_flags(profile, node) else { return 0 }
-        if flags & COMPLEXITY_BRANCH != 0 { output[BRANCHES_SLOT] += 1 }
-        if flags & COMPLEXITY_LOOP != 0 { output[LOOPS_SLOT] += 1 }
-        if flags & COMPLEXITY_RETURN != 0 { output[RETURNS_SLOT] += 1 }
-        if flags & COMPLEXITY_UNSAFE != 0 { output[UNSAFE_BLOCKS_SLOT] += 1 }
-        if flags & COMPLEXITY_UNCHECKED != 0 { output[UNCHECKED_CALLS_SLOT] += 1 }
-        if source.len() != 0 {
-            if flags & COMPLEXITY_CALL != 0 {
-                count_call_flags(complexity_call_flags(profile, node, source, false, cursor), mut output)
-            }
-            if flags & COMPLEXITY_MACRO != 0 {
-                count_call_flags(complexity_call_flags(profile, node, source, true, cursor), mut output)
-            }
+        let .Some(flags) = complexity_node_flags(profile, node) else { return false }
+        if count_syntax(flags, source, mut output) {
+            let is_macro = flags & COMPLEXITY_MACRO != 0
+            count_call_flags(complexity_call_flags(profile, node, source, is_macro, cursor), mut output)
         }
 
         let current_depth = if flags & COMPLEXITY_NESTING != 0 { depth + 1 } else { depth }
@@ -70,11 +67,11 @@ priv fn walk_complexity(cursor: u64, profile: u32, source: [u8], budget: u64,
             continue
         }
         while !SyntaxWalkTree.next_sibling(cursor) {
-            if !SyntaxWalkTree.parent(cursor) { return 0 }
+            if !SyntaxWalkTree.parent(cursor) { return false }
             let parent = SyntaxWalkTree.current_node(cursor)
-            if parent.id == root.id { return 1 }
+            if parent.id == root.id { return true }
             if depth != 0 {
-                let .Some(ancestor) = complexity_node_flags(profile, parent) else { return 0 }
+                let .Some(ancestor) = complexity_node_flags(profile, parent) else { return false }
                 if ancestor & COMPLEXITY_NESTING != 0 { depth -= 1 }
             }
         }

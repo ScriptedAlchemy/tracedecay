@@ -1,15 +1,5 @@
 namespace engine
 
-// One followed declaration. Its spelling is a span of the reached names.
-@derive(Copy)
-priv struct AccountSymbol {
-    id: u64
-    file: u64
-    callable: bool
-    start: u64
-    end: u64
-}
-
 @derive(Copy)
 priv struct AccountName {
     callable: bool
@@ -25,35 +15,41 @@ priv struct AccountHome {
 // One group per spelling, in byte order. Words and ends hold the spellings
 // back to back for source scans, extraction and lookups by later evidence.
 // A type use is exempt from call accounting only for an all-callable group.
-priv fn group_accounts(symbols: u64, input: [AccountSymbol], spellings: [u8],
-                       mut names: Vec<AccountName>, mut words: Vec<u8>, mut ends: Vec<u64>,
-                       mut homes: Vec<AccountHome>, mut groups: Map<u64, u64>) -> bool
-requires names.len() == 0 && words.len() == 0 && ends.len() == 0 && homes.len() == 0 && groups.len() == 0
-{
-    let ordered = Vec.new<AccountSymbol>()
-    for row in input {
-        if row.id >= symbols || row.file == 0 || row.start >= row.end || row.end > spellings.len() { return false }
-        ordered.push(row)
-    }
-    ordered.sort_by { a, b => std.slice.cmp(spellings[a.start..a.end], spellings[b.start..b.end]) }
-    let start = 0u64
-    let end = 0u64
-    for row in ordered {
-        if groups.contains(row.id) { return false }
-        if names.len() == 0 || !std.bytes.eq(spellings[start..end], spellings[row.start..row.end]) {
-            names.push(AccountName { callable: row.callable, home: false })
-            for at in row.start..row.end { words.push(spellings[at]) }
+priv struct AccountNames {
+    names: Vec<AccountName>
+    words: Vec<u8>
+    ends: Vec<u64>
+    homes: Vec<AccountHome>
+    groups: Map<u64, u64>
+}
+
+priv fn group_accounts(mut ids: [u64], anchors: [Anchor], labels: [SymbolLabel]) -> Option<AccountNames>
+needs { std.Unsafe } {
+    ids.sort_by { a, b => path_order(build_key(labels[a].simple), build_key(labels[b].simple)) }
+    let names = Vec.new<AccountName>()
+    let words = Vec.new<u8>()
+    let ends = Vec.new<u64>()
+    let homes = Vec.new<AccountHome>()
+    let groups = Map.new<u64, u64>()
+    let previous = absent_text()
+    for id in ids {
+        if groups.contains(id) { return .None }
+        let label = labels[id]
+        let callable = account_callable(label.kind)
+        if names.len() == 0 || !same_build_text(previous, label.simple) {
+            names.push(AccountName { callable, home: false })
+            let bytes = std.ffi.Ptr.from_raw<u8>(label.simple.address)
+            for at in 0..label.simple.length { words.push(bytes.read_at(at)) }
             ends.push(words.len())
-            start = row.start
-            end = row.end
-        } else if !row.callable {
+            previous = label.simple
+        } else if !callable {
             names[names.len() - 1].callable = false
         }
-        groups.insert(row.id, names.len())
-        homes.push(AccountHome { file: row.file, name: names.len() - 1 })
+        groups.insert(id, names.len())
+        homes.push(AccountHome { file: anchors[id].file_slot.to_u64(), name: names.len() - 1 })
     }
     homes.sort_by { a, b => a.file.cmp(b.file) }
-    true
+    .Some(AccountNames { names: move names, words: move words, ends: move ends, homes: move homes, groups: move groups })
 }
 
 // The host lends sealed strings by address for the whole query.
@@ -90,25 +86,22 @@ priv fn set_account_homes(mut names: Vec<AccountName>, homes: [AccountHome], fil
     }
 }
 
-// Only spellings the identifier index can search are followed. The group
-// stays callable only if every admitted declaration is a method or function.
-priv fn account_kind(name: [u8], kind: [u8]) -> u32
-ensures { result => result <= 2 }
-{
-    if name.len() == 0 || (name[0] >= 48 && name[0] <= 57) { return 0 }
-    for b in name {
-        if b >= 128 || !text_part(b, true) { return 0 }
+priv fn account_searchable(name: ReportText) -> bool needs { std.Unsafe } {
+    if name.length == 0 { return false }
+    let bytes = std.ffi.Ptr.from_raw<u8>(name.address)
+    for i in 0..name.length {
+        let b = bytes.read_at(i)
+        if b >= 128 || !text_part(b, true) || (i == 0 && b >= 48 && b <= 57) { return false }
     }
-    if std.bytes.find(kind, 0, kind.len(), std.bytes.of_str("function")) < kind.len() ||
-       std.bytes.find(kind, 0, kind.len(), std.bytes.of_str("method")) < kind.len() { return 2 }
-    1
+    true
 }
 
-test "source accounting accepts only searchable spellings and classifies composite kinds" {
-    let kind = std.bytes.of_str("async_function")
-    assert account_kind(std.bytes.of_str("$$x9"), kind) == 2
-    assert account_kind(std.bytes.of_str("_"), std.bytes.of_str("method_definition")) == 2
-    assert account_kind(std.bytes.of_str("9x"), kind) == 0
-    assert account_kind(std.bytes.of_str("été"), kind) == 0
-    assert account_kind(std.bytes.of_str("field"), std.bytes.of_str("property")) == 1
+priv fn account_callable(kind: ReportText) -> bool needs { std.Unsafe } {
+    for word in ["function", "method"] {
+        if kind.length < word.len() { continue }
+        for i in 0..=(kind.length - word.len()) {
+            if same_tail(kind.address + i, word) { return true }
+        }
+    }
+    false
 }

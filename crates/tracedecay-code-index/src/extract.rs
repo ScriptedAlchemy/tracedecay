@@ -1,36 +1,29 @@
-//! Language extractor port (Plan 25 phase 3): `languages.rs` owns the
-//! descriptors; this module owns the extractor contract
-//! `LanguageExtractor::extract(&BoundCodeFileV1, &LanguageDescriptorV1,
-//! &CancellationToken) -> Result<ExtractionBatchV1, ExtractionFailureV1>`.
-//!
-//! Extraction acquires one tree-sitter parser from the descriptor's pinned
-//! grammar; the in-process `ast-grep-core` structural kernel shares that
-//! pinned grammar and source generation. Parse errors and unsupported
-//! constructs are preserved as evidence; extraction never invents successful
-//! structure.
+//! Parser selection and sealing of budgeted extraction evidence.
 
 mod budget;
+#[cfg(any(test, feature = "test-helpers"))]
+pub mod fixture;
+mod seal;
 
 use budget::fit_file_budget;
+pub(crate) use seal::parser_import_rows_digest;
 
 use serde::{Deserialize, Serialize};
 use tracedecay_code_extraction::{
-    ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedTypeScriptTypeRowV1,
     ExtractionArtifactV1, SchemaEvidenceIssueV1, TypeScriptExtractor,
 };
 use tracedecay_domain::{
-    CodeGenerationId, ComplexityAnalysisV1, ContentDigest, Edge, ExtractorRevision,
-    FileOccurrenceId, GrammarRevision, LanguageDescriptorRevision, LanguageDescriptorV1,
-    LanguageId, ManifestDigest, Node, SourceSpan, UnresolvedRef, ValidatedCodeFileV1, Visibility,
-    canonical_sha256,
+    CodeGenerationId, ContentDigest, ExtractorRevision, FileOccurrenceId, GrammarRevision,
+    LanguageDescriptorRevision, LanguageDescriptorV1, LanguageId, ManifestDigest, SourceSpan,
+    ValidatedCodeFileV1,
 };
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use super::{
     intake::{BoundCodeFileAuthorityV1, BoundCodeFileV1},
     languages::canonical_language_id,
+    production::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint},
 };
-
-const PARSER_IMPORT_ROWS_DIGEST_SEPARATOR: &str = "tracedecay.code-index-parser-import-rows.v1";
 
 /// Binding spans identify individual imported names. File relationships also
 /// need the whole statement, including multiline clauses and the terminator.
@@ -106,8 +99,6 @@ pub struct ExtractionCoverageV1 {
     pub ambiguity_count: u64,
 }
 
-/// Why extraction failed (the typed error half of the [`LanguageExtractor`]
-/// port result).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "failure", content = "detail", rename_all = "snake_case")]
 pub enum ExtractionFailureV1 {
@@ -118,10 +109,8 @@ pub enum ExtractionFailureV1 {
     IncompatibleDescriptor { detail: String },
 }
 
-/// Cancellation checkpoint for extraction (the code-index-local spelling of
-/// the Plan 25 `CancellationToken`). Application adapts its cancellation
-/// token to this port; extraction checks it at deterministic boundaries and
-/// never publishes partial extraction or mutation state.
+/// Extraction and chunking stop at deterministic boundaries without
+/// publishing partial mutation state.
 pub trait ExtractionCancellation {
     /// Whether cancellation was requested.
     fn is_cancelled(&self) -> bool;
@@ -201,38 +190,11 @@ pub(crate) fn rebind_extraction_batch(
     Ok(rebound)
 }
 
-/// The language extractor contract (Plan 25). Language-specific logic stays
-/// behind this small interface while identity, lineage, and output contracts
-/// are shared.
-pub trait LanguageExtractor {
-    /// Extract one canonical batch and its parser rows from one bound
-    /// file under one descriptor. Identical input, registry, and extractor
-    /// revisions produce stable canonical rows and digests on every supported
-    /// host.
-    fn extract(
-        &self,
-        file: &BoundCodeFileV1,
-        descriptor: &LanguageDescriptorV1,
-        cancellation: &dyn ExtractionCancellation,
-    ) -> Result<ExtractedCodeFileV1, ExtractionFailureV1>;
-}
-
-/// Domain separator for the canonical extraction-rows digest.
-pub const EXTRACTION_ROWS_SEPARATOR: &str = "tracedecay.extraction-rows.v2";
-
 /// Pinned maximum source prefix parsed by one extraction operation. Bytes
 /// beyond the cap remain explicit unsupported evidence in the batch.
 pub const MAX_EXTRACTION_SOURCE_BYTES: usize = 1024 * 1024;
 
-/// The tree-sitter-backed extractor adapter. It reuses the established
-/// `tracedecay_code_extraction` parser registry as the sole parser acquisition path
-/// (Plan 25: duplicate parser acquisition paths are forbidden) and adapts its
-/// rows into the canonical `ExtractionBatchV1` evidence contract.
-///
-/// Operational timestamps (`Node::updated_at`, `ExtractionResult::
-/// duration_ms`) are excluded from the canonical rows digest, and rows are
-/// canonically ordered before hashing, so identical input under
-/// identical descriptor revisions produces identical digests.
+/// Parser registry shared by declaration discovery and indexed extraction.
 pub struct TreeSitterExtractor {
     parsers: tracedecay_code_extraction::LanguageRegistry,
 }
@@ -283,54 +245,43 @@ impl TreeSitterExtractor {
     /// Resolve the parser for one file, falling back to the descriptor's
     /// declared extensions when the logical path carries no (recognized)
     /// extension.
-    pub(crate) fn resolve_parser<'a>(
-        &'a self,
+    pub(crate) fn resolve_parser(
+        &self,
         file: &ValidatedCodeFileV1,
         descriptor: &LanguageDescriptorV1,
-    ) -> Option<&'a dyn tracedecay_code_extraction::LanguageExtractor> {
-        if let Some(extractor) = self.parsers.extractor_for_file(&file.file.logical_path) {
-            return Some(extractor);
+    ) -> Result<&dyn tracedecay_code_extraction::LanguageExtractor, ExtractionFailureV1> {
+        if let Some(declared) = &file.file.language
+            && declared != &descriptor.language
+        {
+            return Err(ExtractionFailureV1::IncompatibleDescriptor {
+                detail: format!(
+                    "file declares language {} but descriptor is {}",
+                    declared, descriptor.language
+                ),
+            });
         }
-        descriptor.extensions.iter().find_map(|extension| {
-            self.parsers
-                .extractor_for_file(&format!("probe.{extension}"))
-        })
-    }
-
-    pub(crate) fn extract_preparsed(
-        &self,
-        file: &BoundCodeFileV1,
-        descriptor: &LanguageDescriptorV1,
-        artifact: ExtractionArtifactV1,
-        parsed_len: usize,
-        cancellation: &dyn ExtractionCancellation,
-    ) -> Result<ExtractedCodeFileV1, ExtractionFailureV1> {
-        crate::observe::measure_hot_loop!("code_index.extract.incremental", {
-            if cancellation.is_cancelled() {
-                return Err(ExtractionFailureV1::Cancelled);
-            }
-            let authority = file.authority().clone();
-            let file = file.validated_file();
-            validate_descriptor(file, descriptor)?;
-            let admitted_prefix = file
-                .source_bytes
-                .get(..parsed_len)
-                .and_then(|bytes| std::str::from_utf8(bytes).ok());
-            if admitted_prefix.is_none() {
-                return Err(ExtractionFailureV1::ParseFailed {
-                    detail: "retained parse prefix is not an admitted UTF-8 boundary".to_owned(),
-                });
-            }
-            finish_extraction(
-                authority,
-                file,
-                descriptor,
-                artifact,
-                parsed_len,
-                parsed_len < file.source_bytes.len(),
-                cancellation,
-            )
-        })
+        let parser = self
+            .parsers
+            .extractor_for_file(&file.file.logical_path)
+            .or_else(|| {
+                descriptor.extensions.iter().find_map(|extension| {
+                    self.parsers
+                        .extractor_for_file(&format!("probe.{extension}"))
+                })
+            })
+            .ok_or_else(|| ExtractionFailureV1::GrammarUnavailable {
+                language: descriptor.language.clone(),
+            })?;
+        if canonical_language_id(parser.language_name()) != descriptor.language.as_str() {
+            return Err(ExtractionFailureV1::IncompatibleDescriptor {
+                detail: format!(
+                    "descriptor {} resolved to a {} parser",
+                    descriptor.language,
+                    parser.language_name()
+                ),
+            });
+        }
+        Ok(parser)
     }
 }
 
@@ -340,288 +291,30 @@ impl Default for TreeSitterExtractor {
     }
 }
 
-// Canonical rows declare fields in byte-wise alphabetical key order so the
-// borrowed DTO serializes byte-identically to the legacy serde_json::Value
-// object (BTreeMap key order) the pinned rows digest was minted from.
-#[derive(Serialize)]
-struct CanonicalNodeRow<'a> {
-    assertions: u32,
-    attrs_start_line: u32,
-    branches: u32,
-    /// Omitted when complete, matching the extraction row, so complete rows
-    /// keep their pinned digest bytes.
-    #[serde(skip_serializing_if = "ComplexityAnalysisV1::is_complete")]
-    complexity_analysis: ComplexityAnalysisV1,
-    docstring: Option<&'a str>,
-    end_column: u32,
-    end_line: u32,
-    file_path: &'a str,
-    id: &'a str,
-    is_async: bool,
-    kind: &'a tracedecay_domain::NodeKind,
-    loops: u32,
-    max_nesting: u32,
-    name: &'a str,
-    parent_id: Option<&'a str>,
-    qualified_name: &'a str,
-    returns: u32,
-    signature: Option<&'a str>,
-    start_column: u32,
-    start_line: u32,
-    unchecked_calls: u32,
-    unsafe_blocks: u32,
-    visibility: &'a Visibility,
-}
-
-impl<'a> From<&'a Node> for CanonicalNodeRow<'a> {
-    fn from(node: &'a Node) -> Self {
-        Self {
-            assertions: node.assertions,
-            attrs_start_line: node.attrs_start_line,
-            branches: node.branches,
-            complexity_analysis: node.complexity_analysis,
-            docstring: node.docstring.as_deref(),
-            end_column: node.end_column,
-            end_line: node.end_line,
-            file_path: &node.file_path,
-            id: &node.id,
-            is_async: node.is_async,
-            kind: &node.kind,
-            loops: node.loops,
-            max_nesting: node.max_nesting,
-            name: &node.name,
-            parent_id: node.parent_id.as_deref(),
-            qualified_name: &node.qualified_name,
-            returns: node.returns,
-            signature: node.signature.as_deref(),
-            start_column: node.start_column,
-            start_line: node.start_line,
-            unchecked_calls: node.unchecked_calls,
-            unsafe_blocks: node.unsafe_blocks,
-            visibility: &node.visibility,
-        }
-    }
-}
-
-/// Rows are canonically ordered by their serialized canonical form, matching
-/// the legacy `sort_canonical_json` byte ordering exactly.
-fn sort_canonical_rows<T: Serialize>(rows: &mut [T]) {
-    rows.sort_by_cached_key(|row| serde_json::to_string(row).expect("canonical row serializes"));
-}
-
-#[derive(Serialize)]
-struct CanonicalEdgeRow<'a> {
-    kind: tracedecay_domain::EdgeKind,
-    line: Option<u32>,
-    source: &'a str,
-    target: &'a str,
-}
-
-impl<'a> From<&'a Edge> for CanonicalEdgeRow<'a> {
-    fn from(edge: &'a Edge) -> Self {
-        Self {
-            kind: edge.kind,
-            line: edge.line,
-            source: &edge.source,
-            target: &edge.target,
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct CanonicalUnresolvedRefRow<'a> {
-    column: u32,
-    file_path: &'a str,
-    from_node_id: &'a str,
-    line: u32,
-    reference_kind: tracedecay_domain::EdgeKind,
-    reference_name: &'a str,
-}
-
-impl<'a> From<&'a UnresolvedRef> for CanonicalUnresolvedRefRow<'a> {
-    fn from(reference: &'a UnresolvedRef) -> Self {
-        Self {
-            column: reference.column,
-            file_path: &reference.file_path,
-            from_node_id: &reference.from_node_id,
-            line: reference.line,
-            reference_kind: reference.reference_kind,
-            reference_name: &reference.reference_name,
-        }
-    }
-}
-
-/// Canonical digest of the extraction rows. Operational timestamps are
-/// omitted through borrowed DTOs and rows are canonically ordered by their
-/// serialized canonical form before one payload serialization. The borrowed
-/// form stays byte-identical to the legacy `serde_json::Value` canonicalization
-/// the pinned digest identity was minted from.
-fn rows_digest(
-    file: &ValidatedCodeFileV1,
-    descriptor: &LanguageDescriptorV1,
-    artifact: &ExtractionArtifactV1,
-) -> Result<ManifestDigest, ExtractionFailureV1> {
-    let result = &artifact.result;
-    let mut nodes = result
-        .nodes
-        .iter()
-        .map(CanonicalNodeRow::from)
-        .collect::<Vec<_>>();
-    let mut edges = result
-        .edges
-        .iter()
-        .map(CanonicalEdgeRow::from)
-        .collect::<Vec<_>>();
-    let mut unresolved = result
-        .unresolved_refs
-        .iter()
-        .map(CanonicalUnresolvedRefRow::from)
-        .collect::<Vec<_>>();
-    let mut imports = artifact.imports.clone();
-    let mut typescript_types = artifact.typescript_types.clone();
-    crate::observe::measure_hot_loop!("code_index_rows_digest_sort", {
-        sort_canonical_rows(&mut nodes);
-        sort_canonical_rows(&mut edges);
-        sort_canonical_rows(&mut unresolved);
-        imports.sort();
-        typescript_types.sort();
-    });
-
-    #[derive(Serialize)]
-    struct RowsPayload<'a> {
-        separator: &'static str,
-        logical_path: &'a str,
-        language: &'a str,
-        descriptor_revision: &'a str,
-        grammar_revision: &'a str,
-        extractor_revision: &'a str,
-        imports: Vec<ExtractedImportEvidenceV1>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        typescript_types: Vec<ExtractedTypeScriptTypeRowV1>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        schema_evidence: Option<&'a ExtractedSchemaEvidenceV1>,
-        nodes: Vec<CanonicalNodeRow<'a>>,
-        edges: Vec<CanonicalEdgeRow<'a>>,
-        unresolved_refs: Vec<CanonicalUnresolvedRefRow<'a>>,
-    }
-
-    crate::observe::measure_hot_loop!(
-        "code_index_rows_digest_hash",
-        canonical_sha256(&RowsPayload {
-            separator: EXTRACTION_ROWS_SEPARATOR,
-            logical_path: &file.file.logical_path,
-            language: descriptor.language.as_str(),
-            descriptor_revision: descriptor.descriptor_revision.as_str(),
-            grammar_revision: descriptor.grammar_revision.as_str(),
-            extractor_revision: descriptor.extractor_revision.as_str(),
-            imports,
-            typescript_types,
-            schema_evidence: artifact.schema_evidence.as_ref(),
-            nodes,
-            edges,
-            unresolved_refs: unresolved,
-        })
-    )
-    .map_err(|error| ExtractionFailureV1::ParseFailed {
-        detail: format!("canonical rows digest failed: {error}"),
-    })
-}
-
-pub(crate) fn parser_import_rows_digest(
-    imports: &[ExtractedImportEvidenceV1],
-) -> Result<ManifestDigest, ExtractionFailureV1> {
-    crate::observe::measure_hot_loop!("code_index_parser_import_rows_digest", {
-        let mut imports = imports.to_vec();
-        imports.sort();
-        canonical_sha256(&(PARSER_IMPORT_ROWS_DIGEST_SEPARATOR, imports.as_slice())).map_err(
-            |error| ExtractionFailureV1::ParseFailed {
-                detail: format!("canonical parser import rows digest failed: {error}"),
-            },
-        )
-    })
-}
-
-impl LanguageExtractor for TreeSitterExtractor {
-    fn extract(
-        &self,
-        file: &BoundCodeFileV1,
-        descriptor: &LanguageDescriptorV1,
-        cancellation: &dyn ExtractionCancellation,
-    ) -> Result<ExtractedCodeFileV1, ExtractionFailureV1> {
-        crate::observe::measure_hot_loop!("code_index.extract.full", {
-            if cancellation.is_cancelled() {
-                return Err(ExtractionFailureV1::Cancelled);
-            }
-            let authority = file.authority().clone();
-            let file = file.validated_file();
-            validate_descriptor(file, descriptor)?;
-
-            let parser = self.resolve_parser(file, descriptor).ok_or({
-                ExtractionFailureV1::GrammarUnavailable {
-                    language: descriptor.language.clone(),
-                }
-            })?;
-            if canonical_language_id(parser.language_name()) != descriptor.language.as_str() {
-                return Err(ExtractionFailureV1::IncompatibleDescriptor {
-                    detail: format!(
-                        "descriptor {} resolved to a {} parser",
-                        descriptor.language,
-                        parser.language_name()
-                    ),
-                });
-            }
-
-            let source = std::str::from_utf8(&file.source_bytes).map_err(|error| {
-                ExtractionFailureV1::ParseFailed {
-                    detail: format!("source bytes are not valid UTF-8: {error}"),
-                }
-            })?;
-            let parsed_len =
-                crate::chunks::snap_down(source, source.len().min(MAX_EXTRACTION_SOURCE_BYTES));
-            let extraction_source = &source[..parsed_len];
-            let source_was_capped = parsed_len < source.len();
-
-            let artifact = parser.extract_artifact(&file.file.logical_path, extraction_source);
-            finish_extraction(
-                authority,
-                file,
-                descriptor,
-                artifact,
-                parsed_len,
-                source_was_capped,
-                cancellation,
-            )
-        })
-    }
-}
-
-fn validate_descriptor(
-    file: &ValidatedCodeFileV1,
-    descriptor: &LanguageDescriptorV1,
-) -> Result<(), ExtractionFailureV1> {
-    if let Some(declared) = &file.file.language
-        && declared != &descriptor.language
-    {
-        return Err(ExtractionFailureV1::IncompatibleDescriptor {
-            detail: format!(
-                "file declares language {} but descriptor is {}",
-                declared, descriptor.language
-            ),
-        });
-    }
-    Ok(())
-}
-
-fn finish_extraction(
-    authority: BoundCodeFileAuthorityV1,
-    file: &ValidatedCodeFileV1,
+pub(crate) fn seal_extraction(
+    bound: &BoundCodeFileV1,
     descriptor: &LanguageDescriptorV1,
     mut artifact: ExtractionArtifactV1,
     parsed_len: usize,
-    source_was_capped: bool,
-    cancellation: &dyn ExtractionCancellation,
-) -> Result<ExtractedCodeFileV1, ExtractionFailureV1> {
-    if fit_file_budget(&mut artifact)? {
+    operation: &ResidentMemoryOperationV1,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<ExtractedCodeFileV1, CodeIndexProductionErrorV1> {
+    let _span = tracedecay_domain::telemetry::span("code_index.extract.seal");
+    let file = bound.validated_file();
+    checkpoint(control)?;
+    if file
+        .source_bytes
+        .get(..parsed_len)
+        .is_none_or(|bytes| std::str::from_utf8(bytes).is_err())
+    {
+        return Err(CodeIndexProductionErrorV1::Extraction(
+            ExtractionFailureV1::ParseFailed {
+                detail: "retained parse prefix is not an admitted UTF-8 boundary".to_owned(),
+            },
+        ));
+    }
+    let source_was_capped = parsed_len < file.source_bytes.len();
+    if fit_file_budget(&mut artifact, operation, control)? {
         artifact
             .result
             .errors
@@ -631,9 +324,7 @@ fn finish_extraction(
         evidence.mark_partial(SchemaEvidenceIssueV1::SourceTruncated);
     }
     artifact.result.sanitize();
-    if cancellation.is_cancelled() {
-        return Err(ExtractionFailureV1::Cancelled);
-    }
+    checkpoint(control)?;
 
     let result = &artifact.result;
 
@@ -690,11 +381,16 @@ fn finish_extraction(
         relations_extracted: result.edges.len() as u64,
         ambiguity_count: result.unresolved_refs.len() as u64,
     };
-    let rows_digest = rows_digest(file, descriptor, &artifact)?;
-    let parser_import_rows_digest = parser_import_rows_digest(&artifact.imports)?;
+    let (rows_digest, parser_import_rows_digest) = seal::digests(
+        &file.file.logical_path,
+        descriptor,
+        &artifact,
+        operation,
+        control,
+    )?;
 
     Ok(ExtractedCodeFileV1 {
-        authority,
+        authority: bound.authority().clone(),
         batch: ExtractionBatchV1 {
             generation_id: file.generation_id.clone(),
             file_occurrence_id: file.file.file_occurrence_id.clone(),
@@ -718,28 +414,110 @@ fn finish_extraction(
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::num::NonZeroU64;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use tracedecay_code_extraction::{CallableArityV1, ExtractedCallableArityV1};
     use tracedecay_domain::{
-        CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, EdgeKind, FileOccurrenceId,
+        CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, Edge, EdgeKind, FileOccurrenceId,
         ProjectId, RepositoryId, SnapshotFileDispositionV1, UtcMicros, ValidatedCodeFileV1,
         WorktreeId,
     };
 
+    use super::fixture::ExtractionFixture;
     use crate::intake::{CodeIndexIntake, SnapshotCodeIntake};
     use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
+    use crate::production::{CodeIndexInterruptionV1, UninterruptibleCodeIndexControlV1};
+    use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
-    #[test]
-    fn a_file_over_its_facts_budget_keeps_a_consistent_prefix() {
+    fn ledger(limit: u64) -> Arc<ProcessResidentMemoryV1> {
+        Arc::new(ProcessResidentMemoryV1::new(
+            NonZeroU64::new(limit).unwrap(),
+        ))
+    }
+
+    fn fit_unbounded(artifact: &mut ExtractionArtifactV1) -> bool {
+        let ledger = ledger(1 << 30);
+        let cut = fit_file_budget(
+            artifact,
+            &ledger.begin_operation(),
+            &UninterruptibleCodeIndexControlV1,
+        )
+        .unwrap();
+        assert_eq!(ledger.snapshot().used_bytes, 0);
+        cut
+    }
+
+    fn oversized_artifact() -> ExtractionArtifactV1 {
         let source = (0..6000)
             .map(|i| format!("export function caller{i}() {{ first{i}(); second{i}(); }}\n"))
             .collect::<String>();
+        tracedecay_code_extraction::LanguageRegistry::new()
+            .extractor_for_file("a.ts")
+            .expect("TypeScript")
+            .extract_artifact("a.ts", &source)
+    }
+
+    #[test]
+    fn an_oversized_file_is_admitted_before_its_facts_are_selected() {
+        struct StopAfter(AtomicUsize);
+
+        impl CodeIndexExecutionControlV1 for StopAfter {
+            fn is_cancelled(&self) -> bool {
+                self.0
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                    .is_err()
+            }
+
+            fn is_deadline_exceeded(&self) -> bool {
+                false
+            }
+        }
+
+        let mut artifact = oversized_artifact();
+        let nodes = artifact.result.nodes.len();
+        let calls = artifact.result.unresolved_refs.len();
+        let small = ledger(64 * 1024);
+        assert!(matches!(
+            fit_file_budget(
+                &mut artifact,
+                &small.begin_operation(),
+                &UninterruptibleCodeIndexControlV1,
+            ),
+            Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(_))
+        ));
+        assert_eq!(small.snapshot().used_bytes, 0);
+
+        // The first poll precedes Blood. Later ones land in its scans and sorts.
+        let ledger = ledger(1 << 30);
+        for polls in [0, 1, 2, 9, 20] {
+            assert!(matches!(
+                fit_file_budget(
+                    &mut artifact,
+                    &ledger.begin_operation(),
+                    &StopAfter(AtomicUsize::new(polls)),
+                ),
+                Err(CodeIndexProductionErrorV1::Interrupted(
+                    CodeIndexInterruptionV1::Cancelled
+                ))
+            ));
+            assert_eq!(ledger.snapshot().used_bytes, 0);
+            assert_eq!(artifact.result.nodes.len(), nodes);
+            assert_eq!(artifact.result.unresolved_refs.len(), calls);
+        }
+        assert!(fit_unbounded(&mut artifact));
+        assert!(artifact.result.unresolved_refs.len() < calls);
+    }
+
+    #[test]
+    fn a_file_over_its_facts_budget_keeps_a_consistent_prefix() {
         let parsers = tracedecay_code_extraction::LanguageRegistry::new();
         let parser = parsers.extractor_for_file("a.ts").expect("TypeScript");
-        let mut artifact = parser.extract_artifact("a.ts", &source);
+        let mut artifact = oversized_artifact();
         let whole = artifact.clone();
-        assert!(fit_file_budget(&mut artifact).unwrap());
+        assert!(fit_unbounded(&mut artifact));
 
         let result = &artifact.result;
         let ids = result
@@ -767,7 +545,7 @@ mod tests {
 
         let mut small = parser.extract_artifact("a.ts", "export function one() { two(); }");
         let before = small.clone();
-        assert!(!fit_file_budget(&mut small).unwrap());
+        assert!(!fit_unbounded(&mut small));
         assert_eq!(small.result.nodes.len(), before.result.nodes.len());
         assert_eq!(
             small.result.unresolved_refs.len(),
@@ -810,7 +588,7 @@ mod tests {
             line: None,
         }];
 
-        assert!(fit_file_budget(&mut artifact).unwrap());
+        assert!(fit_unbounded(&mut artifact));
         assert_eq!(artifact.result.nodes.len(), 2);
         assert!(artifact.result.nodes.iter().all(|node| node.id == first.id));
         assert_eq!(artifact.result.edges.len(), 1);
@@ -820,9 +598,13 @@ mod tests {
 
     struct AlwaysCancelled;
 
-    impl ExtractionCancellation for AlwaysCancelled {
+    impl CodeIndexExecutionControlV1 for AlwaysCancelled {
         fn is_cancelled(&self) -> bool {
             true
+        }
+
+        fn is_deadline_exceeded(&self) -> bool {
+            false
         }
     }
 
@@ -884,13 +666,21 @@ mod tests {
 
     #[test]
     fn identical_input_produces_identical_rows_digests() {
-        let extractor = TreeSitterExtractor::new();
+        let extractor = ExtractionFixture::new().unwrap();
         let file = validated_file("src/lib.rs", RUST_SOURCE.as_bytes());
         let first = extractor
-            .extract(&file, &rust_descriptor(), &NeverCancelled)
+            .parse(
+                &file,
+                &rust_descriptor(),
+                &UninterruptibleCodeIndexControlV1,
+            )
             .expect("first extraction");
         let second = extractor
-            .extract(&file, &rust_descriptor(), &NeverCancelled)
+            .parse(
+                &file,
+                &rust_descriptor(),
+                &UninterruptibleCodeIndexControlV1,
+            )
             .expect("second extraction");
         // Operational timestamps differ between runs; the canonical digest
         // must not.
@@ -900,11 +690,11 @@ mod tests {
 
     #[test]
     fn canonical_rows_digest_matches_pinned_identity() {
-        let extractor = TreeSitterExtractor::new();
+        let extractor = ExtractionFixture::new().unwrap();
         let file = validated_file("src/lib.rs", RUST_SOURCE.as_bytes());
         let descriptor = rust_descriptor();
         let extraction = extractor
-            .extract(&file, &descriptor, &NeverCancelled)
+            .parse(&file, &descriptor, &UninterruptibleCodeIndexControlV1)
             .expect("extraction succeeds");
 
         // extractor.rust.v8 records restricted `pub` re-export scope as a
@@ -932,12 +722,117 @@ mod tests {
 
     #[test]
     fn cancellation_is_checked_at_deterministic_boundaries() {
-        let extractor = TreeSitterExtractor::new();
+        let parser = TreeSitterExtractor::new();
         let file = validated_file("src/lib.rs", RUST_SOURCE.as_bytes());
+        let descriptor = rust_descriptor();
+        let artifact = parser
+            .resolve_parser(&file, &descriptor)
+            .unwrap()
+            .extract_artifact("src/lib.rs", RUST_SOURCE);
+        let ledger = Arc::new(ProcessResidentMemoryV1::new(NonZeroU64::MIN));
         assert!(matches!(
-            extractor.extract(&file, &rust_descriptor(), &AlwaysCancelled),
-            Err(ExtractionFailureV1::Cancelled)
+            seal::digests(
+                "src/lib.rs",
+                &descriptor,
+                &artifact,
+                &ledger.begin_operation(),
+                &AlwaysCancelled,
+            ),
+            Err(CodeIndexProductionErrorV1::Interrupted(
+                CodeIndexInterruptionV1::Cancelled
+            ))
         ));
+        assert_eq!(ledger.snapshot().used_bytes, 0);
+    }
+
+    #[test]
+    fn interrupted_seal_discards_the_batch_and_releases_workspace_for_retry() {
+        struct StopDuringSeal<'a> {
+            ledger: &'a ProcessResidentMemoryV1,
+            active: AtomicUsize,
+        }
+
+        impl CodeIndexExecutionControlV1 for StopDuringSeal<'_> {
+            fn is_cancelled(&self) -> bool {
+                self.ledger.snapshot().used_bytes != 0
+                    && self.active.fetch_add(1, Ordering::Relaxed) > 0
+            }
+
+            fn is_deadline_exceeded(&self) -> bool {
+                false
+            }
+        }
+
+        let source = (0..800)
+            .map(|i| format!("pub fn item{i}() {{}}\n"))
+            .collect::<String>();
+        let file = validated_file("src/lib.rs", source.as_bytes());
+        let descriptor = rust_descriptor();
+        let parser = TreeSitterExtractor::new();
+        let artifact = parser
+            .resolve_parser(&file, &descriptor)
+            .unwrap()
+            .extract_artifact("src/lib.rs", &source);
+        let ledger = Arc::new(ProcessResidentMemoryV1::new(
+            NonZeroU64::new(16 * 1024 * 1024).unwrap(),
+        ));
+        let operation = ledger.begin_operation();
+        let control = StopDuringSeal {
+            ledger: &ledger,
+            active: AtomicUsize::new(0),
+        };
+        let run = |control: &dyn CodeIndexExecutionControlV1| {
+            seal_extraction(
+                &file,
+                &descriptor,
+                artifact.clone(),
+                source.len(),
+                &operation,
+                control,
+            )
+        };
+        assert!(matches!(
+            run(&control),
+            Err(CodeIndexProductionErrorV1::Interrupted(
+                CodeIndexInterruptionV1::Cancelled
+            ))
+        ));
+        assert_eq!(ledger.snapshot().used_bytes, 0);
+        let retry = run(&UninterruptibleCodeIndexControlV1).unwrap();
+        assert!(retry.batch().coverage.symbols_extracted >= 800);
+        assert_eq!(ledger.snapshot().used_bytes, 0);
+    }
+
+    #[test]
+    fn seal_admission_counts_escaped_docstrings_outside_the_facts_allowance() {
+        let file = validated_file("src/lib.rs", RUST_SOURCE.as_bytes());
+        let descriptor = rust_descriptor();
+        let parser = TreeSitterExtractor::new();
+        let mut artifact = parser
+            .resolve_parser(&file, &descriptor)
+            .unwrap()
+            .extract_artifact("src/lib.rs", RUST_SOURCE);
+        let ledger = Arc::new(ProcessResidentMemoryV1::new(
+            NonZeroU64::new(256 * 1024).unwrap(),
+        ));
+        let operation = ledger.begin_operation();
+        let seal = |artifact: &ExtractionArtifactV1| {
+            seal::digests(
+                "src/lib.rs",
+                &descriptor,
+                artifact,
+                &operation,
+                &UninterruptibleCodeIndexControlV1,
+            )
+        };
+        seal(&artifact).unwrap();
+        assert_eq!(ledger.snapshot().used_bytes, 0);
+        artifact.result.nodes[0].docstring = Some("\0".repeat(64 * 1024));
+        assert!(matches!(
+            seal(&artifact),
+            Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(_))
+        ));
+        assert_eq!(ledger.snapshot().used_bytes, 0);
     }
 
     #[test]
@@ -949,7 +844,7 @@ mod tests {
         unavailable.extensions = vec!["unknownext".to_owned()];
         let unknown_extension = validated_file("src/data.unknownext", b"nothing");
         assert!(matches!(
-            extractor.extract(&unknown_extension, &unavailable, &NeverCancelled),
+            extractor.resolve_parser(&unknown_extension, &unavailable),
             Err(ExtractionFailureV1::GrammarUnavailable {
                 language
             }) if language == descriptor.language
@@ -962,7 +857,7 @@ mod tests {
             .clone();
         let file = validated_file("src/lib.rs", RUST_SOURCE.as_bytes());
         assert!(matches!(
-            extractor.extract(&file, &python, &NeverCancelled),
+            extractor.resolve_parser(&file, &python),
             Err(ExtractionFailureV1::IncompatibleDescriptor { .. })
         ));
     }

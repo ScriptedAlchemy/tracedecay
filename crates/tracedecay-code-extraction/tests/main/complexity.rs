@@ -1,22 +1,50 @@
-use tracedecay_code_extraction::complexity::{
-    ComplexityMetrics, ComplexityProfile, count_complexity,
+use tracedecay_code_extraction::parsed_extraction::ParsedExtractionScope;
+use tracedecay_code_extraction::{
+    LanguageExtractor, RustExtractor, TypeScriptExtractor, ts_provider,
 };
-use tracedecay_code_extraction::ts_provider::parse_extractor_source;
+use tracedecay_domain::{ComplexityAnalysisV1, Node, NodeKind};
 
-fn function_complexity(
-    language: &str,
-    profile: ComplexityProfile,
-    source: &str,
-) -> ComplexityMetrics {
-    let tree = parse_extractor_source(language, language, source).expect("parse function");
-    let root = tree.root_node();
-    assert!(!root.has_error(), "invalid {language} fixture: {source}");
-    let function = root.named_child(0).expect("fixture declares a function");
-    count_complexity(function, profile, source.as_bytes()).expect("count function complexity")
+fn function_complexity(extractor: &dyn LanguageExtractor, path: &str, source: &str) -> Node {
+    let key = extractor.retained_grammar_key(path);
+    let tree = ts_provider::parse_extractor_source(&key, extractor.language_name(), source)
+        .expect("parse function");
+    assert!(
+        !tree.root_node().has_error(),
+        "invalid {path} fixture: {source}"
+    );
+    let result = extractor
+        .extract_parsed_artifact_prepared(
+            path,
+            source,
+            source,
+            &tree,
+            ParsedExtractionScope::FullDocument,
+        )
+        .artifact
+        .result;
+    assert!(result.errors.is_empty(), "{path}: {:?}", result.errors);
+    let node = result
+        .nodes
+        .into_iter()
+        .find(|node| node.kind == NodeKind::Function)
+        .expect("fixture declares a function");
+    assert_eq!(node.complexity_analysis, ComplexityAnalysisV1::Complete);
+    node
 }
 
-fn rust_fn_complexity(source: &str) -> ComplexityMetrics {
-    function_complexity("rust", ComplexityProfile::Rust, source)
+fn rust_fn_complexity(source: &str) -> Node {
+    function_complexity(&RustExtractor, "body.rs", source)
+}
+
+#[test]
+fn syntax_and_name_counts_share_the_extracted_function() {
+    let node = rust_fn_complexity(
+        "fn check(v: Option<i32>) { if v.is_some() { assert!(true); v.unwrap(); } }",
+    );
+    assert_eq!(
+        (node.branches, node.assertions, node.unchecked_calls),
+        (1, 1, 1)
+    );
 }
 
 // ── Branch counting ─────────────────────────────────────────────────────────
@@ -280,8 +308,8 @@ fn rust_counts_chained_methods_by_name() {
 #[test]
 fn typescript_counts_direct_and_member_assertions_by_callee() {
     let m = function_complexity(
-        "typescript",
-        ComplexityProfile::TypeScript,
+        &TypeScriptExtractor,
+        "body.ts",
         "function check(x: number) { expect(x); checks.strictEqual(x, 1); checks.unwrap(); }",
     );
     assert_eq!((m.assertions, m.unchecked_calls), (2, 0));
@@ -291,8 +319,8 @@ fn typescript_counts_direct_and_member_assertions_by_callee() {
 #[test]
 fn lua_counts_only_the_direct_assertion_call() {
     let m = function_complexity(
-        "lua",
-        ComplexityProfile::Lua,
+        &tracedecay_code_extraction::LuaExtractor,
+        "body.lua",
         "function check(x) assert_true(x); log(assert_false) end",
     );
     assert_eq!(m.assertions, 1);

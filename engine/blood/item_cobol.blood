@@ -111,7 +111,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         }
 
         let metrics = [0u32; 8]
-        metrics[7] = 1
+        metrics[ANALYSIS_SLOT] = COMPLEXITY_COMPLETE
         let next = start + 1
         while next < children.len() {
             match complexity_child_kind(children[next]) {

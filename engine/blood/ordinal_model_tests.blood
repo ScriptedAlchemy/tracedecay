@@ -28,7 +28,7 @@ impl verify.Model<u64, u64> for OrdinalSets {
     }
 }
 
-priv fn correct_ordinals(state: u64) -> bool needs { std.Unsafe, OrdinalMemory } {
+priv fn correct_ordinals(state: u64) -> bool {
     let subset = state & 127
     let lengths = [0u64, 1, 64, 65, 128, 129]
     let symbols = lengths[state / 128]
@@ -41,20 +41,11 @@ priv fn correct_ordinals(state: u64) -> bool needs { std.Unsafe, OrdinalMemory }
             if candidates[i] >= symbols { valid = false }
         }
     }
-    let bits = ordinals(symbols, ids) catch {
-        OrdinalError.InvalidOrdinal => return !valid,
-        OrdinalError.Allocation => return false,
-    }
-    if !valid {
-        OrdinalMemory.release(bits)
-        return false
-    }
-    let count = word_count(symbols)
-    let words = [0u64; 3]
+    let .Some(bits) = ordinals(symbols, ids) else { return !valid }
+    if !valid || bits.len() != word_count(symbols) { return false }
     let ok = true
-    for word in 0..count {
-        let actual = bits.add(word).read()
-        words[word] = actual
+    for word in 0..bits.len() {
+        let actual = bits[word]
         let expected = 0u64
         for i in 0..7 {
             if subset & (1u64 << i) != 0 && candidates[i] / 64 == word {
@@ -63,7 +54,6 @@ priv fn correct_ordinals(state: u64) -> bool needs { std.Unsafe, OrdinalMemory }
         }
         if actual != expected { ok = false }
     }
-    let borrowed = words[0..count]
     for id in 0..130 {
         let selected = false
         for i in 0..7 {
@@ -72,16 +62,15 @@ priv fn correct_ordinals(state: u64) -> bool needs { std.Unsafe, OrdinalMemory }
         let member = id < symbols && selected
         let symbol = id * 2
         let file = symbol + 1
-        if attributed(borrowed, symbol) != member { ok = false }
-        if attributed(borrowed, file) { ok = false }
-        if test_route(borrowed, symbol, 0) { ok = false }
-        if test_route(borrowed, file, 0) { ok = false }
+        if attributed(bits, symbol) != member { ok = false }
+        if attributed(bits, file) { ok = false }
+        if test_route(bits, symbol, 0) { ok = false }
+        if test_route(bits, file, 0) { ok = false }
         for hops in 1..4 {
-            if test_route(borrowed, symbol, hops.to_u32()) != member { ok = false }
-            if test_route(borrowed, file, hops.to_u32()) { ok = false }
+            if test_route(bits, symbol, hops.to_u32()) != member { ok = false }
+            if test_route(bits, file, hops.to_u32()) { ok = false }
         }
     }
-    OrdinalMemory.release(bits)
     ok
 }
 
@@ -93,8 +82,6 @@ test "all ordinal subsets across word boundaries preserve attribution" {
             assert false
             return
         }
-        provide { std.Unsafe, OrdinalMemory } {
-            assert correct_ordinals(state)
-        }
+        assert correct_ordinals(state)
     }
 }

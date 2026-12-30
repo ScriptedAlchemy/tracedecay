@@ -24,12 +24,11 @@ use std::sync::OnceLock;
 
 use napi::Result;
 use napi_derive::napi;
+use tracedecay_code_index::ParserRegistry;
 use tracedecay_code_index::name_sites::{ModuleSpan, NameSites, SourceSite, name_sites};
-use tracedecay_code_index::{ParserRegistry, is_test_framework_callback};
-use tracedecay_domain::RelationEdgeKindV1;
 
 use crate::capture::Roster;
-use crate::declarations::Anchor;
+use crate::declarations::{Anchor, SymbolLabel, Text, kind_bit};
 use crate::selector::{GenerationIndex, Operation, Query};
 use crate::traversal::Node;
 use crate::words::{CheckoutSource, Contents, decode, read};
@@ -67,7 +66,6 @@ struct AccountHost {
     control: usize,
     check: usize,
     stride: usize,
-    spell: usize,
     spans: usize,
     imports: usize,
     load: usize,
@@ -97,10 +95,12 @@ unsafe extern "C" {
     fn td_account_execute(
         truncated: bool,
         calls: bool,
-        reached: *const usize,
+        reached: *mut usize,
         reached_len: usize,
         anchors: *const Anchor,
         anchors_len: usize,
+        labels: *const SymbolLabel,
+        labels_len: usize,
         pairs: *const u64,
         pairs_len: usize,
         classes: *const u8,
@@ -121,27 +121,11 @@ unsafe extern "C" {
     ) -> u32;
 }
 
-/// A string of the sealed generation. A zero address is no string.
-#[repr(C)]
-struct AccountText {
-    address: usize,
-    length: usize,
-}
-
-impl AccountText {
-    fn new(text: &str) -> Self {
-        Self {
-            address: text.as_ptr() as usize,
-            length: text.len(),
-        }
-    }
-}
-
 #[repr(C)]
 struct AccountSpan {
     start: u64,
     end: u64,
-    role: u32,
+    kind: u64,
 }
 
 #[repr(C)]
@@ -150,7 +134,7 @@ struct AccountImport {
     start: u64,
     end: u64,
     target: usize,
-    local: AccountText,
+    local: Text,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -164,7 +148,7 @@ pub(crate) fn account(
     hosted: Option<&[CheckoutSource]>,
     control: &Control,
 ) -> Result<Account> {
-    let (truncated, reached) = index.with_reached(query, control, true, |walk| {
+    let (truncated, mut reached) = index.with_reached(query, control, true, |walk| {
         let reached = walk
             .visited()
             .map(|(node, _)| match node {
@@ -196,6 +180,7 @@ pub(crate) fn account(
     let files = sources.len() + others.len();
     let mut account = Account::default();
     let (pairs, classes, anchors) = index.graph_inputs();
+    let labels = index.labels();
     let mut context = AccountContext {
         index,
         input,
@@ -210,7 +195,6 @@ pub(crate) fn account(
         control: std::ptr::from_ref(control) as usize,
         check: blood::check_control as *const () as usize,
         stride: size_of::<OnceLock<FileReading<'_>>>(),
-        spell: spell_symbol as *const () as usize,
         spans: read_spans as *const () as usize,
         imports: read_imports as *const () as usize,
         load: load_files as *const () as usize,
@@ -226,10 +210,12 @@ pub(crate) fn account(
         td_account_execute(
             truncated,
             !matches!(query.operation, Operation::References | Operation::Impact),
-            reached.as_ptr(),
+            reached.as_mut_ptr(),
             reached.len(),
             anchors.as_ptr(),
             anchors.len(),
+            labels.as_ptr(),
+            labels.len(),
             pairs.as_ptr(),
             pairs.len(),
             classes.as_ptr(),
@@ -474,36 +460,6 @@ unsafe fn fill<T: Copy>(ptr: *mut T, len: usize, rows: &[T]) -> Result<()> {
     Ok(())
 }
 
-unsafe extern "C" fn spell_symbol(
-    context: usize,
-    id: usize,
-    out: *mut AccountText,
-    len: usize,
-) -> u32 {
-    // SAFETY: the query holds the sealed generation, and so its strings, until return.
-    let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
-    ctx.provide(0, |ctx| {
-        let symbol = ctx
-            .index
-            .sealed
-            .symbols()
-            .symbols
-            .get(id)
-            .ok_or_else(|| native_error("invalid accounting symbol"))?;
-        let out = unsafe { batch(out, len)? };
-        let [name, kind] = out else {
-            return Err(native_error("invalid accounting batch"));
-        };
-        *name = AccountText::new(&symbol.simple_name);
-        *kind = AccountText::new(&symbol.kind);
-        Ok(if is_test_framework_callback(symbol) {
-            2
-        } else {
-            1
-        })
-    })
-}
-
 unsafe extern "C" fn read_spans(
     context: usize,
     first: usize,
@@ -523,16 +479,7 @@ unsafe extern "C" fn read_spans(
             *slot = AccountSpan {
                 start: edge.evidence_span.start_byte,
                 end: edge.evidence_span.end_byte,
-                role: match edge.kind {
-                    RelationEdgeKindV1::Calls => 1,
-                    RelationEdgeKindV1::Contains => 2,
-                    RelationEdgeKindV1::Annotates => 3,
-                    RelationEdgeKindV1::Uses
-                    | RelationEdgeKindV1::TypeOf
-                    | RelationEdgeKindV1::Returns
-                    | RelationEdgeKindV1::Receives => 4,
-                    RelationEdgeKindV1::Implements | RelationEdgeKindV1::Extends => 5,
-                },
+                kind: kind_bit(edge.kind),
             };
         }
         Ok(1)
@@ -685,13 +632,7 @@ fn import_rows<'a>(
                 start: import.row.span.start_byte,
                 end: import.row.span.end_byte,
                 target: target.map_or(0, |target| target + 1),
-                local: import.row.local_name.as_deref().map_or(
-                    AccountText {
-                        address: 0,
-                        length: 0,
-                    },
-                    AccountText::new,
-                ),
+                local: import.row.local_name.as_deref().into(),
             })
         }),
     )

@@ -73,24 +73,18 @@ pub fn close_graph(mut graph: GraphState) {
     }
 }
 
-// The argument is the seed total for a reach report and the target key for
-// a path. Every other report ignores it.
 @repr(C) @derive(Copy)
-pub struct WalkInput {
-    report: u32
+pub struct ReachInput {
     depth: u32
     budget: u64
-    seeds: u64
-    argument: u64
+    accounting: bool
     incoming: bool
     dependencies: bool
 }
 
-priv fn report_kind(code: u32) -> Option<Report> {
+priv fn selection_kind(code: u32) -> Option<Report> {
     match code {
         0 => .Some(.Edges),
-        1 => .Some(.Reach),
-        2 => .Some(.Names),
         3 => .Some(.Tests),
         4 => .Some(.Path),
         6 => .Some(.Dependencies),
@@ -98,17 +92,11 @@ priv fn report_kind(code: u32) -> Option<Report> {
     }
 }
 
-// Routes to tests and dependency order are defined from a single declaration.
-// Only a path may stop early. Only reach can start from a shortened seed list.
-priv fn plan_walk(kind: Report, input: WalkInput) -> Option<WalkRequest> {
-    if input.seeds > std.i64.MAX.to_u64() / 8 { return .None }
-    if (kind == .Dependencies || kind == .Tests) && input.seeds != 1 { return .None }
-    .Some(WalkRequest {
-        depth: input.depth,
-        budget: input.budget,
-        total: if kind == .Reach || kind == .Names { input.argument } else { 0 },
-        stop: if kind == .Path { input.argument } else { std.u64.MAX },
-        incoming: input.incoming,
-        follow_imports: input.dependencies,
-    })
+// Selection always starts at one resolved symbol. Only a path stops early.
+priv fn selection_request(kind: Report, step: SelectionWalk, depth: u32) -> WalkRequest {
+    WalkRequest {
+        depth, budget: step.budget, total: 1,
+        stop: if kind == .Path { step.argument } else { std.u64.MAX },
+        incoming: step.incoming, follow_imports: step.dependencies,
+    }
 }

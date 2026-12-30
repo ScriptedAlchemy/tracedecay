@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 use std::sync::Arc;
 
-use tracedecay_domain::telemetry::{Span, span};
+use tracedecay_domain::telemetry::span;
 use tracedecay_domain::{
     CodeGenerationId, ComponentVersion, GenerationTestAttributionV1, ProviderEvaluationStateV1,
     RelationEdgeKindV1, TestAttributionEvidenceClassV1,
@@ -15,7 +15,8 @@ use super::{
     CodeIndexPublishedGenerationV1, GenerationProviderCoverageV1, GenerationProviderReadV1,
     GenerationTestAttributionJoinReadPort, GenerationTestJoinV1, checkpoint,
 };
-use crate::test_attribution::{TestAttributionOccurrenceV1, Text};
+use crate::ReportText;
+use crate::test_attribution::{TestAttributionClaimV1, TestAttributionOccurrenceV1};
 
 /// Immutable test-attribution reader derived from one sealed production code
 /// generation. The reader owns no second graph or test store: it projects
@@ -25,11 +26,17 @@ use crate::test_attribution::{TestAttributionOccurrenceV1, Text};
 pub struct PublishedGenerationTestAttributionAuthorityV1 {
     pub(super) generation_id: CodeGenerationId,
     pub(super) read: Arc<GenerationProviderReadV1<GenerationTestJoinV1>>,
-    /// [`GenerationTestJoinV1::retained_bytes`] of `read`, measured at build.
+    pub(super) root_words: Arc<[u64]>,
     pub(super) retained_bytes: u64,
 }
 
 impl PublishedGenerationTestAttributionAuthorityV1 {
+    /// Current roots indexed by the published symbol ordinal.
+    #[must_use]
+    pub fn root_words(&self) -> Arc<[u64]> {
+        Arc::clone(&self.root_words)
+    }
+
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
         self.retained_bytes
@@ -53,6 +60,19 @@ impl GenerationTestAttributionJoinReadPort for PublishedGenerationTestAttributio
     }
 }
 
+#[repr(C)]
+struct Occurrence {
+    chunk: usize,
+    file: usize,
+}
+
+#[repr(C)]
+struct Root {
+    occurrence: usize,
+    symbol: usize,
+    end: usize,
+}
+
 unsafe extern "C" {
     fn td_plan_attribution(
         files: usize,
@@ -61,57 +81,61 @@ unsafe extern "C" {
         edges: usize,
         limit: usize,
         context: usize,
-        read: unsafe extern "C" fn(usize, usize, usize, usize, *mut Text) -> u32,
-        place: unsafe extern "C" fn(usize, usize, usize) -> u32,
-        ready: unsafe extern "C" fn(usize, usize) -> u32,
-        emit: unsafe extern "C" fn(usize, usize, *const usize, usize) -> u32,
+        read: unsafe extern "C" fn(usize, usize, usize, *mut ReportText) -> u32,
+        finish: unsafe extern "C" fn(
+            usize,
+            *const Occurrence,
+            usize,
+            *const Root,
+            usize,
+            *const usize,
+            usize,
+            *const u64,
+            usize,
+        ) -> u32,
         check: unsafe extern "C" fn(usize) -> u32,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
 
-/// The sealed rows one plan lends to Blood and the typed evidence it receives.
-/// Blood scans and joins the generation, places every occurrence that owns a
-/// chunk in canonical order and walks each test root over those ordinals.
-pub(super) struct AttributionPlan<'a> {
+pub(super) struct AttributionPlan {
+    pub(super) occurrences: Vec<Arc<TestAttributionOccurrenceV1>>,
+    pub(super) records: Vec<TestAttributionClaimV1>,
+    pub(super) root_words: Arc<[u64]>,
+}
+
+struct Host<'a> {
     generation: &'a CodeIndexPublishedGenerationV1,
     revision: &'a ComponentVersion,
     control: &'a dyn CodeIndexExecutionControlV1,
-    phase: Option<Span>,
-    remaining: usize,
-    roots: Option<usize>,
-    last: Option<usize>,
+    limit: usize,
     failure: Option<Error>,
-    pub(super) occurrences: Vec<TestAttributionOccurrenceV1>,
-    pub(super) attributions: Vec<GenerationTestAttributionV1>,
+    plan: Option<AttributionPlan>,
 }
 
 fn invalid() -> Error {
     Error::Contract("test attribution plan returned an invalid row".to_owned())
 }
 
-impl<'a> AttributionPlan<'a> {
+impl AttributionPlan {
     /// `limit` bounds the covered occurrences retained across all tests.
     pub(super) fn build(
-        generation: &'a CodeIndexPublishedGenerationV1,
-        revision: &'a ComponentVersion,
+        generation: &CodeIndexPublishedGenerationV1,
+        revision: &ComponentVersion,
         limit: usize,
-        control: &'a dyn CodeIndexExecutionControlV1,
+        control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, Error> {
         const { assert!(size_of::<usize>() == size_of::<u64>()) };
-        let mut plan = Self {
+        let _span = span("code_index.test_attribution.plan");
+        let mut host = Host {
             generation,
             revision,
             control,
-            phase: span("code_index.test_attribution.index"),
-            remaining: limit,
-            roots: None,
-            last: None,
+            limit,
             failure: None,
-            occurrences: Vec::new(),
-            attributions: Vec::new(),
+            plan: None,
         };
-        // SAFETY: Blood serializes callbacks over the plan, which outlives this
+        // SAFETY: Blood serializes callbacks over the host, which outlives this
         // synchronous call, and retains no borrowed text.
         let (status, trap) = unsafe {
             let status = td_plan_attribution(
@@ -120,21 +144,18 @@ impl<'a> AttributionPlan<'a> {
                 generation.symbols.symbols.len(),
                 generation.edges().len(),
                 limit,
-                std::ptr::from_mut(&mut plan) as usize,
+                std::ptr::from_mut(&mut host) as usize,
                 read,
-                place,
-                ready,
-                emit,
+                finish,
                 check,
             );
             (status, blood_last_trap_code())
         };
-        drop(plan.phase.take());
-        if let Some(error) = plan.failure.take() {
+        if let Some(error) = host.failure {
             return Err(error);
         }
         let refused = match (status, trap) {
-            (1, 0) if plan.roots == Some(plan.attributions.len()) => return Ok(plan),
+            (1, 0) => return host.plan.ok_or_else(invalid),
             (3, 0) => return Err(Error::TestAttributionLimit),
             (4, 0) => "test attribution chunk refers to a missing snapshot file".to_owned(),
             (5, 0) => "test attribution occurrence crosses snapshot files".to_owned(),
@@ -142,7 +163,9 @@ impl<'a> AttributionPlan<'a> {
         };
         Err(Error::Contract(refused))
     }
+}
 
+impl Host<'_> {
     /// Unwinding must not cross Blood frames. Keep the first failure and answer
     /// zero, which Blood refuses.
     fn answer(&mut self, answer: impl FnOnce(&mut Self) -> Result<u32, Error>) -> u32 {
@@ -190,38 +213,102 @@ impl<'a> AttributionPlan<'a> {
         Some((text, 1))
     }
 
-    fn place(&mut self, chunk: usize, file: usize) -> Option<()> {
-        let anchor = &self.generation.chunks.chunks().get(chunk)?.anchor;
-        let file = self.generation.snapshot.files.get(file)?;
-        self.occurrences.push(TestAttributionOccurrenceV1 {
-            occurrence_id: anchor.symbol_occurrence_id.clone()?,
-            file_occurrence_id: file.file_occurrence_id.clone(),
-            content_digest: file.content_digest.clone(),
-        });
-        Some(())
-    }
-
-    /// Roots must ascend, and each row must be sorted, unique and hold its root.
-    fn accept(&mut self, root: usize, covered: &[usize]) -> Option<()> {
-        if self.last.is_some_and(|last| root <= last)
-            || !covered.is_sorted_by(|a, b| a < b)
-            || covered.binary_search(&root).is_err()
-        {
-            return None;
+    fn accept(
+        &self,
+        rows: &[Occurrence],
+        roots: &[Root],
+        covered: &[usize],
+        bits: &[u64],
+    ) -> Result<AttributionPlan, Error> {
+        let generation = self.generation;
+        let mut occurrences = Vec::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            if i % 1024 == 0 {
+                checkpoint(self.control)?;
+            }
+            let chunk = generation
+                .chunks
+                .chunks()
+                .get(row.chunk)
+                .ok_or_else(invalid)?;
+            let file = generation
+                .snapshot
+                .files
+                .get(row.file)
+                .ok_or_else(invalid)?;
+            if chunk.anchor.file_occurrence_id != file.file_occurrence_id {
+                return Err(invalid());
+            }
+            occurrences.push(Arc::new(TestAttributionOccurrenceV1 {
+                occurrence_id: chunk
+                    .anchor
+                    .symbol_occurrence_id
+                    .clone()
+                    .ok_or_else(invalid)?,
+                file_occurrence_id: file.file_occurrence_id.clone(),
+                content_digest: file.content_digest.clone(),
+            }));
         }
-        let occurrence = |&row: &usize| Some(self.occurrences.get(row)?.occurrence_id.clone());
-        let attribution = GenerationTestAttributionV1 {
-            generation_id: self.generation.manifest.generation_id.clone(),
-            source_revision: self.generation.snapshot.source_revision.clone(),
-            test_occurrence: occurrence(&root)?,
-            covered_occurrences: covered.iter().map(occurrence).collect::<Option<_>>()?,
-            evidence_class: TestAttributionEvidenceClassV1::ConservativeDependencyCandidates,
-            attribution_revision: self.revision.clone(),
-        };
-        self.remaining = self.remaining.checked_sub(covered.len())?;
-        self.last = Some(root);
-        self.attributions.push(attribution);
-        Some(())
+        if !occurrences.is_sorted_by(|a, b| a.occurrence_id < b.occurrence_id)
+            || !roots.is_sorted_by(|a, b| a.occurrence < b.occurrence)
+            || bits
+                .iter()
+                .map(|word| word.count_ones() as usize)
+                .sum::<usize>()
+                != roots.len()
+        {
+            return Err(invalid());
+        }
+
+        let mut records = Vec::with_capacity(roots.len());
+        let mut start = 0;
+        let evidence_class = TestAttributionEvidenceClassV1::ConservativeDependencyCandidates;
+        for root in roots {
+            checkpoint(self.control)?;
+            let test = occurrences.get(root.occurrence).ok_or_else(invalid)?;
+            let symbol = generation
+                .symbols
+                .symbols
+                .get(root.symbol)
+                .ok_or_else(invalid)?;
+            let ids = covered.get(start..root.end).ok_or_else(invalid)?;
+            if symbol.occurrence != test.occurrence_id
+                || bits[root.symbol / 64] & (1 << (root.symbol % 64)) == 0
+                || !ids.is_sorted_by(|a, b| a < b)
+                || ids.binary_search(&root.occurrence).is_err()
+            {
+                return Err(invalid());
+            }
+            let mut identities = Vec::with_capacity(ids.len());
+            for batch in ids.chunks(1024) {
+                checkpoint(self.control)?;
+                for &id in batch {
+                    let occurrence = occurrences.get(id).ok_or_else(invalid)?;
+                    identities.push(occurrence.occurrence_id.clone());
+                }
+            }
+            records.push(TestAttributionClaimV1 {
+                attribution: GenerationTestAttributionV1 {
+                    generation_id: generation.manifest.generation_id.clone(),
+                    source_revision: generation.snapshot.source_revision.clone(),
+                    test_occurrence: test.occurrence_id.clone(),
+                    covered_occurrences: identities,
+                    evidence_class,
+                    attribution_revision: self.revision.clone(),
+                },
+                test_row: Some(root.occurrence),
+                covered_rows: ids.to_vec(),
+            });
+            start = root.end;
+        }
+        if start != covered.len() {
+            return Err(invalid());
+        }
+        Ok(AttributionPlan {
+            occurrences,
+            records,
+            root_words: Arc::from(bits),
+        })
     }
 }
 
@@ -229,52 +316,67 @@ unsafe extern "C" fn read(
     context: usize,
     column: usize,
     row: usize,
-    _item: usize,
-    field: *mut Text,
+    field: *mut ReportText,
 ) -> u32 {
-    // SAFETY: Blood serializes callbacks over the plan `build` lends.
-    let plan = unsafe { &mut *(context as *mut AttributionPlan<'_>) };
-    plan.answer(|plan| {
-        let (text, status) = plan.text(column, row).ok_or_else(invalid)?;
+    // SAFETY: Blood serializes callbacks over the host `build` lends.
+    let host = unsafe { &mut *(context as *mut Host<'_>) };
+    host.answer(|host| {
+        let (text, status) = host.text(column, row).ok_or_else(invalid)?;
         // SAFETY: Blood lends one exclusive, aligned span for this call.
         unsafe { field.write(text.into()) };
         Ok(status)
     })
 }
 
-unsafe extern "C" fn place(context: usize, chunk: usize, file: usize) -> u32 {
-    // SAFETY: as for `read`.
-    let plan = unsafe { &mut *(context as *mut AttributionPlan<'_>) };
-    plan.answer(|plan| plan.place(chunk, file).map(|()| 1).ok_or_else(invalid))
+/// The caller guarantees that Blood lends initialized elements until return.
+unsafe fn lent<'a, T>(data: *const T, len: usize) -> Result<&'a [T], Error> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if data.is_null() || !data.is_aligned() || len > isize::MAX as usize / size_of::<T>() {
+        return Err(invalid());
+    }
+    // SAFETY: the range was checked above and the caller guarantees its lifetime.
+    Ok(unsafe { slice::from_raw_parts(data, len) })
 }
 
-unsafe extern "C" fn ready(context: usize, roots: usize) -> u32 {
+unsafe extern "C" fn finish(
+    context: usize,
+    rows: *const Occurrence,
+    row_count: usize,
+    roots: *const Root,
+    root_count: usize,
+    covered: *const usize,
+    covered_count: usize,
+    bits: *const u64,
+    word_count: usize,
+) -> u32 {
     // SAFETY: as for `read`.
-    let plan = unsafe { &mut *(context as *mut AttributionPlan<'_>) };
-    plan.answer(|plan| {
-        plan.roots = Some(roots);
-        drop(plan.phase.take());
-        plan.phase = span("code_index.test_attribution.traverse");
-        Ok(1)
-    })
-}
-
-unsafe extern "C" fn emit(context: usize, root: usize, ids: *const usize, len: usize) -> u32 {
-    // SAFETY: as for `read`.
-    let plan = unsafe { &mut *(context as *mut AttributionPlan<'_>) };
-    plan.answer(|plan| {
-        if ids.is_null() || !ids.is_aligned() || len > plan.occurrences.len() {
+    let host = unsafe { &mut *(context as *mut Host<'_>) };
+    host.answer(|host| {
+        if host.plan.is_some()
+            || row_count > host.generation.chunks.chunks().len()
+            || root_count > row_count
+            || covered_count > host.limit
+            || word_count != host.generation.symbols.symbols.len().div_ceil(64).max(1)
+        {
             return Err(invalid());
         }
-        // SAFETY: Blood lends `len` initialized words for this call, bounded by
-        // the occurrences it has placed.
-        let covered = unsafe { slice::from_raw_parts(ids, len) };
-        plan.accept(root, covered).map(|()| 1).ok_or_else(invalid)
+        // SAFETY: Blood lends these initialized, immutable columns for this call.
+        host.plan = Some(unsafe {
+            host.accept(
+                lent(rows, row_count)?,
+                lent(roots, root_count)?,
+                lent(covered, covered_count)?,
+                lent(bits, word_count)?,
+            )?
+        });
+        Ok(1)
     })
 }
 
 unsafe extern "C" fn check(context: usize) -> u32 {
     // SAFETY: as for `read`.
-    let plan = unsafe { &mut *(context as *mut AttributionPlan<'_>) };
-    plan.answer(|plan| checkpoint(plan.control).map(|()| 1))
+    let host = unsafe { &mut *(context as *mut Host<'_>) };
+    host.answer(|host| checkpoint(host.control).map(|()| 1))
 }

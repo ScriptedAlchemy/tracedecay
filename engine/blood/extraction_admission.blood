@@ -23,18 +23,27 @@ priv fn extraction_site_order(sites: [ExtractionSite], a: u64, b: u64) -> Orderi
     else { a.cmp(b) }
 }
 
-@export("td_select_file_facts")
-pub fn select_file_facts(nodes: [ExtractionSite], edges: [ExtractionBudgetEdge],
-                         imports: [u64], calls: [ExtractionSite],
-                         mut node_decisions: [u8], mut edge_decisions: [u8],
-                         mut import_decisions: [u8], mut call_decisions: [u8]) -> u32 {
+// Returns 2 with decisions, 3 when the caller stopped, or 0 on bad input.
+// Only the two sorts and row scans grow with the file, so both poll.
+priv fn select_file_facts(nodes: [ExtractionSite], edges: [ExtractionBudgetEdge],
+                          imports: [u64], calls: [ExtractionSite],
+                          mut node_decisions: [u8], mut edge_decisions: [u8],
+                          mut import_decisions: [u8], mut call_decisions: [u8],
+                          check: () -> u32) -> u32 {
+    let refusal = Stop.Refused
+    let comparisons = 0u64
     let declarations = Vec.with_capacity<ExtractionBudgetCost>(nodes.len())
     for i in 0..nodes.len() {
+        if i % 1024 == 0 && check() == 0 { return 3 }
         let slot = nodes[i].source
         if slot > i || nodes[slot].source != slot { return 0 }
         declarations.push(ExtractionBudgetCost { ordinal: i, cost: FACT_ROW_BYTES + nodes[i].text })
     }
-    declarations.sort_by { a, b => extraction_site_order(nodes, a.ordinal, b.ordinal) }
+    declarations.sort_by({ a, b =>
+        comparisons += 1
+        if comparisons % 1024 == 0 && check() == 0 { fail refusal }
+        extraction_site_order(nodes, a.ordinal, b.ordinal)
+    }) catch { Stop.Refused => return 3 }
     // Each occurrence spends its own charge, but a selected occurrence admits
     // the shared ID for every endpoint and every duplicate declaration.
     for row in mut declarations { row.ordinal = nodes[row.ordinal].source }
@@ -45,14 +54,35 @@ pub fn select_file_facts(nodes: [ExtractionSite], edges: [ExtractionBudgetEdge],
     }
     let references = Vec.with_capacity<ExtractionBudgetCall>(calls.len())
     for i in 0..calls.len() {
+        if i % 1024 == 0 && check() == 0 { return 3 }
         references.push(ExtractionBudgetCall {
             ordinal: i, source: calls[i].source, cost: FACT_ROW_BYTES + calls[i].text,
         })
     }
-    references.sort_by { a, b => extraction_site_order(calls, a.ordinal, b.ordinal) }
+    references.sort_by({ a, b =>
+        comparisons += 1
+        if comparisons % 1024 == 0 && check() == 0 { fail refusal }
+        extraction_site_order(calls, a.ordinal, b.ordinal)
+    }) catch { Stop.Refused => return 3 }
+    if check() == 0 { return 3 }
     let status = fit_file_facts(declarations, edges, names, references,
         mut node_decisions, mut edge_decisions, mut import_decisions, mut call_decisions)
     if status != 2 { return status }
     for i in 0..nodes.len() { node_decisions[i] = node_decisions[nodes[i].source] }
     status
+}
+
+@export("td_select_file_facts")
+pub fn td_select_file_facts(nodes: [ExtractionSite], edges: [ExtractionBudgetEdge],
+                            imports: [u64], calls: [ExtractionSite],
+                            mut node_decisions: [u8], mut edge_decisions: [u8],
+                            mut import_decisions: [u8], mut call_decisions: [u8],
+                            context: u64, check: u64) -> u32 {
+    if context == 0 || check == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { Graph } {
+            select_file_facts(nodes, edges, imports, calls, mut node_decisions, mut edge_decisions,
+                mut import_decisions, mut call_decisions, { => Graph.check(check, context) })
+        }
+    }
 }

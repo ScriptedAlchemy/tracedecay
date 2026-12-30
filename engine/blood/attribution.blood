@@ -1,13 +1,5 @@
 namespace engine
 
-extern service OrdinalMemory {
-    priv fn zeroed(count: u64, size: u64) -> Option<std.ffi.MutPtr<u64>> = "calloc";
-    priv fn release(address: std.ffi.MutPtr<u64>) = "free";
-}
-
-@derive(Copy)
-priv enum OrdinalError { InvalidOrdinal, Allocation }
-
 priv fn word_count(symbols: u64) -> u64
 ensures { n => n > 0 && n <= 1 + symbols / 64 }
 {
@@ -20,40 +12,13 @@ ensures { updated => (updated & word) == word }
     word | (1u64 << (id % 64))
 }
 
-// Validate before allocating. The generation keeps the words immutable until
-// retirement. Empty generations still have a non-null, releasable handle.
-priv fn ordinals(symbols: u64, ids: [u64]) -> std.ffi.MutPtr<u64>
-needs { std.Unsafe, OrdinalMemory } fails { OrdinalError } {
+priv fn ordinals(symbols: u64, ids: [u64]) -> Option<Vec<u64>> {
+    let bits = Vec.filled(word_count(symbols), 0u64)
     for id in ids {
-        if id >= symbols { fail .InvalidOrdinal }
+        if id >= symbols { return .None }
+        bits[id / 64] = mark(bits[id / 64], id)
     }
-    let .Some(bits) = OrdinalMemory.zeroed(word_count(symbols), 8) else { fail .Allocation }
-    for id in ids {
-        let slot = bits.add(id / 64)
-        slot.write(mark(slot.read(), id))
-    }
-    bits
-}
-
-@export("td_ordinals")
-pub fn build_ordinals(symbols: u64, ids: [u64], mut result: [u64]) -> u32 {
-    if result.len() != 2 { return 0 }
-    provide { std.Unsafe } {
-        provide { OrdinalMemory } {
-            let bits = ordinals(symbols, ids) catch {
-                OrdinalError.InvalidOrdinal => return 2,
-                OrdinalError.Allocation => return 3,
-            }
-            result[0] = bits.raw()
-            result[1] = word_count(symbols)
-            1
-        }
-    }
-}
-
-@export("td_release_ordinals")
-pub fn release_ordinals(bits: std.ffi.MutPtr<u64>) {
-    provide { OrdinalMemory } { OrdinalMemory.release(bits) }
+    .Some(move bits)
 }
 
 priv fn test_route(bits: [u64], node: u64, hops: u32) -> bool {
@@ -75,6 +40,5 @@ test "only non-seed attributed symbols receive routes across word boundaries" {
         }
         assert !test_route(bits, id * 2 + 1, 1) && !test_route(bits, id * 2, 0)
     }
-    let result = [0u64; 2]
-    assert build_ordinals(64, [0, 64], mut result) == 2 && result[0] == 0
+    assert ordinals(64, [0, 64]).is_none()
 }

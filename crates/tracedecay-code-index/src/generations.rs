@@ -3,25 +3,23 @@
 //! may be reused. Rust supplies the registry and the domain serializer shared
 //! with publication. Capture hints never enter the invalidation digest.
 
+use std::borrow::Borrow;
 use std::collections::BTreeSet;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracedecay_domain::{
-    ChunkerRevision, CodeGenerationId, CodeGenerationManifestV1, CodeSnapshotFileV1,
-    CodeSnapshotV1, ComponentVersion, ExtractorRevision, GenerationSealV1, GrammarRevision,
-    LanguageId, LanguageRegistryRevision, ManifestDigest, ProjectId, RepositoryId,
-    SnapshotFileDispositionV1, UtcMicros, canonical_sha256,
+    ChunkerRevision, CodeGenerationId, CodeGenerationManifestV1, CodeSnapshotV1, ComponentVersion,
+    ExtractorRevision, GenerationSealV1, GrammarRevision, LanguageDescriptorV1, LanguageId,
+    LanguageRegistryRevision, ManifestDigest, ProjectId, RepositoryId, SnapshotFileDispositionV1,
+    UtcMicros, canonical_sha256,
 };
 
 use super::capabilities::expected_seal_digest;
-use super::intake::{INTAKE_DIGEST_SEPARATOR, ValidatedCodeSnapshotV1};
-use super::languages::LanguageRegistry;
-use super::production::{
-    CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
-    UninterruptibleCodeIndexControlV1, checkpoint,
-};
+use super::intake::{AdmittedSnapshotV1, INTAKE_DIGEST_SEPARATOR, ValidatedCodeSnapshotV1};
+use super::languages::{LanguageRegistry, LanguageRegistryError, StaticLanguageRegistry};
+use super::production::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint};
+use crate::ReportText;
 
 /// Identity of this deterministic generation planner, recorded on every seal.
 pub const GENERATION_PLANNER_ID: &str = "code-index-generation-planner.v1";
@@ -39,12 +37,8 @@ pub enum GenerationPlanningErrorV1 {
     UnsealedParent,
     #[error("the parent generation identity is foreign to this repository planner")]
     ForeignParentIdentity,
-    #[error("no language descriptor is registered for {0}")]
-    RegistryMiss(LanguageId),
     #[error("the prior snapshot does not match the prior generation manifest")]
     PriorSnapshotMismatch,
-    #[error("generation planning interrupted: {0:?}")]
-    Interrupted(CodeIndexInterruptionV1),
     #[error("contract violation: {0}")]
     Contract(String),
 }
@@ -81,7 +75,7 @@ struct GenerationInvalidationDigestInput<'a> {
 /// The deterministic generation planner. One planner is bound to one
 /// repository, one language registry, and one pinned chunker
 /// configuration; generation identity is monotonic within that binding.
-pub struct GenerationPlanner<R: LanguageRegistry> {
+pub struct GenerationPlanner<R: Borrow<StaticLanguageRegistry>> {
     project_id: ProjectId,
     repository: RepositoryId,
     registry: R,
@@ -89,7 +83,7 @@ pub struct GenerationPlanner<R: LanguageRegistry> {
     planner: ComponentVersion,
 }
 
-impl<R: LanguageRegistry> GenerationPlanner<R> {
+impl<R: Borrow<StaticLanguageRegistry>> GenerationPlanner<R> {
     /// Create a planner for one repository with a pinned chunker.
     pub fn new(
         project_id: ProjectId,
@@ -107,97 +101,202 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         }
     }
 
-    /// Plan and seal one immutable generation from one validated snapshot.
-    ///
-    /// `sealed_at` is an input (never a wall-clock read), so identical inputs
-    /// produce an identical manifest and seal. When `parent` is supplied it
-    /// must be sealed and minted by this planner's repository chain; the new
-    /// manifest records it as `parent_generation`.
-    pub fn plan_generation(
+    /// Pin only the languages present in this snapshot, even when the
+    /// planner has the entire compiled registry.
+    pub fn plan_build(
         &self,
         snapshot: &ValidatedCodeSnapshotV1,
-        parent: Option<&CodeGenerationManifestV1>,
-        sealed_at: UtcMicros,
-    ) -> Result<CodeGenerationManifestV1, GenerationPlanningErrorV1> {
-        self.plan_generation_with_invalidation(snapshot, parent, &BTreeSet::new(), sealed_at)
-    }
-
-    /// Plan and seal one immutable generation while binding every inferred and
-    /// explicitly declared rebuild cause into its identity and publication
-    /// fence.
-    pub fn plan_generation_with_invalidation(
-        &self,
-        snapshot: &ValidatedCodeSnapshotV1,
-        parent: Option<&CodeGenerationManifestV1>,
-        invalidations: &BTreeSet<RebuildTriggerV1>,
-        sealed_at: UtcMicros,
-    ) -> Result<CodeGenerationManifestV1, GenerationPlanningErrorV1> {
-        let _span = tracedecay_domain::telemetry::span("code_index.build.plan_full");
-        let inputs = self.inputs(
-            snapshot,
-            parent,
-            None,
-            invalidations,
-            &UninterruptibleCodeIndexControlV1,
-        )?;
-        self.seal(snapshot, parent, inputs, sealed_at)
-    }
-
-    /// Production consumes only the sealed manifest and reuse decision.
-    /// Both derive from the same pins and invalidation digest.
-    pub(crate) fn plan_build(
-        &self,
-        snapshot: &ValidatedCodeSnapshotV1,
-        prior: Option<(&CodeGenerationManifestV1, &CodeSnapshotV1)>,
+        prior: Option<(&CodeGenerationManifestV1, &CodeSnapshotV1, bool)>,
         invalidations: &BTreeSet<RebuildTriggerV1>,
         sealed_at: UtcMicros,
         control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<(CodeGenerationManifestV1, bool), CodeIndexProductionErrorV1> {
-        let _span = tracedecay_domain::telemetry::span("code_index.build.plan_generation");
-        checkpoint(control)?;
-        let parent = prior.map(|(manifest, _)| manifest);
-        let inputs = self
-            .inputs(
-                snapshot,
-                parent,
-                prior.map(|(_, snapshot)| snapshot),
-                invalidations,
-                control,
-            )
-            .map_err(|error| match error {
-                GenerationPlanningErrorV1::Interrupted(reason) => {
-                    CodeIndexProductionErrorV1::Interrupted(reason)
-                }
-                other => CodeIndexProductionErrorV1::Generation(other),
-            })?;
-        checkpoint(control)?;
-        let reuse = inputs.reuse;
-        let manifest = self
-            .seal(snapshot, parent, inputs, sealed_at)
-            .map_err(CodeIndexProductionErrorV1::Generation)?;
-        Ok((manifest, reuse))
+    ) -> Result<(CodeGenerationManifestV1, GenerationReuse), CodeIndexProductionErrorV1> {
+        let registry = registry_for_snapshot(self.registry.borrow(), &snapshot.snapshot, control)?;
+        self.plan_selected(
+            &registry,
+            snapshot,
+            prior,
+            invalidations,
+            sealed_at,
+            control,
+        )
     }
 
-    fn seal(
+    /// Production already selected the registry for this admission.
+    pub(crate) fn plan_admitted(
         &self,
-        snapshot: &ValidatedCodeSnapshotV1,
-        parent: Option<&CodeGenerationManifestV1>,
-        inputs: GenerationInputs,
+        capability: &AdmittedSnapshotV1,
+        prior: Option<(&CodeGenerationManifestV1, &CodeSnapshotV1, bool)>,
+        invalidations: &BTreeSet<RebuildTriggerV1>,
         sealed_at: UtcMicros,
-    ) -> Result<CodeGenerationManifestV1, GenerationPlanningErrorV1> {
-        let generation_id = mint(
-            &inputs.repository_digest,
-            inputs.sequence,
-            &inputs.invalidation_digest,
+        control: &dyn CodeIndexExecutionControlV1,
+    ) -> Result<(CodeGenerationManifestV1, GenerationReuse), CodeIndexProductionErrorV1> {
+        self.plan_selected(
+            self.registry.borrow(),
+            capability.snapshot(),
+            prior,
+            invalidations,
+            sealed_at,
+            control,
+        )
+    }
+
+    fn plan_selected(
+        &self,
+        registry: &StaticLanguageRegistry,
+        snapshot: &ValidatedCodeSnapshotV1,
+        prior: Option<(&CodeGenerationManifestV1, &CodeSnapshotV1, bool)>,
+        invalidations: &BTreeSet<RebuildTriggerV1>,
+        sealed_at: UtcMicros,
+        control: &dyn CodeIndexExecutionControlV1,
+    ) -> Result<(CodeGenerationManifestV1, GenerationReuse), CodeIndexProductionErrorV1> {
+        let _span = tracedecay_domain::telemetry::span("code_index.build.plan_generation");
+        checkpoint(control)?;
+        let parent = prior.map(|(manifest, _, _)| manifest);
+        let repository_digest =
+            canonical_sha256(&(GENERATION_ID_SEPARATOR, self.repository.as_str()))
+                .map_err(contract)?;
+        let sealed = if let Some(parent) = parent {
+            parent.validate().map_err(contract)?;
+            parent.seal.expected_digest == expected_seal_digest(parent).map_err(contract)?
+        } else {
+            true
+        };
+        let snapshot_matches = match prior {
+            Some((parent, prior, _)) => {
+                parent.snapshot_digest
+                    == canonical_sha256(&(INTAKE_DIGEST_SEPARATOR, prior)).map_err(contract)?
+            }
+            None => true,
+        };
+        let sequence = generation_sequence(
+            parent.map(|p| &p.generation_id),
+            &repository_digest,
+            snapshot.snapshot.repository == self.repository,
+            parent.is_none_or(|p| p.project_id == self.project_id),
+            sealed,
+            snapshot_matches,
         )?;
+        checkpoint(control)?;
+        let descriptors = registry.descriptors();
+        let pins = descriptors
+            .iter()
+            .map(|d| RevisionPin::from(*d))
+            .collect::<Vec<_>>();
+        let previous = parent
+            .into_iter()
+            .flat_map(|p| p.grammar_revisions.iter().zip(&p.extractor_revisions))
+            .map(|((language, grammar), (_, extractor))| RevisionPin {
+                language: ReportText::from(language.as_str()),
+                grammar: ReportText::from(grammar.as_str()),
+                extractor: ReportText::from(extractor.as_str()),
+            })
+            .collect::<Vec<_>>();
+        let mut declared = [Vec::new(), Vec::new()];
+        let mut chunk = parent.is_some_and(|p| p.chunker_revision != self.chunker_revision);
+        for (i, cause) in invalidations.iter().enumerate() {
+            if i.is_multiple_of(64) {
+                checkpoint(control)?;
+            }
+            match cause {
+                RebuildTriggerV1::GrammarRevision(id) => declared[0].push(id),
+                RebuildTriggerV1::ExtractorRevision(id) => declared[1].push(id),
+                RebuildTriggerV1::ChunkerRevision => chunk = true,
+            }
+        }
+        let [grammar, extractor] = declared.each_ref().map(|ids| {
+            ids.iter()
+                .map(|id| ReportText::from(id.as_str()))
+                .collect::<Vec<_>>()
+        });
+        let mut causes = vec![[0usize; 2]; 2 * pins.len() + grammar.len() + extractor.len() + 1];
+        let mut count = 0;
+        // SAFETY: the registry, manifest and declarations own all spans through this call.
+        let status = unsafe {
+            td_generation_revisions(
+                pins.as_ptr(),
+                pins.len(),
+                previous.as_ptr(),
+                previous.len(),
+                grammar.as_ptr(),
+                grammar.len(),
+                extractor.as_ptr(),
+                extractor.len(),
+                parent.is_some(),
+                chunk,
+                prior.is_some_and(|(_, _, same)| same),
+                causes.as_mut_ptr(),
+                causes.len(),
+                &mut count,
+                1,
+            )
+        };
+        check_export(status)?;
+        let reuse = match status {
+            1 => GenerationReuse::None,
+            2 => GenerationReuse::Files,
+            3 => GenerationReuse::Incremental,
+            _ => return Err(contract("unknown generation reuse decision").into()),
+        };
+        checkpoint(control)?;
+        let mut triggers = Vec::with_capacity(count.min(causes.len()));
+        for &[kind, ordinal] in causes
+            .get(..count)
+            .ok_or_else(|| contract("invalid generation cause count"))?
+        {
+            let trigger = match kind {
+                1 | 2 => {
+                    let language = if ordinal < descriptors.len() {
+                        &descriptors[ordinal].language
+                    } else {
+                        *declared[kind - 1]
+                            .get(ordinal - descriptors.len())
+                            .ok_or_else(|| contract("invalid cause ordinal"))?
+                    };
+                    if kind == 1 {
+                        RebuildTriggerV1::GrammarRevision(language.clone())
+                    } else {
+                        RebuildTriggerV1::ExtractorRevision(language.clone())
+                    }
+                }
+                3 => RebuildTriggerV1::ChunkerRevision,
+                _ => return Err(contract("unknown generation cause").into()),
+            };
+            triggers.push(trigger);
+        }
+        let grammar_revisions = descriptors
+            .iter()
+            .map(|d| (d.language.clone(), d.grammar_revision.clone()))
+            .collect::<Vec<_>>();
+        let extractor_revisions = descriptors
+            .iter()
+            .map(|d| (d.language.clone(), d.extractor_revision.clone()))
+            .collect::<Vec<_>>();
+        let registry_revision = registry.registry_revision();
+        let invalidation_digest = canonical_sha256(&GenerationInvalidationDigestInput {
+            domain: GENERATION_INVALIDATION_SEPARATOR,
+            project_id: &self.project_id,
+            repository: &self.repository,
+            parent_generation: parent.map(|p| &p.generation_id),
+            parent_publication_fence: parent.map(|p| &p.seal.expected_digest),
+            snapshot_digest: &snapshot.intake_digest,
+            registry_revision: &registry_revision,
+            grammar_revisions: &grammar_revisions,
+            extractor_revisions: &extractor_revisions,
+            chunker_revision: &self.chunker_revision,
+            planner: &self.planner,
+            rebuild_triggers: &triggers,
+        })
+        .map_err(contract)?;
+        checkpoint(control)?;
         let mut manifest = CodeGenerationManifestV1 {
             project_id: self.project_id.clone(),
-            generation_id,
+            generation_id: mint(&repository_digest, sequence, &invalidation_digest)?,
             snapshot_digest: snapshot.intake_digest.clone(),
-            invalidation_digest: inputs.invalidation_digest,
-            registry_revision: inputs.registry_revision,
-            grammar_revisions: inputs.grammar,
-            extractor_revisions: inputs.extractors,
+            invalidation_digest,
+            registry_revision,
+            grammar_revisions,
+            extractor_revisions,
             chunker_revision: self.chunker_revision.clone(),
             parent_generation: parent.map(|p| p.generation_id.clone()),
             source_commitments: None,
@@ -209,105 +308,103 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         };
         manifest.seal.expected_digest = expected_seal_digest(&manifest).map_err(contract)?;
         manifest.validate().map_err(contract)?;
-        Ok(manifest)
-    }
-
-    fn inputs(
-        &self,
-        snapshot: &ValidatedCodeSnapshotV1,
-        parent: Option<&CodeGenerationManifestV1>,
-        prior_snapshot: Option<&CodeSnapshotV1>,
-        invalidations: &BTreeSet<RebuildTriggerV1>,
-        control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<GenerationInputs, GenerationPlanningErrorV1> {
-        let repository_digest =
-            canonical_sha256(&(GENERATION_ID_SEPARATOR, self.repository.as_str()))
-                .map_err(contract)?;
-        let sealed = if let Some(parent) = parent {
-            parent.validate().map_err(contract)?;
-            parent.seal.expected_digest == expected_seal_digest(parent).map_err(contract)?
-        } else {
-            true
-        };
-        let snapshot_matches = match (parent, prior_snapshot) {
-            (Some(parent), Some(prior)) => {
-                parent.snapshot_digest
-                    == canonical_sha256(&(INTAKE_DIGEST_SEPARATOR, prior)).map_err(contract)?
-            }
-            _ => true,
-        };
-        let sequence = generation_sequence(
-            parent.map(|p| &p.generation_id),
-            &repository_digest,
-            snapshot.snapshot.repository == self.repository,
-            parent.is_none_or(|p| p.project_id == self.project_id),
-            sealed,
-            snapshot_matches,
-        )?;
-        let mut rows = RevisionRows {
-            files: &snapshot.snapshot.files,
-            declared: invalidations.iter().collect(),
-            registry: &self.registry,
-            parent,
-            control,
-            grammar: Vec::new(),
-            extractors: Vec::new(),
-            triggers: Vec::new(),
-            failure: None,
-        };
-        // SAFETY: the snapshot, declarations and sink live through all synchronous
-        // callbacks. The borrowed language bytes remain immutable throughout.
-        let status = unsafe {
-            td_generation_revisions(
-                rows.files.len() + rows.declared.len(),
-                parent.is_some(),
-                parent.is_some_and(|p| p.chunker_revision != self.chunker_revision),
-                std::ptr::from_mut(&mut rows) as usize,
-                language_row as *const () as usize,
-                revision_row as *const () as usize,
-            )
-        };
-        let result = check_export(status);
-        if let Some(error) = rows.failure {
-            return Err(error);
-        }
-        result?;
-        let registry_revision = self.registry.registry_revision();
-        let invalidation_digest = canonical_sha256(&GenerationInvalidationDigestInput {
-            domain: GENERATION_INVALIDATION_SEPARATOR,
-            project_id: &self.project_id,
-            repository: &self.repository,
-            parent_generation: parent.map(|p| &p.generation_id),
-            parent_publication_fence: parent.map(|p| &p.seal.expected_digest),
-            snapshot_digest: &snapshot.intake_digest,
-            registry_revision: &registry_revision,
-            grammar_revisions: &rows.grammar,
-            extractor_revisions: &rows.extractors,
-            chunker_revision: &self.chunker_revision,
-            planner: &self.planner,
-            rebuild_triggers: &rows.triggers,
-        })
-        .map_err(contract)?;
-        Ok(GenerationInputs {
-            repository_digest,
-            sequence,
-            registry_revision,
-            invalidation_digest,
-            grammar: rows.grammar,
-            extractors: rows.extractors,
-            reuse: status == 1,
-        })
+        Ok((manifest, reuse))
     }
 }
 
-struct GenerationInputs {
-    repository_digest: ManifestDigest,
-    sequence: u64,
-    registry_revision: LanguageRegistryRevision,
-    invalidation_digest: ManifestDigest,
-    grammar: Vec<(LanguageId, GrammarRevision)>,
-    extractors: Vec<(LanguageId, ExtractorRevision)>,
-    reuse: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenerationReuse {
+    None,
+    Files,
+    Incremental,
+}
+
+#[repr(C)]
+struct RevisionPin {
+    language: ReportText,
+    grammar: ReportText,
+    extractor: ReportText,
+}
+
+impl From<&LanguageDescriptorV1> for RevisionPin {
+    fn from(row: &LanguageDescriptorV1) -> Self {
+        Self {
+            language: ReportText::from(row.language.as_str()),
+            grammar: ReportText::from(row.grammar_revision.as_str()),
+            extractor: ReportText::from(row.extractor_revision.as_str()),
+        }
+    }
+}
+
+pub(crate) fn registry_for_snapshot(
+    available: &StaticLanguageRegistry,
+    snapshot: &CodeSnapshotV1,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<StaticLanguageRegistry, CodeIndexProductionErrorV1> {
+    let descriptors = snapshot_descriptors(available, snapshot, control)?.ok_or_else(|| {
+        CodeIndexProductionErrorV1::Contract(
+            "present snapshot language has no compiled descriptor".to_owned(),
+        )
+    })?;
+    StaticLanguageRegistry::try_from_descriptors(descriptors.into_iter().cloned().collect())
+        .map_err(LanguageRegistryError::from)
+        .map_err(Into::into)
+}
+
+const LANGUAGE_BATCH_SIZE: usize = 64;
+
+pub(crate) fn snapshot_descriptors<'a>(
+    registry: &'a StaticLanguageRegistry,
+    snapshot: &CodeSnapshotV1,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<Option<Vec<&'a LanguageDescriptorV1>>, CodeIndexProductionErrorV1> {
+    let descriptors = registry.descriptors();
+    let pins = descriptors
+        .iter()
+        .map(|d| RevisionPin::from(*d))
+        .collect::<Vec<_>>();
+    let mut present = vec![0; pins.len()];
+    let mut names = Vec::with_capacity(LANGUAGE_BATCH_SIZE);
+    for files in snapshot.files.chunks(LANGUAGE_BATCH_SIZE) {
+        checkpoint(control)?;
+        names.clear();
+        for file in files {
+            if file.disposition == SnapshotFileDispositionV1::Present {
+                let language = file.language.as_ref().ok_or_else(|| {
+                    CodeIndexProductionErrorV1::Contract(
+                        "present snapshot file has no declared language".to_owned(),
+                    )
+                })?;
+                names.push(ReportText::from(language.as_str()));
+            }
+        }
+        // SAFETY: the immutable descriptors and names outlive this synchronous call.
+        let status = unsafe {
+            td_generation_languages(
+                pins.as_ptr(),
+                pins.len(),
+                names.as_ptr(),
+                names.len(),
+                present.as_mut_ptr(),
+                present.len(),
+            )
+        };
+        check_export(status)?;
+        match status {
+            1 => {}
+            2 => return Ok(None),
+            _ => return Err(contract("invalid language selection").into()),
+        }
+    }
+    let selected = descriptors
+        .into_iter()
+        .zip(present)
+        .filter_map(|(d, flag)| (flag == 1).then_some(d))
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Err(super::production::CodeIndexInputErrorV1::NoExtractableFiles.into());
+    }
+    Ok(Some(selected))
 }
 
 fn contract(error: impl std::fmt::Display) -> GenerationPlanningErrorV1 {
@@ -359,13 +456,30 @@ unsafe extern "C" {
         identity: *mut u8,
         identity_len: usize,
     ) -> u32;
-    fn td_generation_revisions(
+    fn td_generation_languages(
+        descriptors: *const RevisionPin,
         count: usize,
+        names: *const ReportText,
+        files: usize,
+        present: *mut u8,
+        present_len: usize,
+    ) -> u32;
+    fn td_generation_revisions(
+        descriptors: *const RevisionPin,
+        count: usize,
+        prior: *const RevisionPin,
+        prior_len: usize,
+        grammar: *const ReportText,
+        grammar_len: usize,
+        extractor: *const ReportText,
+        extractor_len: usize,
         parent: bool,
-        chunk_changed: bool,
-        context: usize,
-        read: usize,
-        write: usize,
+        chunk: bool,
+        same_projection: bool,
+        causes: *mut [usize; 2],
+        capacity: usize,
+        used: *mut usize,
+        used_len: usize,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -421,138 +535,6 @@ fn generation_sequence(
     }
 }
 
-struct RevisionRows<'a> {
-    files: &'a [CodeSnapshotFileV1],
-    declared: Vec<&'a RebuildTriggerV1>,
-    registry: &'a dyn LanguageRegistry,
-    parent: Option<&'a CodeGenerationManifestV1>,
-    control: &'a dyn CodeIndexExecutionControlV1,
-    grammar: Vec<(LanguageId, GrammarRevision)>,
-    extractors: Vec<(LanguageId, ExtractorRevision)>,
-    triggers: Vec<RebuildTriggerV1>,
-    failure: Option<GenerationPlanningErrorV1>,
-}
-
-impl<'a> RevisionRows<'a> {
-    fn guard(
-        &mut self,
-        work: impl FnOnce(&mut Self) -> Result<u32, GenerationPlanningErrorV1>,
-    ) -> u32 {
-        self.failure = Some(match catch_unwind(AssertUnwindSafe(|| work(self))) {
-            Ok(Ok(code)) => return code,
-            Ok(Err(error)) => error,
-            Err(_) => contract("generation provider panicked"),
-        });
-        0
-    }
-
-    fn source(
-        &self,
-        input: usize,
-    ) -> Result<(u32, Option<&'a LanguageId>), GenerationPlanningErrorV1> {
-        if let Some(file) = self.files.get(input) {
-            if file.disposition != SnapshotFileDispositionV1::Present {
-                return Ok((16, None));
-            }
-            let language = file
-                .language
-                .as_ref()
-                .ok_or_else(|| contract("present snapshot file without language"))?;
-            return Ok((1, Some(language)));
-        }
-        match self.declared.get(input - self.files.len()).copied() {
-            Some(RebuildTriggerV1::GrammarRevision(language)) => Ok((2, Some(language))),
-            Some(RebuildTriggerV1::ExtractorRevision(language)) => Ok((4, Some(language))),
-            Some(RebuildTriggerV1::ChunkerRevision) => Ok((8, None)),
-            None => Err(contract("invalid generation input ordinal")),
-        }
-    }
-
-    fn write(&mut self, kind: u32, input: usize) -> Result<u32, GenerationPlanningErrorV1> {
-        if kind == 8 {
-            self.triggers.push(RebuildTriggerV1::ChunkerRevision);
-            return Ok(1);
-        }
-        let language = self
-            .source(input)?
-            .1
-            .ok_or_else(|| contract("missing revision language"))?;
-        match kind {
-            1 => {
-                let descriptor = self
-                    .registry
-                    .descriptor(language)
-                    .ok_or_else(|| GenerationPlanningErrorV1::RegistryMiss(language.clone()))?;
-                self.grammar
-                    .push((language.clone(), descriptor.grammar_revision.clone()));
-                self.extractors
-                    .push((language.clone(), descriptor.extractor_revision.clone()));
-                // Domain validation guarantees parallel, strictly ordered revision sets.
-                let prior = self.parent.and_then(|p| {
-                    let i = p
-                        .grammar_revisions
-                        .binary_search_by(|(key, _)| key.cmp(language))
-                        .ok()?;
-                    Some((&p.grammar_revisions[i].1, &p.extractor_revisions[i].1))
-                });
-                if let Some((grammar, extractor)) = prior {
-                    return Ok(9
-                        | (u32::from(grammar == &descriptor.grammar_revision) << 1)
-                        | (u32::from(extractor == &descriptor.extractor_revision) << 2));
-                }
-            }
-            2 => self
-                .triggers
-                .push(RebuildTriggerV1::GrammarRevision(language.clone())),
-            4 => self
-                .triggers
-                .push(RebuildTriggerV1::ExtractorRevision(language.clone())),
-            _ => return Err(contract("unknown generation revision request")),
-        }
-        Ok(1)
-    }
-}
-
-unsafe extern "C" fn language_row(
-    context: usize,
-    input: usize,
-    words: *mut u64,
-    len: usize,
-) -> u32 {
-    // SAFETY: Blood serializes callbacks over the borrowed revision provider.
-    let rows = unsafe { &mut *(context as *mut RevisionRows<'_>) };
-    rows.guard(|rows| {
-        if input.is_multiple_of(64) {
-            checkpoint(rows.control).map_err(|error| match error {
-                CodeIndexProductionErrorV1::Interrupted(reason) => {
-                    GenerationPlanningErrorV1::Interrupted(reason)
-                }
-                other => contract(other),
-            })?;
-        }
-        let (kind, language) = rows.source(input)?;
-        if let Some(language) = language {
-            if len != 2 || words.is_null() {
-                return Err(contract("invalid generation language span"));
-            }
-            let text = language.as_str();
-            // SAFETY: the callback owns this two-word output slice until it returns.
-            unsafe {
-                words
-                    .cast::<[u64; 2]>()
-                    .write([text.as_ptr() as u64, text.len() as u64])
-            };
-        }
-        Ok(kind)
-    })
-}
-
-unsafe extern "C" fn revision_row(context: usize, kind: u32, input: usize) -> u32 {
-    // SAFETY: Blood serializes callbacks over the borrowed revision provider.
-    let rows = unsafe { &mut *(context as *mut RevisionRows<'_>) };
-    rows.guard(|rows| rows.write(kind, input))
-}
-
 /// Canonical zero digest substituted until the caller computes the real digest.
 /// Callers exclude this placeholder from that computation, so it never
 /// influences the result.
@@ -564,9 +546,9 @@ pub(crate) fn placeholder_digest() -> ManifestDigest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::StaticLanguageRegistry;
+    use crate::production::{CodeIndexInterruptionV1, UninterruptibleCodeIndexControlV1};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tracedecay_domain::{ContentDigest, DomainError, LanguageDescriptorV1};
+    use tracedecay_domain::{CodeSnapshotFileV1, ContentDigest, DomainError};
 
     fn digest(byte: char) -> ContentDigest {
         ContentDigest::new(format!("sha256:{}", byte.to_string().repeat(64))).expect("valid digest")
@@ -656,11 +638,12 @@ mod tests {
         planner
             .plan_build(
                 snapshot,
-                prior.map(|(manifest, prior)| (manifest, &prior.snapshot)),
+                prior.map(|(manifest, prior)| (manifest, &prior.snapshot, true)),
                 &invalidations.iter().cloned().collect(),
                 UtcMicros(3_000),
                 &UninterruptibleCodeIndexControlV1,
             )
+            .map(|(manifest, reuse)| (manifest, reuse == GenerationReuse::Incremental))
             .map_err(|error| match error {
                 CodeIndexProductionErrorV1::Generation(error) => error,
                 other => panic!("planning failed outside the planner: {other}"),
@@ -943,17 +926,25 @@ mod tests {
             ("svelte", 10),
             ("typescript", 14),
         ];
-        let previous_descriptors = previous_revisions
+        let descriptors = previous_revisions
             .iter()
-            .map(|(language, revision)| {
-                let mut descriptor = current_registry
+            .map(|(language, _)| {
+                current_registry
                     .descriptor(&id::<LanguageId>(language))
                     .expect("compiled language")
-                    .clone();
+                    .clone()
+            })
+            .collect::<Vec<_>>();
+        let previous_descriptors = descriptors
+            .iter()
+            .cloned()
+            .zip(previous_revisions)
+            .map(|(mut descriptor, (language, revision))| {
                 descriptor.extractor_revision = id(&format!("extractor.{language}.v{revision}"));
                 descriptor
             })
             .collect();
+        let current_registry = StaticLanguageRegistry::try_from_descriptors(descriptors).unwrap();
         let previous = GenerationPlanner::new(
             project(),
             repository(),
@@ -995,7 +986,30 @@ mod tests {
     }
 
     #[test]
-    fn interruption_during_revision_collection_refuses_the_build() {
+    fn a_full_registry_seals_only_the_present_language() {
+        let available = StaticLanguageRegistry::try_new().unwrap();
+        let rust = available.descriptor(&id("rust")).unwrap().clone();
+        let selected = StaticLanguageRegistry::try_from_descriptors(vec![rust.clone()]).unwrap();
+        let snapshot = validated(two_file_snapshot());
+        let seal = |registry| {
+            let planner =
+                GenerationPlanner::new(project(), repository(), registry, id("chunker.v1"));
+            plan(&planner, &snapshot, None, &[]).unwrap().0
+        };
+        let manifest = seal(available);
+        assert_eq!(
+            manifest.grammar_revisions,
+            vec![(id("rust"), rust.grammar_revision)]
+        );
+        assert_eq!(
+            manifest.extractor_revisions,
+            vec![(id("rust"), rust.extractor_revision)]
+        );
+        assert_eq!(manifest, seal(selected));
+    }
+
+    #[test]
+    fn cancellation_precedes_a_missing_descriptor_in_the_second_batch() {
         struct Cancel(AtomicUsize);
         impl CodeIndexExecutionControlV1 for Cancel {
             fn is_cancelled(&self) -> bool {
@@ -1007,15 +1021,36 @@ mod tests {
             }
         }
 
-        let result = planner().plan_build(
-            &validated(two_file_snapshot()),
-            None,
-            &BTreeSet::new(),
-            UtcMicros(3_000),
-            &Cancel(AtomicUsize::new(0)),
+        let available = StaticLanguageRegistry::try_new().unwrap();
+        let go = available.descriptor(&id("go")).unwrap().clone();
+        let planner = GenerationPlanner::new(
+            project(),
+            repository(),
+            StaticLanguageRegistry::try_from_descriptors(vec![go]).unwrap(),
+            id("chunker.v1"),
         );
+        let attempt = |prefix: usize| {
+            let mut files = (0..prefix)
+                .map(|i| CodeSnapshotFileV1 {
+                    language: Some(id("go")),
+                    ..present_file(&format!("file.{i:02}"), &format!("src/{i:02}.go"), 'b')
+                })
+                .collect::<Vec<_>>();
+            files.push(present_file("file.rust", "src/lib.rs", 'a'));
+            planner.plan_build(
+                &validated(snapshot(files)),
+                None,
+                &BTreeSet::new(),
+                UtcMicros(3_000),
+                &Cancel(AtomicUsize::new(0)),
+            )
+        };
         assert!(matches!(
-            result,
+            attempt(0),
+            Err(CodeIndexProductionErrorV1::Contract(_))
+        ));
+        assert!(matches!(
+            attempt(LANGUAGE_BATCH_SIZE),
             Err(CodeIndexProductionErrorV1::Interrupted(
                 CodeIndexInterruptionV1::Cancelled
             ))

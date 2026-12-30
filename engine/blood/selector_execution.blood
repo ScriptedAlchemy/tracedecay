@@ -2,8 +2,8 @@ namespace engine
 
 // Blood carries out each step the query dispatcher asks for. It decides what
 // a selection admits, walks and truncates. The host answers typed questions
-// about sealed rows, writes response values, and lends candidate lists and
-// graphs for the length of one call. Nothing here outlives that call.
+// about sealed rows, writes response values, and lends graphs for the
+// length of one call. Nothing here outlives that call.
 
 @repr(C) @derive(Copy)
 pub struct SelectionHost {
@@ -21,10 +21,7 @@ priv const ASK_CONTINUE: u32 = 1
 priv const ASK_RENDERABLE: u32 = 2
 priv const ASK_FILE_OF: u32 = 3
 priv const ASK_EDGE: u32 = 4
-priv const ASK_METHOD: u32 = 5
-priv const ASK_NAMESAKE: u32 = 6
 priv const ASK_MEMBER_SITE: u32 = 7
-priv const ASK_SELECTED_FILE: u32 = 8
 priv const ASK_REFERENCE: u32 = 9
 priv const ASK_NAME_ORDER: u32 = 10
 
@@ -48,9 +45,6 @@ priv const WRITE_MEMBERS_TRUNCATED: u32 = 35
 priv const WRITE_REFERENCE: u32 = 36
 priv const WRITE_REFERENCES_TRUNCATED: u32 = 37
 priv const WRITE_INCOMPLETE_SOURCE: u32 = 38
-
-priv const LEND_CANDIDATES: u32 = 1
-priv const LEND_GRAPH: u32 = 2
 
 // Why Blood refused a step. The host owns the message for each.
 priv const MISSING_PREFIX: u64 = 1
@@ -99,8 +93,8 @@ priv struct EdgeEnds {
 
 extern service SelectionCalls {
     @indirect priv fn ask(callback: u64, context: u64, question: u32, first: u64, second: u64, mut words: [u64]) -> u32;
-    @indirect priv fn lend(callback: u64, context: u64, scope: u32, first: u64, second: u64,
-                           plan: u64, mut reply: [u64], mut storage: [u64]) -> u32;
+    @indirect priv fn lend(callback: u64, context: u64, first: u64, second: u64,
+                           plan: u64, mut groups: [u32], mut storage: [u64]) -> u32;
 }
 
 priv fn reject(code: u64, ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
@@ -215,12 +209,6 @@ priv fn connect_all(edges: [u64], mut storage: [u64], ask: (u32, u64, u64, mut [
     true
 }
 
-// A selector that names a file shows it even without a matching declaration.
-priv fn admit_selected_file(mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
-    let slot = value(ASK_SELECTED_FILE, 0, ask)?
-    if slot != 0 { list_file(slot - 1, mut storage, ask)? }
-}
-
 // An endpoint keeps the uncapped count apart from the visible prefix. One
 // unrenderable candidate withholds them all, so it cannot leave a false
 // unique match behind.
@@ -243,14 +231,15 @@ priv fn resolve_endpoint(ids: [u32], total: u64, mut reply: [u64], mut storage: 
     1
 }
 
-priv fn consume_candidates(purpose: u32, limit: u64, ids: [u32], total: u64, mut reply: [u64], mut storage: [u64],
-                           ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+priv fn consume_candidates(purpose: u32, file: u32, limit: u64, ids: [u32], total: u64,
+                           mut reply: [u64], mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
     if total > limit { write(WRITE_TRUNCATED, 0, 0, ask)? }
     if purpose == SOURCE || purpose == TARGET {
         return resolve_endpoint(ids, total, mut reply, mut storage, ask)?
     }
     if purpose != LIST && purpose != GROUPS { reject(BAD_REQUEST, ask)? }
-    admit_selected_file(mut storage, ask)?
+    // A file remains visible even when none of its declarations match.
+    if file != std.u32.MAX { list_file(file.to_u64(), mut storage, ask)? }
     if purpose == LIST {
         for id in ids {
             let _shown = add_node(id.to_u64() * 2, mut storage, ask)?
@@ -280,13 +269,17 @@ priv fn walk_plan(mode: u64, depth: u32) -> Option<u64> {
 
 // Member calls have no verified edge. A method caller query reports how many
 // methods share its name and, for one receiver pattern, the calling sources.
-priv fn member_calls(seed: u64, slots: [u64], anchors: [Anchor], has_member: bool, mut storage: [u64],
-                     ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
-    if !answer(ASK_METHOD, seed, 0, ask)? { return }
+priv fn member_calls(seed: u64, slots: [u64], anchors: [Anchor], labels: [SymbolLabel], has_member: bool,
+                     mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32)
+needs { std.Unsafe } fails { Stop } {
+    let selected = labels[seed]
+    if compare_text(selected.kind, std.bytes.of_str("method")) != .Equal { return }
     let same = 0u64
     for ordinal in 0..anchors.len() {
         if ordinal % 1024 == 0 { let _alive = answer(ASK_CONTINUE, 0, 0, ask)? }
-        if anchors[ordinal].file_slot != 0 && answer(ASK_NAMESAKE, ordinal, seed, ask)? { same += 1 }
+        if anchors[ordinal].file_slot == 0 { continue }
+        let label = labels[ordinal]
+        if same_build_text(label.kind, selected.kind) && same_build_text(label.simple, selected.simple) { same += 1 }
     }
     write(WRITE_MEMBERS, same, 0, ask)?
     if !has_member { return }
@@ -323,23 +316,28 @@ priv fn settled(status: u32) -> u32 fails { Stop } {
 }
 
 // Returns 1 for an admitted step and 2 when its answer has to be withheld.
-priv fn perform_step(action: u32, first: u64, second: u64, host: SelectionHost, slots: [u64], anchors: [Anchor],
-                     mut reply: [u64], mut storage: [u64],
-                     ask: (u32, u64, u64, mut [u64]) -> u32,
-                     lend: (u32, u64, u64, u64, mut [u64], mut [u64]) -> u32) -> u32 fails { Stop } {
+priv fn perform_step(action: u32, first: u64, second: u64, host: SelectionHost, source: QueryWindow,
+                     target: [QueryWindow], ranges: [Lines], declarations: [Declaration], labels: [SymbolLabel],
+                     slots: [u64], anchors: [Anchor], mut reply: [u64], mut storage: [u64],
+                     ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 needs { std.Unsafe, SelectionCalls } fails { Stop } {
     let _alive = answer(ASK_CONTINUE, 0, 0, ask)?
-    if action == SOURCE || action == TARGET || action == LIST {
-        return settled(lend(LEND_CANDIDATES, action.to_u64(), host.limit, 0, mut reply, mut storage))?
-    }
-    if action == GROUPS {
+    if action == SOURCE || action == TARGET || action == LIST || action == GROUPS {
+        let query = if action == TARGET { target[0] } else { source }
+        let limit = if action == GROUPS { std.num.min(host.limit, first) } else { host.limit }
+        let .Some(found) = select_declarations(declarations, labels, query, ranges, limit, { =>
+            let none = [0u64; 1]
+            ask(ASK_CONTINUE, 0, 0, mut none)
+        }) else { fail .Refused }
+        let status = consume_candidates(action, query.file, limit, found.ids, found.total, mut reply, mut storage, ask)?
+        if action != GROUPS { return status }
         let plan = graph_plan(0, FOLLOW_CALLS, 0, IMPORT_BINDINGS, SHAPE_AFFECTED)
-        let limit = std.num.min(host.limit, first)
-        return settled(lend(LEND_CANDIDATES, action.to_u64(), limit, plan, mut reply, mut storage))?
+        return settled(SelectionCalls.lend(host.lend, host.context, 0, 0, plan, mut found.ids, mut storage))?
     }
+    let empty = Vec.new<u32>()
     if action == WALK {
         let _shown = add_node(first * 2, mut storage, ask)?
         match walk_plan(second, host.depth) {
-            .Some(plan) => return settled(lend(LEND_GRAPH, first, 0, plan, mut reply, mut storage))?,
+            .Some(plan) => return settled(SelectionCalls.lend(host.lend, host.context, first, 0, plan, mut empty, mut storage))?,
             .None => reject(BAD_MODE, ask)?,
         }
     }
@@ -348,10 +346,10 @@ priv fn perform_step(action: u32, first: u64, second: u64, host: SelectionHost, 
         write(WRITE_CANDIDATE, first, 0, ask)?
         write(WRITE_CANDIDATE, second, 0, ask)?
         let plan = graph_plan(1, FOLLOW_CALLS, 0, IMPORT_NONE, SHAPE_PATH)
-        return settled(lend(LEND_GRAPH, first, second, plan, mut reply, mut storage))?
+        return settled(SelectionCalls.lend(host.lend, host.context, first, second, plan, mut empty, mut storage))?
     }
     if action == REFERENCES {
-        if second != 0 { member_calls(first, slots, anchors, host.has_member, mut storage, ask)? }
+        if second != 0 { member_calls(first, slots, anchors, labels, host.has_member, mut storage, ask)? }
         return collect_references(slots, anchors, mut storage, ask)?
     }
     if action == UNRESOLVED {
@@ -404,22 +402,14 @@ pub fn selection_reach(code: u32, has_target: bool) -> u32 {
     plan
 }
 
-priv fn selection_step(host: SelectionHost, slots: [u64], anchors: [Anchor], action: u32, first: u64, second: u64,
-                       mut reply: [u64], mut storage: Vec<u64>) -> u32 needs { SelectionCalls } {
-    perform_step(action, first, second, host, slots, anchors, mut reply, mut storage,
-        { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) },
-        { scope, a, b, plan, mut out, mut kept => SelectionCalls.lend(host.lend, host.context, scope, a, b, plan, mut out, mut kept) }) catch { Stop.Refused => 0 }
-}
-
-@export("td_selection_candidates")
-pub fn selection_candidates(host: SelectionHost, purpose: u32, limit: u64, ids: [u32], total: u64,
-                            mut reply: [u64], mut storage: [u64]) -> u32 {
-    provide { std.Unsafe } {
-        provide { SelectionCalls } {
-            consume_candidates(purpose, limit, ids, total, mut reply, mut storage,
-                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
-        }
-    }
+priv fn selection_step(host: SelectionHost, source: QueryWindow, target: [QueryWindow], ranges: [Lines],
+                       declarations: [Declaration], labels: [SymbolLabel], slots: [u64], anchors: [Anchor],
+                       action: u32, first: u64, second: u64, mut reply: [u64], mut storage: Vec<u64>) -> u32
+needs { std.Unsafe, SelectionCalls } {
+    perform_step(action, first, second, host, source, target, ranges, declarations, labels, slots, anchors,
+        mut reply, mut storage,
+        { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }
+    ) catch { Stop.Refused => 0 }
 }
 
 priv fn connect_walk(truncated: bool, edges: [u64], mut storage: [u64],
@@ -515,16 +505,13 @@ priv fn selection_report(host: SelectionHost, kind: Report, seed: u64, direct: b
 @export("td_selection_report")
 pub fn walk_selection(host: SelectionHost, step: SelectionWalk, tests: [u64], base: u64, offsets: [u64], mut ids: [u64],
                       pairs: [u64], selected: [u32], imports: [ImportLink], anchors: [Anchor],
-                      context: u64, describe: u64, titles: u64, check: u64, mut storage: [u64]) -> u32 {
-    let .Some(kind) = report_kind(step.report) else { return 0 }
-    if kind == .Reach || kind == .Names { return 0 }
-    let input = WalkInput { report: step.report, depth: host.depth, budget: step.budget, seeds: 1,
-        argument: step.argument, incoming: step.incoming, dependencies: step.dependencies }
-    let .Some(q) = plan_walk(kind, input) else { return 0 }
+                      labels: [SymbolLabel], context: u64, describe: u64, check: u64, mut storage: [u64]) -> u32 {
+    let .Some(kind) = selection_kind(step.report) else { return 0 }
+    let q = selection_request(kind, step, host.depth)
     provide { std.Unsafe } {
         provide { Graph, SelectionCalls } {
             let .Some(result) = run_walk(kind, q, [step.seed * 2], base, offsets, mut ids, pairs, selected, imports,
-                anchors, context, describe, titles, check) else { return 0 }
+                anchors, labels, context, describe, check) else { return 0 }
             report_walk(kind, q, result.seen, result.cut, tests, result.edges[0..result.kept],
                 ids[result.direct.start..result.direct.end], { => Graph.check(check, context) },
                 { cut, count, _visits, edges, routes, steps, callers =>

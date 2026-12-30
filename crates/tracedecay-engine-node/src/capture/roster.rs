@@ -122,7 +122,7 @@ impl Roster {
         }
     }
 
-    pub(super) fn readable(&self) -> bool {
+    pub(crate) fn readable(&self) -> bool {
         self.readable != 0
     }
 

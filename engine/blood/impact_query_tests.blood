@@ -173,9 +173,17 @@ test "labels order by file, then name bytes, then line" {
     provide { std.Unsafe } {
         let text = c"abab"
         let at = text.as_ptr()
-        let a = DisplayRow { slot: 1, file: 2, address: at, length: 1, line: 9 }
-        let ab = DisplayRow { slot: 2, file: 2, address: at, length: 2, line: 5 }
-        let b = DisplayRow { slot: 3, file: 2, address: at + 1, length: 1, line: 1 }
+        let anchors = [sited(2); 3]
+        let labels = [SymbolLabel { simple: ReportText { address: at, length: 1 },
+            qualified: absent_text(), kind: absent_text(), start: 8, test_callback: false }; 3]
+        labels[1].simple.length = 2
+        labels[1].start = 4
+        labels[2].simple.address = at + 1
+        labels[2].start = std.u32.MAX
+        let a = load_label(labels, anchors, 1)
+        let ab = load_label(labels, anchors, 2)
+        let b = load_label(labels, anchors, 3)
+        assert a.line == 9 && ab.line == 5 && b.line == std.u32.MAX.to_u64()
         assert display_order(a, ab) == 1 && display_order(ab, a) == 3
         assert display_order(b, ab) == 3
         // Equal names at different addresses fall back to the line.

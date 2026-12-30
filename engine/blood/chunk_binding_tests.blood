@@ -2,7 +2,7 @@ namespace engine
 
 test "pieces bind to the first body of a later parent and publish whole symbol spans" {
     // Symbol 0 is a member of symbol 1, whose split body comes after it.
-    let pieces = [
+    let pieces: Vec<ChunkPiece> = [
         chunk_piece(GRAIN_MEMBER, 0, [], 4, 6),
         chunk_piece(GRAIN_SIGNATURE, 0, [], 3, 5),
         chunk_piece(GRAIN_BODY, 1, [0, 4], 0, 4),
@@ -21,13 +21,13 @@ test "pieces bind to the first body of a later parent and publish whole symbol s
 }
 
 test "binding refuses a symbol without a body and mismatched symbol tables" {
-    let pieces = [chunk_piece(GRAIN_SIGNATURE, 0, [], 0, 2)]
+    let pieces: Vec<ChunkPiece> = [chunk_piece(GRAIN_SIGNATURE, 0, [], 0, 2)]
     let published = [0u64; 2]
     assert bind_pieces(mut pieces, [std.u64.MAX], mut published, { => 1 }) == 0
-    let foreign = [chunk_piece(GRAIN_BODY, 1, [], 0, 2)]
+    let foreign: Vec<ChunkPiece> = [chunk_piece(GRAIN_BODY, 1, [], 0, 2)]
     assert bind_pieces(mut foreign, [std.u64.MAX], mut published, { => 1 }) == 0
     let short = [0u64]
-    let body = [chunk_piece(GRAIN_BODY, 0, [], 0, 2)]
+    let body: Vec<ChunkPiece> = [chunk_piece(GRAIN_BODY, 0, [], 0, 2)]
     assert bind_pieces(mut body, [std.u64.MAX], mut short, { => 1 }) == 0
 }
 

@@ -1,8 +1,6 @@
 namespace engine
 
 extern service ImpactHost {
-    // Lend the name address, name length and line of a one-based symbol slot.
-    @indirect priv fn label(callback: u64, context: u64, slot: u64, mut label: [u64]) -> u32;
     @indirect priv fn emit(callback: u64, context: u64, selection: u32, limited: bool,
                            symbols: [u64], callers: [u64], tests: [u64]) -> u32;
 }
@@ -29,10 +27,10 @@ priv fn anchor_slot(node: u64, anchors: [Anchor]) -> Option<u64> {
     .Some(id + 1)
 }
 
-priv fn load_label(label: u64, context: u64, anchors: [Anchor], slot: u64) -> DisplayRow needs { ImpactHost } {
-    let words = [0u64; 3]
-    if ImpactHost.label(label, context, slot, mut words) != 1 { return unlabeled(0) }
-    DisplayRow { slot, file: anchors[slot - 1].file_slot, address: words[0], length: words[1], line: words[2] }
+priv fn load_label(labels: [SymbolLabel], anchors: [Anchor], slot: u64) -> DisplayRow {
+    let label = labels[slot - 1]
+    let line = std.num.min(label.start.to_u64() + 1, std.u32.MAX.to_u64())
+    DisplayRow { slot, file: anchors[slot - 1].file_slot, address: label.simple.address, length: label.simple.length, line }
 }
 
 // Declarations display by path, then name, then line. Sealed files are in path
@@ -162,11 +160,7 @@ priv fn answer_impact(named: bool, seeds: [u32], pairs: [u64], classes: [u8], an
                       order: (DisplayRow, DisplayRow) -> u32, check: () -> u32,
                       emit: (u32, bool, [u64], [u64], [u64]) -> u32) fails { ImpactError } {
     let selection = decide_impact(named, seeds.len())
-    let keys = Vec.new<u64>()
-    for i in 0..seeds.len() {
-        if i % 1024 == 0 && check() == 0 { fail .Refused }
-        keys.push(seeds[i].to_u64() * 2)
-    }
+    let .Some(keys) = seed_keys(seeds, check) else { fail .Refused }
     let symbols = listing(keys, anchors, limit, load, order, check, { _ => true })?
     let callers = Listing { rows: Vec.new<u64>(), limited: false }
     let tested = Listing { rows: Vec.new<u64>(), limited: false }
@@ -197,12 +191,15 @@ priv fn run_impact(named: bool, seeds: [u32], pairs: [u64], classes: [u8], ancho
 }
 
 @export("td_impact")
-pub fn impact(named: bool, seeds: [u32], pairs: [u64], classes: [u8], anchors: [Anchor], tests: [u64],
-              control: u64, check: u64, context: u64, label: u64, emit: u64) -> u32 {
+pub fn impact(window: QueryWindow, declarations: [Declaration], labels: [SymbolLabel],
+              pairs: [u64], classes: [u8], anchors: [Anchor], tests: [u64],
+              control: u64, check: u64, context: u64, emit: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph, ImpactHost } {
-            run_impact(named, seeds, pairs, classes, anchors, tests, 256,
-                { slot => load_label(label, context, anchors, slot) },
+            let .Some(found) = select_declarations(declarations, labels, window, [], std.u64.MAX,
+                { => Graph.check(check, control) }) else { return 0 }
+            run_impact(window.name.address != 0, found.ids, pairs, classes, anchors, tests, 256,
+                { slot => load_label(labels, anchors, slot) },
                 { a, b => display_order(a, b) },
                 { => Graph.check(check, control) },
                 { selection, limited, symbols, callers, reaching =>

@@ -37,7 +37,6 @@ pub struct SealPlan {
     chunk_rows: RowStream
     relation_rows: RowStream
     reference_rows: RowStream
-    test_rows: RowStream
     context: u64
     finish: u64
     control: u64
@@ -52,9 +51,7 @@ extern service SealedRows {
     @indirect priv fn chunks(callback: u64, context: u64, mut rows: [SealedChunk]) -> u64;
     @indirect priv fn relations(callback: u64, context: u64, mut rows: [SealedRelation]) -> u64;
     @indirect priv fn references(callback: u64, context: u64, mut rows: [SealedReference]) -> u64;
-    @indirect priv fn tests(callback: u64, context: u64, mut rows: [SealedTest]) -> u64;
-    @indirect priv fn finish(callback: u64, context: u64, languages: [u64], flags: [u8],
-                             annotations: [RelationInput], tests: [u64]) -> u32;
+    @indirect priv fn finish(callback: u64, context: u64, languages: [u64], potential: [u64]) -> u32;
 }
 
 priv fn store_declarations(rows: [Positioned], mut index: SealedIndex)
@@ -68,8 +65,8 @@ needs { std.Unsafe, IndexMemory } fails { SealError } {
     for i in 0..rows.len() { table.write_at(i, rows[i].row) }
 }
 
-// Text keys, line tables and sort keys all die here. Only the tables in the
-// record and what `finish` copies survive.
+// Occurrence keys, line tables and sort keys die here. The label table
+// borrows the immutable symbol records for the life of the index.
 priv fn seal_index(plan: SealPlan, mut index: SealedIndex)
 needs { std.Unsafe, IndexMemory, SealedRows, Graph } fails { SealError } {
     let files = read_sealed_files(plan.files,
@@ -95,10 +92,11 @@ needs { std.Unsafe, IndexMemory, SealedRows, Graph } fails { SealError } {
     let known = no_occurrences()
     let symbols = Vec.with_capacity<SymbolInfo>(plan.symbols)
     let flags = Vec.new<u8>()
-    read_symbols(plan.symbols, plan.limited, mut known, mut symbols, mut flags,
+    let labels_at = label_address(address, plan.files)
+    read_symbols(plan.symbols, labels_at, plan.limited, mut known, mut symbols, mut flags,
         { mut rows => SealedRows.symbols(plan.symbol_rows.fill, plan.symbol_rows.context, mut rows) },
         { => Graph.check(plan.check, plan.control) })?
-    let sites_at = anchor_address(address, plan.files)
+    let sites_at = labels_at + plan.symbols * std.mem.size_of<SymbolLabel>()
     let heads = Vec.filled(plan.files, 0u32)
     let next = Vec.filled(plan.symbols, 0u32)
     place_chunks(files, paths, known, sites_at, mut flags, mut heads, mut next,
@@ -125,14 +123,20 @@ needs { std.Unsafe, IndexMemory, SealedRows, Graph } fails { SealError } {
         { mut rows => SealedRows.references(plan.reference_rows.fill, plan.reference_rows.context, mut rows) },
         { => Graph.check(plan.check, plan.control) })?
 
-    let tests = Vec.new<u64>()
-    read_tests(plan.symbols, known, mut tests,
-        { mut rows => SealedRows.tests(plan.test_rows.fill, plan.test_rows.context, mut rows) },
-        { => Graph.check(plan.check, plan.control) })?
+    let potential = Vec.new<u64>()
+    if plan.limited {
+        let ids = Vec.new<u64>()
+        if !limited_roots(flags, annotations, { => Graph.check(plan.check, plan.control) }, mut ids) {
+            if Graph.check(plan.check, plan.control) == 0 { fail .Interrupted }
+            fail .Test
+        }
+        let .Some(words) = ordinals(plan.symbols, ids) else { fail .Test }
+        potential = move words
+    }
     let used = Vec.new<u64>()
     for language in languages { used.push(language.input) }
     if Graph.check(plan.check, plan.control) == 0 { fail .Interrupted }
-    if SealedRows.finish(plan.finish, plan.context, used, flags, annotations, tests) != 1 { fail .Refused }
+    if SealedRows.finish(plan.finish, plan.context, used, potential) != 1 { fail .Refused }
 }
 
 @export("td_seal_index")

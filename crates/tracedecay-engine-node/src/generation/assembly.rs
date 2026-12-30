@@ -3,16 +3,12 @@ use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
-use super::build_request;
 use crate::capture::Roster;
 use crate::selector::GenerationIndex;
 use crate::{Control, Scope, blood, native_error, production_error};
 use napi::Result;
 use std::sync::Arc;
-use tracedecay_code_index::production::{
-    CodeIndexProductionOwnerV1, CodeIndexPublishedGenerationV1,
-};
-use tracedecay_domain::CodeSnapshotV1;
+use tracedecay_code_index::production::{CodeIndexBuildPlanV1, CodeIndexPublishedGenerationV1};
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
     ResidentMemoryReservationV1,
@@ -76,9 +72,7 @@ impl Sealed {
 }
 
 struct Provider<'a> {
-    owner: &'a CodeIndexProductionOwnerV1,
-    previous: Option<&'a GenerationIndex>,
-    snapshot: &'a mut Option<CodeSnapshotV1>,
+    plan: Option<CodeIndexBuildPlanV1<'a>>,
     prepared: &'a Roster,
     scope: &'a Scope,
     memory: &'a Arc<ProcessResidentMemoryV1>,
@@ -99,30 +93,12 @@ impl Provider<'_> {
         self.control.checkpoint()?;
         match phase {
             1 | 2 => {
-                let previous = if phase == 1 {
-                    Some(
-                        &self
-                            .previous
-                            .ok_or_else(|| native_error("missing reusable generation"))?
-                            .sealed,
-                    )
-                } else {
-                    None
-                };
-                let snapshot = self
-                    .snapshot
+                let mut plan = self
+                    .plan
                     .take()
-                    .ok_or_else(|| native_error("snapshot already consumed"))?;
-                let request = build_request(
-                    snapshot,
-                    self.prepared.extraction_inputs(flags),
-                    self.memory,
-                )?;
-                self.extracted = Some(
-                    self.owner
-                        .build(request, previous, self.control)
-                        .map_err(production_error)?,
-                );
+                    .ok_or_else(|| native_error("generation plan already consumed"))?;
+                plan.captured_files = self.prepared.extraction_inputs(flags);
+                self.extracted = Some(plan.materialize().map_err(production_error)?);
                 Ok(1)
             }
             3 if index != 0 => {
@@ -191,20 +167,17 @@ unsafe extern "C" fn provide(
 }
 
 pub(super) fn build(
-    owner: &CodeIndexProductionOwnerV1,
-    previous: Option<&GenerationIndex>,
-    snapshot: &mut Option<CodeSnapshotV1>,
+    plan: CodeIndexBuildPlanV1<'_>,
     prepared: &mut Roster,
     scope: &Scope,
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
-) -> Result<Option<Sealed>> {
+) -> Result<Sealed> {
     let mut slots = Sealed::empty();
     let flags = prepared.plan_storage();
+    let reuse = plan.reuses_files();
     let mut provider = Provider {
-        owner,
-        previous,
-        snapshot,
+        plan: Some(plan),
         prepared,
         scope,
         memory,
@@ -216,7 +189,7 @@ pub(super) fn build(
     let status = unsafe {
         td_assemble(
             &mut slots,
-            previous.is_some(),
+            reuse,
             flags,
             prepared.len(),
             size_of::<GenerationIndex>(),
@@ -231,8 +204,7 @@ pub(super) fn build(
         return Err(error);
     }
     match blood::checked(status)? {
-        1 => Ok(None),
-        2 if slots.index != 0 && slots.lease != 0 => Ok(Some(slots)),
+        2 if slots.index != 0 && slots.lease != 0 => Ok(slots),
         3 => Err(native_error("cannot allocate generation storage")),
         _ => Err(native_error("invalid generation assembly")),
     }

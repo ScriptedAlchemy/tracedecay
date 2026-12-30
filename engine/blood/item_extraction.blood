@@ -267,11 +267,9 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 // Visitors reset the scratch cursor freely. The document cursor always stays
 // on the current root child, including across nested declarations.
-priv fn item_document(s: ItemSink, document: u64, source: [u8], path: [u8], properties: u64,
+priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], path: [u8], properties: u64,
                       full: bool, ranges: [u64], mut metrics: [u64]) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let root = SyntaxWalkTree.current_node(document)
-    if root.id == 0 || root.tree == 0 || cpp_end(root) > source.len() { return false }
     if s.dialect == 45 && std.bytes.ends_with(path, ".mod") {
         let manifest = (path.len() == 6 && std.bytes.ends_with(path, "go.mod")) ||
                        std.bytes.ends_with(path, "/go.mod")
@@ -389,8 +387,8 @@ pub fn td_extract_document(document: u64, cursor: u64, dialect: u32, source: [u8
     let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
     provide { std.Unsafe } {
         provide { SyntaxWalkTree } {
-            let tree = SyntaxWalkTree.current_node(document).tree
-            let graph = Shared.new_mutex<ItemGraph>(item_graph(file, dialect, tree))
+            let root = SyntaxWalkTree.current_node(document)
+            let graph = Shared.new_mutex<ItemGraph>(item_graph(file, dialect, root.tree))
             provide { ItemHost, ItemOutput.Graph(source, move graph) } {
                 let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
                 let package_json = dialect == 35 && std.bytes.ends_with(path, "package.json")
@@ -401,7 +399,8 @@ pub fn td_extract_document(document: u64, cursor: u64, dialect: u32, source: [u8
                     _ => false,
                 }
                 // Reset remains authoritative even if a full walk rejects a stale tree.
-                let ok = item_document(s, document, source, path, properties, full == 1 || reset, ranges, mut metrics)
+                let ok = item_file(emit, context, root, source, file) &&
+                    item_document(s, document, root, source, path, properties, full == 1 || reset, ranges, mut metrics)
                 metrics[3] = ItemOutput.finish(ok).to_u64()
                 let status: u32 = if ok { 1 } else { 0 }
                 if reset { status | 2 } else { status }
@@ -583,9 +582,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let root = measured
     ItemOutput.reset(s.cursor, move root)
     let metrics = [0u32; 8]
-    let status = walk_complexity(s.cursor, profile, source, s.budget, mut metrics[0..7])
-    if status != 1 && status != 2 { return 0 }
-    metrics[7] = status
+    if !walk_complexity(s.cursor, profile, source, s.budget, mut metrics) { return 0 }
     if flags & IT_END_BODY != 0 {
         return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, measured],
                                name, signature, doc, suffix, metrics)

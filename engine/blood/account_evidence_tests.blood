@@ -69,15 +69,19 @@ test "accounting keeps import order within a file and rejects incomplete evidenc
     groups.insert(0, 1)
     let anchors = [Anchor { file_slot: 2, start: 0, end: 0, site_slot: 0, after_last: 0 }; 1]
     let pair = 1u64 | (1u64 << 32)
-    let span = AccountSpan { start: 2, end: 8, role: 1 }
+    let span = AccountSpan { start: 2, end: 8, kind: RELATION_CALLS }
     let none = ReportText { address: 0, length: 0 }
     let row = AccountImport { file: 2, start: 2, end: 8, target: 1, local: none }
-    for fault in 0..4 {
+    for fault in 0..5 {
         let rows = Vec.new<AccountEdge>()
         let locals = Vec.new<ReportText>()
         let pairs = [if fault == 0 { 1u64 | (2u64 << 32) } else { pair }; 1]
         assert !index_accounts(mut rows, mut locals, pairs, anchors, groups, inherited,
-            { _first, mut batch => batch[0] = span; if fault == 1 { 0 } else { 1 } },
+            { _first, mut batch =>
+                batch[0] = span
+                if fault == 4 { batch[0].kind = 0 }
+                if fault == 1 { 0 } else { 1 }
+            },
             { mut batch =>
                 batch[0] = row
                 batch[0].target = if fault == 2 { 2 } else { 1 }
@@ -142,13 +146,14 @@ test "relations skip structure and absent endpoints across batches" {
     }
     let rows = Vec.new<AccountEdge>()
     let locals = Vec.new<ReportText>()
+    let kinds = [RELATION_CALLS, RELATION_CONTAINS, RELATION_ANNOTATES, RELATION_USES, RELATION_EXTENDS]
     let batches = 0u64
     assert index_accounts(mut rows, mut locals, pairs, anchors, groups, inherited,
         { first, mut batch =>
             assert first == batches * 128
             batches += 1
             for i in 0..batch.len() {
-                batch[i] = AccountSpan { start: first + i, end: first + i + 1, role: ((first + i) % 5).to_u32() + 1 }
+                batch[i] = AccountSpan { start: first + i, end: first + i + 1, kind: kinds[(first + i) % 5] }
             }
             1
         }, { mut _batch => 0 })

@@ -4,6 +4,7 @@ namespace engine
 // rules, the merged chunk order and the operation each receipt records.
 
 extern service ReceiptProvider {
+    @indirect priv fn observe(callback: u64, context: u64, partition: u32, change: u64, current: u64) -> u32;
     @indirect priv fn compare(callback: u64, context: u64, upserted: u64, removed: u64) -> u32;
     @indirect priv fn change(callback: u64, context: u64, partition: u32, change: u64) -> u32;
     @indirect priv fn emit(callback: u64, context: u64, partition: u32, change: u64, operation: u32) -> u32;
@@ -98,6 +99,52 @@ pub fn replay_change_rows(upserts: u64, removals: u64, context: u64, compare: u6
                 { upserted, removed => ReceiptProvider.compare(compare, context, upserted, removed) },
                 { partition, at => ReceiptProvider.change(change, context, partition, at) },
                 { partition, at, operation => ReceiptProvider.emit(emit, sink, partition, at, operation) == 1 }) { 1 } else { 0 }
+        }
+    }
+}
+
+// The same ordered change stream drives publication and its proof. A corpus
+// row before the next change belongs to the complement. Partition zero lends
+// that row to the digest sink, including the trailing run after the last change.
+priv fn verify_complement(upserts: u64, removals: u64, chunks: u64,
+                          compare: (u64, u64) -> u32, change: (u32, u64) -> u32,
+                          observe: (u32, u64, u64) -> u32) -> u32 {
+    let current = 0u64
+    let refusal = 0u32
+    let complete = replay_changed_chunks(upserts, removals, compare, change, { partition, at, operation =>
+        let seen = observe(partition, at, current)
+        while seen == 2 && current < chunks {
+            if observe(0, 0, current) != 1 { seen = 0; break }
+            current += 1
+            seen = observe(partition, at, current)
+        }
+        match seen {
+            1 if operation == APPLIED_DELETE => true,
+            1 => { refusal = 2; false },
+            3 if operation == APPLIED_DELETE => { refusal = 3; false },
+            3 => { refusal = 4; false },
+            7 if operation != APPLIED_DELETE => { current += 1; true },
+            _ => false,
+        }
+    })
+    if !complete { return refusal }
+    while current < chunks {
+        if observe(0, 0, current) != 1 { return 0 }
+        current += 1
+    }
+    1
+}
+
+@export("td_verify_reused")
+pub fn verify_reused(upserts: u64, removals: u64, chunks: u64, context: u64, compare: u64,
+                     change: u64, sink: u64, observe: u64) -> u32 {
+    if context == 0 || compare == 0 || change == 0 || sink == 0 || observe == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { ReceiptProvider } {
+            verify_complement(upserts, removals, chunks,
+                { i, j => ReceiptProvider.compare(compare, context, i, j) },
+                { partition, at => ReceiptProvider.change(change, context, partition, at) },
+                { partition, at, current => ReceiptProvider.observe(observe, sink, partition, at, current) })
         }
     }
 }

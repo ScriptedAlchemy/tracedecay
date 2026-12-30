@@ -81,6 +81,22 @@ pub fn is_test_file(path: &str) -> bool {
     unsafe { td_test_file(path.as_ptr(), path.len()) }
 }
 
+/// Text lent to Blood for one synchronous call.
+#[repr(C)]
+struct ReportText {
+    address: usize,
+    length: usize,
+}
+
+impl From<&str> for ReportText {
+    fn from(text: &str) -> Self {
+        Self {
+            address: text.as_ptr() as usize,
+            length: text.len(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod is_test_file_tests {
     use super::{is_test_annotation_name, is_test_file};

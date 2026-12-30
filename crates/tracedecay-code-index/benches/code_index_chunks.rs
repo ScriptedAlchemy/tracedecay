@@ -10,10 +10,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracedecay_code_index::chunks::{CodeFileChunksV1, DeterministicCodeChunker, content_digest};
-use tracedecay_code_index::extract::{LanguageExtractor, NeverCancelled, TreeSitterExtractor};
+use tracedecay_code_index::extract::NeverCancelled;
+use tracedecay_code_index::extract::fixture::ExtractionFixture;
 use tracedecay_code_index::incremental::{GenerationChunkManifestV1, plan_chunk_increment};
 use tracedecay_code_index::intake::{BoundCodeFileV1, CodeIndexIntake, SnapshotCodeIntake};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
+use tracedecay_code_index::production::UninterruptibleCodeIndexControlV1;
 use tracedecay_code_index::projection::{expected_request_digest, project_for_publication};
 use tracedecay_domain::{
     ChangedCodeChunkSetV1, ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
@@ -544,7 +546,7 @@ fn execute_case<T>(
     let base_sources = load_base_sources(&workload.corpus.source_files)?;
     let sources = expand_sources(&base_sources, scale.factor);
     let descriptor = rust_descriptor()?;
-    let extractor = TreeSitterExtractor::new();
+    let extractor = ExtractionFixture::new().map_err(|error| error.to_string())?;
     let prior = if case == CaseName::Clean {
         None
     } else {
@@ -772,7 +774,7 @@ fn build_fresh(
     generation_id: CodeGenerationId,
     chunker_revision: ChunkerRevision,
     descriptor: &LanguageDescriptorV1,
-    extractor: &TreeSitterExtractor,
+    extractor: &ExtractionFixture,
 ) -> Result<BuiltCorpus, String> {
     let chunker = chunker(generation_id.clone(), chunker_revision)?;
     let mut artifacts = BTreeMap::new();
@@ -787,12 +789,12 @@ fn build_artifact(
     source: &WorkloadFile,
     generation_id: &CodeGenerationId,
     descriptor: &LanguageDescriptorV1,
-    extractor: &TreeSitterExtractor,
+    extractor: &ExtractionFixture,
     chunker: &DeterministicCodeChunker,
 ) -> Result<FileArtifact, String> {
     let file = bound_file(source, generation_id)?;
     let extraction = extractor
-        .extract(&file, descriptor, &NeverCancelled)
+        .parse(&file, descriptor, &UninterruptibleCodeIndexControlV1)
         .map_err(|error| format!("extract {}: {error:?}", source.logical_path))?;
     let (artifacts, _) = chunker
         .index_file_with_authority_from_extraction(&file, &extraction, descriptor, &NeverCancelled)
@@ -809,7 +811,7 @@ fn rebuild_one_file(
     generation_id: CodeGenerationId,
     chunker_revision: ChunkerRevision,
     descriptor: &LanguageDescriptorV1,
-    extractor: &TreeSitterExtractor,
+    extractor: &ExtractionFixture,
 ) -> Result<BuiltCorpus, String> {
     let mut current = carry_forward(prior, generation_id.clone(), None)?;
     let source = sources
@@ -1037,7 +1039,7 @@ fn calibrate(workload: &WorkloadManifest) -> Result<Calibration, String> {
             generation(1)?,
             chunker_revision(CHUNKER_V1)?,
             &descriptor,
-            &TreeSitterExtractor::new(),
+            &ExtractionFixture::new().map_err(|error| error.to_string())?,
         )?;
         scales.push(ScaleManifest {
             name: scale.name.clone(),

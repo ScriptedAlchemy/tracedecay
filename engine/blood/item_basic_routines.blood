@@ -43,14 +43,14 @@ priv fn basic_routine(s: ItemSink, source: [u8], lines: Vec<BasicLine>, routine:
     }
 
     let metrics = [0u32; 8]
-    metrics[7] = 1
+    metrics[ANALYSIS_SLOT] = COMPLEXITY_COMPLETE
     let remaining = s.budget
     for i in routine.body..routine.end {
-        if remaining == 0 { metrics[7] = 2; break }
+        if remaining == 0 { metrics[ANALYSIS_SLOT] = COMPLEXITY_EXHAUSTED; break }
         remaining -= 1
         if s.dialect == 41 {
             let ok = item_walk(s, lines[i].node, [], { _site, kind =>
-                if remaining == 0 { metrics[7] = 2; return false }
+                if remaining == 0 { metrics[ANALYSIS_SLOT] = COMPLEXITY_EXHAUSTED; return false }
                 remaining -= 1
                 match kind {
                     "if_statement" => { metrics[0] += 1 },
@@ -60,7 +60,7 @@ priv fn basic_routine(s: ItemSink, source: [u8], lines: Vec<BasicLine>, routine:
                 }
                 true
             })
-            if !ok && metrics[7] != 2 { return false }
+            if !ok && metrics[ANALYSIS_SLOT] != COMPLEXITY_EXHAUSTED { return false }
         } else {
             match lines[i].kind {
                 "if_statement" => { metrics[0] += 1 },

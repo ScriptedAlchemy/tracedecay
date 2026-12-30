@@ -1,16 +1,9 @@
 namespace engine
 
-// Blood owns every piece, its order, its bounded split path and its parent.
-// The host mints canonical IDs from those facts and materializes typed rows.
-extern service ChunkPlanSink {
-    @indirect priv fn check(callback: u64, context: u64) -> u32;
-    @indirect priv fn emit(callback: u64, context: u64, pieces: [ChunkPiece]) -> u32;
-}
-
 // `symbol` and `parent` are ordinals of a symbol and of a piece in the same
 // plan. Either is `u64.MAX` when absent.
-@repr(C) @derive(Copy)
-pub struct ChunkPiece {
+@derive(Copy)
+priv struct ChunkPiece {
     symbol: u64
     start: u64
     end: u64
@@ -22,20 +15,12 @@ pub struct ChunkPiece {
     split2: u32
 }
 
-@repr(C) @derive(Copy)
-pub struct ChunkPlace {
+@derive(Copy)
+priv struct ChunkPlace {
     start: u64
     end: u64
     grain: u64
     id: ReportText
-}
-
-@derive(Copy)
-priv struct OrderedChunk {
-    start: u64
-    end: u64
-    grain: u64
-    id: SourcePath
 }
 
 priv fn chunk_piece(grain: u32, symbol: u64, split: [u32], start: u64, end: u64) -> ChunkPiece {
@@ -60,7 +45,7 @@ priv fn chunk_piece(grain: u32, symbol: u64, split: [u32], start: u64, end: u64)
 // which may come later in the plan. A symbol's published span covers all of
 // its folded pieces, so symbol content and chunk text share one boundary.
 // 0 refuses input, 1 succeeds and 2 cancels.
-priv fn bind_pieces(mut pieces: [ChunkPiece], parents: [u64], mut published: [u64],
+priv fn bind_pieces(mut pieces: Vec<ChunkPiece>, parents: [u64], mut published: [u64],
                      check: () -> u32) -> u32 {
     if published.len() != parents.len() * 2 { return 0 }
     let first = Vec.filled(parents.len(), std.u64.MAX)
@@ -95,72 +80,31 @@ priv fn bind_pieces(mut pieces: [ChunkPiece], parents: [u64], mut published: [u6
     1
 }
 
-// `published` receives one (start, end) pair per symbol. 0 refuses input or
-// an emission, 1 succeeds, 2 cancels.
-@export("td_plan_chunks")
-pub fn export_chunk_plan(source: [u8], lines: [u64], spans: [u64], parents: [u64],
-                         stable_member_spans: bool, mut published: [u64],
-                         context: u64, check: u64, emit: u64) -> u32 {
-    if context == 0 || check == 0 || emit == 0 { return 0 }
-    let pieces = Vec.with_capacity<ChunkPiece>(parents.len())
-    provide { std.Unsafe } {
-        provide { ChunkPlanSink } {
-            // One symbol may split into any number of windows, so pieces are
-            // counted for cancellation as well as symbols.
-            let status = plan_chunks(source, lines, spans, parents, stable_member_spans,
-                { => ChunkPlanSink.check(check, context) },
-                { grain, symbol, split, start, end =>
-                    if pieces.len() % 64 == 0 && ChunkPlanSink.check(check, context) == 0 { return 0 }
-                    pieces.push(chunk_piece(grain, symbol, split, start, end))
-                    1
-                })
-            if status != 1 { return status }
-            let folded = fold_pieces(source, mut pieces, { => ChunkPlanSink.check(check, context) })
-            if folded != 1 { return folded }
-            let bound = bind_pieces(mut pieces, parents, mut published,
-                { => ChunkPlanSink.check(check, context) })
-            if bound != 1 { return bound }
-            ChunkPlanSink.emit(emit, context, pieces)
-        }
-    }
-}
-
 // Canonical file order is span, grain, then ID. `order[i]` names the input
 // row that belongs at `i`. 0 refuses input, 1 succeeds and 2 cancels. The
 // order is written only after the sort finishes.
 priv fn order_chunks(places: [ChunkPlace], mut order: [u64], check: () -> u32) -> u32 needs { std.Unsafe } {
     if places.len() != order.len() { return 0 }
-    let rows = Vec.with_capacity<OrderedChunk>(places.len())
+    let rows = Vec.with_capacity<SourcePath>(places.len())
     for i in 0..places.len() {
         if i % 1024 == 0 && check() == 0 { return 2 }
         let place = places[i]
         if place.id.length == 0 || !valid_report_span(place.id) { return 0 }
-        rows.push(OrderedChunk {
-            start: place.start, end: place.end, grain: place.grain,
-            id: SourcePath { address: place.id.address, length: place.id.length, input: i },
-        })
+        rows.push(SourcePath { address: place.id.address, length: place.id.length, input: i })
     }
     let refusal = Stop.Refused
     let comparisons = 0u64
-    rows.sort_by({ a, b =>
+    rows.sort_by({ left, right =>
         comparisons += 1
         if comparisons % 1024 == 0 && check() == 0 { fail refusal }
+        let a = places[left.input]
+        let b = places[right.input]
         if a.start != b.start { a.start.cmp(b.start) }
         else if a.end != b.end { a.end.cmp(b.end) }
         else if a.grain != b.grain { a.grain.cmp(b.grain) }
-        else { path_order(a.id, b.id) }
+        else { path_order(left, right) }
     }) catch { Stop.Refused => return 2 }
     if check() == 0 { return 2 }
-    for i in 0..rows.len() { order[i] = rows[i].id.input }
+    for i in 0..rows.len() { order[i] = rows[i].input }
     1
-}
-
-@export("td_order_chunks")
-pub fn td_order_chunks(places: [ChunkPlace], mut order: [u64], context: u64, check: u64) -> u32 {
-    if context == 0 || check == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { ChunkPlanSink } {
-            order_chunks(places, mut order, { => ChunkPlanSink.check(check, context) })
-        }
-    }
 }

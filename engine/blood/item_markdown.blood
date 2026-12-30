@@ -129,7 +129,7 @@ pub fn markdown(document: u64, scratch: u64, source: [u8], path: [u8], context: 
             provide { MarkdownOutput.Inline(scratch) } {
                 if !md_walk(s, document, source, file, mut doc) { return 0 }
             }
-            if !md_spans(source, mut doc) { return 0 }
+            if !md_spans(source, mut doc) || !item_file(emit, context, root, source, file) { return 0 }
             let g = item_graph(file, MD_DIALECT, root.tree)
             let e = ItemEvent { callback: emit, context, kind: IT_MODULE, flags: 0, detail: 0,
                                 count: 1, site: root, span: root }

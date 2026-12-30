@@ -271,15 +271,7 @@ impl StaticLanguageRegistry {
             }
         }
 
-        let digest = canonical_sha256(&("tracedecay.language-registry.v1", &descriptors))?;
-        let short: String = digest
-            .as_str()
-            .trim_start_matches("sha256:")
-            .chars()
-            .take(16)
-            .collect();
-        let revision = LanguageRegistryRevision::new(format!("registry.v1.{short}"))?;
-
+        let revision = descriptor_revision(&descriptors)?;
         Ok(Self {
             revision,
             descriptors,
@@ -287,6 +279,19 @@ impl StaticLanguageRegistry {
             by_extension,
         })
     }
+}
+
+pub(crate) fn descriptor_revision<T: serde::Serialize>(
+    descriptors: &[T],
+) -> Result<LanguageRegistryRevision, DomainError> {
+    let digest = canonical_sha256(&("tracedecay.language-registry.v1", descriptors))?;
+    let short: String = digest
+        .as_str()
+        .trim_start_matches("sha256:")
+        .chars()
+        .take(16)
+        .collect();
+    LanguageRegistryRevision::new(format!("registry.v1.{short}"))
 }
 
 impl LanguageRegistry for StaticLanguageRegistry {

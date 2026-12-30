@@ -65,7 +65,6 @@ pub(crate) struct PreparedFile {
     pub(crate) file: CodeSnapshotFileV1,
     pub(crate) rank: u32,
     pub(crate) captured: Option<CodeIndexCapturedFileV1>,
-    digest: ContentDigest,
     bytes: usize,
     statements: Arc<[SourceSpan]>,
 }
@@ -152,10 +151,13 @@ fn extension(path: &str) -> Option<&str> {
     Path::new(path).extension()?.to_str()
 }
 
-fn registered_language(path: &str, registry: &StaticLanguageRegistry) -> Option<LanguageId> {
+fn registered_language<'a>(
+    path: &str,
+    registry: &'a StaticLanguageRegistry,
+) -> Option<&'a LanguageId> {
     registry
         .descriptor_for_extension(&extension(path)?.to_ascii_lowercase())
-        .map(|descriptor| descriptor.language.clone())
+        .map(|descriptor| &descriptor.language)
 }
 
 /// Record a source that Blood found no language for.
@@ -180,13 +182,12 @@ fn unsupported(
             file_occurrence_id: FileOccurrenceId::new(occurrence.as_str()).map_err(native_error)?,
             logical_path: path,
             language: None,
-            content_digest: digest.clone(),
+            content_digest: digest,
             disposition,
         },
         rank,
         statements: Arc::default(),
         captured: None,
-        digest,
         bytes: source.len(),
     })
 }
@@ -212,7 +213,7 @@ fn present(
             file_occurrence_id: file_occurrence_id.clone(),
             logical_path: path,
             language: Some(language),
-            content_digest: digest.clone(),
+            content_digest: digest,
             disposition: SnapshotFileDispositionV1::Present,
         },
         rank,
@@ -221,7 +222,6 @@ fn present(
             file_occurrence_id,
             source_bytes: source.into_bytes().into(),
         }),
-        digest,
         bytes,
     })
 }

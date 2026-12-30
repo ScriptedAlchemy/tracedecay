@@ -193,29 +193,19 @@ priv fn closed_state() -> GraphState {
         member_source: 0, member_target: 0, incoming: false, dependencies: false }
 }
 
-test "walk planning separates seed totals, path targets and single seed reports" {
+test "a selection walk accepts only single-symbol reports and stops early only for a path" {
     for code in 0..8 {
-        for seeds in 0..3 {
-            let input = WalkInput { report: code.to_u32(), depth: 2, budget: 5, seeds, argument: 7,
-                incoming: true, dependencies: true }
-            let .Some(kind) = report_kind(input.report) else {
-                assert code == 5 || code == 7
-                continue
-            }
-            let single = code == 3 || code == 6
-            let .Some(q) = plan_walk(kind, input) else {
-                assert single && seeds != 1
-                continue
-            }
-            assert !single || seeds == 1
-            assert q.total == (if code == 1 || code == 2 { 7u64 } else { 0u64 })
-            assert q.stop == (if code == 4 { 7u64 } else { std.u64.MAX })
-            assert q.depth == 2 && q.budget == 5 && q.incoming && q.follow_imports
+        let step = SelectionWalk { report: code.to_u32(), seed: 2, budget: 5, argument: 7, direct: false,
+            incoming: true, dependencies: true }
+        let .Some(kind) = selection_kind(step.report) else {
+            assert code == 1 || code == 2 || code == 5 || code == 7
+            continue
         }
+        let q = selection_request(kind, step, 2)
+        assert q.total == 1
+        assert q.stop == (if code == 4 { 7u64 } else { std.u64.MAX })
+        assert q.depth == 2 && q.budget == 5 && q.incoming && q.follow_imports
     }
-    let oversized = WalkInput { report: 0, depth: 1, budget: 1, seeds: std.u64.MAX, argument: 0,
-        incoming: false, dependencies: false }
-    assert plan_walk(.Edges, oversized) is .None
 }
 
 // An empty generation never reaches a host callback.

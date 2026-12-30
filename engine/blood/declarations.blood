@@ -1,7 +1,7 @@
 namespace engine
 
 // Sort keys live only while sealing. Query rows keep the canonical symbol
-// ordinal so the provider can lend names without copying source text.
+// ordinal to address labels independently of source order.
 @repr(C) @derive(Copy)
 pub struct Declaration {
     id: u32
@@ -19,8 +19,6 @@ priv struct Positioned {
 
 extern service Declarations {
     @indirect priv fn visit(callback: u64, context: u64, phase: u32, id: u32) -> u32;
-    @indirect priv fn names(callback: u64, context: u64, mut rows: [CandidateName]) -> u32;
-    @indirect priv fn emit(callback: u64, context: u64, mut ids: [u32], total: u64) -> u32;
 }
 
 priv fn order_declarations(mut rows: [Positioned]) {
@@ -49,9 +47,9 @@ priv fn declaration_rows(files: [SealedFile], symbols: [SymbolInfo], anchor: u64
 
 @repr(C) @derive(Copy)
 pub struct QueryWindow {
+    name: ReportText
     file: u32
     line: u32
-    limit: u64
     restricted: bool
 }
 
@@ -73,74 +71,38 @@ priv fn includes(row: Declaration, query: QueryWindow, ranges: [Lines]) -> bool 
     false
 }
 
-// A symbol answers to its simple or its qualified name.
-@repr(C) @derive(Copy)
-pub struct CandidateName {
-    id: u64
-    simple: ReportText
-    qualified: ReportText
-}
-
-// Erase every ordinal whose symbol does not answer to the wanted name.
-priv fn keep_named(mut ids: [u32], wanted: ReportText, context: u64, names: u64) -> u32
-needs { std.Unsafe, Declarations } {
-    if wanted.address == 0 || ids.len() == 0 { return 1 }
-    let batch = [CandidateName { id: 0, simple: absent_text(), qualified: absent_text() }; 256]
-    if ids.len() > batch.len() { return 0 }
-    for i in 0..ids.len() { batch[i].id = ids[i].to_u64() }
-    if Declarations.names(names, context, mut batch[0..ids.len()]) != 1 { return 0 }
-    for i in 0..ids.len() {
-        if !same_build_text(batch[i].simple, wanted) && !same_build_text(batch[i].qualified, wanted) {
-            ids[i] = std.u32.MAX
-        }
-    }
-    1
-}
-
 priv struct Matches {
     ids: Vec<u32>
     total: u64
 }
 
-// The name filter erases non-matches in place. Empty batches still poll
-// cancellation. A display limit never changes the ambiguity decision.
-priv fn select_declarations(rows: [Declaration], query: QueryWindow, ranges: [Lines],
-                            names: (mut [u32]) -> u32) -> Option<Matches> {
+// Count every match even when the prefix is full. A display limit must
+// never turn an ambiguous name into a unique graph seed.
+priv fn select_declarations(rows: [Declaration], labels: [SymbolLabel], query: QueryWindow,
+                            ranges: [Lines], limit: u64, check: () -> u32) -> Option<Matches>
+needs { std.Unsafe } {
     let ids = Vec.new<u32>()
     let total = 0u64
-    let batch = [0u32; 256]
-    let start = 0u64
-    while start < rows.len() {
-        let end = std.num.min(start + 256, rows.len())
-        let count = 0u64
-        for i in start..end {
-            if includes(rows[i], query, ranges) {
-                batch[count] = rows[i].id
-                count += 1
-            }
-        }
-        if names(mut batch[0..count]) != 1 { return .None }
-        for i in 0..count {
-            if batch[i] == std.u32.MAX { continue }
-            if total < query.limit { ids.push(batch[i]) }
-            total += 1
-        }
-        start = end
+    for i in 0..rows.len() {
+        if i % 256 == 0 && check() != 1 { return .None }
+        let row = rows[i]
+        if !includes(row, query, ranges) { continue }
+        let label = labels[row.id.to_u64()]
+        if query.name.address != 0 && !same_build_text(label.simple, query.name)
+            && !same_build_text(label.qualified, query.name) { continue }
+        if total < limit { ids.push(row.id) }
+        total += 1
     }
     .Some(Matches { ids: move ids, total })
 }
 
-@export("td_candidates")
-pub fn candidates(rows: [Declaration], query: QueryWindow, ranges: [Lines], name: ReportText,
-                  control: u64, check: u64, context: u64, names: u64, emit: u64) -> u32 {
-    provide { std.Unsafe } {
-        provide { Declarations, Graph } {
-            let .Some(found) = select_declarations(rows, query, ranges, { mut ids =>
-                if Graph.check(check, control) == 0 { 0 } else { keep_named(mut ids, name, context, names) }
-            }) else { return 0 }
-            Declarations.emit(emit, context, mut found.ids, found.total)
-        }
+priv fn seed_keys(seeds: [u32], check: () -> u32) -> Option<Vec<u64>> {
+    let keys = Vec.with_capacity<u64>(seeds.len())
+    for i in 0..seeds.len() {
+        if i % 1024 == 0 && check() == 0 { return .None }
+        keys.push(seeds[i].to_u64() * 2)
     }
+    .Some(move keys)
 }
 
 // Reuse the declaration prefix as a stable list of admitted groups. Keep
