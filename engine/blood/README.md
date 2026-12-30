@@ -172,7 +172,11 @@ targets. Syntax-exact edges bypass the masks.
 
 [Cross-file selection](cross_selection.blood) follows explicit Rust imports,
 enclosing globs and qualified paths. It handles cfg variants and shares
-[method identity rules](rust_methods.blood) with same-file resolution.
+[method identity rules](rust_methods.blood) with same-file resolution. It reads
+imports, references and names in the stored files. Its [index](cross_index.blood)
+adds one fixed-size row per symbol, the files that declare each name and the
+[source roots](cross_roots.blood) that Cargo manifests and entry points imply.
+Blood admits the size of the index before building it.
 [Module resolution](module_resolution.blood) uses project paths and package
 evidence for Python, Java, Go and Ruby.
 
