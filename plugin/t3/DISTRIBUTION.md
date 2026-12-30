@@ -131,7 +131,7 @@ For example, on a Linux x64 runner with glibc use the following commands.
 
 ```sh
 export TARGET=linux-x64-glibc
-bazel build //crates/tracedecay-engine-node:addon
+bazel build //engine/node:addon
 export TD_BUILD_DIST="$OUT/build"
 node plugin/t3/build.mjs "$T3_ROOT" --engine --target "$TARGET" --dist "$TD_BUILD_DIST"
 node plugin/t3/package.mjs "$T3_ROOT" "$OUT/release" --dist "$TD_BUILD_DIST" --target "$TARGET"
@@ -139,7 +139,7 @@ pnpm exec rstest run --root plugin/t3 test/release/distribution.test.ts test/rel
 ```
 
 On a Windows x64 runner with MSVC, use `bazel build --config=ci-windows
-//crates/tracedecay-engine-node:addon` and set the target to `win32-x64`.
+//engine/node:addon` and set the target to `win32-x64`.
 Keep the directory containing Git for Windows on the execution host's PATH.
 
 The build loads the actual addon and checks the worker contract. For a trusted

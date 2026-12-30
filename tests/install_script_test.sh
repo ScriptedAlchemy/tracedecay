@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALLER="$ROOT/install.sh"
 ENTRY=plugin/t3/standalone.mjs
-ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+ADDON=bazel-bin/engine/node/tracedecay_engine_node.node
 
 bash -n "$INSTALLER"
 

@@ -12,7 +12,7 @@ test -f plugin/t3/build.mjs || { echo 'Run inside TraceDecay.' >&2; exit 2; }
 doctor() {
   source_head=$(git rev-parse HEAD)
   echo "TraceDecay $source_head"
-  git status --short -- dashboard plugin/t3 crates/tracedecay-engine-node
+  git status --short -- dashboard plugin/t3 engine
   local pin
   host=$(git -C "$T3_ROOT" rev-parse HEAD)
   pin=$(awk '$1=="T3_PIN_SHA:" {print $2; exit}' .github/workflows/td-remote-t3-bazel.yml)
@@ -35,7 +35,7 @@ if (linked !== realpathSync(join(root, 'packages/plugin-api')))
   throw Error('Plugin dependencies belong to another T3 checkout. Check the build pairing.');
 const dist = process.env.TD_BUILD_DIST;
 for (const file of dist ? ['native-build.json','node/mf-manifest.json','web/mf-manifest.json'].map(f => join(dist,f))
-  : ['bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node']) {
+  : ['bazel-bin/engine/node/tracedecay_engine_node.node']) {
   accessSync(file, constants.R_OK);
   console.log(realpathSync(file));
 }

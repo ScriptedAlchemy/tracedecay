@@ -372,9 +372,9 @@ jobs:
       - name: Validate engine benchmark inputs on Linux
         if: matrix.shard != 'workspace' && inputs.benchmarks
         run: |
-          bazel build --config=ci //crates/tracedecay-engine-node:addon
-          TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
-            node crates/tracedecay-engine-node/tests/support/index-benchmark.cjs
+          bazel build --config=ci //engine/node:addon
+          TRACEDECAY_ENGINE_ADDON=bazel-bin/engine/node/tracedecay_engine_node.node \
+            node engine/node/tests/support/index-benchmark.cjs
 
       - name: Upload failed test diagnostics
         if: failure()

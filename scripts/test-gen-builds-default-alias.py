@@ -19,7 +19,7 @@ from python.runfiles import runfiles
 
 
 SCRIPT = Path(__file__).resolve().parent / "bazel" / "gen_builds.py"
-ENGINE = "tracedecay-engine-node"
+MEMBER = "tracedecay-code-extraction"
 
 
 def load_gen_builds():
@@ -34,9 +34,9 @@ def member_row(name, features="", root="/workspace"):
     return f"{name} v0.1.0 ({root}/crates/{name})|{features}"
 
 
-def production_rows(root="/workspace"):
-    """The engine's resolved production closure."""
-    return [member_row(ENGINE, root=root)]
+def member_rows(root="/workspace"):
+    """The library member's resolved closure."""
+    return [member_row(MEMBER, root=root)]
 
 
 def write_workspace(root):
@@ -48,39 +48,37 @@ def write_workspace(root):
         path.write_text("# handwritten\n")
 
 
-def engine_package(root):
-    """The Node engine member as `cargo metadata` reports it: one cdylib."""
-    directory = root / "crates" / ENGINE
+def member_package(root):
+    """A library member as `cargo metadata` reports it."""
+    directory = root / "crates" / MEMBER
     (directory / "src").mkdir(parents=True)
     (directory / "src/lib.rs").write_text("pub fn present() {}\n")
     (directory / "Cargo.toml").write_text(
-        f'[package]\nname = "{ENGINE}"\nversion = "0.1.0"\n'
+        f'[package]\nname = "{MEMBER}"\nversion = "0.1.0"\n'
     )
     return {
-        "name": ENGINE, "version": "0.1.0", "edition": "2024",
+        "name": MEMBER, "version": "0.1.0", "edition": "2024",
         "manifest_path": str(directory / "Cargo.toml"),
         "dependencies": [], "features": {},
         "targets": [{
-            "name": ENGINE, "kind": ["cdylib"], "crate_types": ["cdylib"],
+            "name": MEMBER, "kind": ["lib"], "crate_types": ["lib"],
             "edition": "2024", "test": False, "src_path": str(directory / "src/lib.rs"),
         }],
     }
 
 
-class ProductionFeatureResolutionTests(unittest.TestCase):
-    PRODUCTION = "\n".join(production_rows())
-
+class FeatureResolutionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.gen = load_gen_builds()
 
-    def resolve(self, output, package=ENGINE, edges="normal,build", features=()):
+    def resolve(self, output, package=MEMBER, edges="normal,build", features=()):
         query = mock.Mock(spec=self.gen.CargoQuery)
         query.run.return_value = output
         return self.gen.feature_map(query, package, edges, features)
 
     def test_clean_graph_projects_members_and_unions_repeated_rows(self) -> None:
         output = "\n".join([
-            member_row(ENGINE),
+            member_row(MEMBER),
             member_row("tracedecay-code-extraction", "lite"),
             "serde v1.0.0|default,derive",
             "syn v2.0.0 (registry `alternate`)|full",
@@ -96,33 +94,13 @@ class ProductionFeatureResolutionTests(unittest.TestCase):
             "",
         ])
         self.assertEqual(self.resolve(output), {
-            ENGINE: set(),
+            MEMBER: set(),
             "tracedecay-code-extraction": {"lite", "medium", "full"},
             "tracedecay-macros": {"expand"},
             "tracedecay-empty": set(),
         })
 
-    def test_production_rejects_transport_including_external_repeated_rows(self) -> None:
-        packages = [
-            "member v0.1.0 (/workspace/crates/member)",
-            "registry-dep v1.0.0",
-            "alt-dep v1.0.0 (registry `alternate`)",
-            "git-dep v1.0.0 (https://example.invalid/dependency?branch=main#01234567)",
-            "path-dep v1.0.0 (/vendor/path-dep)",
-            "derive-dep v1.0.0 (proc-macro)",
-            "alt-derive v1.0.0 (proc-macro) (registry `alternate`)",
-            "git-derive v1.0.0 (proc-macro) (https://example.invalid/derive#01234567)",
-            "path-derive v1.0.0 (proc-macro) (/vendor/path-derive)",
-        ]
-        for package in packages:
-            with self.subTest(package=package):
-                output = f"{self.PRODUCTION}\n{package}|std\n{package}|std,test-transport (*)\n"
-                with self.assertRaises(ValueError) as raised:
-                    self.resolve(output)
-                self.assertIn("test-transport", str(raised.exception))
-                self.assertIn(package, str(raised.exception))
-
-    def test_dev_and_explicit_test_contexts_keep_transport_features(self) -> None:
+    def test_every_context_keeps_transport_features(self) -> None:
         runtime = "tracedecay-rusqlite-runtime"
         output = "\n".join([
             member_row(runtime, "test-transport"),
@@ -136,6 +114,7 @@ class ProductionFeatureResolutionTests(unittest.TestCase):
             (runtime, "normal,build,dev", ()),
             (runtime, "normal,build", ("test-transport",)),
             ("member", "normal,build", ()),
+            (MEMBER, "normal,build", ()),
         ]
         for context in contexts:
             with self.subTest(context=context):
@@ -143,38 +122,6 @@ class ProductionFeatureResolutionTests(unittest.TestCase):
                     runtime: {"test-transport"},
                     "member": {"test-transport"},
                 })
-        with self.assertRaisesRegex(ValueError, "test-transport"):
-            self.resolve(f"{self.PRODUCTION}\n{output}")
-
-    def test_nonrepeated_external_transport_is_rejected(self) -> None:
-        with self.assertRaises(ValueError):
-            self.resolve(f"{self.PRODUCTION}\nexternal v1.0.0|test-transport\n")
-
-    def test_production_rejects_daemon_members_but_not_foreign_crates(self) -> None:
-        daemon = member_row("tracedecay-daemon-service")
-        with self.assertRaisesRegex(ValueError, "daemon member"):
-            self.resolve(f"{self.PRODUCTION}\n{daemon}\n")
-        self.assertNotIn(
-            "daemonize", self.resolve(f"{self.PRODUCTION}\ndaemonize v0.5.0|\n"),
-        )
-        # Dev contexts may still resolve daemon members.
-        self.assertIn(
-            "tracedecay-daemon-service",
-            self.resolve(f"{daemon}\n", "tracedecay-daemon-service"),
-        )
-
-    def test_other_contexts_do_not_need_the_engine_root(self) -> None:
-        output = member_row("tracedecay-code-extraction", "lite") + "\n"
-        for context in (
-            ("tracedecay-code-extraction", "normal,build", ()),
-            ("tracedecay-code-extraction", "normal,build,dev", ()),
-            (ENGINE, "normal,build,dev", ()),
-            (None, "normal,build,dev", ("tracedecay-code-extraction/test-helpers",)),
-        ):
-            with self.subTest(context=context):
-                self.assertEqual(
-                    self.resolve(output, *context), {"tracedecay-code-extraction": {"lite"}},
-                )
 
     def test_lean_context_preserves_empty_features_and_locked_request(self) -> None:
         output = member_row("tracedecay-code-extraction") + "\n"
@@ -188,18 +135,7 @@ class ProductionFeatureResolutionTests(unittest.TestCase):
         self.assertIn("--no-default-features", command)
         self.assertNotIn("--features", command)
 
-    def test_missing_production_root_is_rejected(self) -> None:
-        for output in (
-            "", "\n\n", "serde v1.0.0|default\n",
-            member_row("member") + "\n",
-            *(row + "\n" for row in production_rows()[1:]),
-            f"{ENGINE} v0.1.0|\n",
-            f"{ENGINE} v0.1.0 (https://example.invalid/crates/{ENGINE}#01234567)|\n",
-        ):
-            with self.subTest(output=output), self.assertRaises(ValueError):
-                self.resolve(output)
-
-    def test_malformed_external_rows_after_valid_root_are_rejected(self) -> None:
+    def test_malformed_external_rows_after_a_member_are_rejected(self) -> None:
         for row in (
             "not a package row",
             "external v1.0.0",
@@ -215,7 +151,7 @@ class ProductionFeatureResolutionTests(unittest.TestCase):
             "external v1.0.0|std (*) (*)",
         ):
             with self.subTest(row=row), self.assertRaises(ValueError):
-                self.resolve(f"{self.PRODUCTION}\n{row}\n")
+                self.resolve(f"{member_row(MEMBER)}\n{row}\n")
 
     def test_native_paths_and_parentheses_remain_member_paths(self) -> None:
         for path in (
@@ -295,17 +231,17 @@ class TestFeatureSelectionTests(unittest.TestCase):
         )
 
 
-class ProductionDeclarationTests(unittest.TestCase):
+class DeclarationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.gen = load_gen_builds()
 
     def test_invalid_declarations_fail_before_resolution_in_both_cli_modes(self) -> None:
         binary = {"name": "tool", "kind": ["bin"]}
+        addon = {"name": "addon", "kind": ["cdylib"]}
         declarations = [
-            [],
-            [{"name": "other"}],
-            [{"name": ENGINE, "targets": [binary]}],
-            [{"name": ENGINE}, {"name": "other", "targets": [binary]}],
+            [{"name": MEMBER, "targets": [binary]}],
+            [{"name": MEMBER}, {"name": "other", "targets": [binary]}],
+            [{"name": MEMBER, "targets": [addon]}],
         ]
         for arguments in ([], ["--check"]):
             for declaration in declarations:
@@ -321,17 +257,17 @@ class ProductionDeclarationTests(unittest.TestCase):
                     self.assertEqual(command[0], "metadata")
                     self.assertIn("--locked", command)
 
-    def test_valid_declaration_reaches_graph_policy_before_any_output_write(self) -> None:
+    def test_valid_declaration_reaches_resolution_before_any_output_write(self) -> None:
         for arguments in ([], ["--check"]):
             with self.subTest(arguments=arguments), tempfile.TemporaryDirectory() as scratch:
                 root = Path(scratch).resolve()
-                product = root / "crates" / ENGINE
+                product = root / "crates" / MEMBER
                 product.mkdir(parents=True)
                 build = product / "BUILD.bazel"
                 build.write_text("existing output\n", encoding="utf-8")
                 (root / "Cargo.toml").write_text("[profile.dev]\n", encoding="utf-8")
                 metadata = json.dumps({"packages": [{
-                    "name": ENGINE,
+                    "name": MEMBER,
                     "manifest_path": str(product / "Cargo.toml"),
                     "dependencies": [],
                     "features": {},
@@ -343,10 +279,7 @@ class ProductionDeclarationTests(unittest.TestCase):
                     if command[0] == "metadata":
                         return metadata
                     self.assertEqual(command[0], "tree")
-                    return (
-                        member_row(ENGINE, root=root) + "\n"
-                        "external v1.0.0 (proc-macro)|test-transport (*)\n"
-                    )
+                    return member_row(MEMBER, root=root) + "\nexternal v1.0.0|std,,derive\n"
 
                 query = mock.Mock(spec=self.gen.CargoQuery, workspace=root)
                 query.run.side_effect = cargo_output
@@ -354,7 +287,7 @@ class ProductionDeclarationTests(unittest.TestCase):
                         mock.patch.object(sys, "argv", [str(SCRIPT), *arguments]):
                     with self.assertRaises(ValueError) as raised:
                         self.gen.main()
-                self.assertIn("test-transport", str(raised.exception))
+                self.assertIn("invalid feature list", str(raised.exception))
                 self.assertEqual(build.read_text(encoding="utf-8"), "existing output\n")
                 self.assertEqual(set(root.rglob("BUILD.bazel")), {build})
 
@@ -393,7 +326,6 @@ class BuildScriptFeatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
             write_workspace(root)
-            engine = engine_package(root)
             subject = root / "crates/subject"
             subject.mkdir(parents=True)
             (subject / "Cargo.toml").write_text(
@@ -432,17 +364,13 @@ class BuildScriptFeatureTests(unittest.TestCase):
 
             def cargo_output(command):
                 if command[0] == "metadata":
-                    return json.dumps({"packages": [engine, package]})
+                    return json.dumps({"packages": [package]})
                 self.assertEqual(command[0], "tree")
-                rows = production_rows(root)
-                production = "-p" in command and command[command.index("-p") + 1] == ENGINE
-                if not production:
-                    features = set() if "--no-default-features" in command else set(default_features)
-                    if "--features" in command:
-                        requested = command[command.index("--features") + 1].split(",")
-                        features.update(feature.rsplit("/", 1)[-1] for feature in requested)
-                    rows.append(member_row("subject", ",".join(sorted(features)), root))
-                return "\n".join(rows) + "\n"
+                features = set() if "--no-default-features" in command else set(default_features)
+                if "--features" in command:
+                    requested = command[command.index("--features") + 1].split(",")
+                    features.update(feature.rsplit("/", 1)[-1] for feature in requested)
+                return member_row("subject", ",".join(sorted(features)), root) + "\n"
 
             query.run.side_effect = cargo_output
             with mock.patch.object(gen.CargoQuery, "from_bazel", return_value=query), \
@@ -493,12 +421,6 @@ class BuildScriptFeatureTests(unittest.TestCase):
                 with self.subTest(target=name):
                     self.assertEqual(len(script_labels), 1)
                     self.assertEqual(scripts[script_labels[0]], set(ast.literal_eval(attrs["crate_features"])))
-
-            # The engine is a cdylib: Bazel links it and publishes the `.node` addon.
-            engine_rules = rules_of(root / "crates" / ENGINE / "BUILD.bazel")
-            self.assertEqual(engine_rules[ENGINE][0], "rust_shared_library")
-            self.assertEqual(engine_rules["addon"][0], "genrule")
-            self.assertNotIn("unit_test", engine_rules)
 
 
 class CargoAcquisitionTests(unittest.TestCase):
@@ -701,8 +623,8 @@ class SharedPackageOwnershipTests(unittest.TestCase):
             root = parent / "workspace"
             root.mkdir()
             write_workspace(root)
-            package = engine_package(root)
-            product = root / "crates" / ENGINE
+            package = member_package(root)
+            product = root / "crates" / MEMBER
 
             foreign = parent / "other-checkout"
             foreign.mkdir()
@@ -731,7 +653,7 @@ class SharedPackageOwnershipTests(unittest.TestCase):
                 if command[0] == "metadata":
                     return json.dumps({"packages": [package]})
                 self.assertEqual(command[0], "tree")
-                return "\n".join(production_rows(root)) + "\n"
+                return "\n".join(member_rows(root)) + "\n"
 
             query.run.side_effect = cargo_output
             with mock.patch.object(gen.CargoQuery, "from_bazel", return_value=query), \

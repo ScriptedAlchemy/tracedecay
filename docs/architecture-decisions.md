@@ -7,7 +7,7 @@ physical Git checkout and uses files selected by the operator. T3 supplies
 project scope, storage, conversation evidence and tasks. Neither host starts
 a TraceDecay daemon. A standalone session cannot inherit T3 permissions.
 
-The [native engine](../crates/tracedecay-engine-node/README.md) indexes supplied
+The [native engine](../engine/node/README.md) indexes supplied
 source and returns code evidence. The host owns durable decisions and message
 history, so rebuilding an index cannot erase them. The retired Rust
 application’s files [stay in place](USER-GUIDE.md#upgrade-from-the-rust-application).

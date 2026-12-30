@@ -84,12 +84,12 @@ runs:
           ci | ci-windows) flags=(--config="$PROFILE") ;;
           *) echo "Unknown engine profile: $PROFILE" >&2; exit 1 ;;
         esac
-        bazel build "${flags[@]}" --jobs="$BAZEL_JOBS" //crates/tracedecay-engine-node:addon
+        bazel build "${flags[@]}" --jobs="$BAZEL_JOBS" //engine/node:addon
         bin=$(bazel info "${flags[@]}" bazel-bin | tr -d '\r')
         if [[ "$PROFILE" == dist ]]; then [[ "$bin" == *-opt[/\\]bin ]]; fi
         if [[ "$RUNNER_OS" == Windows ]]; then bin=$(cygpath -m "$bin"); fi
         mkdir -p "$RUNNER_TEMP/tracedecay-engine"
-        cp -L "$bin/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$RUNNER_TEMP/tracedecay-engine/"
+        cp -L "$bin/engine/node/tracedecay_engine_node.node" "$RUNNER_TEMP/tracedecay-engine/"
         git rev-parse HEAD > "$RUNNER_TEMP/tracedecay-engine/compiled-from"
 
     - name: Report the engine

@@ -11,9 +11,9 @@ the static library. Build with Clang 16 or newer on Apple silicon macOS or Linux
 
 ```sh
 bazel build //engine/blood:archive
-bazel build //crates/tracedecay-engine-node:addon
-TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
-  node --test crates/tracedecay-engine-node/tests/*.cjs
+bazel build //engine/node:addon
+TRACEDECAY_ENGINE_ADDON=bazel-bin/engine/node/tracedecay_engine_node.node \
+  node --test engine/node/tests/*.cjs
 ```
 
 On Windows x64 the archive target uses Blood's library-mode LLVM IR because
@@ -33,8 +33,8 @@ uses Node's default pool, matching the T3 reader benchmark. A large inherited
 
 ```sh
 env -u UV_THREADPOOL_SIZE \
-  TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
-  node crates/tracedecay-engine-node/tests/support/generation-benchmark.cjs
+  TRACEDECAY_ENGINE_ADDON=bazel-bin/engine/node/tracedecay_engine_node.node \
+  node engine/node/tests/support/generation-benchmark.cjs
 ```
 
 Each fresh engine indexes 96 TypeScript files, resolves imports and finds

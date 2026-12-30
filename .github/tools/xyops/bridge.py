@@ -68,7 +68,6 @@ REPOSITORIES = {
                     ".release-please-manifest.json",
                     ".github/actions/setup-bazel/**",
                     ".github/actions/setup-pnpm/**",
-                    "crates/tracedecay-engine-node/**",
                     "engine/**",
                     "crates/tracedecay-code-extraction/**",
                     "dashboard/src/workspaces/agents/**",

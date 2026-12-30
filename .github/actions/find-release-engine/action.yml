@@ -1,6 +1,6 @@
 name: Find a release's engine and component list
 description: >
-  Looks for the engine and the list of its Rust components that an earlier run
+  Looks for the engine and the list of its components that an earlier run
   made from the same inputs. A release that finds both needs no Bazel, which
   otherwise downloads every toolchain and crate again just to list them.
   Reads build-engine from the release source, like the build does.

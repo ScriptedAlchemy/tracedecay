@@ -23,7 +23,7 @@ PACKAGE_NAME = "@tracedecay/standalone"
 PACKAGE_ROOT = "package"
 MCPB_ROOT = "server"
 ENTRY = "plugin/t3/standalone.mjs"
-ADDON = "bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node"
+ADDON = "bazel-bin/engine/node/tracedecay_engine_node.node"
 MCP_TOOLS = (
     "tracedecay_code_source",
     "tracedecay_file_impact",

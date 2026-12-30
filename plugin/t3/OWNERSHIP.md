@@ -20,7 +20,7 @@ entry point to its tests.
 | Generation | Recheck the selected source and permission before dispatch. Preserve uncertainty after a possible send. | Standalone holds a lease in the automation database. T3 uses its task and generation services. |
 | Clients | The CLI, MCP, LSP, SDK and local dashboard route requests through the application. | The standalone dashboard opens a private loopback listener only on request. T3 supplies its own UI and transport. |
 
-The [Node-API addon](../../crates/tracedecay-engine-node) links the [Blood engine](../../engine/blood/README.md) and Rust providers.
+The [Node-API addon](../../engine/node) links the [Blood engine](../../engine/blood/README.md).
 Both hosts use an Effect scope per reader. The scope admits one read at a
 time and retains at most two physical checkout generations. Git has a bounded
 subprocess timeout and retries a failed spawn once on resource exhaustion.
@@ -45,16 +45,16 @@ settle before the next read or before closing its engine. Each host chooses its 
 generation bindings. A standalone invocation cannot discover or inherit a
 T3 grant.
 
-## Retained Rust workloads
+## Native workloads
 
 | Work | Production caller | Reproducible evidence |
 | --- | --- | --- |
-| Parse supplied sources and publish a sealed generation | The shared reader sends changed source bodies and unchanged digests to `indexRetained`. Blood schedules the Rust index provider and publishes the resulting generation. It preserves the active generation until the replacement has passed validation, selector construction and memory admission. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) extracts symbols across three grammar tiers, compares a retained update with a full rebuild, and reads the incumbent after a failed or cancelled update. |
+| Parse supplied sources and publish a sealed generation | The shared reader sends changed source bodies and unchanged digests to `indexRetained`. Blood indexes them and publishes the resulting generation. It preserves the active generation until the replacement has passed validation, selector construction and memory admission. | [Addon conformance](../../engine/node/tests/conformance.cjs) extracts symbols across three grammar tiers, compares a retained update with a full rebuild, and reads the incumbent after a failed or cancelled update. |
 | Join graph edges and select bounded rows | File impact and the project reader share one native selector and one breadth-first walk. The reader asks the addon for status, symbols, callers, callees, references, impact, reaching tests, affected declarations or a call path from the retained generation. | [Native selector tests](test/code/nativeSelector.test.ts) use a 64-file, 498-node fixture. A caller query transfers two files, two symbols and one edge. Status transfers no graph rows. Repeated reads reuse the generation, and an equal-length edit sends one source body and 63 digests. [Graph selection tests](test/code/graphSelection.test.ts) check that these traversals copy no graph, that overlapping routes share edges, and that file impact and project queries name the same reaching tests. |
-| Name the declarations in candidate files | When a query needs names to choose its sample, [the reader](engine.mjs) sends bounded source batches to `declarationNames`. It uses the index's own extractors, so discovery and indexing cannot disagree about a declaration. It leaves the sealed graph alone. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) checks discovery beside a sealed graph, its limits and its cancellation. |
+| Name the declarations in candidate files | When a query needs names to choose its sample, [the reader](engine.mjs) sends bounded source batches to `declarationNames`. It uses the index's own extractors, so discovery and indexing cannot disagree about a declaration. It leaves the sealed graph alone. | [Addon conformance](../../engine/node/tests/conformance.cjs) checks discovery beside a sealed graph, its limits and its cancellation. |
 | Supply syntax for a file's rooms | Opening a file in Bramblewick reads `syntax` for the indexed file. The rows come from the parser that located its declarations. JavaScript matches the source digest, then arranges the operations. | [Interior tests](test/village/interiors.test.ts) |
-| Stop native work | Effect owns the decision to cancel. Interrupting a read calls `cancel()`, waits for the job to settle, then closes the engine. Rust provides the checkpoints and 30-second work budget. Blood commits only after a successful completion claim within that budget. Only the running job can stop its own parser safely. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) cancels indexing and discovery. [Portable cancellation](test/release/portableCancellation.test.ts) interrupts T3 and the CLI while Git lists the checkout, before native work starts, then queries both again. |
-| Score project-memory candidates | [Decision search](src/decisionSearch.ts) selects candidates in Effect and sends batches of up to 32 to `rankBatch`. The addon computes MAP-C scores off the event loop and opens no store. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) checks the score components, bounded admission, cancellation and event-loop progress during a full batch. |
+| Stop native work | Effect owns the decision to cancel. Interrupting a read calls `cancel()`, waits for the job to settle, then closes the engine. Blood provides the checkpoints and 30-second work budget. Blood commits only after a successful completion claim within that budget. Only the running job can stop its own parser safely. | [Addon conformance](../../engine/node/tests/conformance.cjs) cancels indexing and discovery. [Portable cancellation](test/release/portableCancellation.test.ts) interrupts T3 and the CLI while Git lists the checkout, before native work starts, then queries both again. |
+| Score project-memory candidates | [Decision search](src/decisionSearch.ts) selects candidates in Effect and sends batches of up to 32 to `rankBatch`. The addon computes MAP-C scores off the event loop and opens no store. | [Addon conformance](../../engine/node/tests/conformance.cjs) checks the score components, bounded admission, cancellation and event-loop progress during a full batch. |
 
 The hosted addon receives saved source bytes through T3's checkout reader.
 Git supplies listings and stored objects. For standalone reads, the reader
@@ -63,7 +63,7 @@ code search scores symbol names in JavaScript. Search, file dependencies and
 unused-code hints still send facts to JavaScript, which ranks or lists them
 without following edges. World maps also read facts for display.
 
-[The native walk](../../crates/tracedecay-engine-node/src/traversal.rs) decides
+[The native walk](../../engine/blood/traversal.blood) decides
 which evidence can be followed. It admits edges resolved by syntax, by name or
 by a compiler. Reaching tests, callers, callees and paths follow only calls.
 Impact also follows other dependencies and imports. An import, a type mention
@@ -78,7 +78,7 @@ to display possible receivers beside the verified edges.
 The operation counts above establish how much data crosses the addon boundary.
 Comparative end-to-end timings for native ranking and graph joins remain open.
 
-Build `//crates/tracedecay-engine-node:addon` with Bazel through `scripts/dev`.
+Build `//engine/node:addon` with Bazel through `scripts/dev`.
 Set `TRACEDECAY_ENGINE_ADDON` to the built file and run the conformance and
 native selector tests with Rstest in the same guest. The
 [portable lifecycle tests](test/workers/workerLifecycleNative.test.ts) bundle the

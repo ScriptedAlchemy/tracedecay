@@ -238,9 +238,9 @@ standalone() {
   if [[ $profile == dist ]]; then
     mode+=(--config=dist)
   fi
-  build build "${mode[@]}" //crates/tracedecay-engine-node:addon
+  build build "${mode[@]}" //engine/node:addon
   bin=$(build info "${mode[@]}" bazel-bin)
-  addon=$bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+  addon=$bin/engine/node/tracedecay_engine_node.node
   checksum=$(sha256sum "$addon" | cut -d ' ' -f1)
   mkdir -p "$output"
   pack=$output/package
@@ -256,9 +256,9 @@ standalone() {
 }
 
 index_benchmark() {
-  build build //crates/tracedecay-engine-node:addon
-  TRACEDECAY_ENGINE_ADDON=$(build info bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node \
-    node crates/tracedecay-engine-node/tests/support/index-benchmark.cjs
+  build build //engine/node:addon
+  TRACEDECAY_ENGINE_ADDON=$(build info bazel-bin)/engine/node/tracedecay_engine_node.node \
+    node engine/node/tests/support/index-benchmark.cjs
 }
 
 stock_hosts() {

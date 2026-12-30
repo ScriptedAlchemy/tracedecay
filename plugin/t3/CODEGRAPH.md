@@ -15,12 +15,12 @@ or the native job settles. Otherwise a retry could race a previous index build.
 The [Git service](src/core/git.mjs) retries a failed spawn once on `EAGAIN`.
 
 The reader chooses the source sample and verifies it before publishing.
-The [native engine](../../crates/tracedecay-engine-node/README.md#shared-checkout-reads)
+The [native engine](../../engine/node/README.md#shared-checkout-reads)
 keeps parsed files and joins calls in memory. In the
 [64-file selector test](test/code/nativeSelector.test.ts), five more caller
 queries interleaved with five outlines required no rebuild. Each caller query
 brought back two symbols and one relation from a graph of 498 nodes.
-[Memory ranking](../../crates/tracedecay-engine-node/README.md#project-memory)
+[Memory ranking](../../engine/node/README.md#project-memory)
 runs on the Node worker pool so a batch can score while the event loop
 continues serving requests.
 
@@ -441,7 +441,7 @@ and another leaves out for a weaker one. The last reader is the one to compare w
 
 ```sh
 node plugin/t3/test/searchSpeed.mjs /path/to/large/checkout \
-  new=plugin/t3=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
+  new=plugin/t3=bazel-bin/engine/node/tracedecay_engine_node.node \
   master=/path/to/master/plugin/t3=/path/to/master/addon.node
 ```
 

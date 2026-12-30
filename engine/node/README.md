@@ -1,16 +1,16 @@
 # In-process Node code engine
 
-The addon links the [Blood engine](../../engine/blood/README.md). Build and run its conformance test from the TraceDecay root.
+The addon links the C host in this directory with the [Blood engine](../blood/README.md). Build it and run its tests from the TraceDecay root.
 
 ```sh
-bazel build //crates/tracedecay-engine-node:addon
-TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node node --test crates/tracedecay-engine-node/tests/*.cjs
+bazel build //engine/node:addon
+TRACEDECAY_ENGINE_ADDON=bazel-bin/engine/node/tracedecay_engine_node.node node --test engine/node/tests/*.cjs
 ```
 
 Load the built `.node` file with `require` or `createRequire`. Each engine owns one project and worktree scope.
 
 ```js
-const { CodeEngine } = require('./bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
+const { CodeEngine } = require('./bazel-bin/engine/node/tracedecay_engine_node.node');
 const engine = new CodeEngine('example.project', 'example.worktree');
 
 async function run() {

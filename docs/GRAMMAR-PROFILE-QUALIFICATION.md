@@ -8,9 +8,9 @@ run its tests.
 
 ```sh
 bazel test //crates/tracedecay-code-extraction/... --test_output=errors
-bazel build //crates/tracedecay-engine-node:addon
-TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
-  node --test crates/tracedecay-engine-node/tests/*.cjs
+bazel build //engine/node:addon
+TRACEDECAY_ENGINE_ADDON=bazel-bin/engine/node/tracedecay_engine_node.node \
+  node --test engine/node/tests/*.cjs
 ```
 
 For a release, exercise the installed application on each advertised

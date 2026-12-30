@@ -13,7 +13,6 @@ on:
       - ".release-please-manifest.json"
       - ".github/actions/setup-bazel/**"
       - ".github/actions/setup-pnpm/**"
-      - "crates/tracedecay-engine-node/**"
       - "engine/**"
       - "crates/tracedecay-code-extraction/**"
       - "dashboard/src/workspaces/agents/**"
@@ -70,7 +69,7 @@ jobs:
     timeout-minutes: 180
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
-      TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+      TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/engine/node/tracedecay_engine_node.node
     steps:
       - name: Check out the TraceDecay revision under review
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -91,7 +90,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C "$T3_ROOT" rev-parse HEAD)" = "$T3_PIN_SHA"
           test -f plugin/t3/build.mjs
-          test -f crates/tracedecay-engine-node/BUILD.bazel
+          test -f engine/node/BUILD.bazel
           echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA"
           # A test in the browser keeps about three cores busy.
           cores=$(sysctl -n hw.ncpu)
@@ -122,7 +121,7 @@ jobs:
           rm -rf bazel-bin
           mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"
           cp "$BUILT" "$TRACEDECAY_ENGINE_ADDON"
-          bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
+          bash .github/tools/remote-canary/node-test.sh engine/node/tests/*.cjs
 
       - uses: ./.github/actions/setup-pnpm
 
@@ -360,7 +359,7 @@ jobs:
     timeout-minutes: 90
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
-      TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+      TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/engine/node/tracedecay_engine_node.node
       # Most tests wait for processes. On four cores, five at once took 22 minutes and passed.
       TEST_JOBS: "5"
     steps:
@@ -414,7 +413,7 @@ jobs:
         with:
           name: tracedecay-engine-linux-x64-glibc-${{ github.sha }}
           # Where Bazel writes it. Tests of a source checkout look nowhere else.
-          path: bazel-bin/crates/tracedecay-engine-node
+          path: bazel-bin/engine/node
 
       - name: Download the companion this run qualified
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333

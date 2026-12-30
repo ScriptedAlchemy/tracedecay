@@ -37,9 +37,12 @@ MSVC uses `/std:c11 /utf-8 /bigobj /w`.
 
 `//engine/grammars:licenses` collects bundled notices and [upstream
 licenses](licenses) omitted by the packages. The latter come from each
-package's VCS revision or the Arborium README's upstream revision. The
+package's VCS revision or the Arborium README's upstream revision.
+`_NOTICES` in [sources.bzl](sources.bzl) assigns them to their archives. The
 three BASIC packages share the legacy-basic-tree-sitter notice. The
 large bundle omits notices for its four selected vendor directories.
+The repository writes `components.json`, which names the archive, version,
+URL, digest and notices behind each directory, for the release inventory.
 COBOL, Dockerfile and Protobuf notices come from yutaro-sakamoto/tree-sitter-cobol,
 camdencheek/tree-sitter-dockerfile and mitchellh/tree-sitter-proto respectively.
 Quint's vendored README specifies Apache-2.0.
