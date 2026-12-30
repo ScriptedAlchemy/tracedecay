@@ -1,7 +1,7 @@
 namespace engine
 
-priv fn go_visibility(name: str, properties: u64) -> u32 needs { ItemOutput } {
-    if item_uppercase(name, properties) { 0 } else { IT_PRIVATE }
+priv fn go_visibility(name: str) -> u32 needs { ItemOutput } {
+    if item_uppercase(name) { 0 } else { IT_PRIVATE }
 }
 
 priv enum GoToken {

@@ -15,7 +15,18 @@ priv const SHAPE_GROUP: u64 = 9
 priv const SHAPE_PATH: u64 = 10
 priv const SHAPE_MEMBERS: u64 = 11
 priv const SHAPE_REACHED: u64 = 12
-priv const SHAPE_COUNT: u64 = 13
+priv const SHAPE_INDEXED: u64 = 13
+priv const SHAPE_COVERAGE: u64 = 14
+priv const SHAPE_OUTLINE: u64 = 15
+priv const SHAPE_IMPACT: u64 = 16
+priv const SHAPE_ENTRY: u64 = 17
+priv const SHAPE_ACCOUNT: u64 = 18
+priv const SHAPE_PLACE: u64 = 19
+priv const SHAPE_SYNTAX: u64 = 20
+priv const SHAPE_DISCOVERY: u64 = 21
+priv const SHAPE_CATALOG: u64 = 22
+priv const SHAPE_LANGUAGE: u64 = 23
+priv const SHAPE_COUNT: u64 = 24
 
 priv const WIDEST_SHAPE: u64 = 14
 
@@ -38,6 +49,19 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
         10 => ["found", "visitedSymbols", "walkTruncated", "unresolvedEndpoint"],
         11 => ["sources", "sameNameCount", "incompleteSources", "truncated"],
         12 => ["path", "name", "qualifiedName", "kind", "visibility", "hop"],
+        13 => ["generation", "partialPaths", "coverage", "headCommit"],
+        14 => ["notRead", "state", "scope", "relationSemantics", "filesListed", "filesIndexed", "filesPartial",
+               "filesUnsupported", "edgeAbstentions", "testProviderState", "testAttributionLimited",
+               "resultLimitReached"],
+        15 => ["files", "symbols", "coverage", "partialPaths"],
+        16 => ["generation", "path", "selection", "symbols", "callers", "tests", "coverage", "sourceDigest"],
+        17 => ["path", "name", "line"],
+        18 => ["truncated", "places", "morePlaces", "unreadable"],
+        19 => ["path", "line", "name", "form"],
+        20 => ["state", "names", "nodes", "digest"],
+        21 => ["path", "names", "partial", "language"],
+        22 => ["revision", "languages"],
+        23 => ["name", "extensions"],
         _ => [],
     }
 }
