@@ -18,55 +18,8 @@ priv fn operation(code: u32) -> Option<Operation> {
     }
 }
 
-@repr(C) @derive(Copy)
-pub struct SelectorShape {
-    has_path: bool
-    has_name: bool
-    has_line: bool
-    name_units: u64
-    line: u32
-}
-
-@repr(C) @derive(Copy)
-pub struct QueryShape {
-    source: SelectorShape
-    target: SelectorShape
-    operation: u32
-    limit: u32
-    depth: u32
-    has_target: bool
-    has_ranges: bool
-    has_member: bool
-}
-
 priv fn supports_members(op: Operation) -> bool {
     op == .Callers || op == .References
-}
-
-priv fn valid_endpoint(s: SelectorShape) -> bool {
-    (!s.has_line || s.line != 0) && (!s.has_name || (s.name_units > 0 && s.name_units <= 512))
-}
-
-priv fn valid_query(q: QueryShape, ranges: [Lines]) -> bool {
-    let .Some(op) = operation(q.operation) else { return false }
-    if q.limit == 0 || q.limit > 200 || q.depth == 0 || q.depth > 8 { return false }
-    if op != .Path && q.depth > 4 { return false }
-    if (op == .Path) != q.has_target { return false }
-    if q.has_target && (!q.target.has_name || !valid_endpoint(q.target)) { return false }
-    if q.has_member && !supports_members(op) { return false }
-    if q.has_ranges && op != .Affected { return false }
-    if ranges.len() > 200 || (!q.has_ranges && ranges.len() != 0) { return false }
-    for r in ranges {
-        if r.start == 0 || r.end < r.start { return false }
-    }
-    let s = q.source
-    if !valid_endpoint(s) { return false }
-    match op {
-        .Status => !s.has_path && !s.has_name && !s.has_line,
-        .Symbols => s.has_path || s.has_name,
-        .Affected => s.has_path && !s.has_name && !s.has_line,
-        _ => s.has_name,
-    }
 }
 
 priv struct CodeSelector {
@@ -89,6 +42,35 @@ priv struct CodeQuery {
     member: Option<MemberPattern>
     limit: u32
     depth: u32
+}
+
+// JavaScript counts a name in UTF-16 units.
+priv fn valid_selector(s: CodeSelector) -> bool {
+    if s.line == .Some(0) { return false }
+    let .Some(name) = s.name else { return true }
+    !name.is_empty() && units_fit(name, NAME_UNITS)
+}
+
+priv fn valid_query(q: CodeQuery) -> bool {
+    let op = q.operation
+    if q.limit == 0 || q.limit > 200 || q.depth == 0 || q.depth > 8 { return false }
+    if op != .Path && q.depth > 4 { return false }
+    if (op == .Path) != q.target.is_some() { return false }
+    if q.target is .Some(target) && (target.name.is_none() || !valid_selector(target)) { return false }
+    if q.member.is_some() && !supports_members(op) { return false }
+    if q.restricted && op != .Affected { return false }
+    if !q.restricted && !q.ranges.is_empty() { return false }
+    for r in q.ranges {
+        if r.start == 0 || r.end < r.start { return false }
+    }
+    let s = q.source
+    if !valid_selector(s) { return false }
+    match op {
+        .Status => s.path.is_none() && s.name.is_none() && s.line.is_none(),
+        .Symbols => s.path.is_some() || s.name.is_some(),
+        .Affected => s.path.is_some() && s.name.is_none() && s.line.is_none(),
+        _ => s.name.is_some(),
+    }
 }
 
 // A path that no answer can show selects nothing. Only an omitted path

@@ -52,10 +52,10 @@ test "a refused text is reported in the words of its rule" {
 
 test "names are counted in the units JavaScript uses" {
     provide { std.Unsafe } {
-        assert utf16_units(absent_text()) == 0
-        assert utf16_units(lend_name(c"ab")) == 2
-        assert utf16_units(lend_name(c"é€")) == 2
-        assert utf16_units(lend_name(c"😀a")) == 3
+        assert text_units(copy_report_span(absent_text())) == 0
+        assert text_units(copy_report_span(lend_name(c"ab"))) == 2
+        assert text_units(copy_report_span(lend_name(c"é€"))) == 2
+        assert text_units(copy_report_span(lend_name(c"😀a"))) == 3
     }
 }
 
