@@ -5,6 +5,7 @@ import importlib.util
 import json
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,6 +17,9 @@ spec.loader.exec_module(bridge)
 spec = importlib.util.spec_from_file_location("ci_admit", Path(__file__).with_name("ci-admit.py"))
 ci_admit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci_admit)
+spec = importlib.util.spec_from_file_location("mac_workspaces", Path(__file__).with_name("mac-workspaces.py"))
+mac_workspaces = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mac_workspaces)
 
 
 TRACEDECAY = "ScriptedAlchemy/tracedecay"
@@ -831,6 +835,56 @@ class BridgeTests(unittest.TestCase):
         self.services.jobs["j2"].update(final=True, code="abort", description="Manually aborted")
         self.turn()
         self.assertIn(("a", "error"), self.services.statuses)
+
+
+class MacWorkspaceTests(unittest.TestCase):
+    def test_reclaim_only_confirmed_finished_mac_jobs_after_the_exit_trap(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            services = Services()
+            finished = dict(event="tdmac", state="complete", final=True, code="abort", completed=100)
+            for key, changes in {
+                "j1": {}, "j2": {"state": "active", "final": False}, "j3": {"completed": 295},
+                "j4": {"event": "t3linux"}, "j5": {"event": "t3ios"}, "j6": {"id": "j1"},
+                "j7": {"event": "t3mobile", "code": 1},
+            }.items():
+                services.jobs[key] = {**finished, "id": key, **changes}
+            # j8 is missing from xyOps. A missing job is not proof of termination.
+            for key in [*services.jobs, "j8"]:
+                (root / f"{key}.aB123456").mkdir()
+            with patch.object(bridge, "xyops", services.xyops), patch.object(bridge.time, "time", return_value=300), \
+                    patch.object(bridge, "mac_workspaces", lambda names: mac_workspaces.workspaces(root, names)):
+                bridge.reclaim_mac_workspaces()
+            self.assertEqual({p.stem for p in root.iterdir()}, {"j2", "j3", "j4", "j6", "j8"})
+
+    def test_follows_neither_links_nor_a_replacement_and_rechecks_live_processes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            root = base / "jobs"
+            root.mkdir()
+            cache = base / "cache"
+            cache.write_text("shared")
+            work = root / "j123.abcdefgh"
+            work.mkdir()
+            (work / "link").symlink_to(cache)
+            (work / "compiled").write_text("artifact")
+            work.chmod(0o555)
+            (root / "j999.abcdefgh").symlink_to(base, target_is_directory=True)
+            (root / "unrelated").mkdir()
+            names = mac_workspaces.workspaces(root, [])
+            self.assertEqual(names, [work.name])
+            replacement = root / "j123.ijklmnop"
+            replacement.mkdir()
+            with subprocess.Popen([sys.executable, "-c", "input()", str(work)], stdin=subprocess.PIPE) as child:
+                try:
+                    self.assertEqual(mac_workspaces.workspaces(root, names), [])
+                finally:
+                    child.communicate(b"done\n", timeout=5)
+            self.assertEqual(mac_workspaces.workspaces(root, names), names)
+            self.assertFalse(work.exists())
+            self.assertTrue(replacement.is_dir())
+            self.assertEqual(cache.read_text(), "shared")
+            self.assertEqual(mac_workspaces.workspaces(root, names), [])
 
 
 class GitHubTests(unittest.TestCase):
