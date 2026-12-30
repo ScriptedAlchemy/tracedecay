@@ -22,6 +22,16 @@ impl T for S {}
   },
   binds: [['crates/b/src/lib.rs::S', 'crates/a/src/api/traits.rs::T', 'implements']],
 }, {
+  // The Rust engine recursed without end here and took the process with it.
+  name: 'modules that re-export each other by the name of their crate',
+  files: {
+    'Cargo.toml': '[package]\nname = "ring"\n',
+    'src/lib.rs': 'pub mod a;\npub mod b;\n',
+    'src/a.rs': 'pub use ring::b::*;\npub fn run() { C::f(); }\n',
+    'src/b.rs': 'pub use ring::a::*;\npub fn go() { ring::a::run(); }\n',
+  },
+  binds: [['src/b.rs::go', 'src/a.rs::run']],
+}, {
   name: 'a constructor and a typed receiver bind through the crate path',
   files: {
     'crates/widgets/src/lib.rs': `mod builder;
