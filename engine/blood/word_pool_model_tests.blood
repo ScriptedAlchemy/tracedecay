@@ -1,26 +1,5 @@
 namespace engine
 
-// The three bits select which of three colliding rows remain live.
-@derive(Copy)
-priv struct WordPools {}
-
-impl verify.Model<u64, u64> for WordPools {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        for bit in 0..3 {
-            if !word_pool_present(state, bit) { out.push(1u64 << bit) }
-        }
-    }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state | action) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        let correct = correct_word_pool(state)
-        if !correct {
-            broken.push(verify.FailureId.invariant("word pool",
-                .Custom("collision lookup, retention or release diverged")))
-        }
-    }
-}
-
 priv fn word_pool_present(state: u64, bit: u64) -> bool {
     (state & (1u64 << bit)) != 0
 }
@@ -29,6 +8,7 @@ priv fn model_lookup(pool: WordPool, hash: u64, words: [u32]) -> u64 {
     lookup_pool(pool, hash, words.len(), { address => words[0].to_u64() == address })
 }
 
+// The three bits select which of three colliding rows remain live.
 priv fn correct_word_pool(state: u64) -> bool {
     let correct = true
     let pool = empty_pool()
@@ -75,7 +55,5 @@ priv fn correct_word_pool(state: u64) -> bool {
 }
 
 test "trimming colliding word rows preserves live chains and releases each removed pin once" {
-    let space = verify.spec<WordPools, u64, u64>(WordPools {}).explore(.{})
-    assert space.is_exhausted()
-    assert space.states_len() == 8
+    for state in 0..8 { assert correct_word_pool(state) }
 }

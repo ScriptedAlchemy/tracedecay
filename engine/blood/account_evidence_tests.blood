@@ -2,32 +2,7 @@ namespace engine
 
 // One relation row over six independent conditions: matching group,
 // inherited, call, broken role 9 versus role 6, wrong end, and a start after
-// the mention. Each bit is enabled once, so the reachable space is all 64
-// subsets.
-@derive(Copy)
-priv struct AccountMasks {}
-
-impl verify.Model<u64, u64> for AccountMasks {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        for bit in 0..6 {
-            let action = 1u64 << bit
-            if state & action == 0 { out.push(action) }
-        }
-    }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
-        if action >= 1 && action <= 32 && action & (action - 1) == 0 {
-            return .Some(state | action)
-        }
-        .None
-    }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !account_correct(state) {
-            broken.push(verify.FailureId.invariant("accounts", .Custom("incorrect account relation join")))
-        }
-    }
-}
-
+// the mention.
 priv fn account_correct(mask: u64) -> bool {
     let matching = mask & 1 != 0
     let inherited = mask & 2 != 0
@@ -58,9 +33,7 @@ priv fn account_correct(mask: u64) -> bool {
 }
 
 test "account relation joins cover every mask of matching, inheritance, calls, broken roles and offsets" {
-    let space = verify.spec<AccountMasks, u64, u64>(AccountMasks {}).explore(.{})
-    assert space.is_exhausted()
-    assert space.states_len() == 64
+    for mask in 0..64 { assert account_correct(mask) }
 }
 
 test "accounting keeps import order within a file and stops at an interruption" {

@@ -1,10 +1,7 @@
 namespace engine
 
-// Each state is a file of up to three words drawn from two spellings and one
-// word that found no room.
-@derive(Copy)
-priv struct WordFiles {}
-
+// Bijective base three covers every file of up to three words drawn from two
+// spellings and one word that found no room.
 priv fn file_tokens(state: u64) -> Vec<u32> {
     let tokens = Vec.new<u32>()
     let rest = state
@@ -54,23 +51,8 @@ priv fn correct_word_file(state: u64) -> bool {
     true
 }
 
-impl verify.Model<u64, u64> for WordFiles {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state < 13 { for pick in 1..4 { out.push(pick) } }
-    }
-    fn step(_m: Self, state: u64, pick: u64) -> Option<u64> { .Some(state * 3 + pick) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !correct_word_file(state) {
-            broken.push(verify.FailureId.invariant("word refresh",
-                .Custom("repeats, remapping or a word without room diverged")))
-        }
-    }
-}
-
 test "a file keeps one entry per word with all its evidence, or no words at all" {
-    let space = verify.spec<WordFiles, u64, u64>(WordFiles {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 40
+    for state in 0..40 { assert correct_word_file(state) }
 }
 
 test "a reader claims a file only while live and in time" {

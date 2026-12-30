@@ -1,39 +1,26 @@
 namespace engine
 
-@derive(Copy)
-priv struct PlaceOrders {}
-
-impl verify.Model<u64, u64> for PlaceOrders {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(1) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state < 27 { for pos in 0..3 { out.push(pos) } }
-    }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 3 + action) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        let code = state
+// Bijective base three covers every order of up to three starts from zero to two.
+test "accounting preserves source order and ties when the file overflows" {
+    for order in 0..40 {
         let starts = Vec.new<u64>()
         let sites = [OpenSite { start: 0, name: 99, line: 0, form: 0 }; 2]
-        while code > 1 {
-            let id = starts.len()
-            retain_place(mut sites, std.num.min(id, 2u64), OpenSite { start: code % 3, name: id, line: 0, form: 1 })
-            starts.push(code % 3)
-            code = code / 3
+        let rest = order
+        while rest != 0 {
+            let start = (rest - 1) % 3
+            rest = (rest - 1) / 3
+            retain_place(mut sites, std.num.min(starts.len(), 2u64), OpenSite { start, name: starts.len(), line: 0, form: 1 })
+            starts.push(start)
         }
-        let valid = locate_places(std.num.min(starts.len(), 2u64), [10u8, 10u8], false, mut sites, { => true })
+        assert locate_places(std.num.min(starts.len(), 2u64), [10u8, 10u8], false, mut sites, { => true })
         for i in 0..starts.len() {
             let rank = 0u64
             for j in 0..starts.len() {
                 if starts[j] < starts[i] || (starts[j] == starts[i] && j < i) { rank += 1 }
             }
-            if rank < sites.len() && (sites[rank].name != i || sites[rank].line.to_u64() != starts[i] + 1) { valid = false }
+            if rank < 2 { assert sites[rank].name == i && sites[rank].line.to_u64() == starts[i] + 1 }
         }
-        if !valid { broken.push(verify.FailureId.invariant("places", .Custom("incorrect stable prefix or line"))) }
     }
-}
-
-test "accounting preserves source order and ties when the file overflows" {
-    let space = verify.spec<PlaceOrders, u64, u64>(PlaceOrders {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 40
     let sites = [OpenSite { start: 1, name: 0, line: 9, form: 0 }; 1]
     assert locate_places(1, [10u8], true, mut sites, { => true }) && sites[0].line == 0
     sites[0].start = 2

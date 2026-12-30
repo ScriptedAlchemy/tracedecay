@@ -1,23 +1,5 @@
 namespace engine
 
-// Every chain of three edges from a set with a self loop, a shared endpoint,
-// a back edge and a hidden target, under limits of one to three.
-@derive(Copy)
-priv struct SelectionCases {}
-
-impl verify.Model<u64, u64> for SelectionCases {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 { for input in 1..376 { out.push(input) } }
-    }
-    fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if state != 0 && !selection_case(state - 1) {
-            broken.push(verify.FailureId.invariant("selection", .Custom("orphaned, repeated or unreported evidence")))
-        }
-    }
-}
-
 priv fn call_edge(source: u64, target: u64, ordinal: u64) -> GraphEdge {
     GraphEdge { source, target, evidence: RELATION_EVIDENCE, ordinal, start: 0, name: .None }
 }
@@ -29,6 +11,8 @@ priv fn one_file(count: u64, hidden: u64) -> Vec<Anchor> {
     anchors
 }
 
+// One chain of three edges from a set with a self loop, a shared endpoint, a
+// back edge and a hidden target, under a limit of one to three.
 priv fn selection_case(input: u64) -> bool {
     let limit = 1 + input / 125
     let digits = input % 125
@@ -73,28 +57,11 @@ priv fn sound_selection(out: Picked, limit: u64, sources: [u64], targets: [u64])
 }
 
 test "admitted evidence is complete, unique, bounded and reports every cap" {
-    let space = verify.spec<SelectionCases, u64, u64>(SelectionCases {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 376
+    for input in 0..375 { assert selection_case(input) }
 }
 
-// Three keys include symbol zero, file zero and symbol one. Enumerate
-// chains, self loops, shared endpoints, duplicate edges and a hidden target.
-@derive(Copy)
-priv struct AdmissionCases {}
-
-impl verify.Model<u64, u64> for AdmissionCases {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 { for input in 1..376 { out.push(input) } }
-    }
-    fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if state != 0 && !admission_case(state - 1) {
-            broken.push(verify.FailureId.invariant("query", .Custom("incorrect evidence membership or emission")))
-        }
-    }
-}
-
+// Three keys include symbol zero, file zero and symbol one. The chains hold
+// self loops, shared endpoints, duplicate edges and a hidden target.
 priv fn admission_case(input: u64) -> bool {
     let limit = 1 + input / 125
     let digits = input % 125
@@ -141,8 +108,7 @@ priv fn admission_case(input: u64) -> bool {
 }
 
 test "result admission matches direct membership for three consecutive edges" {
-    let space = verify.spec<AdmissionCases, u64, u64>(AdmissionCases {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 376
+    for input in 0..375 { assert admission_case(input) }
 }
 
 // A walk from symbol 0 that found each later symbol from the one before it.

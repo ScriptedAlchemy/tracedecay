@@ -74,38 +74,23 @@ test "retained views query only spellings known when their rows were published" 
     }
 }
 
-@derive(Copy)
-priv struct CompactNames {}
-
-impl verify.Model<u64, u64> for CompactNames {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(1) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state < 64 { for symbol in 0..4 { out.push(symbol) } }
-    }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 4 + action) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        let code = state
+// Bijective base four covers every spelling of up to three of these bytes.
+test "compact prefix and equality match a materialized spelling" {
+    let phrase = b"ab"
+    for state in 0..85 {
         let word = Vec.new<u8>()
         let stripped = Vec.new<u8>()
-        let alphabet: Vec<u8> = [97, 98, 45, 95]
-        while code > 1 {
-            let symbol = code % 4
-            word.push(alphabet[symbol])
-            if symbol < 2 { stripped.push(alphabet[symbol]) }
-            code = code / 4
+        let rest = state
+        while rest != 0 {
+            let symbol = (rest - 1) % 4
+            rest = (rest - 1) / 4
+            word.push(b"ab-_"[symbol])
+            if symbol < 2 { stripped.push(b"ab-_"[symbol]) }
         }
-        let phrase: Vec<u8> = [97, 98]
         let expected = if std.bytes.eq(stripped, phrase) { 2u8 }
                        else if std.bytes.starts_with(stripped, phrase) { 1 } else { 0 }
-        if compact_match(word, phrase) != expected {
-            broken.push(verify.FailureId.invariant("name", .Custom("compact name classification differed")))
-        }
+        assert compact_match(word, phrase) == expected
     }
-}
-
-test "compact prefix and equality match a materialized spelling" {
-    let space = verify.spec<CompactNames, u64, u64>(CompactNames {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 85
 }
 
 test "colliding spellings survive a failed resize and retain their original ids" {

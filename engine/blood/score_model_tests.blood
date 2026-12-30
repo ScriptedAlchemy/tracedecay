@@ -16,19 +16,6 @@ priv fn score_close(actual: f64, expected: f64) -> bool {
     delta <= SCORE_TOLERANCE && delta >= -SCORE_TOLERANCE
 }
 
-@derive(Copy)
-priv struct ScoreGrid {}
-
-impl verify.Model<u64, u64> for ScoreGrid {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 { for i in 1..120 { out.push(i) } }
-    }
-    fn step(_m: Self, _state: u64, action: u64) -> Option<u64> { .Some(action) }
-
-}
-
 priv fn score_matches(state: u64) -> bool needs { Math } {
     let trust_index = state % 5
     let cosine_index = (state / 5) % 3
@@ -78,12 +65,7 @@ priv fn score_matches(state: u64) -> bool needs { Math } {
 }
 
 test "finite score grid preserves clamping, factors and millionths" {
-    let space = verify.spec<ScoreGrid, u64, u64>(ScoreGrid {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 120
     provide { Math } {
-        for i in 0..space.states_len() {
-            let .Some(state) = space.get_cloned(i) else { assert false; return }
-            assert score_matches(state)
-        }
+        for state in 0..120 { assert score_matches(state) }
     }
 }
