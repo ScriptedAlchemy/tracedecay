@@ -1,0 +1,129 @@
+namespace engine
+
+// A manifest keeps each pair as the source text of a symbol, cut short when
+// it is very long. A cut or malformed pair has no value.
+
+// Decodes one JSON pair with comments and visits the value of `key` in it.
+priv fn manifest_value(source: [u8], key: str, visit: std.json.DocNode -> ()) {
+    let text: Vec<u8> = b"{"
+    text.push_bytes(source)
+    json_blank_comments(mut text)
+    text.push('}')
+    let options = std.json.ParseOptions { max_depth: 127, surrogates: .Reject }
+    let pair = std.json.Doc.parse_bytes_with(text, options) catch { std.json.Bad { .. } => return }
+    if manifest_finite(pair.root()) && pair.root().get(key) is .Some(value) { visit(value) }
+}
+
+// A number too large for a double makes the whole pair malformed.
+priv fn manifest_finite(value: std.json.DocNode) -> bool {
+    if value.is_number() { return value.as_f64().is_some() }
+    let items = value.elems()
+    while items.next(value) is .Some(item) { if !manifest_finite(item) { return false } }
+    let fields = value.fields()
+    while fields.next(value) is .Some(field) { if !manifest_finite(field.value) { return false } }
+    true
+}
+
+// The members in key order. The last value of a repeated key counts.
+priv fn manifest_members(value: std.json.DocNode) -> Vec<(str, std.json.DocNode)> from { value } {
+    let rows = Vec.new<(str, std.json.DocNode)>()
+    let fields = value.fields()
+    while fields.next(value) is .Some(field) { rows.push((field.key_str(), field.value)) }
+    // The sort is stable, so the last one leads its run and is kept.
+    rows.reverse()
+    rows.sort_by { a, b => a.0.cmp(b.0) }
+    rows.dedup_by { a, b => a.0 == b.0 }
+    rows
+}
+
+// Collects the strings at any depth, with members in key order.
+priv fn manifest_strings(value: std.json.DocNode, mut found: Vec<str>) {
+    if value.as_str() is .Some(text) { found.push(text) }
+    let items = value.elems()
+    while items.next(value) is .Some(item) { manifest_strings(item, mut found) }
+    for member in manifest_members(value) { manifest_strings(member.1, mut found) }
+}
+
+priv fn toml_visible(byte: u8) -> bool { byte == '\t' || (byte >= ' ' && byte != 127) }
+
+priv fn toml_space(line: [u8], mut at: u64) {
+    while grammar_at(line, at) == ' ' || grammar_at(line, at) == '\t' { at += 1 }
+}
+
+// Appends the character that the escape at `at` names and steps over it.
+priv fn toml_escape(line: [u8], mut at: u64, mut text: Vec<u8>) -> bool {
+    let digits = 0u64
+    let code = grammar_at(line, at).to_u32()
+    at += 1
+    match code {
+        '"' | '\\' => {},
+        'b' => code = 8,
+        'e' => code = 27,
+        'f' => code = 12,
+        'n' => code = 10,
+        'r' => code = 13,
+        't' => code = 9,
+        'x' => digits = 2,
+        'u' => digits = 4,
+        'U' => digits = 8,
+        _ => return false,
+    }
+    if digits > 0 {
+        if at + digits > line.len() { return false }
+        code = 0
+        for byte in line[at..at + digits] {
+            let .Some(digit) = std.enc.hex_nibble(byte) else { return false }
+            code = code << 4 | digit.to_u32()
+        }
+        at += digits
+        if code > 0x10FFFF || (code >= 0xD800 && code < 0xE000) { return false }
+    }
+    let _ = text.push_scalar(code)
+    true
+}
+
+// The string that one TOML line `key = value` gives `key`.
+priv fn toml_string(source: str, key: str) -> Option<str> {
+    let end = source.len()
+    // A checkout with CRLF leaves a carriage return at the end.
+    while end > 0 {
+        let last = source.floor_char_boundary(end - 1)
+        if !std.text.is_whitespace(std.text.decode_char(source, last).c) { break }
+        end = last
+    }
+    let line: [u8] = std.bytes.of_str(source)[0..end]
+    let at = 0u64
+    toml_space(line, mut at)
+    if !std.bytes.starts_with(line[at..], key) { return .None }
+    at += key.len()
+    toml_space(line, mut at)
+    if grammar_at(line, at) != '=' { return .None }
+    at += 1
+    toml_space(line, mut at)
+    let quote = grammar_at(line, at)
+    if quote != '"' && quote != '\'' { return .None }
+    let long = grammar_at(line, at + 1) == quote && grammar_at(line, at + 2) == quote
+    at += if long { 3 } else { 1 }
+    let text = Vec.new<u8>()
+    loop {
+        let byte = grammar_at(line, at)
+        if !toml_visible(byte) { return .None }
+        if byte == quote && (!long || (grammar_at(line, at + 1) == quote && grammar_at(line, at + 2) == quote)) { break }
+        at += 1
+        if byte == '\\' && quote == '"' {
+            if !toml_escape(line, mut at, mut text) { return .None }
+        } else { text.push(byte) }
+    }
+    at += if long { 3 } else { 1 }
+    // A long string may end in two more quotes, which belong to its text.
+    for _ in 0..2 {
+        if !long || grammar_at(line, at) != quote { break }
+        text.push(quote)
+        at += 1
+    }
+    toml_space(line, mut at)
+    if at < line.len() && line[at] != '#' { return .None }
+    for byte in line[at..] { if !toml_visible(byte) { return .None } }
+    let value = text.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(move value)
+}

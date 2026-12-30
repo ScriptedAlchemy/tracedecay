@@ -8,31 +8,20 @@
 
 use std::fmt;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::canonical_text::validated_string_newtype;
+use crate::canonical_text::{
+    encode_tagged_lowercase_hex, text_newtype, validate_canonical_identity,
+    validate_integrity_digest,
+};
 use crate::research::DomainError;
-use crate::research::id::digest_id;
 
-/// Reject code identities that are empty, untrimmed, over 512 bytes, or carry
-/// control characters.
-use crate::canonical_text::validate_canonical_identity as validate_code_identity;
-
-validated_string_newtype!(
-    schema,
-    DomainError,
-    validate_code_identity;
+text_newtype!(
+    validate_canonical_identity;
     CodeGenerationId,
     FileOccurrenceId,
     SymbolOccurrenceId,
-);
-
-validated_string_newtype!(
-    plain,
-    DomainError,
-    validate_code_identity;
     LanguageId,
     GrammarRevision,
     ExtractorRevision,
@@ -40,14 +29,9 @@ validated_string_newtype!(
     LanguageRegistryRevision,
 );
 
-digest_id!(
-    @schema DomainError, std::convert::identity;
+text_newtype!(
+    validate_integrity_digest;
     ContentDigest,
-);
-
-digest_id!(
-    DomainError, std::convert::identity;
-    FileIdentityDigest,
     SymbolIdentityDigest,
 );
 
@@ -58,17 +42,17 @@ impl ContentDigest {
     /// content digest without depending on the code-index crate call it
     /// directly rather than re-deriving the encoding.
     pub fn of_bytes(bytes: &[u8]) -> Self {
-        let encoded =
-            crate::canonical_text::encode_tagged_lowercase_hex("sha256:", &Sha256::digest(bytes));
-        Self::new(encoded).expect("sha256 hex is a valid content digest")
+        Self::new(encode_tagged_lowercase_hex(
+            "sha256:",
+            &Sha256::digest(bytes),
+        ))
+        .expect("sha256 hex is a valid content digest")
     }
 }
 
 /// Byte range inside one source file. Mutable line numbers are
 /// never part of identity.
-#[derive(
-    Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord, Hash,
-)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(deny_unknown_fields)]
 #[repr(C)]
 pub struct SourceSpan {

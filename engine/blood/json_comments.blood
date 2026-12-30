@@ -38,9 +38,3 @@ priv fn json_blank_comments(mut text: [u8]) {
         at += 1
     }
 }
-
-@export("td_blank_json_comments")
-pub fn export_blank_json_comments(mut text: [u8]) -> u32 {
-    json_blank_comments(mut text)
-    1
-}

@@ -99,7 +99,7 @@ priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
         if row.tag == 0 {
             if !files.is_empty() && row.x <= files[files.len() - 1].original { return 0 }
             files.push(CrossFile { original: row.x, path: move a, language: move b,
-                package: if row.y != 0 { .Some(move c) } else { .None },
+                package: toml_string(c, "name"),
                 binaries: Vec.new(), symbols: Vec.new(), imports: Vec.new(), impl_members: Set.new() })
             continue
         }
@@ -123,7 +123,7 @@ priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
                 relative: row.x & 16 != 0, space: row.y, scope: row.z, module: move d,
             }),
             5 => { if impls.contains(a) { files[file].impl_members.insert(move b) } },
-            6 => files[file].binaries.push(move a),
+            6 => { if toml_string(a, "path") is .Some(binary) { files[file].binaries.push(binary) } },
             _ => return 0,
         }
     }

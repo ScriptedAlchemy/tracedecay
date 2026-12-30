@@ -234,7 +234,7 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers
 }
 
 // Module tables are freed before the binding scopes are built.
-priv fn ts_batch(text: [u8], files: [TsUnit], values: [TsValue], words: [u8], facts: [BindingFact],
+priv fn ts_batch(manifest_words: [u8], manifests: [BindingFact], words: [u8], facts: [BindingFact],
                  mut answers: [BindingAnswer], admit: u64 -> bool) -> u32 {
     let queries = 0u64
     for i in 0..facts.len() {
@@ -243,17 +243,17 @@ priv fn ts_batch(text: [u8], files: [TsUnit], values: [TsValue], words: [u8], fa
     }
     if queries > 0 && !admit(binding_bytes(queries, 8)) { return 0 }
     let paths = Vec.filled(queries, TS_UNRESOLVED)
-    if queries > 0 && ts_module_batch(text, files, values, words, facts, mut paths, admit) != 1 { return 0 }
+    if queries > 0 && ts_module_batch(manifest_words, manifests, words, facts, mut paths, admit) != 1 { return 0 }
     ts_bind(mut paths, words, facts, mut answers, admit)
 }
 
 @export("td_ts_bindings")
-pub fn td_ts_bindings(text: [u8], files: [TsUnit], values: [TsValue],
-                       words: [u8], facts: [BindingFact], mut answers: [BindingAnswer], context: u64, check: u64) -> u32 {
+pub fn td_ts_bindings(manifest_words: [u8], manifests: [BindingFact], words: [u8], facts: [BindingFact],
+                      mut answers: [BindingAnswer], context: u64, check: u64) -> u32 {
     if context == 0 || check == 0 { return 0 }
     provide { std.Unsafe } {
         provide { Materializer } {
-            ts_batch(text, files, values, words, facts, mut answers,
+            ts_batch(manifest_words, manifests, words, facts, mut answers,
                      { bytes => Materializer.charge(check, context, bytes) == 1 })
         }
     }

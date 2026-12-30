@@ -26,6 +26,7 @@ use super::{
     intake::{AdmittedSnapshotV1, IntakeRejectionV1},
     languages::{LanguageRegistry, LanguageRegistryError, StaticLanguageRegistry},
     lineage::{GenerationSymbolIndexV1, LineageSymbolRecordV1, SymbolOrderErrorV1},
+    stored::StoredGeneration,
 };
 
 mod binding_facts;
@@ -325,6 +326,8 @@ pub struct CodeIndexPublishedGenerationV1 {
     imports: Arc<Records<CodeIndexImportEvidenceV1>>,
     edges: Arc<Records<CanonicalRelationEdgeV1>>,
     edge_abstentions: Arc<Records<CodeIndexEdgeAbstentionV1>>,
+    /// The same generation in Blood.
+    stored: Arc<StoredGeneration>,
     /// Selected on first use. Only success is kept.
     test_roots: OnceLock<PublishedTestRootsV1>,
     retained_bytes: OnceLock<u64>,
@@ -335,22 +338,24 @@ pub struct ResolvedImport<'a> {
     pub symbol: Option<SymbolOccurrenceId>,
 }
 
-/// The import rows of every file in path order, with each row's file and the
-/// row's ordinal in it.
-fn ordered_imports(
-    files: &[Arc<IndexedFileV1>],
-) -> impl Iterator<Item = (usize, usize, &CodeIndexImportEvidenceV1)> {
+/// The file and row of every import, by file path.
+fn ordered_imports(files: &[Arc<IndexedFileV1>]) -> impl Iterator<Item = (usize, usize)> {
     let mut files = files.iter().enumerate().collect::<Vec<_>>();
     files.sort_by_key(|(_, file)| &file.logical_path);
-    files.into_iter().flat_map(|(index, file)| {
-        let rows = file.imports.iter().enumerate();
-        rows.map(move |(ordinal, row)| (index, ordinal, row))
-    })
+    files
+        .into_iter()
+        .flat_map(|(index, file)| (0..file.imports.len()).map(move |ordinal| (index, ordinal)))
 }
 
 impl CodeIndexPublishedGenerationV1 {
     pub fn generation_id(&self) -> &CodeGenerationId {
         &self.generation_id
+    }
+
+    /// The handle under which Blood reads this generation. It stays valid as
+    /// long as the generation lives.
+    pub fn stored(&self) -> u64 {
+        self.stored.handle()
     }
 
     pub fn snapshot(&self) -> &CodeSnapshotV1 {
@@ -386,36 +391,31 @@ impl CodeIndexPublishedGenerationV1 {
         let typescript = BindingIndex::imports(&self.files, Group::TypeScript, control)?;
         let rust = CrossBindings::resolve(&self.files, true, &mut |_| Ok(()), control)?;
         let python = BindingIndex::imports(&self.files, Group::Modules, control)?;
-        Ok(
-            ordered_imports(&self.files).map(move |(index, ordinal, _)| {
-                checkpoint(control)?;
-                let language = self.files[index].language.as_str();
-                if language == "rust" {
-                    let Some((target, symbol)) = rust.targets(index, ordinal).next().flatten()
-                    else {
-                        return Ok(None);
-                    };
-                    let file = &self.files[target];
-                    return Ok(Some(ResolvedImport {
-                        path: Some(&file.logical_path),
-                        symbol: Some(file.symbols[symbol].occurrence.clone()),
-                    }));
-                }
-                let answer = match language {
-                    "python" => python.import(index, ordinal)?,
-                    language if is_typescript_family(language) => {
-                        typescript.import(index, ordinal)?
-                    }
-                    _ => return Ok(None),
+        Ok(ordered_imports(&self.files).map(move |(index, ordinal)| {
+            checkpoint(control)?;
+            let language = self.files[index].language.as_str();
+            if language == "rust" {
+                let Some((target, symbol)) = rust.targets(index, ordinal).next().flatten() else {
+                    return Ok(None);
                 };
-                let path = self
-                    .files
-                    .get(answer.target as usize)
-                    .map(|file| file.logical_path.as_str());
-                let symbol = answer.occurrence(&self.files)?;
-                Ok(Some(ResolvedImport { path, symbol }))
-            }),
-        )
+                let file = &self.files[target];
+                return Ok(Some(ResolvedImport {
+                    path: Some(&file.logical_path),
+                    symbol: Some(file.symbols[symbol].occurrence.clone()),
+                }));
+            }
+            let answer = match language {
+                "python" => python.import(index, ordinal)?,
+                language if is_typescript_family(language) => typescript.import(index, ordinal)?,
+                _ => return Ok(None),
+            };
+            let path = self
+                .files
+                .get(answer.target as usize)
+                .map(|file| file.logical_path.as_str());
+            let symbol = answer.occurrence(&self.files)?;
+            Ok(Some(ResolvedImport { path, symbol }))
+        }))
     }
 
     pub fn unresolved_references(

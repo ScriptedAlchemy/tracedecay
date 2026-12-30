@@ -19,6 +19,7 @@ use super::file_resolution::FileGraph;
 use super::{ChunkingFailureV1, canonical_edge_key};
 use crate::extract::ParseOutcomeV1;
 use crate::lineage::LineageSymbolRecordV1;
+use crate::stored::StoredFile;
 
 unsafe extern "C" {
     fn td_validate_artifact(
@@ -194,6 +195,8 @@ pub struct IndexedFileV1 {
     /// TypeScript receivers and return types, from which sealing resolves
     /// instance calls.
     pub typescript_types: Vec<CodeIndexTypeScriptTypeRowV1>,
+    /// The same rows in Blood.
+    pub(crate) stored: Arc<StoredFile>,
 }
 
 /// TypeScript type evidence bound to the owning generation's symbol.
@@ -270,7 +273,7 @@ impl IndexedFileV1 {
         imports.sort_by(canonical_import_order);
         unresolved_references.sort();
         unresolved_references.dedup();
-        let indexed = Self {
+        let mut indexed = Self {
             logical_path: file.logical_path.clone(),
             file_occurrence_id: file.file_occurrence_id.clone(),
             content_digest: file.content_digest.clone(),
@@ -285,8 +288,10 @@ impl IndexedFileV1 {
             callable_arities,
             go_method_sets,
             typescript_types,
+            stored: Arc::default(),
         };
         indexed.validate(extent)?;
+        indexed.stored = StoredFile::new(&indexed).map_err(ChunkingFailureV1::Contract)?;
         Ok(indexed)
     }
 

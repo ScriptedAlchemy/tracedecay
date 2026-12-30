@@ -178,8 +178,7 @@ priv const REGISTRY_TAG: [u8; 12] = b"registry.v1."
 
 priv fn language_flag(mut c: Canonical, key: str, value: bool) {
     canonical_key(mut c, key)
-    canonical_next(mut c)
-    canonical_bytes(mut c, if value { "true" } else { "false" })
+    canonical_flag(mut c, value)
 }
 
 priv fn language_word(mut c: Canonical, key: str, value: str) {

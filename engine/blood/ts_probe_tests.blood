@@ -55,9 +55,9 @@ test "a nested package owns its output even when an ancestor or sibling emits to
     modules.sources.insert("src/peer/lib.ts", 1)
     modules.sources.insert("pkg/src/p/lib.ts", 2)
     modules.sources.insert("p/src/lib.ts", 3)
-    ts_add_package(mut modules, "", [])
-    ts_add_package(mut modules, "p", [])
-    ts_add_package(mut modules, "pkg", [])
+    declare_manifest(mut modules, "", true, [])
+    declare_manifest(mut modules, "p", true, [])
+    declare_manifest(mut modules, "pkg", true, [])
     ts_add_mapping(mut modules, "", "src", ".")
     ts_add_mapping(mut modules, "pkg", "src", "..")
     assert ts_resolve_path(modules, "main.ts", "./p/lib") == TS_UNRESOLVED

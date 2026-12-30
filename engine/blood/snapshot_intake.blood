@@ -43,15 +43,28 @@ priv fn intake_fault(intake: SnapshotIntake) -> IntakeFault {
     if intake.unknown { .Invalid } else { .None }
 }
 
+// Where and when the files were captured. A text without bytes is absent.
+@repr(C) @derive(Copy)
+pub struct SnapshotScope {
+    repository: ReportText
+    worktree: ReportText
+    commit: ReportText
+    content: ReportText
+    captured_at: u64
+}
+
 @repr(C) @derive(Copy)
 pub struct SnapshotRow {
     path: ReportText
     occurrence: ReportText
-    language: u32
+    digest: ReportText
+    language: ReportText
+    // 0 is a file that is only listed, then 1 undeclared, 2 unknown and 3 registered.
+    state: u32
 }
 
-priv fn intake_language(code: u32) -> IntakeLanguage {
-    match code {
+priv fn intake_language(state: u32) -> IntakeLanguage {
+    match state {
         0 => .Unread,
         2 => .Unknown,
         3 => .Registered,
@@ -59,19 +72,29 @@ priv fn intake_language(code: u32) -> IntakeLanguage {
     }
 }
 
-// Returns 1 for an admitted snapshot, 2 for a mixed one and 0 for any other.
+// Returns 1 with the digest of an admitted snapshot, 2 for a mixed one and 0
+// for any other.
 @export("td_snapshot_intake")
-pub fn td_snapshot_intake(files: [SnapshotRow]) -> u32 {
-    let intake = snapshot_intake()
+pub fn td_snapshot_intake(scope: SnapshotScope, files: [SnapshotRow], mut digest: [u8]) -> u32 {
+    if digest.len() != 71 { return 0 }
     provide { std.Unsafe } {
+        let intake = snapshot_intake()
+        let c = canonical()
+        snapshot_open(mut c, scope.captured_at, copy_report_span(scope.content))
         for row in files {
-            intake_file(mut intake, copy_report_span(row.path), copy_report_span(row.occurrence),
-                        intake_language(row.language))
+            let path = copy_report_span(row.path)
+            let occurrence = copy_report_span(row.occurrence)
+            intake_file(mut intake, path, occurrence, intake_language(row.state))
+            snapshot_file(mut c, path, occurrence, copy_report_span(row.digest), copy_report_span(row.language))
         }
-    }
-    match intake_fault(intake) {
-        .None => 1,
-        .Mixed => 2,
-        .Invalid => 0,
+        match intake_fault(intake) {
+            .None => {},
+            .Mixed => return 2,
+            .Invalid => return 0,
+        }
+        let sealed = snapshot_digest(mut c, copy_report_span(scope.repository), copy_report_span(scope.worktree),
+                                     copy_report_span(scope.commit))
+        for i in 0..71 { digest[i] = sealed[i] }
+        1
     }
 }

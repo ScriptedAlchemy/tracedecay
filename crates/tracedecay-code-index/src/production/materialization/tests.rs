@@ -1,8 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tracedecay_domain::configuration::CodeIndexWorkerSelectionV1;
-
 use super::super::increment_tests::request;
 use super::super::worker_tests::{PanicOnFileWorker, worker_config, worker_request};
 use super::super::{
@@ -12,7 +10,7 @@ use super::super::{
 use super::{
     CodeIndexExecutionControlV1, CodeIndexPresealWorkPhaseV1, CodeIndexPresealWorkV1, Error,
 };
-use crate::parallelism::{CodeIndexParallelismErrorV1, CodeIndexWorkerRuntimeV1};
+use crate::parallelism::{CodeIndexParallelismErrorV1, force_indexing_workers_for_test};
 
 /// Paths and occurrences sort in opposite directions.
 fn two_files() -> CodeIndexBuildRequestV1 {
@@ -74,13 +72,7 @@ fn cancelled_fill_drops_its_prefix_and_charge_and_can_retry() {
 
 #[test]
 fn mixed_window_panic_preserves_source_position_and_releases_the_shared_handle() {
-    let runtime = CodeIndexWorkerRuntimeV1::build(
-        CodeIndexWorkerSelectionV1::Exact { workers: 2 },
-        2,
-        1 << 40,
-    )
-    .unwrap();
-    let _entered = runtime.enter();
+    force_indexing_workers_for_test(2);
     let owner = CodeIndexProductionOwnerV1::new(worker_config()).unwrap();
     let shared = ("a.rs", "rust", "pub fn same() {}");
     let parent = owner

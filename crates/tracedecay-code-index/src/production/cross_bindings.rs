@@ -89,12 +89,6 @@ unsafe extern "C" fn emit(
     })
 }
 
-fn manifest_value(signature: Option<&str>, key: &str) -> Option<String> {
-    // A CRLF checkout leaves a trailing CR on the extracted TOML pair.
-    let pair = toml::from_str::<toml::Value>(signature?.trim_end()).ok()?;
-    Some(pair.get(key)?.as_str()?.to_owned())
-}
-
 fn pack(
     files: &[Arc<IndexedFileV1>],
     imports: bool,
@@ -148,22 +142,22 @@ fn pack(
             file.symbols
                 .iter()
                 .find(|s| s.simple_name == "name" && s.qualified_name.ends_with("::package::name"))
-                .and_then(|s| manifest_value(s.signature.as_deref(), "name"))
+                .and_then(|s| s.signature.as_deref())
         } else {
             None
         };
         push(
             0,
-            [path, language, package.as_deref().unwrap_or(""), ""],
-            [index as u64, u64::from(package.is_some()), 0],
+            [path, language, package.unwrap_or(""), ""],
+            [index as u64, 0, 0],
         )?;
         for symbol in &file.symbols {
             if manifest
                 && symbol.simple_name == "path"
                 && symbol.qualified_name.ends_with("::bin::path")
-                && let Some(bin) = manifest_value(symbol.signature.as_deref(), "path")
+                && let Some(pair) = symbol.signature.as_deref()
             {
-                push(6, [&bin, "", "", ""], [0; 3])?;
+                push(6, [pair, "", "", ""], [0; 3])?;
             }
             let tuple = rust
                 && symbol.kind == "struct"

@@ -1,165 +1,104 @@
 namespace engine
 
 shareable extern service IndexTaskHost {
-    @indirect priv fn enter(callback: u64, context: u64) -> u32;
-    @indirect priv fn run(callback: u64, context: u64, unit: u64) -> u32;
-    @indirect priv fn leave(callback: u64, context: u64) -> u32;
+    @indirect priv fn enter(callback: u64, context: u64);
+    @indirect priv fn run(callback: u64, context: u64, unit: u64);
 }
 
-// std.tasks tracks the lanes of one fan-out in a 64-bit word and runs any
-// further lanes in sequence. Wider owners nest groups to keep their width.
-priv const LANE_GROUP: u64 = 64
+shareable extern service TrapCode {
+    priv fn last() -> i32 = "blood_last_trap_code";
+}
 
-priv const ROOT_FINISHED: u32 = 1
-priv const ROOT_NOT_STARTED: u32 = 2
+// Extractors recurse once per nesting level, up to the parser's depth limit.
+priv const INDEX_STACK_BYTES: u64 = 16 * 1024 * 1024
 
 @derive(Copy)
-priv struct IndexRoot {
+priv struct IndexCall {
     callback: u64
     context: u64
 }
 
-@derive(Copy)
-priv struct IndexUnits {
-    count: u64
-    budget: u64
-    run: u64
-    leave: u64
-    context: u64
-}
-
-priv fn lane_groups(lanes: u64) -> u64
-requires lanes > 0
+// Lanes also run on the thread that joins them, and an embedding host's thread
+// may be too small for an extractor. A whole job therefore gets a thread of
+// its own. The handle is linear, so every path that starts it also joins it.
+// A thread that cannot start gives the input back.
+priv fn on_index_thread<A: ?Discard + std.Portable, T: ?Discard + std.Portable>(
+    move input: A, run: (move A) -> T) -> Result<T, A> needs { std.sys.Threads }
 {
-    (lanes - 1) / LANE_GROUP + 1
-}
-
-priv fn lanes_in_group(lanes: u64, group: u64) -> u64
-requires group < lane_groups(lanes)
-{
-    std.num.min(lanes - group * LANE_GROUP, LANE_GROUP)
-}
-
-// Lanes claim units in ascending order. After a stop every claimed unit still
-// finishes, so the lowest stopping unit has always run.
-priv fn claim_index_units(next: Atomic<u64>, stopped: Atomic<bool>, count: u64,
-                          run: (u64) -> u32) -> ReaderExit {
-    consume(next, count, 1, { => if stopped.load(.Acquire) { 2 } else { 1 } }, { unit, _ =>
-        let status = run(unit)
-        if status != 1 { stopped.store(true, .Release) }
-        if status == 1 || status == 2 { 1 } else { 0 }
-    })
-}
-
-@derive(Copy)
-priv struct IndexFailure {
-    index: u64
-    status: u32
-}
-
-// Rust catches its own unwinds at the ABI boundary. A panic takes priority
-// over admission refusal, then the earliest input wins regardless of timing.
-priv fn record_index_failure(mut failure: IndexFailure, index: u64, status: u32) {
-    if (status == 3 && failure.status != 3) ||
-       ((status == 3) == (failure.status == 3) && index < failure.index) {
-        failure = IndexFailure { index: index, status: status }
+    let options = std.sys.Thread.Options {
+        name: .Some("tracedecay-index"),
+        stack_bytes: .Some(INDEX_STACK_BYTES),
     }
-}
-
-priv fn run_index_unit(work: IndexUnits, unit: u64) -> u32 needs { IndexTaskHost } {
-    if work.budget == 0 { return IndexTaskHost.run(work.run, work.context, unit) }
-    match acquire_unit(work.budget) {
-        .Err(status) => 10 + status,
-        .Ok(permit) => {
-            defer return_cpu_permit(move permit)
-            IndexTaskHost.run(work.run, work.context, unit)
+    match move std.sys.Thread.spawn(move input, options, run) {
+        .Ok(thread) => .Ok(std.sys.Thread.join(move thread)),
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            .Err(move arg)
         },
     }
 }
 
-priv fn run_index_lane(next: Atomic<u64>, stopped: Atomic<bool>, failure: Mutex<IndexFailure>, work: IndexUnits) -> ReaderExit
-needs { IndexTaskHost }
+// Runs every unit on at most `workers` lanes of the shared pool and joins them.
+// Rows are in input order and a failed unit stops no other, so the first
+// failed row is the lowest one. A single lane runs in place, because one file
+// at a time must not start the pool.
+priv fn index_units<T: std.Portable>(workers: u64, count: u64, unit: u64 -> T from {}) -> Vec<T>
+needs { std.tasks.Tasks }
 {
-    let exit = claim_index_units(next, stopped, work.count, { unit =>
-        let status = run_index_unit(work, unit)
-        if status >= 3 {
-            failure.with<IndexFailure, ()> { mut first => record_index_failure(mut first, unit, status) }
-            return 2
-        }
-        status
-    })
-    if IndexTaskHost.leave(work.leave, work.context) != 1 { return .Failed }
-    exit
+    if std.num.min(workers, count) > 1 { return std.tasks.for_n_bounded<T>(count, workers, unit) }
+    let rows = Vec.with_capacity<T>(count)
+    for i in 0..count { rows.push(unit(i)) }
+    rows
 }
 
-priv fn run_lane_group(lanes: u64, next: Atomic<u64>, stopped: Atomic<bool>, failure: Mutex<IndexFailure>, work: IndexUnits) -> bool
-needs { IndexTaskHost, std.tasks.Tasks }
+// Only an exported call can contain a trap. One in a plain closure would end
+// the job that started the units. `call` runs one export that answers with
+// `answer_unit`. A trap is logged and returned as its code. Zero means that
+// the export refused to answer.
+priv fn contain<T: std.Portable + std.Storable>(call: (mut u64) -> bool) -> Result<T, i32>
+needs { TrapCode, std.sys.Stdio }
 {
-    let exits = std.tasks.run_workers(lanes, { _ => run_index_lane(next, stopped, failure, work) })
-    for exit in exits {
-        if exit == .Failed { return false }
+    let handle = 0u64
+    if !call(mut handle) {
+        let trap = TrapCode.last()
+        if trap != 0 { std.sys.Stdio.eprintln(event_text(true, "code_index.unit", "trapped ($trap)")) }
+        return .Err(trap)
     }
-    true
-}
-
-priv fn run_index_lanes(lanes: u64, next: Atomic<u64>, stopped: Atomic<bool>, failure: Mutex<IndexFailure>, work: IndexUnits) -> bool
-needs { IndexTaskHost, std.tasks.Tasks }
-{
-    let groups = lane_groups(lanes)
-    if groups == 1 { return run_lane_group(lanes, next, stopped, failure, work) }
-    let finished = std.tasks.run_workers(groups, { group =>
-        run_lane_group(lanes_in_group(lanes, group), next, stopped, failure, work)
-    })
-    for complete in finished {
-        if !complete { return false }
+    match move std.hot.try_box_into_inner<T>(handle) {
+        .Some(value) => .Ok(move value),
+        .None => .Err(0),
     }
-    true
 }
 
-// Every lane joins before this returns, so the host may lend stack values.
+priv fn answer_unit<T: std.Portable + std.Storable>(move value: T, mut answer: u64) -> bool {
+    match move std.hot.try_box_new_shared<T>(move value) {
+        .Ok(handle) => {
+            answer = handle
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+// The host contains its own unwinds and keeps each unit's result.
 @export("td_run_index_units")
-pub fn run_index_units(count: u64, width: u64, run: u64, leave: u64, context: u64, budget: u64, mut failed: [u64]) -> u32 {
-    let lanes = std.num.min(count, width)
-    if failed.len() != 1 || run == 0 || leave == 0 || context == 0 { return 0 }
-    if count == 0 || lanes == 0 || lanes > std.u32.MAX.to_u64() || count > std.u64.MAX - lanes { return 0 }
-    let next = Atomic.new(0u64)
-    let stopped = Atomic.new(false)
-    let failure = Mutex.new(IndexFailure { index: count, status: 1 })
-    let work = IndexUnits { budget: budget, count: count, run: run, leave: leave, context: context }
-    let joined = provide { std.Unsafe } {
+pub fn run_index_units(count: u64, workers: u64, run: u64, context: u64) -> bool {
+    if run == 0 || context == 0 || workers == 0 { return false }
+    provide { std.Unsafe } {
         provide { IndexTaskHost, std.tasks.PoolTasks } {
-            run_index_lanes(lanes, next, stopped, failure, work)
+            let _ = index_units<()>(workers, count, { unit => IndexTaskHost.run(run, context, unit) })
         }
     }
-    let first = Mutex.into_inner(move failure)
-    failed[0] = first.index
-    if !joined && first.status == 1 { 0 } else { first.status }
-}
-
-// Pool lanes also run on the thread that joins them, and an embedding host's
-// thread may be too small for an extractor. The outermost operation therefore
-// gets a thread with a stack of its own. Its handle is linear, so every path
-// that starts the thread also joins it.
-priv fn run_on_index_stack(root: IndexRoot, stack_bytes: u64) -> u32
-needs { IndexTaskHost, std.sys.Threads }
-{
-    let options = std.sys.Thread.Options {
-        name: .Some("tracedecay-index"),
-        stack_bytes: .Some(stack_bytes),
-    }
-    match std.sys.Thread.spawn(root, options, { move job => IndexTaskHost.enter(job.callback, job.context) }) {
-        .Ok(thread) => if std.sys.Thread.join(move thread) == 1 { ROOT_FINISHED } else { 0 },
-        .Err(_) => ROOT_NOT_STARTED,
-    }
+    true
 }
 
 @export("td_run_index_root")
-pub fn run_index_root(callback: u64, context: u64, stack_bytes: u64) -> u32 {
-    if callback == 0 || context == 0 || stack_bytes == 0 { return ROOT_NOT_STARTED }
-    let root = IndexRoot { callback: callback, context: context }
+pub fn run_index_root(callback: u64, context: u64) -> bool {
+    if callback == 0 || context == 0 { return false }
     provide { std.Unsafe } {
         provide { IndexTaskHost, std.sys.Threads.Live } {
-            run_on_index_stack(root, stack_bytes)
+            on_index_thread<IndexCall, ()>(IndexCall { callback, context },
+                { move job => IndexTaskHost.enter(job.callback, job.context) }).is_ok()
         }
     }
 }

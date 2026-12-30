@@ -58,6 +58,27 @@ test "a handle carries samples and totals between calls" {
     assert telemetry_sample(id) == 0 && record_span(id, "parse", 1).is_none()
 }
 
+@derive(Copy)
+priv struct StepFailed {}
+
+test "a timed step returns its value or failure and records one close" {
+    let handle = [0u64]
+    assert telemetry_open(std.bytes.of_str("1"), mut handle) == 1
+    let id = handle[0]
+    provide { std.sys.Stdio.Null } {
+        assert timed(id, "step", { => 7u64 }) == 7
+        let failed = try timed<u64>(id, "step", { => fail StepFailed {} })
+        assert failed.is_err()
+        assert timed(0, "step", { => 8u64 }) == 8
+        for pass in 0..64u64 { assert timed_sample(id, "pass", { => pass }) == pass }
+    }
+    let .Some(totals) = record_span(id, "step", 0) else { assert false; return }
+    assert totals.closed == 3
+    let .Some(passes) = record_span(id, "pass", 0) else { assert false; return }
+    assert passes.closed == 3
+    Shared.release_mutex<Telemetry>(std.hot.box_into_inner<Shared<Mutex<Telemetry>>>(id))
+}
+
 test "parallel closes share totals and one sampling sequence" {
     let handle = [0u64]
     assert telemetry_open(std.bytes.of_str("1"), mut handle) == 1
@@ -77,6 +98,23 @@ test "parallel closes share totals and one sampling sequence" {
         assert total == 8
     }
     assert record_span(id, "parser", 3) == .Some(SpanTotals { closed: 257, busy: 515, longest: 3 })
+    Shared.release_mutex<Telemetry>(std.hot.box_into_inner<Shared<Mutex<Telemetry>>>(id))
+}
+
+test "steps of parallel units share one set of totals" {
+    let handle = [0u64]
+    assert telemetry_open(std.bytes.of_str("1"), mut handle) == 1
+    let id = handle[0]
+    provide { std.tasks.PoolTasks, std.sys.Stdio.Null } {
+        let rows = std.tasks.run_workers(4, { worker =>
+            timed(id, "outer", { => timed(id, "inner", { => worker + 1 }) })
+        })
+        assert rows == [1, 2, 3, 4]
+    }
+    for name in ["outer", "inner"] {
+        let .Some(totals) = record_span(id, name, 0) else { assert false; return }
+        assert totals.closed == 5
+    }
     Shared.release_mutex<Telemetry>(std.hot.box_into_inner<Shared<Mutex<Telemetry>>>(id))
 }
 

@@ -5,7 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::research::DomainError;
 use crate::research::id::{CommitId, RefId, RepositoryId, WorktreeId};
 use crate::research::time::UtcMicros;
 
@@ -56,29 +55,6 @@ pub struct CodeSnapshotFileV1 {
     pub language: Option<LanguageId>,
     pub content_digest: ContentDigest,
     pub disposition: SnapshotFileDispositionV1,
-}
-
-/// Validate the canonical repository-relative logical-path grammar shared by
-/// snapshot files and production admission evidence.
-pub fn validate_code_logical_path(logical_path: &str) -> Result<(), DomainError> {
-    if logical_path.is_empty() {
-        return Err(DomainError::Empty {
-            field: "snapshot logical path",
-        });
-    }
-    if logical_path.trim() != logical_path
-        || logical_path.starts_with('/')
-        || logical_path.contains('\\')
-        || logical_path.chars().any(char::is_control)
-        || logical_path
-            .split('/')
-            .any(|segment| segment.is_empty() || matches!(segment, "." | ".."))
-    {
-        return Err(DomainError::NonCanonical {
-            field: "snapshot logical path",
-        });
-    }
-    Ok(())
 }
 
 /// Explicit handling of deletions, renames, ignored, binary, generated, and
@@ -167,17 +143,6 @@ mod tests {
                 kind
             );
             assert_eq!(kind.as_str(), wire);
-        }
-    }
-
-    #[test]
-    fn a_logical_path_is_canonical_and_repository_relative() {
-        validate_code_logical_path("src/a.rs").expect("canonical path");
-        for path in ["./src/a.rs", "/absolute/main.rs"] {
-            assert_eq!(
-                validate_code_logical_path(path).unwrap_err().to_string(),
-                "snapshot logical path is not canonical"
-            );
         }
     }
 }
