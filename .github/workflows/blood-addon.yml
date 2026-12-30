@@ -28,7 +28,7 @@ jobs:
             target: win32-x64
             seed-cache: ci-windows-test-v2
             # A trap must end one exported call here too, where unwinding differs.
-            test: //engine/blood:containment_test
+            test: //engine/blood:containment_test //engine/blood:extraction_test //engine/blood:extraction_heap_test
           - runner: '"ubuntu-24.04"'
             profile: ci
             target: linux-x64-glibc
