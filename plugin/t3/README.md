@@ -6,6 +6,8 @@ When T3 provides project navigation, choose a project in the **Project** selecto
 
 The [standalone dashboard](../../docs/dashboard.md) serves checkout review. Use the T3 remote for the live Squad view and host activity.
 
+On mobile, choose a project and open **Squad** from project actions to see Bramblewick. Tap a resident to inspect their activity, or choose **List** for pending requests, agents and recent work. The list also works when the world cannot load. To answer a request, open its thread. From the composer's **More actions**, **Find symbol** searches the project checkout using the installed engine. A thread's worktree can contain different files.
+
 ## Native T3 reads
 
 If one T3 action answers your question, use it directly. For example, use `t3_project_code_query` to find a symbol's callers. T3 calls the active TraceDecay release and owns the conversation, checkout, link permissions and forge credentials. These actions and the [T3 skills](#t3-skills) need no extra MCP server.
@@ -49,7 +51,7 @@ Choose **Follow in world** on a live resident to travel toward their observed wo
 
 **Map** (M) raises the camera above the same street. Zoom, drag or select a home, creature or roster entry. Choose **Walk** (M) to return to the street. Escape closes the current drawer first. If WebGL 2 is unavailable, the accessible deployment map, roster and requests remain available. Choose **Retry village** to restore 3D.
 
-With project travel enabled, the world opens on foot. From the village overview choose **Walk** to enter Market Square. Choose a footpath from the sign or with Left and Right. Hold Up to walk and Down to retrace the route. The on-screen arrows also support touch. Drag to look around. **Overlook** and **Harbor** change the camera without moving you. **Map** or Escape returns to the village.
+The project opens in the village overview. Choose **Walk** to enter Market Square. Visiting another project starts you on foot. Choose a footpath from the sign or with Left and Right. Hold Up to walk and Down to retrace the route. The on-screen arrows also support touch. Drag to look around. **Overlook** and **Harbor** change the camera without moving you. **Map** or Escape returns to the village.
 
 Select a resident before walking to bring their latest completed file change to the workshop. Otherwise the walk favors a resident with a pending request. At the door, **Open source** uses the owning checkout when available. **Show requests** opens the list where you can review the owner before choosing **Open request**. The wharf shows up to three linked pull requests in that checkout and branch. From the wharf or **Harbor**, choose **Sail under bridge** to send a boat up the canal and back. The channel admits one vessel at a time. The PR number opens the linked work. Empty landmarks remain accessible. Pedestrian routes stay open even when the graph has no verified connections.
 
@@ -149,15 +151,17 @@ Use the same release in the server's `T3CODE_FEATURE_PLUGINS` and the web build'
 
 ## Evidence and limits
 
-The worker reads canonical host records and stores a per-project checkpoint and bounded thread summaries. It reads threads only while a panel or a delegation query asks for them, and stops about 30 seconds after the last request. These include display names, operation labels, pending request reasons, identities and statuses. The owning thread can also supply its checkout label and branch, an opaque checkout identifier, and saved issue and pull request links. The village displays the last saved pull request snapshot and its sync time. A branch match alone does not associate an agent with a pull request. Raw transcripts, native item references and tool output bodies stay out of the collection. Removing a thread removes its summary on catch-up. Disabling the worker stops updates and does not purge the collection.
+The worker reads canonical host records and stores a per-project checkpoint and bounded thread summaries. It reads threads only while a panel, the Squad roster or a delegation query asks for them, and stops about 30 seconds after the last request. These include display names, operation labels, pending request reasons, identities and statuses. The owning thread can also supply its checkout label and branch, an opaque checkout identifier, and saved issue and pull request links. The village displays the last saved pull request snapshot and its sync time. A branch match alone does not associate an agent with a pull request. Raw transcripts, native item references and tool output bodies stay out of the collection. Removing a thread removes its summary on catch-up. Disabling the worker stops updates and does not purge the collection.
 
 Saved threads fall behind while nobody asks, so the first answer after a pause is never called current. While the worker catches up, readers get the saved threads marked as updating. T3 confirms each one first, so archived, deleted and moved threads disappear at once. Counts then carry a plus because newer threads can be missing. A rebuild starts with the threads that are running, keeps the saved rows and withholds the checkpoint until it finishes. If the last reader leaves first, the next one continues it. T3 keeps about a day of change events, so a project that nobody opened for longer is read again in full. Rows from an older worker version are cleared first. Incomplete reads are labelled. Replay reconstructs retained observations, with gaps when the host lacks evidence, a record exceeds a read limit or ownership is unknown. It does not rerun tools or reconstruct every intervening state. If the project page lacks request navigation, open the conversation’s workspace panel to follow a request. Inspection results stay read-only when T3 cannot verify the owning checkout. The panel refreshes after activity and checks the stored revision every five seconds while visible.
 
-### Native mobile apps
+### Project screens on web, desktop and mobile
 
-On iOS and Android, including Nitro, open **Settings → Plugins → TraceDecay**. Choose one project under **Applies to** to open [**Conversation summaries**](#conversation-summaries). Web, desktop and mobile share the project's settings. To summarize earlier turns, use the thread's TraceDecay panel on web or desktop.
+Open **Squad** from the project's sidebar menu to see agents, pending requests and recorded operations. The roster is read-only. Choose **Next page** for more threads or **Refresh squad** to start again with the latest activity. If the roster changes between pages, refresh to continue.
 
-The workspace panel, squad page, file actions and search results use the web remote in T3's web and desktop clients. The mobile clients can still use enabled TraceDecay tools in a conversation because those run on the execution host. A `tracedecay recall <path>` message sent from a phone is accepted like one sent from the web.
+Open [**Conversation summaries**](#conversation-summaries) in **Settings → Plugins → TraceDecay**. Choose a project under **Applies to**. Changes apply to the whole project.
+
+On a phone, Squad opens the Bramblewick scene when the installed release includes it and the device supports 3D. Choose **List** to read the same roster or see more activity. The list also works if the scene cannot load. Web and desktop offer the workspace panel, file actions and search results. To summarize earlier turns, use the thread's TraceDecay panel there. You can use enabled TraceDecay tools in a conversation on mobile because they run on the execution host. A `tracedecay recall <path>` message sent from a phone is accepted like one sent from the web.
 
 ### Provider lifecycle and compaction
 

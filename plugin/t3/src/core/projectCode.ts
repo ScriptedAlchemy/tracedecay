@@ -34,7 +34,7 @@ const selector = ProjectCodeSymbolSelector.mapFields(fields => ({
 export const projectCodeQuerySchema = <const Fields extends Schema.Struct.Fields>(fields: Fields) => Schema.Union([
   Schema.Struct({ ...cases.status.fields, ...fields }),
   Schema.Struct({ ...cases.freshness.fields, ...fields }),
-  Schema.Struct({ ...fields, operation: Schema.Literal('dead-code'), filePath: relativePath, limit }),
+  Schema.Struct({ ...cases['dead-code'].fields, ...fields, filePath: relativePath, limit }),
   Schema.Struct({ ...cases.search.fields, ...fields, limit }),
   Schema.Struct({ ...cases.symbols.fields, ...fields, name, filePath: Schema.optionalKey(relativePath), limit }),
   Schema.Struct({ ...cases.symbols.fields, ...fields, name: Schema.optionalKey(name), filePath: relativePath, limit }),
@@ -76,19 +76,16 @@ const index = ProjectCodeIndexInfo.mapFields(fields => ({
 export const untracedTests = 'Tests were not looked up. The tests in the files read for this query reach too much code to trace. ' +
   'This does not mean the symbol has no tests. Use callers or impact for this symbol, or search the test files by name.';
 
-const operation = Schema.Union([T3ProjectCodeQueryResult.fields.operation, Schema.Literal('dead-code')]);
-
 // The plugin always supplies an index report. T3's public schema also accepts
 // earlier producers that omitted it.
 export const HostedProjectCodeResult = T3ProjectCodeQueryResult.mapFields(fields => ({
-  ...fields, operation, index: ProjectCodeIndexInfo,
+  ...fields, index: ProjectCodeIndexInfo,
 })).check(queryResultSize);
 
 // The engine validates its own evidence before it reaches either transport.
 const codeResult = <S extends typeof hostedSymbol | typeof standaloneSymbol>(symbol: S) =>
   T3ProjectCodeQueryResult.mapFields(fields => ({
     ...fields,
-    operation,
     checkoutPath: fields.checkoutPath.check(Schema.isNonEmpty()),
     matches: rows(ProjectCodeMatch.mapFields(fields => ({
       ...fields, symbol, score: Schema.Finite, highlights: rows(text, 16),

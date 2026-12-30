@@ -1181,7 +1181,12 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
         {missedGate && <small role="status">The previous file gate could not be verified.</small>}
         <small>Directory unavailable</small>
         {survey.denied ? <small>T3 does not allow this view to read project files. Check this connection’s file access, then retry.</small>
-          : projectWork?.findWorktree && <small>T3 could not read this checkout. {repairHint}</small>}
+          : projectWork?.findWorktree && (
+            <details className="td-street-search td-street-coverage">
+              <summary>Checkout help</summary>
+              <div><small>T3 could not read this checkout. {repairHint}</small></div>
+            </details>
+          )}
         <button type="button" onClick={event => {
           event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
           survey.refresh();

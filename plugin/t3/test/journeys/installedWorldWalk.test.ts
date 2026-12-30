@@ -376,7 +376,9 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         }, { identity, rows, scope: { environmentId, projectId: projects[0]!.id } });
 
         const walk = page.getByRole('group', { name: 'Walk Bramblewick' });
-        await walk.waitFor();
+        const start = page.getByRole('button', { name: 'Walk Bramblewick' });
+        if (mode === 'touch') await start.tap();
+        else await start.click();
         const footpath = walk.getByRole('combobox', { name: 'Village footpath' });
         const arrow = { up: '↑', down: '↓', left: '←', right: '→' };
         const names = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };

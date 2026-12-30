@@ -151,8 +151,8 @@ test.skipIf(Boolean(skip))('a changed file shows its lines inside its building, 
       }, { identity, rows, scope: { environmentId, projectId: id } });
 
       const walk = page.getByRole('group', { name: 'Walk Bramblewick' });
-      await walk.waitFor();
       const use = (locator: Locator) => narrow ? locator.tap() : locator.click();
+      await use(page.getByRole('button', { name: 'Walk Bramblewick' }));
       const button = (name: string | RegExp, exact = false) => page.getByRole('button', { name, exact });
       const directory = page.getByRole('region', { name: 'Symbol directory' });
       const lines = page.getByRole('list', { name: 'Changed lines' });

@@ -196,7 +196,7 @@ test.skipIf(Boolean(skip))('the installed map stays on its ground when the panel
       /** Walk to the visited door from the square and open the map there, as a visitor does. */
       const openMap = async (doors: readonly TerrainMap['doors'][number][] = []) => {
         const walk = page.getByRole('group', { name: 'Walk Bramblewick' });
-        await walk.waitFor();
+        await page.getByRole('button', { name: 'Walk Bramblewick' }).click();
         // A page opened again walks back to the door it closed at. The square's list of doors is only there in passing.
         if (checkoutId) await page.waitForFunction(key =>
           document.querySelector<HTMLElement>('.td-walk[data-zone="Gate"]:not([data-follow="walking"])')?.dataset.road === key,

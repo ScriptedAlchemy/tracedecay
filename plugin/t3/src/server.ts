@@ -2,7 +2,7 @@ import { isQueryFailure, queryFailure } from './core/queryFailure.ts';
 import type { PluginOperationJson, ThreadId } from '@t3tools/contracts';
 import { FeatureEvidence, FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
-  FeatureProjectStorage, FeatureProjectStorageWriter, FeatureProjectStorageError, FeatureProjectStorageRecord,
+  FeatureProjectStorage, FeatureProjectStorageCursor, FeatureProjectStorageWriter, FeatureProjectStorageError, FeatureProjectStorageRecord,
   type FeatureProjectStorageCommit, type FeatureProjectStoragePage,
 } from '@t3tools/plugin-api/feature-project-storage';
 import {
@@ -53,7 +53,9 @@ import { addressWorktrees, worktreeBudgetMs } from './projectWorktrees.ts';
 import { FileCheckpointInput, MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, FileAccessRefusal, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import { heldAfter, rememberAnswer, rosterDifference } from './heldRosters.ts';
-import { askRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
+import { agentListIds, readSquadScreen, refreshSquad, rosterListIds, squadScreen, squadView } from './squadScreen.ts';
+import { projectSymbolSearchScreen } from './symbolSearchScreen.ts';
+import { askRoster, awaitRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import {
   askedSince, currentOutsideWindow, isUnattended, lookAgain, parentHolds, partialPosition, resumedWindow,
   revisionSequence, rowsHoldThrough, savedStart, threadCurrent, type SavedRow, type Scan,
@@ -853,6 +855,58 @@ const readSquadPage = Effect.fn('TraceDecay.squadPage')(function* (input: typeof
   };
 });
 
+const squadPlace = { after: Schema.optionalKey(Schema.NonEmptyString) };
+const squadOffset = Schema.String.check(Schema.isPattern(/^(0|[1-9]\d{0,8})$/));
+const decodeSquadParameters = Schema.decodeUnknownEffect(Schema.Union([
+  Schema.Struct({ cursor: Schema.optionalKey(Schema.fromJsonString(FeatureProjectStorageCursor)) }),
+  Schema.Struct({ ...squadPlace, agent: Schema.NonEmptyString }),
+  Schema.Struct({ ...squadPlace, agent: Schema.NonEmptyString, list: Schema.Literals(agentListIds), offset: squadOffset }),
+  Schema.Struct({ ...squadPlace, list: Schema.Literals(rosterListIds), offset: squadOffset }),
+]), { onExcessProperty: 'error' });
+// A first scan saves the threads it has read every five seconds. A saved roster usually catches up at once.
+const emptyRosterWaitMs = saveScanMs + 1000;
+const savedRosterWaitMs = 1000;
+const projectSquadScreen = implementFeatureOperation(readSquadScreen, Effect.fn('TraceDecay.squadScreen')(function* ({ screenId, parameters, canShowVisual }) {
+  const { scope } = yield* FeatureServiceInvocation;
+  if (screenId !== squadScreen.localId || scope.type !== 'project')
+    return yield* Effect.fail({ message: 'Open Squad from a project.' });
+  const invalid = { message: 'Open Squad again to start at the first page.' };
+  const input = yield* decodeSquadParameters(parameters).pipe(Effect.mapError(() => invalid));
+  const cursor = 'cursor' in input ? input.cursor : undefined;
+  if (cursor && (cursor.environmentId !== scope.environmentId || cursor.projectId !== scope.projectId ||
+      cursor.pluginId !== identity.pluginId || cursor.collectionId !== collection.localId ||
+      cursor.prefix !== PREFIX || !cursor.afterKey.startsWith(PREFIX))) return yield* Effect.fail(invalid);
+  const agent = 'agent' in input ? input.agent : undefined;
+  const after = 'after' in input ? input.after : cursor?.afterKey.slice(PREFIX.length);
+  const only = 'list' in input ? { list: input.list, offset: Number(input.offset) } : undefined;
+  if (after !== undefined && !isStorageKey(PREFIX + after)) return yield* Effect.fail(invalid);
+  const storage = yield* FeatureProjectStorage;
+  const readPage = Effect.gen(function* () {
+    if (cursor || after === undefined) return yield* readSquadPage(cursor ? { cursor } : {});
+    // An agent's link names a place in this project's roster, not a revision, so it still opens after a change.
+    const { revision } = yield* storage.read(collection.localId, CHECKPOINT_KEY);
+    return yield* readSquadPage({ cursor: { pluginId: identity.pluginId, collectionId: collection.localId,
+      environmentId: scope.environmentId, projectId: scope.projectId, revision, afterKey: PREFIX + after, prefix: PREFIX } });
+  }).pipe(Effect.result);
+  let result = yield* readPage;
+  // Waiting could only make a continuation stale.
+  const waitMs = cursor ? 0
+    : Result.isFailure(result) ? (['conflict', 'unavailable'].includes(result.failure.reason) ? emptyRosterWaitMs : 0)
+    : result.success.state === 'ready' ? 0 : result.success.threads.length ? savedRosterWaitMs : emptyRosterWaitMs;
+  if (waitMs) {
+    yield* awaitRoster(projectKey(scope), null, waitMs);
+    const again = yield* readPage;
+    if (Result.isSuccess(again) || Result.isFailure(result)) result = again;
+  }
+  if (Result.isSuccess(result))
+    return squadView(projectKey(scope), result.success, { after, agent, only, canShowVisual, now: yield* Clock.currentTimeMillis });
+  if (result.failure.reason === 'conflict') return { sections: [{ items: [
+    { kind: 'text' as const, text: 'The roster changed. Refresh to start at the first page.',
+      presentation: { icon: 'refresh' as const, status: 'warning' as const } }, refreshSquad,
+  ] }] };
+  return yield* Effect.fail({ message: 'The project roster is unavailable. Try again.' });
+}));
+
 // T3 can start Git processes for each page, so a request only goes on to another page while it is still quick.
 const maxAnswerMs = 100;
 const maxAnswerBytes = 56_000;
@@ -1149,7 +1203,7 @@ export const featurePlugin = {
     decisionFeedbackStorage, decisionReviewReceiptStorage, landStorage, mapStorage, factsStorage, projectSummaryStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }, { declaration: landWorker, run: announceLand }],
-  activate: Effect.succeed([read, impact, orchard, harborReader, listWorktrees, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
+  activate: Effect.succeed([read, projectSquadScreen, projectSymbolSearchScreen, impact, orchard, harborReader, listWorktrees, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeSource, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity,
     decisionCurationReader, modelReviewReader, modelChoices, memorySearch,
     threadSearch, threadSummaries, linkedWork, projectSummaryScreen, projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns, skillReader]),

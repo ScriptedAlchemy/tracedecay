@@ -669,20 +669,23 @@ test.skipIf(Boolean(skip))('the project page returns from a request to the walk 
     const watch = new MutationObserver(records => {
       for (const node of records.flatMap(record => [...record.addedNodes])) {
         const town = node instanceof Element && (node.matches('.td-town') ? node : node.querySelector('.td-town'));
-        if (town) views.push(town.querySelector('button[aria-label="Walk Bramblewick"]') ? 'map' : 'walk');
+        if (!town) continue;
+        const start = town.querySelector<HTMLButtonElement>('button[aria-label="Walk Bramblewick"]');
+        views.push(start ? 'map' : 'walk');
+        if (views.length === 1) start?.click();
       }
     });
     watch.observe(document.body, { childList: true, subtree: true });
     t.onTestFinished(() => watch.disconnect());
     const first = await visit();
-    assert.deepEqual(views.splice(0), ['walk']);
+    assert.deepEqual(views, ['map']);
     await first.act(() => press(first.container, 'Requests'));
     await first.act(() => press(first.container, 'Open request'));
     await first.unmount();
     await first.act(async () => focus.resolve({ status: 'completed' }));
     const back = await visit();
     assert.match(back.container.querySelector('[aria-label="Attention"]')?.textContent ?? '', /Open request/);
-    assert.deepEqual(views, ['walk']);
+    assert.deepEqual(views, ['map', 'walk']);
   }, 30000);
 
 test.skipIf(Boolean(skip))('a selected decision can travel without forwarding its thread, result or source actions', async t => {
