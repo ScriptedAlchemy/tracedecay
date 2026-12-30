@@ -22,7 +22,7 @@ use tracedecay_domain::{
 };
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
-use crate::accounts::{Account, account};
+use crate::accounts::account;
 use crate::capture::{Capture, Roster, SourceFile, capture};
 use crate::facts::{self, Syntax};
 use crate::selector::{Answer, Query, Summary};
@@ -398,12 +398,12 @@ impl Generation {
     pub(crate) fn account(
         &self,
         query: &Query,
-        sources: Vec<(String, String)>,
+        sources: &[(String, String)],
         root: &str,
         others: &[String],
         hosted: Option<&[crate::accounts::CheckoutSource]>,
         control: &Control,
-    ) -> Result<Account> {
+    ) -> Result<Answer> {
         match self.sealed.as_index() {
             Some(index) => account(
                 index,
@@ -415,10 +415,7 @@ impl Generation {
                 hosted,
                 control,
             ),
-            None => Ok(Account {
-                truncated: true,
-                ..Account::default()
-            }),
+            None => Ok(Answer::unaccounted()),
         }
     }
 }

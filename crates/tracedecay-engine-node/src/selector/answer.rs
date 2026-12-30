@@ -356,6 +356,7 @@ enum Vacant {
     Census,
     Selection,
     Reached,
+    Account,
 }
 
 /// A finished answer that Blood owns. It borrows nothing from the generation,
@@ -385,6 +386,22 @@ impl Answer {
         Self {
             tape: 0,
             vacant: Vacant::Reached,
+        }
+    }
+
+    /// Without an index no walk is complete.
+    pub(crate) fn unaccounted() -> Self {
+        Self {
+            tape: 0,
+            vacant: Vacant::Account,
+        }
+    }
+
+    /// Takes over a finished tape.
+    pub(crate) fn sealed(tape: usize) -> Self {
+        Self {
+            tape,
+            vacant: Vacant::default(),
         }
     }
 }

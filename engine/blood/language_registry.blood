@@ -114,6 +114,22 @@ priv fn parser_language(ordinal: u32) -> Option<ParserLanguage> {
     .Some(move row)
 }
 
+// The language whose parser takes `path`, by the bytes after its last dot and
+// with their case. A path without a dot is its own extension.
+priv fn language_for_path(path: [u8]) -> Option<ParserLanguage> {
+    let start = path.len()
+    while start > 0 && path[start - 1] != '.' { start -= 1 }
+    let extension = std.text.from_utf8_slice(path[start..path.len()]) catch { std.Malformed { .. } => return .None }
+    let ordinal = 1u32
+    while parser_language(ordinal) is .Some(row) {
+        for spelling in row.extensions {
+            if (spelling.to_str() ?? "") == extension { return .Some(row) }
+        }
+        ordinal += 1
+    }
+    .None
+}
+
 @derive(std.Json)
 priv struct LanguageFlags {
     extraction: bool
@@ -203,10 +219,11 @@ pub fn td_parser_grammar(language: [u8], path: [u8], mut key: [u8]) -> u64 {
 
 extern service LanguageSink {
     @indirect priv fn register(callback: u64, context: u64, name: [u8], id: [u8],
-        ordinal: u32, dialect: u32, sites: bool, extension: u64) -> u32;
+        ordinal: u32, dialect: u32, extension: u64) -> u32;
     @indirect priv fn descriptors(callback: u64, context: u64, json: [u8]) -> u32;
 }
 
+// Markup and data are read by their words alone.
 priv fn language_sites(name: str) -> bool {
     match name {
         "Svelte" | "Astro" | "Markdown" | "JSON" | "TOML" => false,
@@ -224,7 +241,7 @@ pub fn td_register_parsers(enabled: [u32], context: u64, callback: u64) -> u32 {
                 let .Some(row) = parser_language(ordinal) else { return 0 }
                 for extension in row.extensions {
                     if LanguageSink.register(callback, context, row.name, row.id, ordinal, row.dialect,
-                        language_sites(row.name), extension.as_ptr()) != 1 { return 0 }
+                        extension.as_ptr()) != 1 { return 0 }
                 }
             }
             1

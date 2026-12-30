@@ -1,0 +1,43 @@
+namespace engine
+
+priv fn lend_name(name: std.ffi.CStr) -> ReportText { ReportText { address: name.as_ptr(), length: name.len() } }
+
+test "supplied text wins over the host, the last row wins and a path beside the sources has no slot" {
+    provide { std.Unsafe } {
+        let a = c"a"
+        let b = c"b"
+        let c = c"c"
+        let sources = [AccountSource { path: lend_name(a), text: lend_name(b), slot: 4 }]
+        let others = [lend_name(b), lend_name(a), lend_name(c)]
+        let hosted = [HostedSource { path: lend_name(a), bytes: lend_name(c) }, HostedSource { path: lend_name(b), bytes: lend_name(a) },
+            HostedSource { path: lend_name(b), bytes: absent_text() }]
+        for supplied in [false, true] {
+            let files = account_files(sources, others, hosted, supplied)
+            assert files.len() == 4
+            assert files[0].path == "a" && files[0].slot == 4 && files[0].origin.kind == ORIGIN_SOURCE
+            assert files[0].origin.bytes.address == b.as_ptr()
+            assert files[1].path == "b" && files[1].slot == 0 && files[1].origin.kind == ORIGIN_WITHHELD
+            assert files[2].path == "a" && files[2].slot == 0 && files[2].origin.kind == ORIGIN_SOURCE
+            assert files[3].path == "c" && files[3].origin.kind == (if supplied { ORIGIN_WITHHELD } else { ORIGIN_DISK })
+        }
+    }
+}
+
+test "names are found as whole words in any of the followed spellings" {
+    let words = std.bytes.of_str("itother")
+    assert names_any("no other", words, [2u64, 7]) && names_any("it", words, [2u64, 7])
+    assert !names_any("bit another", words, [2u64, 7])
+    let none = Vec.new<u64>()
+    assert !names_any("it", words, none)
+}
+
+test "data, oversized text and long lines are not worth a parse" {
+    assert worth_parsing("it", false) && !worth_parsing("it", true)
+    assert worth_parsing(Vec.filled(4096, 97u8), false) && !worth_parsing(Vec.filled(4097, 97u8), false)
+    // An average of 400 bytes to a line still counts as written by hand.
+    let lines = Vec.filled(1048576, 97u8)
+    for i in 0..2621 { lines[i * 400] = 10 }
+    assert worth_parsing(lines, false)
+    lines.push(10)
+    assert !worth_parsing(lines, false)
+}

@@ -15,7 +15,9 @@ priv const SHAPE_GROUP: u64 = 9
 priv const SHAPE_PATH: u64 = 10
 priv const SHAPE_MEMBERS: u64 = 11
 priv const SHAPE_REACHED: u64 = 12
-priv const SHAPE_COUNT: u64 = 13
+priv const SHAPE_ACCOUNT: u64 = 13
+priv const SHAPE_PLACE: u64 = 14
+priv const SHAPE_COUNT: u64 = 15
 
 priv const WIDEST_SHAPE: u64 = 14
 
@@ -38,6 +40,8 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
         10 => ["found", "visitedSymbols", "walkTruncated", "unresolvedEndpoint"],
         11 => ["sources", "sameNameCount", "incompleteSources", "truncated"],
         12 => ["path", "name", "qualifiedName", "kind", "visibility", "hop"],
+        13 => ["truncated", "places", "morePlaces", "unreadable"],
+        14 => ["path", "line", "name", "form"],
         _ => [],
     }
 }

@@ -8,12 +8,14 @@ pub struct GrammarEntry {
     entry: u64
 }
 
+priv fn find_grammar(key: [u8], grammars: [GrammarEntry]) -> u64 needs { std.Unsafe } {
+    let at = std.slice.partition_point(grammars, { row => compare_text(row.key, key) == .Less })
+    if at < grammars.len() && compare_text(grammars[at].key, key) == .Equal {
+        grammars[at].entry
+    } else { 0 }
+}
+
 @export("td_resolve_grammar")
 pub fn td_resolve_grammar(key: [u8], grammars: [GrammarEntry]) -> u64 {
-    provide { std.Unsafe } {
-        let at = std.slice.partition_point(grammars, { row => compare_text(row.key, key) == .Less })
-        if at < grammars.len() && compare_text(grammars[at].key, key) == .Equal {
-            grammars[at].entry
-        } else { 0 }
-    }
+    provide { std.Unsafe } { find_grammar(key, grammars) }
 }
