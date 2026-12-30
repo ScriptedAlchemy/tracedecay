@@ -5,12 +5,12 @@ use serde::Serialize;
 use thiserror::Error;
 use tracedecay_domain::{
     ChunkerRevision, CodeGenerationId, CodeSnapshotV1, ExtractorRevision, GrammarRevision,
-    LanguageDescriptorV1, LanguageId, LanguageRegistryRevision, ManifestDigest, ProjectId,
-    RepositoryId, SnapshotFileDispositionV1, canonical_sha256,
+    LanguageId, LanguageRegistryRevision, ManifestDigest, ProjectId, RepositoryId,
+    SnapshotFileDispositionV1, canonical_sha256,
 };
 
 use super::intake::AdmittedSnapshotV1;
-use super::languages::{LanguageRegistry, LanguageRegistryError, StaticLanguageRegistry};
+use super::languages::{LanguageRegistry, StaticLanguageRegistry};
 use super::production::{
     CodeIndexExecutionControlV1, CodeIndexInputErrorV1, CodeIndexProductionConfigV1,
     CodeIndexProductionErrorV1, checkpoint,
@@ -139,14 +139,12 @@ pub(crate) fn registry_for_snapshot(
         .into_iter()
         .zip(present)
         .filter(|(_, flag)| *flag == 1)
-        .map(|(descriptor, _)| descriptor.clone())
-        .collect::<Vec<LanguageDescriptorV1>>();
+        .map(|(descriptor, _)| descriptor.ordinal)
+        .collect::<Vec<_>>();
     if selected.is_empty() {
         return Err(CodeIndexInputErrorV1::NoExtractableFiles.into());
     }
-    StaticLanguageRegistry::try_from_descriptors(selected)
-        .map_err(LanguageRegistryError::from)
-        .map_err(Into::into)
+    Ok(StaticLanguageRegistry::of(&selected)?)
 }
 
 fn contract(error: impl std::fmt::Display) -> GenerationPlanningErrorV1 {

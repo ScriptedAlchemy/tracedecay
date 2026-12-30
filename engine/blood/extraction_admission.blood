@@ -1,88 +1,265 @@
 namespace engine
 
+// What a parsed file may add to a generation. A file may use half of the
+// eight MiB transfer allowance, and what does not fit is left out and named
+// in the reason that the file is partial.
+priv const MAX_PARSED_BYTES: u64 = 1024 * 1024
+priv const MAX_FILE_FACTS_BYTES: u64 = 4 * 1024 * 1024
 priv const FACT_ROW_BYTES: u64 = 256
 priv const IMPORT_ROW_BYTES: u64 = 512
+// One kept ID with its share of the set that holds it.
+priv const KEPT_ID_BYTES: u64 = 128
+priv const REASON_CHARACTERS: u64 = 200
+priv const POLL_ROWS: u64 = 1024
 
-// The common path needs only UTF-8 byte counts and row counts.
-@export("td_admit_file_facts")
-pub fn admit_file_facts(text: u64, declarations: u64, edges: u64, imports: u64, calls: u64) -> u32 {
-    file_facts_fit(text + FACT_ROW_BYTES * (declarations + edges + calls) + IMPORT_ROW_BYTES * imports)
+priv struct AdmittedFacts {
+    facts: FileFacts
+    // A FILE_* tag. The reason is empty for a complete file.
+    outcome: u32
+    reason: str
+    // How much of the source the parser read.
+    parsed: u64
 }
 
+// The part of a source that is parsed, cut back to a whole character.
+priv fn source_prefix(source: [u8]) -> u64 {
+    if source.len() <= MAX_PARSED_BYTES { return source.len() }
+    let end = MAX_PARSED_BYTES
+    while end > 0 && utf8_tail(source[end]) { end -= 1 }
+    end
+}
+
+priv fn utf8_tail(byte: u8) -> bool { byte & 192 == 128 }
+
+// The workspace that a selection holds, or zero when all the facts fit. A kept
+// declaration spends at least two rows, which bounds the IDs.
+priv fn facts_workspace(text: u64, declarations: u64, edges: u64, imports: u64, calls: u64) -> u64 {
+    let total = text + FACT_ROW_BYTES * (declarations + edges + calls) + IMPORT_ROW_BYTES * imports
+    if total <= MAX_FILE_FACTS_BYTES { return 0 }
+    KEPT_ID_BYTES * std.num.min(declarations, MAX_FILE_FACTS_BYTES / (2 * FACT_ROW_BYTES))
+}
+
+// What a file may still spend, and the IDs of its kept declarations.
+priv struct FactBudget {
+    left: u64
+    kept: Set<str>
+    rows: u64
+    stopped: bool
+}
+
+priv fn fact_budget() -> FactBudget {
+    FactBudget { left: MAX_FILE_FACTS_BYTES, kept: Set.new(), rows: 0, stopped: false }
+}
+
+// Asked for every row. Once stopped, it asks nobody and the rows are void.
+priv fn budget_runs(mut budget: FactBudget, admit: u64 -> bool) -> bool {
+    if budget.stopped { return false }
+    if budget.rows % POLL_ROWS == 0 { budget.stopped = !admit(0) }
+    budget.rows += 1
+    !budget.stopped
+}
+
+// The first row that does not fit ends the budget, so what is kept is a prefix.
+priv fn spend_facts(mut budget: FactBudget, cost: u64) -> bool {
+    if cost > budget.left {
+        budget.left = 0
+        return false
+    }
+    budget.left -= cost
+    true
+}
+
+// Declarations come first and in source order. Each pays for the edge that
+// says what contains it, so it never loses the one that encloses it. An ID
+// that is kept once keeps every declaration that repeats it.
+priv fn keep_declaration(mut budget: FactBudget, id: [u8], text: u64) -> bool {
+    if !spend_facts(mut budget, 2 * FACT_ROW_BYTES + text) { return budget.kept.contains_bytes(id) }
+    budget.kept.insert(std.text.from_utf8_lossy(id))
+    true
+}
+
+// A row without both of its declarations spends nothing.
+priv fn keep_edge(mut budget: FactBudget, source: [u8], target: [u8], contains: bool) -> bool {
+    budget.kept.contains_bytes(source) && budget.kept.contains_bytes(target) &&
+        (contains || spend_facts(mut budget, FACT_ROW_BYTES))
+}
+
+priv fn keep_import(mut budget: FactBudget, text: u64) -> bool { spend_facts(mut budget, IMPORT_ROW_BYTES + text) }
+
+priv fn keep_call(mut budget: FactBudget, owner: [u8], text: u64) -> bool {
+    budget.kept.contains_bytes(owner) && spend_facts(mut budget, FACT_ROW_BYTES + text)
+}
+
+priv fn declaration_bytes(row: DeclarationFact, path: u64) -> u64 {
+    let signature = if row.signed != 0 { row.signature.len } else { 0 }
+    path + row.name.len + row.qualified.len + signature
+}
+
+priv fn import_bytes(row: ItemImportFact, path: u64) -> u64 {
+    path + row.module.len + if row.namespace_id != 2 { row.imported.len } else { 0 }
+}
+
+priv fn facts_text(f: FileFacts, path: u64) -> u64 {
+    let text = 0u64
+    for ordinal in f.order { text += declaration_bytes(f.declarations[ordinal.to_u64()], path) }
+    for row in f.imports { text += import_bytes(row, path) }
+    for row in f.references { text += row.name.len }
+    text
+}
+
+// Rows are removed and never moved, and `declarations` stays whole because
+// every other table names its owner by ordinal in it.
+priv fn cut_facts(mut f: FileFacts, path: u64, admit: u64 -> bool) -> bool {
+    let text = f.text.view_of()
+    let nodes = f.declarations.view_of()
+    let budget = fact_budget()
+    f.order.retain { ordinal =>
+        let row = nodes[ordinal.to_u64()]
+        budget_runs(mut budget, admit) &&
+            keep_declaration(mut budget, fact_bytes(text, row.id), declaration_bytes(row, path))
+    }
+    f.edges.retain { row =>
+        budget_runs(mut budget, admit) &&
+            keep_edge(mut budget, fact_bytes(text, nodes[row.owner.to_u64()].id),
+                      fact_bytes(text, fact_owner(nodes, row.target, row.external)), row.kind == IT_CONTAINS)
+    }
+    f.imports.retain { row => budget_runs(mut budget, admit) && keep_import(mut budget, import_bytes(row, path)) }
+    f.references.retain { row =>
+        budget_runs(mut budget, admit) &&
+            keep_call(mut budget, fact_bytes(text, fact_owner(nodes, row.owner, row.external)), row.name.len)
+    }
+    f.arities.retain { row => budget.kept.contains_bytes(fact_bytes(text, nodes[row.owner.to_u64()].id)) }
+    f.methods.retain { row => budget.kept.contains_bytes(fact_bytes(text, nodes[row.owner.to_u64()].id)) }
+    f.types.retain { row => budget.kept.contains_bytes(fact_bytes(text, nodes[row.owner.to_u64()].id)) }
+    !budget.stopped
+}
+
+priv const FACTS_CUT: str = "extracted facts exceed the per-file budget"
+priv const SOURCE_CUT: str = "source byte cap 1048576 reached; remaining bytes unsupported"
+
+priv fn reason_prefix(text: [u8]) -> u64 {
+    let characters = 0u64
+    for at in 0..text.len() {
+        if utf8_tail(text[at]) { continue }
+        if characters == REASON_CHARACTERS { return at }
+        characters += 1
+    }
+    text.len()
+}
+
+// What the first of `errors` errors and the two caps say about a file. A cut
+// of its facts counts as an error before all others.
+priv fn facts_outcome(cut: bool, errors: u64, first: [u8], parsed: u64, source: u64) -> (u32, str) {
+    let count = if cut { errors + 1 } else { errors }
+    let message = if cut { std.bytes.of_str(FACTS_CUT) } else { std.slice.to_vec(first) }
+    if count == 0 {
+        return if parsed < source { (FILE_PARTIAL, SOURCE_CUT.clone()) } else { (FILE_COMPLETE, "") }
+    }
+    if parsed == 0 { return (FILE_OMITTED, std.text.from_utf8_lossy(message)) }
+    let shown = std.text.from_utf8_lossy(message[0..reason_prefix(message)])
+    let reason = "$count extraction error(s); first: $shown"
+    if parsed < source {
+        reason.push("; ")
+        reason.push(SOURCE_CUT)
+    }
+    (FILE_PARTIAL, move reason)
+}
+
+// Fits the facts of one parsed file to its budget and says what they cover.
+// `path` and `source` are lengths. `incomplete` is what the parser says it
+// lost, judged on the facts as they came. None means that `admit` stopped it.
+priv fn admit_facts(move facts: FileFacts, path: u64, parsed: u64, source: u64, move incomplete: Option<str>,
+                    admit: u64 -> bool) -> Option<AdmittedFacts> {
+    if !admit(0) { return .None }
+    if incomplete is .Some(lost) { let _ = item_error(mut facts, lost) }
+    let workspace = facts_workspace(facts_text(facts, path), facts.order.len(), facts.edges.len(),
+                                    facts.imports.len(), facts.references.len())
+    if workspace > 0 {
+        if !admit(workspace) || !cut_facts(mut facts, path, admit) { return .None }
+    }
+    let first = if facts.errors.is_empty() { FactText { at: 0, len: 0 } } else { facts.errors[0].message }
+    let (outcome, reason) = facts_outcome(workspace > 0, facts.errors.len(), fact_bytes(facts.text, first), parsed, source)
+    .Some(AdmittedFacts { facts: move facts, outcome, reason: move reason, parsed })
+}
+
+// A file whose parse ran out of work or gave no tree.
+priv fn unread_facts(move reason: str) -> AdmittedFacts {
+    AdmittedFacts { facts: file_facts(), outcome: FILE_OMITTED, reason: move reason, parsed: 0 }
+}
+
+// One row of the artifact that Rust still holds, in the order of the budget:
+// declarations, edges, imports, calls, then evidence about a declaration.
 @repr(C) @derive(Copy)
-pub struct ExtractionSite {
-    line: u32
-    column: u32
-    source: u64
+pub struct HostFact {
+    kind: u32
+    owner: ReportText
+    target: ReportText
     text: u64
 }
 
-priv fn extraction_site_order(sites: [ExtractionSite], a: u64, b: u64) -> Ordering {
-    if sites[a].line != sites[b].line { sites[a].line.cmp(sites[b].line) }
-    else if sites[a].column != sites[b].column { sites[a].column.cmp(sites[b].column) }
-    else { a.cmp(b) }
+priv const HOST_DECLARATION: u32 = 1
+priv const HOST_CONTAINMENT: u32 = 2
+priv const HOST_EDGE: u32 = 3
+priv const HOST_IMPORT: u32 = 4
+priv const HOST_CALL: u32 = 5
+priv const HOST_EVIDENCE: u32 = 6
+
+extern service HostFacts {
+    @indirect priv fn rows(callback: u64, context: u64, mut rows: [HostFact]) -> u64;
+    @indirect priv fn state(callback: u64, context: u64, reason: [u8]) -> u32;
 }
 
-// Returns 2 with decisions, 3 when the caller stopped, or 0 on bad input.
-// Only the two sorts and row scans grow with the file, so both poll.
-priv fn select_file_facts(nodes: [ExtractionSite], edges: [ExtractionBudgetEdge],
-                          imports: [u64], calls: [ExtractionSite],
-                          mut node_decisions: [u8], mut edge_decisions: [u8],
-                          mut import_decisions: [u8], mut call_decisions: [u8],
-                          check: () -> u32) -> u32 {
-    let refusal = Stop.Refused
-    let comparisons = 0u64
-    let declarations = Vec.with_capacity<ExtractionBudgetCost>(nodes.len())
-    for i in 0..nodes.len() {
-        if i % 1024 == 0 && check() == 0 { return 3 }
-        let slot = nodes[i].source
-        if slot > i || nodes[slot].source != slot { return 0 }
-        declarations.push(ExtractionBudgetCost { ordinal: i, cost: FACT_ROW_BYTES + nodes[i].text })
+priv fn keep_host_fact(mut budget: FactBudget, row: HostFact) -> bool needs { std.Unsafe } {
+    if row.kind == HOST_IMPORT { return keep_import(mut budget, row.text) }
+    let owner = copy_report_span(row.owner)
+    match row.kind {
+        HOST_DECLARATION => keep_declaration(mut budget, owner, row.text),
+        HOST_CONTAINMENT | HOST_EDGE =>
+            keep_edge(mut budget, owner, copy_report_span(row.target), row.kind == HOST_CONTAINMENT),
+        HOST_CALL => keep_call(mut budget, owner, row.text),
+        _ => budget.kept.contains_bytes(owner),
     }
-    declarations.sort_by({ a, b =>
-        comparisons += 1
-        if comparisons % 1024 == 0 && check() == 0 { fail refusal }
-        extraction_site_order(nodes, a.ordinal, b.ordinal)
-    }) catch { Stop.Refused => return 3 }
-    // Each occurrence spends its own charge, but a selected occurrence admits
-    // the shared ID for every endpoint and every duplicate declaration.
-    for row in mut declarations { row.ordinal = nodes[row.ordinal].source }
-
-    let names = Vec.with_capacity<ExtractionBudgetCost>(imports.len())
-    for i in 0..imports.len() {
-        names.push(ExtractionBudgetCost { ordinal: i, cost: IMPORT_ROW_BYTES + imports[i] })
-    }
-    let references = Vec.with_capacity<ExtractionBudgetCall>(calls.len())
-    for i in 0..calls.len() {
-        if i % 1024 == 0 && check() == 0 { return 3 }
-        references.push(ExtractionBudgetCall {
-            ordinal: i, source: calls[i].source, cost: FACT_ROW_BYTES + calls[i].text,
-        })
-    }
-    references.sort_by({ a, b =>
-        comparisons += 1
-        if comparisons % 1024 == 0 && check() == 0 { fail refusal }
-        extraction_site_order(calls, a.ordinal, b.ordinal)
-    }) catch { Stop.Refused => return 3 }
-    if check() == 0 { return 3 }
-    let status = fit_file_facts(declarations, edges, names, references,
-        mut node_decisions, mut edge_decisions, mut import_decisions, mut call_decisions)
-    if status != 2 { return status }
-    for i in 0..nodes.len() { node_decisions[i] = node_decisions[nodes[i].source] }
-    status
 }
 
-@export("td_select_file_facts")
-pub fn td_select_file_facts(nodes: [ExtractionSite], edges: [ExtractionBudgetEdge],
-                            imports: [u64], calls: [ExtractionSite],
-                            mut node_decisions: [u8], mut edge_decisions: [u8],
-                            mut import_decisions: [u8], mut call_decisions: [u8],
-                            context: u64, check: u64) -> u32 {
-    if context == 0 || check == 0 { return 0 }
+@export("td_source_prefix")
+pub fn td_source_prefix(source: [u8]) -> u64 { source_prefix(source) }
+
+@export("td_facts_workspace")
+pub fn td_facts_workspace(text: u64, declarations: u64, edges: u64, imports: u64, calls: u64) -> u64 {
+    facts_workspace(text, declarations, edges, imports, calls)
+}
+
+// Returns 1 with a decision for each row, 3 when the host stopped, or 0 when
+// the rows are not as many as the decisions.
+@export("td_cut_facts")
+pub fn td_cut_facts(facts: RowStream, mut kept: [bool], context: u64, check: u64) -> u32 {
+    if facts.fill == 0 || check == 0 { return 0 }
     provide { std.Unsafe } {
-        provide { Graph } {
-            select_file_facts(nodes, edges, imports, calls, mut node_decisions, mut edge_decisions,
-                mut import_decisions, mut call_decisions, { => Graph.check(check, context) })
+        provide { HostFacts, Graph } {
+            let budget = fact_budget()
+            let none = HostFact { kind: HOST_EVIDENCE, owner: absent_text(), target: absent_text(), text: 0 }
+            let batch = [none; 128]
+            let at = 0u64
+            while at < kept.len() {
+                let count = HostFacts.rows(facts.fill, facts.context, mut batch)
+                if count == 0 || count > batch.len() || count > kept.len() - at { return 0 }
+                for i in 0..count {
+                    if !budget_runs(mut budget, { _ => Graph.check(check, context) == 1 }) { return 3 }
+                    kept[at + i] = keep_host_fact(mut budget, batch[i])
+                }
+                at += count
+            }
+            1
         }
+    }
+}
+
+// Returns the FILE_* tag after lending the reason to `state`, or 0.
+@export("td_facts_outcome")
+pub fn td_facts_outcome(cut: bool, errors: u64, first: [u8], parsed: u64, source: u64, context: u64, state: u64) -> u32 {
+    if context == 0 || state == 0 { return 0 }
+    let (outcome, reason) = facts_outcome(cut, errors, first, parsed, source)
+    provide { std.Unsafe } {
+        provide { HostFacts } { if HostFacts.state(state, context, reason) == 1 { outcome } else { 0 } }
     }
 }
