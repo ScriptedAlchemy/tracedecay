@@ -185,15 +185,15 @@ export function Village({
   const [bridge] = useState(() => projectWork?.journey?.bridge ?? projectWork?.pageBridge);
   // The last surface's view, read before its scene is taken over.
   const [stance] = useState(() => bridge?.stance);
-  const [mapped, setOverview] = useScopedState<boolean | undefined>(scope ?? '', before =>
-    projectWork?.arrivedOnFoot ? undefined : before);
+  const [mapped, setOverview] = useState<boolean>();
   const [outing, setOuting] = useScopedState<(CoastalOuting & {
     owner: string | undefined;
+    gate?: ProjectWork['returnGate'];
   }) | null>(scope ?? '', before => {
-    const onFoot = before !== undefined ? !!projectWork?.arrivedOnFoot || (!!before && !mapped)
+    const onFoot = before !== undefined ? !!before && !mapped
       : live && projectWork?.startOnFoot && (projectWork.returnOnFoot ??
-        (!projectWork.sourceReturn && !drawerOpen && (projectWork?.arrivedOnFoot || (stance ? !stance.overview : !selectedId || projectWork.journey?.switched))));
-    return onFoot ? { owner: projectWork?.currentActorId, file: projectWork?.startFile } : null;
+        (!projectWork.sourceReturn && !drawerOpen && (stance ? !stance.overview : !selectedId || projectWork.journey?.switched)));
+    return onFoot ? { owner: projectWork?.currentActorId, gate: projectWork?.returnGate, file: projectWork?.startFile } : null;
   });
   const overview = mapped ?? !outing;
   const [exploring, setExploring] = useScopedState(scope ?? '', () => false);
@@ -309,8 +309,7 @@ export function Village({
   const onFoot = !overview && live;
   useLayoutEffect(() => projectWork?.rememberView?.(onFoot), [onFoot]);
   // A parked page canvas can supply an anonymous departure position when adopted.
-  const returnGate = outing && !outing.file && !outing.follow ? projectWork?.returnGate : undefined;
-  const awaitingDeparture = !ready && bridge?.canvas && projectWork?.pageBridge && returnGate && !stance;
+  const awaitingDeparture = !ready && bridge?.canvas && projectWork?.pageBridge && outing?.gate && !stance;
   const lastStreetOwner = useScopedRef<CoastalOuting['previousCheckout']>(scope ?? '', () => undefined);
   const streetActor = outing?.owner === undefined ? undefined : actors.get(outing.owner);
   const currentActor = projectWork?.currentActorId === undefined ? undefined : actors.get(projectWork.currentActorId);
@@ -325,7 +324,7 @@ export function Village({
     if (!people.length && outing.owner !== undefined) {
       const last = lastStreetOwner.current;
       const previousCheckout = last?.scope === streetScope && last.actorId === outing.owner ? last : undefined;
-      setOuting({ owner: undefined, ...(previousCheckout && { previousCheckout }) });
+      setOuting({ owner: undefined, ...(previousCheckout && { previousCheckout }), gate: outing.gate });
     } else if (outing.previousCheckout && currentActor?.threadId && currentActor.checkout && !currentActor.retained &&
         currentActor.id !== outing.previousCheckout.actorId) {
       setOuting({ owner: currentActor.id });
@@ -379,7 +378,7 @@ export function Village({
     rewind(null);
     if (!outing || file) {
       lastStreetOwner.current = undefined;
-      setOuting({ owner: streetOwner()?.actor.id, file });
+      setOuting({ owner: streetOwner()?.actor.id, file, gate: file ? undefined : projectWork?.returnGate });
     }
     setOverview(false);
   }
@@ -825,7 +824,7 @@ export function Village({
             {onFoot && !ready && !stance && <span className="td-town-loading">Opening streets…</span>}
             <CoastalWalk key={stage} town={town} world={loaded} bridge={bridge} stance={stance} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
               partialRoster={partialRoster} partialLinks={partialLinks} requestCount={requestCount} partialRequests={partialRequests} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
-              outing={outing} returnGate={returnGate} overview={!onFoot}
+              outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
               resume={enterStreet} pullRequestVisit={visiting?.issue ? null : visiting} replay={!!replay}
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}

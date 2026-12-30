@@ -386,6 +386,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const destination = request?.file;
   const following = request?.follow;
   // A walk that goes on from another surface is already where the player wants to be.
+  // A project can mount in overview. The first outing decides whether to restore a gate.
   const pendingGate = useScopedRef(scope, () => !stance || moved);
   const [missedGate, setMissedGate] = useScopedState(scope, () => false);
   const [missedFolder, setMissedFolder] = useScopedState(scope, () => false);
@@ -405,8 +406,12 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
     setLocation({ directory: '', offset: 0, bookmark: {} });
   }, [reader, scope, arriving]);
   useLayoutEffect(() => {
-    if (pullRequestVisit || outing?.file || outing?.follow) pendingGate.current = false;
-    if (overview || !pendingGate.current || !returnGate || !value || !reader || !region.settled) return;
+    if (overview || !pendingGate.current) return;
+    if (!returnGate) {
+      pendingGate.current = false;
+      return;
+    }
+    if (!value || !reader || !region.settled) return;
     const { bookmark } = location;
     // Opening a project from its own land changes what its doors do, not where the walker stands.
     // At its gate, a saved file door is still worth walking back to. A kept page leaves everything else to the walker.
@@ -447,7 +452,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
       }
     }, () => { if (!signal.aborted) missed(); });
     return () => controller.abort();
-  }, [reader, value, location, directory, offset, destination, following, overview, region.settled, !!returnGate, pullRequestVisit, outing]);
+  }, [reader, value, location, directory, offset, destination, following, overview, region.settled, returnGate]);
   const guided = useThreadTravel({
     destination, following, thread: request?.thread, followDigest: request?.followDigest,
     // No footpath reaches a door until its project has a place on the map.

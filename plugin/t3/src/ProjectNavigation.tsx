@@ -2,7 +2,6 @@ import type { PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/pl
 import { NavigationRefusal, type ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useCallback, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
-import { useScopedState } from '../../../dashboard/src/workspaces/agents/squad/scopedState.ts';
 import { usePluginActions } from '@t3tools/plugin-api/ui';
 import { requireOpened } from './hostUi.ts';
 import { mapNotice, noticeScope, readingMap } from './mapNotice.ts';
@@ -16,16 +15,12 @@ const projectPage = 'tracedecay/workspace/squad';
 /** A neighbor's roster is bounded to its first threads. Its own workspace reads the rest. */
 const regionSquadPages = 4;
 
-// A visit may replace the whole panel. T3 can finish navigation before the destination commits.
-let opening: { environmentId: string; projectId: string } | undefined;
+// A thread panel and its destination page need not share a scene. The host
+// replaces the source during openProject, before the destination roster is ready.
+const visits = new Set<{ environmentId: string; destination: string }>();
 
-export function useProjectArrival(environmentId: string, projectId: string | undefined) {
-  const [arrival] = useScopedState(JSON.stringify([environmentId, projectId]), () =>
-    opening?.environmentId === environmentId && opening.projectId === projectId ? opening : undefined);
-  useLayoutEffect(() => {
-    if (arrival && opening === arrival) opening = undefined;
-  }, [arrival]);
-  return !!arrival;
+export function openingProject(environmentId: string, projectId: string) {
+  return [...visits].some(visit => visit.environmentId === environmentId && visit.destination === projectId);
 }
 
 const Travel = createContext<ProjectTravel | undefined>(undefined);
@@ -99,18 +94,17 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       setResult({ status: 'refused', reason: 'unavailable' });
       return;
     }
-    const attempt = { environmentId, projectId: destination };
-    opening = attempt;
+    const attempt = { environmentId, destination };
+    visits.add(attempt);
     active.current = attempt;
     setResult('pending');
     try {
       const outcome = await navigation.openProject(destination, projectPage);
-      if (outcome.status !== 'completed' && opening === attempt) opening = undefined;
       if (active.current === attempt) setResult(outcome);
     } catch {
-      if (opening === attempt) opening = undefined;
       if (active.current === attempt) setResult({ status: 'failed' });
     } finally {
+      visits.delete(attempt);
       if (active.current === attempt) active.current = undefined;
     }
   }

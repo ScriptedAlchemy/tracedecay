@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { FileAccessError, type RepositorySurvey, type Squad } from '../model.ts';
+import { FileAccessError, type FileGate, type RepositorySurvey, type Squad } from '../model.ts';
 import { SquadView } from '../SquadView.tsx';
 import { districtRoute, type DistrictSite } from './coastalDistrict.ts';
 import { addresses, coastalRoute } from './coastalRoutes.ts';
@@ -37,7 +37,7 @@ const model: Squad = {
 const page: RepositorySurvey = {
   checkoutId: 'project', branch: 'main', head: 'head', baseline: null, shallow: false, count: 1, total: 1,
   partial: false, observedAt: 1, tips: [], changes: [], largest: [],
-  entries: [{ path: 'main.ts', folder: false, files: 1, changed: 0, extension: '.ts' }],
+  entries: [{ path: 'main.ts', ordinal: 0, folder: false, files: 1, changed: 0, extension: '.ts' }],
 };
 
 it.each(['waiting', 'moved', 'denied', 'removed'] as const)('recovers the directory with the original door %s', async state => {
@@ -72,4 +72,28 @@ it.each(['waiting', 'moved', 'denied', 'removed'] as const)('recovers the direct
   await ui.findByText('Find file');
   expect(walk.dataset.road).toBe(state === 'waiting' ? door.value : interimRoad);
   if (state === 'waiting') expect(walk.dataset.zone).toBe('Gate');
+});
+
+it('returns to the saved file when the reopened project starts in overview', async () => {
+  let saved: FileGate | undefined;
+  const work = { readMap: async () => page, rememberGate: (gate: FileGate) => { saved = gate; } };
+  const first = render(<SquadView model={model} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ ...work, startOnFoot: true }} />);
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  const door = await ui.findByRole<HTMLOptionElement>('option', { name: 'main.ts' });
+  fireEvent.change(ui.getByRole('combobox', { name: 'Village footpath' }), { target: { value: door.value } });
+  fireEvent.click(ui.getByRole('button', { name: 'Go to gate' }));
+  await waitFor(() => expect(saved?.path).toBe('main.ts'));
+  first.unmount();
+
+  const returnGate = vi.fn(() => saved);
+  render(<SquadView model={model} selectedId={null} onSelect={vi.fn()} projectWork={{ ...work, returnGate }} />);
+  const start = await screen.findByRole('button', { name: 'Walk Bramblewick' });
+  expect(returnGate).not.toHaveBeenCalled();
+  fireEvent.click(start);
+  const back = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(back.dataset.zone).toBe('Gate'));
+  expect(back.dataset.road).toBe(door.value);
+  expect(returnGate).toHaveBeenCalledWith(page.checkoutId);
 });

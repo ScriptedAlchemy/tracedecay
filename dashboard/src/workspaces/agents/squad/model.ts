@@ -422,8 +422,6 @@ export interface ProjectWork {
   rememberGate?: (gate: FileGate) => void;
   /** The host is opening the playable village, with its own project or thread checkout. */
   readonly startOnFoot?: boolean;
-  /** An explicit project visit starts walking even if the previous project was showing the map. */
-  readonly arrivedOnFoot?: boolean;
   /** Whether the walker was on foot when the user left for a request. Set only while returning from it. */
   readonly returnOnFoot?: boolean | undefined;
   rememberView?: (onFoot: boolean) => void;

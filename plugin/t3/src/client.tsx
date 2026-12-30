@@ -16,7 +16,7 @@ import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { ProjectSummaries } from './ProjectSummaries.tsx';
 import { requireOpened } from './hostUi.ts';
-import { ProjectNavigation, useProjectArrival, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
+import { openingProject, ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { heldRoster, readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
@@ -118,7 +118,6 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
 }) {
   const client = useFeatureClient();
   const projectTravel = useProjectTravel();
-  const arrivedOnFoot = useProjectArrival(environmentId, workspace ? undefined : projectId);
   const settling = useProjectsSettling() && bridge.shared;
   const squadScope = JSON.stringify([environmentId, projectId]);
   const activity = workspace?.activity;
@@ -127,6 +126,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   const inspectionOrigin = useRef<HTMLElement | null>(null);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
   // T3 can keep this page mounted for another project. Every reading below belongs to one stay in one project.
+  const [visitingProject] = useScopedState(panel, () => !workspace && openingProject(environmentId, projectId));
   const [snapshot, setSnapshot] = useScopedState<ProjectSnapshot | null>(panel, () => null);
   const model: Squad | undefined = snapshot?.squad;
   const [loomOpen, setLoomOpen] = useScopedState(panel, () => false);
@@ -505,8 +505,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         // A thread's roster names its checkout. Its readers wait for that, so its streets are read once.
         ...(__TRACEDECAY_HAS_ENGINE__ && {
           ...(!(arriving && workspace) && worldReaders),
-          arrivedOnFoot,
-          startOnFoot: !!visit || arrivedOnFoot || (!!projectTravel && (!!workspace || !!bridge.stance || !!resumed?.onFoot)),
+          startOnFoot: !!visit || (!!projectTravel && (!!workspace || visitingProject || !!bridge.stance || !!resumed?.onFoot)),
         }),
         ...(repository !== undefined && { selectedRepository: repository }),
         ...(__TRACEDECAY_HAS_ENGINE__ && !refused && {
