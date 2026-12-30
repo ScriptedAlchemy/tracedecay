@@ -13,8 +13,6 @@ use super::{
     production::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint},
 };
 
-pub use tracedecay_code_extraction::syntax::{SyntaxFailure, read_syntax};
-
 /// Parse outcome; bounded traversal or extraction caps propagate as partial.
 /// Extraction never invents successful structure.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -46,27 +46,16 @@ priv fn site_has(node: TSNode, kind: str) -> bool needs { SyntaxWalkTree } {
 // did not parse has no site that can be trusted.
 priv enum SiteReading { Unparsed, Broken, Found(SiteOutput) }
 
-// The job behind a reading, asked through its host.
-@repr(C) @derive(Copy)
-pub struct SiteWatch {
-    admit: u64
-    context: u64
-}
-
-priv fn site_running(watch: SiteWatch) -> bool needs { ParseHost } {
-    ParseHost.admit(watch.admit, watch.context) == PARSE_ADMITTED
-}
-
 shareable extern service SiteParser {
-    priv fn parse(key: [u8], entry: u64, source: [u8], admit: u64, context: u64, mut answer: ParseAnswer) -> u32 = "td_parse_source";
+    priv fn parse(key: [u8], entry: u64, source: [u8], job: u64, mut answer: ParseAnswer) -> u32 = "td_parse_source";
 }
 
 // A fault in a grammar costs its file the syntax and nothing else, so the
 // parse is a contained call. Its refusal then has no status.
-priv fn site_tree(key: str, entry: u64, source: [u8], watch: SiteWatch) -> SyntaxTree
+priv fn site_tree(key: str, entry: u64, source: [u8], job: u64) -> SyntaxTree
 needs { SiteParser } fails { ParseRefusal } {
     let answer = ParseAnswer { tree: 0, detail: 0, cut: 0 }
-    let status = SiteParser.parse(key, entry, source, watch.admit, watch.context, mut answer)
+    let status = SiteParser.parse(key, entry, source, job, mut answer)
     if status != 1 { fail ParseRefusal { status, detail: answer.detail } }
     SyntaxTree { address: answer.tree }
 }
@@ -83,14 +72,14 @@ priv fn wanted_names(words: [u8], ends: [u64]) -> Map<str, u64> {
 }
 
 // `.None` means that the job stopped.
-priv fn read_name_sites(path: str, source: [u8], words: [u8], ends: [u64], watch: SiteWatch) -> Option<SiteReading>
-needs { std.Unsafe, GrammarTable, TreeSitter, ParseHost, SyntaxWalkTree, SiteParser } {
+priv fn read_name_sites(path: str, source: [u8], words: [u8], ends: [u64], job: u64) -> Option<SiteReading>
+needs { std.Unsafe, GrammarTable, TreeSitter, JobCell, SyntaxWalkTree, SiteParser } {
     let .Some(language) = language_for_path(path) else { return .Some(.Unparsed) }
     if !language_sites(language.name) { return .Some(.Unparsed) }
     let key = parser_grammar(language.name, path)
     let entry = grammar_entry(key)
     if entry == 0 { return .Some(.Unparsed) }
-    let tree = site_tree(key, entry, source, watch) catch {
+    let tree = site_tree(key, entry, source, job) catch {
         refusal => return if refusal.status == PARSE_TIMED_OUT { .None } else { .Some(.Unparsed) },
     }
     defer close_tree(move tree)
@@ -98,7 +87,7 @@ needs { std.Unsafe, GrammarTable, TreeSitter, ParseHost, SyntaxWalkTree, SitePar
     let walk = open_walk(tree)
     defer close_walk(move walk)
     let output = site_output()
-    if !site_walk(walk.cursor, source, wanted_names(words, ends), mut output, { => site_running(watch) }) {
+    if !site_walk(walk.cursor, source, wanted_names(words, ends), mut output, { => job_running(job) }) {
         return .None
     }
     .Some(.Found(move output))

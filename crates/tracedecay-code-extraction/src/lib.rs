@@ -12,13 +12,9 @@ use std::sync::LazyLock;
 mod item_extraction;
 mod typescript_extractor;
 
-pub mod depth;
 mod extraction_artifact;
 mod grammar_limits;
 pub mod incremental;
-pub(crate) mod observe;
-pub mod parsed_extraction;
-pub mod syntax;
 #[cfg(test)]
 mod traversal_tests;
 pub mod ts_provider;
@@ -193,28 +189,27 @@ pub trait LanguageExtractor: Send + Sync {
     /// document. Source that cannot be prepared or parsed yields an artifact
     /// carrying only that error.
     fn extract_artifact(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        crate::observe::measure_extract_file(|| {
-            let started = Instant::now();
-            let prepared = incremental::prepare(self, source);
-            let parsed = prepared
-                .map_err(|error| error.to_string())
-                .and_then(|text| {
-                    let tree = self.parse_prepared(file_path, &text)?;
-                    Ok((text, tree))
-                });
-            match parsed {
-                Ok((parsed_source, tree)) => {
-                    self.extract_parsed_artifact_prepared(file_path, source, &parsed_source, &tree)
-                }
-                Err(error) => ExtractionArtifactV1::from_result(ExtractionResult {
-                    nodes: Vec::new(),
-                    edges: Vec::new(),
-                    unresolved_refs: Vec::new(),
-                    errors: vec![error],
-                    duration_ms: started.elapsed().as_millis() as u64,
-                }),
+        let _span = tracedecay_domain::telemetry::span("code_extraction.traverse_file");
+        let started = Instant::now();
+        let prepared = incremental::prepare(self, source);
+        let parsed = prepared
+            .map_err(|error| error.to_string())
+            .and_then(|text| {
+                let tree = self.parse_prepared(file_path, &text)?;
+                Ok((text, tree))
+            });
+        match parsed {
+            Ok((parsed_source, tree)) => {
+                self.extract_parsed_artifact_prepared(file_path, source, &parsed_source, &tree)
             }
-        })
+            Err(error) => ExtractionArtifactV1::from_result(ExtractionResult {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                unresolved_refs: Vec::new(),
+                errors: vec![error],
+                duration_ms: started.elapsed().as_millis() as u64,
+            }),
+        }
     }
 }
 

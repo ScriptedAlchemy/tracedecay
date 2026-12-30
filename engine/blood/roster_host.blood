@@ -46,7 +46,7 @@ pub struct CaptureCalls {
 
 priv fn capture_against(move inputs: SourceInputs, previous: SourceRoster, repository: [u8], catalog: LanguageCatalog,
                         calls: CaptureCalls) -> SourceRoster
-needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree, GrammarTable, Graph } fails { CaptureRefusal } {
+needs { std.Unsafe, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, GrammarTable, Graph } fails { CaptureRefusal } {
     capture_with(move inputs, previous.files.view_linear(), repository, catalog,
         { language, path, text => read_import_statements(language, path, text) },
         { => Graph.check(calls.check, calls.control) == 1 })?
@@ -59,7 +59,7 @@ pub fn td_capture_sources(inputs: u64, previous: u64, repository: [u8], enabled:
     let supplied = std.hot.box_into_inner<SourceInputs>(inputs)
     let .Some(catalog) = language_catalog(enabled) else { return 0 }
     provide { std.Unsafe } {
-        provide { TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree, GrammarTable, Graph, InputHost } {
+        provide { TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, GrammarTable, Graph, InputHost } {
             let captured = if previous == 0 {
                 let none = empty_roster()
                 let first = try capture_against(move supplied, none, repository, catalog, calls)

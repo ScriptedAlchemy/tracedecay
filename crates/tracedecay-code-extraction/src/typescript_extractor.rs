@@ -73,7 +73,8 @@ impl LanguageExtractor for Component {
     }
 
     fn prepare_parse_source<'a>(&self, source: &'a str) -> Result<Cow<'a, str>, ParseError> {
-        crate::observe::measure_language(|| component_script(*self, source))
+        let _span = tracedecay_domain::telemetry::span("code_extraction.language");
+        component_script(*self, source)
     }
 
     fn parse_prepared(&self, path: &str, source: &str) -> Result<Tree, String> {

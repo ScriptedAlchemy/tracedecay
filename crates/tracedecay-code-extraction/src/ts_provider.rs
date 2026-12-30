@@ -98,7 +98,10 @@ pub fn parse_extractor_source(
     grammar_label: &str,
     source: &str,
 ) -> Result<Tree, String> {
-    let language = crate::observe::measure_language(|| try_grammar(language_key))?;
+    let language = {
+        let _span = tracedecay_domain::telemetry::span("code_extraction.language");
+        try_grammar(language_key)?
+    };
     let grammar = ParseGrammar::new(grammar_label, language);
     crate::incremental::parse_fresh(grammar, language_key, source).map_err(|error| match error {
         ParseError::GrammarRejected { detail, .. } => {

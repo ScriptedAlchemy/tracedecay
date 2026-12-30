@@ -56,7 +56,7 @@ test "a read stops at the end of the source and never exceeds one chunk" {
 }
 
 test "the last unit of fuel leaves the parse dry and it stays dry" {
-    let feed = ParseFeed { text: 0, length: 0, fuel: 2, deadline: 0, admit: 0, context: 0, refused: false }
+    let feed = ParseFeed { text: 0, length: 0, fuel: 2, deadline: 0, job: 0, refused: false }
     assert !spend_fuel(mut feed)
     assert spend_fuel(mut feed) && spend_fuel(mut feed)
 }

@@ -1,11 +1,7 @@
 //! Exercise the same source, diagnostics and graph that an indexer receives.
+use crate::syntax_read::{SyntaxRead, read_syntax};
 use tracedecay_code_extraction::LanguageRegistry;
-use tracedecay_code_extraction::incremental::{
-    ParsePartialReason, ParsePoint, ParsedFile, parse_and_extract,
-};
-use tracedecay_code_extraction::parsed_extraction::{
-    SyntaxRecoverySiteKindV1, SyntaxRecoverySiteV1,
-};
+use tracedecay_code_extraction::incremental::{ParsedFile, parse_and_extract};
 use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind};
 
 const TS: (&str, &str) = ("example.ts", "typescript");
@@ -15,45 +11,29 @@ const CPP: (&str, &str) = ("example.cc", "cpp");
 fn extract((path, language): (&str, &str), source: &str) -> ParsedFile {
     let registry = LanguageRegistry::new();
     let extractor = registry.extractor_for_file(path).unwrap();
-    parse_and_extract(extractor, language, path, source, &|| true).unwrap()
+    parse_and_extract(extractor, language, path, source, 0).unwrap()
 }
 
 #[track_caller]
 fn complete(file: (&str, &str), source: &str) -> ExtractionResult {
     let parsed = extract(file, source);
-    assert!(parsed.incomplete.is_empty(), "{source}");
-    let result = parsed.artifact.result;
-    assert_eq!(
-        parsed
-            .syntax
-            .first_unaccounted(&result.nodes)
-            .expect("check recovery for a complete parse"),
-        None,
-        "{source}"
-    );
-    result
+    assert_eq!(parsed.incomplete, None, "{source}");
+    parsed.artifact.result
 }
 
+/// The first site that the reason names, as callers read it, with its position.
 #[track_caller]
-fn partial(file: (&str, &str), source: &str) -> (SyntaxRecoverySiteV1, ExtractionResult) {
+fn partial(file: (&str, &str), source: &str) -> (String, ExtractionResult) {
     let parsed = extract(file, source);
-    assert!(
-        parsed
-            .incomplete
-            .contains(&ParsePartialReason::SyntaxErrors),
-        "{source}"
-    );
-    let result = parsed.artifact.result;
-    let site = parsed
-        .syntax
-        .first_unaccounted(&result.nodes)
-        .expect("check recovery for a partial parse")
-        .unwrap_or_else(|| panic!("missing diagnostic for {source}"));
-    (site, result)
+    let reason = parsed.incomplete.expect("a partial parse has a reason");
+    let site = reason
+        .strip_prefix("retained parse incomplete: [SyntaxErrors]; first ")
+        .unwrap_or_else(|| panic!("missing diagnostic in {reason:?} for {source}"));
+    (site.to_owned(), parsed.artifact.result)
 }
 
 #[track_caller]
-fn syntax_error(file: (&str, &str), source: &str) -> SyntaxRecoverySiteV1 {
+fn syntax_error(file: (&str, &str), source: &str) -> String {
     partial(file, source).0
 }
 
@@ -227,7 +207,7 @@ fn later_damage_keeps_the_correct_function_range_and_diagnostic() {
         "int broken( {\n",
     );
     let (site, result) = partial(CPP, source);
-    assert_eq!(site.start, ParsePoint { row: 4, column: 0 });
+    assert!(site.ends_with(" at 5:1"), "{site}");
     declaration(&result, "local", 3);
     call(&result, "local", "step", 3, 22);
 }
@@ -335,7 +315,7 @@ fn syntax_errors_preserve_the_unaffected_neighbor_and_its_call() {
     ] {
         let source = format!("int neighbor(void) {{ return keep(); }}\n{broken}");
         let (site, result) = partial(file, &source);
-        assert!(site.start.row > 0, "{source}");
+        assert!(!site.contains(" at 1:"), "{site}: {source}");
         declaration(&result, "neighbor", 0);
         call(&result, "neighbor", "keep", 0, 28);
     }
@@ -345,118 +325,66 @@ const FOREACH_BODY: &str = "int count(jv keys) {\n  int n = 0;\n  jv_array_forea
 
 #[test]
 fn statement_macro_inside_a_callable_does_not_hide_a_later_error() {
-    let parsed = extract(C, FOREACH_BODY);
-    let result = parsed.artifact.result;
+    let result = complete(C, FOREACH_BODY);
     declaration(&result, "count", 0);
-    assert_eq!(
-        parsed
-            .syntax
-            .first_unaccounted(&result.nodes)
-            .expect("check recovery for the statement macro"),
-        None
-    );
     let site = syntax_error(C, &format!("{FOREACH_BODY}int broken(int a, {{\n}}\n"));
-    assert_eq!(site.kind, SyntaxRecoverySiteKindV1::Error);
-    assert_eq!(site.start, ParsePoint { row: 7, column: 0 });
+    assert_eq!(site, "Error at 8:1");
 }
 
 #[test]
-fn removing_a_callable_exposes_its_missing_terminator_before_a_later_error() {
+fn owned_terminators_leave_a_later_error_as_the_first_site() {
     let source = concat!(
         "int f(void) { return 1 }\n",
         "int g(void) { return 2 }\n",
         "int broken(int a, {\n}\n",
     );
-    let parsed = extract(C, source);
-    let mut result = parsed.artifact.result;
+    let (site, result) = partial(C, source);
     declaration(&result, "f", 0);
     declaration(&result, "g", 1);
-    let site = parsed
-        .syntax
-        .first_unaccounted(&result.nodes)
-        .expect("check recovery with both callables")
-        .expect("the malformed declaration remains unaccounted");
-    assert_eq!(site.kind, SyntaxRecoverySiteKindV1::Error);
-    assert_eq!(site.start, ParsePoint { row: 2, column: 0 });
-
-    result.nodes.retain(|node| node.name != "g");
-    assert_eq!(
-        parsed
-            .syntax
-            .first_unaccounted(&result.nodes)
-            .expect("check recovery without the second callable"),
-        Some(SyntaxRecoverySiteV1 {
-            kind: SyntaxRecoverySiteKindV1::Missing {
-                token: ";".to_owned(),
-            },
-            start_byte: 47,
-            end_byte: 47,
-            start: ParsePoint { row: 1, column: 22 },
-        })
-    );
+    assert_eq!(site, "Error at 3:1");
 }
 
 #[test]
-fn mixed_insertions_keep_byte_positions_and_the_first_missing_delimiter() {
+fn mixed_insertions_name_the_first_missing_delimiter() {
     let source = concat!(
         "int f(void) { return 1 }\r\n",
         "void g(void) { emit(\"λ\", 2; }\r\n",
         "int h(void) { return 3 }\r\n",
         "int i(void) { return 4;\r\n",
     );
-    let syntax = extract(C, source).syntax;
-    assert_eq!(
-        syntax.inserted_terminators,
-        vec![
-            (22, ParsePoint { row: 0, column: 22 }),
-            (80, ParsePoint { row: 2, column: 22 }),
-        ]
-    );
-    // Both the missing ')' and the final missing '}' count.
-    assert_eq!(syntax.unrecovered_sites, 2);
-    assert_eq!(
-        syntax.first_unrecovered,
-        Some(SyntaxRecoverySiteV1 {
-            kind: SyntaxRecoverySiteKindV1::Missing {
-                token: ")".to_owned(),
-            },
-            start_byte: 53,
-            end_byte: 53,
-            start: ParsePoint { row: 1, column: 27 },
-        })
-    );
+    assert_eq!(syntax_error(C, source), "Missing { token: \")\" } at 2:28");
 }
 
 #[test]
 fn unowned_terminator_and_truncated_body_report_the_missing_token() {
-    for (file, source, token, row, column) in [
+    for (file, source, site) in [
         (
             CPP,
             "void helper() {}\nordinary(suite, enum) {\n  helper();\n}\n",
-            ";",
-            1,
-            21,
+            "Missing { token: \";\" } at 2:22",
         ),
-        (C, "int f(void) {\n  return 1;\n", "}", 1, 11),
+        (
+            C,
+            "int f(void) {\n  return 1;\n",
+            "Missing { token: \"}\" } at 2:12",
+        ),
     ] {
-        let site = syntax_error(file, source);
-        assert_eq!(
-            site.kind,
-            SyntaxRecoverySiteKindV1::Missing {
-                token: token.to_owned()
-            }
-        );
-        assert_eq!(site.start, ParsePoint { row, column });
+        assert_eq!(syntax_error(file, source), site);
     }
 }
 
 #[test]
 fn diagnostic_spans_the_declaration_lost_to_a_syntax_error() {
     let source = "int broken(int a, {\n}\nint after(void) { return 1; }\n";
-    let site = syntax_error(C, source);
-    assert_eq!(site.kind, SyntaxRecoverySiteKindV1::Error);
-    assert_eq!(site.start, ParsePoint { row: 0, column: 0 });
-    assert_eq!(site.end_byte, source.trim_end().len());
+    assert_eq!(syntax_error(C, source), "Error at 1:1");
+    let SyntaxRead::Answered { names, nodes, .. } = read_syntax(Some(("c", source)), 0) else {
+        panic!("the damaged source has a tree");
+    };
+    let error = nodes
+        .chunks(5)
+        .find(|row| names[row[0] as usize / 2] == "ERROR")
+        .expect("an error region");
+    assert_eq!(error[2..4], [0, source.trim_end().len() as u32]);
 }
 
 #[test]

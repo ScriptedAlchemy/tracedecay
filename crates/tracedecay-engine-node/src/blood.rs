@@ -226,6 +226,11 @@ impl JobCell {
         Self(address, lifecycle)
     }
 
+    /// For Blood code that checks the job itself. Valid while this cell lives.
+    pub(crate) fn address(&self) -> usize {
+        self.0
+    }
+
     pub(crate) fn checkpoint(&self) -> Result<u32> {
         // SAFETY: the loader borrows this cell only during this call.
         checked(unsafe { td_job_checkpoint(self.0, load_byte as *const () as usize) })

@@ -22,6 +22,11 @@ extern service ControlAtomics {
     @indirect priv fn cas(callback: u64, address: u64, expected: u32, desired: u32) -> u32;
 }
 
+// The same read without a callback, for code that knows only the cell.
+shareable extern service JobCell {
+    priv fn state(address: u64) -> u32 = "td_load_byte";
+}
+
 @derive(Copy, Eq)
 priv enum Transition { Accepted, Refused, Invalid }
 
