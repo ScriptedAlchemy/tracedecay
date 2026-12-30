@@ -22,7 +22,6 @@ use std::path::Path;
 use std::slice;
 use std::sync::OnceLock;
 
-use napi::Result;
 use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
 use tracedecay_code_index::ParserRegistry;
@@ -32,7 +31,8 @@ use tracedecay_code_index::name_sites::{ModuleSpan, NameSites, SourceSite, name_
 use crate::capture::Roster;
 use crate::declarations::{Anchor, SymbolLabel, kind_bit};
 use crate::selector::{GenerationIndex, Operation, Query};
-use crate::{Control, blood, facts, native_error};
+use crate::tape::{Answer, Rows, Shape, Tape, flag, number, record};
+use crate::{Control, Result, blood, facts, native_error};
 
 /// An invocation-scoped host read, including paths whose bytes were withheld.
 #[napi(object)]
@@ -102,9 +102,7 @@ fn decode(bytes: Vec<u8>) -> Contents {
 }
 
 /// A place that holds a followed name and that nothing explains.
-#[derive(Clone)]
-#[napi(object, object_from_js = false)]
-pub struct OpenPlace {
+pub(crate) struct OpenPlace {
     pub path: String,
     /// 0 for a file whose lines cannot be counted.
     pub line: u32,
@@ -113,9 +111,8 @@ pub struct OpenPlace {
     pub form: String,
 }
 
-#[napi(object, object_from_js = false)]
 #[derive(Default)]
-pub struct Account {
+pub(crate) struct Account {
     /// The walk stopped before it had seen every declaration it reaches.
     pub truncated: bool,
     /// The places without an explanation, project code first.
@@ -124,6 +121,29 @@ pub struct Account {
     pub more_places: u32,
     /// Files that could not be read.
     pub unreadable: Vec<String>,
+}
+
+impl Account {
+    pub(crate) fn publish(&self) -> Result<Answer> {
+        let mut tape = Tape::default();
+        let mut places = Rows::default();
+        for place in &self.places {
+            let cells = [
+                tape.text(&place.path),
+                number(place.line),
+                tape.text(&place.name),
+                tape.text(&place.form),
+            ];
+            places.push(&record(Shape::Place, &cells));
+        }
+        let cells = [
+            flag(self.truncated),
+            tape.list(&places),
+            number(self.more_places),
+            tape.texts(&self.unreadable),
+        ];
+        tape.publish(&record(Shape::Account, &cells))
+    }
 }
 
 /// Everything Blood calls back for during one query.
@@ -465,7 +485,7 @@ struct AccountContext<'a> {
     imports: Option<Box<dyn Iterator<Item = Result<AccountImport>> + 'a>>,
     account: &'a mut Account,
     control: &'a Control,
-    error: Option<napi::Error>,
+    error: Option<crate::Error>,
 }
 
 impl AccountContext<'_> {

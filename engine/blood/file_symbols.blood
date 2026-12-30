@@ -1,0 +1,155 @@
+namespace engine
+
+// One declaration that a file keeps as a symbol, with its names lent by the
+// facts. Rows are in source order, an enclosing symbol before those inside it.
+@derive(Copy)
+priv struct FileSymbol {
+    declaration: u32
+    node: u32
+    name: view str
+    qualified: view str
+    kind: u32
+    // The symbols with one qualified name and kind form a group. `repeat`
+    // counts the earlier ones.
+    group: u32
+    repeat: u32
+    // The innermost symbol around this one.
+    parent: Option<u32>
+    // The declaration, then the source shown for it.
+    start: u64
+    end: u64
+    shown: ModuleSpan
+    // The RELATION_* bits that may end here, and its own TARGET_* facts.
+    relations: u64
+    flags: u64
+    arity: Option<u32>
+    variadic: bool
+}
+
+// Declarations that share an ID form one node. Facts name either a declaration
+// or an ID, and only a node with exactly one symbol stands for that symbol.
+priv struct FileNodes {
+    by_id: Vec<u32>
+    nodes: Vec<u32>
+    symbols: Vec<Option<u32>>
+}
+
+priv fn fact_word(words: str, key: FactText) -> view str { words[key.at..key.at + key.len] }
+
+priv fn file_nodes(words: str, declarations: [DeclarationFact]) -> FileNodes {
+    let by_id = Vec.with_capacity<u32>(declarations.len())
+    for i in 0..declarations.len() { by_id.push(i.to_u32()) }
+    by_id.sort_by { a, b => fact_compare(words, declarations[a.to_u64()].id, declarations[b.to_u64()].id) }
+    let nodes = Vec.filled(declarations.len(), 0u32)
+    let node = 0u32
+    for i in 1..by_id.len() {
+        let id = by_id[i].to_u64()
+        if fact_compare(words, declarations[by_id[i - 1].to_u64()].id, declarations[id].id) != .Equal { node += 1 }
+        nodes[id] = node
+    }
+    FileNodes { by_id, nodes, symbols: [] }
+}
+
+priv fn bind_nodes(mut nodes: FileNodes, symbols: [FileSymbol]) {
+    let taken = Vec.filled(nodes.nodes.len(), false)
+    nodes.symbols = Vec.filled(nodes.nodes.len(), Option<u32>.None)
+    for row in 0..symbols.len() {
+        let node = symbols[row].node.to_u64()
+        nodes.symbols[node] = if taken[node] { .None } else { .Some(row.to_u32()) }
+        taken[node] = true
+    }
+}
+
+// `external` is the ID when the fact has no ordinal.
+priv fn node_symbol(nodes: FileNodes, words: str, declarations: [DeclarationFact], ordinal: u32,
+                    external: FactText) -> Option<u32> {
+    let declaration = ordinal
+    if ordinal == ITEM_ABSENT {
+        let at = std.slice.partition_point(nodes.by_id,
+            { other => fact_compare(words, declarations[other.to_u64()].id, external) == .Less })
+        if at == nodes.by_id.len() { return .None }
+        declaration = nodes.by_id[at]
+        if fact_compare(words, declarations[declaration.to_u64()].id, external) != .Equal { return .None }
+    }
+    nodes.symbols[nodes.nodes[declaration.to_u64()].to_u64()]
+}
+
+priv fn symbol_offset(lines: [u32], length: u64, line: u32, column: u32) -> u64 {
+    let i = line.to_u64()
+    if i >= lines.len() || lines[i] >= length { return length }
+    let start = lines[i].to_u64()
+    start + std.num.min(column.to_u64(), length - start)
+}
+
+priv fn symbol_kind(kind: u32) -> bool {
+    match kind {
+        IT_FILE_ROOT | IT_USE | IT_INCLUDE_DECL | IT_PREPROCESSOR_DEF | IT_GENERIC_PARAM |
+        IT_ANNOTATION_TYPE | IT_STRUCT_TAG | IT_EXPORT | IT_DECORATOR => false,
+        _ => true,
+    }
+}
+
+// Text that the parser did not read stays outside every span.
+priv fn declared_symbols(words: str, facts: FileFacts, nodes: FileNodes, language: u32, source: [u8],
+                     lines: [u32]) -> Vec<FileSymbol> from { words } fails { FileRefusal } {
+    let symbols = Vec.with_capacity<FileSymbol>(facts.order.len())
+    for declaration in facts.order {
+        let fact = facts.declarations[declaration.to_u64()]
+        if !symbol_kind(fact.kind) { continue }
+        let a = if fact.attrs < fact.line { symbol_offset(lines, source.len(), fact.attrs, 0) }
+                else { symbol_offset(lines, source.len(), fact.line, fact.column) }
+        let b = symbol_offset(lines, source.len(), fact.end, fact.end_column)
+        if a == b { continue }
+        if !char_boundary(source, a) || !char_boundary(source, b) { fail .Graph }
+        let start = std.num.min(a, b)
+        let end = std.num.max(a, b)
+        let qualified: view str = fact_word(words, fact.qualified)
+        symbols.push(FileSymbol {
+            declaration, node: nodes.nodes[declaration.to_u64()], name: fact_word(words, fact.name), qualified,
+            kind: fact.kind, group: 0, repeat: 0, parent: .None, start, end, shown: ModuleSpan { start, end },
+            relations: relation_mask(fact_kind(fact.kind)),
+            flags: symbol_flags(language, fact.kind, qualified, fact_word(words, fact.signature)),
+            arity: .None, variadic: false,
+        })
+    }
+    symbols.sort_by { a, b =>
+        if a.start != b.start { return a.start.cmp(b.start) }
+        if a.end != b.end { return b.end.cmp(a.end) }
+        let name = a.qualified.cmp(b.qualified)
+        if name != .Equal { name } else { fact_kind(a.kind).cmp(fact_kind(b.kind)) }
+    }
+    nest_symbols(mut symbols)
+    group_symbols(mut symbols)
+    symbols
+}
+
+// Equal spans resolve to the earliest enclosing row, never to a sibling.
+priv fn nest_symbols(mut symbols: [FileSymbol]) {
+    let enclosing = Vec.new<u64>()
+    for i in 0..symbols.len() {
+        while !enclosing.is_empty() && symbols[enclosing[enclosing.len() - 1]].end < symbols[i].end {
+            enclosing.truncate(enclosing.len() - 1)
+        }
+        if !enclosing.is_empty() {
+            let parent = enclosing[enclosing.len() - 1]
+            symbols[i].parent = .Some(parent.to_u32())
+            if symbols[parent].start == symbols[i].start && symbols[parent].end == symbols[i].end { continue }
+        }
+        enclosing.push(i)
+    }
+}
+
+priv fn group_symbols(mut symbols: [FileSymbol]) {
+    let order = Vec.from_fn(symbols.len(), { i => i })
+    order.sort_by { a, b =>
+        let name = symbols[a].qualified.cmp(symbols[b].qualified)
+        if name != .Equal { name } else { symbols[a].kind.cmp(symbols[b].kind) }
+    }
+    for i in 1..order.len() {
+        let before = order[i - 1]
+        let row = order[i]
+        let repeated = symbols[before].kind == symbols[row].kind && symbols[before].qualified == symbols[row].qualified
+        symbols[row].group = if repeated { symbols[before].group } else { symbols[before].group + 1 }
+        symbols[row].repeat = if repeated { symbols[before].repeat + 1 } else { 0 }
+    }
+}

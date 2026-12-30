@@ -3,11 +3,10 @@
 use std::sync::Arc;
 use std::{ptr, slice};
 
-use napi::Result;
 use tracedecay_code_index::production::CodeIndexCapturedFileV1;
 
 use super::{MAX_SOURCE_BYTES, PreparedFile};
-use crate::{blood, invalid_input, native_error};
+use crate::{Result, blood, invalid_input, native_error};
 
 const _: () = assert!(align_of::<PreparedFile>() <= 16 && size_of::<PreparedFile>() > 0);
 const _: fn() = || {
