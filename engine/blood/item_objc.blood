@@ -23,14 +23,10 @@ needs { SyntaxWalkTree } {
     } else { "" }
     if !item_emit(s, node, IT_ENUM, flags, objc_enum_name(s, source, spec), signature, "") { return false }
 
-    SyntaxWalkTree.reset(s.cursor, node)
-    if SyntaxWalkTree.first_child(s.cursor) {
-        loop {
-            let child = SyntaxWalkTree.current_node(s.cursor)
-            if recovery_kind(child, "type_identifier") && item_on_field(s.cursor, "declarator") &&
-               !item_emit(s, child, IT_VARIANT, IT_SIGNATURE, cpp_text(source, child),
-                          item_text(source, child), "") { return false }
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+    for child in item_children(s, node) {
+        if recovery_kind(child, "type_identifier") &&
+           !item_emit(s, child, IT_VARIANT, IT_SIGNATURE, cpp_text(source, child), item_text(source, child), "") {
+            return false
         }
     }
     item_close(s, node)
@@ -42,12 +38,7 @@ needs { SyntaxWalkTree } {
     let name = cpp_text(source, item_child(spec, "identifier"))
     if name == "NS_ENUM" || name == "NS_OPTIONS" { return objc_enum(s, source, node, spec) }
 
-    let alias = "<anonymous>"
-    for child in item_children(s, node) {
-        if recovery_kind(child, "type_identifier") { alias = cpp_text(source, child) }
-    }
-    item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE, alias,
-              shader_signature(source, node, .Declaration), "")
+    item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE, c_alias_name(s, source, node), item_statement(source, node), "")
 }
 
 priv fn objc_message(s: ItemSink, source: [u8], site: TSNode) -> bool
@@ -62,14 +53,11 @@ needs { SyntaxWalkTree } {
 
 priv fn objc_definition(s: ItemSink, source: [u8], node: TSNode, kind: u32, name: str) -> bool
 needs { SyntaxWalkTree } {
-    let compound = item_child(node, "compound_statement")
-    let body = cpp_field(node, "body")
-    if body.id == 0 { body = compound }
-    let signature = if body.id != 0 {
-        item_trim_bytes(source[cpp_start(node)..cpp_start(body)])
-    } else { shader_signature(source, node, .Function) }
+    let body = item_child(node, "compound_statement")
+    let signature = if body.id != 0 { cpp_before(source, node, body) }
+                    else { item_header(source[cpp_start(node)..cpp_end(node)]) }
     if !item_emit(s, node, kind, IT_SIGNATURE, name, signature, "") { return false }
-    item_walk(s, compound, [], { site, tag =>
+    item_walk(s, body, [], { site, tag =>
         match tag {
             "call_expression" => item_call_node(s, source, site, cpp_named(site, 0)),
             "message_expression" => objc_message(s, source, site),
@@ -107,8 +95,7 @@ needs { SyntaxWalkTree } {
     let decl = item_child(item_child(node, "struct_declaration"), "struct_declarator")
     let ident = item_child(decl, "identifier")
     if ident.id == 0 { ident = item_child(item_child(decl, "pointer_declarator"), "identifier") }
-    item_emit(s, node, IT_PROPERTY, IT_SIGNATURE, item_name(source, ident),
-              shader_signature(source, node, .Declaration), "")
+    item_emit(s, node, IT_PROPERTY, IT_SIGNATURE, item_name(source, ident), item_statement(source, node), "")
 }
 
 priv fn objc_container(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
@@ -125,7 +112,7 @@ needs { SyntaxWalkTree } {
             "method_declaration" if kind != IT_IMPL => {
                 let method = item_name(source, item_child(child, "identifier"))
                 if !item_emit(s, child, IT_METHOD, IT_SIGNATURE, method,
-                              shader_signature(source, child, .Declaration), "") { return false }
+                              item_statement(source, child), "") { return false }
             },
             "implementation_definition" if kind == IT_IMPL => {
                 let definition = item_child(child, "method_definition")
@@ -143,16 +130,8 @@ priv fn item_objc(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     match kind {
-        "preproc_include" => {
-            let path = item_child(node, "string_literal")
-            if path.id == 0 { path = item_child(node, "system_lib_string") }
-            let name = if path.id == 0 { "<unknown>" } else { std.text.trim_matches(cpp_text(source, path), "\"<>") }
-            item_emit(s, node, IT_INCLUDE_DECL, IT_SIGNATURE, name, item_text(source, node), "")
-        },
-        "preproc_def" => {
-            let name = item_name(source, item_child(node, "identifier"))
-            item_emit(s, node, IT_PREPROCESSOR_DEF, IT_SIGNATURE, name, item_text(source, node), "")
-        },
+        "preproc_include" => c_include(s, source, node),
+        "preproc_def" => c_identifier_leaf(s, source, node, IT_PREPROCESSOR_DEF),
         "type_definition" => objc_typedef(s, source, node),
         "protocol_declaration" => objc_container(s, source, node, IT_INTERFACE),
         "class_interface" => objc_container(s, source, node, IT_CLASS),
@@ -162,8 +141,7 @@ needs { SyntaxWalkTree } {
             if kind == "declaration" && decl.id == 0 { return true }
             let name = item_name(source, item_child(decl, "identifier"))
             if kind == "function_definition" { return objc_definition(s, source, node, IT_FUNCTION, name) }
-            item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, name,
-                      shader_signature(source, node, .Declaration), "")
+            item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, name, item_statement(source, node), "")
         },
         _ => true,
     }

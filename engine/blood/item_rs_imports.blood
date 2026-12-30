@@ -38,7 +38,7 @@ needs { SyntaxWalkTree } {
     let pending = Vec.new<RsUseStep>()
     let prefix = Vec.new<str>()
     pending.push(.Visit(argument))
-    while (try pending.pop()).ok() is .Some(step) {
+    while pending.try_pop() is .Some(step) {
         let site = match step {
             .Visit(node) => node,
             .Restore(depth) => {
@@ -49,9 +49,7 @@ needs { SyntaxWalkTree } {
         if site.id == 0 { continue }
         let kind = complexity_child_kind(site)
         if kind == "use_list" {
-            let children = item_children(s, site)
-            children.reverse()
-            for child in children {
+            for child in item_stacked(s, site) {
                 if SyntaxWalkTree.node_named(child) { pending.push(.Visit(child)) }
             }
             continue
@@ -134,7 +132,7 @@ needs { SyntaxWalkTree } {
         }
     }
     if !rs_declare(s, node, IT_USE, flags, path, signature) { return false }
-    if (bindings.is_empty() || path.contains("*")) && !rs_ref(s, node, IT_USES, path, .None, 0) {
+    if (bindings.is_empty() || path.contains("*")) && !item_emit(s, node, IT_USES, 0, path, "", "") {
         return false
     }
     for binding in bindings {
@@ -151,7 +149,7 @@ needs { SyntaxWalkTree } {
                 continue
             }
         }
-        if !rs_ref(s, binding.site, IT_USES, binding.local, .None, 0) { return false }
+        if !item_emit(s, binding.site, IT_USES, 0, binding.local, "", "") { return false }
     }
     true
 }

@@ -7,9 +7,10 @@ priv fn cpp_before(source: [u8], node: TSNode, body: TSNode) -> str needs { Synt
 priv fn cpp_signature(s: ItemSink, source: [u8], node: TSNode) -> str
 needs { SyntaxWalkTree } {
     let body = cpp_field(node, "body")
-    if body.id == 0 { body = item_find_child(s, node, ["compound_statement", "try_statement"]) }
+    // The block of a constructor's `try` stands in no field.
+    if body.id == 0 { body = item_find_child(s, node, ["try_statement"]) }
     let end = if body.id == 0 { cpp_end(node) } else { cpp_start(body) }
-    shader_signature_text(source[cpp_start(node)..end], .Declaration)
+    item_strip_semicolons(source[cpp_start(node)..end])
 }
 
 priv enum CppStep {
@@ -28,9 +29,7 @@ priv struct CppWalk {
 
 priv fn cpp_children(s: ItemSink, body: TSNode, members: bool, mut walk: CppWalk)
 needs { SyntaxWalkTree } {
-    let children = item_children(s, body)
-    children.reverse()
-    for child in children {
+    for child in item_stacked(s, body) {
         if !SyntaxWalkTree.node_named(child) { continue }
         walk.pending.push(if members { .Member(child, walk.access) } else { .Visit(child) })
     }
@@ -82,14 +81,12 @@ needs { SyntaxWalkTree } {
         let callable = if function.id != 0 { function } else { item_find_child(s, node, ["declaration"]) }
         cpp_callable_name(s, source, callable) ?? "<anonymous>"
     }
-    let body = cpp_field(function, "body")
-    if body.id == 0 { body = item_find_child(s, function, ["compound_statement"]) }
-    if body.id == 0 { body = item_find_child(s, record, ["field_declaration_list"]) }
+    let body = cpp_field(if function.id != 0 { function } else { record }, "body")
     let signature = if body.id == 0 { cpp_signature(s, source, node) } else { cpp_before(source, node, body) }
     if !item_emit(s, node, IT_TEMPLATE, IT_SIGNATURE, name, signature, "") { return false }
     if body.id == 0 { return true }
     if record.id != 0 { return cpp_members(s, node, body, move name, record, mut walk) }
-    item_call_sites(s, source, body, "call_expression", 0)
+    item_call_sites(s, source, body, "call_expression")
 }
 
 priv fn cpp_visit(s: ItemSink, source: [u8], node: TSNode, entry_access: Option<u32>, mut walk: CppWalk) -> bool
@@ -122,13 +119,10 @@ needs { SyntaxWalkTree } {
             let field = item_descendant(s.cursor, node, "field_identifier")
             if field.id == 0 { return true }
             item_emit(s, node, IT_FIELD, IT_SIGNATURE | walk.access, cpp_text(source, field),
-                      shader_signature(source, node, .Declaration), "")
+                      item_statement(source, node), "")
         },
         "access_specifier" => {
-            let text = item_text(source, node)
-            let end = text.len()
-            while end > 0 && text.byte(end - 1) == ':' { end -= 1 }
-            walk.access = match item_trim(text[0..end]) {
+            walk.access = match item_strip(source[cpp_start(node)..cpp_end(node)], ':') {
                 "public" => 0,
                 "private" => IT_PRIVATE,
                 "protected" => IT_PUB_SUPER,
@@ -157,7 +151,7 @@ needs { SyntaxWalkTree } {
             true
         },
         "using_declaration" => {
-            let signature = shader_signature(source, node, .Declaration)
+            let signature = item_statement(source, node)
             let start: u64 = 0
             for prefix in ["using", "namespace"] {
                 while token_starts(signature, start, signature.len(), prefix) { start += prefix.len() }
@@ -166,7 +160,7 @@ needs { SyntaxWalkTree } {
             item_emit(s, node, IT_USE, IT_SIGNATURE, signature[start..signature.len()].clone(), signature, "")
         },
         "preproc_def" => c_identifier_leaf(s, source, node, IT_PREPROCESSOR_DEF),
-        "preproc_include" => item_c(s, source, node),
+        "preproc_include" => c_include(s, source, node),
         _ => {
             if entry_access.is_some() || !cpp_error(node) || !c_opens_conditional(node) { return true }
             for child in item_children(s, node) {
@@ -183,7 +177,7 @@ priv fn item_cpp(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let walk = CppWalk { pending: Vec.new<CppStep>(), owner: .None, access: IT_PRIVATE }
     if !cpp_visit(s, source, node, .None, mut walk) { return false }
-    while (try walk.pending.pop()).ok() is .Some(step) {
+    while walk.pending.try_pop() is .Some(step) {
         match move step {
             .Visit(site) => if !cpp_visit(s, source, site, .None, mut walk) { return false },
             .Member(site, access) => if !cpp_visit(s, source, site, .Some(access), mut walk) { return false },

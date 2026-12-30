@@ -23,7 +23,7 @@ needs { SyntaxWalkTree } {
         if ruby_require(source, site) is .Some(path) {
             if !item_emit(s, site, IT_IMPORT_SIDE_EFFECT, 0, path, "", "") { return false }
         } else if SyntaxWalkTree.first_child(s.cursor) { continue }
-        if !item_advance(s.cursor, root) { return true }
+        if !recovery_step(s.cursor, false) { return true }
     }
 }
 

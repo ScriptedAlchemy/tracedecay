@@ -2,29 +2,7 @@ namespace engine
 
 priv fn shader_include(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let path = item_child(node, "string_literal")
-    if path.id == 0 { path = item_child(node, "system_lib_string") }
+    let path = c_include_path(node)
     let name = if path.id == 0 { "<unknown>" } else { cpp_text(source, path) }
     item_emit(s, node, IT_INCLUDE, 0, name, "", "")
-}
-
-@derive(Copy)
-priv enum ShaderSignature { Whole, Declaration, Member, Function, WgslFunction }
-
-priv fn shader_signature_text(text: [u8], style: ShaderSignature) -> str {
-    let end = text.len()
-    if style is .Function | .WgslFunction { end = std.bytes.find_byte(text, 0, end, '{') }
-    let strip = style is .Declaration | .Member || (style is .Function && end == text.len())
-    let start = token_trim_start(text, 0, end)
-    end = token_trim_end(text, start, end)
-    if strip {
-        let suffix: u8 = if style is .Member { ',' } else { ';' }
-        while end > start && text[end - 1] == suffix { end -= 1 }
-        end = token_trim_end(text, start, end)
-    }
-    std.text.from_utf8_slice(text[start..end]) ?? "<invalid utf8>"
-}
-
-priv fn shader_signature(source: [u8], node: TSNode, style: ShaderSignature) -> str needs { SyntaxWalkTree } {
-    shader_signature_text(source[cpp_start(node)..cpp_end(node)], style)
 }

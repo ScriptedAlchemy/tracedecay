@@ -36,7 +36,7 @@ priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: st
             fact_import(mut g.facts, g.dialect, e, name, signature, extra, suffix),
         IT_ARITY => {
             g.facts.arities.push(ArityFact {
-                owner: g.latest, parameters: e.detail, variadic: e.flags == IT_VARIADIC,
+                owner: g.latest, parameters: e.detail, variadic: e.flags != 0,
             })
             ""
         },
@@ -44,11 +44,8 @@ priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: st
         IT_OPEN => {
             if g.latest == 0 { return FAULT_SCOPE_OWNER }
             let owner = g.latest
-            let scope = if name.is_empty() {
-                std.text.from_utf8_slice(fact_bytes(g.facts.text, g.facts.declarations[owner.to_u64()].name)) catch {
-                    std.Malformed { .. } => return FAULT_TEXT,
-                }
-            } else { name.clone() }
+            let own = g.facts.declarations[owner.to_u64()].name
+            let scope = if name.is_empty() { fact_bytes(g.facts.text, own).to_vec() } else { std.bytes.of_str(name) }
             item_enter(mut g, owner, scope)
             ""
         },

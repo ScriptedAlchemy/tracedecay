@@ -48,8 +48,3 @@ priv fn cpp_header_arguments(source: [u8], start: u64, mut edits: Vec<CppEdit>) 
         edits.push(CppEdit { at: greater, byte: ' ' })
     }
 }
-
-priv fn cpp_headers(source: [u8], node: TSNode, mut edits: Vec<CppEdit>)
-needs { SyntaxWalkTree } {
-    cpp_header_arguments(source, cpp_end(node), mut edits)
-}

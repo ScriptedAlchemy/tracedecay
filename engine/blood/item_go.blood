@@ -15,10 +15,9 @@ needs { SyntaxWalkTree } {
     }
     if !recovery_kind(ty, "type_identifier") { return true }
     let name = cpp_text(source, ty)
-    let sites = Vec.new<TSNode>()
-    sites.push(list)
+    let sites: Vec<TSNode> = [list]
     if structs.lookup_str(name) is .Some(declaration) { sites.push(declaration) }
-    item_send(s, IT_RECEIVES, 0, 0, sites, name, "", "", "", []) == 1 &&
+    item_send(s, IT_RECEIVES, 0, 0, sites, name, "", "", "", []) &&
         go_signature(s, source, node, name, type_params)
 }
 

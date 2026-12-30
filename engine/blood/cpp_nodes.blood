@@ -88,12 +88,15 @@ priv fn cpp_macro_name(name: str) -> bool {
     true
 }
 
+// What stands before `suffix` in the name of a macro.
+priv fn cpp_macro_prefix(name: str, suffix: str) -> Option<str> {
+    if !name.ends_with(suffix) { return .None }
+    let prefix = name[0..name.len() - suffix.len()]
+    if cpp_macro_name(prefix) { .Some(prefix.clone()) } else { .None }
+}
+
 priv fn cpp_in_scope(node: TSNode) -> bool needs { SyntaxWalkTree } {
     let owner = cpp_parent(node)
-    if owner.id == 0 { return false }
-    match complexity_child_kind(owner) {
-        "translation_unit" | "declaration_list" | "preproc_if" | "preproc_ifdef" |
-        "preproc_else" | "preproc_elif" | "preproc_elifdef" => true,
-        _ => false,
-    }
+    owner.id != 0 && complexity_child_kind(owner) is "translation_unit" | "declaration_list" | "preproc_if" |
+        "preproc_ifdef" | "preproc_else" | "preproc_elif" | "preproc_elifdef"
 }

@@ -74,27 +74,27 @@ priv struct ItemEvent {
 @derive(Copy)
 priv struct ItemNode {
     kind: u32
-    id_line: u32
-    id_column: u32
-    line: u32
-    attrs: u32
-    end: u32
-    column: u32
-    end_column: u32
-    visibility: u32
-    async_fn: bool
-    signed: bool
-    parent: u32
+    id_line: u32 = 0
+    id_column: u32 = ITEM_ABSENT
+    line: u32 = 0
+    attrs: u32 = 0
+    end: u32 = 0
+    column: u32 = 0
+    end_column: u32 = 0
+    visibility: u32 = 0
+    async_fn: bool = false
+    signed: bool = false
+    parent: u32 = ITEM_ABSENT
 }
 
 // A relation reaches an emitted node by ordinal. One that this walk may never
 // emit is named by the fields of its canonical identity.
 @derive(Copy)
 priv struct ItemEndpoint {
-    ordinal: u32
-    kind: u32
-    line: u32
-    column: u32
+    ordinal: u32 = ITEM_ABSENT
+    kind: u32 = 0
+    line: u32 = 0
+    column: u32 = ITEM_ABSENT
 }
 
 priv fn item_graph(path: str, dialect: u32, tree: u64) -> ItemGraph {
@@ -107,19 +107,6 @@ priv fn item_graph(path: str, dialect: u32, tree: u64) -> ItemGraph {
 // Tree-sitter dereferences both pointers of a node, so its tree must be alive.
 priv fn item_owns(g: ItemGraph, node: TSNode) -> bool {
     node.id != 0 && node.tree != 0 && (node.tree == g.tree || g.embedded.contains(node.tree))
-}
-
-// The first fault is final. A TypeScript declaration returns its ordinal so a
-// deferred reference can name its owner.
-priv fn item_accept(mut g: ItemGraph, e: ItemEvent, source: [u8], text: [u8], signature: str, extra: str,
-                    suffix: str, tokens: [u32]) -> u32 needs { SyntaxWalkTree } {
-    if !g.fault.is_empty() { return 0 }
-    let name = std.text.from_utf8_slice(text) catch {
-        std.Malformed { .. } => { g.fault = FAULT_TEXT; return 0 },
-    }
-    g.fault = item_event(mut g, e, source, name, signature, extra, suffix, tokens)
-    if !g.fault.is_empty() { return 0 }
-    if (g.dialect == 47 || g.dialect == 48) && item_declares(e.kind) { g.latest } else { 1 }
 }
 
 priv fn item_declares(kind: u32) -> bool {
@@ -157,7 +144,7 @@ priv fn item_scope_name(g: ItemGraph) -> str fails { std.Malformed } {
     std.text.from_utf8_slice(g.prefix[from..g.prefix.len()])?
 }
 
-priv fn item_enter(mut g: ItemGraph, owner: u32, name: str) {
+priv fn item_enter(mut g: ItemGraph, owner: u32, name: [u8]) {
     let outer = g.prefix.len()
     g.scopes.push(ItemScope { owner, outer })
     g.prefix.push_bytes("::")
@@ -195,12 +182,10 @@ priv fn item_id_column(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree
     if item_begins_line(source, cpp_start(node)) { ITEM_ABSENT } else { item_start(node).column }
 }
 
-priv fn item_known(ordinal: u32) -> ItemEndpoint {
-    ItemEndpoint { ordinal, kind: 0, line: 0, column: 0 }
-}
+priv fn item_known(ordinal: u32) -> ItemEndpoint { ItemEndpoint { ordinal } }
 
 priv fn item_identity(source: [u8], kind: u32, node: TSNode) -> ItemEndpoint needs { SyntaxWalkTree } {
-    ItemEndpoint { ordinal: ITEM_ABSENT, kind, line: item_start(node).row, column: item_id_column(source, node) }
+    ItemEndpoint { kind, line: item_start(node).row, column: item_id_column(source, node) }
 }
 
 // A public node that spans `node`, with no text or parent.
@@ -210,7 +195,6 @@ priv fn item_node(source: [u8], node: TSNode, kind: u32) -> ItemNode needs { Syn
     ItemNode {
         kind, id_line: start.row, id_column: item_id_column(source, node),
         line: start.row, attrs: start.row, end: end.row, column: start.column, end_column: end.column,
-        visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
     }
 }
 
@@ -231,12 +215,7 @@ priv fn last_line(source: [u8], covered: u64, row: u32) -> Option<u32> {
 priv fn item_file(mut g: ItemGraph, root: TSNode, source: [u8], path: str) -> bool needs { SyntaxWalkTree } {
     if root.id == 0 || root.tree == 0 { return false }
     let .Some(end) = last_line(source, cpp_end(root), item_end(root).row) else { return false }
-    let file = ItemNode {
-        kind: IT_FILE_ROOT, id_line: 0, id_column: ITEM_ABSENT,
-        line: 0, attrs: 0, end, column: 0, end_column: 0,
-        visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
-    }
-    item_record_node(mut g.facts, path, file, path, path, "")
+    item_record_node(mut g.facts, path, ItemNode { kind: IT_FILE_ROOT, end }, path, path, "")
     true
 }
 

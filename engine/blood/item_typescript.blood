@@ -44,7 +44,8 @@ needs { SyntaxWalkTree } {
     if ctx.depth == 0 && (kind == IT_FUNCTION || kind == IT_ARROW_FUNCTION) {
         let _ = ctx.values.insert(name.clone())
     }
-    item_send(s, kind, flags, 0, sites, name, signature, "", "", [])
+    if !item_send(s, kind, flags, 0, sites, name, signature, "", "", []) { return 0 }
+    s.graph.with_mutex<ItemGraph, u32> { mut g => g.latest }
 }
 
 priv fn ts_open(s: ItemSink, node: TSNode, owner: u32, mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
@@ -58,7 +59,7 @@ priv fn ts_close(s: ItemSink, node: TSNode, mut ctx: TsState) -> bool needs { Sy
 }
 
 priv fn ts_ref(s: ItemSink, site: TSNode, owner: u32, kind: u32, name: str, signature: str) -> bool needs { SyntaxWalkTree } {
-    item_send(s, kind, 0, owner, [site], name, signature, "", "", []) == 1
+    item_send(s, kind, 0, owner, [site], name, signature, "", "", [])
 }
 
 // IT_VALUE marks a binding that exists at run time. The low bit marks one that

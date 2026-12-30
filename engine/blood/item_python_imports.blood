@@ -80,6 +80,6 @@ needs { SyntaxWalkTree } {
         if from || kind == "import_statement" {
             if !python_bindings(s, source, site, from, cpp_start(site) >= local_end, mut imports) { return false }
         } else if SyntaxWalkTree.first_child(s.cursor) { continue }
-        if !item_advance(s.cursor, node) { return true }
+        if !recovery_step(s.cursor, false) { return true }
     }
 }

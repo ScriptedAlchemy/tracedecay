@@ -213,7 +213,7 @@ needs { SyntaxWalkTree } {
 }
 
 priv fn ts_call_ref(s: ItemSink, entry: TsCallSite) -> bool needs { SyntaxWalkTree } {
-    item_send(s, IT_CALL, 0, entry.owner, [entry.site, entry.callee], "", "", "", "", []) == 1
+    item_send(s, IT_CALL, 0, entry.owner, [entry.site, entry.callee], "", "", "", "", [])
 }
 
 priv fn ts_finish(s: ItemSink, source: [u8], ctx: TsState) -> bool needs { SyntaxWalkTree } {

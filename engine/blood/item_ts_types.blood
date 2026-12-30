@@ -330,7 +330,7 @@ priv fn ts_member_proof(s: ItemSink, source: [u8], callee: TSNode, owner: u32, e
     if recovery_kind(object, "new_expression") {
         let constructor = cpp_field(object, "constructor")
         let .Some(name) = ts_module_type(source, constructor, lookup) else { return true }
-        return item_send(s, IT_TS_NAMED, 1, owner, [evidence], name, "", "", "", []) == 1
+        return item_send(s, IT_TS_NAMED, 1, owner, [evidence], name, "", "", "", [])
     }
     if recovery_kind(object, "await_expression") {
         let call = ts_unwrap_expression(cpp_named(object, 0))
@@ -409,5 +409,5 @@ priv fn ts_callable(s: ItemSink, source: [u8], node: TSNode, owner: u32, instanc
         ty = cpp_named(arguments, 0)
     }
     let .Some(name) = ts_module_type(source, ty, lookup) else { return true }
-    item_send(s, IT_TS_RETURN, item_flag(promise), owner, [node], name, "", "", "", []) == 1
+    item_send(s, IT_TS_RETURN, item_flag(promise), owner, [node], name, "", "", "", [])
 }

@@ -72,7 +72,7 @@ priv fn go_fact(mut file: StoredFile, kind: u32, receiver: str, shape: str, gene
     }
     let signature = ""
     let first = file.tokens.len()
-    assert go_token_rows(types, mut signature, mut file.tokens)
+    go_token_rows(types, mut signature, mut file.tokens)
     let symbol = file.symbols.len() - 1
     file.methods.push(StoredMethod { symbol: symbol.to_u32(), start: symbol * 10, end: symbol * 10 + 5, kind, generic, parameters,
         name: fact_text(mut file.text, parts[0]), receiver: fact_text(mut file.text, receiver),

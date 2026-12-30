@@ -29,7 +29,7 @@ needs { SyntaxWalkTree } {
         line += e.detail
     }
     let spelling: [u8] = name
-    if e.kind == IT_CALL && e.flags & IT_RAW == 0 && e.count == 2 {
+    if e.kind == IT_CALL && e.count == 2 {
         let first = cpp_start(e.span)
         let last = cpp_end(e.span)
         if first > last || last > source.len() || grammar_tail(grammar_at(source, first)) ||
@@ -50,7 +50,7 @@ needs { SyntaxWalkTree } {
     let from = item_parent(g)
     let line = item_start(e.site).row
     let target = if e.kind == IT_STAGE_USE { item_identity(source, IT_MODULE, e.span) }
-        else if e.kind == IT_FILE_USE { ItemEndpoint { ordinal: ITEM_ABSENT, kind: IT_FILE_ROOT, line: 0, column: ITEM_ABSENT } }
+        else if e.kind == IT_FILE_USE { ItemEndpoint { kind: IT_FILE_ROOT } }
         else {
             let node = item_node(source, e.site, IT_USE)
             node.signed = true

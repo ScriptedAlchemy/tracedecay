@@ -61,9 +61,7 @@ priv fn zig_value(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
         let kind = complexity_child_kind(child)
         if kind != "identifier" && kind != "builtin_type" { return child }
     }
-    let absent = node
-    absent.id = 0
-    absent
+    site_empty()
 }
 
 priv fn zig_variable(s: ItemSink, source: [u8], node: TSNode) -> bool
