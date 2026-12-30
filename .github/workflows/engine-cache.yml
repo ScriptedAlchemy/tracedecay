@@ -8,7 +8,6 @@ on:
     # The inputs of .github/actions/build-engine/key.mjs.
     paths:
       - .github/actions/build-engine/**
-      - crates/**
       - engine/**
       - patches/**
       - scripts/bazel/**

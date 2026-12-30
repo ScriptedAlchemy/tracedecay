@@ -35,7 +35,6 @@ permissions:
 # request native OS coverage. Outside master, a newer run cancels the earlier
 # one. On master, the active run finishes even when merges are faster than the
 # checks, so it still reports a result. GitHub keeps only the newest pending run.
-# Shorter shards reduce that run's wait. Shards are configured separately.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && format('os-{0}-{1}', inputs.run_os, inputs.native_platform) || 'default' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
@@ -304,14 +303,13 @@ jobs:
       - *save-dependencies
       - *report-disk
 
-  # A trusted fleet run submits the whole workspace from one hosted runner.
-  # Hosted-only runs build the same targets on the runner itself. Both routes
-  # feed the Test Linux check.
+  # A trusted run submits the whole workspace to the fleet. Other runs build the
+  # same targets on the runner itself. Branch protection requires this check name.
   linux-test:
     permissions:
       contents: read
       id-token: write
-    name: Test Linux (${{ matrix.shard }})
+    name: Test Linux
     if: &hosted-ready-linux >-
       ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       !(vars.TD_XYOPS_LINUX == 'true' &&
@@ -324,14 +322,6 @@ jobs:
     timeout-minutes: 240
     env:
       CARGO_BAZEL_TIMEOUT: "3600"
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-          && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-            || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
-            || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID))
-          && '["fleet"]' || '["workspace"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -369,7 +359,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bazel-test-logs-${{ runner.os }}-${{ matrix.shard }}
+          name: bazel-test-logs-${{ runner.os }}
           path: |
             bazel-testlogs/**/test.log
             bazel-testlogs/**/test.xml
@@ -379,8 +369,7 @@ jobs:
       - name: Save compiled Bazel actions
         if: >-
           always() && !cancelled() && github.ref == 'refs/heads/master'
-          && (matrix.shard == 'workspace'
-            || (matrix.shard == 'fleet' && steps.bazel.outputs.fleet-enabled != 'true'))
+          && steps.bazel.outputs.fleet-enabled != 'true'
           && steps.bazel.outputs.disk-cache-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -389,32 +378,6 @@ jobs:
 
       - *save-dependencies
       - *report-disk
-
-  # Preserves the "Test Linux" check name for branch protection.
-  linux-test-result:
-    name: Test Linux
-    needs: linux-test
-    if: &hosted-linux-result >-
-      ${{ always() &&
-      !cancelled() &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
-      !(vars.TD_XYOPS_LINUX == 'true' &&
-        ((github.event_name == 'push' && github.ref == 'refs/heads/master') ||
-        (github.event_name == 'pull_request' &&
-        github.event.pull_request.user.id == github.repository_owner_id &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        !startsWith(github.head_ref, 'release-please--')))) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require every Linux test shard
-        env:
-          LINUX_RESULT: ${{ needs.linux-test.result }}
-        run: |
-          if [[ "$LINUX_RESULT" != success ]]; then
-            echo "::error::Linux test shards finished with result '$LINUX_RESULT'."
-            exit 1
-          fi
 
   windows-test:
     # Windows jobs share one private worker; let Linux use hosted runner slots first.
@@ -569,7 +532,16 @@ jobs:
   feature-gates:
     name: Feature gates
     needs: [gates, clippy, debug-cli, host-stock-integration, dashboard, shipped-result]
-    if: *hosted-linux-result
+    if: >-
+      ${{ always() &&
+      !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      !(vars.TD_XYOPS_LINUX == 'true' &&
+        ((github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+        (github.event_name == 'pull_request' &&
+        github.event.pull_request.user.id == github.repository_owner_id &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        !startsWith(github.head_ref, 'release-please--')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

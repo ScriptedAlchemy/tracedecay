@@ -16,23 +16,11 @@ concurrency:
 
 jobs:
   addon:
-    # Exercise the final Node link on drafts before companion qualification.
-    runs-on: ${{ fromJSON(matrix.runner) }}
+    # Drafts skip the Windows companion, so its addon is tested here.
+    # td-remote-t3-bazel.yml tests the Linux addons, on drafts too.
+    name: Windows addon
+    runs-on: windows-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: '"windows-latest"'
-            profile: ci-windows
-            target: win32-x64
-            seed-cache: ci-windows-test-v2
-            # A trap must end one exported call here too, where unwinding differs.
-            test: //engine/blood:containment_test //engine/blood:extraction_test //engine/blood:extraction_heap_test
-          - runner: '"ubuntu-24.04"'
-            profile: ci
-            target: linux-x64-glibc
-            seed-cache: ci-linux-test-v2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -41,22 +29,16 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      # Windows must bootstrap the patched cargo-bazel for drive-letter paths.
-      # Avoid optimizing that one-use generator. Bazel compiles the addon itself.
-      - name: Configure Windows repository bootstrap
-        if: runner.os == 'Windows'
-        shell: bash
-        run: echo 'CARGO_PROFILE_RELEASE_OPT_LEVEL=0' >> "$GITHUB_ENV"
       - uses: ./.github/actions/build-engine
         id: engine
         with:
-          profile: ${{ matrix.profile }}
-          jobs: auto
-          setup-bazel-key: td-remote-t3-search-${{ matrix.target }}
-          setup-bazel-restore-keys: ${{ matrix.seed-cache }}
-          windows-redirect-temp: ${{ runner.os == 'Windows' }}
+          profile: ci-windows
+          setup-bazel-key: td-remote-t3-search-win32-x64
+          setup-bazel-restore-keys: ci-windows-test-v2
+          windows-redirect-temp: "true"
           release-download-token: ${{ github.token }}
-          test: ${{ matrix.test }}
+          # A trap must end one exported call here too, where unwinding differs.
+          test: //engine/blood:containment_test //engine/blood:extraction_test //engine/blood:extraction_heap_test
       - name: Load the addon and exercise native queries
         shell: bash
         env:

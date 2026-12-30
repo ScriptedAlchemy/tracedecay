@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from '@rstest/core';
 
 const root = resolve(import.meta.dirname, '../../../..');
-const darwinTest = '//crates/tracedecay-process-resources:unit_test';
+const darwinTest = '//engine/blood:containment_test';
 
 function key(target: string, linkOptions?: string, qualification = '', cwd = root) {
   const env: NodeJS.ProcessEnv = { ...process.env, ImageOS: 'release-runner' };

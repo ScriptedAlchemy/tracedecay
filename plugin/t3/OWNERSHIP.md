@@ -78,9 +78,9 @@ to display possible receivers beside the verified edges.
 The operation counts above establish how much data crosses the addon boundary.
 Comparative end-to-end timings for native ranking and graph joins remain open.
 
-Build `//engine/node:addon` with Bazel through `scripts/dev`.
+Build `//engine/node:addon` with Bazel.
 Set `TRACEDECAY_ENGINE_ADDON` to the built file and run the conformance and
-native selector tests with Rstest in the same guest. The
+native selector tests. The
 [portable lifecycle tests](test/workers/workerLifecycleNative.test.ts) bundle the
 reader and stage that addon. The [checkout retention tests](test/checkout/checkoutRetention.test.ts)
 exercise tracked and untracked writes made during a query with HEAD fixed.
