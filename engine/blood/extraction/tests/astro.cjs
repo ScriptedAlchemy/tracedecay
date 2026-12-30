@@ -89,8 +89,7 @@ test('a_fence_is_three_dashes_and_opens_on_the_first_line', async () => {
   ]) assert.deepEqual(kinds(await extract('a.astro', source)), expected, source);
 });
 
-// Every row that small files have. Only the script between the first two fences is read.
-
+// Only the script between the first two fences is read.
 test('an Astro page has the rows of its script and no others', async () => {
   const file = await extract('kit/kit.astro', `---
 import Card, { type Model } from '../models/card';

@@ -83,8 +83,7 @@ test('a_script_tag_starts_and_ends_on_a_line_of_its_own', async () => {
   ]) assert.deepEqual(kinds(await extract('a.svelte', source)), expected, source);
 });
 
-// Every row that small files have. Both scripts are read, and nothing beside them.
-
+// Both scripts are read, and nothing beside them.
 test('a Svelte component has the rows of its scripts and no others', async () => {
   const file = await extract('kit/kit.svelte', `<script module lang="ts">
   export const prerender = true;

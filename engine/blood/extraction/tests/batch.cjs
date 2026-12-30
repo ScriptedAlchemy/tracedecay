@@ -4,7 +4,7 @@ const { extract, fixture, padded } = require('../support.cjs');
 
 test('test_batch_call_sites', async () => {
   const file = await fixture('sample.bat');
-  for (const name of ['Log', 'ValidateConfig', 'Connect', 'Disconnect']) assert.ok(file.calls().includes(name), name);
+  assert.deepEqual(file.calls(), ['Log', 'Log', 'Log', 'Log', 'Log', 'Log', 'ValidateConfig', 'Connect', 'Disconnect']);
 });
 
 test('test_fixture_batch', async () => {
@@ -15,7 +15,6 @@ test('test_fixture_batch', async () => {
   // Every label is a function, and every `set` a constant.
   assert.deepEqual(file.names('function'), ['Log', 'ValidateConfig', 'Connect', 'Disconnect', 'Main']);
   assert.deepEqual(file.names('const'), ['MAX_RETRIES', 'DEFAULT_PORT']);
-  assert.deepEqual(file.calls(), ['Log', 'Log', 'Log', 'Log', 'Log', 'Log', 'ValidateConfig', 'Connect', 'Disconnect']);
   assert.deepEqual(file.pairs('contains'), [
     'MAX_RETRIES', 'DEFAULT_PORT', 'Log', 'ValidateConfig', 'Connect', 'Disconnect', 'Main',
   ].map(name => ['sample.bat', name]));
@@ -34,7 +33,6 @@ test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
   file.assertBorrowed();
 });
 
-// Every row that small files have.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.bat', `@echo off
 set LIMIT=3

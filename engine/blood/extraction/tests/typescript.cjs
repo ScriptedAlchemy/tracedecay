@@ -12,8 +12,6 @@ function receivers(file, source) {
     [file.owner(node).name, bytes.toString('utf8', startByte, endByte), receiver]);
 }
 
-const byOwner = rows => rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-
 /** `[owner, type, whether it is a promise]` of every callable with a known result. */
 const returned = file => file.types.filter(row => row.kind === 'returns')
   .map(({ node, name, promise }) => [file.owner(node).name, name, promise]);
@@ -93,7 +91,7 @@ export function defaultCapture() { assigned.execute(); }
 `;
   const file = await extract('writes.ts', source);
   // Writes to a shadow keep the proof, and captured writes end it.
-  assert.deepEqual(byOwner(receivers(file, source)), [
+  assert.deepEqual(receivers(file, source).sort(), [
     ['blockReceiver', 'local.execute', named('Real', true)],
     ['moduleReceiver', 'worker.execute', named('Real', true)],
     ['parameterReceiver', 'worker.execute', named('Real', false)],
@@ -131,7 +129,7 @@ function shadowed<Real>(worker: Real) { const alias = worker; alias.execute(); }
 function cyclic() { const alias = next; const next = alias; alias.execute(); }
 `;
   const file = await extract('aliases.ts', source);
-  assert.deepEqual(byOwner(receivers(file, source)), [
+  assert.deepEqual(receivers(file, source).sort(), [
     ['awaited', 'alias.execute', factory('acquire')],
     ['bounded', 'alias.execute', named('Real', false)],
     ['constructed', 'alias.execute', named('Real', true)],
@@ -153,7 +151,7 @@ export function run() {
 export function parameterScope(value = shared.execute()) { var shared = new Other(); }
 `;
   const file = await extract('defaults.js', source);
-  assert.deepEqual(byOwner(receivers(file, source)), [
+  assert.deepEqual(receivers(file, source).sort(), [
     ['parameterScope', 'shared.execute', named('Worker', true)],
     ['run', 'worker.execute', named('Worker', true)],
     ['run', 'worker.execute', named('Worker', true)],
@@ -295,8 +293,8 @@ class Service {
 }
 `);
   assert.deepEqual(file.names('decorator'), ['Injectable']);
-  assert.equal(file.all('class').length, 1);
-  assert.deepEqual(file.edges.filter(edge => edge.kind === 'annotates').map(edge => edge.target), [file.all('class')[0].id]);
+  assert.deepEqual(file.names('class'), ['Service']);
+  assert.deepEqual(file.pairs('annotates'), [['Injectable', 'Service']]);
 });
 
 test('test_ts_field_decorator_annotates_the_field', async () => {
@@ -483,9 +481,10 @@ describe('math', () => {
 `);
   // The callback owns its calls, not the suite around it.
   assert.deepEqual(file.callsByOwner(), [['function', 'adds two numbers', 5, ['add']]]);
-  const contains = file.pairs('contains').map(String);
-  assert.ok(contains.includes('math,add'));
-  assert.ok(contains.includes('add,adds two numbers'));
+  assert.deepEqual(file.pairs('contains'), [
+    ['math.test.ts', './math'], ['math.test.ts', 'math'], ['math', 'add'], ['add', 'adds two numbers'],
+    ['adds two numbers', 'result'],
+  ]);
   assert.deepEqual(visible(file, 'function'), [['math', 'public'], ['add', 'public'], ['adds two numbers', 'public']]);
 });
 
@@ -568,7 +567,8 @@ test.describe("", () => {
 `);
   assert.deepEqual(file.names('function'), ['<anonymous>', 'adds']);
   // A suite without a title contains its tests like any other.
-  assert.ok(file.pairs('contains').some(([owner, member]) => owner === '<anonymous>' && member === 'adds'));
+  assert.deepEqual(file.pairs('contains'),
+    [[file.path, './math'], [file.path, '<anonymous>'], ['<anonymous>', 'adds']]);
   assert.deepEqual(file.calls(file.node('adds')), ['add']);
 });
 
@@ -686,7 +686,7 @@ export default class JsonpTemplatePlugin {
 }
 `);
   assert.deepEqual(file.refs('uses', file.node('apply')), ['Compiler']);
-  assert.equal(file.refs('uses').filter(name => name === 'Compiler').length, 1);
+  assert.deepEqual(file.refs('uses'), ['./Compiler', 'Compiler']);
 });
 
 test('test_ts_new_expression_inside_owning_class_is_a_calls_site', async () => {
@@ -744,13 +744,12 @@ export let mutable = Fx.fn(() => 1);
   assert.equal(file.node('mutable').kind, 'var');
 });
 
-// Import rows are `[module, imported name, local name, space, bytes, position]`, then
-// `relative`, `public` and `glob` where they hold. A row without `relative` names a bare module.
+// An import row without `relative` names a bare module.
 
 const relative = { relative: true };
 const forwarded = { relative: true, public: true };
 
-/** Every import row of a file, complete. */
+/** Every import row of a file, complete, as `everything` writes it. */
 const imports = file => file.everything().imports ?? [];
 
 test('parser_import_rows_do_not_collapse_grouped_multiline_type_bindings', async () => {
@@ -1046,7 +1045,7 @@ run(schema);
 `;
   const walked = await extract('a.ts', source, { declarations: true });
   const full = await extract('a.ts', source);
-  const names = file => file.nodes.map(node => JSON.stringify([node.startLine, node.name, node.kind])).sort();
+  const names = file => file.nodes.map(node => [node.startLine, node.name, node.kind]).sort();
   assert.deepEqual(names(walked), names(full));
   assert.ok(walked.references.length < full.references.length);
   // The calls of module statements are read, because a statement gets a node of its own only if it calls something.
@@ -1282,7 +1281,7 @@ test('test_ts_unknown_language_key_surfaces_parse_error', async () => {
     { message: 'no parser takes test.definitely-not-registered' });
 });
 
-// Rules that no older test reads, each with the smallest source that shows it.
+// Rules, each with the smallest source that shows it.
 
 /** The calls and uses of a source, without the modules that its imports name. */
 async function sites(path, source) {
@@ -1395,8 +1394,6 @@ test('ambient_and_unnamed_declarations_have_no_nodes', async () => {
   const abstract = await extract('a.ts', 'abstract class A { abstract run(): void; abstract size: number; }\n');
   assert.deepEqual(abstract.nodes.slice(1).map(node => [node.kind, node.name]), [['class', 'A'], ['field', 'size']]);
 });
-
-// Every row that small files have.
 
 test('a TypeScript file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.ts', `import Base, { type Shape, Frame as Box } from './base';

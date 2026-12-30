@@ -1,33 +1,26 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded, read } = require('../support.cjs');
+const { extract, fixture, padded } = require('../support.cjs');
 
 test('test_bash_call_sites', async () => {
   const file = await fixture('sample.sh');
-  const calls = file.calls();
-  for (const name of ['echo', 'log', 'curl']) assert.ok(calls.includes(name), name);
+  assert.deepEqual(file.calls(), [
+    'source', 'echo', 'date', 'log', 'return', 'log', 'return', 'return', 'log', 'seq', 'curl', 'log', 'return', 'log', 'sleep',
+    'return', 'log', 'validate_config', 'connect', 'log', 'exit', 'disconnect', 'main',
+  ]);
   // The script leaves commands inside a function definition to the function.
-  assert.equal(calls.filter(name => name === 'validate_config').length, 1);
-  const script = file.node('sample', 'module');
-  assert.ok(file.calls(script).includes('main'));
-  const functions = file.edges.filter(edge => edge.kind === 'contains' && edge.source === script.id)
-    .filter(edge => file.owner(edge.target).kind === 'function');
-  assert.equal(functions.length, 5);
+  assert.deepEqual(file.calls(file.node('sample', 'module')), ['source', 'main']);
 });
 
 test('test_bash_script_scope_owns_only_its_own_calls', async () => {
-  const file = await read('usage.sh', `kept() { echo kept; }
+  const file = await extract('usage.sh', `kept() { echo kept; }
 oldfn() { echo old; }
 newfn() { echo new; }
 kept
 newfn
 `);
   assert.deepEqual(file.names('function').sort(), ['kept', 'newfn', 'oldfn']);
-  const [script] = file.all('module');
-  const own = file.references.filter(row => row.source === script.id).map(row => row.name);
-  assert.ok(own.includes('kept'));
-  assert.ok(own.includes('newfn'));
-  assert.ok(!own.includes('oldfn'));
+  assert.deepEqual(file.calls(file.node('usage', 'module')), ['kept', 'newfn']);
 });
 
 test('test_fixture_bash', async () => {
@@ -37,10 +30,6 @@ test('test_fixture_bash', async () => {
   // Only a readonly variable is a constant.
   assert.deepEqual(file.names('const'), ['MAX_RETRIES', 'DEFAULT_PORT']);
   assert.deepEqual(file.names('use'), ['./utils.sh']);
-  assert.deepEqual(file.calls(), [
-    'source', 'echo', 'date', 'log', 'return', 'log', 'return', 'return', 'log', 'seq', 'curl', 'log', 'return', 'log', 'sleep',
-    'return', 'log', 'validate_config', 'connect', 'log', 'exit', 'disconnect', 'main',
-  ]);
   assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'sample').map(([, child]) => child), [
     'MAX_RETRIES', 'DEFAULT_PORT', './utils.sh', 'log', 'validate_config', 'connect', 'disconnect', 'main',
   ]);
@@ -72,7 +61,6 @@ test('bash_script_walk_borrows_source_and_binds_top_level_calls', async () => {
   file.assertBorrowed();
 });
 
-// Every row that small files have.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.sh', `#!/bin/bash
 readonly LIMIT=3

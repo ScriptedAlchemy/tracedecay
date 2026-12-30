@@ -17,7 +17,7 @@ test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
   file.assertBorrowed();
 });
 
-// Every row that a small file has. Opened modules, values, operators, types and their members have none.
+// Opened modules, values, operators, types and their members have no rows.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('Box.fs', `module Example.Kit
 

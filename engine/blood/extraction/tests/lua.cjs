@@ -4,9 +4,10 @@ const { extract, fixture, padded, read } = require('../support.cjs');
 
 test('test_lua_call_sites', async () => {
   const file = await fixture('sample.lua');
-  for (const name of ['print', 'string.format', 'setmetatable', 'log', 'Connection.new', 'conn:connect', 'table.insert']) {
-    assert.ok(file.calls().includes(name), name);
-  }
+  assert.deepEqual(file.calls(), [
+    'print', 'string.format', 'setmetatable', 'log', 'setmetatable', 'table.remove', 'Connection.new', 'conn:connect',
+    'table.insert',
+  ]);
 });
 
 test('a_deep_receiver_never_becomes_a_bare_call', async () => {
@@ -42,15 +43,14 @@ test('test_lua_local_function_is_private', async () => {
 
 test('test_lua_dot_function_qualified_name', async () => {
   const file = await fixture('sample.lua');
-  const names = file.all('function').filter(node => node.name === 'new').map(node => node.qualifiedName);
-  assert.ok(names.some(name => name.includes('Connection')), names.join());
+  assert.deepEqual(file.all('function').map(node => node.qualifiedName),
+    ['sample.lua::log', 'sample.lua::Connection::new', 'sample.lua::Pool::new']);
 });
 
 test('test_lua_signatures', async () => {
   const file = await fixture('sample.lua');
-  const { signature } = file.node('log', 'function');
-  for (const part of ['function', 'log', 'level', 'message']) assert.ok(signature.includes(part), signature);
-  assert.ok(file.node('connect', 'method').signature.includes('Connection:connect'));
+  assert.equal(file.node('log', 'function').signature, 'local function log(level, message)');
+  assert.equal(file.node('connect', 'method').signature, 'function Connection:connect()');
 });
 
 test('lua_nested_function_calls_belong_to_the_enclosing_function', async () => {
@@ -81,10 +81,6 @@ test('test_fixture_lua', async () => {
   assert.deepEqual(file.names('const'), ['MAX_RETRIES', 'DEFAULT_PORT']);
   assert.deepEqual(file.names('function'), ['log', 'new', 'new']);
   assert.deepEqual(file.names('method'), ['connect', 'disconnect', 'isConnected', 'acquire', 'release']);
-  assert.deepEqual(file.calls(), [
-    'print', 'string.format', 'setmetatable', 'log', 'setmetatable', 'table.remove', 'Connection.new', 'conn:connect',
-    'table.insert',
-  ]);
   assert.deepEqual(file.pairs('contains'), [
     'json', 'socket', 'MAX_RETRIES', 'DEFAULT_PORT', 'log', 'new', 'connect', 'disconnect', 'isConnected', 'new', 'acquire',
     'release',
@@ -104,7 +100,6 @@ test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
   file.assertBorrowed();
 });
 
-// Every row that small files have.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.lua', `local codec = require("json")
 local bare = require(name)

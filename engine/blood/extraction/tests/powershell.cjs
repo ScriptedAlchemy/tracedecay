@@ -4,7 +4,10 @@ const { extract, fixture, padded } = require('../support.cjs');
 
 test('test_powershell_call_sites', async () => {
   const file = await fixture('sample.ps1');
-  for (const name of ['Write-Host', 'Write-Log', 'Test-Connection', 'Test-Config']) assert.ok(file.calls().includes(name), name);
+  assert.deepEqual(file.calls(), [
+    'Write-Host', 'Get-Date', 'Write-Log', 'Write-Log', 'Write-Log', 'Test-Connection', 'Write-Log', 'Write-Log', 'Start-Sleep',
+    'Write-Log', 'Test-Config', 'Connect-Server', 'Disconnect-Server',
+  ]);
 });
 
 test('test_fixture_powershell', async () => {
@@ -15,10 +18,6 @@ test('test_fixture_powershell', async () => {
   // Only an assignment with a type is a constant.
   assert.deepEqual(file.names('const'), ['MaxRetries', 'DefaultPort']);
   assert.deepEqual(file.names('use'), ['ActiveDirectory', String.raw`.\Utils.ps1`]);
-  assert.deepEqual(file.calls(), [
-    'Write-Host', 'Get-Date', 'Write-Log', 'Write-Log', 'Write-Log', 'Test-Connection', 'Write-Log', 'Write-Log', 'Start-Sleep',
-    'Write-Log', 'Test-Config', 'Connect-Server', 'Disconnect-Server',
-  ]);
   assert.deepEqual(file.pairs('contains'), [
     'ActiveDirectory', String.raw`.\Utils.ps1`, 'MaxRetries', 'DefaultPort', ...functions,
   ].map(name => ['sample.ps1', name]));
@@ -37,7 +36,6 @@ test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
   file.assertBorrowed();
 });
 
-// Every row that small files have.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.ps1', String.raw`Import-Module ActiveDirectory
 Import-Module -Name Pester
