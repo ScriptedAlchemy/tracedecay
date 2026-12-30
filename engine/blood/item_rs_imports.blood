@@ -10,9 +10,7 @@ priv fn rs_import_module(ctx: RsContext, module: str) -> str {
     if module.starts_with("::") { return module[2..module.len()].clone() }
     let end = std.bytes.find(module, 0, module.len(), "::")
     let first = module[0..end]
-    if first == "crate" || first == "self" || first == "super" || !ctx.roots.contains_str(first) {
-        return module.clone()
-    }
+    if cross_relative_head(first) || !ctx.roots.contains_str(first) { return module.clone() }
     rs_join("self", module)
 }
 

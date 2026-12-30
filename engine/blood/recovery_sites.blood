@@ -5,7 +5,7 @@ namespace engine
 // Go names the end of a file with a NUL, which reads as an empty token.
 priv struct RecoverySite {
     start: u64
-    point: RecoveryPoint
+    point: TSPoint
     token: Option<str>
 }
 
@@ -21,9 +21,7 @@ priv struct RecoverySites {
 }
 
 priv fn recovery_site(node: TSNode, move token: Option<str>) -> RecoverySite needs { SyntaxWalkTree } {
-    let start = item_start(node)
-    let point = RecoveryPoint { row: start.row.to_u64(), column: start.column.to_u64() }
-    RecoverySite { start: cpp_start(node), point, token: move token }
+    RecoverySite { start: cpp_start(node), point: item_start(node), token: move token }
 }
 
 priv fn recovery_sites(cursor: u64) -> RecoverySites needs { SyntaxWalkTree } {

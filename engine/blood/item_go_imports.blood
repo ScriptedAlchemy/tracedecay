@@ -10,10 +10,10 @@ priv fn go_version(segment: str) -> bool {
 
 priv fn go_default_package_name(path: str) -> str {
     let end = path.len()
-    let start = item_file_start(path)
+    let start = after_last(path, "/")
     if start > 0 && go_version(path[start..end]) {
         end = start - 1
-        start = item_file_start(path[0..end])
+        start = after_last(path[0..end], "/")
     }
     let name = path[start..end]
     if std.bytes.rfind_byte(name, '.') is .Some(dot) && go_version(name[dot + 1..name.len()]) { end = start + dot }

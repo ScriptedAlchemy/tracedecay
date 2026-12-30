@@ -76,7 +76,7 @@ priv fn shown_file(view: SealedView, path: [u8]) -> Option<u32> {
 priv fn text_units(text: [u8]) -> u64 {
     let units = 0u64
     for byte in text {
-        if byte & 0xc0 != 0x80 { units += if byte >= 0xf0 { 2u64 } else { 1u64 } }
+        if !utf8_tail(byte) { units += if byte >= 0xf0 { 2u64 } else { 1u64 } }
     }
     units
 }

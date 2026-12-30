@@ -129,7 +129,7 @@ priv const SOURCE_CUT: str = "source byte cap 1048576 reached; remaining bytes u
 priv fn reason_prefix(text: [u8]) -> u64 {
     let characters = 0u64
     for at in 0..text.len() {
-        if grammar_tail(text[at]) { continue }
+        if utf8_tail(text[at]) { continue }
         if characters == REASON_CHARACTERS { return at }
         characters += 1
     }

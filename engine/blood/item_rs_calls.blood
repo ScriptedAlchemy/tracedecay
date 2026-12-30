@@ -74,7 +74,7 @@ needs { SyntaxWalkTree } {
             if binding.glob {
                 let .Some(module) = rs_external_path(ctx, container.tree, binding.module, depth) else { continue }
                 let end = std.bytes.find(module, 0, module.len(), "::")
-                if module[0..end] is "crate" | "self" | "super" { globs.push(move module) }
+                if cross_relative_head(module[0..end]) { globs.push(move module) }
             } else {
                 let full = "${binding.module}::${binding.imported}"
                 let path = rs_external_path(ctx, container.tree, full, depth)

@@ -19,7 +19,7 @@ priv fn ruby_name_length(source: [u8], word: u64) -> u64 {
         } else if byte < 128 && byte != '_' && !std.text.is_ascii_alnum(byte) {
             break
         }
-        if !grammar_tail(byte) { length += 1 }
+        if !utf8_tail(byte) { length += 1 }
     }
     length
 }

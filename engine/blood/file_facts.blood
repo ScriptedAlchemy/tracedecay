@@ -264,8 +264,7 @@ priv fn fact_call(mut text: Vec<u8>, name: [u8]) -> FactText {
     if name.len() <= 1024 { return fact_text(mut text, name) }
     let start = name.len()
     while start > 0 {
-        let at = start - 1
-        while at > 0 && grammar_tail(name[at]) { at -= 1 }
+        let at = snap_down(name, start - 1)
         let b = name[at]
         if b < 128 {
             if b != '_' && b != '$' && !std.text.is_ascii_alnum(b) { break }

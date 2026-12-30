@@ -5,7 +5,7 @@ priv fn scalar_end(text: [u8], start: u64) -> u64
 requires start < text.len()
 {
     let end = start + 1
-    while end < text.len() && grammar_tail(text[end]) { end += 1 }
+    while end < text.len() && utf8_tail(text[end]) { end += 1 }
     end
 }
 
@@ -27,30 +27,11 @@ priv fn next_mention(text: [u8], name: [u8], offset: u64) -> u64 {
         // As in match_indices, even a rejected occurrence consumes the name.
         if at < text.len() && source_word_at(text, at) { continue }
         if first == 0 { return first }
-        let prev = first - 1
-        while prev > 0 && grammar_tail(text[prev]) { prev -= 1 }
+        let prev = snap_down(text, first - 1)
         if !source_word_at(text, prev) { return first }
         if prev > 0 && text[prev - 1] == '\\' && std.text.is_ascii_alpha(text[prev]) { return first }
     }
     text.len()
-}
-
-priv fn skip_source_space(text: [u8], start: u64) -> u64
-requires start <= text.len()
-{
-    let at = start
-    while at < text.len() {
-        let b = text[at]
-        if b < 128 {
-            if !std.bytes.is_space(b) { break }
-            at += 1
-        } else {
-            let next = std.bytes.decode_utf8_at(text, at) catch { std.Malformed { .. } => return at }
-            if !std.text.is_whitespace(next.c) { break }
-            at += next.len
-        }
-    }
-    at
 }
 
 priv fn bare_module(text: [u8], name: [u8]) -> bool {
@@ -59,10 +40,10 @@ priv fn bare_module(text: [u8], name: [u8]) -> bool {
         let first = next_mention(text, name, at)
         if first == text.len() { break }
         at = first + name.len()
-        let next = skip_source_space(text, at)
+        let next = token_trim_start(text, at, text.len())
         if next < text.len() && text[next] == '.' { continue }
         let prefix = text[recovery_line_start(text, first)..first]
-        if !std.bytes.starts_with(prefix[skip_source_space(prefix, 0)..], b"import") { return true }
+        if !std.bytes.starts_with(prefix[token_trim_start(prefix, 0, prefix.len())..], b"import") { return true }
     }
     false
 }

@@ -82,8 +82,7 @@ priv fn parser_language(ordinal: u32) -> Option<ParserLanguage> {
 // The text after the last dot of a path. A path without a dot is its own
 // extension.
 priv fn path_extension(path: [u8]) -> str {
-    let start = if std.bytes.rfind_byte(path, '.') is .Some(dot) { dot + 1 } else { 0u64 }
-    std.text.from_utf8_slice(path[start..]) ?? ""
+    std.text.from_utf8_slice(path[after_last(path, ".")..]) ?? ""
 }
 
 // The language whose parser takes `path`, by its extension and with its case.
@@ -256,8 +255,7 @@ priv fn language_sites(name: str) -> bool {
 // Rust root must end at a segment boundary and Python counts leading dots.
 priv fn relative_import(dialect: u32, module: str) -> bool {
     match dialect {
-        46 => module == "crate" || module == "self" || module == "super" ||
-              module.starts_with("crate::") || module.starts_with("self::") || module.starts_with("super::"),
+        46 => cross_relative_head(module[0..std.bytes.find(module, 0, module.len(), "::")]),
         27 => false,
         34 => module.starts_with("."),
         _ => module == "." || module == ".." || module.starts_with("./") || module.starts_with("../"),

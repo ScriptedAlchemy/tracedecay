@@ -1,13 +1,8 @@
 namespace engine
 
-// Where the last segment of a path starts. Host paths have `/` between segments.
-priv fn item_file_start(path: [u8]) -> u64 {
-    if std.bytes.rfind_byte(path, '/') is .Some(slash) { slash + 1 } else { 0 }
-}
-
 // A leading dot starts a hidden name instead of an extension.
 priv fn item_script_name(path: str) -> str {
-    let from = item_file_start(path)
+    let from = after_last(path, "/")
     let end = if std.bytes.rfind_byte(path, '.') is .Some(dot) && dot > from { dot } else { path.len() }
     if from == path.len() { path.clone() } else { path[from..end].clone() }
 }

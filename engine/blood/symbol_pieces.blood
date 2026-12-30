@@ -25,7 +25,7 @@ priv struct PlanMember {
 
 // `source` is valid UTF-8. A continuation byte is not a char boundary.
 priv fn char_boundary(source: [u8], offset: u64) -> bool {
-    offset == source.len() || (offset < source.len() && !grammar_tail(source[offset]))
+    offset == source.len() || (offset < source.len() && !utf8_tail(source[offset]))
 }
 
 priv fn snap_down(source: [u8], offset: u64) -> u64 {
