@@ -1,11 +1,7 @@
-use tracedecay_code_extraction::{CallableArityV1, GoMethodSignatureV1};
-use tracedecay_domain::CanonicalRelationEdgeV1;
 use tracedecay_domain::test_fixtures::{id, repeated_sha256_text as digest};
 
 use super::*;
-use crate::chunks::{
-    CodeIndexCallableArityV1, CodeIndexEdgeAbstentionV1, CodeIndexUnresolvedReferenceV1,
-};
+use crate::chunks::tests::index_source;
 
 fn span(start_byte: u64, end_byte: u64) -> SourceSpan {
     SourceSpan {
@@ -328,22 +324,31 @@ const WORDS: &[u64] = &[
     1, 113, 0, 388, 3, 391, 3, 35, 36,
 ];
 
-/// file_bridge_tests.blood reads the same text and words column by column.
+/// file_bridge_tests.blood writes the same words from the same rows.
 #[test]
-fn every_column_is_written_where_blood_reads_it() {
-    let rows = Rows::file(&every_row());
-    assert_eq!(String::from_utf8(rows.text).unwrap(), TEXT);
-    assert_eq!(rows.words, WORDS);
+fn every_column_is_read_where_blood_writes_it() {
+    let read = |words: &[u64]| {
+        let words = words.iter();
+        Columns { text: TEXT, words }.file(Arc::default())
+    };
+    assert_eq!(read(WORDS), Some(every_row()));
+    assert_eq!(read(&WORDS[..WORDS.len() - 1]), None);
+    assert_eq!(read(&[WORDS, &[0]].concat()), None);
 }
 
 #[test]
 fn a_generation_keeps_its_files_after_their_owner_releases_them() {
-    let mut file = every_row();
-    file.stored = StoredFile::new(&file).unwrap();
-    assert!(file.stored.bytes() > TEXT.len());
+    let source = "use std::fmt::Debug;\nuse std::io::Write;\nfn a() { b(); }\nfn b() {}\n";
+    let file = index_source("src/lib.rs", "rust", source);
+    assert!(file.stored.bytes() > source.len());
+    let row = |name: &str| {
+        let mut names = file.symbols.iter().map(|symbol| &symbol.simple_name);
+        names.position(|symbol| symbol == name).unwrap()
+    };
+    let (a, b) = (row("a"), row("b"));
     let across = CrossEdge::new(
-        FileRow::new(0, 1),
-        FileRow::new(0, 0),
+        FileRow::new(0, b),
+        FileRow::new(0, a),
         RelationEdgeKindV1::Uses,
         EdgeAuthorityV1::NameResolved,
         span(37, 38),
@@ -367,35 +372,28 @@ fn a_generation_keeps_its_files_after_their_owner_releases_them() {
             (edges.collect::<Vec<_>>(), rows(tables.imports))
         })
         .unwrap();
-    assert_eq!(imports, [(0, 0), (0, 1), (0, 2)]);
-    assert_eq!(
-        edges,
-        [
-            (
-                [0, 1],
-                RelationEdgeKindV1::Calls,
-                EdgeAuthorityV1::SyntaxExact,
-                span(11, 12)
-            ),
-            (
-                [1, 0],
-                RelationEdgeKindV1::Uses,
-                EdgeAuthorityV1::NameResolved,
-                span(37, 38)
-            ),
-            (
-                [1, 0],
-                RelationEdgeKindV1::Receives,
-                EdgeAuthorityV1::NameResolved,
-                span(31, 32)
-            ),
-        ]
-    );
+    assert_eq!(imports, [(0, 0), (0, 1)]);
+    let mut expected = [
+        (
+            [a, b],
+            RelationEdgeKindV1::Calls,
+            EdgeAuthorityV1::SyntaxExact,
+            span(50, 51),
+        ),
+        (
+            [b, a],
+            RelationEdgeKindV1::Uses,
+            EdgeAuthorityV1::NameResolved,
+            span(37, 38),
+        ),
+    ];
+    expected.sort_by_key(|edge| edge.0);
+    assert_eq!(edges, expected);
     let panic = std::panic::catch_unwind(AssertUnwindSafe(|| {
         sealed.read::<()>(|_| panic!("reader stopped"))
     }))
     .unwrap_err();
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"reader stopped"));
     // The handle still answers after a reader unwound.
-    assert_eq!(sealed.read(|tables| tables.edges.len()).unwrap(), 3);
+    assert_eq!(sealed.read(|tables| tables.edges.len()).unwrap(), 2);
 }
