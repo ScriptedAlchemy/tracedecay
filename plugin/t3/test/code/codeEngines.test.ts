@@ -5,7 +5,7 @@ import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
 import * as Scope from 'effect/Scope';
-import { makeCodeEngines, ownCodeEngines } from '../../src/core/codeEngines.mjs';
+import { makeCodeEngines, ownCodeEngines } from '../../src/core/codeEngines.ts';
 import { loadNativeEngine, type NativeEngine } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
 

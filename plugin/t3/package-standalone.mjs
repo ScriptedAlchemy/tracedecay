@@ -162,7 +162,7 @@ try {
   await writeFile(workerFile, await bundleWorker({ externalEffect: true, resources, contractEntry: contracts.entry }));
   const verify = [
     "import { createRequire } from 'node:module';",
-    'import { verifyEngineAddon } from ' + JSON.stringify(new URL('./src/core/verifyEngineAddon.mjs', import.meta.url).href) + ';',
+    'import { verifyEngineAddon } from ' + JSON.stringify(new URL('./src/core/verifyEngineAddon.ts', import.meta.url).href) + ';',
     'verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));',
   ].join('\n');
   await run(process.execPath, ['--input-type=module', '-e', verify, addon], { timeout: 30_000 });

@@ -13,13 +13,13 @@ import { landCoast, type LandClaim } from '../../../../dashboard/src/workspaces/
 import { gateLot, sharedRegions } from '../../../../dashboard/src/workspaces/agents/squad/village/worldPlan.ts';
 import { createWorker } from '../../engine.mjs';
 import { dashboardLand } from '../../src/core/dashboardLand.ts';
-import { dashboardProjectMethods } from '../../src/core/dashboardProjectData.mjs';
+import { dashboardProjectMethods, type DashboardReader as SessionReader } from '../../src/core/dashboardProjectData.ts';
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
-import { memberKey } from '../../src/core/repositoryMark.mjs';
-import { readFolders, seekCheckout } from '../../src/core/seekCheckout.mjs';
-import { hostReader } from '../../src/core/hostFiles.mjs';
+import { memberKey } from '../../src/core/repositoryMark.ts';
+import { readFolders, seekCheckout } from '../../src/core/seekCheckout.ts';
+import { hostReader } from '../../src/core/hostFiles.ts';
 import { makeReadPolicy } from '../../src/core/readPolicy.ts';
-import { checkoutMembers, folderCensus, maxMembers, proveMember, withheldCheckouts } from '../../src/core/memberCheckouts.mjs';
+import { checkoutMembers, folderCensus, maxMembers, proveMember, withheldCheckouts } from '../../src/core/memberCheckouts.ts';
 import { listMembers } from '../../src/projectMembers.ts';
 import type { MemberIdentity, Members, Places, StandaloneSurvey, Survey } from '../../src/core/survey.ts';
 import { checkoutSessions as openSessions } from '../../standalone.mjs';
@@ -41,7 +41,6 @@ type DashboardQueries = {
   routes(input: unknown): Promise<unknown>;
   land(input: unknown): Promise<LandClaim & Address>;
 };
-type SessionReader = { survey(input: unknown): Effect.Effect<typeof StandaloneSurvey.Type, unknown> };
 type UseReader = <A, E>(checkout: Checkout, read: (reader: SessionReader) => Effect.Effect<A, E>) => Effect.Effect<A, unknown>;
 const checkoutSessions = openSessions as unknown as (
   projects: { checkouts: readonly Checkout[] },
@@ -628,10 +627,10 @@ test('a hosted worker trusts complete decisions only and isolates successive rea
   const { worker } = open(t, root);
   let id = 0;
   let response: unknown;
-  const sent: string[][] = [];
+  const sent: (readonly string[])[] = [];
   const host = hostReader(frame => Effect.sync(() => {
     assert.equal(frame.id, id);
-    sent.push(frame.read.checkoutExclusions.paths);
+    sent.push(frame.read.checkoutExclusions!.paths);
     host.receive({ id: id - 1, read: { state: 'ready', decisions: ['included'] } });
     host.receive({ id, read: response });
   }));

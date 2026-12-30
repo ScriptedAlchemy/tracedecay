@@ -19,7 +19,7 @@ import { analyze } from '../../../../dashboard/scripts/bramblewick-index/analyze
 import { coverage } from '../../../../dashboard/scripts/bramblewick-index/coverage.mjs';
 import { directoryFor, programSchema } from '../../../../dashboard/src/workspaces/agents/squad/village/program.ts';
 import { createReader } from '../../engine.mjs';
-import { dashboardProjectMethods } from '../../src/core/dashboardProjectData.mjs';
+import { dashboardProjectMethods, type DashboardReader } from '../../src/core/dashboardProjectData.ts';
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
 import { openStandaloneQueries } from '../../standalone.mjs';
 import type { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
@@ -437,14 +437,14 @@ test.skipIf(process.platform === 'win32')('the dashboard names a link but keeps 
   git('init', '-q', 'vendor');
   await symlink('inside.ts', join(root, 'vendor/link.ts'));
   await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-    type DashboardReader = { worldPlaces(input: unknown): Effect.Effect<Place, unknown> };
     assert.ok(openStandaloneQueries);
     const reader = yield* openStandaloneQueries({ root }) as Effect.Effect<DashboardReader, unknown, Scope>;
     const projects = yield* openDashboardProjects(root);
-    const { places } = dashboardProjectMethods(projects, (_root: string, use: (reader: DashboardReader) => Effect.Effect<Place, unknown>) => use(reader),
-      (operation: (input: unknown) => Effect.Effect<Place, unknown>) => operation, () => new Error('invalid'), undefined);
+    // Without a run of its own, each method is the effect that it would run.
+    const { places } = dashboardProjectMethods(projects, (_place, use) => use(reader),
+      (<A>(operation: A) => operation) as unknown as Parameters<typeof dashboardProjectMethods>[2], () => new Error('invalid'), undefined);
     const { projectId, checkoutId } = projects.main;
-    const ask = (input: object): Effect.Effect<Place, unknown> => places({ projectId, checkoutId, head, ...input });
+    const ask = (input: object) => places({ projectId, checkoutId, head, ...input }) as unknown as Effect.Effect<Place, unknown>;
     for (const input of [{ path: 'vendor/inside.ts' }, { path: 'vendor/link.ts' }, { path: 'dist/out.js' },
       { path: 'vendor/inside.ts', source: true, digest: hash(text), startLine: 1, endLine: 1 }]) {
       const answer = yield* ask(input);

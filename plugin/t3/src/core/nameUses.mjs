@@ -4,7 +4,7 @@
 // becomes an edge.
 import { posix } from 'node:path';
 import * as Effect from 'effect/Effect';
-import { longestWord, packageText, starExport, wholeModule } from './wordIndex.mjs';
+import { longestWord, packageText, starExport, wholeModule } from './wordIndex.ts';
 
 const script = /\.(?:d\.)?[cm]?[jt]sx?$/i;
 const scriptFamily = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;

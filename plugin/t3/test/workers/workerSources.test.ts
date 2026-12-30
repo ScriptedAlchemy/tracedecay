@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, rs, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { capture, readSource, sample, stillSample, verified } from '../../src/core/workerSources.mjs';
+import { capture, readSource, sample, stillSample, verified } from '../../src/core/workerSources.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 const api = createRequire(import.meta.url)(nativeAddon);
@@ -46,7 +46,7 @@ test('sampling and publication bound concurrent opens and withhold a changed sou
   const write = (name: string, content: string) => writeFile(join(root, name), content);
   await Promise.all(Array.from({ length: 75 }, (_, i) => write('f' + i + '.ts', 'export function f' + i + '() {}')));
   await symlink(join(root, 'f0.ts'), join(root, 'alias.ts'));
-  type Snapshot = { files: { path: string }[] };
+  type Snapshot = NonNullable<Effect.Success<ReturnType<typeof capture>>>;
   const captureSources = capture(root, 'f0.ts', { api, terms: { literals: ['f74'], identifiers: ['f74'] } }) as Effect.Effect<Snapshot | null, unknown>;
   const snapshot = await Effect.runPromise(captureSources, { signal: t.signal });
   assert.ok(snapshot);
@@ -62,7 +62,7 @@ test('sampling and publication bound concurrent opens and withhold a changed sou
     handle.once('close', () => active.delete(handle));
   });
   const check = () => Effect.runPromise(
-    verified(root, snapshot, (head: string | undefined, files: Snapshot['files']) => stillSample(root, head, files)) as Effect.Effect<Snapshot | null, unknown>,
+    verified(root, snapshot, (head, files) => stillSample(root, head, files)),
     { signal: t.signal });
   assert.equal((await check())?.files.length, 64);
   assert.ok(peak > 0 && peak <= sample.concurrency);

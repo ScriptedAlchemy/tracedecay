@@ -10,7 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { TestClock } from 'effect/testing';
-import { captureProcess, macosGit, runGit, windowsGit, worktreeList } from '../../src/core/git.mjs';
+import { captureProcess, macosGit, runGit, windowsGit, worktreeList } from '../../src/core/git.ts';
 
 async function fixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-git-')));
@@ -129,7 +129,7 @@ if (process.platform !== 'win32') {
     const script = `
       import { closeSync, openSync } from 'node:fs';
       import * as Effect from 'effect/Effect';
-      import { git } from './src/core/git.mjs';
+      import { git } from './src/core/git.ts';
       const version = () => Effect.runPromise(Effect.result(git('/', ['--version'])));
       const held = [];
       try { for (;;) held.push(openSync('/')); } catch {}

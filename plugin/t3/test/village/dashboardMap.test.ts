@@ -15,7 +15,7 @@ import { bundleWorker } from '../../bundleWorker.mjs';
 import { dashboardLand, defaultMapFile, type SavedLand } from '../../src/core/dashboardLand.ts';
 import { installDashboard, installStandalone, isolatedHome, openDashboard } from '../standaloneFixture.mjs';
 import type { DashboardCheckout } from '../../src/core/dashboardProjects.ts';
-import type { LastingMap } from '../../src/core/lastingMap.mjs';
+import type { LastingMap } from '../../src/core/lastingMap.ts';
 
 type Identity = DashboardCheckout;
 type RequestInput = Record<string, unknown>;
@@ -484,8 +484,8 @@ describe('the saved map', () => {
     type MutableFilePart = { stamp: string | undefined; rest: Record<string, string> };
     type PlaceOn = (map: LastingMap | undefined, paths: string[], options: { salt?: string }) =>
       { map: LastingMap & { files: { parts: MutableFilePart[] } } };
-    const { placeOn, packMap, unpackMap } = await import('../../src/core/lastingMap.mjs') as
-      typeof import('../../src/core/lastingMap.mjs') & { placeOn: PlaceOn };
+    const { placeOn, packMap, unpackMap } = await import('../../src/core/lastingMap.ts') as
+      typeof import('../../src/core/lastingMap.ts') & { placeOn: PlaceOn };
     const signal = new AbortController().signal;
     /** A map of 8 MiB, most of it a field from a later release. */
     const large = (i: number) => {

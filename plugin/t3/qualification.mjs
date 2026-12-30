@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { classifyLinuxLibc } from '@t3tools/shared/linuxLibc';
-import { windowsGit } from './src/core/git.mjs';
+import { windowsGit } from './src/core/git.ts';
 import { addonNapiLevel, boundedFile, maxFileBytes, maxMetadataBytes, nativeTarget, pinnedVariants, readAddon,
   readWorkerResource, selectedCompanion, sha256, targetKey, unpackAddon, workerResources }
   from './distribution.mjs';

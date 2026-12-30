@@ -13,7 +13,7 @@ import * as Schema from 'effect/Schema';
 import type * as Scope from 'effect/Scope';
 import { captureHook } from '../../src/core/providerHook.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';
-import { readStdin } from '../../src/core/stdinFrame.mjs';
+import { readStdin } from '../../src/core/stdinFrame.ts';
 import { conversationFrameBytes, conversationHistory } from '../../src/standaloneHistory.ts';
 
 // A killed hook leaves locks that the next one waits out, so these tests set no deadline of their own.

@@ -10,23 +10,31 @@
 // own. The standalone server and CLI have no host, so they keep the listing by Git.
 import { createHash } from 'node:crypto';
 import { isAbsolute, relative, sep } from 'node:path';
+import type {
+  FeatureCheckoutBytesFrame, FeatureCheckoutBytesResult, FeatureCheckoutExclusionsPage, FeatureCheckoutFilesPage, FeatureCheckoutFilesQuery,
+  FeatureCheckoutGitQuery, FeatureCheckoutGitReply, FeatureCheckoutSearchFrame,
+} from '@t3tools/plugin-api/feature-project-workers';
 import * as Context from 'effect/Context';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Semaphore from 'effect/Semaphore';
 import { physicalPath, physicalPathSync } from './checkoutRoot.ts';
-import { HostGit } from './hostGit.mjs';
-import { retainedCheckouts } from './codeEngines.mjs';
+import { HostGit } from './hostGit.ts';
+import { retainedCheckouts } from './codeEngines.ts';
 import { queryFrameBytes } from './queryFrame.ts';
 
-/**
- * The index of the checkout that T3 authorized for this request, or undefined without a host.
- * @typedef {{ root: string, read: (query: { since?: string, cursor?: string }) => Effect.Effect<any>, readExclusions?: (paths: string[]) => Effect.Effect<unknown, Error> }} CheckoutHost
- */
+type ReadyPage = Extract<FeatureCheckoutFilesPage, { readonly state: 'ready' }>;
+/** What is used of a page. */
+export type IndexPage = Exclude<FeatureCheckoutFilesPage, ReadyPage> | Omit<ReadyPage, 'gaps' | 'observedAt'> & { readonly gaps: readonly string[] };
+/** The index of the checkout that T3 authorized for this request, or undefined without a host. */
+export type CheckoutHost = {
+  readonly root: string;
+  readonly read: (query: FeatureCheckoutFilesQuery) => Effect.Effect<IndexPage>;
+  readonly readExclusions?: (paths: readonly string[]) => Effect.Effect<FeatureCheckoutExclusionsPage, Error>;
+};
 
-/** @type {Context.Reference<CheckoutHost | undefined>} */
-export const HostFiles = Context.Reference('TraceDecay.HostFiles', { defaultValue: () => undefined });
+export const HostFiles = Context.Reference<CheckoutHost | undefined>('TraceDecay.HostFiles', { defaultValue: () => undefined });
 
 /** A large checkout takes T3 several seconds to index the first time. T3 gives a whole code query 18. */
 const patienceMs = 4_000;
@@ -34,12 +42,15 @@ const retryMs = 250;
 // Leave room in T3's 1,024 reads per query for a second capture.
 const pageBudget = 512;
 /** The names of each root at a revision. T3 then only sends what changed. */
-const kept = new Map();
+const kept = new Map<string, HostIndex>();
+/** Without a revision nothing watches the checkout, so T3 cannot say what changed. */
+type HostIndex = { readonly names: Set<string>; readonly gaps: readonly string[] } & ({ revision: string } | { readonly revision: undefined });
+type ReadIndex = (query: FeatureCheckoutFilesQuery) => Effect.Effect<IndexPage, Error>;
 
 const slow = () => Object.assign(new Error("T3's file index was not ready in time"), { code: 'ETIMEDOUT' });
 
 /** Adds what changed since `entry`. False when T3 lost track, so only a new snapshot can tell. */
-const catchUp = Effect.fn('TraceDecay.catchUpWithHost')(function* (read, entry) {
+const catchUp = Effect.fn('TraceDecay.catchUpWithHost')(function* (read: ReadIndex, entry: HostIndex & { revision: string }) {
   for (;;) {
     const page = yield* read({ since: entry.revision });
     if (page.state !== 'ready') return false;
@@ -51,16 +62,16 @@ const catchUp = Effect.fn('TraceDecay.catchUpWithHost')(function* (read, entry) 
   }
 });
 
-const snapshot = Effect.fn('TraceDecay.readHostSnapshot')(function* (read) {
-  const names = new Set();
-  let cursor;
+const snapshot = Effect.fn('TraceDecay.readHostSnapshot')(function* (read: ReadIndex) {
+  const names = new Set<string>();
+  let cursor: string | undefined;
   for (;;) {
     const page = yield* read(cursor === undefined ? {} : { cursor });
     if (page.state !== 'ready') return undefined;
     if (page.kind !== 'snapshot' || (page.more && (!page.cursor || cursor === page.cursor)))
       return yield* Effect.fail(slow());
     for (const name of page.files) names.add(name);
-    if (page.cursor === undefined) return { names, revision: page.revision, gaps: page.gaps };
+    if (page.cursor === undefined) return { names, revision: page.revision, gaps: page.gaps } satisfies HostIndex;
     cursor = page.cursor;
   }
 });
@@ -68,17 +79,16 @@ const snapshot = Effect.fn('TraceDecay.readHostSnapshot')(function* (read) {
 /**
  * The names that T3 has indexed, relative to `host.root`. They only say what to ask Git about: a name
  * can be gone or ignored, and `gaps` says why some can be missing beyond those T3 always leaves out.
- * @type {(host: any) => Effect.Effect<{ names: Set<string>, gaps: string[], revision?: string }, any>}
  */
-export const hostNames = Effect.fn('TraceDecay.hostNames')(function* (host) {
+export const hostNames = Effect.fn('TraceDecay.hostNames')(function* (host: CheckoutHost) {
   let remaining = pageBudget;
-  const read = Effect.fnUntraced(function* (query) {
+  const read = Effect.fnUntraced(function* (query: FeatureCheckoutFilesQuery) {
     if (remaining-- <= 0) return yield* Effect.fail(slow());
     const page = yield* host.read(query);
     if (page.state === 'unavailable') return yield* Effect.fail(slow());
     return page;
   });
-  let found = kept.get(host.root);
+  let found: HostIndex | undefined = kept.get(host.root);
   kept.delete(host.root);
   for (;;) {
     // T3 takes the revision before enumerating and can reuse that snapshot.
@@ -104,15 +114,14 @@ const maxCandidates = 128;
 const maxCandidateBytes = queryFrameBytes - Buffer.byteLength(
   JSON.stringify({ id: Number.MAX_SAFE_INTEGER, read: { checkoutExclusions: { paths: [] } } }) + '\n',
 );
-const validCandidate = path => path.length > 0 && path.length <= 4096 && !/[\\:\0]/.test(path)
+const validCandidate = (path: string) => path.length > 0 && path.length <= 4096 && !/[\\:\0]/.test(path)
   && path.split('/').every(part => part && part !== '.' && part !== '..');
 
 /** Only a complete host decision can authorize these candidates. Paths in the
  * reply map remain relative to the checkout being inspected, including submodules.
- * @type {(host: CheckoutHost | undefined, root: string, paths: readonly string[]) => Effect.Effect<Set<string>, Error>}
  */
-export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(function* (host, root, paths) {
-  const excluded = new Set();
+export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(function* (host: CheckoutHost | undefined, root: string, paths: readonly string[]) {
+  const excluded = new Set<string>();
   if (!paths.length) return excluded;
   if (!host?.readExclusions) return yield* Effect.fail(new CheckoutExclusionsUnavailable());
   const base = yield* Effect.tryPromise({
@@ -124,11 +133,12 @@ export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(fun
   if (isAbsolute(relativeRoot) || (prefix && !validCandidate(prefix)))
     return yield* Effect.fail(new CheckoutExclusionsUnavailable());
 
+  // Both loops below stay inside `paths`, so each `!` stands for a listed name.
   for (let start = 0; start < paths.length;) {
-    const candidates = [];
+    const candidates: string[] = [];
     let bytes = 0;
     for (let index = start; index < paths.length && candidates.length < maxCandidates; index++) {
-      const candidate = prefix ? prefix + '/' + paths[index] : paths[index];
+      const candidate = prefix ? prefix + '/' + paths[index] : paths[index]!;
       if (!validCandidate(candidate)) return yield* Effect.fail(new CheckoutExclusionsUnavailable());
       const size = Buffer.byteLength(JSON.stringify(candidate)) + 1;
       if (bytes + size > maxCandidateBytes) break;
@@ -140,7 +150,7 @@ export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(fun
       return yield* Effect.fail(new CheckoutExclusionsUnavailable());
     for (let index = 0; index < candidates.length; index++) {
       const decision = reply.decisions[index];
-      if (decision === 'excluded') excluded.add(paths[start + index]);
+      if (decision === 'excluded') excluded.add(paths[start + index]!);
       else if (decision !== 'included') return yield* Effect.fail(new CheckoutExclusionsUnavailable());
     }
     start += candidates.length;
@@ -148,21 +158,34 @@ export const hostExclusions = Effect.fn('TraceDecay.hostCheckoutExclusions')(fun
   return excluded;
 });
 
-/** The byte reader for one authorized invocation. */
+/** What T3 said about the names of one question. `stamps` holds the stamp that each tracked file had before T3 searched. */
+export type Searched = {
+  readonly found: Map<string, Set<string>>; readonly unsearched: Set<string>; failed: boolean;
+  stamps?: ReadonlyMap<string, string | null>; since?: number; took?: number;
+};
+export type SourceQuery = {
+  readonly files: readonly { readonly path: string; readonly version?: string }[]; readonly maxBytes: number; readonly validateOnly?: true;
+};
+/** One file of a checked reply. Its bytes have the digest that T3 gave. */
+export type SourceRow = Exclude<FeatureCheckoutBytesResult, { readonly state: 'read' }> |
+  Extract<FeatureCheckoutBytesResult, { readonly state: 'read' }> & { readonly bytes: Buffer };
 /**
- * `left` says how much of T3's limits for one question remains. A host that can search has `search`, and
- * `searched` keeps what it said during this question.
- * @typedef {{ found: Map<string, Set<string>>, unsearched: Set<string>, failed: boolean }} Searched
- * @type {Context.Reference<undefined | { root: string, read: (query: any) => Effect.Effect<any, Error>, left?: () => { reads: number, bytes: number },
- *   search?: (terms: string[][]) => Effect.Effect<undefined | { found: Set<string>[], unsearched: string[] }, Error>, searched?: Searched }>}
+ * The byte reader for one authorized invocation. `left` says how much of T3's limits for one question remains.
+ * A host that can search has `search`, and `searched` keeps what it said during this question.
  */
-export const HostSources = Context.Reference('TraceDecay.HostSources', { defaultValue: () => undefined });
+export type SourceHost = {
+  readonly root: string;
+  readonly read: (query: SourceQuery) => Effect.Effect<readonly SourceRow[], Error>;
+  readonly left?: (() => { readonly reads: number; readonly bytes: number }) | undefined;
+} & ({ readonly search?: undefined; readonly searched?: undefined } | {
+  readonly search: (terms: readonly (readonly string[])[]) =>
+    Effect.Effect<{ readonly found: readonly Set<string>[]; readonly unsearched: readonly string[] } | undefined, Error>;
+  readonly searched: Searched;
+});
+export const HostSources = Context.Reference<SourceHost | undefined>('TraceDecay.HostSources', { defaultValue: () => undefined });
 export const hostReadRefused = () => Object.assign(new Error('T3 refused the checkout read'), { code: 'EACCES', hostRead: true });
-/**
- * T3 serves a submodule's files only by their path below the checkout it bound to this request.
- * @type {(host: typeof HostSources.Service, base: string, root: string) => typeof HostSources.Service}
- */
-export const submoduleSources = (host, base, root) => {
+/** T3 serves a submodule's files only by their path below the checkout it bound to this request. */
+export const submoduleSources = (host: SourceHost | undefined, base: string, root: string): SourceHost | undefined => {
   if (!host || host.root !== base) return host;
   const prefix = relative(physicalPathSync(base), root).split(sep).join('/');
   if (!prefix || prefix === '..' || prefix.startsWith('../') || isAbsolute(prefix)) return host;
@@ -172,39 +195,48 @@ export const submoduleSources = (host, base, root) => {
   } };
 };
 
-/**
- * Keep all host read kinds on the same serialized request channel.
- * @param {(frame: any) => Effect.Effect<void, any>} write
- */
-export function hostReader(write) {
-  let waiting;
+/** A frame with every field of its union, so that it can be checked before it is known which one it is. */
+type Unchecked<Frame, Whole = Frame> = Frame extends unknown
+  ? Frame & { readonly [Field in Exclude<Whole extends unknown ? keyof Whole : never, keyof Frame>]?: undefined } : never;
+const sized = (size: number | undefined): size is number => size !== undefined && Number.isSafeInteger(size) && size >= 0;
+
+/** What a worker can ask T3 to read. A request has one of these. */
+export type HostReads = {
+  readonly checkoutFiles?: FeatureCheckoutFilesQuery; readonly checkoutExclusions?: { readonly paths: readonly string[] };
+  readonly checkoutBytes?: SourceQuery; readonly checkoutGit?: FeatureCheckoutGitQuery;
+  readonly checkoutSearch?: { readonly terms: readonly (readonly string[])[] };
+};
+
+/** Keep all host read kinds on the same serialized request channel. */
+export function hostReader(write: (frame: { readonly id: number; readonly read: HostReads }) => Effect.Effect<void, Error>) {
+  let waiting: { readonly id: number; readonly end: () => void; readonly receive: (read: unknown) => void } | undefined;
   let ended = false;
   return {
     /** Takes a line that T3 sent in answer to a read. One for an earlier request came too late. */
-    receive: ({ id, read }) => {
+    receive: ({ id, read }: { readonly id: number; readonly read: unknown }) => {
       if (waiting?.id === id) waiting.receive(read);
     },
     /** T3 sends no more pages. */
     end: () => { ended = true; waiting?.end(); },
-    /**
-     * Lets `use` read evidence for `root` until it returns. T3 refuses a read after the reply.
-     * @type {(id: number, root: string, use: Effect.Effect<any, any>, checkoutGit?: number, checkoutSearch?: number) => Effect.Effect<any, any>}
-     */
-    during: (id, root, use, checkoutGit, checkoutSearch) => Effect.scoped(Effect.gen(function* () {
+    /** Lets `use` read evidence for `root` until it returns. T3 refuses a read after the reply. */
+    during: <A, E, R>(id: number, root: string, use: Effect.Effect<A, E, R>, checkoutGit?: number, checkoutSearch?: number) => Effect.scoped(Effect.gen(function* () {
       const scope = yield* Effect.scope, turn = Semaphore.makeUnsafe(1);
       let reads = 1024;
-      const exchange = (kind, query, collect) => turn.withPermits(1)(Effect.suspend(() => {
+      // T3 encodes each frame with the schema of its kind. What an answer rests on is still checked where it is collected.
+      type Collect<Frame, Value> = (read: Frame) => Value | undefined;
+      const exchange = <Kind extends keyof HostReads, Frame, Value>(kind: Kind, query: NonNullable<HostReads[Kind]>, collect: Collect<Frame, Value>) => turn.withPermits(1)(Effect.suspend(() => {
         if (ended || reads-- <= 0) return Effect.fail(hostReadRefused());
-        const reply = Deferred.makeUnsafe();
+        const reply = Deferred.makeUnsafe<Value, Error>();
         waiting = {
           id,
           end: () => Deferred.doneUnsafe(reply, Effect.fail(hostReadRefused())),
           receive: read => {
             try {
-              const value = collect(read);
+              const value = collect(read as Frame);
               if (value !== undefined) Deferred.doneUnsafe(reply, Effect.succeed(value));
             } catch (error) {
-              Deferred.doneUnsafe(reply, Effect.fail(error));
+              // Only Errors are thrown while a frame is collected.
+              Deferred.doneUnsafe(reply, Effect.fail(error as Error));
             }
           },
         };
@@ -212,17 +244,17 @@ export function hostReader(write) {
           Effect.ensuring(Effect.sync(() => { waiting = undefined; })));
       }));
       // Let an abandoned read drain before another kind sends a request.
-      const read = (kind, query, collect) => Effect.flatMap(Effect.forkIn(exchange(kind, query, collect), scope), Fiber.join);
-      const index = query => read('checkoutFiles', query, page => page).pipe(
-        Effect.orElseSucceed(() => ({ state: 'unavailable' })));
-      const exclusions = paths => read('checkoutExclusions', { paths }, page => page).pipe(
-        Effect.orElseSucceed(() => ({ state: 'unavailable' })));
+      const read = <Kind extends keyof HostReads, Frame, Value>(kind: Kind, query: NonNullable<HostReads[Kind]>, collect: Collect<Frame, Value>) => Effect.flatMap(Effect.forkIn(exchange(kind, query, collect), scope), Fiber.join);
+      const index = (query: FeatureCheckoutFilesQuery) => read('checkoutFiles', query, (page: FeatureCheckoutFilesPage) => page).pipe(
+        Effect.orElseSucceed(() => ({ state: 'unavailable' as const })));
+      const exclusions = (paths: readonly string[]) => read('checkoutExclusions', { paths }, (page: FeatureCheckoutExclusionsPage) => page).pipe(
+        Effect.orElseSucceed(() => ({ state: 'unavailable' as const })));
       let byteBudget = 64 * 1024 * 1024;
-      const bytes = query => {
+      const bytes = (query: SourceQuery) => {
         query = { ...query, maxBytes: Math.min(query.maxBytes, byteBudget) };
-        const chunks = [];
+        const chunks: Buffer[] = [];
         let size = 0;
-        return read('checkoutBytes', query, read => {
+        return read('checkoutBytes', query, (read: { readonly checkoutBytes?: Unchecked<FeatureCheckoutBytesFrame> }) => {
           const frame = read.checkoutBytes;
           if (!frame || frame.state === 'denied') throw hostReadRefused();
           if (typeof frame.data === 'string') {
@@ -235,14 +267,13 @@ export function hostReader(write) {
           if (frame.state !== 'ready' || frame.results?.length !== query.files.length) throw hostReadRefused();
           const bytes = Buffer.concat(chunks, size);
           let offset = 0;
-          const results = frame.results.map((result, at) => {
+          const results = frame.results.map((result: Unchecked<FeatureCheckoutBytesResult>, at): SourceRow => {
             const { state, size, version, sha256, reason } = result;
-            const sized = Number.isSafeInteger(size) && size >= 0;
-            if (state === 'unchanged' && sized && size <= 1024 * 1024 && version && version === query.files[at].version)
+            if (state === 'unchanged' && sized(size) && size <= 1024 * 1024 && version && version === query.files[at]?.version)
               return result;
-            if (state === 'oversized' && sized && (reason === 'file' || reason === 'budget')) return result;
-            if (['missing', 'denied', 'changed', 'unavailable'].includes(state)) return result;
-            if (state !== 'read' || query.validateOnly || !sized || offset + size > bytes.length ||
+            if (state === 'oversized' && sized(size) && (reason === 'file' || reason === 'budget')) return result;
+            if (state === 'missing' || state === 'denied' || state === 'changed' || state === 'unavailable') return result;
+            if (state !== 'read' || query.validateOnly || !sized(size) || offset + size > bytes.length ||
                 !/^[a-f0-9]{64}$/.test(version)) throw hostReadRefused();
             const part = bytes.subarray(offset, offset += size);
             if (createHash('sha256').update(part).digest('hex') !== sha256) throw hostReadRefused();
@@ -254,14 +285,14 @@ export function hostReader(write) {
         });
       };
       /** The tracked files that can hold each term. Undefined when T3 could not search all of them. */
-      const search = terms => {
-        const found = terms.map(() => new Set()), unsearched = [];
-        return read('checkoutSearch', { terms }, read => {
+      const search = (terms: readonly (readonly string[])[]) => {
+        const found = terms.map(() => new Set<string>()), unsearched: string[] = [];
+        return read('checkoutSearch', { terms }, (read: { readonly checkoutSearch?: Unchecked<FeatureCheckoutSearchFrame> }) => {
           const frame = read.checkoutSearch;
           if (frame?.state === 'ready') return { value: { found, unsearched } };
           if (frame?.state === 'unavailable') return { value: undefined };
           const paths = frame?.unsearched ?? frame?.found?.map(row => row.path);
-          if (frame?.state !== undefined || !paths?.every(path => typeof path === 'string')) throw hostReadRefused();
+          if (!frame || frame.state !== undefined || !paths?.every(path => typeof path === 'string')) throw hostReadRefused();
           if (frame.unsearched) for (const path of paths) unsearched.push(path);
           else for (const { path, terms } of frame.found) for (const at of terms) {
             if (!found[at]) throw hostReadRefused();
@@ -269,12 +300,13 @@ export function hostReader(write) {
           }
         }).pipe(Effect.map(reply => reply.value));
       };
-      const git = query => read('checkoutGit', query, page => page).pipe(
-        Effect.orElseSucceed(() => ({ state: 'unavailable' })));
+      const git = (query: FeatureCheckoutGitQuery) => read('checkoutGit', query, (page: FeatureCheckoutGitReply) => page).pipe(
+        Effect.orElseSucceed(() => ({ state: 'unavailable' as const })));
+      const sources = { root, read: bytes, left: () => ({ reads, bytes: byteBudget }) };
       const result = yield* use.pipe(Effect.exit,
         Effect.provideService(HostFiles, { root, read: index, readExclusions: exclusions }),
-        Effect.provideService(HostSources, { root, read: bytes, left: () => ({ reads, bytes: byteBudget }),
-          ...(checkoutSearch === 1 && { search, searched: { found: new Map(), unsearched: new Set(), failed: false } }) }),
+        Effect.provideService(HostSources, checkoutSearch === 1
+          ? { ...sources, search, searched: { found: new Map(), unsearched: new Set<string>(), failed: false } } : sources),
         Effect.provideService(HostGit, { root, read: checkoutGit === 1 ? git : null }),
       );
       // T3 ends a worker that replies while T3 still answers one of its reads, and the index goes with it.

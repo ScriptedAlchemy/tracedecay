@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer';
-import { execFile } from 'node:child_process';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import * as Effect from 'effect/Effect';
@@ -12,9 +12,9 @@ const maxOutputBytes = 128 * 1024 * 1024;
 // has moved to ucrt64. A launcher runs Git as a second process and does not stop
 // it when killed. Starting Git directly lets cancellation and deadlines end it.
 const gitPrefixes = ['ucrt64', 'clangarm64', 'mingw64', 'mingw32'];
-const isFile = path => lstatSync(path, { throwIfNoEntry: false })?.isFile();
+const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile();
 
-function launchedGit(directory) {
+function launchedGit(directory: string) {
   const parent = dirname(directory);
   const root = basename(parent).toLowerCase() === 'mingw64' ? dirname(parent) : parent;
   return gitPrefixes.map(prefix => join(root, prefix, 'bin', 'git.exe')).find(isFile);
@@ -39,12 +39,21 @@ export function macosGit(developerDirectory = '/var/db/xcode_select_link') {
   return isFile(executable) ? realpathSync(executable) : 'git';
 }
 
-const findGit = { win32: windowsGit, darwin: macosGit }[process.platform] ?? (() => 'git');
+const finders: Partial<Record<NodeJS.Platform, () => string>> = { win32: windowsGit, darwin: macosGit };
+const findGit = finders[process.platform] ?? (() => 'git');
 
-export function captureProcess(executable, args, { cwd, env, input, timeoutMs, maxBuffer, requireUtf8 = false }) {
-  return Effect.callback(resume => {
-    let result;
-    let child;
+/** `code` is the exit status of a program that ran, or Node's name for why it did not. A killed program has null. */
+export type ProcessError = Error & {
+  code?: number | string | null | undefined; syscall?: string | undefined; stdout?: string; stderr?: string;
+};
+
+export function captureProcess(executable: string, args: readonly string[], { cwd, env, input, timeoutMs, maxBuffer, requireUtf8 = false }: {
+  readonly cwd: string; readonly env?: NodeJS.ProcessEnv; readonly input?: string | Buffer | undefined;
+  readonly timeoutMs: number; readonly maxBuffer: number; readonly requireUtf8?: boolean | undefined;
+}): Effect.Effect<string, ProcessError> {
+  return Effect.callback<string, ProcessError>(resume => {
+    let result: Effect.Effect<string, ProcessError>;
+    let child: ChildProcess;
     try {
       child = execFile(executable, args, {
         cwd, env, maxBuffer, encoding: 'buffer', killSignal: 'SIGKILL', windowsHide: true,
@@ -55,18 +64,19 @@ export function captureProcess(executable, args, { cwd, env, input, timeoutMs, m
             : Effect.succeed(stdout.toString('utf8'));
       });
     } catch (error) {
-      resume(Effect.fail(error));
+      // Node throws an Error for arguments that it refuses, and for some that the system does.
+      resume(Effect.fail(error as ProcessError));
       return;
     }
-    let inputError;
-    const closed = new Promise(resolve => {
+    let inputError: ProcessError | undefined;
+    const closed = new Promise<void>(resolve => {
       child.once('close', () => {
         resolve();
         resume(inputError ? Effect.fail(inputError) : result);
       });
     });
     // Without a free file descriptor Node opens no pipes. It still reports the reason and closes.
-    child.stdin?.on('error', error => {
+    child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED') return;
       inputError = error;
       child.kill('SIGKILL');
@@ -81,7 +91,7 @@ export function captureProcess(executable, args, { cwd, env, input, timeoutMs, m
     });
   }).pipe(
     // A failed spawn has not run the command or consumed its input.
-    Effect.retry({ times: 1, while: error => error.code === 'EAGAIN' && error.syscall?.startsWith('spawn') }),
+    Effect.retry({ times: 1, while: error => error.code === 'EAGAIN' && !!error.syscall?.startsWith('spawn') }),
     Effect.timeoutOrElse({
       duration: timeoutMs,
       orElse: () => Effect.fail(Object.assign(new Error('Subprocess deadline exceeded'), { code: 'ETIMEDOUT' })),
@@ -90,7 +100,7 @@ export function captureProcess(executable, args, { cwd, env, input, timeoutMs, m
 }
 
 // A POSIX name may end in a carriage return, so only Git for Windows output can use CRLF.
-export function gitLines(stdout) {
+export function gitLines(stdout: string) {
   const lines = stdout.split(windows ? /\r?\n/ : '\n');
   if (lines.at(-1) === '') lines.pop();
   return lines;
@@ -113,7 +123,13 @@ const personalEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).f
 
 // Set `requireUtf8` when stdout names a path. Decoding other bytes would name a different one.
 // Set `personal` only to ask which attributes apply.
-export const git = (cwd, args, { patterns, bytes, timeoutMs = 5000, maxBuffer = maxOutputBytes, requireUtf8, personal } = {}) => Effect.suspend(() => {
+export type GitOptions = {
+  readonly patterns?: readonly string[] | undefined; readonly bytes?: string | Buffer | undefined; readonly timeoutMs?: number | undefined;
+  readonly maxBuffer?: number | undefined; readonly requireUtf8?: boolean | undefined; readonly personal?: boolean | undefined;
+};
+export const git = (cwd: string, args: readonly string[], {
+  patterns, bytes, timeoutMs = 5000, maxBuffer = maxOutputBytes, requireUtf8, personal,
+}: GitOptions = {}): Effect.Effect<string, ProcessError> => Effect.suspend(() => {
   const input = patterns === undefined ? bytes : patterns.join('\n') + '\n';
   return Effect.try(gitCommand).pipe(
     Effect.flatMap(({ program, args: first, env }) => captureProcess(program, [...first, ...args], {
@@ -126,7 +142,7 @@ export const git = (cwd, args, { patterns, bytes, timeoutMs = 5000, maxBuffer = 
 const worktreeRecords = /^(?:worktree [^\0]+\0(?:bare\0|HEAD [0-9a-f]+\0(?:detached\0|branch refs\/[^\0]+\0)?)(?:locked(?: [^\0]*)?\0)?(?:prunable [^\0]*\0)?\0)+$/;
 
 /** Git lists the main worktree of a submodule as its Git folder. That repository's settings name the real one. */
-const namedMain = Effect.fnUntraced(function* (listing) {
+const namedMain = Effect.fnUntraced(function* (listing: string) {
   const end = listing.indexOf('\0'), folder = listing.slice('worktree '.length, end);
   if (!isFile(join(folder, 'HEAD'))) return listing;
   const top = yield* git(folder, ['--git-dir', folder, 'rev-parse', '--show-toplevel']).pipe(
@@ -140,14 +156,14 @@ const namedMain = Effect.fnUntraced(function* (listing) {
  * Git before 2.36 has no `-z` there and prints each path as it is, never quoted.
  * A line break in a path makes that output ambiguous, so the list then fails as unsupported.
  */
-export const worktreeList = cwd => git(cwd, ['worktree', 'list', '--porcelain', '-z']).pipe(
-  Effect.catchIf(error => error.code === 129 && error.stderr.includes("unknown switch `z'"), unsupported =>
+export const worktreeList = (cwd: string) => git(cwd, ['worktree', 'list', '--porcelain', '-z']).pipe(
+  Effect.catchIf(error => error.code === 129 && !!error.stderr?.includes("unknown switch `z'"), unsupported =>
     git(cwd, ['worktree', 'list', '--porcelain']).pipe(
       Effect.map(stdout => gitLines(stdout).map(line => line + '\0').join('')),
       Effect.filterOrFail(listing => worktreeRecords.test(listing), () => unsupported))),
   Effect.flatMap(namedMain));
 
-export async function runGit(cwd, args, { signal, ...options } = {}) {
+export async function runGit(cwd: string, args: readonly string[], { signal, ...options }: GitOptions & { readonly signal?: AbortSignal | undefined } = {}) {
   signal?.throwIfAborted();
   try {
     return await Effect.runPromise(git(cwd, args, options), { signal });

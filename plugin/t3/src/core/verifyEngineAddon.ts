@@ -1,4 +1,9 @@
-export function verifyEngineAddon({ CodeEngine, CHECKOUT_SOURCE_INPUTS }, { hosted = false } = {}) {
+/** The parts of a loaded addon that tell whether it is the one this release needs. */
+type LoadedAddon = {
+  readonly CodeEngine?: { readonly prototype: { readonly selectProjectCodeV1?: unknown; readonly declarationNames?: unknown; readonly indexRetained?: unknown } };
+  readonly CHECKOUT_SOURCE_INPUTS?: number;
+};
+export function verifyEngineAddon({ CodeEngine, CHECKOUT_SOURCE_INPUTS }: LoadedAddon, { hosted = false } = {}) {
   if (typeof CodeEngine?.prototype.selectProjectCodeV1 !== 'function' ||
       typeof CodeEngine.prototype.declarationNames !== 'function' ||
       typeof CodeEngine.prototype.indexRetained !== 'function') {

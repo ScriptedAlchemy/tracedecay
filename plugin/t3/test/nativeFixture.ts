@@ -1,14 +1,14 @@
 import { createRequire } from 'node:module';
+import type { CodeEngine } from '../src/core/codeEngines.ts';
 import type { Analysis } from '../src/core/impact.ts';
 import type { ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 
 type Sample = { path: string; source: string; pathRank?: number };
-type IndexReceipt = { generation: number; coverage: { notRead?: readonly { path: string }[] } };
+type IndexReceipt = Awaited<ReturnType<CodeEngine['index']>> & { generation: number };
 type Impact = Extract<typeof Analysis.Type, { state: 'ready' }>;
 
-export interface NativeEngine {
+export interface NativeEngine extends CodeEngine {
   index(files: Sample[], headCommit?: string): Promise<IndexReceipt>;
-  outline(files: Sample[], headCommit?: string): Promise<{ files: unknown[]; symbols: unknown[]; coverage: object; partialPaths: string[] }>;
   facts(resolveImports?: boolean): Promise<unknown>;
   selectProjectCodeV1(operation: string, limit: number, depth: number, path?: string, name?: string, filter?: {
     line?: number;
@@ -17,8 +17,6 @@ export interface NativeEngine {
     to?: { path?: string; name: string; line?: number };
   }): Promise<unknown>;
   impact(path: string): Promise<Pick<Impact, 'symbols'> & { generation: number }>;
-  cancel(): boolean;
-  close(): void;
 }
 
 const require = createRequire(import.meta.url);

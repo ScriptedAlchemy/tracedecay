@@ -7,27 +7,16 @@ import { join } from 'node:path';
 import { test, rs, type TestContext } from '@rstest/core';
 import { setTimeout as wait } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
-import { captureWalk, nameScorer, sample, source } from '../../src/core/workerSources.mjs';
-import { gitIndex, openWords, wordIndex } from '../../src/core/wordIndex.mjs';
-import { HostSources } from '../../src/core/hostFiles.mjs';
+import { captureWalk, nameScorer, sample, source } from '../../src/core/workerSources.ts';
+import { gitIndex, openWords, wordIndex, type AddonWords, type WordAddon } from '../../src/core/wordIndex.ts';
+import { HostSources, type SourceQuery, type SourceRow } from '../../src/core/hostFiles.ts';
 import type { NativeEngine } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
-type WordView = {
-  changed: number;
-  bytes: number;
-  holders(names: string[]): { files: Uint32Array; evidence: Uint8Array }[];
-  leftOut(): Uint32Array;
-  fromGit: number;
-};
 type NativeSymbol = { id: string; test?: boolean };
 type NativeRows = { symbols: NativeSymbol[]; files: { path: string }[] };
 type Sample = Parameters<NativeEngine['index']>[0];
-const api: {
-  WordIndex: new () => {
-    refresh(root: string, paths: string[], ticket: number, documents?: { path: string; text: string }[], budget?: number, git?: object): Promise<WordView>;
-    cancel(ticket: number): void;
-  };
+const api: WordAddon & {
   CodeEngine: new (project: string, worktree: string) => Pick<NativeEngine, 'index' | 'close'> & {
     declarationNames(files: Sample): Promise<{ path: string; names: string[] }[]>;
     facts(resolveImports: boolean): Promise<NativeRows>;
@@ -42,7 +31,7 @@ async function folder(t: TestContext, files: Record<string, string>) {
   return root;
 }
 const many = (count: number, text: (index: number) => string) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}.ts`, text(i)]));
-const holding = (view: WordView, paths: string[], name: string) => {
+const holding = (view: AddonWords, paths: string[], name: string) => {
   const [holder] = view.holders([name]);
   assert.ok(holder);
   return Array.from(holder.files, at => paths[at]).sort();
@@ -258,7 +247,7 @@ test('an outline lists the declarations of a graph with the same identities', as
   const engine = new api.CodeEngine('outline', 'outline');
   t.onTestFinished(() => engine.close());
   const files = [];
-  for (const path of ['src/core/searchHints.mjs', 'src/core/deadline.ts', 'src/core/wordIndex.mjs', 'test/code/wordIndex.test.ts'])
+  for (const path of ['src/core/searchHints.mjs', 'src/core/deadline.ts', 'src/core/wordIndex.ts', 'test/code/wordIndex.test.ts'])
     files.push({ path, source: await readFile(join(import.meta.dirname, '../..', path), 'utf8').catch(() => 'export const gone = 1;\n') });
   files.push({ path: 'a.rs', source: '#[test]\nfn checks() {}\npub struct S { field: u8 }\nimpl S { fn own(&self) {} }\n' });
   const outline = await engine.outline(files);
@@ -275,13 +264,13 @@ test('closing an editor restores hosted words without resending neighboring file
   const root = await folder(t, {});
   const paths = ['a.ts', 'b.ts'];
   const sent: string[] = [];
-  const read = ({ files }: { files: { path: string; version?: string }[] }) => Effect.sync(() =>
-    files.map(({ path, version: known }) => {
+  const read = ({ files }: SourceQuery) => Effect.sync(() =>
+    files.map(({ path, version: known }): SourceRow => {
       const bytes = Buffer.from(path === 'a.ts' ? 'function river() {}' : 'function shore() {}');
       const version = (path === 'a.ts' ? 'a' : 'b').repeat(64), size = bytes.length;
       if (known === version) return { state: 'unchanged', size, version };
       sent.push(path);
-      return { state: 'read', size, version, bytes };
+      return { state: 'read', size, version, bytes } as SourceRow;
     }));
   const ask = (text?: string) => Effect.runPromise(openWords(api, root, paths,
     text === undefined ? undefined : new Map([['a.ts', { text }]]), undefined)
@@ -304,21 +293,20 @@ test('closing an editor restores hosted words without resending neighboring file
 
 test('words that T3 sent are kept when its limit ends a question, and the next question finishes', async () => {
   const MiB = 1024 * 1024, size = 128 * 1024, paths = Array.from({ length: 100 }, (_, i) => `f${i}.ts`), root = '/hosted-words';
-  type Query = { files: { path: string; version?: string }[]; maxBytes: number };
   /** One question to a T3 that allows this much. Like T3, it refuses what does not fit. */
   const ask = async (allowed: { reads: number; bytes: number }, opens = 1) => {
     const left = { ...allowed }, sent: string[] = [];
-    const read = ({ files, maxBytes }: Query) => Effect.sync(() => {
+    const read = ({ files, maxBytes }: SourceQuery) => Effect.sync(() => {
       left.reads--;
       let room = Math.min(maxBytes, left.bytes);
-      return files.map(({ path, version: known }) => {
+      return files.map(({ path, version: known }): SourceRow => {
         const version = path.padStart(64, '0');
         if (known === version) return { state: 'unchanged', size, version };
         if (size > room) return { state: 'oversized', size, reason: 'budget' };
         room -= size;
         left.bytes -= size;
         sent.push(path);
-        return { state: 'read', size, version, bytes: Buffer.from(`word${path.slice(1, -3)} `.padEnd(size, ' ')) };
+        return { state: 'read', size, version, bytes: Buffer.from(`word${path.slice(1, -3)} `.padEnd(size, ' ')) } as SourceRow;
       });
     });
     const words = await Effect.runPromise(Effect.gen(function* () {

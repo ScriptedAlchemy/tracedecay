@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { toUSVString } from 'node:util';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { git, gitLines } from './git.mjs';
+import { git, gitLines } from './git.ts';
 
 // A standalone command names its checkout explicitly. The checkout is the
 // working-tree top level itself: a path inside a checkout is refused with the

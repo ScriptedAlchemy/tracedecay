@@ -4,7 +4,7 @@ import * as Effect from 'effect/Effect';
 import { explainsRecovery } from './src/core/hookProviders.ts';
 import { captureHook } from './src/core/providerHook.ts';
 import { runCli } from './src/core/exitStatus.ts';
-import { readStdin } from './src/core/stdinFrame.mjs';
+import { readStdin } from './src/core/stdinFrame.ts';
 import { ConversationError } from './src/lcm/standaloneConversation.ts';
 import { conversationFrameBytes } from './src/standaloneHistory.ts';
 

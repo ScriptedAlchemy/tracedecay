@@ -39,7 +39,7 @@ on:
       - "plugin/t3/prepare-contracts.mjs"
       - "plugin/t3/qualification.mjs"
       - "plugin/t3/src/core/dashboardLand.ts"
-      - "plugin/t3/src/core/git.mjs"
+      - "plugin/t3/src/core/git.ts"
       - "plugin/t3/src/historyFile.ts"
       - "plugin/t3/test/portableParityCancellation.mjs"
       - "plugin/t3/test/release/contractLinkRace.mjs"
