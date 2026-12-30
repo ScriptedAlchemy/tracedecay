@@ -83,7 +83,7 @@ async function loadModules() {
       Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : Reflect.get(dom.window, key), configurable: true });
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, __TRACEDECAY_IDENTITY__: identity });
     const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey },
-      { ProjectNavigation, useProjectTravel }, { useRegionWalk }, { onSurface }] = await Promise.all([
+      { ProjectNavigation, useProjectArrival, useProjectTravel }, { useRegionWalk }, { onSurface }] = await Promise.all([
       import('react'),
       // The plugin package has no react-dom types; the module comes from the T3 web app.
       import('react-dom/client' as string) as Promise<{ createRoot: (container: Element) => Root }>,
@@ -94,7 +94,7 @@ async function loadModules() {
       import('../../src/client.tsx'),
     ]);
     return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom,
-      ProjectNavigation, useProjectTravel, useRegionWalk, onSurface };
+      ProjectNavigation, useProjectArrival, useProjectTravel, useRegionWalk, onSurface };
 }
 
 function destinations(initial: readonly PluginProjectDestination[] = projects,
@@ -869,3 +869,39 @@ test.skipIf(Boolean(skip))('cross-project file and request actions preserve refu
   await assert.rejects(travel.openRequest(owner), /no longer available/);
   assert.equal(calls.length, before, 'A withdrawn project is never asked');
 }, 30000);
+
+test.skipIf(Boolean(skip))('a completed project visit starts only its destination on foot once', async t => {
+  const { act, createElement, createRoot, ProjectNavigation, useProjectArrival, useProjectTravel, onSurface } = await load();
+  let outcome: WorkspaceActionResult = { status: 'completed' };
+  const host = destinations(projects, async () => outcome);
+  let travel: ReturnType<typeof useProjectTravel>;
+  let arrived: boolean;
+  function Travel({ id }: { id: string }) {
+    travel = useProjectTravel();
+    arrived = useProjectArrival(origin.environmentId, id);
+    return null;
+  }
+  const view = createRoot(document.createElement('div'));
+  t.onTestFinished(() => act(() => view.unmount()));
+  const Page = onSurface(ProjectNavigation);
+  const show = (projectId: string) => act(() => view.render(createElement(Page, {
+    environmentId: origin.environmentId, projectId, navigation: host.navigation,
+    scope: { environmentId: origin.environmentId, projectId },
+  }, createElement(Travel, { id: projectId }))));
+  await show('alpha');
+  assert.equal(arrived!, false);
+  await act(async () => { travel!.visit!('beta'); });
+  await act(() => host.update([]));
+  await show('beta');
+  assert.equal(travel, undefined);
+  assert.equal(arrived!, true);
+  await act(() => host.update(projects));
+  assert.equal(arrived!, true);
+  await show('alpha');
+  await show('beta');
+  assert.equal(arrived!, false);
+  outcome = { status: 'refused', reason: 'permission-denied' };
+  await act(async () => { travel!.visit!('alpha'); });
+  await show('alpha');
+  assert.equal(arrived!, false);
+});

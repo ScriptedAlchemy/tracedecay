@@ -386,7 +386,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const destination = request?.file;
   const following = request?.follow;
   // A walk that goes on from another surface is already where the player wants to be.
-  const pendingGate = useScopedRef(scope, () => stance && !moved ? undefined : returnGate);
+  const pendingGate = useScopedRef(scope, () => !stance || moved);
   const [missedGate, setMissedGate] = useScopedState(scope, () => false);
   const [missedFolder, setMissedFolder] = useScopedState(scope, () => false);
   const crossing = useScopedRef<{ bookmark: WalkBookmark; revision: string } | undefined>(scope, () => undefined);
@@ -405,21 +405,22 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
     setLocation({ directory: '', offset: 0, bookmark: {} });
   }, [reader, scope, arriving]);
   useLayoutEffect(() => {
-    if (overview || !pendingGate.current || !value || !reader || !region.settled) return;
+    if (pullRequestVisit || outing?.file || outing?.follow) pendingGate.current = false;
+    if (overview || !pendingGate.current || !returnGate || !value || !reader || !region.settled) return;
     const { bookmark } = location;
     // Opening a project from its own land changes what its doors do, not where the walker stands.
     // At its gate, a saved file door is still worth walking back to. A kept page leaves everything else to the walker.
     const currentId = projectTravel?.currentId;
     const settled = !!departure?.lane && !!currentId && standsOn(region.table, currentId, departure.lane);
     const inside = settled && gateLot(region.table, currentId)?.lane !== departure.lane!.lane;
-    const gate = inside ? undefined : pendingGate.current(value.checkoutId);
+    const gate = inside ? undefined : returnGate(value.checkoutId);
     if (!gate || bookmark.manual || (moved && region.course) || destination || following || directory || offset || value.source) {
-      pendingGate.current = undefined;
+      pendingGate.current = false;
       if (departure && !moved && !settled && !bookmark.manual && !destination && !following) region.go('hall', 'square');
       return;
     }
     function missed() {
-      pendingGate.current = undefined;
+      pendingGate.current = false;
       if (!bookmark.manual) {
         setMissedGate(true);
         if (departure && !moved && !settled) region.go('hall', 'square');
@@ -434,7 +435,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
     void locateStreet(gate.path, value, reader.read, signal).then(street => {
       if (signal.aborted || bookmark.manual) return;
       if (!street) return missed();
-      pendingGate.current = undefined;
+      pendingGate.current = false;
       trail.current = [];
       survey?.nearby?.adopt(street.query, street.page);
       const arrival = { pose: gate.pose, route: gate.route, ...(gate.look && { look: gate.look }) };
@@ -446,7 +447,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
       }
     }, () => { if (!signal.aborted) missed(); });
     return () => controller.abort();
-  }, [reader, value, location, directory, offset, destination, following, overview, region.settled]);
+  }, [reader, value, location, directory, offset, destination, following, overview, region.settled, !!returnGate, pullRequestVisit, outing]);
   const guided = useThreadTravel({
     destination, following, thread: request?.thread, followDigest: request?.followDigest,
     // No footpath reaches a door until its project has a place on the map.

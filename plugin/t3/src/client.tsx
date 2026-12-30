@@ -16,7 +16,7 @@ import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { ProjectSummaries } from './ProjectSummaries.tsx';
 import { requireOpened } from './hostUi.ts';
-import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
+import { ProjectNavigation, useProjectArrival, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { heldRoster, readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
@@ -118,6 +118,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
 }) {
   const client = useFeatureClient();
   const projectTravel = useProjectTravel();
+  const arrivedOnFoot = useProjectArrival(environmentId, workspace ? undefined : projectId);
   const settling = useProjectsSettling() && bridge.shared;
   const squadScope = JSON.stringify([environmentId, projectId]);
   const activity = workspace?.activity;
@@ -504,7 +505,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         // A thread's roster names its checkout. Its readers wait for that, so its streets are read once.
         ...(__TRACEDECAY_HAS_ENGINE__ && {
           ...(!(arriving && workspace) && worldReaders),
-          startOnFoot: !!visit || (!!projectTravel && (!!workspace || !!bridge.stance || !!resumed?.onFoot)),
+          arrivedOnFoot,
+          startOnFoot: !!visit || arrivedOnFoot || (!!projectTravel && (!!workspace || !!bridge.stance || !!resumed?.onFoot)),
         }),
         ...(repository !== undefined && { selectedRepository: repository }),
         ...(__TRACEDECAY_HAS_ENGINE__ && !refused && {

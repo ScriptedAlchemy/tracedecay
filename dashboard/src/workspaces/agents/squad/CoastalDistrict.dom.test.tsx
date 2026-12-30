@@ -1307,6 +1307,16 @@ it('returns to a verified file gate without a resident and drops a changed check
   fireEvent.click(within(returned).getByRole('button', { name: 'Parent folder' }));
   await within(returned).findByRole('option', { name: 'docs' });
   next.unmount();
+
+  returnGate.mockClear();
+  const overview = render(squad({ ...work, startOnFoot: false, returnGate }));
+  expect(returnGate).not.toHaveBeenCalled();
+  const resumed = await openWalk();
+  expect((await within(resumed).findByTitle(key)).textContent).toBe(path);
+  expect(returnGate).toHaveBeenCalledExactlyOnceWith('project');
+  expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
+  overview.unmount();
+
   for (const change of [{ checkoutId: 'other' }, { branch: 'other' }, { head: 'other' },
     { pose: { ...gate.pose, path: 'hall' } }, { route: { ...gate.route, path: 'hall' } }]) {
     readMap.mockClear();
@@ -1355,6 +1365,19 @@ it('stays at the project’s own gate when its workspace opens there, with every
   runFrames(5);
   expect(walk.dataset.zone).toBe('Gate');
   expect(walk.dataset.follow).toBeUndefined();
+});
+
+it('starts a project visit on foot from a retained overview and lets the visitor return to the map', async () => {
+  const page = (id: string, arrivedOnFoot: boolean) =>
+    <SquadView model={{ ...live, scope: id }} selectedId={null} onSelect={vi.fn()}
+      projectWork={{ continuous: true, startOnFoot: arrivedOnFoot, arrivedOnFoot }} />;
+  const ui = render(page('home', false));
+  await screen.findByRole('button', { name: 'Walk Bramblewick' });
+  ui.rerender(page('away', true));
+  const walk = await standingWalk();
+  fireEvent.click(within(walk).getByRole('button', { name: 'Map overview' }));
+  ui.rerender(page('away', true));
+  expect(await screen.findByRole('button', { name: 'Walk Bramblewick' })).toBeTruthy();
 });
 
 it('keeps the walker on the road when T3 empties the project list of a page it is leaving', async () => {
