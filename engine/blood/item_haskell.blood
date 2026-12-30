@@ -1,0 +1,85 @@
+namespace engine
+
+priv fn haskell_uppercase(text: str, uppercase: u64) -> bool needs { ItemOutput } {
+    if text.is_empty() { return false }
+    if text.byte(0) < 128 { return std.text.is_ascii_upper(text.byte(0)) }
+    ItemOutput.uppercase(uppercase, std.text.decode_char(text, 0).c) == 1
+}
+
+priv fn haskell_import_name(text: str, uppercase: u64) -> str needs { ItemOutput } {
+    let start = token_trim_start(text, 0, text.len())
+    let first = true
+    while start < text.len() {
+        let end = start
+        while end < text.len() && token_space_width(text, end, text.len()) == 0 { end += 1 }
+        let word = text[start..end]
+        if !first && haskell_uppercase(word, uppercase) { return word.clone() }
+        first = false
+        start = token_trim_start(text, end, text.len())
+    }
+    "?"
+}
+
+priv fn haskell_instance_name(signature: str) -> str {
+    let start: u64 = 0
+    while token_starts(signature, start, signature.len(), "instance") { start += 8 }
+    let rest = signature[start..signature.len()]
+    let .Some(first) = item_word(rest, 0) else { return "" }
+    let .Some(second) = item_word(rest, 1) else { return first }
+    "$first $second"
+}
+
+priv fn haskell_name(source: [u8], node: TSNode, function: bool, uppercase: u64) -> Option<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    if function {
+        let ident = cpp_field(node, "name")
+        if ident.id != 0 { return .Some(cpp_text(source, ident)) }
+    }
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        match complexity_child_kind(child) {
+            "variable" | "operator" | "prefix_id" if function => return .Some(cpp_text(source, child)),
+            "constructor" | "type" | "name" if !function => {
+                let name = cpp_text(source, child)
+                if haskell_uppercase(name, uppercase) { return .Some(name) }
+            },
+            _ => {},
+        }
+    }
+    .None
+}
+
+priv fn item_haskell(s: ItemSink, source: [u8], node: TSNode, uppercase: u64) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let kind = match complexity_child_kind(node) {
+        "function" | "bind" => IT_FUNCTION,
+        "data_type" | "newtype" | "class" => IT_CLASS,
+        "instance" => {
+            let signature = item_first_line(source, node)
+            let name = haskell_instance_name(signature)
+            if name.is_empty() { return true }
+            return item_qualified(s, node, IT_CLASS, IT_FILE | IT_SIGNATURE,
+                                  name, signature, "", "instance $name")
+        },
+        "import" => {
+            let text = cpp_text(source, node)
+            return item_qualified(s, node, IT_USE, IT_FILE | IT_SIGNATURE | IT_PRIVATE,
+                                  haskell_import_name(text, uppercase), item_trim(text), "", "import")
+        },
+        _ => {
+            for i in 0..cpp_count(node).to_u64() {
+                if !item_haskell(s, source, cpp_child(node, i.to_u32()), uppercase) { return false }
+            }
+            return true
+        },
+    }
+    let .Some(name) = haskell_name(source, node, kind == IT_FUNCTION, uppercase) else { return true }
+    let flags: u32 = if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
+    item_emit(s, node, kind, flags, name, item_first_line(source, node), "")
+}
+
+test "Haskell instance names retain at most two words" {
+    assert haskell_instance_name("instance Eq\tTree a where") == "Eq Tree"
+    assert haskell_instance_name("instance Show") == "Show"
+    assert haskell_instance_name("instance") == ""
+}

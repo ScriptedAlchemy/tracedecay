@@ -1,0 +1,66 @@
+namespace engine
+
+priv fn item_trim_bytes(bytes: [u8]) -> str {
+    let start = token_trim_start(bytes, 0, bytes.len())
+    let end = token_trim_end(bytes, start, bytes.len())
+    std.text.from_utf8_slice(bytes[start..end]) ?? "<invalid utf8>"
+}
+
+priv fn item_trim(text: str) -> str {
+    item_trim_bytes(text)
+}
+
+priv fn item_first_line(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let start = cpp_start(node)
+    let end = std.bytes.find_byte(source, start, cpp_end(node), '\n')
+    item_trim_bytes(source[start..end])
+}
+
+priv fn item_word(bytes: [u8], index: u64) -> Option<str> {
+    let from = token_trim_start(bytes, 0, bytes.len())
+    let word: u64 = 0
+    while from < bytes.len() {
+        let end = from
+        while end < bytes.len() && token_space_width(bytes, end, bytes.len()) == 0 { end += 1 }
+        if index == word {
+            let value = std.text.from_utf8_slice(bytes[from..end]) catch { std.Malformed { .. } => return .None, }
+            return .Some(value)
+        }
+        word += 1
+        from = token_trim_start(bytes, end, bytes.len())
+    }
+    .None
+}
+
+priv fn item_prev_named(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    if node.id == 0 { return node }
+    let current = node
+    SyntaxWalkTree.node_prev_named(move current)
+}
+
+priv fn item_doc_lines(source: [u8], node: TSNode, kind: str, alternate_kind: str,
+                       prefix: str, required: bool) -> Option<str> needs { SyntaxWalkTree } {
+    let lines = Vec.new<str>()
+    let prev = item_prev_named(node)
+    while recovery_kind(prev, kind) || (alternate_kind.len() != 0 && recovery_kind(prev, alternate_kind)) {
+        let start = cpp_start(prev)
+        let end = cpp_end(prev)
+        if required && !token_starts(source, start, end, prefix) { break }
+        while prefix.len() != 0 && token_starts(source, start, end, prefix) { start += prefix.len() }
+        lines.push(item_trim_bytes(source[start..end]))
+        prev = item_prev_named(prev)
+    }
+    if lines.len() == 0 { return .None }
+    let doc = ""
+    for i in 0..lines.len() {
+        if i > 0 { doc.push("\n") }
+        doc.push(lines[lines.len() - 1 - i])
+    }
+    .Some(doc)
+}
+
+test "import words and declaration whitespace follow Unicode boundaries" {
+    assert item_trim("\t\u{2003}a b\r\n") == "a b"
+    assert (item_word(" \topen\u{2003}Δ.Tools  ", 1) ?? "") == "Δ.Tools"
+    assert item_word("using  ", 1) is .None
+}

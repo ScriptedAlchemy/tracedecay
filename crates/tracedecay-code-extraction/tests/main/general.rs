@@ -46,3 +46,20 @@ fn test_language_registry_dispatches_by_extension() {
     assert_eq!(language("style.css"), None);
     assert_eq!(language("README.unknown"), None);
 }
+
+#[cfg(feature = "lang-haskell")]
+#[test]
+fn haskell_unicode_constructors_and_qualified_imports() {
+    let source = "module Demo where\nimport qualified Δ.Tools as T\ndata Ωmega = Done\n";
+    let result = tracedecay_code_extraction::HaskellExtractor
+        .extract_artifact("Demo.hs", source)
+        .result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let names: Vec<_> = result
+        .nodes
+        .iter()
+        .map(|node| (&node.kind, node.name.as_str()))
+        .collect();
+    assert!(names.contains(&(&NodeKind::Use, "Δ.Tools")), "{names:?}");
+    assert!(names.contains(&(&NodeKind::Class, "Ωmega")), "{names:?}");
+}

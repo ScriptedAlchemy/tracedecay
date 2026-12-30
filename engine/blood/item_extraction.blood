@@ -1,0 +1,176 @@
+namespace engine
+
+priv const IT_FUNCTION: u32 = 1
+priv const IT_STRUCT: u32 = 2
+priv const IT_FIELD: u32 = 3
+priv const IT_CONST: u32 = 4
+priv const IT_STATIC: u32 = 5
+priv const IT_ALIAS: u32 = 6
+priv const IT_INCLUDE: u32 = 7
+priv const IT_CALL: u32 = 8
+priv const IT_CLASS: u32 = 9
+priv const IT_MODULE: u32 = 10
+priv const IT_USE: u32 = 11
+priv const IT_MACRO: u32 = 12
+priv const IT_METHOD: u32 = 13
+priv const IT_ENUM: u32 = 14
+priv const IT_VARIANT: u32 = 15
+priv const IT_INTERFACE: u32 = 16
+priv const IT_EXTENDS: u32 = 17
+priv const IT_CLOSE: u32 = 18
+
+priv const IT_PRIVATE: u32 = 1
+priv const IT_SCOPE: u32 = 2
+priv const IT_SIGNATURE: u32 = 4
+priv const IT_COMMENT: u32 = 8
+priv const IT_RAW: u32 = 16
+priv const IT_FILE: u32 = 32
+priv const IT_ZERO_COLUMNS: u32 = 64
+priv const IT_SELF_PARENT: u32 = 128
+priv const IT_OWNER_NAME: u32 = 256
+priv const IT_PARENT: u32 = 512
+priv const IT_DOC: u32 = 1024
+
+@derive(Copy)
+priv struct ItemSink {
+    cursor: u64
+    context: u64
+    emit: u64
+    budget: u64
+}
+
+extern service ItemOutput {
+    @indirect priv fn uppercase(callback: u64, codepoint: u32) -> u32;
+    @indirect priv fn send(callback: u64, context: u64, kind: u32, flags: u32, sites: [TSNode],
+                           name: [u8], signature: [u8], doc: [u8], suffix: [u8], metrics: [u32]) -> u32;
+    @indirect priv fn call(callback: u64, context: u64, line: u32, column: u32,
+                           start: u32, end: u32) -> u32;
+    priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";
+}
+
+@export("td_extract_item")
+pub fn td_extract_item(cursor: u64, dialect: u32, source: [u8], budget: u64,
+                      context: u64, uppercase: u64, emit: u64) -> u32 {
+    if cursor == 0 || context == 0 || uppercase == 0 || emit == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree, ItemOutput } {
+            let node = SyntaxWalkTree.current_node(cursor)
+            if node.id == 0 || node.tree == 0 || cpp_end(node) > source.len() { return 0 }
+            let s = ItemSink { cursor, context, emit, budget }
+            let ok = match dialect {
+                1 => shader_glsl(s, source, node),
+                2 => shader_hlsl(s, source, node),
+                3 => shader_wgsl(s, source, node),
+                4 => item_fsharp(s, source, node),
+                5 => item_ocaml(s, source, node),
+                6 => item_haskell(s, source, node, uppercase),
+                7 => item_elixir(s, source, node),
+                8 => item_erlang(s, source, node),
+                9 => item_clojure(s, source, node),
+                10 => item_julia(s, source, node),
+                11 => item_r(s, source, node),
+                12 => item_powershell(s, source, node),
+                13 => item_fortran(s, source, node),
+                14 => item_zig(s, source, node),
+                _ => false,
+            }
+            if ok { 1 } else { 0 }
+        }
+    }
+}
+
+priv fn item_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    if node.id == 0 { "<anonymous>" } else { cpp_text(source, node) }
+}
+
+priv fn item_child(node: TSNode, kind: str) -> TSNode needs { SyntaxWalkTree } {
+    let index: u32 = 0
+    loop {
+        let child = cpp_child(node, index)
+        if child.id == 0 || recovery_kind(child, kind) { return child }
+        index += 1
+    }
+}
+
+priv fn item_descendant(cursor: u64, node: TSNode, kind: str) -> TSNode
+needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 { return node }
+    let root = node
+    ItemOutput.reset(cursor, move root)
+    let absent = node
+    absent.id = 0
+    if !SyntaxWalkTree.first_child(cursor) { return absent }
+    loop {
+        let child = SyntaxWalkTree.current_node(cursor)
+        if recovery_kind(child, kind) { return child }
+        if SyntaxWalkTree.first_child(cursor) { continue }
+        while !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return absent }
+            if SyntaxWalkTree.current_node(cursor).id == node.id { return absent }
+        }
+    }
+}
+
+priv fn item_qualified(s: ItemSink, node: TSNode, kind: u32, flags: u32,
+                       name: str, signature: str, doc: str, suffix: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 || node.tree == 0 { return false }
+    ItemOutput.send(s.emit, s.context, kind, flags, [node], name, signature, doc, suffix, []) == 1
+}
+
+priv fn item_emit(s: ItemSink, node: TSNode, kind: u32, flags: u32,
+                  name: str, signature: str, doc: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_qualified(s, node, kind, flags, name, signature, doc, "")
+}
+
+priv fn item_measured_as(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,
+                         signature: str, doc: str, measured: TSNode, profile: u32, suffix: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if measured.id == 0 || node.id == 0 { return false }
+    let root = measured
+    ItemOutput.reset(s.cursor, move root)
+    let metrics = [0u32; 8]
+    let status = walk_complexity(s.cursor, profile, source, s.budget, mut metrics[0..7])
+    if status != 1 && status != 2 { return false }
+    metrics[7] = status
+    ItemOutput.send(s.emit, s.context, kind, flags, [node], name, signature, doc, suffix, metrics) == 1
+}
+
+priv fn item_measured(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,
+                      signature: str, doc: str, measured: TSNode, profile: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_measured_as(s, source, node, kind, flags, name, signature, doc, measured, profile, "")
+}
+
+priv fn item_close(s: ItemSink, node: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    item_emit(s, node, IT_CLOSE, 0, "", "", "")
+}
+
+priv fn item_call(s: ItemSink, site: TSNode, name: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    item_emit(s, site, IT_CALL, IT_RAW, name, "", "")
+}
+
+priv fn item_walk(s: ItemSink, root: TSNode, boundaries: [str], visit: (TSNode, str) -> bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if root.id == 0 { return true }
+    let anchor = root
+    ItemOutput.reset(s.cursor, move anchor)
+    if !SyntaxWalkTree.first_child(s.cursor) { return true }
+    loop {
+        let node = SyntaxWalkTree.current_node(s.cursor)
+        let kind = complexity_child_kind(node)
+        let nested = false
+        for boundary in boundaries {
+            if kind == boundary { nested = true; break }
+        }
+        if !nested {
+            if !visit(node, kind) { return false }
+            if SyntaxWalkTree.first_child(s.cursor) { continue }
+        }
+        while !SyntaxWalkTree.next_sibling(s.cursor) {
+            if !SyntaxWalkTree.parent(s.cursor) { return false }
+            if SyntaxWalkTree.current_node(s.cursor).id == root.id { return true }
+        }
+    }
+}

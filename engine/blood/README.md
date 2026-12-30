@@ -484,9 +484,12 @@ lifetimes and unbounded cases.
 - [Complexity analysis](complexity.blood) visits each body with a borrowed
   Tree-sitter cursor. Language profiles select counters and nesting rules.
   When the traversal budget runs out, the counters are lower bounds.
-- [Shader extraction](shader.blood) reads each selected GLSL, HLSL or WGSL
-  item and emits declarations, signatures, attributes and references. Rust
-  assigns canonical graph IDs and attaches shared comment documentation.
+- [Item extraction](item_extraction.blood) borrows a cursor for each selected
+  root child. Blood visits GLSL, HLSL, WGSL, F#, OCaml, Haskell, Elixir,
+  Erlang, Clojure, Julia, R, PowerShell, Fortran and Zig. It emits scopes,
+  declarations, documentation, metrics and references. Rust assigns canonical
+  graph IDs, attaches shared C comments and checks balanced scopes. Haskell
+  uses Rust’s Unicode uppercase predicate for non-ASCII initials.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.
 - [Inheritance](inheritance.blood) selects owners, base links and same-name
   candidates from sealed endpoint pairs. Structural flags share the class

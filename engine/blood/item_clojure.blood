@@ -1,0 +1,109 @@
+namespace engine
+
+priv fn clojure_doc(text: str) -> str {
+    let start: u64 = 0
+    let end = text.len()
+    while start < end && text.byte(start) == '"' { start += 1 }
+    while end > start && text.byte(end - 1) == '"' { end -= 1 }
+    text[start..end].clone()
+}
+
+priv fn clojure_is_call(head: str) -> bool {
+    match head {
+        "defn" | "defn-" | "defmacro" | "def" | "defonce" | "ns" => false,
+        _ => true,
+    }
+}
+
+priv fn clojure_calls(s: ItemSink, source: [u8], skip: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if !SyntaxWalkTree.first_child(s.cursor) { return true }
+    for _ in 0..skip.to_u64() {
+        if !SyntaxWalkTree.next_sibling(s.cursor) { return SyntaxWalkTree.parent(s.cursor) }
+    }
+    loop {
+        let child = SyntaxWalkTree.current_node(s.cursor)
+        if recovery_kind(child, "list_lit") {
+            let symbol = item_child(child, "sym_lit")
+            if symbol.id != 0 {
+                let head = cpp_text(source, symbol)
+                if clojure_is_call(head) && !item_call(s, child, head) { return false }
+                if !clojure_calls(s, source, 1) { return false }
+            }
+        } else if !clojure_calls(s, source, 0) { return false }
+        if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+    }
+    SyntaxWalkTree.parent(s.cursor)
+}
+
+priv fn clojure_children(s: ItemSink, source: [u8]) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if !SyntaxWalkTree.first_child(s.cursor) { return true }
+    loop {
+        if !item_clojure(s, source, SyntaxWalkTree.current_node(s.cursor)) { return false }
+        if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+    }
+    SyntaxWalkTree.parent(s.cursor)
+}
+
+priv fn item_clojure(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if !recovery_kind(node, "list_lit") { return clojure_children(s, source) }
+    let first = item_child(node, "sym_lit")
+    let kind = match cpp_text(source, first) {
+        "ns" => IT_MODULE,
+        "defn" | "defn-" => IT_FUNCTION,
+        "defmacro" => IT_MACRO,
+        "def" | "defonce" => IT_CONST,
+        "defprotocol" | "defrecord" | "deftype" | "definterface" => IT_CLASS,
+        "require" | "use" | "import" => {
+            return item_emit(s, node, IT_USE, IT_PRIVATE | IT_FILE | IT_SIGNATURE,
+                             "require", item_trim(cpp_text(source, node)), "")
+        },
+        _ => return clojure_children(s, source),
+    }
+    let second = cpp_next(first)
+    while second.id != 0 && !recovery_kind(second, "sym_lit") { second = cpp_next(second) }
+    if second.id == 0 { return true }
+    let name = cpp_text(source, second)
+    if kind == IT_MODULE {
+        if !item_emit(s, node, kind, IT_FILE | IT_SCOPE, name, "", "") { return false }
+        if !clojure_children(s, source) { return false }
+        return item_close(s, node)
+    }
+
+    let signature = item_first_line(source, node)
+    if kind == IT_CONST || kind == IT_CLASS {
+        return item_emit(s, node, kind, IT_SIGNATURE, name, signature, "")
+    }
+    let flags = IT_SIGNATURE
+    let doc = ""
+    if SyntaxWalkTree.first_child(s.cursor) {
+        loop {
+            let child = SyntaxWalkTree.current_node(s.cursor)
+            if recovery_kind(child, "str_lit") {
+                doc = clojure_doc(cpp_text(source, child))
+                flags = flags | IT_DOC
+                break
+            }
+            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+        }
+        if !SyntaxWalkTree.parent(s.cursor) { return false }
+    }
+    if !item_emit(s, node, kind, flags, name, signature, doc) { return false }
+    clojure_calls(s, source, 2)
+}
+
+test "Clojure call references exclude binding forms but include type and import forms" {
+    for head in ["defn", "defn-", "defmacro", "def", "defonce", "ns"] {
+        assert !clojure_is_call(head)
+    }
+    for head in ["defrecord", "require", "map", "clojure.core/defn"] {
+        assert clojure_is_call(head)
+    }
+}
+
+test "Clojure docstrings preserve interior whitespace and quotes" {
+    assert clojure_doc("\"  λ \\\"x\\\" \n\"") == "  λ \\\"x\\\" \n"
+    assert clojure_doc("\"\"") == ""
+}

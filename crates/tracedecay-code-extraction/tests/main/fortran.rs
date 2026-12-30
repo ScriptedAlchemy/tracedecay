@@ -102,6 +102,37 @@ fn test_fortran_call_sites() {
 }
 
 #[test]
+fn program_calls_keep_their_owner_after_internal_procedures() {
+    let source = "program entry
+call outer()
+contains
+subroutine inner()
+call nested()
+end subroutine inner
+end program entry
+";
+    let result = FortranExtractor
+        .extract_artifact("owner.f90", source)
+        .result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut pairs = result
+        .unresolved_refs
+        .iter()
+        .filter(|reference| reference.reference_kind == EdgeKind::Calls)
+        .map(|reference| {
+            let owner = result
+                .nodes
+                .iter()
+                .find(|node| node.id == reference.from_node_id)
+                .unwrap();
+            (owner.name.as_str(), reference.reference_name.as_str())
+        })
+        .collect::<Vec<_>>();
+    pairs.sort_unstable();
+    assert_eq!(pairs, [("entry", "outer"), ("inner", "nested")]);
+}
+
+#[test]
 fn test_fortran_docstrings() {
     let result = extract_fixture();
     let docs: Vec<(&str, &str)> = result

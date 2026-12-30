@@ -52,8 +52,6 @@ mod nix_extractor;
 mod pascal_extractor;
 #[cfg(feature = "lang-php")]
 mod php_extractor;
-#[cfg(feature = "lang-powershell")]
-mod powershell_extractor;
 #[cfg(feature = "lang-protobuf")]
 mod proto_extractor;
 #[cfg(feature = "lang-ruby")]
@@ -64,28 +62,31 @@ mod vbnet_extractor;
 // Full
 #[cfg(feature = "lang-batch")]
 mod batch_extractor;
-#[cfg(feature = "lang-clojure")]
-mod clojure_extractor;
 #[cfg(feature = "lang-cobol")]
 mod cobol_extractor;
 #[cfg(feature = "lang-dockerfile")]
 mod dockerfile_extractor;
-#[cfg(feature = "lang-elixir")]
-mod elixir_extractor;
-#[cfg(feature = "lang-erlang")]
-mod erlang_extractor;
-#[cfg(feature = "lang-fortran")]
-mod fortran_extractor;
-#[cfg(feature = "lang-fsharp")]
-mod fsharp_extractor;
 #[cfg(feature = "lang-gwbasic")]
 mod gwbasic_extractor;
-#[cfg(feature = "lang-haskell")]
-mod haskell_extractor;
+#[cfg(any(
+    feature = "lang-clojure",
+    feature = "lang-elixir",
+    feature = "lang-erlang",
+    feature = "lang-fortran",
+    feature = "lang-fsharp",
+    feature = "lang-glsl",
+    feature = "lang-haskell",
+    feature = "lang-hlsl",
+    feature = "lang-julia",
+    feature = "lang-ocaml",
+    feature = "lang-powershell",
+    feature = "lang-r",
+    feature = "lang-wgsl",
+    feature = "lang-zig"
+))]
+mod item_extraction;
 #[cfg(feature = "lang-json")]
 mod json_extractor;
-#[cfg(feature = "lang-julia")]
-mod julia_extractor;
 #[cfg(feature = "lang-lean")]
 mod lean_extractor;
 #[cfg(feature = "lang-lua")]
@@ -98,8 +99,6 @@ mod metal_extractor;
 mod msbasic2_extractor;
 #[cfg(feature = "lang-objc")]
 mod objc_extractor;
-#[cfg(feature = "lang-ocaml")]
-mod ocaml_extractor;
 #[cfg(feature = "lang-perl")]
 mod perl_extractor;
 #[cfg(feature = "lang-qbasic")]
@@ -108,16 +107,10 @@ pub(crate) mod qbasic_extractor;
 mod quickbasic_extractor;
 #[cfg(feature = "lang-quint")]
 mod quint_extractor;
-#[cfg(feature = "lang-r")]
-mod r_extractor;
-#[cfg(any(feature = "lang-glsl", feature = "lang-hlsl", feature = "lang-wgsl"))]
-mod shader;
 #[cfg(feature = "lang-sql")]
 mod sql_extractor;
 #[cfg(feature = "lang-toml")]
 mod toml_extractor;
-#[cfg(feature = "lang-zig")]
-mod zig_extractor;
 
 // Lite. Always available (no cfg needed)
 pub use astro_extractor::AstroExtractor;
@@ -149,14 +142,14 @@ pub use typescript_extractor::{
 pub use bash_extractor::BashExtractor;
 #[cfg(feature = "lang-dart")]
 pub use dart_extractor::DartExtractor;
+#[cfg(feature = "lang-powershell")]
+pub use item_extraction::PowerShellExtractor;
 #[cfg(feature = "lang-nix")]
 pub use nix_extractor::NixExtractor;
 #[cfg(feature = "lang-pascal")]
 pub use pascal_extractor::PascalExtractor;
 #[cfg(feature = "lang-php")]
 pub use php_extractor::PhpExtractor;
-#[cfg(feature = "lang-powershell")]
-pub use powershell_extractor::PowerShellExtractor;
 #[cfg(feature = "lang-protobuf")]
 pub use proto_extractor::ProtoExtractor;
 #[cfg(feature = "lang-ruby")]
@@ -167,28 +160,40 @@ pub use vbnet_extractor::VbNetExtractor;
 // Full
 #[cfg(feature = "lang-batch")]
 pub use batch_extractor::BatchExtractor;
-#[cfg(feature = "lang-clojure")]
-pub use clojure_extractor::ClojureExtractor;
 #[cfg(feature = "lang-cobol")]
 pub use cobol_extractor::CobolExtractor;
 #[cfg(feature = "lang-dockerfile")]
 pub use dockerfile_extractor::DockerfileExtractor;
-#[cfg(feature = "lang-elixir")]
-pub use elixir_extractor::ElixirExtractor;
-#[cfg(feature = "lang-erlang")]
-pub use erlang_extractor::ErlangExtractor;
-#[cfg(feature = "lang-fortran")]
-pub use fortran_extractor::FortranExtractor;
-#[cfg(feature = "lang-fsharp")]
-pub use fsharp_extractor::FSharpExtractor;
 #[cfg(feature = "lang-gwbasic")]
 pub use gwbasic_extractor::GwBasicExtractor;
+#[cfg(feature = "lang-clojure")]
+pub use item_extraction::ClojureExtractor;
+#[cfg(feature = "lang-elixir")]
+pub use item_extraction::ElixirExtractor;
+#[cfg(feature = "lang-erlang")]
+pub use item_extraction::ErlangExtractor;
+#[cfg(feature = "lang-fsharp")]
+pub use item_extraction::FSharpExtractor;
+#[cfg(feature = "lang-fortran")]
+pub use item_extraction::FortranExtractor;
+#[cfg(feature = "lang-glsl")]
+pub use item_extraction::GlslExtractor;
 #[cfg(feature = "lang-haskell")]
-pub use haskell_extractor::HaskellExtractor;
+pub use item_extraction::HaskellExtractor;
+#[cfg(feature = "lang-hlsl")]
+pub use item_extraction::HlslExtractor;
+#[cfg(feature = "lang-julia")]
+pub use item_extraction::JuliaExtractor;
+#[cfg(feature = "lang-ocaml")]
+pub use item_extraction::OcamlExtractor;
+#[cfg(feature = "lang-r")]
+pub use item_extraction::RExtractor;
+#[cfg(feature = "lang-wgsl")]
+pub use item_extraction::WgslExtractor;
+#[cfg(feature = "lang-zig")]
+pub use item_extraction::ZigExtractor;
 #[cfg(feature = "lang-json")]
 pub use json_extractor::JsonExtractor;
-#[cfg(feature = "lang-julia")]
-pub use julia_extractor::JuliaExtractor;
 #[cfg(feature = "lang-lean")]
 pub use lean_extractor::LeanExtractor;
 #[cfg(feature = "lang-lua")]
@@ -201,8 +206,6 @@ pub use metal_extractor::MetalExtractor;
 pub use msbasic2_extractor::MsBasic2Extractor;
 #[cfg(feature = "lang-objc")]
 pub use objc_extractor::ObjcExtractor;
-#[cfg(feature = "lang-ocaml")]
-pub use ocaml_extractor::OcamlExtractor;
 #[cfg(feature = "lang-perl")]
 pub use perl_extractor::PerlExtractor;
 #[cfg(feature = "lang-qbasic")]
@@ -211,20 +214,10 @@ pub use qbasic_extractor::QBasicExtractor;
 pub use quickbasic_extractor::QuickBasicExtractor;
 #[cfg(feature = "lang-quint")]
 pub use quint_extractor::QuintExtractor;
-#[cfg(feature = "lang-r")]
-pub use r_extractor::RExtractor;
-#[cfg(feature = "lang-glsl")]
-pub use shader::GlslExtractor;
-#[cfg(feature = "lang-hlsl")]
-pub use shader::HlslExtractor;
-#[cfg(feature = "lang-wgsl")]
-pub use shader::WgslExtractor;
 #[cfg(feature = "lang-sql")]
 pub use sql_extractor::SqlExtractor;
 #[cfg(feature = "lang-toml")]
 pub use toml_extractor::TomlExtractor;
-#[cfg(feature = "lang-zig")]
-pub use zig_extractor::ZigExtractor;
 
 use crate::types::ExtractionResult;
 use parsed_extraction::{ParsedExtractionArtifactV1, ParsedExtractionScope};

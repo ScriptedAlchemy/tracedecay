@@ -1,0 +1,78 @@
+namespace engine
+
+priv fn julia_doc(text: str) -> str {
+    let start: u64 = 0
+    let end = text.len()
+    while start < end && text.byte(start) == '"' { start += 1 }
+    while end > start && text.byte(end - 1) == '"' { end -= 1 }
+    item_trim(text[start..end])
+}
+
+priv fn julia_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_walk(s, node, ["function_definition", "macro_definition", "struct_definition"], { site, kind =>
+        if kind == "call_expression" {
+            let callee = cpp_field(site, "function")
+            callee.id == 0 || item_call(s, site, cpp_text(source, callee))
+        } else { true }
+    })
+}
+
+priv fn julia_children(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(node).to_u64() {
+        if !item_julia(s, source, cpp_child(node, i.to_u32())) { return false }
+    }
+    true
+}
+
+priv fn item_julia(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let kind = complexity_child_kind(node)
+    match kind {
+        "import_statement" | "using_statement" => {
+            let text = cpp_text(source, node)
+            let name = item_word(text, 1) ?? "?"
+            return item_emit(s, node, IT_USE, IT_FILE | IT_PRIVATE | IT_SIGNATURE,
+                             name, item_trim(text), "")
+        },
+        "function_definition" | "macro_definition" | "struct_definition" |
+        "abstract_definition" | "module_definition" => (),
+        _ => return julia_children(s, source, node),
+    }
+    let ident = cpp_field(node, "name")
+    if ident.id == 0 { return true }
+    let name = cpp_text(source, ident)
+    if kind == "module_definition" {
+        if !item_emit(s, node, IT_MODULE, IT_SCOPE, name, "", "") { return false }
+        if !julia_children(s, source, cpp_field(node, "body")) { return false }
+        return item_close(s, node)
+    }
+
+    let signature = item_first_line(source, node)
+    let flags = if cpp_end(node) > cpp_start(node) { IT_SIGNATURE } else { 0u32 }
+    if kind == "macro_definition" {
+        return item_emit(s, node, IT_FUNCTION, flags, "@$name", signature, "")
+    }
+    if kind == "abstract_definition" {
+        return item_emit(s, node, IT_CLASS, flags, name, signature, "")
+    }
+
+    let previous = item_prev_named(node)
+    let doc = ""
+    if recovery_kind(previous, "string_literal") || recovery_kind(previous, "string") {
+        doc = julia_doc(cpp_text(source, previous))
+        flags = flags | IT_DOC
+    }
+    if kind == "struct_definition" {
+        return item_emit(s, node, IT_CLASS, flags | IT_SELF_PARENT, name, signature, doc)
+    }
+    if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, doc, node, 26) { return false }
+    julia_calls(s, source, cpp_field(node, "body"))
+}
+
+test "Julia docstrings trim whitespace after removing surrounding quotes" {
+    assert julia_doc("\"\"\"\n  λ(\"x\")\u{2003}\n\"\"\"") == "λ(\"x\")"
+    assert julia_doc("\"  \"") == ""
+    assert julia_doc("\"\"") == ""
+}

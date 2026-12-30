@@ -1,0 +1,60 @@
+namespace engine
+
+priv fn item_r(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if recovery_kind(node, "binary_operator") {
+        let lhs = cpp_child(node, 0)
+        let operator_node = cpp_child(node, 1)
+        let rhs = cpp_child(node, 2)
+        if lhs.id == 0 || operator_node.id == 0 || rhs.id == 0 { return true }
+
+        let op = cpp_text(source, operator_node)
+        if op == "<-" || op == "=" || op == "<<-" {
+            if !recovery_kind(rhs, "function_definition") { return item_r(s, source, rhs) }
+            return r_function(s, source, node, lhs, rhs)
+        }
+    }
+    for i in 0..cpp_count(node).to_u64() {
+        if !item_r(s, source, cpp_child(node, i.to_u32())) { return false }
+    }
+    true
+}
+
+priv fn r_function(s: ItemSink, source: [u8], assignment: TSNode, lhs: TSNode, rhs: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name_node = lhs
+    if recovery_kind(lhs, "namespace_operator") && cpp_count(lhs) > 0 {
+        let last = cpp_child(lhs, cpp_count(lhs) - 1)
+        if last.id != 0 { name_node = last }
+    }
+    let name = cpp_text(source, name_node)
+    let comments = item_doc_lines(source, assignment, "comment", "", "#'", true)
+    let flags: u32 = if comments.is_some() { IT_DOC } else { 0 }
+    let doc = comments ?? ""
+    let params = cpp_field(rhs, "parameters")
+    let signature = if params.id != 0 {
+        flags |= IT_SIGNATURE
+        "function${cpp_text(source, params)}"
+    } else {
+        if !cpp_text(source, rhs).is_empty() { flags |= IT_SIGNATURE }
+        item_first_line(source, rhs)
+    }
+
+    if cpp_count(rhs) == 0 {
+        return item_emit(s, assignment, IT_FUNCTION, flags, name, signature, doc)
+    }
+    if !item_measured(s, source, assignment, IT_FUNCTION, flags, name, signature, doc, rhs, 25) {
+        return false
+    }
+    r_calls(s, source, cpp_field(rhs, "body"))
+}
+
+priv fn r_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_walk(s, node, ["function_definition"], { site, kind =>
+        if kind == "call" {
+            let callee = cpp_child(site, 0)
+            callee.id == 0 || item_call(s, site, cpp_text(source, callee))
+        } else { true }
+    })
+}

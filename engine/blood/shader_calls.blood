@@ -23,13 +23,13 @@ needs { SyntaxWalkTree } {
 pub fn td_call_expressions(cursor: u64, context: u64, emit: u64) -> u32 {
     if cursor == 0 || context == 0 || emit == 0 { return 0 }
     provide { std.Unsafe } {
-        provide { SyntaxWalkTree, ShaderOutput } {
+        provide { SyntaxWalkTree, ItemOutput } {
             let ok = walk_call_sites(cursor, "call_expression", { site, callee =>
                 let call = site
                 let point = SyntaxWalkTree.node_start_point(move call)
                 let start = callee
                 let end = callee
-                ShaderOutput.call(emit, context, point.row, point.column,
+                ItemOutput.call(emit, context, point.row, point.column,
                                   SyntaxWalkTree.node_start(move start),
                                   SyntaxWalkTree.node_end(move end)) == 1
             })
@@ -38,28 +38,22 @@ pub fn td_call_expressions(cursor: u64, context: u64, emit: u64) -> u32 {
     }
 }
 
-priv fn shader_function(s: ShaderSink, source: [u8], node: TSNode, name: str,
+priv fn shader_function(s: ItemSink, source: [u8], node: TSNode, name: str,
                         signature: str, doc: str, dialect: u32, body: TSNode) -> bool
-needs { SyntaxWalkTree, ShaderOutput } {
+needs { SyntaxWalkTree, ItemOutput } {
     let measured = if dialect == 1 { node } else { body }
     if measured.id == 0 {
-        return shader_emit(s, node, SH_FUNCTION, SH_SIGNATURE, name, signature, doc)
+        return item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, name, signature, doc)
     }
-    ShaderOutput.reset(s.cursor, move measured)
-    let metrics = [0u32; 8]
-    let status = walk_complexity(s.cursor, 6, source, s.budget, mut metrics[0..7])
-    if status != 1 && status != 2 { return false }
-    metrics[7] = status
-    let flags = if dialect == 1 { SH_SIGNATURE | SH_COMMENT } else { SH_SIGNATURE }
-    if ShaderOutput.send(s.emit, s.context, SH_FUNCTION, flags, [node],
-                         name, signature, doc, metrics) != 1 { return false }
+    let flags = if dialect == 1 { IT_SIGNATURE | IT_COMMENT } else { IT_SIGNATURE }
+    if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, doc, measured, 6) { return false }
     if body.id == 0 { return true }
 
     let root = body
-    ShaderOutput.reset(s.cursor, move root)
+    ItemOutput.reset(s.cursor, move root)
     let kind = if dialect == 3 { "func_call_statement" } else { "call_expression" }
-    let call_flags = if dialect == 3 { SH_RAW } else { 0u32 }
+    let call_flags = if dialect == 3 { IT_RAW } else { 0u32 }
     walk_call_sites(s.cursor, kind, { site, callee =>
-        shader_emit(s, site, SH_CALL, call_flags, cpp_text(source, callee), "", "")
+        item_emit(s, site, IT_CALL, call_flags, cpp_text(source, callee), "", "")
     })
 }

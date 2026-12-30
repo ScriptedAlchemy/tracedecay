@@ -8,7 +8,7 @@ priv fn wgsl_attributes(source: [u8], node: TSNode) -> str needs { SyntaxWalkTre
         let child = cpp_child(node, index)
         index += 1
         if !recovery_kind(child, "attribute") { continue }
-        let ident = shader_child(child, "ident")
+        let ident = item_child(child, "ident")
         if ident.id == 0 { continue }
         if !doc.is_empty() { doc.push(" ") }
         doc.push("@")
@@ -17,54 +17,54 @@ priv fn wgsl_attributes(source: [u8], node: TSNode) -> str needs { SyntaxWalkTre
     doc
 }
 
-priv fn wgsl_struct(s: ShaderSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ShaderOutput } {
-    let name = shader_name(source, shader_child(node, "ident"))
-    if !shader_emit(s, node, SH_STRUCT, 0, name, "", "") { return false }
+priv fn wgsl_struct(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = item_name(source, item_child(node, "ident"))
+    if !item_emit(s, node, IT_STRUCT, IT_SCOPE, name, "", "") { return false }
 
-    let body = shader_child(node, "struct_body_decl")
+    let body = item_child(node, "struct_body_decl")
     let count = cpp_count(body)
     let index: u32 = 0
     while index < count {
         let member = cpp_child(body, index)
         index += 1
         if !recovery_kind(member, "struct_member") { continue }
-        let ident = shader_child(member, "ident")
+        let ident = item_child(member, "ident")
         if ident.id == 0 { continue }
         let field = cpp_text(source, ident)
         let signature = shader_signature(source, member, .Member)
-        if !shader_emit(s, member, SH_FIELD, SH_MEMBER | SH_SIGNATURE, field, signature, "") {
+        if !item_emit(s, member, IT_FIELD, IT_SIGNATURE, field, signature, "") {
             return false
         }
     }
-    true
+    item_close(s, node)
 }
 
-priv fn shader_wgsl(s: ShaderSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ShaderOutput } {
+priv fn shader_wgsl(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
     let kind = match complexity_child_kind(node) {
         "function_decl" => {
-            let header = shader_child(node, "function_header")
+            let header = item_child(node, "function_header")
             if header.id == 0 { return true }
-            let name = shader_name(source, shader_child(header, "ident"))
+            let name = item_name(source, item_child(header, "ident"))
             let doc = wgsl_attributes(source, node)
             let signature = shader_signature(source, node, .WgslFunction)
-            let body = shader_child(node, "compound_statement")
+            let body = item_child(node, "compound_statement")
             return shader_function(s, source, node, name, signature, doc, 3, body)
         },
         "struct_decl" => return wgsl_struct(s, source, node),
-        "global_variable_decl" => SH_STATIC,
-        "global_constant_decl" => SH_CONST,
-        "type_alias_decl" => SH_ALIAS,
+        "global_variable_decl" => IT_STATIC,
+        "global_constant_decl" => IT_CONST,
+        "type_alias_decl" => IT_ALIAS,
         _ => return true,
     }
-    let ident = if kind == SH_ALIAS {
-        shader_child(node, "ident")
+    let ident = if kind == IT_ALIAS {
+        item_child(node, "ident")
     } else {
-        let variable = shader_descendant(s.cursor, node, "variable_ident_decl")
-        let nested = shader_child(variable, "ident")
-        if kind == SH_CONST && nested.id == 0 { shader_child(node, "ident") } else { nested }
+        let variable = item_descendant(s.cursor, node, "variable_ident_decl")
+        let nested = item_child(variable, "ident")
+        if kind == IT_CONST && nested.id == 0 { item_child(node, "ident") } else { nested }
     }
-    let name = shader_name(source, ident)
-    shader_emit(s, node, kind, SH_SIGNATURE, name, shader_signature(source, node, .Declaration), "")
+    let name = item_name(source, ident)
+    item_emit(s, node, kind, IT_SIGNATURE, name, shader_signature(source, node, .Declaration), "")
 }

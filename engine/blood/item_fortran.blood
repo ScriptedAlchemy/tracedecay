@@ -1,0 +1,114 @@
+namespace engine
+
+priv fn fortran_calls(s: ItemSink, source: [u8], node: TSNode, flags: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_walk(s, node, ["subroutine", "function", "module", "program"], { site, kind =>
+        match kind {
+            "subroutine_call" => {
+                let target = cpp_field(site, "subroutine")
+                target.id == 0 || item_emit(s, site, IT_CALL, flags, cpp_text(source, target), "", "")
+            },
+            "call_expression" => {
+                let target = cpp_named(site, 0)
+                !recovery_kind(target, "identifier") ||
+                    item_emit(s, site, IT_CALL, flags, cpp_text(source, target), "", "")
+            },
+            _ => true,
+        }
+    })
+}
+
+priv fn fortran_children(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(node).to_u64() {
+        if !item_fortran(s, source, cpp_child(node, i.to_u32())) { return false }
+    }
+    true
+}
+
+priv fn fortran_members(s: ItemSink, source: [u8], node: TSNode, statement: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let base = item_child(cpp_field(statement, "base"), "identifier")
+    if base.id != 0 &&
+       !item_emit(s, node, IT_EXTENDS, IT_PARENT, cpp_text(source, base), "", "") {
+        return false
+    }
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        if !recovery_kind(child, "variable_declaration") { continue }
+        let name = item_name(source, cpp_field(child, "declarator"))
+        let signature = item_trim(cpp_text(source, child))
+        if !item_emit(s, child, IT_FIELD, IT_SIGNATURE, name, signature, "") { return false }
+    }
+    item_close(s, node)
+}
+
+priv fn fortran_constant(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let decl = cpp_field(node, "declarator")
+    if !recovery_kind(decl, "init_declarator") { return true }
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        if !recovery_kind(child, "type_qualifier") ||
+           std.text.lower(cpp_text(source, child)) != "parameter" { continue }
+        let name = item_name(source, cpp_field(decl, "left"))
+        let signature = item_trim(cpp_text(source, node))
+        let doc = item_doc_lines(source, node, "comment", "", "!", false)
+        let flags = if doc.is_some() { IT_SIGNATURE | IT_DOC } else { IT_SIGNATURE }
+        return item_emit(s, node, IT_CONST, flags, name, signature, doc ?? "")
+    }
+    true
+}
+
+priv fn item_fortran(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let named = node
+    if !SyntaxWalkTree.node_named(move named) { return true }
+    let tag = complexity_child_kind(node)
+    let kind = match tag {
+        "module" => IT_MODULE,
+        "program" | "subroutine" | "function" => IT_FUNCTION,
+        "derived_type_definition" => IT_STRUCT,
+        "interface" => IT_INTERFACE,
+        "variable_declaration" => return fortran_constant(s, source, node),
+        "use_statement" => {
+            let target = item_child(node, "module_name")
+            let name = if target.id == 0 { "<unknown>" } else { cpp_text(source, target) }
+            return item_emit(s, node, IT_USE, 0, name, "", "")
+        },
+        "internal_procedures" => return fortran_children(s, source, node),
+        _ => return true,
+    }
+
+    let statement = if kind == IT_STRUCT {
+        item_child(node, "derived_type_statement")
+    } else {
+        item_child(node, "${tag}_statement")
+    }
+    let procedure = tag == "function" || tag == "subroutine"
+    let ident = if procedure { cpp_field(statement, "name") }
+                else if kind == IT_STRUCT { item_child(statement, "type_name") }
+                else { item_child(statement, "name") }
+    let name = item_name(source, ident)
+    let signature = item_first_line(source, node)
+    let comments = item_doc_lines(source, node, "comment", "", "!", false)
+    let flags: u32 = if comments.is_some() { IT_DOC } else { 0 }
+    if !signature.is_empty() { flags |= IT_SIGNATURE }
+    let doc = comments ?? ""
+    if kind == IT_INTERFACE {
+        return item_emit(s, node, kind, flags, name, signature, doc)
+    }
+    if !procedure { flags |= IT_SCOPE }
+    if kind == IT_FUNCTION {
+        if !item_measured(s, source, node, kind, flags, name, signature, doc, node, 23) {
+            return false
+        }
+        if procedure { return fortran_calls(s, source, node, IT_RAW) }
+    } else {
+        if !item_emit(s, node, kind, flags, name, signature, doc) { return false }
+        if kind == IT_STRUCT { return fortran_members(s, source, node, statement) }
+    }
+    if !fortran_children(s, source, node) { return false }
+    if tag == "program" && !fortran_calls(s, source, node, IT_RAW | IT_PARENT) { return false }
+    item_close(s, node)
+}

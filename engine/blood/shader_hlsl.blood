@@ -1,14 +1,14 @@
 namespace engine
 
-priv fn shader_hlsl(s: ShaderSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ShaderOutput } {
+priv fn shader_hlsl(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
     let kind = complexity_child_kind(node)
     match kind {
         "function_definition" => {
-            let declarator = shader_descendant(s.cursor, node, "function_declarator")
-            let ident = shader_child(declarator, "identifier")
-            if ident.id == 0 { ident = shader_child(declarator, "qualified_identifier") }
-            let name = shader_name(source, ident)
+            let declarator = item_descendant(s.cursor, node, "function_declarator")
+            let ident = item_child(declarator, "identifier")
+            if ident.id == 0 { ident = item_child(declarator, "qualified_identifier") }
+            let name = item_name(source, ident)
             let signature = shader_signature(source, node, .Function)
             shader_function(s, source, node, name, signature, "", 2, cpp_field(node, "body"))
         },
@@ -17,65 +17,65 @@ needs { SyntaxWalkTree, ShaderOutput } {
         },
         "declaration" => hlsl_declaration(s, source, node),
         "preproc_def" => {
-            let name = shader_name(source, shader_child(node, "identifier"))
+            let name = item_name(source, item_child(node, "identifier"))
             let signature = shader_signature(source, node, .Whole)
-            shader_emit(s, node, SH_CONST, SH_SIGNATURE, name, signature, "")
+            item_emit(s, node, IT_CONST, IT_SIGNATURE, name, signature, "")
         },
         "preproc_include" => shader_include(s, source, node),
         _ => true,
     }
 }
 
-priv fn hlsl_struct(s: ShaderSink, source: [u8], node: TSNode, cbuffer: bool) -> bool
-needs { SyntaxWalkTree, ShaderOutput } {
-    let name = shader_name(source, cpp_field(node, "name"))
-    let flags: u32 = if cbuffer { SH_SIGNATURE } else { 0 }
+priv fn hlsl_struct(s: ItemSink, source: [u8], node: TSNode, cbuffer: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = item_name(source, cpp_field(node, "name"))
+    let flags: u32 = if cbuffer { IT_SIGNATURE } else { 0 }
     let signature = if cbuffer { "cbuffer" } else { "" }
-    if !shader_emit(s, node, SH_STRUCT, flags, name, signature, "") { return false }
+    if !item_emit(s, node, IT_STRUCT, IT_SCOPE | flags, name, signature, "") { return false }
 
     let member_kind = if cbuffer { "declaration" } else { "field_declaration" }
     let body = cpp_field(node, "body")
     for i in 0..cpp_count(body).to_u64() {
         let member = cpp_child(body, i.to_u32())
         if !recovery_kind(member, member_kind) { continue }
-        let ident = shader_descendant(s.cursor, member, "field_identifier")
-        if ident.id == 0 { ident = shader_descendant(s.cursor, member, "identifier") }
-        let field = shader_name(source, ident)
+        let ident = item_descendant(s.cursor, member, "field_identifier")
+        if ident.id == 0 { ident = item_descendant(s.cursor, member, "identifier") }
+        let field = item_name(source, ident)
         let field_signature = shader_signature(source, member, .Declaration)
-        if !shader_emit(s, member, SH_FIELD, SH_MEMBER | SH_SIGNATURE, field, field_signature, "") {
+        if !item_emit(s, member, IT_FIELD, IT_SIGNATURE, field, field_signature, "") {
             return false
         }
     }
-    true
+    item_close(s, node)
 }
 
-priv fn hlsl_declaration(s: ShaderSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ShaderOutput } {
-    if shader_descendant(s.cursor, node, "function_declarator").id != 0 { return true }
-    if shader_child(node, "struct_specifier").id != 0 ||
-       shader_child(node, "cbuffer_specifier").id != 0 {
+priv fn hlsl_declaration(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if item_descendant(s.cursor, node, "function_declarator").id != 0 { return true }
+    if item_child(node, "struct_specifier").id != 0 ||
+       item_child(node, "cbuffer_specifier").id != 0 {
         for i in 0..cpp_count(node).to_u64() {
             if !shader_hlsl(s, source, cpp_child(node, i.to_u32())) { return false }
         }
         return true
     }
 
-    let name = shader_name(source, hlsl_declaration_name(node))
+    let name = item_name(source, hlsl_declaration_name(node))
     let text = cpp_text(source, node)
     let signature = shader_signature(source, node, .Declaration)
     if text.contains("const ") || text.starts_with("static const") {
-        return shader_emit(s, node, SH_CONST, SH_SIGNATURE, name, signature, "")
+        return item_emit(s, node, IT_CONST, IT_SIGNATURE, name, signature, "")
     }
-    shader_emit(s, node, SH_STATIC, SH_PRIVATE | SH_SIGNATURE, name, signature, "")
+    item_emit(s, node, IT_STATIC, IT_PRIVATE | IT_SIGNATURE, name, signature, "")
 }
 
 priv fn hlsl_declaration_name(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
     let declarator = cpp_field(node, "declarator")
     if recovery_kind(declarator, "identifier") { return declarator }
-    let direct = shader_child(declarator, "identifier")
+    let direct = item_child(declarator, "identifier")
     if direct.id != 0 { return direct }
-    let array = shader_child(declarator, "array_declarator")
-    let element = shader_child(array, "identifier")
+    let array = item_child(declarator, "array_declarator")
+    let element = item_child(array, "identifier")
     if element.id != 0 { return element }
-    shader_child(node, "identifier")
+    item_child(node, "identifier")
 }

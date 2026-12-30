@@ -1,0 +1,103 @@
+namespace engine
+
+priv fn item_powershell(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    match complexity_child_kind(node) {
+        "statement_list" => {
+            for i in 0..cpp_count(node).to_u64() {
+                if !item_powershell(s, source, cpp_child(node, i.to_u32())) { return false }
+            }
+            true
+        },
+        "pipeline" => powershell_pipeline(s, source, node),
+        "function_statement" => {
+            let ident = item_child(node, "function_name")
+            let name = if ident.id == 0 { "<anonymous>" } else { cpp_text(source, ident) }
+            let signature = item_first_line(source, node)
+            let doc = powershell_doc(source, node)
+            let flags: u32 = if signature.is_empty() { 0 } else { IT_SIGNATURE }
+            if doc.is_some() { flags |= IT_DOC }
+            if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, doc ?? "", node, 20) {
+                return false
+            }
+            powershell_calls(s, source, node)
+        },
+        _ => true,
+    }
+}
+
+priv fn powershell_pipeline(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let assignment = item_child(node, "assignment_expression")
+    if assignment.id != 0 {
+        let left = item_child(assignment, "left_assignment_expression")
+        let cast_node = item_descendant(s.cursor, left, "cast_expression")
+        let variable = item_descendant(s.cursor, cast_node, "variable")
+        if variable.id == 0 { return true }
+        let text = cpp_text(source, variable)
+        let start: u64 = 0
+        while start < text.len() && text.byte(start) == '$' { start += 1 }
+        return item_emit(s, node, IT_CONST, IT_SIGNATURE, text[start..text.len()].clone(),
+                         item_trim(cpp_text(source, node)), "")
+    }
+
+    let chain = item_child(node, "pipeline_chain")
+    let command = item_child(chain, "command")
+    let name = cpp_field(command, "command_name")
+    if name.id == 0 { return true }
+    let target = if cpp_text(source, name) == "Import-Module" {
+        let elements = cpp_field(command, "command_elements")
+        item_child(elements, "generic_token")
+    } else {
+        if item_child(command, "command_invokation_operator").id == 0 { return true }
+        name
+    }
+    if target.id == 0 { return true }
+    item_emit(s, command, IT_USE, IT_SIGNATURE, cpp_text(source, target),
+              item_trim(cpp_text(source, command)), "")
+}
+
+priv fn powershell_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_walk(s, node, ["function_statement"], { site, kind =>
+        if kind == "command" {
+            let callee = cpp_field(site, "command_name")
+            callee.id == 0 || item_call(s, site, cpp_text(source, callee))
+        } else { true }
+    })
+}
+
+priv fn powershell_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
+    let comments = Vec.new<str>()
+    let prev = item_prev_named(node)
+    while recovery_kind(prev, "comment") {
+        comments.push(powershell_comment(cpp_text(source, prev)))
+        prev = item_prev_named(prev)
+    }
+    if comments.is_empty() { return .None }
+    let doc = ""
+    for i in 0..comments.len() {
+        if i > 0 { doc.push("\n") }
+        doc.push(comments[comments.len() - 1 - i])
+    }
+    .Some(move doc)
+}
+
+priv fn powershell_comment(text: str) -> str {
+    let start: u64 = 0
+    let end = text.len()
+    if text.starts_with("<#") {
+        while text[start..end].starts_with("<#") { start += 2 }
+        while text[start..end].ends_with("#>") { end -= 2 }
+    } else {
+        while start < end && text.byte(start) == '#' { start += 1 }
+    }
+    item_trim(text[start..end])
+}
+
+test "PowerShell documentation preserves internal lines and strips repeated delimiters" {
+    assert powershell_comment("<#<#\n.SYNOPSIS\n    Logs a message.\n#>#>") == ".SYNOPSIS\n    Logs a message."
+    assert powershell_comment("###\u{2003}Résumé #>") == "Résumé #>"
+    assert powershell_comment("<##>") == ""
+    assert powershell_comment("<#>") == ">"
+}

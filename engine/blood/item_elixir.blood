@@ -1,0 +1,123 @@
+namespace engine
+
+@derive(Copy, Eq)
+priv enum ElixirForm { Module, Function, PrivateFunction, Macro, Struct, Use, Other }
+
+priv fn elixir_form(head: str) -> ElixirForm {
+    match head {
+        "defmodule" => .Module,
+        "def" => .Function,
+        "defp" => .PrivateFunction,
+        "defmacro" | "defmacrop" => .Macro,
+        "defstruct" => .Struct,
+        "import" | "require" | "use" | "alias" => .Use,
+        _ => .Other,
+    }
+}
+
+priv fn elixir_head(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let target = cpp_field(node, "target")
+    if target.id != 0 { return target }
+    item_child(node, "identifier")
+}
+
+priv fn elixir_argument(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        match complexity_child_kind(child) {
+            "arguments" => {
+                let argument = cpp_named(child, 0)
+                if argument.id != 0 { return cpp_text(source, argument) }
+            },
+            "call" => {
+                let head = elixir_head(child)
+                if head.id != 0 { return cpp_text(source, head) }
+            },
+            "alias" | "identifier" => {
+                let name = cpp_text(source, child)
+                if elixir_form(name) == .Other { return name }
+            },
+            _ => (),
+        }
+    }
+    "?"
+}
+
+priv fn elixir_body(node: TSNode) -> Option<TSNode> needs { SyntaxWalkTree } {
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        match complexity_child_kind(child) {
+            "do_block" | "body" => return .Some(child),
+            _ => (),
+        }
+    }
+    .None
+}
+
+priv fn elixir_call_reference(name: str) -> bool {
+    match elixir_form(name) {
+        .Module | .Function | .PrivateFunction | .Macro => false,
+        .Struct | .Use | .Other => true,
+    }
+}
+
+priv fn elixir_function(s: ItemSink, source: [u8], node: TSNode, flags: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let previous = item_prev_named(node)
+    let doc = if recovery_kind(previous, "call") && cpp_text(source, elixir_head(previous)) == "@doc" {
+        cpp_text(source, previous)
+    } else { "" }
+    if !item_emit(s, node, IT_FUNCTION, flags, elixir_argument(source, node),
+                  item_first_line(source, node), doc) { return false }
+    let .Some(body) = elixir_body(node) else { return true }
+    item_walk(s, body, [], { site, kind =>
+        if kind == "call" {
+            let head = elixir_head(site)
+            let name = cpp_text(source, head)
+            head.id == 0 || !elixir_call_reference(name) || item_call(s, site, name)
+        } else { true }
+    })
+}
+
+priv fn elixir_children(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(node).to_u64() {
+        if !item_elixir(s, source, cpp_child(node, i.to_u32())) { return false }
+    }
+    true
+}
+
+priv fn item_elixir(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if !recovery_kind(node, "call") { return elixir_children(s, source, node) }
+    let form = elixir_form(cpp_text(source, elixir_head(node)))
+    match form {
+        .Module => {
+            if !item_emit(s, node, IT_MODULE, IT_SCOPE, elixir_argument(source, node), "", "") {
+                return false
+            }
+            if elixir_body(node) is .Some(body) {
+                if !elixir_children(s, source, body) { return false }
+            }
+            item_close(s, node)
+        },
+        .Function => elixir_function(s, source, node, IT_SIGNATURE),
+        .PrivateFunction => elixir_function(s, source, node, IT_SIGNATURE | IT_PRIVATE),
+        .Macro => item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, elixir_argument(source, node),
+                            item_first_line(source, node), ""),
+        .Struct => item_emit(s, node, IT_CLASS, IT_SIGNATURE | IT_OWNER_NAME, "?",
+                             item_first_line(source, node), ""),
+        .Use => item_qualified(s, node, IT_USE, IT_PRIVATE | IT_FILE | IT_SIGNATURE,
+                               elixir_argument(source, node), item_trim(cpp_text(source, node)), "", "use"),
+        .Other => elixir_children(s, source, node),
+    }
+}
+
+test "Elixir function bodies retain directives as calls and exclude definitions" {
+    for head in ["def", "defp", "defmodule", "defmacro", "defmacrop"] {
+        assert !elixir_call_reference(head)
+    }
+    for head in ["defstruct", "alias", "use", "require", "import", "Enum.map", "define"] {
+        assert elixir_call_reference(head)
+    }
+}

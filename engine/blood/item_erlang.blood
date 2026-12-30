@@ -1,0 +1,97 @@
+namespace engine
+
+priv fn erlang_attribute_atom(text: str) -> bool {
+    match text {
+        "module" | "type" | "opaque" | "spec" | "callback" => false,
+        _ => true,
+    }
+}
+
+priv fn erlang_attribute(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        if recovery_kind(child, "atom") {
+            let text = cpp_text(source, child)
+            if erlang_attribute_atom(text) { return .Some(move text) }
+        }
+    }
+    .None
+}
+
+priv fn erlang_arity(clause: TSNode) -> u32 needs { SyntaxWalkTree } {
+    let args = cpp_field(clause, "args")
+    if args.id != 0 { return cpp_named_count(args) }
+    for i in 0..cpp_count(clause).to_u64() {
+        let child = cpp_child(clause, i.to_u32())
+        match complexity_child_kind(child) {
+            "clause_args" | "argument_list" | "pat_argument_list" => return cpp_named_count(child),
+            _ => (),
+        }
+    }
+    0
+}
+
+priv fn erlang_function(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let first = item_child(node, "function_clause")
+    if first.id == 0 { return true }
+    let atom = cpp_field(first, "name")
+    if atom.id == 0 { atom = item_child(first, "atom") }
+    let name = if atom.id == 0 { "<anonymous>" } else { cpp_text(source, atom) }
+    let arity = erlang_arity(first)
+    let flags = if cpp_start(node) == cpp_end(node) { 0u32 } else { IT_SIGNATURE }
+    if !item_emit(s, node, IT_FUNCTION, flags, "$name/$arity", item_first_line(source, node), "") {
+        return false
+    }
+    for i in 0..cpp_count(node).to_u64() {
+        let clause = cpp_child(node, i.to_u32())
+        if !recovery_kind(clause, "function_clause") { continue }
+        let body = cpp_field(clause, "body")
+        if body.id == 0 { continue }
+        let ok = item_walk(s, body, [], { site, kind =>
+            if kind == "call" {
+                let callee = cpp_field(site, "function")
+                callee.id == 0 || item_call(s, site, cpp_text(source, callee))
+            } else { true }
+        })
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn item_erlang(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    match complexity_child_kind(node) {
+        "fun_decl" => erlang_function(s, source, node),
+        "module_attribute" => {
+            let text = cpp_text(source, node)
+            if !text.starts_with("-module") { return true }
+            item_qualified(s, node, IT_MODULE, IT_FILE | IT_SIGNATURE,
+                           erlang_attribute(source, node) ?? "?", item_trim(text), "", "module")
+        },
+        "type_alias" | "opaque" => {
+            let flags = if cpp_start(node) == cpp_end(node) { IT_FILE } else { IT_FILE | IT_SIGNATURE }
+            item_qualified(s, node, IT_CLASS, flags, erlang_attribute(source, node) ?? "?",
+                           item_first_line(source, node), "", "type")
+        },
+        "spec" => {
+            let .Some(name) = erlang_attribute(source, node) else { return true }
+            item_emit(s, node, IT_CALL, IT_RAW | IT_PARENT | IT_ZERO_COLUMNS, name, "", "")
+        },
+        _ => {
+            for i in 0..cpp_count(node).to_u64() {
+                if !item_erlang(s, source, cpp_child(node, i.to_u32())) { return false }
+            }
+            true
+        },
+    }
+}
+
+test "Erlang attribute names skip only exact unquoted keywords" {
+    for name in ["module", "type", "opaque", "spec", "callback"] {
+        assert !erlang_attribute_atom(name)
+    }
+    for name in ["'module'", "types", "spec_helper", "module_info", "export"] {
+        assert erlang_attribute_atom(name)
+    }
+}

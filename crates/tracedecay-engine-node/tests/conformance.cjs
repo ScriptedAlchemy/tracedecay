@@ -1232,6 +1232,34 @@ test('retained nested symbol spans follow Unicode whitespace edits', async t => 
   }
 });
 
+test('retained Zig edits keep method callers separate from file callers', async t => {
+  const engine = new CodeEngine('fixture.zig', 'checkout');
+  const cold = new CodeEngine('fixture.zig', 'checkout');
+  t.after(() => { engine.close(); cold.close(); });
+  const path = 'mixed.zig';
+  const source = [
+    'fn pick() u32 { return 1; }',
+    'fn other() u32 { return 2; }',
+    'pub const Point = struct {',
+    '  x: u32,',
+    '  pub fn val() u32 { return pick(); }',
+    '};',
+    'fn run() u32 { return pick(); }',
+    '',
+  ].join('\n');
+  await engine.index([{ path, source }]);
+  const top = { path, name: 'run', line: 7 };
+  const method = { path, name: 'val', line: 5 };
+  assert.deepEqual((await engine.impact(path, 'pick')).callers, [top, method]);
+
+  const edit = { path, source: source.replace('return pick();', 'return other();') };
+  await engine.indexRetained([edit], []);
+  assert.deepEqual((await engine.impact(path, 'pick')).callers, [top]);
+  assert.deepEqual((await engine.impact(path, 'other')).callers, [method]);
+  await cold.index([edit]);
+  assert.deepEqual(await engine.facts(true), await cold.facts(true));
+});
+
 test('retained shader edits rebind callers and match a fresh index', async t => {
   const engine = new CodeEngine('fixture.shaders', 'fixture.worktree');
   const cold = new CodeEngine('fixture.shaders', 'fixture.worktree');

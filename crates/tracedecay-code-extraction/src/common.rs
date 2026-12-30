@@ -179,16 +179,16 @@ impl<'s, L> ExtractionState<'s, L> {
         );
     }
 
-    fn push_reference_at(
+    pub(crate) fn push_reference_at(
         &mut self,
-        from_node_id: &str,
+        from_node_id: impl Into<String>,
         name: impl Into<String>,
         kind: EdgeKind,
         line: u32,
         column: u32,
     ) {
         self.unresolved_refs.push(UnresolvedRef {
-            from_node_id: from_node_id.to_string(),
+            from_node_id: from_node_id.into(),
             reference_name: name.into(),
             reference_kind: kind,
             line,

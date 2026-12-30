@@ -1,0 +1,89 @@
+namespace engine
+
+priv fn fsharp_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_walk(s, node, ["function_or_value_defn", "type_definition"], { site, kind =>
+        if kind == "application_expression" {
+            let callee = cpp_child(site, 0)
+            callee.id == 0 || item_call(s, site, cpp_text(source, callee))
+        } else { true }
+    })
+}
+
+priv fn fsharp_binding(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(node).to_u64() {
+        let left = cpp_child(node, i.to_u32())
+        let kind = complexity_child_kind(left)
+        if kind != "function_declaration_left" && kind != "value_declaration_left" { continue }
+        let ident = item_child(left, "identifier")
+        if ident.id == 0 { ident = item_child(left, "operator_name") }
+        if ident.id == 0 { return true }
+
+        let name = cpp_text(source, ident)
+        let signature = item_first_line(source, node)
+        let comments = item_doc_lines(source, node, "xml_doc", "line_comment", "///", true)
+        let flags: u32 = if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
+        if comments.is_some() { flags |= IT_DOC }
+        let doc = comments ?? ""
+        if cpp_named_count(item_child(node, "function_declaration_left")) > 1 {
+            if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, doc, node, 28) {
+                return false
+            }
+        } else if !item_emit(s, node, IT_CONST, flags, name, signature, doc) {
+            return false
+        }
+        return fsharp_calls(s, source, node)
+    }
+    true
+}
+
+priv fn fsharp_open_name(text: str) -> str {
+    let start: u64 = 0
+    while token_starts(text, start, text.len(), "open") { start += 4 }
+    item_trim(text[start..text.len()])
+}
+
+priv fn fsharp_children(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(node).to_u64() {
+        if !item_fsharp(s, source, cpp_child(node, i.to_u32())) { return false }
+    }
+    true
+}
+
+priv fn item_fsharp(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let kind = complexity_child_kind(node)
+    match kind {
+        "function_or_value_defn" => fsharp_binding(s, source, node),
+        "type_definition" => {
+            let ident = item_child(node, "type_name")
+            if ident.id == 0 { ident = item_child(node, "identifier") }
+            if ident.id == 0 { return true }
+            let flags: u32 = if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
+            item_emit(s, node, IT_CLASS, flags, cpp_text(source, ident), item_first_line(source, node), "")
+        },
+        "module_defn" | "named_module" | "namespace" => {
+            let ident = item_child(node, "long_identifier")
+            if ident.id == 0 { ident = item_child(node, "identifier") }
+            if ident.id == 0 && kind != "namespace" { return true }
+            let name = if ident.id == 0 { "?" } else { cpp_text(source, ident) }
+            let flags = if kind == "namespace" { IT_SCOPE | IT_FILE | IT_ZERO_COLUMNS } else { IT_SCOPE }
+            if !item_emit(s, node, IT_MODULE, flags, name, "", "") { return false }
+            if !fsharp_children(s, source, node) { return false }
+            item_close(s, node)
+        },
+        "open_decl" => {
+            let text = cpp_text(source, node)
+            item_qualified(s, node, IT_USE, IT_FILE | IT_PRIVATE | IT_SIGNATURE,
+                           fsharp_open_name(text), item_trim(text), "", "open")
+        },
+        _ => fsharp_children(s, source, node),
+    }
+}
+
+test "F# open names strip consecutive leading keywords before trimming" {
+    assert fsharp_open_name("openopen\u{2003}System.IO ") == "System.IO"
+    assert fsharp_open_name("open open.Helpers") == "open.Helpers"
+}
