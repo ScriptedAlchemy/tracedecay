@@ -24,12 +24,6 @@ static napi_valuetype type(napi_env env, napi_value value) {
   return tag;
 }
 
-static const char *name(napi_env env, napi_value v) {
-  static const char *names[] = {"Undefined", "Null",   "Boolean",  "Number",   "String",
-                                "Symbol",    "Object", "Function", "External", "BigInt"};
-  return names[type(env, v)];
-}
-
 static bool present(napi_env env, napi_value value) { return type(env, value) > napi_null; }
 
 static bool get(napi_env env, napi_value obj, const char *key, bool optional, napi_value *out) {
@@ -54,7 +48,7 @@ static bool text(napi_env env, napi_value v, Text *out, const char *field) {
     } else if (kind == napi_object)
       strcpy(detail, " {}");
     snprintf(message, sizeof message, "Failed to convert JavaScript value `%s%s` into rust type `String`",
-             name(env, v), detail);
+             td_type_name(env, v), detail);
     return fail(env, "StringExpected", message, field);
   }
   out->ptr = malloc(n + 1);
@@ -64,8 +58,8 @@ static bool text(napi_env env, napi_value v, Text *out, const char *field) {
 
 static bool numeric(napi_env env, napi_value v, const char *kind, const char *field) {
   char message[128];
-  snprintf(message, sizeof message, "Failed to convert napi value %s into rust type `%s`", name(env, v),
-           kind);
+  snprintf(message, sizeof message, "Failed to convert napi value %s into rust type `%s`",
+           td_type_name(env, v), kind);
   return fail(env, "NumberExpected", message, field);
 }
 

@@ -19,34 +19,25 @@ needs { SyntaxWalkTree } {
 
 priv fn cobol_storage(s: ItemSink, source: [u8], section: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let children = item_children(s, section)
-    for i in 0..children.len() {
-        let entry = children[i]
+    for entry in item_children(s, section) {
         if !recovery_kind(entry, "data_description") { continue }
         let level = item_find_child(s, entry, ["level_number"])
-        if item_trim(cpp_text(source, level)) != "01" { continue }
+        if item_text(source, level) != "01" { continue }
         let name = item_find_child(s, entry, ["entry_name"])
         if name.id == 0 { continue }
         let value = item_find_child(s, entry, ["value_clause"])
         let kind = if value.id != 0 { IT_CONST } else { IT_FIELD }
-        let flags = IT_SIGNATURE
-        if !item_emit(s, entry, kind, flags, cpp_text(source, name),
-                      item_trim(cpp_text(source, entry)), "") { return false }
+        if !item_emit(s, entry, kind, IT_SIGNATURE, cpp_text(source, name),
+                      item_text(source, entry), "") { return false }
     }
     true
 }
 
 priv fn cobol_calls(s: ItemSink, source: [u8], body: [TSNode]) -> bool
 needs { SyntaxWalkTree } {
-    let pending = Vec.new<TSNode>()
-    let index: u64 = 0
-    while index < body.len() || !pending.is_empty() {
-        let site = if pending.is_empty() {
-            index += 1
-            body[index - 1]
-        } else {
-            pending.pop() catch { std.NotFound { .. } => return false, }
-        }
+    let pending: Vec<TSNode> = []
+    for i in 0..body.len() { pending.push(body[body.len() - 1 - i]) }
+    while pending.try_pop() is .Some(site) {
         match complexity_child_kind(site) {
             "perform_statement_call_proc" => {
                 let procedure = cpp_field(site, "procedure")
@@ -56,19 +47,14 @@ needs { SyntaxWalkTree } {
                 if word.id != 0 && !item_call(s, site, cpp_text(source, word)) { return false }
             },
             "call_statement" => {
-                let children = item_children(s, site)
-                for i in 0..children.len() {
-                    if !recovery_kind(children[i], "string") { continue }
-                    let text = cpp_text(source, children[i])
+                for child in item_children(s, site) {
+                    if !recovery_kind(child, "string") { continue }
+                    let text = cpp_text(source, child)
                     let name = std.text.trim_matches(std.text.trim_matches(text, "\""), "'")
                     if !name.is_empty() && !item_call(s, site, name) { return false }
                 }
             },
-            _ => {
-                if cpp_count(site) == 0 { continue }
-                let children = item_children(s, site)
-                for i in 0..children.len() { pending.push(children[children.len() - 1 - i]) }
-            },
+            _ => pending.append_copy(item_stacked(s, site)),
         }
     }
     true
@@ -83,15 +69,13 @@ needs { SyntaxWalkTree } {
             start += 1
             continue
         }
-        let signature = item_trim(cpp_text(source, header))
-        let length = signature.len()
-        while length > 0 && signature.byte(length - 1) == '.' { length -= 1 }
-        let flags = IT_SIGNATURE | IT_END_BODY
+        let signature = item_text(source, header)
+        let length = signature.rskip_bytes(signature.len()) { byte => byte == '.' }
         let next = start + 1
         while next < children.len() && !recovery_kind(children[next], "paragraph_header") { next += 1 }
         let end = if recovery_kind(children[next - 1], "comment") { next - 1 } else { next }
-        if item_send(s, IT_FUNCTION, flags, 0, [header, children[end - 1]],
-                           signature[0..length], signature, "", "", []) != 1 { return false }
+        if !item_spanned(s, header, children[end - 1], IT_FUNCTION, IT_SIGNATURE | IT_END_BODY,
+                         signature[0..length], signature, "") { return false }
         if !cobol_calls(s, source, children[start + 1..end]) { return false }
         start = next
     }
@@ -101,18 +85,15 @@ needs { SyntaxWalkTree } {
 priv fn item_cobol(s: ItemSink, source: [u8], node: TSNode, mut modules: u64) -> bool
 needs { SyntaxWalkTree } {
     if !recovery_kind(node, "program_definition") { return true }
-    let divisions = item_children(s, node)
-    for i in 0..divisions.len() {
-        let division = divisions[i]
+    for division in item_children(s, node) {
         match complexity_child_kind(division) {
             "identification_division" => {
                 if !cobol_program(s, source, division, mut modules) { return false }
             },
             "data_division" => {
-                let sections = item_children(s, division)
-                for j in 0..sections.len() {
-                    if recovery_kind(sections[j], "working_storage_section") &&
-                       !cobol_storage(s, source, sections[j]) { return false }
+                for section in item_children(s, division) {
+                    if recovery_kind(section, "working_storage_section") &&
+                       !cobol_storage(s, source, section) { return false }
                 }
             },
             "procedure_division" => {

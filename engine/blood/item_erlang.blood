@@ -7,28 +7,15 @@ priv fn erlang_attribute_atom(text: str) -> bool {
     }
 }
 
-priv fn erlang_attribute(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
+priv fn erlang_attribute(s: ItemSink, source: [u8], node: TSNode) -> Option<str>
+needs { SyntaxWalkTree } {
+    for child in item_children(s, node) {
         if recovery_kind(child, "atom") {
             let text = cpp_text(source, child)
             if erlang_attribute_atom(text) { return .Some(move text) }
         }
     }
     .None
-}
-
-priv fn erlang_arity(clause: TSNode) -> u32 needs { SyntaxWalkTree } {
-    let args = cpp_field(clause, "args")
-    if args.id != 0 { return cpp_named_count(args) }
-    for i in 0..cpp_count(clause).to_u64() {
-        let child = cpp_child(clause, i.to_u32())
-        match complexity_child_kind(child) {
-            "clause_args" | "argument_list" | "pat_argument_list" => return cpp_named_count(child),
-            _ => (),
-        }
-    }
-    0
 }
 
 priv fn erlang_function(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -38,23 +25,15 @@ needs { SyntaxWalkTree } {
     let atom = cpp_field(first, "name")
     if atom.id == 0 { atom = item_child(first, "atom") }
     let name = if atom.id == 0 { "<anonymous>" } else { cpp_text(source, atom) }
-    let arity = erlang_arity(first)
-    let flags = if cpp_start(node) == cpp_end(node) { 0u32 } else { IT_SIGNATURE }
-    if !item_emit(s, node, IT_FUNCTION, flags, "$name/$arity", item_first_line(source, node), "") {
-        return false
-    }
-    for i in 0..cpp_count(node).to_u64() {
-        let clause = cpp_child(node, i.to_u32())
-        if !recovery_kind(clause, "function_clause") { continue }
-        let body = cpp_field(clause, "body")
-        if body.id == 0 { continue }
-        let ok = item_walk(s, body, [], { site, kind =>
-            if kind == "call" {
-                let callee = cpp_field(site, "function")
-                callee.id == 0 || item_call(s, site, cpp_text(source, callee))
-            } else { true }
-        })
-        if !ok { return false }
+    let args = cpp_field(first, "args")
+    if args.id == 0 { args = item_find_child(s, first, ["clause_args", "argument_list", "pat_argument_list"]) }
+    if !item_emit(s, node, IT_FUNCTION, item_spelled(node), "$name/${cpp_named_count(args)}",
+                  item_first_line(source, node), "") { return false }
+    for clause in item_children(s, node) {
+        if recovery_kind(clause, "function_clause") &&
+           !item_calls(s, source, cpp_field(clause, "body"), [], "call", { site => cpp_field(site, "function") }) {
+            return false
+        }
     }
     true
 }
@@ -67,23 +46,16 @@ needs { SyntaxWalkTree } {
             let text = cpp_text(source, node)
             if !text.starts_with("-module") { return true }
             item_qualified(s, node, IT_MODULE, IT_FILE | IT_SIGNATURE,
-                           erlang_attribute(source, node) ?? "?", item_trim(text), "", "module")
+                           erlang_attribute(s, source, node) ?? "?", item_trim(text), "", "module")
         },
-        "type_alias" | "opaque" => {
-            let flags = if cpp_start(node) == cpp_end(node) { IT_FILE } else { IT_FILE | IT_SIGNATURE }
-            item_qualified(s, node, IT_CLASS, flags, erlang_attribute(source, node) ?? "?",
-                           item_first_line(source, node), "", "type")
-        },
+        "type_alias" | "opaque" =>
+            item_qualified(s, node, IT_CLASS, IT_FILE | item_spelled(node), erlang_attribute(s, source, node) ?? "?",
+                           item_first_line(source, node), "", "type"),
         "spec" => {
-            let .Some(name) = erlang_attribute(source, node) else { return true }
+            let .Some(name) = erlang_attribute(s, source, node) else { return true }
             item_emit(s, node, IT_CALL, IT_RAW | IT_PARENT | IT_ZERO_COLUMNS, name, "", "")
         },
-        _ => {
-            for i in 0..cpp_count(node).to_u64() {
-                if !item_erlang(s, source, cpp_child(node, i.to_u32())) { return false }
-            }
-            true
-        },
+        _ => item_each_child(node) { child => item_erlang(s, source, child) },
     }
 }
 

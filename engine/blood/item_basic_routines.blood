@@ -33,8 +33,7 @@ needs { SyntaxWalkTree } {
     let name = basic_routine_name(lines[routine.first].comment)
     let signature = "GOSUB ${lines[routine.body].number}"
     let flags = IT_END_BODY | IT_SIGNATURE | IT_SCOPE
-    if item_send(s, IT_FUNCTION, flags, 0, [first, last],
-                       name, signature, "", "", []) != 1 { return false }
+    if !item_spanned(s, first, last, IT_FUNCTION, flags, name, signature, "") { return false }
     for i in routine.body..routine.end {
         if !basic_calls(s, source, lines[i].node) { return false }
     }

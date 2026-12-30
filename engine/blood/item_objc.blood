@@ -1,35 +1,12 @@
 namespace engine
 
-priv fn objc_path_delimiter(byte: u8) -> bool {
-    byte == '"' || byte == '<' || byte == '>'
-}
-
-priv fn objc_include_path(text: str) -> str {
-    let start: u64 = 0
-    let end = text.len()
-    while start < end && objc_path_delimiter(text.byte(start)) { start += 1 }
-    while end > start && objc_path_delimiter(text.byte(end - 1)) { end -= 1 }
-    text[start..end].clone()
-}
-
-priv fn objc_enum_name(source: [u8], spec: TSNode) -> str needs { SyntaxWalkTree } {
-    for i in 0..cpp_count(spec).to_u64() {
-        let child = cpp_child(spec, i.to_u32())
+priv fn objc_enum_name(s: ItemSink, source: [u8], spec: TSNode) -> str needs { SyntaxWalkTree } {
+    for child in item_children(s, spec) {
         if !recovery_kind(child, "ERROR") { continue }
         let ident = item_child(child, "identifier")
         if ident.id != 0 { return cpp_text(source, ident) }
     }
     "<anonymous>"
-}
-
-priv fn objc_variant(s: ItemSink, source: [u8]) -> bool needs { SyntaxWalkTree } {
-    let child = SyntaxWalkTree.current_node(s.cursor)
-    if !recovery_kind(child, "type_identifier") { return true }
-    let .Some(field) = SyntaxWalkTree.current_field_name(s.cursor) else { return true }
-    let role = field.to_str() catch { std.Malformed { .. } => return false, }
-    if role != "declarator" { return true }
-    let name = cpp_text(source, child)
-    item_emit(s, child, IT_VARIANT, IT_SIGNATURE, name, item_trim(name), "")
 }
 
 priv fn objc_enum(s: ItemSink, source: [u8], node: TSNode, spec: TSNode) -> bool
@@ -44,13 +21,15 @@ needs { SyntaxWalkTree } {
         flags |= IT_SIGNATURE
         item_trim_bytes(source[start..stop])
     } else { "" }
-    if !item_emit(s, node, IT_ENUM, flags, objc_enum_name(source, spec), signature, "") { return false }
+    if !item_emit(s, node, IT_ENUM, flags, objc_enum_name(s, source, spec), signature, "") { return false }
 
-    let root = node
-    SyntaxWalkTree.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, node)
     if SyntaxWalkTree.first_child(s.cursor) {
         loop {
-            if !objc_variant(s, source) { return false }
+            let child = SyntaxWalkTree.current_node(s.cursor)
+            if recovery_kind(child, "type_identifier") && item_on_field(s.cursor, "declarator") &&
+               !item_emit(s, child, IT_VARIANT, IT_SIGNATURE, cpp_text(source, child),
+                          item_text(source, child), "") { return false }
             if !SyntaxWalkTree.next_sibling(s.cursor) { break }
         }
     }
@@ -63,15 +42,9 @@ needs { SyntaxWalkTree } {
     let name = cpp_text(source, item_child(spec, "identifier"))
     if name == "NS_ENUM" || name == "NS_OPTIONS" { return objc_enum(s, source, node, spec) }
 
-    let index = cpp_count(node)
     let alias = "<anonymous>"
-    while index > 0 {
-        index -= 1
-        let child = cpp_child(node, index)
-        if recovery_kind(child, "type_identifier") {
-            alias = cpp_text(source, child)
-            break
-        }
+    for child in item_children(s, node) {
+        if recovery_kind(child, "type_identifier") { alias = cpp_text(source, child) }
     }
     item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE, alias,
               shader_signature(source, node, .Declaration), "")
@@ -95,14 +68,10 @@ needs { SyntaxWalkTree } {
     let signature = if body.id != 0 {
         item_trim_bytes(source[cpp_start(node)..cpp_start(body)])
     } else { shader_signature(source, node, .Function) }
-    let flags = IT_SIGNATURE
-    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
+    if !item_emit(s, node, kind, IT_SIGNATURE, name, signature, "") { return false }
     item_walk(s, compound, [], { site, tag =>
         match tag {
-            "call_expression" => {
-                let callee = cpp_named(site, 0)
-                callee.id == 0 || item_call(s, site, cpp_text(source, callee))
-            },
+            "call_expression" => item_call_node(s, source, site, cpp_named(site, 0)),
             "message_expression" => objc_message(s, source, site),
             _ => true,
         }
@@ -119,8 +88,7 @@ needs { SyntaxWalkTree } {
     }
     let list = if kind == IT_CLASS { item_child(node, "parameterized_arguments") }
                else { item_child(node, "protocol_reference_list") }
-    for i in 0..cpp_count(list).to_u64() {
-        let child = cpp_child(list, i.to_u32())
+    for child in item_children(s, list) {
         let ident = child
         if kind == IT_CLASS {
             if !recovery_kind(child, "type_name") { continue }
@@ -149,8 +117,7 @@ needs { SyntaxWalkTree } {
     if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE,
                   name, item_first_line(source, node), "") { return false }
     if kind != IT_IMPL && !objc_conformance(s, source, node, kind) { return false }
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
+    for child in item_children(s, node) {
         match complexity_child_kind(child) {
             "property_declaration" if kind == IT_CLASS => {
                 if !objc_property(s, source, child) { return false }
@@ -179,12 +146,12 @@ needs { SyntaxWalkTree } {
         "preproc_include" => {
             let path = item_child(node, "string_literal")
             if path.id == 0 { path = item_child(node, "system_lib_string") }
-            let name = if path.id == 0 { "<unknown>" } else { objc_include_path(cpp_text(source, path)) }
-            item_emit(s, node, IT_INCLUDE_DECL, IT_SIGNATURE, name, item_trim(cpp_text(source, node)), "")
+            let name = if path.id == 0 { "<unknown>" } else { std.text.trim_matches(cpp_text(source, path), "\"<>") }
+            item_emit(s, node, IT_INCLUDE_DECL, IT_SIGNATURE, name, item_text(source, node), "")
         },
         "preproc_def" => {
             let name = item_name(source, item_child(node, "identifier"))
-            item_emit(s, node, IT_PREPROCESSOR_DEF, IT_SIGNATURE, name, item_trim(cpp_text(source, node)), "")
+            item_emit(s, node, IT_PREPROCESSOR_DEF, IT_SIGNATURE, name, item_text(source, node), "")
         },
         "type_definition" => objc_typedef(s, source, node),
         "protocol_declaration" => objc_container(s, source, node, IT_INTERFACE),
@@ -200,11 +167,4 @@ needs { SyntaxWalkTree } {
         },
         _ => true,
     }
-}
-
-test "Objective-C include names strip repeated delimiters and retain interior text" {
-    assert objc_include_path("<Foundation/Foundation.h>") == "Foundation/Foundation.h"
-    assert objc_include_path("\" Café/Δ.h \"") == " Café/Δ.h "
-    assert objc_include_path("<<\"A<B>.h\">>") == "A<B>.h"
-    assert objc_include_path("\"\"") == ""
 }

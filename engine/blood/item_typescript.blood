@@ -12,6 +12,24 @@ priv struct TsState {
     scan: TsScan
 }
 
+priv fn ts_state(root: TSNode, move basename: str, calls: bool) -> TsState {
+    TsState {
+        calls, exported: false, depth: 0, basename,
+        receivers: TsLookup {
+            root, indexed: false, visits: 0,
+            bindings: Map.new<TsScopedName, TsResolution>(),
+            hoisted: Set.new<TsScopedName>(),
+            parameters: Set.new<TsScopedName>(),
+            local_requires: Map.new<str, Map<u64, Option<TsRequiredExport>>>(),
+        },
+        imported: Set.new<str>(), effects: Set.new<str>(), values: Set.new<str>(),
+        scan: TsScan {
+            calls: Vec.new<TsCallSite>(), bound: Vec.new<TsCallSite>(), values: Vec.new<TsCallSite>(),
+            limits: Map.new<u32, Map<str, TsShadowLimit>>(),
+        },
+    }
+}
+
 priv fn ts_clean(name: str) -> str {
     let cleaned = item_trim(name)
     if cleaned.is_empty() { "<anonymous>" } else { cleaned }
@@ -27,81 +45,47 @@ priv fn ts_has(s: ItemSink, node: TSNode, kind: str) -> bool needs { SyntaxWalkT
 
 // A declaration's output index stays valid across recursive visits. Zero belongs
 // to the file root and cannot identify a TypeScript call owner.
-priv fn ts_decl(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,
-                signature: str, doc: str, measured: Option<TSNode>, mut ctx: TsState) -> u32
+priv fn ts_decl(s: ItemSink, kind: u32, flags: u32, sites: [TSNode], name: str, signature: str, mut ctx: TsState) -> u32
 needs { SyntaxWalkTree } {
-    if node.id == 0 { return 0 }
     if ctx.depth == 0 && (kind == IT_FUNCTION || kind == IT_ARROW_FUNCTION) {
         let _ = ctx.values.insert(name.clone())
     }
-    if flags & IT_END_BODY != 0 && measured is .Some(body) {
-        return item_send(s, kind, flags, 0, [node, body], name, signature, doc, "", [])
-    }
-    if flags & IT_ANNOTATED != 0 {
-        return item_send(s, kind, flags, 0, [node, item_after_annotations(s, node)],
-                               name, signature, doc, "", [])
-    }
-    item_send(s, kind, flags, 0, [node], name, signature, doc, "", [])
+    item_send(s, kind, flags, 0, sites, name, signature, "", "", [])
 }
 
 priv fn ts_open(s: ItemSink, node: TSNode, owner: u32, mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
-    if owner == 0 || item_send(s, IT_OPEN, 0, owner, [node], "", "", "", "", []) != 1 {
-        return false
-    }
     ctx.depth += 1
-    true
+    ts_ref(s, node, owner, IT_OPEN, "", "")
 }
 
 priv fn ts_close(s: ItemSink, node: TSNode, mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
-    if ctx.depth == 0 || !item_close(s, node) { return false }
     ctx.depth -= 1
-    true
+    item_close(s, node)
 }
 
-priv fn ts_ref(s: ItemSink, site: TSNode, owner: u32, kind: u32, name: str, signature: str) -> bool
-needs { SyntaxWalkTree } {
-    owner != 0 && item_send(s, kind, 0, owner, [site], name, signature, "", "", []) == 1
+priv fn ts_ref(s: ItemSink, site: TSNode, owner: u32, kind: u32, name: str, signature: str) -> bool needs { SyntaxWalkTree } {
+    item_send(s, kind, 0, owner, [site], name, signature, "", "", []) == 1
 }
 
-priv fn ts_proof(s: ItemSink, site: TSNode, owner: u32, kind: u32, name: str, extra: str, flag: bool) -> bool
-needs { SyntaxWalkTree } {
-    let flags: u32 = if flag { 1 } else { 0 }
-    owner != 0 && item_send(s, kind, flags, owner, [site], name, extra, "", "", []) == 1
-}
-
-priv fn ts_literal_error(s: ItemSink, node: TSNode, message: str) -> bool needs { SyntaxWalkTree } {
-    item_emit(s, node, IT_TS_LITERAL_ERROR, 0, message, "", "")
-}
-
-priv fn ts_binding(s: ItemSink, site: TSNode, module: str, imported: Option<str>, local: Option<str>,
-                   public: bool, glob: bool, space: u32, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree } {
-    let kind = if glob { IT_IMPORT_GLOB } else if space == IT_IMPORT_SIDE_EFFECT {
-        IT_IMPORT_SIDE_EFFECT
-    } else { IT_IMPORT_NAMED }
-    if local is .Some(alias) {
-        let _ = ctx.imported.insert(alias.clone())
-        if !public && space == IT_VALUE {
-            let _ = ctx.values.insert(alias.clone())
-            if imported is .Some(symbol) {
-                if (module == "effect/Effect" && symbol == "*") || (module == "effect" && symbol == "Effect") {
-                    let _ = ctx.effects.insert(alias.clone())
-                }
-            }
+// IT_VALUE marks a binding that exists at run time. The low bit marks one that
+// this module forwards without binding it locally.
+priv fn ts_binding(s: ItemSink, site: TSNode, module: str, imported: str, local: str, flags: u32,
+                   mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
+    let _ = ctx.imported.insert(local.clone())
+    if flags == IT_VALUE {
+        let _ = ctx.values.insert(local.clone())
+        if (module == "effect/Effect" && imported == "*") || (module == "effect" && imported == "Effect") {
+            let _ = ctx.effects.insert(local.clone())
         }
     }
-    let flags = if space == IT_VALUE { IT_VALUE } else { 0u32 }
-    if public { flags |= 1 }
-    item_qualified(s, site, kind, flags, module, imported ?? "", local ?? "", "")
+    item_emit(s, site, IT_IMPORT_NAMED, flags, module, imported, local)
 }
 
 priv fn ts_module_exports(source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } {
-    if !recovery_kind(node, "member_expression") { return false }
     let receiver = cpp_field(node, "object")
     let property = cpp_field(node, "property")
     recovery_kind(receiver, "identifier") && cpp_text(source, receiver) == "module" &&
-        (recovery_kind(property, "property_identifier") || recovery_kind(property, "identifier")) &&
-        cpp_text(source, property) == "exports"
+        recovery_kind(property, "property_identifier") && cpp_text(source, property) == "exports"
 }
 
 priv fn ts_assignment_name(source: [u8], assignment: TSNode) -> Option<str> needs { SyntaxWalkTree } {
@@ -110,9 +94,9 @@ priv fn ts_assignment_name(source: [u8], assignment: TSNode) -> Option<str> need
     if ts_module_exports(source, left) { return .Some("module.exports") }
     let receiver = cpp_field(left, "object")
     let property = cpp_field(left, "property")
-    if !recovery_kind(property, "property_identifier") && !recovery_kind(property, "identifier") { return .None }
+    if !recovery_kind(property, "property_identifier") { return .None }
     let name = cpp_text(source, property)
-    if name.is_empty() || name == "<invalid utf8>" { return .None }
+    if name.is_empty() { return .None }
     if recovery_kind(receiver, "identifier") && cpp_text(source, receiver) == "exports" {
         return .Some("exports.$name")
     }
@@ -120,14 +104,26 @@ priv fn ts_assignment_name(source: [u8], assignment: TSNode) -> Option<str> need
     .None
 }
 
+// The part of an expression statement that can declare something.
+priv fn ts_statement(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    item_find_child(s, node, ["internal_module", "call_expression", "assignment_expression"])
+}
+
+// Everything before the first brace, or nothing without one.
+priv fn ts_header(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    let brace = std.bytes.find_byte(source, start, end, '{')
+    if brace < end { item_trim_bytes(source[start..brace]) } else { "" }
+}
+
 priv fn ts_unowned(s: ItemSink, source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     match kind {
         "expression_statement" => {
-            if ts_has(s, node, "internal_module") { return false }
-            let call = item_find_child(s, node, ["call_expression"])
-            if call.id != 0 && ts_test_call(s, source, call) { return false }
-            ts_assignment_name(source, item_find_child(s, node, ["assignment_expression"])).is_none()
+            let inner = ts_statement(s, node)
+            !recovery_kind(inner, "internal_module") && !ts_test_call(source, inner) &&
+                ts_assignment_name(source, inner).is_none()
         },
         "export_statement" => cpp_field(node, "declaration").id == 0,
         "import_statement" | "comment" | "internal_module" | "module" => false,
@@ -144,16 +140,10 @@ needs { SyntaxWalkTree } {
         for part in name.split(".") { parts.push(item_trim(part)) }
         name = std.text.join(parts, "::")
     }
-    let start = cpp_start(node)
-    let end = cpp_end(node)
-    let brace = std.bytes.find_byte(source, start, end, '{')
     let flags = if ctx.exported { 0u32 } else { IT_PRIVATE }
-    let signature = if brace < end {
-        flags |= IT_SIGNATURE
-        item_trim_bytes(source[start..brace])
-    } else { "" }
-    let owner = ts_decl(s, source, node, IT_NAMESPACE, flags, name, signature,
-                        "", .None, mut ctx)
+    let signature = ts_header(source, node)
+    if !signature.is_empty() { flags |= IT_SIGNATURE }
+    let owner = ts_decl(s, IT_NAMESPACE, flags, [node], name, signature, mut ctx)
     if owner == 0 { return false }
     let body = item_find_child(s, node, ["statement_block"])
     if body.id == 0 { return true }
@@ -167,9 +157,7 @@ needs { SyntaxWalkTree } {
     ctx.exported = exported
     if !ts_close(s, node, mut ctx) { return false }
     for child in children {
-        let named = child
-        if SyntaxWalkTree.node_named(move named) && ts_unowned(s, source, child) &&
-           !ts_calls(s, source, child, owner, .Some(child), mut ctx) { return false }
+        if ts_unowned(s, source, child) && !ts_calls(s, source, child, owner, .Some(child), mut ctx) { return false }
     }
     true
 }
@@ -180,17 +168,10 @@ needs { SyntaxWalkTree } {
     ctx.exported = true
     if !ts_reexport(s, source, node, mut ctx) { return false }
     for child in item_children(s, node) {
-        match complexity_child_kind(child) {
-            "export_clause" => {
-                if ts_decl(s, source, node, IT_EXPORT, IT_SIGNATURE, "export", cpp_text(source, node),
-                           "", .None, mut ctx) == 0 { return false }
-            },
-            "function_declaration" | "generator_function_declaration" | "class_declaration" |
-            "abstract_class_declaration" | "interface_declaration" | "enum_declaration" |
-            "type_alias_declaration" | "internal_module" | "module" | "lexical_declaration" |
-            "variable_declaration" => if !ts_visit(s, source, child, mut ctx) { return false },
-            _ => {},
-        }
+        let ok = if recovery_kind(child, "export_clause") {
+            ts_decl(s, IT_EXPORT, IT_SIGNATURE, [node], "export", cpp_text(source, node), mut ctx) != 0
+        } else { ts_visit(s, source, child, mut ctx) }
+        if !ok { return false }
     }
     ctx.exported = exported
     true
@@ -207,21 +188,13 @@ needs { SyntaxWalkTree } {
         "internal_module" | "module" => ts_namespace(s, source, node, mut ctx),
         "import_statement" => ts_import(s, source, node, mut ctx),
         "expression_statement" => {
-            let inner = item_find_child(s, node, ["internal_module"])
-            if inner.id != 0 { return ts_namespace(s, source, inner, mut ctx) }
-            let call = item_find_child(s, node, ["call_expression"])
-            if call.id != 0 {
-                if ts_test_call(s, source, call) { return ts_test(s, source, call, mut ctx) }
-                return ts_commonjs(s, source, node, mut ctx)
-            }
-            let assignment = item_find_child(s, node, ["assignment_expression"])
-            if ts_assignment_name(source, assignment) is .Some(name) {
-                let owner = ts_decl(s, source, assignment, IT_CONST, IT_SIGNATURE, name,
-                                    item_trim(cpp_text(source, assignment)), "", .None, mut ctx)
-                return owner != 0 && ts_calls(s, source, assignment, owner, .Some(assignment), mut ctx) &&
-                       ts_commonjs(s, source, node, mut ctx)
-            }
-            true
+            let inner = ts_statement(s, node)
+            if recovery_kind(inner, "internal_module") { return ts_namespace(s, source, inner, mut ctx) }
+            if ts_test_call(source, inner) { return ts_test(s, source, inner, mut ctx) }
+            let .Some(name) = ts_assignment_name(source, inner) else { return true }
+            let owner = ts_decl(s, IT_CONST, IT_SIGNATURE, [inner], name, item_text(source, inner), mut ctx)
+            owner != 0 && ts_calls(s, source, inner, owner, .Some(inner), mut ctx) &&
+                ts_commonjs(s, source, inner, name, mut ctx)
         },
         _ => true,
     }

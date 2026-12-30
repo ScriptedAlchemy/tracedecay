@@ -56,8 +56,9 @@ priv fn no_holders() -> WordHolders {
 }
 
 // Looks up each known id once per file, however often it was asked for, and
-// then answers in the order of `ids`. An id without room is held nowhere.
-priv fn hold_words(files: u64, ids: [u32], evidence: (u64, u32) -> u8, answer: (WordHolders) -> bool) -> bool {
+// then answers in the order of `ids`, up to the first failed status. An id
+// without room is held nowhere.
+priv fn hold_words(files: u64, ids: [u32], evidence: (u64, u32) -> u8, answer: (WordHolders) -> i32) -> i32 {
     let places = Map.new<u32, u64>()
     // The first row answers for every id without room.
     let found = Vec.new<WordHolders>()
@@ -80,10 +81,10 @@ priv fn hold_words(files: u64, ids: [u32], evidence: (u64, u32) -> u8, answer: (
         }
     }
     for id in ids {
-        let at = places.lookup(id) ?? 0
-        if !answer(found[at]) { return false }
+        let status = answer(found[places.lookup(id) ?? 0])
+        if status != 0 { return status }
     }
-    true
+    0
 }
 
 // Each repeated name gets its own mutable JavaScript arrays.
@@ -93,7 +94,7 @@ needs { std.Unsafe, NodeApi } {
     let status = NodeApi.array(api.array, env, ids.len(), mut out)
     if status != 0 { return status }
     let index = 0u64
-    let answered = hold_words(pins.len(), ids, { file, id =>
+    hold_words(pins.len(), ids, { file, id =>
         if pins[file] == 0 { 8 } else {
             let block = std.ffi.Ptr.from_raw<WordBlock>(pins[file]).read()
             let words = std.ffi.Ptr.from_raw<u32>(block.address)
@@ -101,15 +102,13 @@ needs { std.Unsafe, NodeApi } {
         }
     }, { row =>
         let value = 0u64
-        status = NodeApi.object(api.object, env, mut value)
+        let status = NodeApi.object(api.object, env, mut value)
         if status == 0 { status = file_field(api, env, value, row.files) }
         if status == 0 { status = byte_field(api, env, value, "evidence", row.evidence) }
         if status == 0 { status = NodeApi.define(api.define, env, out, "$index", value) }
         index += 1
-        status == 0
+        status
     })
-    if answered && index != ids.len() { return -1 }
-    status
 }
 
 // Resolve spellings against the immutable prefix of this view, releasing
@@ -138,7 +137,7 @@ test "holders look up each known word once per file and answer in request order"
     let looked = 0u64
     let files = Vec.new<u64>()
     let evidence = Vec.new<u64>()
-    assert hold_words(3, [missing, 5u32, missing, 6, 5, missing], { file, id =>
+    let status = hold_words(3, [missing, 5u32, missing, 6, 5, missing], { file, id =>
         looked += 1
         if id == 5 && file != 1 { file.to_u8() } else if id == 6 && file == 1 { 4 } else { 8 }
     }, { row =>
@@ -150,8 +149,9 @@ test "holders look up each known word once per file and answer in request order"
         }
         files.push(held)
         evidence.push(seen)
-        true
+        0
     })
+    assert status == 0
     // Two known words in three files, whatever else was asked for.
     assert looked == 6
     assert files.len() == 6 && files[0] == 0 && files[1] == 13 && files[2] == 0
@@ -163,12 +163,12 @@ test "missing words read no file, and a refused answer ends the reply" {
     let missing = ID_LIMIT.to_u32()
     let looked = 0u64
     let answers = 0u64
-    let done = hold_words(3, [missing, missing, missing], { _file, _id =>
+    let status = hold_words(3, [missing, missing, missing], { _file, _id =>
         looked += 1
         0
     }, { _row =>
         answers += 1
-        answers < 2
+        if answers < 2 { 0 } else { 9 }
     })
-    assert !done && looked == 0 && answers == 2
+    assert status == 9 && looked == 0 && answers == 2
 }

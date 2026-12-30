@@ -76,10 +76,7 @@ priv fn syntax_answer(outcome: SyntaxOutcome, move table: SyntaxTable) -> Syntax
 
 // Every other language names its grammar.
 priv fn syntax_grammar(language: str) -> str {
-    match language {
-        "csharp" => "c_sharp",
-        _ => language.clone(),
-    }
+    if language == "csharp" { "c_sharp" } else { language.clone() }
 }
 
 // The document's plan and repair. The nesting cut is for recursive extractors,
@@ -94,7 +91,7 @@ needs { std.Unsafe, GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWal
     if entry == 0 { return syntax_unread("unsupported") }
     let deadline = std.u64.saturating_add(std.perf.now_ns(), SYNTAX_MAX_NANOSECONDS)
     let watch = SyntaxWatch { job, deadline }
-    let payload = open_feed(ParseFeed { text: 0, length: 0, fuel: 0, deadline, job, refused: false })
+    let payload = open_feed(ParseFeed { deadline, job })
     defer TreeSitter.release(payload.raw())
     let parsed = parse_source(payload, entry, grammar_kind(key), source, true) catch {
         refusal => {

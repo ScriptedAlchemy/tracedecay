@@ -21,7 +21,7 @@ priv fn python_roots(mut index: PythonIndex, packages: Set<str>, path: str, file
     loop {
         let end = if start == 0 { 0 } else { start - 1 }
         if !packages.contains(path[0..end]) {
-            module_push(mut index.modules, path[start..path.len()].clone(), ordinal)
+            index.modules.push_entry(path[start..path.len()].clone(), ordinal)
         }
         let slash = std.bytes.find(path, start, path.len(), "/")
         if slash == path.len() { break }
@@ -113,26 +113,21 @@ priv fn python_module(index: PythonIndex, source: ModuleFile, specifier: str) ->
 }
 
 priv fn python_glob_member(index: PythonIndex, files: [ModuleFile], file: u64, name: str,
-                           depth: u64, mut steps: u64, admit: u64 -> bool) -> Option<ModuleTarget> {
-    let found: Option<ModuleTarget> = .None
-    let unresolved = false
+                           depth: u64, mut steps: u64, admit: u64 -> bool) -> ModuleTarget {
+    let found: ModuleTarget = .Unresolved
     for row in files[file].imports {
         steps += 1
-        if steps % 64 == 0 && !admit(0) { return .Some(.Interrupted) }
+        if steps % 64 == 0 && !admit(0) { return .Interrupted }
         if !row.glob { continue }
         let module = python_module(index, files[file], row.specifier)
         if module is .External { continue }
-        if module is .Unresolved {
-            unresolved = true
-            continue
-        }
         let target = python_member(index, files, module, name, depth, mut steps, admit)
-        if target is .Interrupted { return .Some(.Interrupted) }
+        if target is .Interrupted { return .Interrupted }
         if target is .Unresolved { continue }
-        if found.is_some() { return .Some(.Unresolved) }
-        found = .Some(move target)
+        // A name re-exported from a dependency still competes.
+        if !(found is .Unresolved) { return .Unresolved }
+        found = move target
     }
-    if found.is_none() && unresolved { return .Some(.Unresolved) }
     found
 }
 
@@ -153,7 +148,7 @@ priv fn python_member(index: PythonIndex, files: [ModuleFile], module: ModuleTar
     if python_init(source.path) && python_exact_module(index, module_join(source.dir, name)) is .Some(child) {
         return child
     }
-    python_glob_member(index, files, file, name, depth + 1, mut steps, admit) ?? .Unresolved
+    python_glob_member(index, files, file, name, depth + 1, mut steps, admit)
 }
 
 priv fn python_row_target(index: PythonIndex, files: [ModuleFile], move module: ModuleTarget, row: ModuleImport,
@@ -167,10 +162,12 @@ priv fn python_row_target(index: PythonIndex, files: [ModuleFile], move module: 
 priv fn python_dependency(index: PythonIndex, files: [ModuleFile], file: u64, row: ModuleImport,
                           admit: u64 -> bool) -> ModuleDependency {
     let module = python_module(index, files[file], row.specifier)
-    let direct = if module is .File(id) { id } else { std.u64.MAX }
+    let source = if module is .File(id) { id } else { std.u64.MAX }
     let steps = 0u64
     let target = python_row_target(index, files, move module, row, 0, mut steps, admit)
-    ModuleDependency { direct, target: move target }
+    // A namespace package has no file, but the name it imports can be one.
+    if source == std.u64.MAX && target is .File(id) { source = id }
+    ModuleDependency { source, target: move target }
 }
 
 priv fn python_walk(index: PythonIndex, files: [ModuleFile], move target: ModuleTarget, rest: [str],
@@ -180,7 +177,7 @@ priv fn python_walk(index: PythonIndex, files: [ModuleFile], move target: Module
             target = python_member(index, files, target, name, 0, mut steps, admit)
         } else if target is .Symbol(file, ordinal) {
             let symbol = files[file].symbols[ordinal]
-            if symbol.kind != "class" { return .Opaque }
+            if symbol.kind != "class" { return .Unresolved }
             target = module_member(files, file, symbol.qualified, name, std.u64.MAX) ?? .Unresolved
         } else {
             return target
@@ -189,35 +186,24 @@ priv fn python_walk(index: PythonIndex, files: [ModuleFile], move target: Module
     target
 }
 
-priv fn python_call_outcome(move target: ModuleTarget) -> Option<ModuleTarget> {
-    if target is .File(_) || target is .Dir(_) { return .Some(.Opaque) }
-    .Some(move target)
-}
-
-priv fn python_module_call(index: PythonIndex, files: [ModuleFile], file: u64, segments: [str],
-                           admit: u64 -> bool) -> Option<ModuleTarget> {
-    let head = ""
-    for segment in segments {
-        if !head.is_empty() { head.push(".") }
-        head.push(segment)
-    }
+priv fn python_module_call(index: PythonIndex, files: [ModuleFile], file: u64, segments: Vec<str>,
+                           admit: u64 -> bool) -> ModuleTarget {
+    let head = std.text.join(segments, ".")
     let steps = 0u64
     let end = head.len()
     let split = segments.len()
     while split > 0 {
         let rows = module_named(files[file], head[0..end])
-        if rows.len() > 1 { return .Some(.Unresolved) }
+        if rows.len() > 1 { return .Unresolved }
         if rows.len() == 1 {
             let row = files[file].imports[rows[0]]
             let module = python_module(index, files[file], row.specifier)
             let start = python_row_target(index, files, move module, row, 0, mut steps, admit)
-            let target = python_walk(index, files, move start, segments[split..segments.len()], mut steps, admit)
-            return python_call_outcome(move target)
+            return python_walk(index, files, move start, segments[split..segments.len()], mut steps, admit)
         }
         split -= 1
         if split > 0 { end -= segments[split].len() + 1 }
     }
-    if segments.len() != 1 { return .None }
-    let .Some(target) = python_glob_member(index, files, file, segments[0], 0, mut steps, admit) else { return .None }
-    python_call_outcome(move target)
+    if segments.len() != 1 { return .Unresolved }
+    python_glob_member(index, files, file, segments[0], 0, mut steps, admit)
 }

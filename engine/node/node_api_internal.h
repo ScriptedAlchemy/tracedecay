@@ -108,6 +108,10 @@ uint64_t td_node_sources(napi_env env, napi_value files, uint32_t fresh, napi_va
 // Does nothing for zero and for files that a job has taken.
 void td_release_inputs(uint64_t inputs);
 
+// Blood moves the one-byte state cells that threads share through these.
+uint32_t td_node_load_byte(uint64_t address);
+uint32_t td_node_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired);
+
 // Consumes request on every path. Only run executes on a worker. On the
 // owner thread convert returns 1 to resolve, 2 to reject, or 0 on failure.
 // Release follows conversion or runs alone if setup or execution failed.

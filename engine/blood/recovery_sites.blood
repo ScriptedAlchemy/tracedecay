@@ -2,10 +2,10 @@ namespace engine
 
 // One place where a tree departs from its grammar: source that the parser could
 // not attach, or a token of zero width that it inserted in order to continue.
+// Go names the end of a file with a NUL, which reads as an empty token.
 priv struct RecoverySite {
     start: u64
-    row: u64
-    column: u64
+    point: RecoveryPoint
     token: Option<str>
 }
 
@@ -20,58 +20,30 @@ priv struct RecoverySites {
     terminators: Vec<RecoveryTerminator>
 }
 
-@derive(Copy)
-priv enum RecoveryScan { Full, FirstError }
-
 priv fn recovery_site(node: TSNode, move token: Option<str>) -> RecoverySite needs { SyntaxWalkTree } {
     let start = item_start(node)
-    RecoverySite { start: cpp_start(node), row: start.row.to_u64(), column: start.column.to_u64(), token: move token }
+    let point = RecoveryPoint { row: start.row.to_u64(), column: start.column.to_u64() }
+    RecoverySite { start: cpp_start(node), point, token: move token }
 }
 
-priv fn collect_recovery_sites(cursor: u64, scan: RecoveryScan, mut sites: RecoverySites) -> bool
-needs { SyntaxWalkTree } {
-    let root = SyntaxWalkTree.current_node(cursor)
-    if root.id == 0 || root.tree == 0 { return false }
-    if !cpp_damaged(root) { return true }
-
+priv fn recovery_sites(cursor: u64) -> RecoverySites needs { SyntaxWalkTree } {
+    let sites = RecoverySites { first: .None, terminators: [] }
     loop {
         let node = SyntaxWalkTree.current_node(cursor)
-        if node.id == 0 || node.tree == 0 { return false }
-        let error_node = node
-        let missing_node = node
         // An outer ERROR already accounts for every recovery inside it.
-        if SyntaxWalkTree.node_error(move error_node) {
+        let inside = false
+        if cpp_error(node) {
             if sites.first.is_none() { sites.first = .Some(recovery_site(node, .None)) }
-        } else if SyntaxWalkTree.node_missing(move missing_node) {
-            let kind_node = node
-            let .Some(kind) = SyntaxWalkTree.node_type(move kind_node) else { return false }
-            let token = kind.to_str() catch {
-                std.Malformed { .. } => return false,
-            }
+        } else if !cpp_missing(node) {
+            inside = cpp_damaged(node)
+        } else {
+            let token = complexity_child_kind(node)
             let terminator = token == ";"
             let site = recovery_site(node, .Some(move token))
             if terminator {
-                sites.terminators.push(RecoveryTerminator {
-                    offset: site.start, row: site.row, column: site.column,
-                })
+                sites.terminators.push(RecoveryTerminator { offset: site.start, point: site.point })
             } else if sites.first.is_none() { sites.first = .Some(move site) }
-        } else if cpp_damaged(node) && SyntaxWalkTree.first_child(cursor) {
-            continue
         }
-        if scan is .FirstError && sites.first.is_some() { return true }
-        while !SyntaxWalkTree.next_sibling(cursor) {
-            if !SyntaxWalkTree.parent(cursor) { return true }
-        }
+        if !recovery_step(cursor, inside) { return sites }
     }
-}
-
-priv fn recovery_sites(tree: SyntaxTree) -> RecoverySites
-needs { std.Unsafe, TreeSitter, SyntaxWalkTree } fails { ParseRefusal } {
-    let sites = RecoverySites { first: .None, terminators: [] }
-    let walk = open_walk(tree)
-    defer close_walk(move walk)
-    if !collect_recovery_sites(walk.cursor, .Full, mut sites) {
-        fail ParseRefusal { status: PARSE_REPAIR_FAILED }
-    }
-    sites
 }

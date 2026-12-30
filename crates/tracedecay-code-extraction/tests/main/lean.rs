@@ -1,16 +1,9 @@
 use tracedecay_domain::*;
 
+include!("support/names.rs");
+
 fn extract(source: &str) -> ExtractionResult {
     crate::extract("Demo.lean", source).result
-}
-
-fn names_of(result: &ExtractionResult, kind: NodeKind) -> Vec<String> {
-    result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == kind)
-        .map(|n| n.name.clone())
-        .collect()
 }
 
 #[test]
@@ -18,32 +11,32 @@ fn def_is_function() {
     let source = "def square (n : Nat) : Nat := n * n\n";
     let result = extract(source);
     assert!(result.errors.is_empty());
-    let funcs = names_of(&result, NodeKind::Function);
-    assert_eq!(funcs, vec!["square".to_string()]);
+    let funcs = names(&result, NodeKind::Function);
+    assert_eq!(funcs, ["square"]);
 }
 
 #[test]
 fn structure_is_struct() {
     let source = "structure Point where\n  x : Nat\n  y : Nat\n";
     let result = extract(source);
-    let structs = names_of(&result, NodeKind::Struct);
-    assert_eq!(structs, vec!["Point".to_string()]);
+    let structs = names(&result, NodeKind::Struct);
+    assert_eq!(structs, ["Point"]);
 }
 
 #[test]
 fn axiom_is_const() {
     let source = "axiom myAxiom : 1 + 1 = 2\n";
     let result = extract(source);
-    let consts = names_of(&result, NodeKind::Const);
-    assert_eq!(consts, vec!["myAxiom".to_string()]);
+    let consts = names(&result, NodeKind::Const);
+    assert_eq!(consts, ["myAxiom"]);
 }
 
 #[test]
 fn inductive_is_enum() {
     let source = "inductive Color where\n  | Red\n  | Green\n  | Blue\n";
     let result = extract(source);
-    let enums = names_of(&result, NodeKind::Enum);
-    assert_eq!(enums, vec!["Color".to_string()]);
+    let enums = names(&result, NodeKind::Enum);
+    assert_eq!(enums, ["Color"]);
 }
 
 #[test]
@@ -178,8 +171,8 @@ fn anonymous_instance_emits_nothing() {
 fn named_instance_is_const() {
     let source = "instance addNat : Add Nat where\n  add := Nat.add\n";
     let result = extract(source);
-    let consts = names_of(&result, NodeKind::Const);
-    assert_eq!(consts, vec!["addNat".to_string()]);
+    let consts = names(&result, NodeKind::Const);
+    assert_eq!(consts, ["addNat"]);
 }
 
 #[test]
@@ -193,7 +186,7 @@ fn anonymous_section_emits_no_module_but_recurses_body() {
     let result = extract(source);
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
-    let modules = names_of(&result, NodeKind::Module);
+    let modules = names(&result, NodeKind::Module);
     assert!(
         modules.is_empty(),
         "anonymous section should produce no Module, got: {modules:?}"
@@ -219,8 +212,8 @@ fn named_section_still_emits_module() {
                   def x : Nat := 1\n\
                   end MySection\n";
     let result = extract(source);
-    let modules = names_of(&result, NodeKind::Module);
-    assert_eq!(modules, vec!["MySection".to_string()]);
+    let modules = names(&result, NodeKind::Module);
+    assert_eq!(modules, ["MySection"]);
 
     let section = result.nodes.iter().find(|n| n.name == "MySection").unwrap();
     let x = result.nodes.iter().find(|n| n.name == "x").unwrap();

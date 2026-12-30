@@ -13,9 +13,8 @@ priv enum ShaderSignature { Whole, Declaration, Member, Function, WgslFunction }
 
 priv fn shader_signature_text(text: [u8], style: ShaderSignature) -> str {
     let end = text.len()
-    if style is .Function || style is .WgslFunction { end = std.bytes.find_byte(text, 0, end, '{') }
-    let strip = style is .Declaration || style is .Member ||
-                (style is .Function && end == text.len())
+    if style is .Function | .WgslFunction { end = std.bytes.find_byte(text, 0, end, '{') }
+    let strip = style is .Declaration | .Member || (style is .Function && end == text.len())
     let start = token_trim_start(text, 0, end)
     end = token_trim_end(text, start, end)
     if strip {

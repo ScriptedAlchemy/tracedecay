@@ -128,9 +128,7 @@ fn a_deep_expression_costs_its_own_part_and_nothing_else() {
         let source = format!("{before}{}{after}", parenthesized(LEVELS));
         on_a_quarter_of_a_worker_stack(extension, move || {
             let path = format!("deep.{extension}");
-            let registry = LanguageRegistry::new();
-            let extractor = registry.extractor_for_file(&path).expect("extractor");
-            let artifact = extractor.extract_artifact(&path, &source);
+            let artifact = crate::extract(&path, &source);
             let names = artifact
                 .result
                 .nodes
@@ -160,9 +158,7 @@ fn a_long_scala_line_after_an_outdent_keeps_its_siblings() {
     let source = format!(
         "object C:\n  def helper() =\n    1\n  def wide() = List({entries}2)\n  def after() = 3\n"
     );
-    let registry = LanguageRegistry::new();
-    let extractor = registry.extractor_for_file("Wide.scala").expect("Scala");
-    let result = extractor.extract_artifact("Wide.scala", &source).result;
+    let result = crate::extract("Wide.scala", &source).result;
     for name in ["helper", "wide", "after"] {
         assert!(
             result.nodes.iter().any(|node| node.name == name),
@@ -285,9 +281,7 @@ fn no_shape_of_nesting_overflows_any_extractor() {
                         let path = path.clone();
                         let name = format!("{path} {open}");
                         on_a_quarter_of_a_worker_stack(&name, move || {
-                            let registry = LanguageRegistry::new();
-                            let extractor = registry.extractor_for_file(&path).expect("extractor");
-                            let _ = extractor.extract_artifact(&path, &source);
+                            let _ = crate::extract(&path, &source);
                         });
                     }
                 }
@@ -307,9 +301,7 @@ fn kotlin_string_templates_past_the_grammar_stack_keep_the_process() {
             "}\"".repeat(levels)
         );
         on_a_quarter_of_a_worker_stack("kotlin templates", move || {
-            let registry = LanguageRegistry::new();
-            let extractor = registry.extractor_for_file("deep.kt").expect("extractor");
-            let artifact = extractor.extract_artifact("deep.kt", &source);
+            let artifact = crate::extract("deep.kt", &source);
             assert!(
                 artifact
                     .result
@@ -365,9 +357,7 @@ fn no_file_overruns_the_state_of_its_scanner() {
     for (extension, source, keeps_after) in sources {
         on_a_quarter_of_a_worker_stack(extension, move || {
             let path = format!("deep.{extension}");
-            let registry = LanguageRegistry::new();
-            let extractor = registry.extractor_for_file(&path).expect("extractor");
-            let nodes = extractor.extract_artifact(&path, &source).result.nodes;
+            let nodes = crate::extract(&path, &source).result.nodes;
             assert!(
                 !keeps_after || nodes.iter().any(|node| node.name == "after"),
                 "{path}: {:?}",
@@ -408,9 +398,7 @@ fn a_macro_body_that_parses_deep_keeps_the_process() {
         " + 1".repeat(LEVELS * 4)
     );
     on_a_quarter_of_a_worker_stack("macro body", move || {
-        let registry = LanguageRegistry::new();
-        let extractor = registry.extractor_for_file("deep.rs").expect("extractor");
-        let artifact = extractor.extract_artifact("deep.rs", &source);
+        let artifact = crate::extract("deep.rs", &source);
         assert!(
             artifact
                 .result

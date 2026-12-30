@@ -1,0 +1,11 @@
+namespace engine
+
+// The text of a span, owned.
+priv fn stored_word(file: StoredFile, key: FactText) -> str {
+    std.text.from_utf8_lossy(fact_bytes(file.text, key))
+}
+
+priv fn stored_is(file: StoredFile, key: Option<FactText>, name: [u8]) -> bool {
+    let .Some(text) = key else { return false }
+    std.bytes.eq(fact_bytes(file.text, text), name)
+}

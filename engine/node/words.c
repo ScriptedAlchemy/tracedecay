@@ -41,7 +41,7 @@ static uint64_t retain(uint64_t pin) {
 static void release(uint64_t pin) {
   Pin *p = (Pin *)pin;
   if (p && atomic_fetch_sub(&p->owners, 1) == 1) {
-    td_drop_words((uint32_t *)p->address);
+    td_drop_words(p->address);
     free(p);
   }
 }
@@ -113,11 +113,6 @@ static uint32_t list(uint64_t ctx, const uint32_t *sizes, size_t ns, const uint3
   return 1;
 }
 
-static uint32_t load_byte(uint64_t address) { return atomic_load((_Atomic uint8_t *)address); }
-static uint32_t exchange_byte(uint64_t address, uint32_t expected, uint32_t desired) {
-  uint8_t before = (uint8_t)expected;
-  return atomic_compare_exchange_strong((_Atomic uint8_t *)address, &before, (uint8_t)desired);
-}
 bool words_checked(Refresh *r) {
   int32_t code = blood_last_trap_code();
   if (code) atomic_store(&r->trap, code);
@@ -125,7 +120,7 @@ bool words_checked(Refresh *r) {
 }
 static uint32_t stopped(uint64_t ctx) {
   Refresh *r = (Refresh *)ctx;
-  uint32_t state = td_control_is_cancelled(r->control, (uint64_t)load_byte);
+  uint32_t state = td_control_is_cancelled(r->control, (uint64_t)td_node_load_byte);
   if (!words_checked(r)) return 0;
   if (state > 1) {
     r->error = "invalid Blood cancellation state";
@@ -303,7 +298,8 @@ static napi_value cancel(napi_env env, napi_callback_info info) {
   uint32_t ticket;
   if (!index || !words_number(env, arg, &ticket, NULL)) return NULL;
   lock(&index->directory);
-  uint32_t status = td_cancel_refresh(&index->tickets, ticket, (uint64_t)load_byte, (uint64_t)exchange_byte);
+  uint32_t status = td_cancel_refresh(index->tickets, ticket, (uint64_t)td_node_load_byte,
+                                      (uint64_t)td_node_exchange_byte);
   unlock(&index->directory);
   if (blood_last_trap_code() || (status != 1 && status != 2))
     return words_throw(env, "GenericFailure", "invalid Blood refresh signal");
@@ -366,8 +362,7 @@ static napi_value query(napi_env env, napi_callback_info info) {
     return NULL;
   }
   uint32_t mode = (uint32_t)(uintptr_t)tag;
-  size_t count = mode == 1 && parts.count > 8 ? 8 : parts.count;
-  size_t n = 0;
+  size_t count = parts.count, n = 0;
   for (size_t i = 0; i < count; i++)
     n += parts.items[i].len;
   uint8_t *phrase = malloc(n + 1);
@@ -400,26 +395,17 @@ static napi_value make_index(napi_env env, napi_callback_info info) {
       api.napi_get_reference_value(env, data, &ctor) != napi_ok)
     return words_throw(env, "InvalidArg", "WordIndex requires new");
   Index *index = calloc(1, sizeof *index);
-  if (!index) goto failed;
-#ifndef _WIN32
-  if (pthread_mutex_init(&index->work, NULL)) {
-    free(index);
-    goto failed;
+  if (index) {
+    index->owners = 1;
+    index->env = env;
+    index->work = UNLOCKED;
+    index->directory = UNLOCKED;
+    if (api.napi_create_reference(env, ctor, 1, &index->constructor) == napi_ok &&
+        api.napi_type_tag_object(env, self, &index_tag) == napi_ok &&
+        api.napi_wrap(env, self, index, drop_index, NULL, NULL) == napi_ok)
+      return self;
+    drop_index(env, index, NULL);
   }
-  if (pthread_mutex_init(&index->directory, NULL)) {
-    pthread_mutex_destroy(&index->work);
-    free(index);
-    goto failed;
-  }
-#endif
-  index->owners = 1;
-  index->env = env;
-  if (api.napi_create_reference(env, ctor, 1, &index->constructor) == napi_ok &&
-      api.napi_type_tag_object(env, self, &index_tag) == napi_ok &&
-      api.napi_wrap(env, self, index, drop_index, NULL, NULL) == napi_ok)
-    return self;
-  drop_index(env, index, NULL);
-failed:
   return words_throw(env, "GenericFailure", "cannot allocate word index");
 }
 static void drop_constructor(napi_env env, void *data, void *hint) {

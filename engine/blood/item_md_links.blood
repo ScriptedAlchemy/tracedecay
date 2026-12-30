@@ -12,9 +12,8 @@ priv fn md_definition(source: [u8], node: TSNode, mut doc: MdDocument) needs { S
 }
 
 priv fn md_collect_link(source: [u8], node: TSNode, kind: str, mut doc: MdDocument) needs { SyntaxWalkTree } {
-    let owner = md_owner(doc)
-    let site = node
-    let line = SyntaxWalkTree.node_start_point(move site).row
+    let owner = doc.owner
+    let line = item_start(node).row
     if kind == "inline_link" || kind == "image" {
         let destination = item_child(node, "link_destination")
         if destination.id != 0 {

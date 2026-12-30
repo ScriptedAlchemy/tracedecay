@@ -3,22 +3,13 @@ namespace engine
 priv fn item_powershell(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
-        "statement_list" => {
-            for i in 0..cpp_count(node).to_u64() {
-                if !item_powershell(s, source, cpp_child(node, i.to_u32())) { return false }
-            }
-            true
-        },
+        "statement_list" => item_each_child(node) { child => item_powershell(s, source, child) },
         "pipeline" => powershell_pipeline(s, source, node),
         "function_statement" => {
-            let ident = item_child(node, "function_name")
-            let name = if ident.id == 0 { "<anonymous>" } else { cpp_text(source, ident) }
-            let signature = item_first_line(source, node)
-            let flags: u32 = if signature.is_empty() { 0 } else { IT_SIGNATURE }
-            if !item_emit(s, node, IT_FUNCTION, flags, name, signature, "") {
-                return false
-            }
-            powershell_calls(s, source, node)
+            let name = item_name(source, item_child(node, "function_name"))
+            item_emit_line(s, source, node, IT_FUNCTION, 0, name) &&
+                item_calls(s, source, node, ["function_statement"], "command",
+                           { site => cpp_field(site, "command_name") })
         },
         _ => true,
     }
@@ -33,10 +24,8 @@ needs { SyntaxWalkTree } {
         let variable = item_descendant(s.cursor, cast_node, "variable")
         if variable.id == 0 { return true }
         let text = cpp_text(source, variable)
-        let start: u64 = 0
-        while start < text.len() && text.byte(start) == '$' { start += 1 }
-        return item_emit(s, node, IT_CONST, IT_SIGNATURE, text[start..text.len()].clone(),
-                         item_trim(cpp_text(source, node)), "")
+        let start = text.skip_bytes(0) { byte => byte == '$' }
+        return item_emit(s, node, IT_CONST, IT_SIGNATURE, text[start..text.len()], item_text(source, node), "")
     }
 
     let chain = item_child(node, "pipeline_chain")
@@ -51,16 +40,5 @@ needs { SyntaxWalkTree } {
         name
     }
     if target.id == 0 { return true }
-    item_emit(s, command, IT_USE, IT_SIGNATURE, cpp_text(source, target),
-              item_trim(cpp_text(source, command)), "")
-}
-
-priv fn powershell_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree } {
-    item_walk(s, node, ["function_statement"], { site, kind =>
-        if kind == "command" {
-            let callee = cpp_field(site, "command_name")
-            callee.id == 0 || item_call(s, site, cpp_text(source, callee))
-        } else { true }
-    })
+    item_emit(s, command, IT_USE, IT_SIGNATURE, cpp_text(source, target), item_text(source, command), "")
 }
