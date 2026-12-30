@@ -10,7 +10,14 @@ export default [
     name: 'the reader keeps the stamp of a file that the addon forgot',
     file: 'heldWords.tla.ts',
     find: "  stamps[file] = 'none';\n",
-    replace: '',
+    replace: "  if (replacement !== 'none') stamps[file] = 'none';\n",
+    breaks: 'aFileWithItsStampHasItsWords',
+  },
+  {
+    name: 'an editor replaces the words but the reader still claims the hosted version',
+    file: 'heldWords.tla.ts',
+    find: "  stamps[file] = 'none';\n",
+    replace: "  if (replacement !== 'editor') stamps[file] = 'none';\n",
     breaks: 'aFileWithItsStampHasItsWords',
   },
   {

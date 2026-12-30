@@ -72,9 +72,17 @@ export const wholeIndex = words => !words.pending ? Effect.succeed(words) :
 /** Brings the index up to date with these files and answers about them. */
 export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root, names, documents, budget, many = manyFiles) {
   const index = wordIndex(api), requested = [...names], ticket = tickets = (tickets + 1) % 2 ** 32;
-  const buffers = [...documents ?? []].filter(([, document]) => document).map(([path, { text }]) => ({ path, text }));
+  const buffers = [], sources = [];
+  for (const path of requested) {
+    const document = documents?.get(path);
+    if (document) {
+      // The editor replaces the addon's row. T3 must send the text again when it closes.
+      held.get(root)?.versions.delete(path);
+      buffers.push({ path, text: document.text });
+    } else sources.push(path);
+  }
   const started = yield* Clock.currentTimeMillis;
-  const hosted = yield* readWordSources(root, requested.filter(path => !documents?.get(path)), budget && started + budget);
+  const hosted = yield* readWordSources(root, sources, budget && started + budget);
   const supplied = hosted && new Set(hosted.files.map(file => file.path));
   const paths = supplied ? requested.filter(path => supplied.has(path) || documents?.get(path)) : requested;
   let fromGit, left = budget;

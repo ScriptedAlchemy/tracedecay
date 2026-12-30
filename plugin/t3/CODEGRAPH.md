@@ -211,7 +211,9 @@ the next one goes on from there. The reader notes the size, times and inode of e
 just before T3 reads it. While they are the same, T3 is not asked about the file again,
 so a few questions complete an index of any size. T3 proves the checkout around every
 batch, which made it as slow to confirm a file as to send it. Each file of an answer is
-still read and checked through T3. `tla/heldWords.tla.ts` checks this rule. On a file
+still read and checked through T3. If an editor buffer replaces a file's words,
+the index forgets that file's hosted version so T3 sends the text again after
+the buffer closes. `tla/heldWords.tla.ts` checks this rule. On a file
 system without lasting times nothing is kept. After three questions without progress there,
 the answer is a limit instead of a timeout, because a retry would not help.
 
