@@ -105,6 +105,13 @@ priv fn collect_report(id: [u8], provider: [u8], abstentions: u32, limited: bool
     })
 }
 
+priv fn keep_report(move report: GenerationReport) -> u64 {
+    match std.hot.try_box_new_shared<GenerationReport>(move report) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+}
+
 // Only a generation has a stored report, and it must name that generation.
 @export("td_store_report")
 pub fn store_report(
@@ -117,10 +124,19 @@ pub fn store_report(
     if id.len() == 0 { return 0 }
     provide { std.Unsafe } {
         let .Some(report) = collect_report(id, provider, abstentions, limited, rows) else { return 0 }
-        match std.hot.try_box_new_shared<GenerationReport>(move report) {
-            .Ok(handle) => handle,
-            .Err(_) => 0,
-        }
+        keep_report(move report)
+    }
+}
+
+// The report of a generation without a readable file. It names itself.
+@export("td_store_unread")
+pub fn store_unread(content: [u8], rows: [ReportRow]) -> u64 {
+    if content.len() == 0 { return 0 }
+    provide { std.Unsafe } {
+        let .Some(report) = collect_report([], b"unavailable", 0, false, rows) else { return 0 }
+        let c = canonical()
+        report.id = std.slice.to_vec(unread_generation_id(mut c, content, report.paths, report.reasons))
+        keep_report(move report)
     }
 }
 
