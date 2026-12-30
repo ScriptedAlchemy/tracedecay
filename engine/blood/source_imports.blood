@@ -11,13 +11,7 @@ priv fn import_statements(tree: SyntaxTree) -> Vec<ModuleSpan> needs { std.Unsaf
     loop {
         let node = SyntaxWalkTree.current_node(walk.cursor)
         if recovery_kind(node, "import_statement") || recovery_kind(node, "import_from_statement") {
-            let broken = node
-            let first = node
-            let last = node
-            if !SyntaxWalkTree.node_has_error(move broken) {
-                statements.push(ModuleSpan { start: SyntaxWalkTree.node_start(move first).to_u64(),
-                    end: SyntaxWalkTree.node_end(move last).to_u64() })
-            }
+            if !cpp_damaged(node) { statements.push(ModuleSpan { start: cpp_start(node), end: cpp_end(node) }) }
         }
         if !SyntaxWalkTree.next_sibling(walk.cursor) { return statements }
     }

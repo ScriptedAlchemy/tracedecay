@@ -86,7 +86,7 @@ test "text longer than a batch hashes the same as one document" {
 test "text that ends at any side of a batch hashes the same as one document" {
     let c = canonical()
     for length in CANONICAL_BATCH - 4..CANONICAL_BATCH + 4 {
-        let text = repeated("x", length).to_str() ?? ""
+        let text = "x".repeat(length)
         canonical_text(mut c, text)
         assert std.bytes.eq(canonical_digest(mut c), content_digest("\"$text\""))
         canonical_array(mut c)
@@ -196,12 +196,12 @@ test "unread generations match the host" {
 }
 
 test "IDs are trimmed, short and free of control characters" {
-    for good in ["ok", "project.fixture", "unicode-é", "in ner", "\u{a1}", repeated("x", 512).to_str() ?? ""] {
+    for good in ["ok", "project.fixture", "unicode-é", "in ner", "\u{a1}", "x".repeat(512)] {
         assert id_rule(good) == .Canonical
     }
     assert id_rule("") == .Empty
     for bad in [" ", " lead", "trail ", "in\tner", "in\nner", "\u{0}", "\u{7f}", "a\u{80}b", "a\u{85}", "a\u{9f}",
-                "\u{a0}lead", "trail\u{3000}", "\u{2028}", "trail\u{1680}", repeated("x", 513).to_str() ?? ""] {
+                "\u{a0}lead", "trail\u{3000}", "\u{2028}", "trail\u{1680}", "x".repeat(513)] {
         assert id_rule(bad) == .NonCanonical
     }
     // Text that is not UTF-8 is judged by its bytes.
@@ -209,8 +209,8 @@ test "IDs are trimmed, short and free of control characters" {
 }
 
 test "digests name an algorithm and hold exactly its lowercase digits" {
-    let a63 = repeated("a", 63).to_str() ?? ""
-    let b128 = repeated("b", 128).to_str() ?? ""
+    let a63 = "a".repeat(63)
+    let b128 = "b".repeat(128)
     for good in ["sha256:${a63}a", "sha256:${a63}0", "blake3:${a63}f", "sha512:$b128"] {
         assert digest_rule(good) == .Canonical
     }

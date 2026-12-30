@@ -57,16 +57,14 @@ needs { JobCell, std.Unsafe } {
     let mode = SourceMode { calls, data: text.data, broken, indexed: file.slot != 0,
         open_import: found.open_import, parsed }
     let known = account_file(evidence.rows, file.slot)
-    scan_source(text.text, file.path, table.words, table.ends, table.names, found.sites,
+    let .Some(open) = scan_source(text.text, file.path, table.words, table.ends, table.names, found.sites,
         found.modules, mode, known.edges, known.imports,
         { => job_running(job) },
         { binding, group, slot, damaged =>
             same_local(binding, group, slot, damaged, evidence.locals, table.words, table.ends, text.text, found.sites)
-        },
-        { places, omitted =>
-            rows.more += std.num.min(omitted, std.u32.MAX - rows.more)
-            put_places(mut rows, file.path, places, table.words, table.ends)
-        })
+        }) else { return false }
+    rows.more += std.num.min(open.omitted, std.u32.MAX - rows.more)
+    put_places(mut rows, file.path, open.places, table.words, table.ends)
 }
 
 // How an account ended. A trap is one in the reading of a file.
