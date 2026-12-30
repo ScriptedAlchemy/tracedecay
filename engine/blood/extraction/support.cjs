@@ -293,9 +293,10 @@ function padded(prefix, item) {
   return { source: (prefix + ' '.repeat(960 - prefix.length) + '\n').repeat(lines) + item, lines };
 }
 
-const FIXTURES = join(__dirname, '../../../tests/fixtures');
-
-/** Extracts `tests/fixtures/<name>`. */
-const fixture = name => extract(name, readFileSync(join(FIXTURES, name), 'utf8'));
+/**
+ * Extracts `tests/fixtures/<name>`. The path starts at the working directory, like that of the program: on Windows,
+ * Node resolves Bazel's links, so `__dirname` is outside the runfiles.
+ */
+const fixture = name => extract(name, readFileSync(join('tests/fixtures', name), 'utf8'));
 
 module.exports = { extract, fixture, languages, padded, read, syntax };
