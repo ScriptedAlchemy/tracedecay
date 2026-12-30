@@ -6,7 +6,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Mutex, PoisonError};
 
 use thiserror::Error;
-use tracedecay_domain::research::release_thread_canonical_scratch;
 
 // Blood targets 64-bit hosts.
 unsafe extern "C" {
@@ -181,10 +180,6 @@ unsafe extern "C" fn run_unit(context: usize, index: usize) {
     // joins. The closure contains its own unwinds.
     let unit = unsafe { &*(context as *const Unit<'_>) };
     unit(index);
-    // Pool threads outlive the job, so a unit leaves no hashing buffers there.
-    if !ON_INDEX_THREAD.with(Cell::get) {
-        release_thread_canonical_scratch();
-    }
 }
 
 /// Run every unit and return the results in index order. A panic resumes here

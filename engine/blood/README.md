@@ -245,9 +245,9 @@ while a step runs, so a trap in it only loses its own close line.
 
 [Generation planning](generation_planning.blood) identifies the languages
 present in a snapshot, checks the repository prefix and sequence number of
-its parent and hashes the inputs of the next identity. Rust supplies the
-snapshot digest and the revision texts. The selector receives a generation
-identifier only after assembly succeeds.
+its parent and hashes the inputs of the next identity. [Intake](snapshot_intake.blood)
+checks and hashes the snapshot rows that Rust lends. The selector receives a
+generation identifier only after assembly succeeds.
 
 [Generation assembly](assembly.blood) selects reuse or fresh extraction,
 allocates the prepared index and reservation slots, and charges the index
