@@ -5,10 +5,10 @@
 //! domain records and reserve the bytes they are told to reserve.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::{cmp, ptr, slice, vec};
+use std::{ptr, slice, vec};
 
 use tracedecay_domain::{
     CodeGenerationManifestV1, CodeGenerationSourceCommitmentsV1, CodeIndexCapabilityManifestV1,
@@ -40,6 +40,7 @@ use crate::incremental::{GenerationChunkManifestV1, plan_shared_increment};
 use crate::intake::{AdmittedSnapshotV1, SnapshotCodeIntake};
 use crate::languages::StaticLanguageRegistry;
 use crate::lineage::{GenerationSymbolIndexV1, SymbolLineageCandidateV1, SymbolLineageResolver};
+use crate::parallelism::CodeIndexParallelismErrorV1;
 use crate::projection::{ProjectionPublicationHandoffV1, project_for_publication};
 
 type FileHandle = Arc<FileGenerationArtifactsV1>;
@@ -48,18 +49,33 @@ type FileHandle = Arc<FileGenerationArtifactsV1>;
 const _: () = assert!(size_of::<FileHandle>() == 8 && align_of::<FileHandle>() == 8);
 
 #[repr(C)]
-struct Source {
-    parent: usize,
-    present: bool,
-    content: bool,
-    occurrence: bool,
-    language: bool,
+struct Text {
+    address: *const u8,
+    length: usize,
+}
+
+impl From<&str> for Text {
+    fn from(value: &str) -> Self {
+        Self {
+            address: value.as_ptr(),
+            length: value.len(),
+        }
+    }
 }
 
 #[repr(C)]
-struct Row {
+struct Source {
+    path: Text,
+    occurrence: Text,
+    content: Text,
+    language: Text,
+    present: bool,
+}
+
+#[repr(C)]
+struct Job {
     source: usize,
-    parent: usize,
+    offset: usize,
 }
 
 #[repr(C)]
@@ -119,17 +135,20 @@ struct Provider {
     context: usize,
     check: usize,
     charge: usize,
+    plan_charge: usize,
+    identities: usize,
     extract: usize,
+    share: usize,
     measure: usize,
     commit: usize,
-    compare: usize,
     destroy: usize,
     settle: usize,
     resolve: usize,
     relate: usize,
     derive_calls: usize,
     seal_calls: usize,
-    index: usize,
+    index_chunks: usize,
+    index_symbols: usize,
     seal_manifest: usize,
     derive_lineage: usize,
     seal_lineage: usize,
@@ -141,8 +160,8 @@ struct Provider {
 
 unsafe extern "C" {
     fn td_build_generation(
-        sources: *const Source,
         count: usize,
+        parent_count: usize,
         limits: &Limits,
         provider: &Provider,
     ) -> u32;
@@ -175,7 +194,7 @@ enum Failure {
 /// charge covers every record until that record is gone.
 struct Builder<'a> {
     generation: Option<CodeIndexPublishedGenerationV1>,
-    keys: vec::IntoIter<Option<ManifestDigest>>,
+    keys: vec::IntoIter<ManifestDigest>,
     coverage: CoverageSummaryV1,
     resolved: Option<CrossFileResolutionV1>,
     relations: Option<RelationTables>,
@@ -193,6 +212,8 @@ struct Builder<'a> {
     extractor: TreeSitterExtractor,
     chunker: DeterministicCodeChunker,
     memory: ConstructionMemoryV1,
+    // The plan coexists with the generation's independently resized ledger.
+    plan_memory: ConstructionMemoryV1,
     failure: Option<Failure>,
 }
 
@@ -205,15 +226,14 @@ fn unplanned() -> Error {
 }
 
 impl Builder<'_> {
-    /// Fill one window. Every row succeeds or no slot is written.
-    fn extract(&mut self, rows: &[Row], slots: usize) -> Result<(), Error> {
+    /// Collect the entire fresh batch before writing any of its slots.
+    fn extract(&mut self, jobs: &[Job], slots: usize) -> Result<(), Error> {
         let Materialization {
             owner,
             intake,
             capability,
             manifest,
             repository_parse_identity,
-            parent,
             incremental,
             captured_files,
             control,
@@ -222,31 +242,15 @@ impl Builder<'_> {
         let (extractor, chunker) = (&self.extractor, &self.chunker);
         let (retain_parse, control) = (incremental.is_some(), *control);
         let snapshot = &capability.snapshot().snapshot;
-        let window = rows
+        let files = jobs
             .iter()
-            .map(|row| {
-                let file = snapshot.files.get(row.source).ok_or_else(unplanned)?;
-                let shared = match row.parent.checked_sub(1) {
-                    Some(slot) => Some(
-                        parent
-                            .and_then(|parent| parent.files.get(slot))
-                            .ok_or_else(unplanned)?,
-                    ),
-                    None => None,
-                };
-                Ok((file, shared))
-            })
+            .map(|job| snapshot.files.get(job.source).ok_or_else(unplanned))
             .collect::<Result<Vec<_>, Error>>()?;
         let extracted = collect_source_files_bounded_ordered(
-            &window,
-            |(file, _)| (&file.logical_path, &file.content_digest),
-            |(file, shared)| {
-                // A shared file keeps its extraction provenance. Serving identity
-                // belongs to the new aggregate, including its graph and lineage.
-                if let Some(shared) = shared {
-                    return Ok((None, Arc::clone(shared)));
-                }
-                let (key, artifact) = extract_file(
+            &files,
+            |file| (&file.logical_path, &file.content_digest),
+            |file| {
+                extract_file(
                     &owner.config,
                     &owner.physical_artifacts,
                     &owner.retained_parses,
@@ -260,16 +264,29 @@ impl Builder<'_> {
                     file,
                     captured_files,
                     control,
-                )?;
-                Ok((Some(key), artifact))
+                )
             },
-        )?;
-        let (keys, artifacts): (Vec<_>, Vec<_>) = extracted.into_iter().unzip();
-        self.keys = keys.into_iter();
-        for (offset, artifact) in artifacts.into_iter().enumerate() {
-            // SAFETY: Blood reserved one uninitialized slot for each window row.
-            unsafe { (slots as *mut FileHandle).add(offset).write(artifact) };
+        )
+        .map_err(|mut error| {
+            // The worker index is local to the fresh batch. Preserve the
+            // snapshot window ordinal, without rewriting a nested chunk panic.
+            if let Error::SourceFilePanicked { source, .. } = &mut error
+                && let Error::Parallelism(CodeIndexParallelismErrorV1::WorkerPanic {
+                    index, ..
+                }) = source.as_mut()
+                && let Some(job) = jobs.get(*index)
+            {
+                *index = job.offset;
+            }
+            error
+        })?;
+        let mut keys = Vec::with_capacity(jobs.len());
+        for (job, (key, artifact)) in jobs.iter().zip(extracted) {
+            keys.push(key);
+            // SAFETY: every fresh job owns one distinct uninitialized slot.
+            unsafe { (slots as *mut FileHandle).add(job.offset).write(artifact) };
         }
+        self.keys = keys.into_iter();
         Ok(())
     }
 
@@ -281,11 +298,8 @@ impl Builder<'_> {
         completed: u64,
         total: u64,
     ) -> Result<(), Error> {
-        let key = self.keys.next().flatten();
-        if fresh != key.is_some() {
-            return Err(unplanned());
-        }
-        if let Some(key) = key {
+        if fresh {
+            let key = self.keys.next().ok_or_else(unplanned)?;
             self.input.owner.physical_artifacts.insert(key, file);
         }
         self.input
@@ -368,65 +382,35 @@ impl Builder<'_> {
         Ok(Cost::default())
     }
 
-    fn index(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
-        let files = ledger.files();
-        let generation_id = self.input.manifest.generation_id.clone();
-        let refs_bytes = files
-            .len()
-            .checked_mul(std::mem::size_of::<&crate::chunks::CodeFileChunksV1>())
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or_else(|| Error::Contract("file reference scratch size overflowed".to_owned()))?;
-        let base = ledger.retained;
-        let refs_base = base.saturating_add(refs_bytes);
-        self.memory.resize(refs_base)?;
-        let file_refs = files
+    fn index_chunks(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
+        let file_refs = ledger
+            .files()
             .iter()
             .map(|file| &file.artifacts.chunks)
             .collect::<Vec<_>>();
         let memory = &mut self.memory;
-        let chunks = GenerationChunkManifestV1::from_files_charged(
-            generation_id.clone(),
+        self.chunks = Some(GenerationChunkManifestV1::from_files_charged(
+            self.input.manifest.generation_id.clone(),
             &file_refs,
-            refs_base,
+            ledger.retained,
             self.input.control,
             |bytes| memory.resize(bytes),
+        )?);
+        Ok(Cost::default())
+    }
+
+    fn index_symbols(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
+        self.symbols = Some(
+            GenerationSymbolIndexV1::from_rows(
+                self.input.manifest.generation_id.clone(),
+                ledger.symbols,
+                ledger
+                    .files()
+                    .iter()
+                    .flat_map(|file| file.artifacts.symbols.iter().cloned()),
+            )
+            .map_err(Error::Lineage)?,
         );
-        drop(file_refs);
-        let released = memory.resize(base);
-        let chunks = match (chunks, released) {
-            (Err(error), _) => return Err(error),
-            (Ok(_), Err(error)) => return Err(error),
-            (Ok(chunks), Ok(())) => chunks,
-        };
-        self.chunks = Some(chunks);
-        let symbols_scratch = if ledger.symbols >= 2 {
-            ledger
-                .symbols
-                .checked_mul(std::mem::size_of::<u64>())
-                .and_then(|bytes| u64::try_from(bytes).ok())
-                .ok_or_else(|| {
-                    Error::Contract("symbol ordering scratch size overflowed".to_owned())
-                })?
-        } else {
-            0
-        };
-        let symbols_base = base.saturating_add(symbols_scratch);
-        self.memory.resize(symbols_base)?;
-        let symbols = GenerationSymbolIndexV1::from_rows(
-            generation_id,
-            ledger.symbols,
-            files
-                .iter()
-                .flat_map(|file| file.artifacts.symbols.iter().cloned()),
-        )
-        .map_err(Error::Lineage);
-        let released = self.memory.resize(base);
-        let symbols = match (symbols, released) {
-            (Err(error), _) => return Err(error),
-            (Ok(_), Err(error)) => return Err(error),
-            (Ok(symbols), Ok(())) => symbols,
-        };
-        self.symbols = Some(symbols);
         Ok(Cost::default())
     }
 
@@ -573,7 +557,8 @@ fn guarded(context: usize, step: impl FnOnce(&mut Builder<'_>) -> Result<(), Err
         Ok(Err(error)) => Failure::Refused(error),
         Err(payload) => Failure::Panicked(payload),
     };
-    builder.failure = Some(failure);
+    // Releasing scratch can itself fail after a provider refused.
+    builder.failure.get_or_insert(failure);
     0
 }
 
@@ -585,10 +570,71 @@ unsafe extern "C" fn charge(context: usize, bytes: u64) -> u32 {
     guarded(context, |builder| builder.memory.resize(bytes))
 }
 
-unsafe extern "C" fn extract(context: usize, rows: *const Row, len: usize, slots: usize) -> u32 {
-    // SAFETY: Blood lends a nonempty window of its plan for this call.
-    let rows = unsafe { slice::from_raw_parts(rows, len) };
-    guarded(context, |builder| builder.extract(rows, slots))
+unsafe extern "C" fn plan_charge(context: usize, bytes: u64) -> u32 {
+    guarded(context, |builder| builder.plan_memory.resize(bytes))
+}
+
+unsafe extern "C" fn identities(
+    context: usize,
+    parent: bool,
+    first: usize,
+    output: *mut Source,
+    count: usize,
+) -> u32 {
+    guarded(context, |builder| {
+        // SAFETY: Blood lends one exclusive, initialized batch. All text
+        // borrows the immutable parent or snapshot until the build returns.
+        let output = unsafe { slice::from_raw_parts_mut(output, count) };
+        let end = first.checked_add(count).ok_or_else(unplanned)?;
+        if parent {
+            let files = builder
+                .input
+                .parent
+                .and_then(|prior| prior.files.get(first..end))
+                .ok_or_else(unplanned)?;
+            for (slot, file) in output.iter_mut().zip(files) {
+                *slot = Source {
+                    path: file.authority.logical_path.as_str().into(),
+                    occurrence: file.extraction.file_occurrence_id.as_str().into(),
+                    content: file.authority.content_digest.as_str().into(),
+                    language: file.extraction.language.as_str().into(),
+                    present: true,
+                };
+            }
+        } else {
+            let snapshot = &builder.input.capability.snapshot().snapshot;
+            let files = snapshot.files.get(first..end).ok_or_else(unplanned)?;
+            for (slot, file) in output.iter_mut().zip(files) {
+                *slot = Source {
+                    path: file.logical_path.as_str().into(),
+                    occurrence: file.file_occurrence_id.as_str().into(),
+                    content: file.content_digest.as_str().into(),
+                    language: file.language.as_ref().map_or("", |id| id.as_str()).into(),
+                    present: file.disposition == SnapshotFileDispositionV1::Present,
+                };
+            }
+        }
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn extract(context: usize, jobs: *const Job, len: usize, slots: usize) -> u32 {
+    // SAFETY: Blood lends a nonempty batch of fresh jobs for this call.
+    let jobs = unsafe { slice::from_raw_parts(jobs, len) };
+    guarded(context, |builder| builder.extract(jobs, slots))
+}
+
+unsafe extern "C" fn share(context: usize, parent: usize, slot: usize) -> u32 {
+    guarded(context, |builder| {
+        let file = builder
+            .input
+            .parent
+            .and_then(|prior| prior.files.get(parent))
+            .ok_or_else(unplanned)?;
+        // SAFETY: Blood supplies one uninitialized slot outside the fresh batch.
+        unsafe { (slot as *mut FileHandle).write(Arc::clone(file)) };
+        Ok(())
+    })
 }
 
 unsafe extern "C" fn measure(context: usize, slot: usize, cost: *mut Cost, _: usize) -> u32 {
@@ -616,25 +662,6 @@ unsafe extern "C" fn commit(
     })
 }
 
-unsafe extern "C" fn compare(left: usize, right: usize) -> u32 {
-    // SAFETY: Blood compares filled slots and moves none until sorting ends.
-    let (left, right) = unsafe {
-        (
-            &*(left as *const FileHandle),
-            &*(right as *const FileHandle),
-        )
-    };
-    match left
-        .extraction
-        .file_occurrence_id
-        .cmp(&right.extraction.file_occurrence_id)
-    {
-        cmp::Ordering::Less => 1,
-        cmp::Ordering::Equal => 2,
-        cmp::Ordering::Greater => 3,
-    }
-}
-
 macro_rules! stage {
     ($step:ident) => {{
         unsafe extern "C" fn enter(
@@ -656,47 +683,15 @@ macro_rules! stage {
 }
 
 impl Materialization<'_> {
-    /// Observe each snapshot file against the parent. Blood selects from these
-    /// facts, so an unchanged path alone never implies reuse.
-    fn sources(&self) -> Vec<Source> {
-        let parents = self
-            .parent
-            .into_iter()
-            .flat_map(|parent| parent.files.iter())
-            .enumerate()
-            .map(|(index, file)| (&file.authority.logical_path, (index + 1, file)))
-            .collect::<HashMap<_, _>>();
-        self.capability
-            .snapshot()
-            .snapshot
-            .files
-            .iter()
-            .map(|file| {
-                let prior = parents.get(&file.logical_path);
-                Source {
-                    parent: prior.map_or(0, |(slot, _)| *slot),
-                    present: file.disposition == SnapshotFileDispositionV1::Present,
-                    content: prior.is_some_and(|(_, prior)| {
-                        prior.authority.content_digest == file.content_digest
-                    }),
-                    occurrence: prior.is_some_and(|(_, prior)| {
-                        prior.extraction.file_occurrence_id == file.file_occurrence_id
-                    }),
-                    language: prior.is_some_and(|(_, prior)| {
-                        Some(&prior.extraction.language) == file.language.as_ref()
-                    }),
-                }
-            })
-            .collect()
-    }
-
     #[tracing::instrument(name = "code_index.build.materialize", level = "trace", skip_all)]
     pub(super) fn run(
         self,
         operation: ResidentMemoryOperationV1,
     ) -> Result<CodeIndexPublishedGenerationV1, Error> {
-        let memory = ConstructionMemoryV1::new(operation)?;
-        let sources = self.sources();
+        let memory = ConstructionMemoryV1::new(operation.clone())?;
+        let plan_memory = ConstructionMemoryV1::new(operation)?;
+        let count = self.capability.snapshot().snapshot.files.len();
+        let parent_count = self.parent.map_or(0, |parent| parent.files.len());
         let limits = Limits {
             workers: crate::parallelism::indexing_workers().max(1),
             snapshot: resident_bytes::snapshot_heap_bytes(&self.capability.snapshot().snapshot),
@@ -724,23 +719,27 @@ impl Materialization<'_> {
             ),
             input: self,
             memory,
+            plan_memory,
             failure: None,
         };
         let provider = Provider {
             context: ptr::from_mut(&mut builder) as usize,
             check: check as *const () as usize,
             charge: charge as *const () as usize,
+            plan_charge: plan_charge as *const () as usize,
+            identities: identities as *const () as usize,
             extract: extract as *const () as usize,
+            share: share as *const () as usize,
             measure: measure as *const () as usize,
             commit: commit as *const () as usize,
-            compare: compare as *const () as usize,
             destroy: destroy::<FileHandle> as *const () as usize,
             settle: stage!(settle),
             resolve: stage!(resolve),
             relate: stage!(relate),
             derive_calls: stage!(derive_calls),
             seal_calls: stage!(seal_calls),
-            index: stage!(index),
+            index_chunks: stage!(index_chunks),
+            index_symbols: stage!(index_symbols),
             seal_manifest: stage!(seal_manifest),
             derive_lineage: stage!(derive_lineage),
             seal_lineage: stage!(seal_lineage),
@@ -750,9 +749,10 @@ impl Materialization<'_> {
             finish: stage!(finish),
         };
         // SAFETY: the layouts match the Blood declarations, every callback is
-        // synchronous, and the builder is not touched until the call returns.
+        // synchronous, and the borrowed snapshot and parent text stays live
+        // and immutable for the entire call.
         let (status, trap) = unsafe {
-            let status = td_build_generation(sources.as_ptr(), sources.len(), &limits, &provider);
+            let status = td_build_generation(count, parent_count, &limits, &provider);
             (status, blood_last_trap_code())
         };
         match builder.failure.take() {
@@ -781,9 +781,15 @@ impl Materialization<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::super::worker_tests::{worker_config, worker_request_with_source};
+    use tracedecay_domain::configuration::CodeIndexWorkerSelectionV1;
+
+    use super::super::increment_tests::request;
+    use super::super::worker_tests::{
+        PanicOnFileWorker, worker_config, worker_request_with_source,
+    };
     use super::super::{
         CodeIndexBuildRequestV1, CodeIndexInterruptionV1, SharedPhysicalCodeArtifactPoolV1,
         UninterruptibleCodeIndexControlV1,
@@ -792,6 +798,7 @@ mod tests {
         CodeIndexExecutionControlV1, CodeIndexPresealWorkPhaseV1, CodeIndexPresealWorkV1,
         CodeIndexProductionOwnerV1, Error,
     };
+    use crate::parallelism::{CodeIndexParallelismErrorV1, CodeIndexWorkerRuntimeV1};
 
     /// Paths and occurrences sort in opposite directions.
     fn two_files(sealed_at: i64) -> CodeIndexBuildRequestV1 {
@@ -855,6 +862,49 @@ mod tests {
             .map(|file| file.extraction.file_occurrence_id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(occurrences, ["file.a", "file.z"]);
+    }
+
+    #[test]
+    fn mixed_window_panic_preserves_source_position_and_releases_the_shared_handle() {
+        let runtime = CodeIndexWorkerRuntimeV1::build(
+            CodeIndexWorkerSelectionV1::Exact { workers: 2 },
+            2,
+            1 << 40,
+        )
+        .unwrap();
+        let _entered = runtime.enter();
+        let owner = CodeIndexProductionOwnerV1::new(worker_config()).unwrap();
+        let shared = ("a.rs", "rust", "pub fn same() {}");
+        let parent = owner
+            .build(
+                request(&[shared], 1_100_000),
+                None,
+                &UninterruptibleCodeIndexControlV1,
+            )
+            .unwrap();
+        let mut child = request(&[shared, ("b.rs", "rust", "pub fn new() {}")], 1_200_000);
+        child.changed_files.insert("b.rs".to_owned());
+        child.captured_files.remove(0);
+        let memory = child.resident_memory.clone();
+        let refs = Arc::strong_count(&parent.files[0]);
+        let error = owner
+            .build(child, Some(&parent), &PanicOnFileWorker::new())
+            .unwrap_err();
+        let Error::SourceFilePanicked {
+            logical_path,
+            source,
+            ..
+        } = error
+        else {
+            panic!("the fresh file must own the worker failure");
+        };
+        assert_eq!(logical_path, "b.rs");
+        assert!(matches!(
+            *source,
+            Error::Parallelism(CodeIndexParallelismErrorV1::WorkerPanic { index: 1, .. })
+        ));
+        assert_eq!(Arc::strong_count(&parent.files[0]), refs);
+        assert_eq!(memory.snapshot().used_bytes, 0);
     }
 
     #[test]

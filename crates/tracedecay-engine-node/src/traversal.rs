@@ -302,7 +302,7 @@ impl<'a> Graph<'a> {
         // The closure's result cannot borrow the temporary adjacency slices.
         let status = blood::checked(unsafe {
             bridge::td_graph_query(
-                &self.state,
+                self.state.incoming,
                 self.pairs.as_ptr(),
                 self.pairs.len(),
                 selected.as_ptr(),
@@ -360,6 +360,8 @@ impl Rows<'_, '_> {
             budget,
             seeds: seeds.len(),
             argument,
+            incoming: graph.state.incoming,
+            dependencies: graph.state.dependencies,
         };
         let mut result = None;
         let mut run = Some(run);
@@ -382,7 +384,6 @@ impl Rows<'_, '_> {
         let state = blood::checked(unsafe {
             bridge::td_walk(
                 &input,
-                &graph.state,
                 tests.as_ptr(),
                 tests.len(),
                 self.base,
@@ -401,7 +402,7 @@ impl Rows<'_, '_> {
                 std::ptr::from_mut(&mut cursor) as u64,
                 bridge::fill_seeds as *const () as u64,
                 bridge::describe as *const () as u64,
-                bridge::compare_names as *const () as u64,
+                bridge::titles as *const () as u64,
                 bridge::check_walk as *const () as u64,
                 bridge::finish as *const () as u64,
             )

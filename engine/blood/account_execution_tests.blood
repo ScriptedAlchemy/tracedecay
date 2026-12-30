@@ -39,12 +39,14 @@ priv fn account_run_correct(state: u64) -> bool {
         let kind = (code - 1) % 5
         code = (code - 1) / 5
         let id = reached.len()
+        let start = spellings.len()
         spellings.push(if kind == 2 { 57u8 } else { 102u8 })
         let name_end = spellings.len()
         for b in std.bytes.of_str(if kind == 4 { "property" } else { "function" }) { spellings.push(b) }
         reached.push(AccountReached { id: id, file: if kind == 0 { 0 } else { 7 },
             name_end: name_end, kind_end: spellings.len(), test_callback: kind == 1 })
-        if kind >= 3 { expected.push(AccountSymbol { id: id, file: 7, callable: kind == 3 }) }
+        if kind >= 3 { expected.push(AccountSymbol { id: id, file: 7, callable: kind == 3,
+            start: start, end: name_end }) }
     }
     let checks = 0u64
     let runs = 0u64
@@ -62,7 +64,8 @@ priv fn account_run_correct(state: u64) -> bool {
             if matched {
                 for i in 0..followed.len() {
                     if followed[i].id != expected[i].id || followed[i].file != expected[i].file ||
-                       followed[i].callable != expected[i].callable { matched = false }
+                       followed[i].callable != expected[i].callable || followed[i].start != expected[i].start ||
+                       followed[i].end != expected[i].end { matched = false }
                 }
             }
             !refused

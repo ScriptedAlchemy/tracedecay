@@ -68,3 +68,18 @@ test "plan_lineage rejects short output buffers before writing either one" {
     assert plan_lineage(keys, keys, 0, 4, mut decisions, mut short_links) == LINEAGE_INVALID
     assert decisions[0].status == 0 && short_links[0].next_content == 0
 }
+
+test "lineage stops at a refused read or invalid shared marker" {
+    provide { std.Unsafe } {
+        for status in [0u32, 2, 3] {
+            let keys = [LineageInput { identity: 0, content: 0, name: 0, kind: 0, file: 0 }; 3]
+            let shared = Vec.new<u8>()
+            let calls = 0u64
+            let accepted = read_lineage(1, false, { current, _index, _column, mut _field =>
+                calls += 1
+                if current { status } else { 1 }
+            }, mut keys, mut shared)
+            assert !accepted && calls == 2
+        }
+    }
+}

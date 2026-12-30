@@ -15,7 +15,7 @@ test "Rust method aliases keep the implementing type and inline module" {
 
 priv fn cross_fixture_index() -> CrossIndex {
     let roots = CrossRoots { binaries: Map.new(), modules: Map.new(), crates: Map.new() }
-    CrossIndex { roots: move roots, names: Map.new(), blocked: Set.new() }
+    CrossIndex { roots: move roots, names: Map.new() }
 }
 
 test "Rust crate identities exclude siblings, binary crates, and the other entry point" {

@@ -4,20 +4,33 @@ priv const LINEAGE_SHARED: u64 = 11
 priv const LINEAGE_STRUCTURAL_MOVE: u64 = 12
 priv const LINEAGE_STRUCTURAL_RENAME: u64 = 13
 
-extern service LineageSink {
+extern service LineageProvider {
+    @indirect priv fn read(callback: u64, context: u64, current: bool, index: u64,
+                          column: u64, mut field: ReportText) -> u32;
     @indirect priv fn send(callback: u64, context: u64, current: u64, status: u64,
                            selected: u64, count: u64, alternatives: [u64]) -> u32;
 }
 
 @export("td_resolve_lineage")
-pub fn td_resolve_lineage(prior: [LineageInput], current: [LineageInput], shared: [u8],
-                          context: u64, emit: u64) -> u32 {
-    if context == 0 || emit == 0 { return LINEAGE_INVALID }
+pub fn td_resolve_lineage(prior: u64, current: u64, incremental: bool,
+                          context: u64, read: u64, emit: u64) -> u32 {
+    if context == 0 || read == 0 || emit == 0 { return LINEAGE_INVALID }
+    if current == 0 { return 1 }
+    let limit = std.i64.MAX.to_u64() / std.mem.size_of<LineageInput>()
+    if prior > limit || current > limit - prior { return LINEAGE_INVALID }
     provide { std.Unsafe } {
-        provide { LineageSink } {
-            resolve_lineage(prior, current, shared, { ordinal, status, selected, count, alternatives =>
-                LineageSink.send(emit, context, ordinal, status, selected, count, alternatives)
+        provide { LineageProvider } {
+            let keys = Vec.filled(prior + current, LineageInput {
+                identity: 0, content: 0, name: 0, kind: 0, file: 0,
             })
+            let shared = Vec.new<u8>()
+            if !read_lineage(prior, incremental, { after, index, column, mut field =>
+                LineageProvider.read(read, context, after, index, column, mut field)
+            }, mut keys, mut shared) { return LINEAGE_INVALID }
+            resolve_lineage(keys[0..prior], keys[prior..keys.len()], shared,
+                { ordinal, status, selected, count, alternatives =>
+                    LineageProvider.send(emit, context, ordinal, status, selected, count, alternatives)
+                })
         }
     }
 }

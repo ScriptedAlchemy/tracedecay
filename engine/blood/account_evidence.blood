@@ -14,46 +14,79 @@ pub struct AccountEdge {
     resolved: bool
 }
 
-// A zero target is an unresolved import. Other targets are one-based.
+// Where a sealed relation stands. Roles are those of RelationInput, which
+// the evidence class drops for a relation without an exact authority.
 @repr(C) @derive(Copy)
-pub struct AccountInput {
+pub struct AccountSpan {
+    start: u64
+    end: u64
+    role: u32
+}
+
+// A zero target is an unresolved import. Other targets are one-based. A zero
+// address is an import that binds no local name.
+@repr(C) @derive(Copy)
+pub struct AccountImport {
     file: u64
     start: u64
     end: u64
     target: u64
-    binding: u64
-    call: bool
+    local: ReportText
 }
 
 extern service AccountProvider {
-    @indirect priv fn prepare(callback: u64, context: u64, names: [AccountName]) -> u32;
-    @indirect priv fn group(callback: u64, context: u64, symbol: u64) -> u64;
-    @indirect priv fn read(callback: u64, context: u64, mut rows: [AccountInput]) -> u64;
-    @indirect priv fn file(callback: u64, context: u64, index: u64) -> u64;
-    @indirect priv fn load(callback: u64, context: u64, address: u64, start: u64, count: u64) -> u32;
+    @indirect priv fn spell(callback: u64, context: u64, symbol: u64, mut name: [ReportText]) -> u32;
+    @indirect priv fn spans(callback: u64, context: u64, first: u64, mut rows: [AccountSpan]) -> u32;
+    @indirect priv fn imports(callback: u64, context: u64, mut rows: [AccountImport]) -> u64;
+    @indirect priv fn load(callback: u64, context: u64, address: u64, start: u64, count: u64, words: [u8], ends: [u64]) -> u32;
     @indirect priv fn discard(callback: u64, address: u64, count: u64);
-    @indirect priv fn visit(callback: u64, context: u64, cell: u64, index: u64, slot: u64, names: [AccountName], edges: [AccountEdge], imports: [AccountEdge]) -> u32;
-    @indirect priv fn same(callback: u64, context: u64, binding: u64, name: u64, start: u64, broken: bool) -> u32;
+    @indirect priv fn visit(callback: u64, context: u64, cell: u64, index: u64, slot: u64, words: [u8], ends: [u64], names: [AccountName], edges: [AccountEdge], imports: [AccountEdge], locals: [ReportText]) -> u32;
 }
 
 // Relations for an end offset are contiguous. Imports follow all relations
-// in their original order because the first enclosing statement wins.
-priv fn index_accounts(mut rows: Vec<AccountEdge>, symbols: u64, groups: Map<u64, u64>,
-                       inherited: Set<u64>, read: (mut [AccountInput]) -> u64) -> bool {
-    let batch = [AccountInput { file: 0, start: 0, end: 0, target: 0, binding: 0, call: false }; 128]
-    loop {
-        let count = read(mut batch)
-        if count > batch.len() { return false }
+// in their original order because the first enclosing statement wins. Every
+// import keeps its local name, so a binding is its one-based position there.
+priv fn index_accounts(mut rows: Vec<AccountEdge>, mut locals: Vec<ReportText>, pairs: [u64], anchors: [Anchor],
+                       groups: Map<u64, u64>, inherited: Set<u64>,
+                       spans: (u64, mut [AccountSpan]) -> u32, imports: (mut [AccountImport]) -> u64) -> bool
+requires rows.len() == 0 && locals.len() == 0
+{
+    let batch = [AccountSpan { start: 0, end: 0, role: 0 }; 128]
+    let first = 0u64
+    while first < pairs.len() {
+        if spans(first, mut batch) != 1 { return false }
+        let count = std.num.min(pairs.len() - first, batch.len())
         for i in 0..count {
-            let row = batch[i]
+            let span = batch[i]
+            let source = pairs[first + i] & 0xffffffffu64
+            let target = pairs[first + i] >> 32
+            // Containment and annotations are structure, not uses.
+            if span.role == 2 || span.role == 3 || source == 0 || target == 0 { continue }
+            if source > anchors.len() || target > anchors.len() { return false }
+            let file = anchors[source - 1].file_slot.to_u64()
+            if file == 0 { continue }
+            rows.push(AccountEdge { file: file, start: span.start, end: span.end,
+                group: groups.lookup(target - 1) ?? 0, binding: 0, call: span.role == 1,
+                inherited: inherited.contains(target - 1), resolved: true })
+        }
+        first += count
+    }
+    let bound = [AccountImport { file: 0, start: 0, end: 0, target: 0,
+        local: ReportText { address: 0, length: 0 } }; 128]
+    loop {
+        let count = imports(mut bound)
+        if count > bound.len() { return false }
+        for i in 0..count {
+            let row = bound[i]
+            locals.push(row.local)
             if row.file == 0 { continue }
-            if row.target > symbols || (row.binding == 0 && row.target == 0) { return false }
+            if row.target > anchors.len() { return false }
             let target = if row.target == 0 { std.u64.MAX } else { row.target - 1 }
             rows.push(AccountEdge { file: row.file, start: row.start, end: row.end,
-                group: groups.lookup(target) ?? 0, binding: row.binding, call: row.call,
+                group: groups.lookup(target) ?? 0, binding: locals.len(), call: false,
                 inherited: inherited.contains(target), resolved: row.target != 0 })
         }
-        if count < batch.len() { break }
+        if count < bound.len() { break }
     }
     rows.sort_by { a, b =>
         if a.file != b.file { a.file.cmp(b.file) }
@@ -61,6 +94,32 @@ priv fn index_accounts(mut rows: Vec<AccountEdge>, symbols: u64, groups: Map<u64
         else { a.end.cmp(b.end) }
     }
     true
+}
+
+priv fn match_local(local: ReportText, word: [u8]) -> u32 needs { std.Unsafe } {
+    if local.address != 0 && compare_text(local, word) == .Equal { 1 } else { 2 }
+}
+
+// One for an import that binds the spelling in use, two for another name and
+// zero for invalid evidence. A site outside the groups is an alias, so its
+// spelling is only in the text. A broken file has no trustworthy sites.
+priv fn same_local(binding: u64, name: u64, slot: u64, broken: bool, locals: [ReportText],
+                   words: [u8], ends: [u64], text: [u8], sites: [SourceSite]) -> u32 needs { std.Unsafe } {
+    if binding == 0 || binding > locals.len() { return 0 }
+    let local = locals[binding - 1]
+    let group = name + 1
+    if !broken {
+        if slot == 0 || slot > sites.len() { return 0 }
+        let site = sites[slot - 1]
+        if site.group == 0 {
+            if site.spelling_start > site.spelling_end || site.spelling_end > text.len() { return 0 }
+            return match_local(local, text[site.spelling_start..site.spelling_end])
+        }
+        group = site.group
+    }
+    if group > ends.len() { return 0 }
+    let start = if group == 1 { 0u64 } else { ends[group - 2] }
+    match_local(local, words[start..ends[group - 1]])
 }
 
 priv fn account_file(rows: [AccountEdge], file: u64,
@@ -94,10 +153,11 @@ ensures { n => n > 0 && n <= remaining && n <= 64 }
     std.num.min(remaining, 64u64)
 }
 
-priv fn visit_accounts(files: u64, stride: u64, context: u64, load: u64, discard: u64,
-                       file: u64, visit: u64, rows: [AccountEdge], mut names: Vec<AccountName>,
-                       homes: [AccountHome]) -> bool
+priv fn visit_accounts(slots: [u64], stride: u64, context: u64, load: u64, discard: u64, visit: u64,
+                       words: [u8], ends: [u64], mut names: Vec<AccountName>, homes: [AccountHome],
+                       rows: [AccountEdge], locals: [ReportText]) -> bool
 needs { AccountProvider, IndexMemory, std.Unsafe } {
+    let files = slots.len()
     if files == 0 { return true }
     if stride == 0 || stride > std.i64.MAX.to_u64() / 64 { return false }
     let address = IndexMemory.zeroed(reading_count(files), stride)
@@ -106,16 +166,15 @@ needs { AccountProvider, IndexMemory, std.Unsafe } {
     let start = 0u64
     while start < files {
         let count = reading_count(files - start)
-        if AccountProvider.load(load, context, address, start, count) != 1 { return false }
+        if AccountProvider.load(load, context, address, start, count, words, ends) != 1 { return false }
         defer AccountProvider.discard(discard, address, count)
         for offset in 0..count {
             let i = start + offset
-            let slot = AccountProvider.file(file, context, i)
-            if slot == std.u64.MAX { return false }
+            let slot = slots[i]
             let cell = address + offset * stride
             set_account_homes(mut names, homes, slot, true)
             if !account_file(rows, slot, { edges, imports =>
-                AccountProvider.visit(visit, context, cell, i, slot, names, edges, imports)
+                AccountProvider.visit(visit, context, cell, i, slot, words, ends, names, edges, imports, locals)
             }) { return false }
             set_account_homes(mut names, homes, slot, false)
         }
@@ -124,25 +183,30 @@ needs { AccountProvider, IndexMemory, std.Unsafe } {
     true
 }
 
-priv fn account_evidence(files: u64, symbols: u64, followed: [AccountSymbol], pairs: [u64], classes: [u8],
-                        context: u64, compare: u64, prepare: u64, group: u64, read: u64, file: u64, visit: u64,
-                        stride: u64, load: u64, discard: u64, control: u64, check: u64) -> bool needs { std.Unsafe, AccountProvider, Graph, IndexMemory } {
+priv fn account_evidence(slots: [u64], followed: [AccountSymbol], spellings: [u8], anchors: [Anchor],
+                         pairs: [u64], classes: [u8], context: u64, spell: u64, spans: u64, imports: u64,
+                         visit: u64, stride: u64, load: u64, discard: u64, control: u64, check: u64) -> bool
+needs { std.Unsafe, AccountProvider, Graph, IndexMemory } {
     let groups = Map.new<u64, u64>()
     let names = Vec.new<AccountName>()
+    let words = Vec.new<u8>()
+    let ends = Vec.new<u64>()
     let homes = Vec.new<AccountHome>()
-    if !group_accounts(symbols, followed,
-        { a, b => Graph.compare(compare, context, a, b) },
-        mut names, mut homes, mut groups) { return false }
-    if AccountProvider.prepare(prepare, context, names) != 1 { return false }
+    if !group_accounts(anchors.len(), followed, spellings, mut names, mut words, mut ends, mut homes, mut groups) {
+        return false
+    }
     let inherited = Set.new<u64>()
-    if !account_targets(symbols, pairs, classes,
-        { id => AccountProvider.group(group, context, id) },
-        { => Graph.check(check, control) }, groups, mut inherited) { return false }
+    if !account_targets(anchors.len(), pairs, classes, { id =>
+        let name = [ReportText { address: 0, length: 0 }; 1]
+        if AccountProvider.spell(spell, context, id, mut name) != 1 { return std.u64.MAX }
+        account_group(words, ends, name[0])
+    }, { => Graph.check(check, control) }, groups, mut inherited) { return false }
     let rows = Vec.new<AccountEdge>()
-    if !index_accounts(mut rows, symbols, groups, inherited, { mut batch =>
-        AccountProvider.read(read, context, mut batch)
-    }) { return false }
-    visit_accounts(files, stride, context, load, discard, file, visit, rows, mut names, homes)
+    let locals = Vec.new<ReportText>()
+    if !index_accounts(mut rows, mut locals, pairs, anchors, groups, inherited,
+        { first, mut batch => AccountProvider.spans(spans, context, first, mut batch) },
+        { mut batch => AccountProvider.imports(imports, context, mut batch) }) { return false }
+    visit_accounts(slots, stride, context, load, discard, visit, words, ends, mut names, homes, rows, locals)
 }
 
 priv fn join_account(mut m: Mention, edges: [AccountEdge], imports: [AccountEdge],

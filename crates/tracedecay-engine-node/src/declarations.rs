@@ -48,13 +48,6 @@ impl Anchor {
     pub(crate) fn renderable(&self) -> bool {
         self.site_slot != 0
     }
-    pub(crate) fn has_site(&self, span: SourceSpan) -> bool {
-        self.renderable()
-            && span.start_byte > u64::from(self.start)
-            && span.end_byte < u64::from(self.end)
-            && span.start_byte >= u64::from(self.site_slot)
-            && (self.after_last == 0 || span.start_byte < u64::from(self.after_last))
-    }
 }
 
 #[repr(C)]
@@ -565,23 +558,8 @@ impl EvidenceTable {
         unsafe { slice::from_raw_parts(self.address as *const u64, self.len) }
     }
 
-    pub(crate) fn endpoints(&self) -> impl Iterator<Item = (Option<usize>, Option<usize>)> {
-        self.pairs().iter().map(|&pair| {
-            (
-                (pair as u32 as usize).checked_sub(1),
-                ((pair >> 32) as usize).checked_sub(1),
-            )
-        })
-    }
-
     pub(crate) fn reference_slots(&self) -> &[u64] {
         &self.rows()[self.edges..]
-    }
-
-    pub(crate) fn references(&self) -> impl Iterator<Item = Option<Option<usize>>> {
-        self.reference_slots()
-            .iter()
-            .map(|&slot| (slot != u64::MAX).then(|| (slot as usize).checked_sub(1)))
     }
 }
 

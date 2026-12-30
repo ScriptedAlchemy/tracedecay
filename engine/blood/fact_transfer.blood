@@ -14,13 +14,22 @@ priv const FACT_IMPORTS: u32 = 6
 
 priv const FACT_PAGE: u64 = 256
 
-// `text` is the variable bytes of one row. An import also names its
-// one-based file, and a file says whether indexing admitted it.
+// The UTF-8 length of each string a row carries, zero when absent. A file has
+// only its path as `name`. An import adds its specifier as `qualifier`, its
+// target path as `detail` and its one-based file as `slot`. Its own path is
+// charged from the file. A file says whether indexing admitted it.
 @repr(C) @derive(Copy)
 pub struct FactObservation {
-    text: u64
     slot: u64
+    name: u64
+    qualifier: u64
+    detail: u64
+    target: u64
     admitted: bool
+}
+
+priv fn observed_text(row: FactObservation) -> u64 {
+    row.name + row.qualifier + row.detail + row.target
 }
 
 @derive(Copy)
@@ -106,7 +115,9 @@ priv fn transfer_facts(shape: FactShape, anchors: [Anchor], pairs: [u64], slots:
     if shape.symbols != anchors.len() || shape.relations != pairs.len() || shape.references != slots.len() {
         return false
     }
-    let page = Vec.filled(FACT_PAGE, FactObservation { text: 0, slot: 0, admitted: false })
+    let page = Vec.filled(FACT_PAGE, FactObservation {
+        slot: 0, name: 0, qualifier: 0, detail: 0, target: 0, admitted: false
+    })
     let files = Vec.filled(shape.files, FactInput {
         text: 0, symbols: 0, references: 0, imports: 0, admitted: false
     })
@@ -115,8 +126,8 @@ priv fn transfer_facts(shape: FactShape, anchors: [Anchor], pairs: [u64], slots:
         let .Some(len) = observe_facts(FACT_FILES, p, shape.files, mut page, provider) else { return false }
         for i in 0..len {
             let file = p * FACT_PAGE + i
-            paths[file] = page[i].text
-            files[file].text = page[i].text
+            paths[file] = observed_text(page[i])
+            files[file].text = paths[file]
             files[file].admitted = page[i].admitted
         }
     }
@@ -127,7 +138,7 @@ priv fn transfer_facts(shape: FactShape, anchors: [Anchor], pairs: [u64], slots:
             // Sealing gives every symbol a span, and with it a file.
             if file == 0 { return false }
             files[file - 1].symbols += 1
-            files[file - 1].text += paths[file - 1] + page[i].text
+            files[file - 1].text += paths[file - 1] + observed_text(page[i])
         }
     }
     for p in 0..fact_pages(shape.references) {
@@ -140,7 +151,7 @@ priv fn transfer_facts(shape: FactShape, anchors: [Anchor], pairs: [u64], slots:
             let .Some(file) = source_file(slot, anchors, shape.files) else { return false }
             if file == 0 { continue }
             files[file - 1].references += 1
-            files[file - 1].text += page[i].text
+            files[file - 1].text += observed_text(page[i])
         }
     }
     let owners = Vec.new<u64>()
@@ -152,7 +163,7 @@ priv fn transfer_facts(shape: FactShape, anchors: [Anchor], pairs: [u64], slots:
             let file = page[i].slot
             if file == 0 || file > shape.files { return false }
             files[file - 1].imports += 1
-            files[file - 1].text += page[i].text
+            files[file - 1].text += paths[file - 1] + observed_text(page[i])
             owners.push(file)
         }
     }

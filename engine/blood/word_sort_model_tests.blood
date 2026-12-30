@@ -76,7 +76,7 @@ priv fn word_stream_sorted_correct(state: u64) -> bool {
     }
     for id in 0..4 {
         let expected = word_stream_expected_evidence(original, id.to_u32())
-        if word_evidence(sorted, id.to_u32()) != expected { return false }
+        if word_evidence(sorted.len(), { i => sorted[i] }, id.to_u32()) != expected { return false }
     }
     true
 }

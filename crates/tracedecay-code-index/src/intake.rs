@@ -5,6 +5,7 @@
 //! capture, not this boundary.
 
 use std::ops::Deref;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::{
@@ -32,9 +33,7 @@ pub enum IntakeRejectionV1 {
     MixedSnapshot,
 }
 
-/// The intake validation contract (Plan 25 phase 2). This is the only legal
-/// entry into the indexer: architecture tests construct the indexer through
-/// `CodeIndexIntake` and the projection sink only.
+/// Admission and file binding for one repository snapshot.
 pub trait CodeIndexIntake {
     /// Validate one snapshot, rejecting stale, mixed, or invalid
     /// input before any parsing occurs.
@@ -55,8 +54,7 @@ pub trait CodeIndexIntake {
     ) -> Result<BoundCodeFileV1, IntakeRejectionV1>;
 }
 
-/// Domain separator for the canonical intake digest (Plan 25: digests are
-/// domain-separated so cross-contract collisions are impossible).
+/// Domain separator for the canonical intake digest.
 pub const INTAKE_DIGEST_SEPARATOR: &str = "tracedecay.code-index-intake.v1";
 
 /// Content digest over byte-exact source.
@@ -123,26 +121,9 @@ impl Deref for BoundCodeFileV1 {
     }
 }
 
-/// Registry-backed intake validator.
-///
-/// Admission checks, in order:
-///
-/// 1. `StaleSnapshot`, the snapshot is older than the configured maximum
-///    age relative to the validator's reference time (only when a staleness
-///    bound is configured).
-/// 2. `MixedSnapshot`, the snapshot fails single-snapshot canonical
-///    structure: duplicate file occurrence
-///    identities or logical paths, or non-canonical file ordering (the
-///    domain contract's snapshot validation owns these rules).
-/// 3. `InvalidSnapshot`, the snapshot fails file canonical
-///    structure (empty or non-canonical logical path, a `Present` file with
-///    no declared language), or a `Present` file declares a language the
-///    language registry does not know, capture must mark such files
-///    `UnsupportedLanguage`, `Ignored`, `Binary`, or `Generated` instead of
-///    presenting them as source.
-///
-/// The validator is pure: `reference_time` is supplied at construction so
-/// validation is deterministic for a given validator instance.
+/// Intake checks age against the supplied reference time, then canonical
+/// structure, then registry support for each present file. Capture must mark
+/// unsupported languages explicitly.
 pub struct SnapshotCodeIntake<R: LanguageRegistry> {
     registry: R,
     reference_time: UtcMicros,
@@ -176,33 +157,27 @@ impl<R: LanguageRegistry> SnapshotCodeIntake<R> {
         &self,
         snapshot: CodeSnapshotV1,
     ) -> Result<ValidatedCodeSnapshotV1, IntakeRejectionV1> {
-        if let Some(max_age) = self.max_snapshot_age_micros {
-            let age = self.reference_time.0.saturating_sub(snapshot.captured_at.0);
-            if age > max_age {
-                return Err(IntakeRejectionV1::StaleSnapshot);
-            }
+        let input = (&snapshot, &self.registry);
+        // SAFETY: Blood borrows the snapshot and registry synchronously and
+        // calls snapshot_fact with the same registry type. No pointer escapes.
+        let (status, trap) = unsafe {
+            let status = td_snapshot_intake(
+                self.reference_time.0.saturating_sub(snapshot.captured_at.0),
+                self.max_snapshot_age_micros.unwrap_or(i64::MAX),
+                snapshot.files.len(),
+                std::ptr::from_ref(&input) as usize,
+                snapshot_fact::<R> as *const () as usize,
+            );
+            (status, blood_last_trap_code())
+        };
+        match (status, trap) {
+            (1, 0) => {}
+            (2, 0) => return Err(IntakeRejectionV1::StaleSnapshot),
+            (3, 0) => return Err(IntakeRejectionV1::MixedSnapshot),
+            _ => return Err(IntakeRejectionV1::InvalidSnapshot),
         }
-
-        // Single-snapshot canonical structure and per-file form
-        // are owned by the domain contract; map its errors to typed
-        // rejections.
-        snapshot.validate().map_err(|error| rejection_for(&error))?;
-
-        // Registry-backed admission: every presented source file must
-        // declare a language this build can extract.
-        let admitted = snapshot.files.iter().all(|file| {
-            file.disposition != SnapshotFileDispositionV1::Present
-                || file
-                    .language
-                    .as_ref()
-                    .is_some_and(|language| self.registry.descriptor(language).is_some())
-        });
-        if !admitted {
-            return Err(IntakeRejectionV1::InvalidSnapshot);
-        }
-
         let intake_digest = canonical_sha256(&(INTAKE_DIGEST_SEPARATOR, &snapshot))
-            .expect("snapshots serialize canonically");
+            .map_err(|_| IntakeRejectionV1::InvalidSnapshot)?;
         Ok(ValidatedCodeSnapshotV1 {
             snapshot,
             intake_digest,
@@ -211,19 +186,43 @@ impl<R: LanguageRegistry> SnapshotCodeIntake<R> {
     }
 }
 
-/// Map a domain snapshot-validation error to the typed intake rejection.
-fn rejection_for(error: &DomainError) -> IntakeRejectionV1 {
-    match error {
-        // Duplicate or non-canonically-ordered occurrences or
-        // paths mean the input mixes snapshots.
-        DomainError::DuplicateId { .. } => IntakeRejectionV1::MixedSnapshot,
-        DomainError::NonCanonical { field } if *field == "snapshot file order" => {
-            IntakeRejectionV1::MixedSnapshot
-        }
-        // Everything else (logical-path form, present-without-language,
-        // non-canonical identities) is invalid input.
-        _ => IntakeRejectionV1::InvalidSnapshot,
-    }
+unsafe extern "C" {
+    fn td_snapshot_intake(age: i64, limit: i64, files: usize, context: usize, read: usize) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
+
+unsafe extern "C" fn snapshot_fact<R: LanguageRegistry>(
+    context: usize,
+    field: u32,
+    index: usize,
+) -> u32 {
+    // SAFETY: validate_snapshot lends this pair for the duration of the walk.
+    let (snapshot, registry) = unsafe { &*(context as *const (&CodeSnapshotV1, &R)) };
+    catch_unwind(AssertUnwindSafe(|| match field {
+        1 => match snapshot.validate() {
+            Ok(()) => 1,
+            Err(DomainError::DuplicateId { .. }) => 2,
+            Err(DomainError::NonCanonical {
+                field: "snapshot file order",
+            }) => 2,
+            Err(_) => 0,
+        },
+        2 => match snapshot.files.get(index) {
+            Some(file) if file.disposition == SnapshotFileDispositionV1::Present => 1,
+            Some(_) => 2,
+            None => 0,
+        },
+        3 => u32::from(
+            snapshot
+                .files
+                .get(index)
+                .and_then(|file| file.language.as_ref())
+                .and_then(|language| registry.descriptor(language))
+                .is_some(),
+        ),
+        _ => 0,
+    }))
+    .unwrap_or(0)
 }
 
 impl<R: LanguageRegistry> CodeIndexIntake for SnapshotCodeIntake<R> {
@@ -231,18 +230,14 @@ impl<R: LanguageRegistry> CodeIndexIntake for SnapshotCodeIntake<R> {
         &self,
         snapshot: CodeSnapshotV1,
     ) -> Result<ValidatedCodeSnapshotV1, IntakeRejectionV1> {
-        {
-            let _span = tracing::trace_span!("code_index.intake.validation").entered();
-            self.validate_snapshot(snapshot)
-        }
+        let _span = tracing::trace_span!("code_index.intake.validation").entered();
+        self.validate_snapshot(snapshot)
     }
 
     fn admit(&self, snapshot: CodeSnapshotV1) -> Result<AdmittedSnapshotV1, IntakeRejectionV1> {
-        {
-            let _span = tracing::trace_span!("code_index.intake.admission").entered();
-            self.validate_snapshot(snapshot)
-                .map(|snapshot| AdmittedSnapshotV1 { snapshot })
-        }
+        let _span = tracing::trace_span!("code_index.intake.admission").entered();
+        self.validate_snapshot(snapshot)
+            .map(|snapshot| AdmittedSnapshotV1 { snapshot })
     }
 
     fn bind_file(
@@ -252,10 +247,8 @@ impl<R: LanguageRegistry> CodeIndexIntake for SnapshotCodeIntake<R> {
         file: ValidatedCodeFileV1,
     ) -> Result<BoundCodeFileV1, IntakeRejectionV1> {
         crate::observe::measure_hot_loop!("code_index.intake.bind_file", {
-            if project_id.validate().is_err() {
-                return Err(IntakeRejectionV1::InvalidSnapshot);
-            }
-            if file.snapshot_digest != capability.snapshot.intake_digest
+            if project_id.validate().is_err()
+                || file.snapshot_digest != capability.snapshot.intake_digest
                 || file.file.disposition != SnapshotFileDispositionV1::Present
                 || content_digest(&file.source_bytes) != file.file.content_digest
                 || std::str::from_utf8(&file.source_bytes).is_err()
@@ -331,7 +324,10 @@ mod tests {
     }
 
     fn intake() -> SnapshotCodeIntake<StaticLanguageRegistry> {
-        SnapshotCodeIntake::new(StaticLanguageRegistry::new(), UtcMicros(2_000_000))
+        SnapshotCodeIntake::new(
+            StaticLanguageRegistry::try_new().unwrap(),
+            UtcMicros(2_000_000),
+        )
     }
 
     #[test]
@@ -348,6 +344,27 @@ mod tests {
         let mut fresh = snapshot(vec![present_file("one", "src/main.rs", "rust")]);
         fresh.captured_at = UtcMicros(1_800_000);
         bounded.validate(fresh).expect("fresh snapshot admitted");
+    }
+
+    #[test]
+    fn staleness_precedes_mixed_structure_and_registry_refusals() {
+        let mut mixed = snapshot(vec![
+            present_file("one", "a.rs", "unknown"),
+            present_file("two", "z.rs", "rust"),
+        ]);
+        mixed.files.reverse();
+        assert_eq!(
+            intake()
+                .with_max_snapshot_age_micros(999_999)
+                .admit(mixed.clone()),
+            Err(IntakeRejectionV1::StaleSnapshot)
+        );
+        assert_eq!(
+            intake()
+                .with_max_snapshot_age_micros(1_000_000)
+                .admit(mixed),
+            Err(IntakeRejectionV1::MixedSnapshot)
+        );
     }
 
     #[test]

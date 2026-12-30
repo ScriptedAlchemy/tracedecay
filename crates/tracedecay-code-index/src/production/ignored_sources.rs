@@ -5,7 +5,7 @@ use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::{
-    CodeSnapshotV1, ManifestDigest, ProjectionKeyV1, RepositoryDirtyStateV1,
+    CodeSnapshotV1, DomainError, ManifestDigest, ProjectionKeyV1, RepositoryDirtyStateV1,
     SnapshotFileDispositionV1, TreeId, UtcMicros, canonical_sha256, validate_code_logical_path,
 };
 
@@ -69,17 +69,70 @@ pub(super) struct IgnoredSourceRosterV1 {
     digest: ManifestDigest,
 }
 
+unsafe extern "C" {
+    fn td_ignored_sources(
+        dirty: bool,
+        pinned: bool,
+        admissions: usize,
+        files: usize,
+        context: usize,
+        load: usize,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
+
+struct Paths<'a> {
+    snapshot: &'a CodeSnapshotV1,
+    admissions: &'a [CodeIndexIgnoredSourceAdmissionV1],
+    error: Option<DomainError>,
+}
+
+unsafe extern "C" fn load_path(
+    context: usize,
+    admission: bool,
+    index: usize,
+    slot: *mut [usize; 2],
+    len: usize,
+) -> u32 {
+    // SAFETY: the walk lends Paths exclusively for each synchronous callback.
+    let paths = unsafe { &mut *(context as *mut Paths<'_>) };
+    if slot.is_null() || len != 2 {
+        return 0;
+    }
+    let (path, present) = if admission {
+        let Some(row) = paths.admissions.get(index) else {
+            return 0;
+        };
+        if let Err(error) = validate_code_logical_path(&row.logical_path) {
+            paths.error = Some(error);
+            return 0;
+        }
+        (&row.logical_path, true)
+    } else {
+        let Some(row) = paths.snapshot.files.get(index) else {
+            return 0;
+        };
+        (
+            &row.logical_path,
+            row.disposition == SnapshotFileDispositionV1::Present,
+        )
+    };
+    // SAFETY: SourceProvider lends two writable words. The immutable inputs
+    // own the path bytes through the entire walk.
+    unsafe { slot.write([path.as_ptr() as usize, path.len()]) };
+    if present { 1 } else { 2 }
+}
+
 impl IgnoredSourceRosterV1 {
     pub(super) fn admit(
         snapshot: &CodeSnapshotV1,
         repository_parse_identity: &CodeIndexRepositoryParseIdentityV1,
         admissions: &[CodeIndexIgnoredSourceAdmissionV1],
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let admissions = admissions.to_vec();
-        let digest = Self::compute_digest(&admissions)?;
-        let roster = Self { admissions, digest };
-        roster.validate(snapshot, repository_parse_identity)?;
-        Ok(roster)
+        Ok(Self {
+            digest: Self::checked_digest(snapshot, repository_parse_identity, admissions)?,
+            admissions: admissions.to_vec(),
+        })
     }
 
     pub(super) fn validate(
@@ -87,17 +140,9 @@ impl IgnoredSourceRosterV1 {
         snapshot: &CodeSnapshotV1,
         repository_parse_identity: &CodeIndexRepositoryParseIdentityV1,
     ) -> Result<(), CodeIndexProductionErrorV1> {
-        if !self.admissions.is_empty()
-            && (repository_parse_identity.dirty != RepositoryDirtyStateV1::Dirty
-                || snapshot.source_revision.is_some())
+        if Self::checked_digest(snapshot, repository_parse_identity, &self.admissions)?
+            != self.digest
         {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "ignored-source admissions require an unpinned dirty repository snapshot"
-                    .to_owned(),
-            ));
-        }
-        Self::validate_membership(snapshot, &self.admissions)?;
-        if Self::compute_digest(&self.admissions)? != self.digest {
             return Err(CodeIndexProductionErrorV1::Contract(
                 "ignored-source roster digest does not match its admissions".to_owned(),
             ));
@@ -105,52 +150,51 @@ impl IgnoredSourceRosterV1 {
         Ok(())
     }
 
-    pub(super) fn admissions(&self) -> &[CodeIndexIgnoredSourceAdmissionV1] {
-        &self.admissions
-    }
-
-    fn validate_membership(
+    fn checked_digest(
         snapshot: &CodeSnapshotV1,
-        admissions: &[CodeIndexIgnoredSourceAdmissionV1],
-    ) -> Result<(), CodeIndexProductionErrorV1> {
-        let mut previous_path: Option<&str> = None;
-        for admission in admissions {
-            validate_code_logical_path(&admission.logical_path)
-                .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-            if previous_path.is_some_and(|previous| previous >= admission.logical_path.as_str()) {
-                return Err(CodeIndexProductionErrorV1::Contract(
-                    "ignored-source admissions must be ordered and unique".to_owned(),
-                ));
-            }
-            previous_path = Some(&admission.logical_path);
-
-            let mut matches = snapshot
-                .files
-                .iter()
-                .filter(|file| file.logical_path == admission.logical_path);
-            let Some(file) = matches.next() else {
-                return Err(CodeIndexProductionErrorV1::Contract(
-                    "ignored-source admission is absent from the snapshot".to_owned(),
-                ));
-            };
-            if file.disposition != SnapshotFileDispositionV1::Present || matches.next().is_some() {
-                return Err(CodeIndexProductionErrorV1::Contract(
-                    "ignored-source admission must identify exactly one present snapshot file"
-                        .to_owned(),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn compute_digest(
+        identity: &CodeIndexRepositoryParseIdentityV1,
         admissions: &[CodeIndexIgnoredSourceAdmissionV1],
     ) -> Result<ManifestDigest, CodeIndexProductionErrorV1> {
-        canonical_sha256(&IgnoredSourceRosterDigestInputV1 {
-            domain: IGNORED_SOURCE_ROSTER_DIGEST_DOMAIN,
+        const { assert!(size_of::<usize>() == size_of::<u64>()) };
+        let mut paths = Paths {
+            snapshot,
             admissions,
-        })
-        .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))
+            error: None,
+        };
+        // SAFETY: Blood calls load_path serially and retains no borrowed path.
+        let (status, trap) = unsafe {
+            let status = td_ignored_sources(
+                identity.dirty == RepositoryDirtyStateV1::Dirty,
+                snapshot.source_revision.is_some(),
+                admissions.len(),
+                snapshot.files.len(),
+                std::ptr::from_mut(&mut paths) as usize,
+                load_path as *const () as usize,
+            );
+            (status, blood_last_trap_code())
+        };
+        if let Some(error) = paths.error {
+            return Err(CodeIndexProductionErrorV1::Contract(error.to_string()));
+        }
+        let reject = |reason: &str| Err(CodeIndexProductionErrorV1::Contract(reason.to_owned()));
+        match (status, trap) {
+            (1, 0) => canonical_sha256(&IgnoredSourceRosterDigestInputV1 {
+                domain: IGNORED_SOURCE_ROSTER_DIGEST_DOMAIN,
+                admissions,
+            })
+            .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string())),
+            (2, 0) => {
+                reject("ignored-source admissions require an unpinned dirty repository snapshot")
+            }
+            (3, 0) => reject("ignored-source admissions must be ordered and unique"),
+            (4, 0) => reject("ignored-source admission is absent from the snapshot"),
+            (5, 0) => {
+                reject("ignored-source admission must identify exactly one present snapshot file")
+            }
+            _ => Err(CodeIndexProductionErrorV1::Contract(format!(
+                "ignored-source validation failed ({status}, trap {trap})"
+            ))),
+        }
     }
 }
 
@@ -160,7 +204,7 @@ impl CodeIndexPublishedGenerationV1 {
     }
 
     pub fn ignored_source_admissions(&self) -> &[CodeIndexIgnoredSourceAdmissionV1] {
-        self.ignored_source_roster.admissions()
+        &self.ignored_source_roster.admissions
     }
 }
 

@@ -53,31 +53,26 @@ priv fn cpp_apply(source: [u8], mut output: [u8], edits: [CppEdit]) -> bool {
     true
 }
 
-@export("td_repair_cpp")
-pub fn td_repair_cpp(cursor: u64, source: [u8], mut output: [u8]) -> u32 {
-    if cursor == 0 || source.len() != output.len() { return 0 }
-    provide { std.Unsafe } {
-        provide { SyntaxWalkTree } {
-            let root = SyntaxWalkTree.current_node(cursor)
-            if root.id == 0 || cpp_end(root) > source.len() { return 0 }
-            let changed = cpp_wrappers(source, mut output, cursor)
-            let edits = Vec.new<CppEdit>()
-            loop {
-                let node = SyntaxWalkTree.current_node(cursor)
-                if node.id == 0 { return 0 }
-                let kind_node = node
-                let .Some(kind) = SyntaxWalkTree.node_type(move kind_node) else { return 0 }
-                let spelling = kind.to_str() catch {
-                    std.Malformed { .. } => return 0,
-                }
-                edits.clear()
-                cpp_collect(source, node, spelling, mut edits)
-                if cpp_apply(source, mut output, edits) { changed = true }
-                if cpp_damaged(node) && SyntaxWalkTree.first_child(cursor) { continue }
-                while !SyntaxWalkTree.next_sibling(cursor) {
-                    if !SyntaxWalkTree.parent(cursor) { return if changed { 2 } else { 1 } }
-                }
-            }
+priv fn repair_cpp(cursor: u64, source: [u8], mut output: [u8]) -> u32
+needs { SyntaxWalkTree } {
+    let root = SyntaxWalkTree.current_node(cursor)
+    if root.id == 0 || cpp_end(root) > source.len() { return 0 }
+    let changed = cpp_wrappers(source, mut output, cursor)
+    let edits = Vec.new<CppEdit>()
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        if node.id == 0 { return 0 }
+        let kind_node = node
+        let .Some(kind) = SyntaxWalkTree.node_type(move kind_node) else { return 0 }
+        let spelling = kind.to_str() catch {
+            std.Malformed { .. } => return 0,
+        }
+        edits.clear()
+        cpp_collect(source, node, spelling, mut edits)
+        if cpp_apply(source, mut output, edits) { changed = true }
+        if cpp_damaged(node) && SyntaxWalkTree.first_child(cursor) { continue }
+        while !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return if changed { 2 } else { 1 } }
         }
     }
 }

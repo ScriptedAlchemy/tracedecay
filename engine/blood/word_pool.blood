@@ -69,3 +69,53 @@ priv fn trim_pool(mut pool: WordPool, live: u64 -> bool, release: u64 -> ()) {
 priv fn pool_bytes(pool: WordPool) -> u64 {
     pool.used * 4 + pool.rows.len() * (48 + std.mem.size_of<PoolRow>()) + pool.heads.len() * 24
 }
+
+extern service PoolPins {
+    @indirect priv fn create(callback: u64, address: u64, count: u64) -> u64;
+    @indirect priv fn live(callback: u64, pin: u64) -> bool;
+}
+
+@export("td_pool_open")
+pub fn pool_open() -> u64 {
+    match std.hot.try_box_new_shared<WordPool>(empty_pool()) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+}
+
+@export("td_pool_drop")
+pub fn pool_drop(handle: u64, release: u64) {
+    let .Some(pool) = std.hot.try_box_take<WordPool>(handle) else { return }
+    provide { std.Unsafe } {
+        provide { WordPins } {
+            for row in pool.rows { WordPins.release(release, row.pin) }
+        }
+    }
+}
+
+priv fn row_hash(words: [u32]) -> u64 {
+    let hash = words.len()
+    for word in words { hash = std.hash.wymix(hash ^ 0x9e3779b97f4a7c15, word.to_u64() ^ 0xd6e8feb86659fd93) }
+    hash
+}
+
+// The pool's own pin for these words, storing them on first use. No pin means
+// that they found no room, even after rows that nothing else holds were freed.
+priv fn share_words(mut pool: WordPool, words: [u32], host: RefreshHost) -> Option<u64>
+needs { WordPins, PoolPins, WordMemory, std.Unsafe } fails { PublishError }
+{
+    let hash = row_hash(words)
+    let known = find_pool(pool, hash, words)
+    if known != 0 { return .Some(known) }
+    if !word_capacity(pool.used, words.len()) {
+        trim_pool(mut pool,
+            { pin => PoolPins.live(host.live, pin) },
+            { pin => WordPins.release(host.release, pin) })
+        if !word_capacity(pool.used, words.len()) { return .None }
+    }
+    let address = store_words(words)
+    if address == 0 { fail .Row }
+    let pin = PoolPins.create(host.create, address, words.len())
+    insert_pool(mut pool, PoolRow { hash: hash, address: address, count: words.len(), pin: pin, next: 0 })
+    .Some(pin)
+}

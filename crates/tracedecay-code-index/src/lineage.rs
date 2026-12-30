@@ -281,11 +281,7 @@ impl SymbolLineageResolver {
         prior: &GenerationSymbolIndexV1,
         current: &GenerationSymbolIndexV1,
     ) -> Result<Vec<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-        if prior.generation_id == current.generation_id {
-            return Err(LineageResolutionErrorV1::SameGeneration);
-        }
-
-        choice::resolve(prior, current, &[])
+        choice::resolve(prior, current, None)
     }
 
     /// Resolve lineage for an Arc-shared increment.
@@ -301,15 +297,7 @@ impl SymbolLineageResolver {
         current: &GenerationSymbolIndexV1,
         fresh_symbol_ptrs: &HashSet<*const LineageSymbolRecordV1>,
     ) -> Result<Vec<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-        if prior.generation_id == current.generation_id {
-            return Err(LineageResolutionErrorV1::SameGeneration);
-        }
-        let shared = current
-            .symbols
-            .iter()
-            .map(|row| u8::from(!fresh_symbol_ptrs.contains(&Arc::as_ptr(row))))
-            .collect::<Vec<_>>();
-        choice::resolve(prior, current, &shared)
+        choice::resolve(prior, current, Some(fresh_symbol_ptrs))
     }
 }
 
@@ -523,6 +511,30 @@ mod tests {
         assert_eq!(renamed.method, LineageMethodV1::ContentDigestMatch);
         assert_eq!(renamed.confidence, LineageConfidenceKindV1::Exact);
         assert_eq!(renamed.prior_occurrence.as_str(), "sym.p2");
+    }
+
+    #[test]
+    fn moves_compare_every_qualified_name_byte() -> Result<(), LineageResolutionErrorV1> {
+        let prior = index(
+            generation(1),
+            vec![
+                record("sym.p2", 'a', "mod::π\0b", "function", 'e', '0'),
+                record("sym.p1", 'b', "mod::π\0a", "function", 'f', '0'),
+            ],
+        );
+        let current = index(
+            generation(2),
+            vec![record("sym.c1", 'c', "mod::π\0b", "function", '9', '0')],
+        );
+        let rows = resolver().resolve(&prior, &current)?;
+        let [moved] = rows.as_slice() else {
+            panic!("expected one unambiguous move");
+        };
+        assert_eq!(moved.kind, LineageKindV1::Moved);
+        assert_eq!(moved.prior_occurrence, prior.symbols[1].occurrence);
+        assert_eq!(moved.alternatives, [prior.symbols[0].occurrence.clone()]);
+        assert_eq!(moved.confidence, LineageConfidenceKindV1::Structural);
+        Ok(())
     }
 
     #[test]

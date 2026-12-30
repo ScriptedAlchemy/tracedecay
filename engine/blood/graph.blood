@@ -3,9 +3,9 @@ namespace engine
 extern service Graph {
     @indirect priv fn query(callback: u64, context: u64, base: u64, offsets: [u64], mut ids: [u64]) -> u32;
     @indirect priv fn seeds(callback: u64, context: u64, mut keys: [u64]) -> u32;
+    @indirect priv fn titles(callback: u64, context: u64, left: u64, right: u64, mut fields: [ReportText]) -> u32;
     @indirect priv fn describe(callback: u64, context: u64, mut rows: [EdgeKey]) -> u32;
     @indirect priv fn check(callback: u64, context: u64) -> u32;
-    @indirect priv fn compare(callback: u64, context: u64, left: u64, right: u64) -> u32;
     @indirect priv fn finish(callback: u64, context: u64, truncated: bool, count: u64,
                              visits: [WalkVisit], edges: [u64], routes: [WalkRoute],
                              steps: [u64], direct: [u64]) -> u32;
@@ -98,11 +98,11 @@ priv fn relation_rows(incoming: bool, pairs: [u64], selected: [u32], imports: [I
 }
 
 @export("td_graph_query")
-pub fn graph_query(graph: GraphState, pairs: [u64], selected: [u32], imports: [ImportLink],
+pub fn graph_query(incoming: bool, pairs: [u64], selected: [u32], imports: [ImportLink],
                    context: u64, check: u64, query: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph } {
-            let .Some(rows) = relation_rows(graph.incoming, pairs, selected, imports,
+            let .Some(rows) = relation_rows(incoming, pairs, selected, imports,
                 { => Graph.check(check, context) }) else { return 0 }
             Graph.query(query, context, rows.base, rows.offsets, mut rows.ids)
         }

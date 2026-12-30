@@ -11,21 +11,22 @@ pub struct SelectionHost {
     ask: u64
     lend: u64
     limit: u64
-    symbols: u64
     depth: u32
     has_member: bool
 }
 
-// Questions about sealed rows. Answers are 1 for yes, 2 for no or for the
-// end of a stream, and 0 when the host recorded a failure.
+// Questions about sealed rows. Answers are 1 for yes, 2 for no and 0 when
+// the host recorded a failure.
 priv const ASK_CONTINUE: u32 = 1
 priv const ASK_RENDERABLE: u32 = 2
 priv const ASK_FILE_OF: u32 = 3
 priv const ASK_EDGE: u32 = 4
 priv const ASK_METHOD: u32 = 5
 priv const ASK_NAMESAKE: u32 = 6
-priv const ASK_SITE: u32 = 7
+priv const ASK_MEMBER_SITE: u32 = 7
 priv const ASK_SELECTED_FILE: u32 = 8
+priv const ASK_REFERENCE: u32 = 9
+priv const ASK_NAME_ORDER: u32 = 10
 
 // Values for the response.
 priv const WRITE_FAILURE: u32 = 20
@@ -44,10 +45,12 @@ priv const WRITE_PATH: u32 = 32
 priv const WRITE_MEMBERS: u32 = 33
 priv const WRITE_MEMBER_SOURCE: u32 = 34
 priv const WRITE_MEMBERS_TRUNCATED: u32 = 35
+priv const WRITE_REFERENCE: u32 = 36
+priv const WRITE_REFERENCES_TRUNCATED: u32 = 37
+priv const WRITE_INCOMPLETE_SOURCE: u32 = 38
 
 priv const LEND_CANDIDATES: u32 = 1
 priv const LEND_GRAPH: u32 = 2
-priv const LEND_REFERENCES: u32 = 3
 
 // Why Blood refused a step. The host owns the message for each.
 priv const MISSING_PREFIX: u64 = 1
@@ -277,32 +280,33 @@ priv fn walk_plan(mode: u64, depth: u32) -> Option<u64> {
 
 // Member calls have no verified edge. A method caller query reports how many
 // methods share its name and, for one receiver pattern, the calling sources.
-priv fn member_calls(seed: u64, symbols: u64, has_member: bool, mut storage: [u64],
+priv fn member_calls(seed: u64, slots: [u64], anchors: [Anchor], has_member: bool, mut storage: [u64],
                      ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
     if !answer(ASK_METHOD, seed, 0, ask)? { return }
     let same = 0u64
-    for ordinal in 0..symbols {
-        if answer(ASK_NAMESAKE, ordinal, seed, ask)? { same += 1 }
+    for ordinal in 0..anchors.len() {
+        if ordinal % 1024 == 0 { let _alive = answer(ASK_CONTINUE, 0, 0, ask)? }
+        if anchors[ordinal].file_slot != 0 && answer(ASK_NAMESAKE, ordinal, seed, ask)? { same += 1 }
     }
     write(WRITE_MEMBERS, same, 0, ask)?
     if !has_member { return }
-    // Ordinal, source slot, name length and whether it matched at a site.
-    let row = [0u64; 4]
-    loop {
-        match ask(ASK_SITE, 0, 0, mut row) {
+    // The same four words that describe any other reference.
+    let site = [0u64; 4]
+    for ordinal in 0..slots.len() {
+        if ordinal % 1024 == 0 { let _alive = answer(ASK_CONTINUE, 0, 0, ask)? }
+        if !open_reference(slots[ordinal]) { continue }
+        let source = slots[ordinal] - 1
+        match ask(ASK_MEMBER_SITE, ordinal, source, mut site) {
             1 => {},
-            2 => break,
+            2 => continue,
             _ => fail .Refused,
         }
-        if row[1] == 0 || row[2] > 512 || row[3] != 1 { continue }
-        let source = row[1] - 1
-        match apply_result(mut storage, 7, row[0], source * 2, 0, 0) {
+        if site[2] > REFERENCE_UNITS || !holds_site(anchors[source], site[0], site[1]) { continue }
+        match apply_result(mut storage, 7, ordinal, source * 2, 0, 0) {
             1 => {},
             2 => {
                 write(WRITE_MEMBER_SOURCE, source, 0, ask)?
-                let slot = value(ASK_FILE_OF, source, ask)?
-                if slot == 0 { reject(MISSING_ANCHOR, ask)? }
-                list_file(slot - 1, mut storage, ask)?
+                list_file(anchors[source].file_slot.to_u64() - 1, mut storage, ask)?
             },
             3 => {
                 write(WRITE_MEMBERS_TRUNCATED, 0, 0, ask)?
@@ -319,7 +323,7 @@ priv fn settled(status: u32) -> u32 fails { Stop } {
 }
 
 // Returns 1 for an admitted step and 2 when its answer has to be withheld.
-priv fn perform_step(action: u32, first: u64, second: u64, host: SelectionHost,
+priv fn perform_step(action: u32, first: u64, second: u64, host: SelectionHost, slots: [u64], anchors: [Anchor],
                      mut reply: [u64], mut storage: [u64],
                      ask: (u32, u64, u64, mut [u64]) -> u32,
                      lend: (u32, u64, u64, u64, mut [u64], mut [u64]) -> u32) -> u32 fails { Stop } {
@@ -347,8 +351,8 @@ priv fn perform_step(action: u32, first: u64, second: u64, host: SelectionHost,
         return settled(lend(LEND_GRAPH, first, second, plan, mut reply, mut storage))?
     }
     if action == REFERENCES {
-        if second != 0 { member_calls(first, host.symbols, host.has_member, mut storage, ask)? }
-        return settled(lend(LEND_REFERENCES, first, 0, 0, mut reply, mut storage))?
+        if second != 0 { member_calls(first, slots, anchors, host.has_member, mut storage, ask)? }
+        return collect_references(slots, anchors, mut storage, ask)?
     }
     if action == UNRESOLVED {
         if first != 1 && first != 2 { reject(BAD_ENDPOINT, ask)? }
@@ -401,9 +405,9 @@ pub fn selection_reach(code: u32, has_target: bool) -> u32 {
     plan
 }
 
-priv fn selection_step(host: SelectionHost, action: u32, first: u64, second: u64,
+priv fn selection_step(host: SelectionHost, slots: [u64], anchors: [Anchor], action: u32, first: u64, second: u64,
                        mut reply: [u64], mut storage: Vec<u64>) -> u32 needs { SelectionCalls } {
-    perform_step(action, first, second, host, mut reply, mut storage,
+    perform_step(action, first, second, host, slots, anchors, mut reply, mut storage,
         { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) },
         { scope, a, b, plan, mut out, mut kept => SelectionCalls.lend(host.lend, host.context, scope, a, b, plan, mut out, mut kept) }) catch { Stop.Refused => 0 }
 }

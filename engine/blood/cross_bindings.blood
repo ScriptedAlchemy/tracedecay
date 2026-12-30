@@ -37,7 +37,6 @@ priv struct CrossImport {
 priv struct CrossIndex {
     roots: CrossRoots
     names: Map<str, Vec<CrossTarget>>
-    blocked: Set<str>
 }
 
 extern service CrossSink {
@@ -62,7 +61,7 @@ priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
         if i % 64 == 0 && !admit(0) { return 0 }
         let row = facts[i]
         if row.a < at || row.b < row.a || row.c < row.b || row.d < row.c || row.d > words.len() { return 0 }
-        if row.tag > 0 && row.tag != 7 && count == 0 { return 0 }
+        if row.tag > 0 && count == 0 { return 0 }
         match row.tag {
             0 => {
                 count += 1
@@ -79,7 +78,6 @@ priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
             },
             5 => bytes = add_charge(bytes, 96),
             6 => bytes = add_charge(bytes, 96),
-            7 => bytes = add_charge(bytes, 96),
             _ => return 0,
         }
         at = row.d
@@ -88,7 +86,6 @@ priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
     if at != words.len() || bytes == std.u64.MAX || !admit(bytes) { return 0 }
     let files = Vec.with_capacity<CrossFile>(count)
     let names = Map.new<str, Vec<CrossTarget>>()
-    let blocked = Set.new<str>()
     let impls = Set.new<str>()
     at = 0
     for i in 0..facts.len() {
@@ -99,7 +96,6 @@ priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
         let .Some(b) = file_word(words, mut at, row.b) else { return 0 }
         let .Some(c) = file_word(words, mut at, row.c) else { return 0 }
         let .Some(d) = file_word(words, mut at, row.d) else { return 0 }
-        if row.tag == 7 { blocked.insert(move a); continue }
         if row.tag == 0 {
             if !files.is_empty() && row.x <= files[files.len() - 1].original { return 0 }
             files.push(CrossFile { original: row.x, path: move a, language: move b,
@@ -116,8 +112,9 @@ priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
                 let path: view str = c[rust_relative_start(c)..c.len()]
                 let alias = rust_method_alias(path)
                 let owner: Option<str> = if files[file].language == "rust" { rust_method_owner(path) } else { .None }
+                let mask = relation_mask(d)
                 files[file].symbols.push(CrossSymbol { occurrence: move a, name: move b, qualified: move c,
-                    kind: move d, mask: row.x, visible: row.y != 0, tuple: row.z != 0, alias: move alias, owner: move owner })
+                    kind: move d, mask, visible: row.y != 0, tuple: row.z != 0, alias: move alias, owner: move owner })
             },
             2 => files[file].imports.push(CrossImport {
                 local: if row.x & 1 != 0 { .Some(move a) } else { .None },
@@ -131,7 +128,7 @@ priv fn cross_batch(words: [u8], facts: [BindingFact], admit: u64 -> bool,
         }
     }
     let .Some(roots) = cross_roots(files, admit) else { return 0 }
-    let index = CrossIndex { roots: move roots, names: move names, blocked: move blocked }
+    let index = CrossIndex { roots: move roots, names: move names }
     let cache = Map.new<str, CrossDecision>()
     let next = 0u64
     let ordinal = 0u64

@@ -77,9 +77,9 @@ priv fn cross_lookup_name(index: CrossIndex, files: [CrossFile], access: u64, na
                           binding: Option<u64>) -> Option<str> {
     let split = std.text.rfind(name, "::") catch { std.NotFound { .. } => name.len(), }
     if split == name.len() {
-        if name.is_empty() || index.blocked.contains(name) { return .None }
+        if name.is_empty() || reference_blocked(name) { return .None }
         if binding is .Some(slot) && files[access].imports[slot].imported is .Some(imported) {
-            if imported.is_empty() || index.blocked.contains(imported) { return .None }
+            if imported.is_empty() || reference_blocked(imported) { return .None }
             return .Some(imported.clone())
         }
         return .Some(name.clone())
@@ -88,7 +88,7 @@ priv fn cross_lookup_name(index: CrossIndex, files: [CrossFile], access: u64, na
     let member = name[split + 2..name.len()].clone()
     if member.is_empty() || owner.is_empty() || owner == "Self" { return .None }
     let rust = files[access].language == "rust"
-    if index.blocked.contains(owner) || (rust && index.blocked.contains(member)) {
+    if reference_blocked(owner) || (rust && reference_blocked(member)) {
         if !rust || !cross_attested(index, files, access, name) { return .None }
     }
     .Some(move member)

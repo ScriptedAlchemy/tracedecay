@@ -1,0 +1,35 @@
+namespace engine
+
+priv const RELATION_CALLS: u64 = 1
+priv const RELATION_USES: u64 = 2
+priv const RELATION_TYPE_OF: u64 = 4
+priv const RELATION_CONTAINS: u64 = 8
+priv const RELATION_IMPLEMENTS: u64 = 16
+priv const RELATION_EXTENDS: u64 = 32
+priv const RELATION_ANNOTATES: u64 = 64
+priv const RELATION_RETURNS: u64 = 128
+priv const RELATION_RECEIVES: u64 = 256
+
+priv fn relation_mask(kind: str) -> u64 {
+    let common = RELATION_USES | RELATION_CONTAINS | RELATION_RETURNS | RELATION_RECEIVES
+    let inheritance = RELATION_IMPLEMENTS | RELATION_EXTENDS
+    match kind {
+        "class" | "inner_class" | "sealed_class" => common | RELATION_CALLS | RELATION_TYPE_OF | inheritance,
+        "abstract_method" => common | RELATION_CALLS | inheritance,
+        "struct" | "case_class" | "data_class" => common | RELATION_CALLS | RELATION_TYPE_OF,
+        "function" | "method" | "struct_method" | "constructor" | "arrow_function" |
+        "procedure" | "macro" => common | RELATION_CALLS,
+        "annotation" => common | RELATION_TYPE_OF | inheritance | RELATION_ANNOTATES,
+        "decorator" => common | RELATION_ANNOTATES,
+        "trait" | "interface" | "interface_type" | "type_alias" => common | RELATION_TYPE_OF | inheritance,
+        "enum" | "generic_param" | "union" | "typedef" | "kotlin_object" | "mixin" |
+        "delegate" | "record" | "pascal_record" | "proto_message" => common | RELATION_TYPE_OF,
+        "file" | "module" | "enum_variant" | "impl" | "const" | "static" | "field" |
+        "macro_invocation" | "use" | "annotation_usage" | "package" | "init_block" | "go_package" |
+        "struct_tag" | "object" | "scala_package" | "val" | "var" | "export" | "namespace" |
+        "include" | "preprocessor_def" | "template" | "companion_object" | "kotlin_package" |
+        "property" | "extension" | "library" | "event" | "csharp_property" | "pascal_unit" |
+        "pascal_program" | "proto_service" | "proto_rpc" => common,
+        _ => 0,
+    }
+}

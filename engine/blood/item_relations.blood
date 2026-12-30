@@ -1,0 +1,124 @@
+namespace engine
+
+// The host shortens an oversized name, because every other caller of that rule
+// shares it. A callee crosses as its source offsets. Each callee in a chain
+// contains the ones before it, so lending their text would rescan the chain.
+@derive(Copy)
+priv enum ItemSpelling {
+    Given,
+    Bounded,
+    Callee(u32, u32),
+}
+
+priv fn item_refer(e: ItemEvent, kind: u32, line: u32, column: u32, arguments: Option<u32>, glob: u32,
+                   spelling: ItemSpelling, from: ItemEndpoint, from_name: str, name: str) -> u32
+needs { ItemHost } {
+    let mode: u32 = 0
+    let start: u32 = 0
+    let end: u32 = 0
+    match spelling {
+        .Given => {},
+        .Bounded => { mode = 1 },
+        .Callee(first, last) => {
+            mode = 2
+            start = first
+            end = last
+        },
+    }
+    let row = [line, column, item_flag(arguments.is_some()), arguments ?? 0, glob, mode, start, end,
+               from.ordinal, from.kind, from.line, from.column]
+    if ItemHost.record(e.callback, e.context, RECORD_REFERENCE, kind, row, [], name, from_name, "", "") == 1 { 0 }
+    else { FAULT_HOST }
+}
+
+priv fn item_reference(g: ItemGraph, e: ItemEvent, source: [u8], name: str) -> u32
+needs { ItemHost, SyntaxWalkTree } {
+    let globs = IT_BLOCK_GLOB | IT_MODULE_GLOB
+    let allowed = IT_RAW | IT_PARENT | IT_ZERO_COLUMNS | IT_OWNER_LINE | globs
+    if (e.flags | allowed) != allowed { return FAULT_REFERENCE_FLAGS }
+    let owner = if e.kind == IT_INCLUDE || e.flags & IT_PARENT != 0 { item_parent(g) }
+        else if g.latest != 0 { g.latest }
+        else { return FAULT_REFERENCE_OWNER }
+    let counted = e.kind == IT_COUNTED_CALL
+    let kind = if counted { IT_CALL } else if e.kind == IT_INCLUDE { IT_USES } else { e.kind }
+    let glob: u32 = match e.flags & globs {
+        0 => 0,
+        IT_BLOCK_GLOB => 1,
+        IT_MODULE_GLOB => 2,
+        _ => return FAULT_GLOB,
+    }
+    let start = item_start(e.site)
+    let column = if e.flags & IT_ZERO_COLUMNS != 0 { 0 } else { start.column }
+    let line = start.row
+    if e.flags & IT_OWNER_LINE != 0 {
+        if g.latest == 0 { return FAULT_REFERENCE_LINE }
+        line = g.decls[g.latest.to_u64()].line
+    } else if !counted {
+        if start.row.to_u64() + e.detail.to_u64() > std.u32.MAX.to_u64() { return FAULT_LINE_OVERFLOW }
+        line += e.detail
+    }
+    let arguments: Option<u32> = if counted { .Some(e.detail) } else { .None }
+    let spelling: ItemSpelling = if e.kind != IT_CALL || e.flags & IT_RAW != 0 { .Given }
+        else if e.count == 2 { .Callee(cpp_start(e.span).to_u32(), cpp_end(e.span).to_u32()) }
+        else { .Bounded }
+    if kind == IT_RECEIVES && e.count == 2 {
+        let fault = item_edge(e, kind, owner, line, item_identity(source, IT_STRUCT, e.span), name)
+        if fault != 0 { return fault }
+    }
+    item_refer(e, kind, line, column, arguments, glob, spelling, item_known(owner), "", name)
+}
+
+// A use from the innermost scope: another file, a build stage in this file, or
+// an external name recorded as its own node.
+priv fn item_use(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str, signature: str) -> u32
+needs { ItemHost, SyntaxWalkTree } {
+    let stage = e.kind == IT_STAGE_USE
+    if stage != (e.count == 2) { return FAULT_USE_TARGET }
+    let from = item_parent(g)
+    let line = item_start(e.site).row
+    if stage { return item_edge(e, IT_USES, from, line, item_identity(source, IT_MODULE, e.span), name) }
+    if e.kind == IT_FILE_USE {
+        let file = ItemEndpoint { ordinal: ITEM_ABSENT, kind: IT_FILE_ROOT, line: 0, column: ITEM_ABSENT }
+        return item_edge(e, IT_USES, from, line, file, name)
+    }
+    let node = item_node(source, e.site, IT_USE)
+    node.signed = true
+    let qualified = item_qualify(g, name)
+    let .Some(usage) = item_add(mut g, e, node, name, qualified, signature, "", []) else { return FAULT_HOST }
+    item_edge(e, IT_USES, from, line, item_known(usage), "")
+}
+
+// Every use of an annotation is a node. It annotates the latest declaration,
+// a target named by its identity, or nothing when the syntax is loose.
+priv fn item_annotation(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str, signature: str,
+                        suffix: str) -> u32 needs { ItemHost, SyntaxWalkTree } {
+    let kind = e.kind
+    let decorator = kind == IT_DECORATOR || kind == IT_LOOSE_DECORATOR
+    let target: Option<ItemEndpoint> = .None
+    if kind == IT_LOOSE_ATTRIBUTE {
+        if e.count == 1 && e.detail != 0 { return FAULT_ATTRIBUTE_TARGET }
+        if e.count == 2 {
+            if !item_declares(e.detail) { return FAULT_KIND }
+            target = .Some(item_identity(source, e.detail, e.span))
+        }
+    } else if kind != IT_LOOSE_DECORATOR {
+        if g.latest == 0 { return if kind == IT_ANNOTATION { FAULT_ANNOTATION_OWNER } else { FAULT_ATTRIBUTE_OWNER } }
+        target = .Some(item_known(g.latest))
+    }
+    let node = item_node(source, e.site, if decorator { IT_DECORATOR } else { IT_ANNOTATION })
+    node.signed = true
+    if kind != IT_ATTRIBUTE { node.visibility = IT_PRIVATE }
+    if kind == IT_RS_ANNOTATION { node.attrs = e.detail }
+    let qualified = item_qualify(g, "@$name")
+    let .Some(usage) = item_add(mut g, e, node, name, qualified, signature, "", []) else { return FAULT_HOST }
+    if kind == IT_ANNOTATION || kind == IT_LOOSE_ATTRIBUTE || kind == IT_RS_ANNOTATION {
+        let fault = item_refer(e, IT_ANNOTATES, node.line, node.column, .None, 0, .Given, item_known(usage), "", name)
+        if fault != 0 { return fault }
+    }
+    if target is .Some(to) {
+        let fault = item_edge(e, IT_ANNOTATES, usage, node.line, to, suffix)
+        if fault != 0 { return fault }
+    }
+    if kind != IT_ATTRIBUTE { return 0 }
+    item_edge(e, IT_CONTAINS, item_parent(g), node.line, item_known(usage), "")
+}

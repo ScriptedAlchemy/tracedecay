@@ -1,13 +1,53 @@
 namespace engine
 
-// Rust assigns each field its own dense ranks across both generations.
-@repr(C) @derive(Copy)
-pub struct LineageInput {
+@derive(Copy)
+priv struct LineageInput {
     identity: u64
     content: u64
     name: u64
     kind: u64
     file: u64
+}
+
+// Only equality is significant. Reuse the same borrowed column for all
+// five fields and scatter ranks back to the original occurrence ordinals.
+priv fn read_lineage(prior: u64, incremental: bool,
+                     read: (bool, u64, u64, mut ReportText) -> u32,
+                     mut keys: [LineageInput], mut shared: Vec<u8>) -> bool
+needs { std.Unsafe } {
+    let spans = Vec.with_capacity<SourcePath>(keys.len())
+    let field = ReportText { address: 0, length: 0 }
+    for column in 0..5 {
+        spans.clear()
+        for i in 0..keys.len() {
+            let after = i >= prior
+            let status = read(after, if after { i - prior } else { i }, column, mut field)
+            let mark = column == 0 && after && incremental
+            if status != 1 && !(status == 2 && mark) { return false }
+            if mark { shared.push(if status == 2 { 1u8 } else { 0 }) }
+            if !valid_report_span(field) { return false }
+            spans.push(SourcePath { address: field.address, length: field.length, input: i })
+        }
+        spans.sort_unstable_by { a, b => lineage_text_order(a, b) }
+        let rank = 0u64
+        for i in 0..spans.len() {
+            if i != 0 && lineage_text_order(spans[i - 1], spans[i]) != .Equal { rank += 1 }
+            let at = spans[i].input
+            match column {
+                0 => keys[at].identity = rank,
+                1 => keys[at].content = rank,
+                2 => keys[at].name = rank,
+                3 => keys[at].kind = rank,
+                _ => keys[at].file = rank,
+            }
+        }
+    }
+    true
+}
+
+priv fn lineage_text_order(a: SourcePath, b: SourcePath) -> Ordering needs { std.Unsafe } {
+    if a.length == 0 || b.length == 0 || a.address == b.address { return a.length.cmp(b.length) }
+    path_order(a, b)
 }
 
 @derive(Copy, Eq, Hash)

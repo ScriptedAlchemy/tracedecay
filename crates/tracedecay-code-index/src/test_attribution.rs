@@ -5,9 +5,15 @@
 //! traverse the graph, or rank candidates. The owning attribution evidence
 //! class is preserved verbatim, and stale/unknown evidence can never be
 //! upgraded to proof of execution or correctness.
+//!
+//! Blood orders the evidence and decides each disposition and the occurrence
+//! it rests on. Rust validates identities, observes how they compare, hashes
+//! the canonical evidence and builds the typed records.
 
 use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use serde::ser::SerializeSeq;
@@ -93,9 +99,8 @@ impl TestAttributionWatermarkV1 {
         attributions: &[GenerationTestAttributionV1],
         occurrences: &[TestAttributionOccurrenceV1],
     ) -> Result<ManifestDigest, GenerationTestJoinErrorV1> {
-        let attributions = canonical_attributions(attributions.iter().collect())?;
-        index_occurrences(occurrences)?;
-        let occurrences = canonical_occurrences(occurrences);
+        let attributions = canonical_attributions(attributions.iter().collect(), &|| false)?;
+        let occurrences = canonical_occurrences(occurrences, &|| false)?;
         self.digest_canonical(&attributions, &occurrences)
     }
 
@@ -285,12 +290,10 @@ impl GenerationTestJoinV1 {
     ) -> Result<Self, GenerationTestJoinErrorV1> {
         validate_generation_snapshot(generation, snapshot)?;
         validate_watermark(generation, snapshot, watermark)?;
-        let occurrence_by_id = index_occurrences(occurrences)?;
-        let attributions = canonical_attributions(attributions.to_vec())?;
-        if watermark.digest_canonical(
-            &attributions.iter().collect::<Vec<_>>(),
-            &canonical_occurrences(occurrences),
-        )? != watermark.evidence_digest
+        let occurrences = canonical_occurrences(occurrences, &|| false)?;
+        let attributions = canonical_attributions(attributions.to_vec(), &|| false)?;
+        if watermark.digest_canonical(&attributions.iter().collect::<Vec<_>>(), &occurrences)?
+            != watermark.evidence_digest
         {
             return Err(GenerationTestJoinErrorV1::StaleAttributionWatermark);
         }
@@ -298,7 +301,7 @@ impl GenerationTestJoinV1 {
             generation,
             snapshot,
             attributions,
-            occurrence_by_id,
+            &occurrences,
             watermark,
             &|| false,
         )
@@ -317,8 +320,8 @@ impl GenerationTestJoinV1 {
     ) -> Result<Self, GenerationTestJoinErrorV1> {
         checkpoint(interrupted)?;
         validate_generation_snapshot(generation, snapshot)?;
-        let occurrence_by_id = index_occurrences(occurrences)?;
-        let attributions = canonical_attributions(attributions)?;
+        let occurrences = canonical_occurrences(occurrences, interrupted)?;
+        let attributions = canonical_attributions(attributions, interrupted)?;
         checkpoint(interrupted)?;
         let digest = tracing::trace_span!("code_index.test_attribution.digest").entered();
         let evidence_digest = canonical_sha256(&TestAttributionEvidenceDigestInput {
@@ -334,7 +337,7 @@ impl GenerationTestJoinV1 {
                 interrupted,
             },
             occurrences: CheckedSlice {
-                items: &canonical_occurrences(occurrences),
+                items: &occurrences,
                 interrupted,
             },
         })
@@ -360,7 +363,7 @@ impl GenerationTestJoinV1 {
             generation,
             snapshot,
             attributions,
-            occurrence_by_id,
+            &occurrences,
             &watermark,
             interrupted,
         )
@@ -370,57 +373,65 @@ impl GenerationTestJoinV1 {
         generation: &CodeGenerationManifestV1,
         snapshot: &ValidatedCodeSnapshotV1,
         attributions: Vec<GenerationTestAttributionV1>,
-        occurrence_by_id: HashMap<&SymbolOccurrenceId, &TestAttributionOccurrenceV1>,
+        occurrences: &[&TestAttributionOccurrenceV1],
         watermark: &TestAttributionWatermarkV1,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Self, GenerationTestJoinErrorV1> {
-        // These indices are used only for exact lookups. Canonical record and
-        // evidence ordering is established separately, so repeated covered
-        // occurrences need not compare their long identities down a tree.
-        let content_by_file: HashMap<&FileOccurrenceId, &ContentDigest> = snapshot
+        let sealed: HashMap<&FileOccurrenceId, &ContentDigest> = snapshot
             .snapshot
             .files
             .iter()
             .map(|file| (&file.file_occurrence_id, &file.content_digest))
             .collect();
+        let mut rows = HashMap::with_capacity(occurrences.len());
+        let mut evidence = Vec::with_capacity(occurrences.len());
+        let mut shared = Vec::with_capacity(occurrences.len());
+        for (row, &occurrence) in occurrences.iter().enumerate() {
+            if row.is_multiple_of(CHECK_INTERVAL) {
+                checkpoint(interrupted)?;
+            }
+            rows.insert(&occurrence.occurrence_id, row);
+            evidence.push(match sealed.get(&occurrence.file_occurrence_id) {
+                None => 0,
+                Some(&content) if *content != occurrence.content_digest => 1,
+                Some(_) => 2,
+            });
+            shared.push(Arc::new(occurrence.clone()));
+        }
 
-        // Content identity belongs to each occurrence, not to every test
-        // that reaches it. Retain only drift; the common current case has no
-        // repeated file lookup or digest comparison per covered pair.
-        let content_drift = occurrence_by_id
+        let total: usize = attributions
             .iter()
-            .filter_map(|(id, occurrence)| {
-                match content_by_file.get(&occurrence.file_occurrence_id) {
-                    None => Some((
-                        *id,
-                        (
-                            GenerationTestJoinDispositionV1::MissingOccurrence {
-                                occurrence_id: (*id).clone(),
-                            },
-                            GenerationTestJoinPartialReasonV1::MissingOccurrence {
-                                occurrence_id: (*id).clone(),
-                            },
-                        ),
-                    )),
-                    Some(expected) if **expected != occurrence.content_digest => Some((
-                        *id,
-                        (
-                            GenerationTestJoinDispositionV1::StaleContent {
-                                occurrence_id: (*id).clone(),
-                                expected: (*expected).clone(),
-                                observed: occurrence.content_digest.clone(),
-                            },
-                            GenerationTestJoinPartialReasonV1::StaleContent {
-                                occurrence_id: (*id).clone(),
-                            },
-                        ),
-                    )),
-                    Some(_) => None,
-                }
-            })
-            .collect::<HashMap<_, _>>();
+            .map(|attribution| attribution.covered_occurrences.len())
+            .sum();
+        let mut covered = Vec::with_capacity(total);
+        let mut handles = Vec::with_capacity(attributions.len());
+        let mut claims = Vec::with_capacity(attributions.len());
+        for attribution in &attributions {
+            checkpoint(interrupted)?;
+            handles.push(bind_covered(
+                &attribution.covered_occurrences,
+                &rows,
+                &shared,
+                &mut covered,
+                interrupted,
+            )?);
+            let other_generation = attribution.generation_id != generation.generation_id;
+            let other_source = attribution.source_revision != snapshot.snapshot.source_revision;
+            let other_revision = attribution.attribution_revision != watermark.attribution_revision;
+            claims.push(Claim {
+                drift: u64::from(other_generation)
+                    | (u64::from(other_source) << 1)
+                    | (u64::from(other_revision) << 2),
+                class: attribution.evidence_class as u64,
+                test: rows
+                    .get(&attribution.test_occurrence)
+                    .map_or(NONE, |&row| row as u64),
+                end: covered.len() as u64,
+            });
+        }
+        let verdicts = judge(&evidence, &claims, &covered, interrupted)?;
 
-        let mut partial_reasons = match &watermark.coverage {
+        let mut reasons = match &watermark.coverage {
             TestAttributionJoinInputCoverageV1::Complete => Vec::new(),
             TestAttributionJoinInputCoverageV1::Partial { reason } => {
                 vec![GenerationTestJoinPartialReasonV1::InputPartial {
@@ -428,55 +439,106 @@ impl GenerationTestJoinV1 {
                 }]
             }
         };
-        let shared_occurrences: HashMap<&SymbolOccurrenceId, Arc<TestAttributionOccurrenceV1>> =
-            occurrence_by_id
-                .iter()
-                .map(|(id, occurrence)| (*id, Arc::new((*occurrence).clone())))
-                .collect();
-        checkpoint(interrupted)?;
         let mut records = Vec::with_capacity(attributions.len());
-        for attribution in attributions {
+        for ((attribution, covered_occurrences), verdict) in
+            attributions.into_iter().zip(handles).zip(verdicts)
+        {
             checkpoint(interrupted)?;
-            let test_occurrence = occurrence_by_id.get(&attribution.test_occurrence).copied();
-            let mut covered_occurrences = Vec::with_capacity(attribution.covered_occurrences.len());
-            for occurrence in &attribution.covered_occurrences {
-                checkpoint(interrupted)?;
-                if let Some(covered) = shared_occurrences.get(occurrence) {
-                    covered_occurrences.push(Arc::clone(covered));
+            let subject = match verdict.subject.checked_sub(1) {
+                None => &attribution.test_occurrence,
+                Some(position) => usize::try_from(position)
+                    .ok()
+                    .and_then(|position| attribution.covered_occurrences.get(position))
+                    .ok_or_else(invalid_answer)?,
+            };
+            let disposition = match verdict.disposition {
+                0 => GenerationTestJoinDispositionV1::Current {
+                    evidence_class: attribution.evidence_class,
+                },
+                1 => {
+                    reasons.push(GenerationTestJoinPartialReasonV1::StaleGeneration {
+                        test_occurrence: subject.clone(),
+                    });
+                    GenerationTestJoinDispositionV1::StaleGeneration {
+                        record_generation: attribution.generation_id.clone(),
+                    }
                 }
-            }
-            // Resolution already proved presence for every requested identity
-            // when no entry was filtered. With no content drift, checking the
-            // same covered identities again cannot change the disposition.
-            let occurrences_to_check = (test_occurrence.is_none()
-                || covered_occurrences.len() != attribution.covered_occurrences.len()
-                || !content_drift.is_empty())
-            .then_some(&occurrence_by_id);
-            let disposition = disposition_for(
-                generation,
-                snapshot,
-                watermark,
-                occurrences_to_check,
-                &content_drift,
-                &attribution,
-                &mut partial_reasons,
-            );
+                2 => {
+                    reasons.push(GenerationTestJoinPartialReasonV1::StaleSourceRevision {
+                        test_occurrence: subject.clone(),
+                    });
+                    GenerationTestJoinDispositionV1::StaleSourceRevision {
+                        expected: snapshot.snapshot.source_revision.clone(),
+                        observed: attribution.source_revision.clone(),
+                    }
+                }
+                3 => {
+                    reasons.push(
+                        GenerationTestJoinPartialReasonV1::AttributionRevisionMismatch {
+                            test_occurrence: subject.clone(),
+                        },
+                    );
+                    GenerationTestJoinDispositionV1::AttributionRevisionMismatch {
+                        expected: watermark.attribution_revision.clone(),
+                        observed: attribution.attribution_revision.clone(),
+                    }
+                }
+                4 => {
+                    reasons.push(GenerationTestJoinPartialReasonV1::MissingOccurrence {
+                        occurrence_id: subject.clone(),
+                    });
+                    GenerationTestJoinDispositionV1::MissingOccurrence {
+                        occurrence_id: subject.clone(),
+                    }
+                }
+                5 => {
+                    let observed = rows
+                        .get(subject)
+                        .map(|&row| occurrences[row])
+                        .ok_or_else(invalid_answer)?;
+                    let &expected = sealed
+                        .get(&observed.file_occurrence_id)
+                        .ok_or_else(invalid_answer)?;
+                    reasons.push(GenerationTestJoinPartialReasonV1::StaleContent {
+                        occurrence_id: subject.clone(),
+                    });
+                    GenerationTestJoinDispositionV1::StaleContent {
+                        occurrence_id: subject.clone(),
+                        expected: expected.clone(),
+                        observed: observed.content_digest.clone(),
+                    }
+                }
+                6 => {
+                    reasons.push(GenerationTestJoinPartialReasonV1::StaleEvidence {
+                        test_occurrence: subject.clone(),
+                    });
+                    GenerationTestJoinDispositionV1::StaleEvidence
+                }
+                7 => {
+                    reasons.push(GenerationTestJoinPartialReasonV1::UnknownUnsupported {
+                        test_occurrence: subject.clone(),
+                    });
+                    GenerationTestJoinDispositionV1::UnknownUnsupported
+                }
+                _ => return Err(invalid_answer()),
+            };
+            let test_occurrence = rows
+                .get(&attribution.test_occurrence)
+                .map(|&row| occurrences[row].clone());
             records.push(GenerationTestJoinRecordV1 {
                 attribution,
-                test_occurrence: test_occurrence.cloned(),
+                test_occurrence,
                 covered_occurrences,
                 disposition,
             });
         }
 
-        partial_reasons.sort();
-        partial_reasons.dedup();
-        let coverage = if partial_reasons.is_empty() {
+        order_rows(&mut reasons, Ord::cmp, interrupted)?;
+        reasons.dedup();
+        let coverage = if reasons.is_empty() {
             GenerationTestJoinCoverageV1::Complete
         } else {
-            GenerationTestJoinCoverageV1::Partial {
-                reasons: partial_reasons,
-            }
+            GenerationTestJoinCoverageV1::Partial { reasons }
         };
         checkpoint(interrupted)?;
         Ok(Self {
@@ -490,156 +552,325 @@ impl GenerationTestJoinV1 {
     }
 }
 
+/// Blood's marker for an absent row or repeat.
+const NONE: u64 = u64::MAX;
+
+/// Rows handled between interruption checks.
+const CHECK_INTERVAL: usize = 1024;
+
+/// Share the resident occurrence behind each covered identity and append its
+/// row for Blood, or [`NONE`] when the generation lacks it.
+fn bind_covered(
+    ids: &[SymbolOccurrenceId],
+    rows: &HashMap<&SymbolOccurrenceId, usize>,
+    shared: &[Arc<TestAttributionOccurrenceV1>],
+    covered: &mut Vec<u64>,
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Vec<Arc<TestAttributionOccurrenceV1>>, GenerationTestJoinErrorV1> {
+    let mut handles = Vec::with_capacity(ids.len());
+    for batch in ids.chunks(CHECK_INTERVAL) {
+        checkpoint(interrupted)?;
+        for id in batch {
+            let row = rows.get(id).copied();
+            covered.push(row.map_or(NONE, |row| row as u64));
+            handles.extend(row.map(|row| Arc::clone(&shared[row])));
+        }
+    }
+    Ok(handles)
+}
+
+/// `drift` sets bits 1, 2 and 4 for another generation, source revision and
+/// attribution revision. Covered rows run from the previous claim's `end`.
+#[repr(C)]
+struct Claim {
+    drift: u64,
+    class: u64,
+    test: u64,
+    end: u64,
+}
+
+/// `subject` is 0 for the test and otherwise a one-based covered position.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Verdict {
+    disposition: u64,
+    subject: u64,
+}
+
+unsafe extern "C" {
+    fn td_order_attribution(
+        count: u64,
+        context: usize,
+        compare: usize,
+        swap: usize,
+        repeated: *mut u64,
+        repeated_len: usize,
+    ) -> u32;
+    fn td_judge_attribution(
+        evidence: *const u8,
+        evidence_len: usize,
+        claims: *const Claim,
+        claims_len: usize,
+        covered: *const u64,
+        covered_len: usize,
+        verdicts: *mut Verdict,
+        verdicts_len: usize,
+        context: usize,
+        check: usize,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
+
+fn invalid_answer() -> GenerationTestJoinErrorV1 {
+    GenerationTestJoinErrorV1::Contract("test attribution join returned an invalid row".to_owned())
+}
+
+/// Cancellation and the first callback failure for one synchronous call.
+struct Host<'a> {
+    interrupted: &'a dyn Fn() -> bool,
+    steps: usize,
+    failure: Option<GenerationTestJoinErrorV1>,
+}
+
+impl<'a> Host<'a> {
+    fn new(interrupted: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            interrupted,
+            steps: 0,
+            failure: None,
+        }
+    }
+
+    /// Answer zero, which Blood refuses, once the call has failed. Unwinding
+    /// must not cross Blood frames.
+    fn guard(
+        &mut self,
+        answer: impl FnOnce(&mut Self) -> Result<u32, GenerationTestJoinErrorV1>,
+    ) -> u32 {
+        if self.failure.is_some() {
+            return 0;
+        }
+        let answered = catch_unwind(AssertUnwindSafe(|| answer(&mut *self))).unwrap_or_else(|_| {
+            Err(GenerationTestJoinErrorV1::Contract(
+                "test attribution callback panicked".to_owned(),
+            ))
+        });
+        answered.unwrap_or_else(|error| {
+            self.failure = Some(error);
+            0
+        })
+    }
+
+    /// Check for interruption at bounded intervals of ordering steps.
+    fn step(&mut self) -> Result<(), GenerationTestJoinErrorV1> {
+        let due = self.steps.is_multiple_of(CHECK_INTERVAL);
+        self.steps = self.steps.wrapping_add(1);
+        if due {
+            checkpoint(self.interrupted)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn finish(
+        self,
+        operation: &str,
+        status: u32,
+        trap: i32,
+    ) -> Result<(), GenerationTestJoinErrorV1> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        if status != 1 || trap != 0 {
+            return Err(GenerationTestJoinErrorV1::Contract(format!(
+                "test attribution {operation} refused (status {status}, trap {trap})"
+            )));
+        }
+        Ok(())
+    }
+}
+
+struct Rows<'a, T> {
+    rows: &'a mut [T],
+    order: fn(&T, &T) -> Ordering,
+    host: Host<'a>,
+}
+
+unsafe extern "C" fn compare_rows<T>(context: usize, i: usize, j: usize) -> u32 {
+    // SAFETY: Blood serializes callbacks over the context `order_rows` lends.
+    let Rows { rows, order, host } = unsafe { &mut *(context as *mut Rows<'_, T>) };
+    host.guard(|host| {
+        host.step()?;
+        let (Some(left), Some(right)) = (rows.get(i), rows.get(j)) else {
+            return Err(invalid_answer());
+        };
+        Ok(match order(left, right) {
+            Ordering::Less => 1,
+            Ordering::Greater => 2,
+            Ordering::Equal => 3,
+        })
+    })
+}
+
+unsafe extern "C" fn swap_rows<T>(context: usize, i: usize, j: usize) -> u32 {
+    // SAFETY: as for `compare_rows`, after the comparisons have finished.
+    let Rows { rows, host, .. } = unsafe { &mut *(context as *mut Rows<'_, T>) };
+    host.guard(|host| {
+        host.step()?;
+        if i >= rows.len() || j >= rows.len() {
+            return Err(invalid_answer());
+        }
+        rows.swap(i, j);
+        Ok(1)
+    })
+}
+
+/// Sort rows in place and return the earliest arrival whose key repeats. The
+/// rows are partly permuted after an error and must be discarded.
+fn order_rows<T>(
+    rows: &mut [T],
+    order: fn(&T, &T) -> Ordering,
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Option<usize>, GenerationTestJoinErrorV1> {
+    const { assert!(size_of::<usize>() == size_of::<u64>()) };
+    let count = rows.len();
+    if count < 2 {
+        return Ok(None);
+    }
+    let mut repeated = [NONE];
+    let mut context = Rows {
+        rows,
+        order,
+        host: Host::new(interrupted),
+    };
+    // SAFETY: the context and the output word outlive this synchronous call,
+    // and the callbacks match the exported signatures.
+    let (status, trap) = unsafe {
+        let status = td_order_attribution(
+            count as u64,
+            std::ptr::from_mut(&mut context) as usize,
+            compare_rows::<T> as *const () as usize,
+            swap_rows::<T> as *const () as usize,
+            repeated.as_mut_ptr(),
+            repeated.len(),
+        );
+        (status, blood_last_trap_code())
+    };
+    context.host.finish("ordering", status, trap)?;
+    match repeated {
+        [NONE] => Ok(None),
+        [row] => usize::try_from(row)
+            .ok()
+            .filter(|&row| row < count)
+            .map(Some)
+            .ok_or_else(invalid_answer),
+    }
+}
+
+unsafe extern "C" fn check_host(context: usize) -> u32 {
+    // SAFETY: Blood serializes callbacks over the host `judge` lends.
+    let host = unsafe { &mut *(context as *mut Host<'_>) };
+    host.guard(|host| checkpoint(host.interrupted).map(|()| 1))
+}
+
+/// Judge every claim. `evidence` holds, per occurrence row, 0 when the snapshot
+/// lacks its file, 1 when the content differs and 2 when it is current.
+fn judge(
+    evidence: &[u8],
+    claims: &[Claim],
+    covered: &[u64],
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Vec<Verdict>, GenerationTestJoinErrorV1> {
+    let unanswered = Verdict {
+        disposition: NONE,
+        subject: 0,
+    };
+    let mut verdicts = vec![unanswered; claims.len()];
+    let mut host = Host::new(interrupted);
+    // SAFETY: the slices and the host outlive this synchronous call, and the
+    // rows match Blood's repr(C) layouts.
+    let (status, trap) = unsafe {
+        let status = td_judge_attribution(
+            evidence.as_ptr(),
+            evidence.len(),
+            claims.as_ptr(),
+            claims.len(),
+            covered.as_ptr(),
+            covered.len(),
+            verdicts.as_mut_ptr(),
+            verdicts.len(),
+            std::ptr::from_mut(&mut host) as usize,
+            check_host as *const () as usize,
+        );
+        (status, blood_last_trap_code())
+    };
+    host.finish("judgement", status, trap)?;
+    Ok(verdicts)
+}
+
 fn canonical_attributions<T: Borrow<GenerationTestAttributionV1>>(
     mut canonical: Vec<T>,
+    interrupted: &dyn Fn() -> bool,
 ) -> Result<Vec<T>, GenerationTestJoinErrorV1> {
     for attribution in &canonical {
         validate_attribution(attribution.borrow())?;
     }
-    canonical.sort_by(|left, right| {
-        let left = left.borrow();
-        let right = right.borrow();
-        (
-            &left.generation_id,
-            &left.source_revision,
-            &left.test_occurrence,
-            &left.covered_occurrences,
-            left.evidence_class,
-            &left.attribution_revision,
-        )
-            .cmp(&(
-                &right.generation_id,
-                &right.source_revision,
-                &right.test_occurrence,
-                &right.covered_occurrences,
-                right.evidence_class,
-                &right.attribution_revision,
-            ))
-    });
+    order_rows(
+        &mut canonical,
+        |a, b| canonical_key(a.borrow()).cmp(&canonical_key(b.borrow())),
+        interrupted,
+    )?;
     Ok(canonical)
 }
 
-fn canonical_occurrences(
-    occurrences: &[TestAttributionOccurrenceV1],
-) -> Vec<&TestAttributionOccurrenceV1> {
-    let mut canonical = occurrences.iter().collect::<Vec<_>>();
-    canonical.sort_by(|left, right| left.occurrence_id.cmp(&right.occurrence_id));
-    canonical
+fn canonical_key(attribution: &GenerationTestAttributionV1) -> impl Ord {
+    (
+        &attribution.generation_id,
+        &attribution.source_revision,
+        &attribution.test_occurrence,
+        &attribution.covered_occurrences,
+        attribution.evidence_class,
+        &attribution.attribution_revision,
+    )
 }
 
-fn disposition_for(
-    generation: &CodeGenerationManifestV1,
-    snapshot: &ValidatedCodeSnapshotV1,
-    watermark: &TestAttributionWatermarkV1,
-    occurrences_to_check: Option<&HashMap<&SymbolOccurrenceId, &TestAttributionOccurrenceV1>>,
-    content_drift: &HashMap<
-        &SymbolOccurrenceId,
-        (
-            GenerationTestJoinDispositionV1,
-            GenerationTestJoinPartialReasonV1,
-        ),
-    >,
-    attribution: &GenerationTestAttributionV1,
-    partial_reasons: &mut Vec<GenerationTestJoinPartialReasonV1>,
-) -> GenerationTestJoinDispositionV1 {
-    if attribution.generation_id != generation.generation_id {
-        partial_reasons.push(GenerationTestJoinPartialReasonV1::StaleGeneration {
-            test_occurrence: attribution.test_occurrence.clone(),
-        });
-        return GenerationTestJoinDispositionV1::StaleGeneration {
-            record_generation: attribution.generation_id.clone(),
-        };
-    }
-    if attribution.source_revision != snapshot.snapshot.source_revision {
-        partial_reasons.push(GenerationTestJoinPartialReasonV1::StaleSourceRevision {
-            test_occurrence: attribution.test_occurrence.clone(),
-        });
-        return GenerationTestJoinDispositionV1::StaleSourceRevision {
-            expected: snapshot.snapshot.source_revision.clone(),
-            observed: attribution.source_revision.clone(),
-        };
-    }
-    if attribution.attribution_revision != watermark.attribution_revision {
-        partial_reasons.push(
-            GenerationTestJoinPartialReasonV1::AttributionRevisionMismatch {
-                test_occurrence: attribution.test_occurrence.clone(),
-            },
-        );
-        return GenerationTestJoinDispositionV1::AttributionRevisionMismatch {
-            expected: watermark.attribution_revision.clone(),
-            observed: attribution.attribution_revision.clone(),
-        };
-    }
-
-    if let Some(occurrences) = occurrences_to_check {
-        for occurrence_id in std::iter::once(&attribution.test_occurrence)
-            .chain(attribution.covered_occurrences.iter())
-        {
-            if !occurrences.contains_key(occurrence_id) {
-                partial_reasons.push(GenerationTestJoinPartialReasonV1::MissingOccurrence {
-                    occurrence_id: occurrence_id.clone(),
-                });
-                return GenerationTestJoinDispositionV1::MissingOccurrence {
-                    occurrence_id: occurrence_id.clone(),
-                };
-            }
-            if let Some((disposition, reason)) = content_drift.get(occurrence_id) {
-                partial_reasons.push(reason.clone());
-                return disposition.clone();
-            }
-        }
-    }
-
-    match attribution.evidence_class {
-        TestAttributionEvidenceClassV1::ConservativeDependencyCandidates
-        | TestAttributionEvidenceClassV1::ObservedCoverageCandidates
-        | TestAttributionEvidenceClassV1::PredictiveRankedCandidates => {
-            GenerationTestJoinDispositionV1::Current {
-                evidence_class: attribution.evidence_class,
-            }
-        }
-        TestAttributionEvidenceClassV1::StaleEvidence => {
-            partial_reasons.push(GenerationTestJoinPartialReasonV1::StaleEvidence {
-                test_occurrence: attribution.test_occurrence.clone(),
-            });
-            GenerationTestJoinDispositionV1::StaleEvidence
-        }
-        TestAttributionEvidenceClassV1::UnknownUnsupported => {
-            partial_reasons.push(GenerationTestJoinPartialReasonV1::UnknownUnsupported {
-                test_occurrence: attribution.test_occurrence.clone(),
-            });
-            GenerationTestJoinDispositionV1::UnknownUnsupported
-        }
-    }
-}
-
-fn index_occurrences(
-    occurrences: &[TestAttributionOccurrenceV1],
-) -> Result<HashMap<&SymbolOccurrenceId, &TestAttributionOccurrenceV1>, GenerationTestJoinErrorV1> {
-    let mut by_id = HashMap::with_capacity(occurrences.len());
+/// Validate and order the occurrence evidence. The first defect in arrival
+/// order wins, so a repeat ahead of an invalid row is the one reported.
+fn canonical_occurrences<'a>(
+    occurrences: &'a [TestAttributionOccurrenceV1],
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Vec<&'a TestAttributionOccurrenceV1>, GenerationTestJoinErrorV1> {
+    let mut canonical = Vec::with_capacity(occurrences.len());
+    let mut invalid = Ok(());
     for occurrence in occurrences {
-        occurrence
-            .occurrence_id
-            .validate()
-            .map_err(|error| GenerationTestJoinErrorV1::Contract(error.to_string()))?;
-        occurrence
-            .file_occurrence_id
-            .validate()
-            .map_err(|error| GenerationTestJoinErrorV1::Contract(error.to_string()))?;
-        occurrence
-            .content_digest
-            .validate()
-            .map_err(|error| GenerationTestJoinErrorV1::Contract(error.to_string()))?;
-        if by_id
-            .insert(&occurrence.occurrence_id, occurrence)
-            .is_some()
-        {
-            return Err(GenerationTestJoinErrorV1::DuplicateOccurrence(
-                occurrence.occurrence_id.clone(),
-            ));
+        invalid = validate_occurrence(occurrence);
+        if invalid.is_err() {
+            break;
         }
+        canonical.push(occurrence);
     }
-    Ok(by_id)
+    let repeated = order_rows(
+        &mut canonical,
+        |left, right| left.occurrence_id.cmp(&right.occurrence_id),
+        interrupted,
+    )?;
+    if let Some(row) = repeated {
+        return Err(GenerationTestJoinErrorV1::DuplicateOccurrence(
+            occurrences[row].occurrence_id.clone(),
+        ));
+    }
+    invalid.map(|()| canonical)
+}
+
+fn validate_occurrence(
+    occurrence: &TestAttributionOccurrenceV1,
+) -> Result<(), GenerationTestJoinErrorV1> {
+    occurrence
+        .occurrence_id
+        .validate()
+        .and_then(|()| occurrence.file_occurrence_id.validate())
+        .and_then(|()| occurrence.content_digest.validate())
+        .map_err(|error| GenerationTestJoinErrorV1::Contract(error.to_string()))
 }
 
 fn validate_attribution(
@@ -785,5 +1016,97 @@ mod tests {
             1,
             "cancellation stops inside serialization, before the next record"
         );
+    }
+
+    #[test]
+    fn row_ordering_reports_the_earliest_repeat_and_stops_when_interrupted() {
+        let never = || false;
+        let mut rows = [30, 10, 20, 10, 30];
+        assert_eq!(order_rows(&mut rows, i32::cmp, &never), Ok(Some(3)));
+        assert_eq!(rows, [10, 10, 20, 30, 30]);
+        let mut unique = [2, 1];
+        assert_eq!(order_rows(&mut unique, i32::cmp, &never), Ok(None));
+        assert_eq!(unique, [1, 2]);
+
+        let checks = Cell::new(0);
+        let interrupted = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 1
+        };
+        let mut long = (0..4096).rev().collect::<Vec<i32>>();
+        assert_eq!(
+            order_rows(&mut long, i32::cmp, &interrupted),
+            Err(GenerationTestJoinErrorV1::Interrupted)
+        );
+        assert_eq!(checks.get(), 2, "an interrupted order asks no further");
+    }
+
+    #[test]
+    fn covered_binding_shares_handles_and_stops_within_one_batch_of_cancellation() {
+        let file = FileOccurrenceId::new("file.source").unwrap();
+        let content = ContentDigest::new(format!("sha256:{}", "a".repeat(64))).unwrap();
+        let occurrences = (0..CHECK_INTERVAL * 4)
+            .map(|index| {
+                let id = format!("symbol.{index:05}");
+                Arc::new(TestAttributionOccurrenceV1 {
+                    occurrence_id: SymbolOccurrenceId::new(id).unwrap(),
+                    file_occurrence_id: file.clone(),
+                    content_digest: content.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let ids = occurrences
+            .iter()
+            .map(|occurrence| occurrence.occurrence_id.clone())
+            .collect::<Vec<_>>();
+        // The last identity has no evidence.
+        let shared = &occurrences[..ids.len() - 1];
+        let rows = shared
+            .iter()
+            .enumerate()
+            .map(|(row, occurrence)| (&occurrence.occurrence_id, row))
+            .collect::<HashMap<_, _>>();
+
+        let mut covered = Vec::new();
+        let handles = bind_covered(&ids, &rows, shared, &mut covered, &|| false).unwrap();
+        assert_eq!(handles.len(), shared.len());
+        assert!(
+            handles
+                .iter()
+                .zip(shared)
+                .all(|(handle, resident)| Arc::ptr_eq(handle, resident))
+        );
+        assert_eq!(covered.len(), ids.len());
+        assert_eq!(covered[shared.len() - 1], shared.len() as u64 - 1);
+        assert_eq!(covered[shared.len()], NONE);
+
+        // Cancellation arrives while the second batch is being bound.
+        let checks = Cell::new(0);
+        let interrupted = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 2
+        };
+        covered.clear();
+        assert_eq!(
+            bind_covered(&ids, &rows, shared, &mut covered, &interrupted),
+            Err(GenerationTestJoinErrorV1::Interrupted)
+        );
+        assert_eq!(covered.len(), CHECK_INTERVAL * 2);
+        let held = |count| shared.iter().all(|row| Arc::strong_count(row) == count);
+        assert!(held(2), "a cancelled bind releases its partial handles");
+        drop(handles);
+        assert!(held(1));
+    }
+
+    #[test]
+    fn a_panicking_comparison_is_a_typed_failure() {
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let result = order_rows(&mut [1, 2], |_, _| panic!("comparison"), &|| false);
+        std::panic::set_hook(previous_hook);
+        assert!(matches!(
+            result,
+            Err(GenerationTestJoinErrorV1::Contract(_))
+        ));
     }
 }

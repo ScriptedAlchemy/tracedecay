@@ -41,11 +41,16 @@ priv fn reference_slot(input: u64) -> u64 {
     if choice == 3 { std.u64.MAX } else { choice }
 }
 
+// One row whose only string has this many bytes.
+priv fn fact_row(name: u64, slot: u64, admitted: bool) -> FactObservation {
+    FactObservation { slot: slot, name: name, qualifier: 0, detail: 0, target: 0, admitted: admitted }
+}
+
 priv fn case_row(input: u64, kind: u32, ordinal: u64) -> FactObservation {
-    let row = FactObservation { text: 1, slot: 0, admitted: false }
+    let row = fact_row(1, 0, false)
     if kind == FACT_FILES {
         row.admitted = present(input, ordinal)
-        if ordinal == 0 && present(input, 2) { row.text = FACT_BUDGET }
+        if ordinal == 0 && present(input, 2) { row.name = FACT_BUDGET }
     }
     if kind == FACT_IMPORTS {
         row.slot = if present(input, 3) { 2 - ordinal } else { 1 + ordinal }
@@ -164,7 +169,7 @@ priv fn paged_read(symbols: u64, stop: u64) -> FactTrace {
             .Measure { kind, start } => {
                 rows.push(fact_measured(kind, start, page.len()))
                 for i in 0..page.len() {
-                    page[i] = FactObservation { text: 1, slot: 0, admitted: start + i == 0 }
+                    page[i] = fact_row(1, 0, start + i == 0)
                 }
             },
             .Emit(kind) => {
@@ -210,8 +215,8 @@ test "a fact file fits at exactly the budget and is left out one byte past it" {
     let anchors = [Anchor { file_slot: 1, start: 0, end: 0, site_slot: 0, after_last: 0 }]
     let shape = FactShape { files: 1, symbols: 1, relations: 0, references: 3, imports: 1 }
     let path: u64 = 10
-    // Row charges, then the path once for the file and once for its symbol.
-    let fixed = 128 + 256 + 160 + 192 + 2 * path
+    // Row charges, then the path for the file, its symbol and its import.
+    let fixed = 128 + 256 + 160 + 192 + 3 * path
     for grown in [FACT_FILES, FACT_SYMBOLS, FACT_REFERENCES, FACT_IMPORTS] {
         for excess in 0..2u64 {
             let rest = FACT_BUDGET - fixed + excess
@@ -224,12 +229,12 @@ test "a fact file fits at exactly the budget and is left out one byte past it" {
                         for i in 0..page.len() {
                             let text = if kind == FACT_FILES { path } else { 0u64 }
                             if kind == grown && i == 0 {
-                                // A longer path is charged for the file and its symbol.
-                                text += if kind == FACT_FILES { rest / 2 } else { rest }
+                                // A longer path is charged for all three rows.
+                                text += if kind == FACT_FILES { rest / 3 } else { rest }
                             }
                             if kind == FACT_REFERENCES && i > 0 { text = FACT_BUDGET }
-                            if kind == FACT_SYMBOLS && grown == FACT_FILES { text = rest % 2 }
-                            page[i] = FactObservation { text: text, slot: 1, admitted: true }
+                            if kind == FACT_SYMBOLS && grown == FACT_FILES { text = rest % 3 }
+                            page[i] = fact_row(text, 1, true)
                         }
                     },
                     .Emit(kind) => {
@@ -240,6 +245,38 @@ test "a fact file fits at exactly the budget and is left out one byte past it" {
                 1u32
             })
             assert complete && kept == 1 - excess && left == excess
+        }
+    }
+}
+
+// Symbols and imports have several strings, and each one is charged in full.
+test "every string of a fact row counts against the budget" {
+    let anchors = [Anchor { file_slot: 1, start: 0, end: 0, site_slot: 0, after_last: 0 }]
+    let shape = FactShape { files: 1, symbols: 1, relations: 0, references: 0, imports: 1 }
+    let rest = FACT_BUDGET - 128 - 256 - 192
+    for grown in [FACT_SYMBOLS, FACT_IMPORTS] {
+        for column in 0..4u64 {
+            for excess in 0..2u64 {
+                let kept = 0u64
+                let complete = transfer_facts(shape, anchors, [], [], { call, mut page, ordinals =>
+                    match call {
+                        .Check => (),
+                        .Measure { kind, .. } => {
+                            let row = fact_row(0, 1, true)
+                            if kind == grown {
+                                if column == 0 { row.name = rest + excess }
+                                if column == 1 { row.qualifier = rest + excess }
+                                if column == 2 { row.detail = rest + excess }
+                                if column == 3 { row.target = rest + excess }
+                            }
+                            for i in 0..page.len() { page[i] = row }
+                        },
+                        .Emit(kind) => { if kind == FACT_FILES { kept += ordinals.len() } },
+                    }
+                    1u32
+                })
+                assert complete && kept == 1 - excess
+            }
         }
     }
 }
@@ -258,9 +295,7 @@ test "inconsistent fact evidence renders nothing" {
                     .Check => (),
                     .Measure { .. } => {
                         for i in 0..page.len() {
-                            page[i] = FactObservation {
-                                text: 1, slot: if fault == 3 { 2u64 } else { 1u64 }, admitted: true
-                            }
+                            page[i] = fact_row(1, if fault == 3 { 2u64 } else { 1u64 }, true)
                         }
                     },
                     .Emit(_) => { emitted += 1 },

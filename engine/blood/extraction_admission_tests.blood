@@ -1,0 +1,38 @@
+namespace engine
+
+test "file admission includes every fixed charge once" {
+    let allowance = 4u64 * 1024 * 1024
+    let text = allowance - 256 - 2 * 256 - 3 * 512 - 4 * 256
+    assert admit_file_facts(text, 1, 2, 3, 4) == 1
+    assert admit_file_facts(text + 1, 1, 2, 3, 4) == 2
+}
+
+test "a missing caller spends nothing and tied call sites keep their input order" {
+    let nodes = [ExtractionSite { line: 1, column: 0, source: 0, text: 0 }]
+    let calls = [
+        ExtractionSite { line: 4, column: 1, source: 0, text: 0 },
+        ExtractionSite { line: 1, column: 0, source: std.u64.MAX, text: 1000 },
+        ExtractionSite { line: 2, column: 5, source: 0, text: 0 },
+        ExtractionSite { line: 2, column: 5, source: 0, text: 0 },
+        ExtractionSite { line: 2, column: 2, source: 0, text: 1 },
+    ]
+    // One declaration with containment, one import and exactly two calls.
+    let imports = [4u64 * 1024 * 1024 - 512 - 512 - 513]
+    let symbols = [9u8]
+    let links = Vec.new<u8>()
+    let names = [9u8]
+    let refs = [9u8; 5]
+    assert select_file_facts(nodes, [], imports, calls, mut symbols, mut links, mut names, mut refs) == 2
+    assert symbols[0] == 1 && names[0] == 1
+    assert refs == [0u8, 0, 1, 0, 1]
+}
+
+test "a declaration cannot borrow an unknown identity slot" {
+    let nodes = [ExtractionSite { line: 1, column: 0, source: 1, text: 0 }]
+    let symbols = [9u8]
+    let links = Vec.new<u8>()
+    let names = Vec.new<u8>()
+    let refs = Vec.new<u8>()
+    assert select_file_facts(nodes, [], [], [], mut symbols, mut links, mut names, mut refs) == 0
+    assert symbols[0] == 9
+}

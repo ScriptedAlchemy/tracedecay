@@ -184,7 +184,18 @@ needs { IndexMemory, std.Unsafe } {
     true
 }
 
-priv fn put_file(head: u64, key: u64, size: u64, stamp: u64, flags: u64, version: [u8], pin: u64, retain: u64, release: u64) -> bool
+// What the host learned of a file before reading it. The low two flag bits
+// are its kind: text, data or link. Four marks a settled stamp and eight a
+// hosted version.
+@repr(C) @derive(Copy)
+pub struct WordRow {
+    key: u64
+    size: u64
+    stamp: u64
+    flags: u64
+}
+
+priv fn put_file(head: u64, file: WordRow, version: [u8], pin: u64, retain: u64, release: u64) -> bool
 needs { IndexMemory, WordPins, std.Unsafe } {
     let owner = std.ffi.MutPtr.from_raw<WordRoot>(head)
     let root = owner.read()
@@ -195,7 +206,7 @@ needs { IndexMemory, WordPins, std.Unsafe } {
         IndexMemory.release(address)
         return false
     }
-    let link = std.ffi.MutPtr.from_raw<u64>(file_link(root, key))
+    let link = std.ffi.MutPtr.from_raw<u64>(file_link(root, file.key))
     let old = link.read()
     let next = 0u64
     let previous = 0u64
@@ -207,8 +218,8 @@ needs { IndexMemory, WordPins, std.Unsafe } {
     } else { root.count += 1 }
     let held = if pin == 0 { 0u64 } else { WordPins.retain(retain, pin) }
     std.ffi.MutPtr.from_raw<CachedFile>(address).write(CachedFile {
-        next: next, key: key, size: size, stamp: stamp, pin: held,
-        length: version.len(), flags: flags, age: 0
+        next: next, key: file.key, size: file.size, stamp: file.stamp, pin: held,
+        length: version.len(), flags: file.flags, age: 0
     })
     copy_tail(address + std.mem.size_of<CachedFile>(), version)
     link.write(address)
@@ -218,31 +229,25 @@ needs { IndexMemory, WordPins, std.Unsafe } {
     true
 }
 
-@export("td_checkout_put")
-pub fn checkout_put(head: u64, key: u64, size: u64, stamp: u64, flags: u64, version: [u8], pin: u64, retain: u64, release: u64) -> bool {
-    provide { std.Unsafe } {
-        provide { IndexMemory, WordPins } { put_file(head, key, size, stamp, flags, version, pin, retain, release) }
-    }
-}
-
-// Only the completed prefix of this refresh may reset the age of a row.
-@export("td_checkout_view")
-pub fn checkout_view(head: u64, keys: [u64], checked: u64, mut output: [u64]) -> bool {
-    if checked > keys.len() || output.len() != keys.len() * 3 { return false }
-    provide { std.Unsafe } {
-        for i in 0..checked {
-            let at = cached_file(head, keys[i])
-            if at == 0 { continue }
-            let file = std.ffi.MutPtr.from_raw<CachedFile>(at)
-            let row = file.read()
-            row.age = 0
-            file.write(row)
-            output[i * 3] = 1 + (row.flags & 3)
-            output[i * 3 + 1] = row.size
-            output[i * 3 + 2] = row.pin
+// Three words for each file: its kind, its size and its pin. Only the completed
+// prefix of this refresh may reset the age of a row. The rest stays zero.
+priv fn view_files(head: u64, keys: [u64], checked: u64) -> Vec<u64> needs { std.Unsafe } {
+    let rows = Vec.with_capacity<u64>(keys.len() * 3)
+    for i in 0..keys.len() {
+        let at = if i < checked { cached_file(head, keys[i]) } else { 0u64 }
+        if at == 0 {
+            for _ in 0..3 { rows.push(0) }
+            continue
         }
+        let file = std.ffi.MutPtr.from_raw<CachedFile>(at)
+        let row = file.read()
+        row.age = 0
+        file.write(row)
+        rows.push(1 + (row.flags & 3))
+        rows.push(row.size)
+        rows.push(row.pin)
     }
-    true
+    rows
 }
 
 // Zero marks a file used in this refresh. One marks the start of the next
@@ -283,39 +288,42 @@ needs { IndexMemory, WordPins, std.Unsafe } {
     owner.write(root)
 }
 
-@export("td_checkout_finish")
-pub fn checkout_finish(head: u64, release: u64) -> u64 {
-    provide { std.Unsafe } {
-        provide { IndexMemory, WordPins } { prune_files(head, release) }
-        let bytes = 0u64
-        let at = head
-        while at != 0 {
-            let root = std.ffi.Ptr.from_raw<WordRoot>(at).read()
-            bytes += root.bytes
-            at = root.next
-        }
-        bytes
+// Retires what this refresh and the last ones left out. Answers about how much
+// memory all checkouts hold.
+priv fn finish_files(head: u64, release: u64) -> u64
+needs { IndexMemory, WordPins, std.Unsafe } {
+    prune_files(head, release)
+    let bytes = 0u64
+    let at = head
+    while at != 0 {
+        let root = std.ffi.Ptr.from_raw<WordRoot>(at).read()
+        bytes += root.bytes
+        at = root.next
     }
+    bytes
 }
 
 test "checkout chain replacement, growth and expiry preserve unrelated versions" {
     let root = checkout_select(0, [97u8], 0)
     assert root != 0
-    for i in 0..40 {
-        assert checkout_put(root, i * 64, 2, i, 8, [i.to_u8()], 0, 0, 0)
-    }
-    assert checkout_put(root, 64, 2, 1, 4, [], 0, 0, 0)
-    assert checkout_known(root, 64, false, [], 2, 1)
-    assert !checkout_known(root, 64, false, [], 2, 0)
-    assert !checkout_known(root, 64, true, [1u8], 0, 0)
-    assert checkout_known(root, 128, true, [2u8], 0, 0)
-    let before = checkout_finish(root, 0)
-    for i in 0..32 {
-        let output = [0u64; 6]
-        assert checkout_view(root, [64u64, 128], 1, mut output)
-        assert output[0] == 1 && output[1] == 2 && output[3] == 0
-        let bytes = checkout_finish(root, 0)
-        assert (bytes == before) == (i < 31)
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordPins } {
+            for i in 0..40 {
+                assert put_file(root, WordRow { key: i * 64, size: 2, stamp: i, flags: 8 }, [i.to_u8()], 0, 0, 0)
+            }
+            assert put_file(root, WordRow { key: 64, size: 2, stamp: 1, flags: 4 }, [], 0, 0, 0)
+            assert checkout_known(root, 64, false, [], 2, 1)
+            assert !checkout_known(root, 64, false, [], 2, 0)
+            assert !checkout_known(root, 64, true, [1u8], 0, 0)
+            assert checkout_known(root, 128, true, [2u8], 0, 0)
+            let before = finish_files(root, 0)
+            for i in 0..32 {
+                let output = view_files(root, [64u64, 128], 1)
+                assert output.len() == 6 && output[0] == 1 && output[1] == 2 && output[3] == 0
+                let bytes = finish_files(root, 0)
+                assert (bytes == before) == (i < 31)
+            }
+        }
     }
     assert checkout_known(root, 64, false, [], 2, 1)
     assert !checkout_known(root, 128, true, [2u8], 0, 0)

@@ -8,10 +8,7 @@ use tracedecay_code_extraction::{
 
 use super::resolution_view::{ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_vec};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error, checkpoint};
-use crate::chunks::{
-    CodeIndexImportEvidenceV1, is_module_constant, is_typescript_family, relation_target_mask,
-    typescript_member_call_path,
-};
+use crate::chunks::{CodeIndexImportEvidenceV1, is_module_constant, is_typescript_family};
 
 pub(super) type Charge<'a> = dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), Error> + 'a;
 
@@ -150,7 +147,7 @@ pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
                     &symbol.kind,
                 ],
                 [
-                    relation_target_mask(&symbol.kind),
+                    0,
                     u64::from(is_module_constant(&symbol.kind, &symbol.qualified_name)),
                     u64::from(symbol.is_async),
                 ],
@@ -210,8 +207,7 @@ pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
         }
         for reference in rows.unresolved_references() {
             let name = reference.reference_name.as_str();
-            let member = typescript_member_call_path(name).is_some();
-            let kind = reference.kind as u64 | (u64::from(member) << 8);
+            let kind = reference.kind as u64;
             let span = reference.evidence_span;
             push(
                 9,

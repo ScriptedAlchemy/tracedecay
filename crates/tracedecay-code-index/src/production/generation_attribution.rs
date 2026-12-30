@@ -34,14 +34,11 @@ impl GenerationTestAttributionJoinReadPort for PublishedGenerationTestAttributio
         if generation == &self.generation_id {
             Arc::clone(&self.read)
         } else {
-            Arc::new(
-                GenerationProviderReadV1::new(
-                    ProviderEvaluationStateV1::Stale,
-                    GenerationProviderCoverageV1::Unavailable,
-                    None,
-                )
-                .unwrap_or_else(|_| panic!("static stale attribution read")),
-            )
+            Arc::new(GenerationProviderReadV1 {
+                provider_state: ProviderEvaluationStateV1::Stale,
+                coverage: GenerationProviderCoverageV1::Unavailable,
+                evidence: None,
+            })
         }
     }
 }

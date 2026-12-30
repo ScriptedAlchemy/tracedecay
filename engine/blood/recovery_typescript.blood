@@ -53,33 +53,28 @@ priv fn overload_error(missing: TSNode) -> Option<TSNode> needs { SyntaxWalkTree
     .Some(damaged)
 }
 
-@export("td_repair_typescript")
-pub fn td_repair_typescript(cursor: u64, source: [u8], mut output: [u8]) -> u32 {
-    if cursor == 0 || output.len() != source.len() { return 0 }
-    provide { std.Unsafe } {
-        provide { SyntaxWalkTree } {
-            let status = 1u32
-            loop {
-                let node = SyntaxWalkTree.current_node(cursor)
-                if node.id == 0 { return 0 }
-                let missing_node = node
-                let subtree = node
-                let error_node = node
-                if SyntaxWalkTree.node_missing(move missing_node) {
-                    if overload_error(node) is .Some(damaged) {
-                        let result = separate_overloads(source, mut output, node, damaged)
-                        if result == 0 { return 0 }
-                        if result == 2 { status = 2 }
-                    }
-                } else if SyntaxWalkTree.node_has_error(move subtree) &&
-                          !SyntaxWalkTree.node_error(move error_node) &&
-                          SyntaxWalkTree.first_child(cursor) {
-                    continue
-                }
-                while !SyntaxWalkTree.next_sibling(cursor) {
-                    if !SyntaxWalkTree.parent(cursor) { return status }
-                }
+priv fn repair_typescript(cursor: u64, source: [u8], mut output: [u8]) -> u32
+needs { SyntaxWalkTree } {
+    let status = 1u32
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        if node.id == 0 { return 0 }
+        let missing_node = node
+        let subtree = node
+        let error_node = node
+        if SyntaxWalkTree.node_missing(move missing_node) {
+            if overload_error(node) is .Some(damaged) {
+                let result = separate_overloads(source, mut output, node, damaged)
+                if result == 0 { return 0 }
+                if result == 2 { status = 2 }
             }
+        } else if SyntaxWalkTree.node_has_error(move subtree) &&
+                  !SyntaxWalkTree.node_error(move error_node) &&
+                  SyntaxWalkTree.first_child(cursor) {
+            continue
+        }
+        while !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return status }
         }
     }
 }

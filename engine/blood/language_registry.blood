@@ -1,0 +1,164 @@
+namespace engine
+
+priv struct CompiledLanguage {
+    id: str
+    aliases: Vec<str>
+    extensions: Vec<str>
+    roots: Vec<str>
+    grammar: u32
+    extractor: u32
+    members: bool
+}
+
+priv fn language_roots(id: str) -> Vec<str> {
+    match id {
+        "rust" => ["Cargo.toml"],
+        "go" => ["go.mod"],
+        "java" => ["build.gradle", "pom.xml"],
+        "scala" => ["build.sbt"],
+        "kotlin" => ["build.gradle.kts", "settings.gradle.kts"],
+        "typescript" => ["package.json", "tsconfig.json"],
+        "python" => ["pyproject.toml", "setup.py"],
+        "c" => ["Makefile"],
+        "cpp" => ["CMakeLists.txt"],
+        "php" => ["composer.json"],
+        "ruby" => ["Gemfile"],
+        "dart" => ["pubspec.yaml"],
+        "elixir" => ["mix.exs"],
+        "erlang" => ["rebar.config"],
+        "haskell" => ["cabal.project", "stack.yaml"],
+        "ocaml" => ["dune-project"],
+        "clojure" => ["deps.edn", "project.clj"],
+        "julia" => ["Project.toml"],
+        "nix" => ["flake.nix"],
+        "zig" => ["build.zig"],
+        "swift" => ["Package.swift"],
+        "perl" => ["Makefile.PL", "cpanfile"],
+        "r" => ["DESCRIPTION"],
+        _ => [],
+    }
+}
+
+priv fn compiled_language(id: str, name: str) -> CompiledLanguage {
+    let aliases: Vec<str> = [name.clone(), id.clone()]
+    if id == "typescript" { aliases.push("javascript") }
+    aliases.sort()
+    aliases.dedup()
+    let grammar: u32 = match id { "scala" | "sql" => 2, _ => 1 }
+    let extractor: u32 = match id {
+        "rust" => 24,
+        "typescript" => 22,
+        "svelte" | "astro" => 18,
+        "go" => 13,
+        "python" => 11,
+        "java" => 10,
+        "cpp" | "metal" | "ruby" | "protobuf" | "kotlin" | "lua" | "scala" | "sql" | "swift" => 9,
+        "json" | "dart" | "csharp" | "php" | "gwbasic" | "msbasic2" |
+        "c" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 8,
+        _ => 7,
+    }
+    let members = match id {
+        "markdown" | "rust" | "go" | "java" | "scala" | "typescript" | "python" |
+        "c" | "cpp" | "csharp" | "kotlin" | "swift" | "svelte" | "astro" | "dart" |
+        "php" | "ruby" | "lua" | "zig" | "objc" | "perl" | "haskell" | "ocaml" |
+        "clojure" | "erlang" | "elixir" | "fsharp" | "julia" | "r" | "pascal" | "vbnet" => true,
+        _ => false,
+    }
+    CompiledLanguage { id: id.clone(), aliases: move aliases, extensions: [], roots: language_roots(id),
+        grammar, extractor, members }
+}
+
+// Each extension has already passed through the parser's first-claim dispatch.
+// Case variants can still collapse to one extension in the descriptor.
+priv fn compiled_languages(text: [u8], ends: [u64]) -> Option<Vec<CompiledLanguage>> {
+    if ends.len() % 3 != 0 { return .None }
+    let languages = Vec.new<CompiledLanguage>()
+    let slots = Map.new<str, u64>()
+    let at = 0u64
+    for i in 0..(ends.len() / 3) {
+        let .Some(id) = file_word(text, mut at, ends[i * 3]) else { return .None }
+        let .Some(name) = file_word(text, mut at, ends[i * 3 + 1]) else { return .None }
+        let .Some(extension) = file_word(text, mut at, ends[i * 3 + 2]) else { return .None }
+        if id.is_empty() || name.is_empty() || extension.is_empty() { return .None }
+        let slot = if slots.lookup(id) is .Some(index) { index } else {
+            let next = languages.len()
+            languages.push(compiled_language(id, name))
+            slots.insert(move id, next)
+            next
+        }
+        languages[slot].extensions.push(move extension)
+    }
+    if at != text.len() { return .None }
+    for language in mut languages {
+        language.extensions.sort()
+        language.extensions.dedup()
+    }
+    .Some(move languages)
+}
+
+extern service LanguageSink {
+    @indirect priv fn field(callback: u64, context: u64, kind: u32, value: [u8]) -> u32;
+    @indirect priv fn finish(callback: u64, context: u64, id: [u8], grammar: u32, extractor: u32, members: bool) -> u32;
+}
+
+@export("td_compiled_languages")
+pub fn td_compiled_languages(text: [u8], ends: [u64], context: u64, field: u64, finish: u64) -> u32 {
+    if context == 0 || field == 0 || finish == 0 { return 0 }
+    let .Some(languages) = compiled_languages(text, ends) else { return 0 }
+    provide { std.Unsafe } {
+        provide { LanguageSink } {
+            for row in languages {
+                for alias in row.aliases {
+                    if LanguageSink.field(field, context, 1, alias) != 1 { return 0 }
+                }
+                for extension in row.extensions {
+                    if LanguageSink.field(field, context, 2, extension) != 1 { return 0 }
+                }
+                for root in row.roots {
+                    if LanguageSink.field(field, context, 3, root) != 1 { return 0 }
+                }
+                if LanguageSink.finish(finish, context, row.id, row.grammar,
+                                       row.extractor, row.members) != 1 { return 0 }
+            }
+            1
+        }
+    }
+}
+
+extern service LanguagePins {
+    @indirect priv fn read(callback: u64, context: u64, index: u64) -> u32;
+}
+
+priv const PIN_GRAMMAR_LANGUAGE: u32 = 1
+priv const PIN_GRAMMAR_REVISION: u32 = 2
+priv const PIN_EXTRACTOR_LANGUAGE: u32 = 4
+priv const PIN_EXTRACTOR_REVISION: u32 = 8
+priv const PIN_MEMBER_SPANS: u32 = 16
+
+// A stale pin anywhere invalidates the generation, even after a member-capable
+// descriptor. Both ordered revision lists must cover exactly this snapshot.
+priv fn language_capabilities(registry_matches: bool, count: u64, grammars: u64, extractors: u64,
+                              read: u64 -> u32) -> u32 {
+    if !registry_matches || count != grammars || count != extractors { return 1 }
+    let required = PIN_GRAMMAR_LANGUAGE | PIN_GRAMMAR_REVISION | PIN_EXTRACTOR_LANGUAGE | PIN_EXTRACTOR_REVISION
+    let result = 2u32
+    for i in 0..count {
+        let facts = read(i)
+        if facts > (required | PIN_MEMBER_SPANS) { return 0 }
+        if facts & required != required { return 1 }
+        if facts & PIN_MEMBER_SPANS != 0 { result = 3 }
+    }
+    result
+}
+
+@export("td_language_capabilities")
+pub fn td_language_capabilities(registry_matches: bool, count: u64, grammars: u64, extractors: u64,
+                                context: u64, read: u64) -> u32 {
+    if context == 0 || read == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { LanguagePins } {
+            language_capabilities(registry_matches, count, grammars, extractors,
+                { index => LanguagePins.read(read, context, index) })
+        }
+    }
+}

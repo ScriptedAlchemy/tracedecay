@@ -2,18 +2,19 @@
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use tracedecay_code_extraction::{
-    ExtractedImportEvidenceV1, ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
+    ExtractedCallableArityV1, ExtractedGoMethodSetRowV1, ExtractedImportEvidenceV1,
+    ExtractedTypeScriptTypeRowV1, ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, ELIDED_CALL_TEXT, EdgeAuthorityV1, SourceSpan, UnresolvedRef,
+    CanonicalRelationEdgeV1, Edge, EdgeAuthorityV1, SourceSpan, UnresolvedRef,
 };
 
 use super::{
-    ChunkingFailureV1, CodeIndexTypeScriptTypeRowV1, CodeIndexUnresolvedReferenceV1, SymbolRow,
-    TYPESCRIPT_COMPUTED_RECEIVER, canonical_relation_kind,
-    cross_file_reference_name_is_blocklisted, is_module_constant, is_typescript_family,
-    module_import_language_path, relation_target_mask, typescript_expression_member,
-    typescript_family_path, typescript_member_call_path,
+    ChunkingFailureV1, CodeIndexCallableArityV1, CodeIndexEdgeAbstentionReasonV1,
+    CodeIndexEdgeAbstentionV1, CodeIndexGoMethodSetRowV1, CodeIndexTypeScriptTypeRowV1,
+    CodeIndexUnresolvedReferenceV1, ExtractionCancellation, SymbolRow,
+    TYPESCRIPT_COMPUTED_RECEIVER, canonical_edge_key, canonical_relation_kind, edge_abstention,
+    is_module_constant, is_typescript_family,
 };
 
 #[repr(C)]
@@ -27,9 +28,6 @@ struct BindingSymbol {
     start: u64,
     end: u64,
     parent: usize,
-    arity: u64,
-    compatible: u64,
-    variadic: bool,
     constant: bool,
 }
 
@@ -37,16 +35,11 @@ struct BindingSymbol {
 struct BindingRef {
     node: usize,
     name: usize,
+    path_index: usize,
     kind: u64,
     line: u64,
     column: u64,
     arguments: u64,
-    computed: usize,
-    path: u32,
-    blocked: bool,
-    project_blocked: bool,
-    member: bool,
-    elided: bool,
 }
 
 #[repr(C)]
@@ -58,11 +51,20 @@ struct BindingImport {
 }
 
 #[repr(C)]
-struct BindingReceiver {
-    occurrence: usize,
+struct BindingRecord {
+    node: usize,
+    target: usize,
+    tag: u64,
     start: u64,
     end: u64,
-    scoped: bool,
+    flag: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BindingResult {
+    symbol: usize,
+    target: usize,
 }
 
 #[repr(C)]
@@ -87,14 +89,16 @@ unsafe extern "C" {
         text_len: usize,
         symbols: *const BindingSymbol,
         symbols_len: usize,
+        path_ends: *const usize,
+        path_ends_len: usize,
         refs: *const BindingRef,
         refs_len: usize,
         imports: *const BindingImport,
         imports_len: usize,
-        receivers: *const BindingReceiver,
-        receivers_len: usize,
-        keep: *mut u8,
-        keep_len: usize,
+        records: *const BindingRecord,
+        records_len: usize,
+        results: *mut BindingResult,
+        results_len: usize,
         context: usize,
         finish: unsafe extern "C" fn(
             usize,
@@ -105,6 +109,175 @@ unsafe extern "C" {
         ) -> u32,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
+}
+
+#[derive(Default)]
+pub(super) struct FileInputs<'a> {
+    pub(super) cancellation: Option<&'a dyn ExtractionCancellation>,
+    pub(super) edges: &'a [Edge],
+    pub(super) callable_arities: &'a [ExtractedCallableArityV1],
+    pub(super) go_method_sets: &'a [ExtractedGoMethodSetRowV1],
+    pub(super) typescript_types: &'a [ExtractedTypeScriptTypeRowV1],
+    pub(super) imports: &'a [ExtractedImportEvidenceV1],
+    pub(super) unresolved: &'a [UnresolvedRef],
+}
+
+#[derive(Debug, Default)]
+pub(super) struct FileGraph {
+    pub(super) edges: Vec<CanonicalRelationEdgeV1>,
+    pub(super) edge_abstentions: Vec<CodeIndexEdgeAbstentionV1>,
+    pub(super) unresolved_references: Vec<CodeIndexUnresolvedReferenceV1>,
+    pub(super) callable_arities: Vec<CodeIndexCallableArityV1>,
+    pub(super) go_method_sets: Vec<CodeIndexGoMethodSetRowV1>,
+    pub(super) typescript_types: Vec<CodeIndexTypeScriptTypeRowV1>,
+}
+
+enum Record<'a> {
+    Syntax(&'a Edge),
+    Arity(&'a ExtractedCallableArityV1),
+    Go(&'a ExtractedGoMethodSetRowV1),
+    TypeScript(&'a ExtractedTypeScriptTypeRowV1),
+}
+
+impl Record<'_> {
+    fn node(&self) -> &str {
+        match self {
+            Self::Syntax(edge) => &edge.source,
+            Self::Arity(row) => &row.node_id,
+            Self::Go(row) => &row.node_id,
+            Self::TypeScript(row) => &row.node_id,
+        }
+    }
+
+    fn pack(&self, word: &mut impl FnMut(&str) -> usize) -> BindingRecord {
+        let node = word(self.node());
+        let (target, tag, start, end, flag) = match self {
+            Self::Syntax(edge) => (
+                word(&edge.target),
+                0,
+                0,
+                0,
+                canonical_relation_kind(&edge.kind).is_some(),
+            ),
+            Self::Arity(row) => (node, 1, row.arity.parameters.into(), 0, row.arity.variadic),
+            Self::Go(_) => (node, 2, 0, 0, false),
+            Self::TypeScript(row) => match &row.row {
+                TypeScriptTypeRowV1::ReceiverCall { span, receiver } => (
+                    node,
+                    4,
+                    span.start_byte,
+                    span.end_byte,
+                    matches!(receiver, TypeScriptReceiverV1::ModuleExport { .. }),
+                ),
+                _ => (node, 3, 0, 0, false),
+            },
+        };
+        BindingRecord {
+            node,
+            target,
+            tag,
+            start,
+            end,
+            flag,
+        }
+    }
+}
+
+impl FileInputs<'_> {
+    // Both directions traverse extraction order, including duplicates and filtered rows.
+    fn records(&self) -> impl Iterator<Item = Record<'_>> {
+        self.edges
+            .iter()
+            .map(Record::Syntax)
+            .chain(self.callable_arities.iter().map(Record::Arity))
+            .chain(self.go_method_sets.iter().map(Record::Go))
+            .chain(self.typescript_types.iter().map(Record::TypeScript))
+    }
+
+    fn materialize(
+        &self,
+        symbols: &[SymbolRow],
+        results: &[BindingResult],
+        (resolved, unresolved_references): Relations,
+    ) -> Option<FileGraph> {
+        let mut graph = FileGraph {
+            unresolved_references,
+            ..FileGraph::default()
+        };
+        for (record, result) in self.records().zip(results) {
+            if result.symbol == usize::MAX {
+                if result.target != usize::MAX {
+                    return None;
+                }
+                if let Record::Syntax(edge) = record {
+                    graph.edge_abstentions.push(edge_abstention(
+                        edge,
+                        CodeIndexEdgeAbstentionReasonV1::MissingSymbolEndpoint,
+                    ));
+                }
+                continue;
+            }
+            if result.symbol == usize::MAX - 1 {
+                let Record::Syntax(edge) = record else {
+                    return None;
+                };
+                if result.target != usize::MAX || canonical_relation_kind(&edge.kind).is_some() {
+                    return None;
+                }
+                graph.edge_abstentions.push(edge_abstention(
+                    edge,
+                    CodeIndexEdgeAbstentionReasonV1::UnsupportedRelationKind,
+                ));
+                continue;
+            }
+            let symbol = symbols
+                .get(result.symbol)
+                .filter(|s| s.node_id == record.node())?;
+            let occurrence = symbol.occurrence.clone();
+            match (record, result.target) {
+                (Record::Syntax(edge), index) => {
+                    let target = symbols.get(index).filter(|s| s.node_id == edge.target)?;
+                    graph.edges.push(CanonicalRelationEdgeV1 {
+                        from_occurrence: occurrence,
+                        to_occurrence: target.occurrence.clone(),
+                        kind: canonical_relation_kind(&edge.kind)?,
+                        authority: EdgeAuthorityV1::SyntaxExact,
+                        evidence_span: symbol.span,
+                    });
+                }
+                (Record::Arity(row), usize::MAX) => {
+                    graph.callable_arities.push(CodeIndexCallableArityV1 {
+                        occurrence,
+                        arity: row.arity,
+                    })
+                }
+                (Record::Go(row), usize::MAX) => {
+                    graph.go_method_sets.push(CodeIndexGoMethodSetRowV1 {
+                        occurrence,
+                        span: symbol.span,
+                        row: row.row.clone(),
+                    })
+                }
+                (Record::TypeScript(row), usize::MAX) => {
+                    graph.typescript_types.push(CodeIndexTypeScriptTypeRowV1 {
+                        occurrence,
+                        row: row.row.clone(),
+                    })
+                }
+                _ => return None,
+            }
+        }
+        graph.edges.extend(resolved);
+        graph
+            .edges
+            .sort_by(|left, right| canonical_edge_key(left).cmp(&canonical_edge_key(right)));
+        graph.edge_abstentions.sort();
+        graph.callable_arities.sort();
+        graph.go_method_sets.sort();
+        graph.typescript_types.sort();
+        graph.typescript_types.dedup();
+        Some(graph)
+    }
 }
 
 type Relations = (
@@ -220,11 +393,11 @@ pub(super) fn resolve_file_references(
     language: &str,
     source: &str,
     offsets: &[u64],
-    unresolved: &[UnresolvedRef],
     symbols: &[SymbolRow],
-    imports: &[ExtractedImportEvidenceV1],
-    typescript_types: &mut Vec<CodeIndexTypeScriptTypeRowV1>,
-) -> Result<Relations, ChunkingFailureV1> {
+    inputs: FileInputs<'_>,
+) -> Result<FileGraph, ChunkingFailureV1> {
+    let unresolved = inputs.unresolved;
+    let imports = inputs.imports;
     let language = match language {
         "rust" => 1,
         "java" => 2,
@@ -240,71 +413,48 @@ pub(super) fn resolve_file_references(
         text.extend_from_slice(value.as_bytes());
         text.len()
     };
-    let mut shapes = HashMap::new();
     let declarations: Vec<_> = symbols
         .iter()
-        .map(|s| {
-            let compatible = *shapes
-                .entry(s.kind.as_str())
-                .or_insert_with(|| relation_target_mask(&s.kind));
-            BindingSymbol {
-                node: word(&s.node_id),
-                occurrence: word(s.occurrence.as_str()),
-                name: word(&s.name),
-                qualified: word(&s.qualified_name),
-                kind: word(&s.kind),
-                signature: word(if language == 4 {
-                    s.signature.as_deref().unwrap_or("")
-                } else {
-                    ""
-                }),
-                start: s.span.start_byte,
-                end: s.span.end_byte,
-                parent: s.parent.unwrap_or(usize::MAX),
-                arity: s.arity.map_or(u64::MAX, |a| a.parameters.into()),
-                compatible,
-                variadic: s.arity.is_some_and(|a| a.variadic),
-                constant: is_module_constant(&s.kind, &s.qualified_name),
-            }
+        .map(|s| BindingSymbol {
+            node: word(&s.node_id),
+            occurrence: word(s.occurrence.as_str()),
+            name: word(&s.name),
+            qualified: word(&s.qualified_name),
+            kind: word(&s.kind),
+            signature: word(if language == 4 {
+                s.signature.as_deref().unwrap_or("")
+            } else {
+                ""
+            }),
+            start: s.span.start_byte,
+            end: s.span.end_byte,
+            parent: s.parent.unwrap_or(usize::MAX),
+            constant: is_module_constant(&s.kind, &s.qualified_name),
+        })
+        .collect();
+    let mut path_ends = Vec::new();
+    let mut paths = HashMap::new();
+    let path_indices: Vec<_> = unresolved
+        .iter()
+        .map(|r| {
+            *paths.entry(r.file_path.as_str()).or_insert_with(|| {
+                let index = path_ends.len();
+                path_ends.push(word(&r.file_path));
+                index
+            })
         })
         .collect();
     let refs: Vec<_> = unresolved
         .iter()
-        .map(|r| {
-            let file = &r.file_path;
-            let path = if file.ends_with(".rs") {
-                1
-            } else if file.ends_with(".swift") {
-                2
-            } else if file.ends_with(".py") {
-                3
-            } else if module_import_language_path(file) {
-                4
-            } else if typescript_family_path(file) {
-                5
-            } else {
-                0
-            };
-            let name = &r.reference_name;
-            let member = path == 5 && typescript_member_call_path(name).is_some();
-            BindingRef {
-                node: word(&r.from_node_id),
-                name: word(name),
-                kind: canonical_relation_kind(&r.reference_kind).map_or(9, |k| k as u64),
-                line: r.line.into(),
-                column: r.column.into(),
-                arguments: r.argument_count.map_or(u64::MAX, u64::from),
-                computed: if path == 5 && !member {
-                    typescript_expression_member(name).map_or(0, str::len)
-                } else {
-                    0
-                },
-                path,
-                blocked: cross_file_reference_name_is_blocklisted(name, false),
-                project_blocked: path == 1 && cross_file_reference_name_is_blocklisted(name, true),
-                member,
-                elided: name.starts_with(ELIDED_CALL_TEXT),
-            }
+        .zip(path_indices)
+        .map(|(r, path_index)| BindingRef {
+            node: word(&r.from_node_id),
+            name: word(&r.reference_name),
+            path_index,
+            kind: canonical_relation_kind(&r.reference_kind).map_or(9, |k| k as u64),
+            line: r.line.into(),
+            column: r.column.into(),
+            arguments: r.argument_count.map_or(u64::MAX, u64::from),
         })
         .collect();
     let bindings: Vec<_> = imports
@@ -323,28 +473,22 @@ pub(super) fn resolve_file_references(
             })
         })
         .collect();
-    let receivers: Vec<_> = typescript_types
-        .iter()
-        .filter_map(|r| {
-            let TypeScriptTypeRowV1::ReceiverCall { span, receiver } = &r.row else {
-                return None;
-            };
-            Some(BindingReceiver {
-                occurrence: word(r.occurrence.as_str()),
-                start: span.start_byte,
-                end: span.end_byte,
-                scoped: matches!(receiver, TypeScriptReceiverV1::ModuleExport { .. }),
-            })
-        })
-        .collect();
-    let mut keep = vec![u8::MAX; receivers.len()];
+    let records: Vec<_> = inputs.records().map(|row| row.pack(&mut word)).collect();
+    // An unwritten slot must fail decoding, even when the input has no symbol.
+    let mut results = vec![
+        BindingResult {
+            symbol: usize::MAX,
+            target: 0
+        };
+        records.len()
+    ];
     let mut out = Output {
         symbols,
         references: unresolved,
         source,
         relations: None,
     };
-    // SAFETY: all slices are live, the mask is disjoint, and finish is synchronous.
+    // SAFETY: all slices are live, the results buffer is disjoint, and finish is synchronous.
     let (status, trap) = unsafe {
         let status = td_file_resolution(
             language,
@@ -356,30 +500,35 @@ pub(super) fn resolve_file_references(
             text.len(),
             declarations.as_ptr(),
             declarations.len(),
+            path_ends.as_ptr(),
+            path_ends.len(),
             refs.as_ptr(),
             refs.len(),
             bindings.as_ptr(),
             bindings.len(),
-            receivers.as_ptr(),
-            receivers.len(),
-            keep.as_mut_ptr(),
-            keep.len(),
+            records.as_ptr(),
+            records.len(),
+            results.as_mut_ptr(),
+            results.len(),
             std::ptr::from_mut(&mut out) as usize,
             finish,
         );
         (status, blood_last_trap_code())
     };
-    let Some(relations) = out
-        .relations
-        .filter(|_| status == 1 && trap == 0 && keep.iter().all(|b| *b <= 1))
-    else {
+    let Some(relations) = out.relations.filter(|_| status == 1 && trap == 0) else {
         return Err(ChunkingFailureV1::Contract(format!(
             "Blood file resolution failed (status {status}, trap {trap})"
         )));
     };
-    let mut mask = keep.into_iter();
-    typescript_types.retain(|r| {
-        !matches!(r.row, TypeScriptTypeRowV1::ReceiverCall { .. }) || mask.next() == Some(1)
-    });
-    Ok(relations)
+    if inputs
+        .cancellation
+        .is_some_and(ExtractionCancellation::is_cancelled)
+    {
+        return Err(ChunkingFailureV1::Cancelled);
+    }
+    inputs
+        .materialize(symbols, &results, relations)
+        .ok_or_else(|| {
+            ChunkingFailureV1::Contract("Blood returned invalid file graph bindings".into())
+        })
 }

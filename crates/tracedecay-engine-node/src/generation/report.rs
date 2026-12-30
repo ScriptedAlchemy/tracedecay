@@ -1,6 +1,12 @@
-use napi::Result;
+//! Blood counts, orders and keeps what a job reports about its listed files.
+use std::marker::PhantomData;
 
-use super::{Coverage, Indexed};
+use napi::Result;
+use tracedecay_code_index::extract::ParseOutcomeV1;
+use tracedecay_domain::{CodeSnapshotFileV1, SnapshotFileDispositionV1};
+
+use super::render::{self, Rendered};
+use super::{Coverage, NotRead};
 use crate::{blood, native_error};
 
 #[repr(transparent)]
@@ -17,24 +23,63 @@ pub(super) struct Counts {
 }
 
 #[repr(C)]
-struct Text {
+struct Text<'a> {
     address: usize,
     length: usize,
+    _source: PhantomData<&'a str>,
 }
 
-impl From<&str> for Text {
-    fn from(value: &str) -> Self {
+impl<'a> From<&'a str> for Text<'a> {
+    fn from(value: &'a str) -> Self {
         Self {
             address: value.as_ptr() as usize,
             length: value.len(),
+            _source: PhantomData,
         }
     }
 }
 
+#[repr(u32)]
+enum Outcome {
+    Omitted = 1,
+    Unsupported,
+    Complete,
+    Partial,
+}
+
+/// One listed file. Every file of a job has exactly one row.
 #[repr(C)]
-struct Omission {
-    path: Text,
-    reason: Text,
+pub(super) struct Row<'a> {
+    path: Text<'a>,
+    reason: Text<'a>,
+    outcome: Outcome,
+}
+
+impl<'a> Row<'a> {
+    fn new(path: &'a str, reason: &'a str, outcome: Outcome) -> Self {
+        Self {
+            path: path.into(),
+            reason: reason.into(),
+            outcome,
+        }
+    }
+
+    pub(super) fn omitted(row: &'a NotRead) -> Self {
+        Self::new(&row.path, &row.reason, Outcome::Omitted)
+    }
+
+    pub(super) fn unsupported(file: &'a CodeSnapshotFileV1) -> Option<Self> {
+        (file.disposition == SnapshotFileDispositionV1::UnsupportedLanguage)
+            .then(|| Self::new(&file.logical_path, "", Outcome::Unsupported))
+    }
+
+    pub(super) fn analyzed(path: &'a str, outcome: &'a ParseOutcomeV1) -> Self {
+        match outcome {
+            ParseOutcomeV1::Complete => Self::new(path, "", Outcome::Complete),
+            ParseOutcomeV1::Partial { reason } => Self::new(path, reason, Outcome::Partial),
+            ParseOutcomeV1::NotRead { reason } => Self::new(path, reason, Outcome::Omitted),
+        }
+    }
 }
 
 unsafe extern "C" {
@@ -43,53 +88,50 @@ unsafe extern "C" {
         id_len: usize,
         provider: *const u8,
         provider_len: usize,
-        counts: *const Counts,
-        counts_len: usize,
-        omissions: *const Omission,
+        abstentions: u32,
+        limited: bool,
+        rows: *const Row<'_>,
         len: usize,
     ) -> usize;
     fn td_release_report(handle: usize);
 }
 
 impl Report {
-    pub(super) fn new(indexed: &Indexed) -> Result<Self> {
-        let counts = Counts {
-            listed: indexed.coverage.files_listed,
-            indexed: indexed.coverage.files_indexed,
-            partial: indexed.coverage.files_partial,
-            unsupported: indexed.coverage.files_unsupported,
-            abstentions: indexed.coverage.edge_abstentions,
-            limited: indexed.coverage.test_attribution_limited,
-        };
-        let omissions: Vec<Omission> = indexed
-            .coverage
-            .not_read
-            .iter()
-            .map(|not_read| Omission {
-                path: Text::from(not_read.path.as_str()),
-                reason: Text::from(not_read.reason.as_str()),
-            })
-            .collect();
+    pub(super) fn new(
+        id: &str,
+        provider: &str,
+        abstentions: u32,
+        limited: bool,
+        rows: &[Row<'_>],
+    ) -> Result<Self> {
+        // SAFETY: the rows borrow their text through this synchronous call,
+        // and Blood copies what the report keeps.
         let handle = blood::checked(unsafe {
             td_store_report(
-                indexed.generation.as_ptr(),
-                indexed.generation.len(),
-                indexed.coverage.test_provider_state.as_ptr(),
-                indexed.coverage.test_provider_state.len(),
-                &counts,
-                1,
-                omissions.as_ptr(),
-                omissions.len(),
+                id.as_ptr(),
+                id.len(),
+                provider.as_ptr(),
+                provider.len(),
+                abstentions,
+                limited,
+                rows.as_ptr(),
+                rows.len(),
             )
         })?;
         if handle == 0 {
-            return Err(native_error("cannot allocate Blood generation report"));
+            return Err(native_error("cannot store Blood generation report"));
         }
         Ok(Self(handle))
     }
 
-    pub(super) fn render(&self) -> Result<(String, Coverage)> {
-        super::render::read(self.0)
+    pub(super) fn render(&self) -> Result<Rendered> {
+        render::read(self.0, true)
+    }
+
+    /// The generation ID and coverage, without copying the partial paths.
+    pub(super) fn coverage(&self) -> Result<(String, Coverage)> {
+        let report = render::read(self.0, false)?;
+        Ok((report.generation, report.coverage))
     }
 }
 

@@ -5,7 +5,7 @@ use crate::support::id;
 
 #[test]
 fn core_profile_admits_its_languages_and_omits_optional_grammars() {
-    let registry = StaticLanguageRegistry::new();
+    let registry = StaticLanguageRegistry::try_new().unwrap();
     let languages = registry
         .descriptors()
         .into_iter()
@@ -57,7 +57,8 @@ fn core_profile_admits_its_languages_and_omits_optional_grammars() {
 
 #[test]
 fn registry_rejects_language_case_collisions_in_either_order() {
-    let rust = StaticLanguageRegistry::new()
+    let rust = StaticLanguageRegistry::try_new()
+        .unwrap()
         .descriptor(&id::<LanguageId>("rust"))
         .expect("rust descriptor")
         .clone();

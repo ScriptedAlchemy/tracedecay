@@ -6,8 +6,10 @@
 //! paths are forbidden; descriptors, not extractors, select grammars and
 //! capabilities.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
+use std::mem;
 
+use thiserror::Error;
 use tracedecay_domain::{
     DomainError, ExpandoBehaviorV1, ExtractorRevision, GrammarRevision, LanguageCapabilitySetV1,
     LanguageDescriptorRevision, LanguageDescriptorV1, LanguageId, LanguageRegistryRevision,
@@ -48,105 +50,130 @@ pub(crate) fn canonical_language_id(language_name: &str) -> String {
     }
 }
 
-/// Languages whose extractors identify stable member spans, enabling
-/// `SymbolMember` child chunks (Plan 25).
-///
-/// Markdown qualifies: a heading owns its whole section, and nested headings
-/// are stable child spans. That is what keeps a chunk from splitting mid
-/// section, an oversized section splits at its sub-heading boundaries via
-/// `structural_segments` instead of at an arbitrary byte window, and a section
-/// that fits the budget stays one chunk.
-fn has_stable_member_spans(language: &str) -> bool {
-    matches!(
-        language,
-        "markdown"
-            | "rust"
-            | "go"
-            | "java"
-            | "scala"
-            | "typescript"
-            | "python"
-            | "c"
-            | "cpp"
-            | "csharp"
-            | "kotlin"
-            | "swift"
-            | "svelte"
-            | "astro"
-            | "dart"
-            | "php"
-            | "ruby"
-            | "lua"
-            | "zig"
-            | "objc"
-            | "perl"
-            | "haskell"
-            | "ocaml"
-            | "clojure"
-            | "erlang"
-            | "elixir"
-            | "fsharp"
-            | "julia"
-            | "r"
-            | "pascal"
-            | "vbnet"
-    )
+/// A compiled registry is usable only after every parser descriptor is accepted.
+#[derive(Debug, Error)]
+pub enum LanguageRegistryError {
+    #[error("Blood language registry trapped ({0})")]
+    Trap(i32),
+    #[error("Blood refused the compiled language registry")]
+    Refused,
+    #[error(transparent)]
+    Domain(#[from] DomainError),
 }
 
-/// Root markers used by analyzer routing and host LSP projection.
-fn root_markers(language: &str) -> Vec<String> {
-    let markers: &[&str] = match language {
-        "rust" => &["Cargo.toml"],
-        "go" => &["go.mod"],
-        "java" => &["pom.xml", "build.gradle"],
-        "scala" => &["build.sbt"],
-        "kotlin" => &["build.gradle.kts", "settings.gradle.kts"],
-        "typescript" => &["package.json", "tsconfig.json"],
-        "python" => &["pyproject.toml", "setup.py"],
-        "c" => &["Makefile"],
-        "cpp" => &["CMakeLists.txt"],
-        "php" => &["composer.json"],
-        "ruby" => &["Gemfile"],
-        "dart" => &["pubspec.yaml"],
-        "elixir" => &["mix.exs"],
-        "erlang" => &["rebar.config"],
-        "haskell" => &["stack.yaml", "cabal.project"],
-        "ocaml" => &["dune-project"],
-        "clojure" => &["deps.edn", "project.clj"],
-        "julia" => &["Project.toml"],
-        "nix" => &["flake.nix"],
-        "zig" => &["build.zig"],
-        "swift" => &["Package.swift"],
-        "perl" => &["Makefile.PL", "cpanfile"],
-        "r" => &["DESCRIPTION"],
-        _ => &[],
-    };
-    let mut markers: Vec<String> = markers.iter().map(|marker| (*marker).to_owned()).collect();
-    markers.sort();
-    markers.dedup();
-    markers
+unsafe extern "C" {
+    fn td_compiled_languages(
+        text: *const u8,
+        text_len: usize,
+        ends: *const u64,
+        ends_len: usize,
+        context: usize,
+        field: unsafe extern "C" fn(usize, u32, *const u8, usize) -> u32,
+        finish: unsafe extern "C" fn(usize, *const u8, usize, u32, u32, bool) -> u32,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
 }
 
-/// Additional host language identifiers beyond the lowercase extractor name
-/// and the canonical identity.
-fn extra_aliases(language: &str) -> Vec<&'static str> {
-    match language {
-        "csharp" => vec!["c#"],
-        "cpp" => vec!["c++"],
-        "fsharp" => vec!["f#"],
-        "objc" => vec!["objective-c"],
-        "typescript" => vec!["javascript"],
-        "vbnet" => vec!["vb.net"],
-        "gwbasic" => vec!["gw-basic"],
-        _ => vec![],
+#[derive(Default)]
+struct CompiledDescriptors {
+    descriptors: Vec<LanguageDescriptorV1>,
+    aliases: Vec<String>,
+    extensions: Vec<String>,
+    roots: Vec<String>,
+    error: Option<DomainError>,
+}
+
+impl CompiledDescriptors {
+    fn finish(
+        &mut self,
+        id: &str,
+        grammar: u32,
+        extractor: u32,
+        members: bool,
+    ) -> Result<(), DomainError> {
+        self.descriptors.push(LanguageDescriptorV1 {
+            language: LanguageId::new(id)?,
+            descriptor_revision: LanguageDescriptorRevision::new(format!("descriptor.{id}.v1"))?,
+            grammar_revision: GrammarRevision::new(format!("grammar.tree-sitter.{id}.v{grammar}"))?,
+            extractor_revision: ExtractorRevision::new(format!("extractor.{id}.v{extractor}"))?,
+            aliases: mem::take(&mut self.aliases),
+            extensions: mem::take(&mut self.extensions),
+            root_markers: mem::take(&mut self.roots),
+            expando: ExpandoBehaviorV1::MarkGenerated,
+            stable_member_spans: members,
+            capabilities: LanguageCapabilitySetV1 {
+                extraction: true,
+                structural_search: true,
+                outline: true,
+                rewrite: true,
+                analyzer_routing: false,
+                lsp_projection: false,
+            },
+        });
+        Ok(())
     }
 }
 
-/// The static language registry: one versioned `LanguageDescriptorV1` per
-/// language whose extractor is compiled into this build. Descriptor language
-/// facts are owned here; parser acquisition stays in
-/// `tracedecay_code_extraction::LanguageRegistry`, which this registry enumerates so
-/// the descriptor set always covers exactly the compiled extractor set.
+unsafe extern "C" fn descriptor_field(
+    context: usize,
+    kind: u32,
+    value: *const u8,
+    len: usize,
+) -> u32 {
+    if context == 0 || value.is_null() || len == 0 || len > isize::MAX as usize {
+        return 0;
+    }
+    // SAFETY: Blood lends the field bytes and exclusive sink only for this callback.
+    let (sink, bytes) = unsafe {
+        (
+            &mut *(context as *mut CompiledDescriptors),
+            std::slice::from_raw_parts(value, len),
+        )
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return 0;
+    };
+    match kind {
+        1 => sink.aliases.push(text.to_owned()),
+        2 => sink.extensions.push(text.to_owned()),
+        3 => sink.roots.push(text.to_owned()),
+        _ => return 0,
+    }
+    1
+}
+
+unsafe extern "C" fn finish_descriptor(
+    context: usize,
+    value: *const u8,
+    len: usize,
+    grammar: u32,
+    extractor: u32,
+    members: bool,
+) -> u32 {
+    if context == 0 || value.is_null() || len == 0 || len > isize::MAX as usize {
+        return 0;
+    }
+    // SAFETY: the ID and exclusive sink remain live until the callback returns.
+    let (sink, bytes) = unsafe {
+        (
+            &mut *(context as *mut CompiledDescriptors),
+            std::slice::from_raw_parts(value, len),
+        )
+    };
+    let Ok(id) = std::str::from_utf8(bytes) else {
+        return 0;
+    };
+    match sink.finish(id, grammar, extractor, members) {
+        Ok(()) => 1,
+        Err(error) => {
+            sink.error = Some(error);
+            0
+        }
+    }
+}
+
+/// Blood plans descriptors for the compiled parsers. The domain validates
+/// their keys and owns the canonical registry digest.
 pub struct StaticLanguageRegistry {
     revision: LanguageRegistryRevision,
     /// Descriptors in canonical language-identity order.
@@ -160,187 +187,66 @@ impl StaticLanguageRegistry {
     /// extension the extraction registry dispatches on is attributed to the
     /// extractor that would actually parse it, so descriptor extension
     /// admission and parser selection share one dispatch order.
-    pub fn new() -> Self {
-        Self::from_extraction_registry(&tracedecay_code_extraction::LanguageRegistry::new())
+    pub fn try_new() -> Result<Self, LanguageRegistryError> {
+        Self::try_from_extraction_registry(&tracedecay_code_extraction::LanguageRegistry::new())
     }
 
     /// Build the registry from an existing extraction registry.
-    pub fn from_extraction_registry(
+    pub fn try_from_extraction_registry(
         extractors: &tracedecay_code_extraction::LanguageRegistry,
-    ) -> Self {
-        // Group each dispatched extension by the extractor that claims it,
-        // keyed by canonical language identity for deterministic ordering.
-        let mut by_language: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
+    ) -> Result<Self, LanguageRegistryError> {
+        let mut text = String::new();
+        let mut ends = Vec::new();
         for extension in extractors.supported_extensions() {
-            let probe = format!("probe.{extension}");
-            let extractor = extractors
-                .extractor_for_file(&probe)
-                .expect("every supported extension resolves to an extractor");
-            let language = canonical_language_id(extractor.language_name());
-            let entry = by_language
-                .entry(language)
-                .or_insert_with(|| (extractor.language_name().to_owned(), BTreeSet::new()));
-            entry.1.insert(extension.to_lowercase());
-        }
-
-        let mut descriptors = Vec::with_capacity(by_language.len());
-        for (language, (language_name, extensions)) in by_language {
-            let mut aliases: BTreeSet<String> = BTreeSet::new();
-            aliases.insert(language_name.to_lowercase());
-            aliases.insert(language.clone());
-            for alias in extra_aliases(&language) {
-                aliases.insert(alias.to_owned());
+            let extractor =
+                extractors
+                    .extractor_for_file(extension)
+                    .ok_or(DomainError::UnknownReference {
+                        field: "compiled language extension",
+                    })?;
+            let name = extractor.language_name();
+            for field in [
+                canonical_language_id(name),
+                name.to_lowercase(),
+                extension.to_lowercase(),
+            ] {
+                text.push_str(&field);
+                ends.push(text.len() as u64);
             }
-            // The latest revision binds persisted symbol content digests to the
-            // exact source span published by chunk projection. Rust v4 added
-            // parser-backed import visibility for re-export resolution;
-            // TypeScript v3 added variable type-relation evidence; protobuf and
-            // SQL v3 retained canonical schema evidence. Rust v8 names dotted
-            // calls on typed bindings only from explicit type annotations or
-            // struct-literal initialisers (never method calls or constructor-like
-            // names), records restricted `pub` re-export scopes separately
-            // from unrestricted exports, and resolves inherent impl methods across files of
-            // the owning type. Rust v11
-            // stopped emitting the bare method name of a dotted call, so an
-            // unrelated same-file callable sharing that name is no longer a
-            // caller, and types `self` through the enclosing impl or trait.
-            // Rust v12 resolves a receiver whose type is a type parameter with
-            // one trait bound to `Trait::method`, so that call now has a
-            // callee. Only re-extraction removes the poisoned record. Rust v13
-            // retains unresolved receiver-call evidence at the parser's member
-            // token; re-extracting Rust does not perturb other languages' rows.
-            // Rust v14 extracts the items of item-position macro bodies that
-            // parse as item lists (`cfg_rt! { ... }`), records other bodies as
-            // unexpanded `name!` macro nodes, binds calls to every `#[cfg]`
-            // variant of one definition, and retains qualified calls through a
-            // declared module whose name is also a blocklisted std name. Rust
-            // v15 rewrites a call through a `use` declared in a block to the
-            // path that `use` names, so it binds like a module-scope import.
-            // Rust v16 does the same for a `use` in an inline `mod` body and
-            // rewrites a call under a block or inline-module glob into the
-            // glob's module, marking it so an unbound one stays a caller gap.
-            // Rust v17 gives `const`/`static` initializers their calls. Rust
-            // v18 keeps the path or receiver of a call inside macro arguments
-            // and spells in-file `self::`/`super::`/`crate::` calls by their
-            // bare name, so both bind. Rust v19 spells a `Self::f` call by
-            // its enclosing impl or trait type, so it binds exactly.
-            // TypeScript v7 records `export … from` forwarding as public
-            // import evidence and retains explicitly imported ubiquitous names
-            // as cross-file candidates, so barrels and workspace packages bind.
-            // TypeScript v8 records same-module `export { a as b }` clauses as
-            // forwarding evidence, and its per-file pass no longer binds calls
-            // to test titles or to declarations outside the scope that shadows
-            // an import. TypeScript v9 records `export default <name>` the same
-            // way and retains member calls on imported names, so default and
-            // namespace imports bind. TypeScript v10 attributes calls inside
-            // nested arrows, function expressions, and local functions to the
-            // enclosing symbol, records JSX component elements as calls, and
-            // gives module-scope initializers, class fields, static blocks,
-            // decorators, default parameters, enum initializers, and
-            // namespace bodies their calls. Other module-scope
-            // statements' calls belong to a `<module>` init block, and
-            // abstract classes are extracted like classes. Svelte and Astro
-            // scripts go through it, so they move to v6.
-            // The C-comment docstring languages moved one revision when a
-            // docstring stopped absorbing trailing or blank-line-detached
-            // comments and `///` lost its stray `/`; QBasic dialects moved when
-            // CONST names stopped losing their text before an underscore.
-            // Ruby v6 names a receiver call `recv.m`, so `x.clamp` inside
-            // `clamp` is no longer bound as recursion. Python v6, Go v7, Java
-            // v6, and Ruby v7 record parser-backed import evidence (Go also
-            // indexes `go.mod` module paths), so their cross-file calls bind
-            // at sealing and unbound qualified calls stay disclosed gaps.
-            // Go v8, Python v7, and Dart v6 attribute calls inside function
-            // literals, nested defs, and closures to the enclosing function
-            // instead of dropping them. Go v8 also extracts grouped
-            // `var ( … )` specs and gives package `var` initializers their
-            // calls; Python v7 gives constants, class bodies and arguments,
-            // decorators, and default values theirs and module-scope
-            // statements a `<module>` init block.
-            // Go v9 emits interface method specs as methods the interface
-            // contains. Java v7, Kotlin and C# v6, and TypeScript v11 (with the
-            // Svelte and Astro scripts it extracts, v7) start a declaration
-            // past its leading annotations, attributes, or decorators, which
-            // `attrs_start_line` keeps, as Rust always has. Java v8 records
-            // call argument counts and declared parameter lists, so a call
-            // binds the one overload that accepts its arguments.
-            // TypeScript v12 (Svelte and Astro v8) retains a member call on a
-            // local, `this`, or global receiver as a disclosed caller gap.
-            // TypeScript v13 (Svelte and Astro v9) extracts exported, nested,
-            // dotted, and `module` namespaces, and retains a member call on a
-            // computed receiver as a disclosed caller gap.
-            // TypeScript v14 (Svelte and Astro v10) extracts CommonJS
-            // `module.exports` / `exports.foo` assignments as public consts,
-            // so a JS config that only assigns the export object binds a
-            // symbol grain and appears in the indexed-file census.
-            // Go v10 records method sets for seal-time interface satisfaction.
-            // Rust v20 retains associated owner uses and parser-positioned
-            // generic call paths. TypeScript v17 (Svelte and Astro v13)
-            // follows immutable receiver aliases and distinguishes parameter
-            // bindings from references in defaults and generic bounds.
-            // TypeScript v18 (Svelte and Astro v14) binds calls to immutable
-            // function expressions and imported Effect.fn wrappers.
-            // Every language moved once more when call names became bounded
-            // and parser work limited, since either can change a file's rows.
-            // Nested call attribution also changes Kotlin, Lua, PHP, Scala and Swift.
-            // Every language moved again when a file over the facts budget kept
-            // what fits instead of nothing. Rust, TypeScript and JSON moved again
-            // when more calls found their declaration across files.
-            // Module loads inside expressions now contribute dependencies in
-            // TypeScript and embedded scripts.
-            let grammar_revision = match language.as_str() {
-                "scala" | "sql" => 2,
-                _ => 1,
-            };
-            let extractor_revision = match language.as_str() {
-                "rust" => 24,
-                "typescript" => 22,
-                "svelte" | "astro" => 18,
-                "go" => 13,
-                "python" => 11,
-                "java" => 10,
-                "cpp" | "metal" | "ruby" | "protobuf" | "kotlin" | "lua" | "scala" | "sql"
-                | "swift" => 9,
-                "json" | "dart" | "csharp" | "php" | "gwbasic" | "msbasic2" => 8,
-                "c" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 8,
-                _ => 7,
-            };
-            let descriptor = LanguageDescriptorV1 {
-                language: LanguageId::new(language.clone())
-                    .expect("canonical language identity is valid"),
-                descriptor_revision: LanguageDescriptorRevision::new(format!(
-                    "descriptor.{language}.v1"
-                ))
-                .expect("descriptor revision is canonical"),
-                grammar_revision: GrammarRevision::new(format!(
-                    "grammar.tree-sitter.{language}.v{grammar_revision}"
-                ))
-                .expect("grammar revision is canonical"),
-                extractor_revision: ExtractorRevision::new(format!(
-                    "extractor.{language}.v{extractor_revision}"
-                ))
-                .expect("extractor revision is canonical"),
-                aliases: aliases.into_iter().collect(),
-                extensions: extensions.into_iter().collect(),
-                root_markers: root_markers(&language),
-                expando: ExpandoBehaviorV1::MarkGenerated,
-                stable_member_spans: has_stable_member_spans(&language),
-                capabilities: LanguageCapabilitySetV1 {
-                    extraction: true,
-                    structural_search: true,
-                    outline: true,
-                    rewrite: true,
-                    analyzer_routing: false,
-                    lsp_projection: false,
-                },
-            };
-            descriptor
-                .validate()
-                .expect("static language descriptors are canonical");
-            descriptors.push(descriptor);
         }
-        Self::try_from_descriptors(descriptors)
-            .expect("compiled extraction descriptors must be unique")
+        Self::from_dispatch(&text, &ends)
+    }
+
+    fn from_dispatch(text: &str, ends: &[u64]) -> Result<Self, LanguageRegistryError> {
+        let mut sink = CompiledDescriptors::default();
+        // SAFETY: Blood borrows both input slices, invokes callbacks serially,
+        // and retains no pointers to the sink after this call.
+        let (status, trap) = unsafe {
+            let status = td_compiled_languages(
+                text.as_ptr(),
+                text.len(),
+                ends.as_ptr(),
+                ends.len(),
+                std::ptr::from_mut(&mut sink) as usize,
+                descriptor_field,
+                finish_descriptor,
+            );
+            (status, blood_last_trap_code())
+        };
+        if trap != 0 {
+            return Err(LanguageRegistryError::Trap(trap));
+        }
+        if let Some(error) = sink.error {
+            return Err(error.into());
+        }
+        if status != 1
+            || !sink.aliases.is_empty()
+            || !sink.extensions.is_empty()
+            || !sink.roots.is_empty()
+        {
+            return Err(LanguageRegistryError::Refused);
+        }
+        Self::try_from_descriptors(sink.descriptors).map_err(LanguageRegistryError::from)
     }
 
     /// Try to build a registry from explicit canonical descriptors.
@@ -365,16 +271,14 @@ impl StaticLanguageRegistry {
             }
         }
 
-        let digest = canonical_sha256(&("tracedecay.language-registry.v1", &descriptors))
-            .expect("language registry revision payload serializes canonically");
+        let digest = canonical_sha256(&("tracedecay.language-registry.v1", &descriptors))?;
         let short: String = digest
             .as_str()
             .trim_start_matches("sha256:")
             .chars()
             .take(16)
             .collect();
-        let revision = LanguageRegistryRevision::new(format!("registry.v1.{short}"))
-            .expect("registry revision is canonical");
+        let revision = LanguageRegistryRevision::new(format!("registry.v1.{short}"))?;
 
         Ok(Self {
             revision,
@@ -382,12 +286,6 @@ impl StaticLanguageRegistry {
             by_language,
             by_extension,
         })
-    }
-}
-
-impl Default for StaticLanguageRegistry {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -467,8 +365,25 @@ mod tests {
     }
 
     #[test]
+    fn refused_dispatch_and_invalid_descriptors_do_not_publish_a_partial_registry() {
+        assert!(matches!(
+            StaticLanguageRegistry::from_dispatch("rrr", &[1, 2, 4]),
+            Err(LanguageRegistryError::Refused)
+        ));
+
+        // The first descriptor is valid. The next ID starts with a space,
+        // so the descriptor callback must preserve the domain's rejection.
+        assert!(matches!(
+            StaticLanguageRegistry::from_dispatch("rrr ccc", &[1, 2, 3, 5, 6, 7]),
+            Err(LanguageRegistryError::Domain(DomainError::NonCanonical {
+                field: "LanguageId"
+            }))
+        ));
+    }
+
+    #[test]
     fn descriptor_lookups_are_canonical_and_deterministic() {
-        let registry = StaticLanguageRegistry::new();
+        let registry = StaticLanguageRegistry::try_new().unwrap();
 
         let rust = registry
             .descriptor(&language("rust"))
@@ -506,9 +421,36 @@ mod tests {
     }
 
     #[test]
+    fn compiled_descriptors_preserve_parser_aliases_and_sorted_roots() {
+        let registry = StaticLanguageRegistry::try_new().unwrap();
+        let ts = registry.descriptor_for_extension("js").unwrap();
+        assert_eq!(ts.aliases, ["javascript", "typescript"]);
+        assert_eq!(ts.root_markers, ["package.json", "tsconfig.json"]);
+        assert_eq!(ts.extractor_revision.as_str(), "extractor.typescript.v22");
+        let cpp = registry.descriptor_for_extension("hpp").unwrap();
+        assert_eq!(cpp.aliases, ["c++", "cpp"]);
+        assert_eq!(cpp.extensions, ["cc", "cpp", "cxx", "hh", "hpp", "hxx"]);
+        let java = registry.descriptor_for_extension("java").unwrap();
+        assert_eq!(java.root_markers, ["build.gradle", "pom.xml"]);
+        let scala = registry.descriptor_for_extension("scala").unwrap();
+        assert_eq!(
+            scala.grammar_revision.as_str(),
+            "grammar.tree-sitter.scala.v2"
+        );
+        #[cfg(feature = "full")]
+        {
+            let r = registry.descriptor_for_extension("r").unwrap();
+            assert_eq!(r.extensions, ["r"]);
+            let basic = registry.descriptor_for_extension("bas").unwrap();
+            assert_eq!(basic.aliases, ["ms basic 2.0", "msbasic2"]);
+            assert!(!basic.stable_member_spans);
+        }
+    }
+
+    #[test]
     #[cfg(feature = "full")]
     fn full_tier_registers_every_compiled_extractor_language() {
-        let registry = StaticLanguageRegistry::new();
+        let registry = StaticLanguageRegistry::try_new().unwrap();
         let ids: Vec<&str> = registry
             .descriptors()
             .iter()
@@ -575,7 +517,8 @@ mod tests {
 
     #[test]
     fn descriptor_set_rejects_duplicate_languages_aliases_and_extensions() {
-        let rust = StaticLanguageRegistry::new()
+        let rust = StaticLanguageRegistry::try_new()
+            .unwrap()
             .descriptor(&language("rust"))
             .expect("rust")
             .clone();
@@ -613,7 +556,8 @@ mod tests {
 
     #[test]
     fn descriptor_set_rejects_language_case_collisions_in_either_order() {
-        let rust = StaticLanguageRegistry::new()
+        let rust = StaticLanguageRegistry::try_new()
+            .unwrap()
             .descriptor(&language("rust"))
             .expect("rust")
             .clone();
@@ -638,7 +582,7 @@ mod tests {
     #[test]
     #[cfg(feature = "lite")]
     fn lite_tier_extracts_cargo_package_identity() {
-        let registry = StaticLanguageRegistry::new();
+        let registry = StaticLanguageRegistry::try_new().unwrap();
         for (extension, expected_language) in [
             ("rs", "rust"),
             ("ts", "typescript"),
@@ -679,7 +623,7 @@ mod tests {
     #[test]
     #[cfg(feature = "full")]
     fn full_tier_admits_niche_extensions() {
-        let registry = StaticLanguageRegistry::new();
+        let registry = StaticLanguageRegistry::try_new().unwrap();
         for (extension, language) in [
             ("cob", "cobol"),
             ("f90", "fortran"),
@@ -700,7 +644,7 @@ mod tests {
     #[test]
     #[cfg(feature = "lang-markdown")]
     fn markdown_is_admitted_with_stable_section_spans() {
-        let registry = StaticLanguageRegistry::new();
+        let registry = StaticLanguageRegistry::try_new().unwrap();
         let markdown = registry
             .descriptor(&language("markdown"))
             .expect("markdown is a lite-tier language");

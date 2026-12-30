@@ -1,122 +1,155 @@
 namespace engine
 
-@derive(Copy)
-priv struct SymbolPlanRow {
+// String fields are consecutive UTF-8 ends, in declaration then derive order.
+@repr(C) @derive(Copy)
+pub struct SymbolInput {
+    node: u64
+    qualified: u64
+    kind: u64
+    docs: ReportText
+    attributes: u32
+    line: u32
+    column: u32
+    last: u32
+    last_column: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct DeriveInput { node: u64, name: u64 }
+
+@repr(C) @derive(Copy)
+pub struct PlannedSymbol {
+    original: u64
+    parent: u64
+    occurrence: u64
     start: u64
     end: u64
-    pair_rank: u64
-    original: u64
+    first: u64
+    limit: u64
+    skip_tests: bool
 }
 
-// Input rows are triples of start, end, and dense 0-based lexical (name, kind)
-// pair rank. Output rows are triples of original index, enclosing sorted index,
-// and occurrence index. Parents are sorted row ordinals, or `u64.MAX` for a
-// root.
+priv struct SymbolEntry {
+    row: PlannedSymbol
+    group: FileSymbolGroup
+}
+
+priv struct DeriveEntry { node: str, name: str, original: u64 }
+
+priv fn symbol_offset(offsets: [u64], length: u64, line: u32, column: u32) -> u64 {
+    let i = line.to_u64()
+    if i >= offsets.len() || offsets[i] >= length { return length }
+    offsets[i] + std.num.min(column.to_u64(), length - offsets[i])
+}
+
+// Documentation stays borrowed for the whole call. Scanning it must not
+// allocate another copy of every comment before materializing retained rows.
+priv fn skips_coverage(docs: ReportText) -> bool needs { std.Unsafe } {
+    let marker = std.bytes.of_str("skip-test-coverage")
+    if docs.length < marker.len() { return false }
+    let bytes = std.ffi.Ptr.from_raw<u8>(docs.address)
+    for i in 0..(docs.length - marker.len() + 1) {
+        if bytes.read_at(i) != marker[0] { continue }
+        let j = 1u64
+        while j < marker.len() && bytes.read_at(i + j) == marker[j] { j += 1 }
+        if j == marker.len() { return true }
+    }
+    false
+}
+
+priv fn symbol_kind(kind: str) -> bool {
+    match kind {
+        "file" | "use" | "include" | "preprocessor_def" | "generic_param" |
+        "annotation" | "struct_tag" | "export" | "decorator" => false,
+        _ => true,
+    }
+}
+
+// Unlike callable evidence, derives apply to every occurrence of a node.
+// Share one sorted range between duplicates instead of repeating its strings.
+priv fn symbol_derives(text: [u8], mut at: u64, inputs: [DeriveInput],
+                       mut order: [u64]) -> Option<Map<str, ModuleSpan>> {
+    let entries = Vec.with_capacity<DeriveEntry>(inputs.len())
+    for row in inputs {
+        let .Some(node) = file_word(text, mut at, row.node) else { return .None }
+        let .Some(name) = file_word(text, mut at, row.name) else { return .None }
+        entries.push(DeriveEntry { node: move node, name: move name, original: entries.len() })
+    }
+    if at != text.len() { return .None }
+    entries.sort_by { a, b =>
+        if a.node != b.node { a.node.cmp(b.node) } else { a.name.cmp(b.name) }
+    }
+    let groups = Map.new<str, ModuleSpan>()
+    let i = 0u64
+    let used = 0u64
+    while i < entries.len() {
+        let start = used
+        let first = i
+        while i < entries.len() && entries[i].node == entries[first].node {
+            if i == first || entries[i].name != entries[i - 1].name {
+                order[used] = entries[i].original
+                used += 1
+            }
+            i += 1
+        }
+        groups.insert(entries[first].node.clone(), ModuleSpan { start, end: used })
+    }
+    .Some(move groups)
+}
+
+priv fn symbol_order(mut entries: Vec<SymbolEntry>, mut plan: [PlannedSymbol]) {
+    entries.sort_by { a, b =>
+        if a.row.start != b.row.start { a.row.start.cmp(b.row.start) }
+        else if a.row.end != b.row.end { b.row.end.cmp(a.row.end) }
+        else if a.group.qualified != b.group.qualified { a.group.qualified.cmp(b.group.qualified) }
+        else if a.group.kind != b.group.kind { a.group.kind.cmp(b.group.kind) }
+        else { a.row.original.cmp(b.row.original) }
+    }
+    // Equal spans resolve to the earliest enclosing row, never to a sibling.
+    let enclosing = Vec.with_capacity<u64>(entries.len())
+    let occurrences = Map.new<FileSymbolGroup, u64>()
+    for i in 0..entries.len() {
+        let row = entries[i].row
+        while enclosing.len() > 0 && plan[enclosing[enclosing.len() - 1]].end < row.end {
+            enclosing.truncate(enclosing.len() - 1)
+        }
+        if !enclosing.is_empty() { row.parent = enclosing[enclosing.len() - 1] }
+        if row.parent == std.u64.MAX || plan[row.parent].start != row.start || plan[row.parent].end != row.end {
+            enclosing.push(i)
+        }
+        let group = entries[i].group
+        row.occurrence = occurrences.lookup(group) ?? 0
+        occurrences.insert(FileSymbolGroup { qualified: group.qualified.clone(), kind: group.kind.clone() }, row.occurrence + 1)
+        plan[i] = row
+    }
+}
+
 @export("td_plan_symbols")
-pub fn td_plan_symbols(rows: [u64], mut plan: [u64]) -> u32 {
-    if rows.len() % 3 != 0 { return 0 }
-    let count = rows.len() / 3
-    if plan.len() != count * 3 { return 0 }
-
-    let entries = Vec.with_capacity<SymbolPlanRow>(count)
-    for index in 0..count {
-        let base = index * 3
-        let start = rows[base]
-        let end = rows[base + 1]
-        let pair_rank = rows[base + 2]
-        if start > end || pair_rank >= count { return 0 }
-        entries.push(SymbolPlanRow {
-            start,
-            end,
-            pair_rank,
-            original: index,
-        })
+pub fn td_plan_symbols(length: u64, offsets: [u64], text: [u8], nodes: [SymbolInput],
+                       derives: [DeriveInput], mut order: [u64], mut plan: [PlannedSymbol]) -> u64 {
+    if plan.len() != nodes.len() || derives.len() != order.len() { return std.u64.MAX }
+    let end = if nodes.is_empty() { 0u64 } else { nodes[nodes.len() - 1].kind }
+    let at = end
+    let .Some(groups) = symbol_derives(text, mut at, derives, mut order) else { return std.u64.MAX }
+    at = 0
+    let entries = Vec.with_capacity<SymbolEntry>(nodes.len())
+    for i in 0..nodes.len() {
+        let input = nodes[i]
+        let .Some(node) = file_word(text, mut at, input.node) else { return std.u64.MAX }
+        let .Some(qualified) = file_word(text, mut at, input.qualified) else { return std.u64.MAX }
+        let .Some(kind) = file_word(text, mut at, input.kind) else { return std.u64.MAX }
+        if !valid_report_span(input.docs) { return std.u64.MAX }
+        if !symbol_kind(kind) { continue }
+        let a = if input.attributes < input.line { symbol_offset(offsets, length, input.attributes, 0) }
+                else { symbol_offset(offsets, length, input.line, input.column) }
+        let b = symbol_offset(offsets, length, input.last, input.last_column)
+        if a == b { continue }
+        let range = groups.lookup_str(node) ?? ModuleSpan { start: 0, end: 0 }
+        let row = PlannedSymbol { original: i, parent: std.u64.MAX, occurrence: 0,
+            start: std.num.min(a, b), end: std.num.max(a, b), first: range.start, limit: range.end,
+            skip_tests: provide { std.Unsafe } { skips_coverage(input.docs) } }
+        entries.push(SymbolEntry { row, group: FileSymbolGroup { qualified: move qualified, kind: move kind } })
     }
-
-    entries.sort_by { left, right =>
-        if left.start != right.start {
-            left.start.cmp(right.start)
-        } else if left.end != right.end {
-            right.end.cmp(left.end)
-        } else if left.pair_rank != right.pair_rank {
-            left.pair_rank.cmp(right.pair_rank)
-        } else {
-            left.original.cmp(right.original)
-        }
-    }
-
-    // The stack contains the smallest earlier enclosing rows. Equal spans do
-    // not enter the stack, so every later equal span resolves to the earliest.
-    let enclosing = Vec.with_capacity<u64>(count)
-    let occurrences = Vec.filled(count, 0u64)
-    for index in 0..count {
-        let row = entries[index]
-        while enclosing.len() > 0 &&
-              entries[enclosing[enclosing.len() - 1]].end < row.end {
-            let top = enclosing.len() - 1
-            enclosing.truncate(top)
-        }
-        let parent = if enclosing.len() == 0 {
-            std.u64.MAX
-        } else {
-            enclosing[enclosing.len() - 1]
-        }
-        if parent == std.u64.MAX ||
-           entries[parent].start != row.start ||
-           entries[parent].end != row.end {
-            enclosing.push(index)
-        }
-
-        let occurrence = occurrences[row.pair_rank]
-        occurrences[row.pair_rank] = occurrence + 1
-
-        let output = index * 3
-        plan[output] = row.original
-        plan[output + 1] = parent
-        plan[output + 2] = occurrence
-    }
-    1
-}
-
-test "duplicate spans keep the earliest parent and count occurrences in sorted order" {
-    let rows = [
-        10u64, 20, 1,
-        10, 20, 0,
-        10, 20, 0,
-    ]
-    let plan = [0u64; 9]
-    assert td_plan_symbols(rows, mut plan) == 1
-    assert plan[0] == 1 && plan[1] == std.u64.MAX && plan[2] == 0
-    assert plan[3] == 2 && plan[4] == 0 && plan[5] == 1
-    assert plan[6] == 0 && plan[7] == 0 && plan[8] == 0
-}
-
-test "nested and preceding spans use the containment stack" {
-    let rows = [
-        0u64, 100, 0,
-        20, 30, 1,
-        25, 28, 2,
-        10, 60, 1,
-        20, 30, 1,
-        70, 80, 3,
-    ]
-    let plan = [0u64; 18]
-    assert td_plan_symbols(rows, mut plan) == 1
-    // Sorted: outer(0), child(3), child(1), duplicate(4), inner(2), sibling(5).
-    assert plan[0] == 0 && plan[1] == std.u64.MAX && plan[2] == 0
-    assert plan[3] == 3 && plan[4] == 0 && plan[5] == 0
-    assert plan[6] == 1 && plan[7] == 1 && plan[8] == 1
-    assert plan[9] == 4 && plan[10] == 2 && plan[11] == 2
-    assert plan[12] == 2 && plan[13] == 2 && plan[14] == 0
-    assert plan[15] == 5 && plan[16] == 0 && plan[17] == 0
-}
-
-test "invalid plan shapes and reversed spans are refused" {
-    let plan = [0u64; 3]
-    assert td_plan_symbols([0u64, 1], mut plan) == 0
-    assert td_plan_symbols([0u64, 1, 0], mut plan) == 1
-    let short_plan = [0u64; 2]
-    assert td_plan_symbols([0u64, 1, 0], mut short_plan) == 0
-    let reversed_plan = [0u64; 3]
-    assert td_plan_symbols([2u64, 1, 0], mut reversed_plan) == 0
+    symbol_order(mut entries, mut plan)
+    entries.len()
 }

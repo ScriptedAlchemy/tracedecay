@@ -1,9 +1,5 @@
-//! Code-index worker policy: each owner's Rayon pool and CPU authority.
-//!
-//! Automatic sizing races small machines at full width and reserves half of a
-//! larger host for serving. A conservative per-worker resident budget then
-//! caps that CPU target. Exact selections are never silently narrowed: an
-//! unsafe count is a typed refusal.
+//! Blood admits each owner's worker width. Rayon and background CPU permits
+//! share that width, including on pool threads that inherit their owner.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -17,49 +13,41 @@ use tracedecay_domain::configuration::{
 };
 use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 
-/// Conservative V1 scratch-RSS admission per active parser/artifact worker.
-///
-/// One worker may simultaneously build a tree-sitter syntax tree, extraction
-/// rows, chunks, and graph edges. The scheduler reserves `effective_workers *
-/// this value` around every production build. Source snapshot retention is
-/// measured and charged separately, so `memory_safe_workers` truthfully
-/// describes this modeled worker scratch only. Measured profiling may revise
-/// this versioned budget, but configuration must never choose it merely to
-/// reach a preferred width on one host.
-pub const INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1: u64 = 128 * 1024 * 1024;
-
-/// Memory deliberately left outside worker scratch admission for retained
-/// source snapshots and the process's other canonical resident components.
-/// The larger of this floor and 25% of currently available authority is held
-/// back before `memory_safe_workers` is derived.
-const INDEX_NON_WORKER_MEMORY_HEADROOM_BYTES_V1: u64 = 512 * 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct CodeIndexWorkerPlanV1 {
-    configured: CodeIndexWorkerSelectionV1,
-    requested_workers: usize,
+#[repr(C)]
+#[derive(Default)]
+struct WorkerAllocation {
     effective_workers: usize,
     available_logical_cpus: usize,
     memory_safe_workers: usize,
-    memory_headroom_bytes: u64,
-    limiting_reason: CodeIndexWorkerLimitingReasonV1,
-    reservation_bytes: u64,
 }
 
-impl CodeIndexWorkerPlanV1 {
-    fn status(self) -> CodeIndexWorkerStatusV1 {
-        CodeIndexWorkerStatusV1 {
-            configured: self.configured,
-            effective_workers: saturating_u16(self.effective_workers),
-            available_logical_cpus: saturating_u16(self.available_logical_cpus),
-            memory_safe_workers: saturating_u16(self.memory_safe_workers),
-            limiting_reason: self.limiting_reason,
-        }
-    }
+// Blood targets 64-bit hosts. The scalar queries are total for every input.
+unsafe extern "C" {
+    #[link_name = "td_indexing_worker_target"]
+    pub safe fn indexing_worker_target(total_cores: usize) -> usize;
+
+    #[link_name = "td_memory_safe_worker_count"]
+    pub safe fn memory_safe_worker_count(available_bytes: u64) -> usize;
+
+    #[link_name = "td_worker_reservation_bytes"]
+    pub safe fn worker_reservation_bytes(workers: usize) -> u64;
+
+    fn td_allocate_index_workers(
+        exact: bool,
+        workers: u16,
+        logical_cpus: usize,
+        available_bytes: u64,
+        allocation: *mut WorkerAllocation,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CodeIndexWorkerPlanErrorV1 {
+    InvalidAllocation {
+        decision: u32,
+        trap: i32,
+    },
     NoMemorySafeWorker {
         available_bytes: u64,
     },
@@ -79,9 +67,14 @@ pub enum CodeIndexWorkerPlanErrorV1 {
 impl fmt::Display for CodeIndexWorkerPlanErrorV1 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidAllocation { decision, trap } => write!(
+                formatter,
+                "invalid code-index worker allocation (decision {decision}, trap {trap})"
+            ),
             Self::NoMemorySafeWorker { available_bytes } => write!(
                 formatter,
-                "code-index worker admission needs {INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1} scratch bytes after non-worker headroom, but only {available_bytes} total bytes are available"
+                "code-index worker admission needs {} scratch bytes after non-worker headroom, but only {available_bytes} total bytes are available",
+                worker_reservation_bytes(1)
             ),
             Self::InvalidExactWorkerCount { workers } => write!(
                 formatter,
@@ -137,30 +130,9 @@ impl From<CodeIndexWorkerPlanErrorV1> for CodeIndexWorkerPlanInstallErrorV1 {
 
 /// Background CPU admission shares the indexing pool's width.
 struct InstalledCodeIndexWorkerRuntimeV1 {
-    plan: CodeIndexWorkerPlanV1,
+    status: CodeIndexWorkerStatusV1,
     indexing: rayon::ThreadPool,
     background_cpu: Arc<ProcessBackgroundCpuV1>,
-}
-
-impl InstalledCodeIndexWorkerRuntimeV1 {
-    /// Run a fan-out on the pool.
-    ///
-    /// This is the pool boundary: the caller is not a leaf waiting on stolen
-    /// children. Yielding here moves the caller's units to the leaves for the
-    /// join. A leaf that already holds a permit must not start another join.
-    fn install<R, F>(&self, operation: F) -> R
-    where
-        F: FnOnce() -> R + Send,
-        R: Send,
-    {
-        self.background_cpu
-            .with_yielded_permits(|| self.indexing.install(operation))
-    }
-
-    /// Run one admitted work unit of `requested_units` on the calling thread.
-    fn with_permits<R>(&self, requested_units: usize, operation: impl FnOnce() -> R) -> R {
-        self.background_cpu.with_permits(requested_units, operation)
-    }
 }
 
 /// One owner's worker runtime: its plan, pool, and background CPU authority.
@@ -193,15 +165,12 @@ impl CodeIndexWorkerRuntimeV1 {
         available_logical_cpus: usize,
         available_memory_bytes: u64,
     ) -> Result<Self, CodeIndexWorkerPlanInstallErrorV1> {
-        let plan = worker_plan_from(configured, available_logical_cpus, available_memory_bytes)?;
-        Self::from_plan(plan)
-    }
-
-    fn from_plan(plan: CodeIndexWorkerPlanV1) -> Result<Self, CodeIndexWorkerPlanInstallErrorV1> {
+        let (width, status) =
+            worker_plan_from(configured, available_logical_cpus, available_memory_bytes)?;
         let owner = Arc::new(OnceLock::<Weak<InstalledCodeIndexWorkerRuntimeV1>>::new());
         let pool_owner = Arc::clone(&owner);
         let indexing = rayon::ThreadPoolBuilder::new()
-            .num_threads(plan.effective_workers)
+            .num_threads(width.get())
             .stack_size(EXTRACTION_STACK_BYTES)
             .thread_name(|index| format!("tracedecay-index-{index}"))
             .start_handler(move |_| {
@@ -212,11 +181,9 @@ impl CodeIndexWorkerRuntimeV1 {
                 message: error.to_string(),
             })?;
         let runtime = Arc::new(InstalledCodeIndexWorkerRuntimeV1 {
-            plan,
+            status,
             indexing,
-            background_cpu: Arc::new(ProcessBackgroundCpuV1::new(
-                NonZeroUsize::new(plan.effective_workers).unwrap_or(NonZeroUsize::MIN),
-            )),
+            background_cpu: Arc::new(ProcessBackgroundCpuV1::new(width)),
         });
         owner.set(Arc::downgrade(&runtime)).map_err(|_| {
             CodeIndexWorkerPlanInstallErrorV1::PoolBuild {
@@ -228,7 +195,7 @@ impl CodeIndexWorkerRuntimeV1 {
 
     #[must_use]
     pub fn status(&self) -> CodeIndexWorkerStatusV1 {
-        self.0.plan.status()
+        self.0.status
     }
 
     #[cfg(test)]
@@ -270,45 +237,6 @@ fn current_runtime() -> Option<Arc<InstalledCodeIndexWorkerRuntimeV1>> {
         })
 }
 
-/// Automatic CPU target: use every logical CPU through eight, then floor half.
-#[must_use]
-pub fn indexing_worker_target(total_cores: usize) -> usize {
-    let total = total_cores.max(1);
-    if total <= 8 { total } else { total / 2 }
-}
-
-/// Worker width that still leaves the typed non-worker headroom on this
-/// remaining authority. Source snapshots and other canonical resident
-/// components are charged separately while a worker reservation is held, so
-/// callers must not treat `available / INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1`
-/// as an affordable width.
-#[must_use]
-pub fn memory_safe_worker_count(available_bytes: u64) -> usize {
-    usize::try_from(
-        worker_memory_budget_bytes(available_bytes) / INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
-    )
-    .unwrap_or(usize::MAX)
-}
-
-#[must_use]
-fn worker_memory_headroom_bytes(available_bytes: u64) -> u64 {
-    INDEX_NON_WORKER_MEMORY_HEADROOM_BYTES_V1
-        .max(available_bytes / 4)
-        .min(available_bytes)
-}
-
-#[must_use]
-fn worker_memory_budget_bytes(available_bytes: u64) -> u64 {
-    available_bytes.saturating_sub(worker_memory_headroom_bytes(available_bytes))
-}
-
-#[must_use]
-pub fn worker_reservation_bytes(workers: usize) -> u64 {
-    u64::try_from(workers)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1)
-}
-
 fn detected_cores() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
 }
@@ -321,61 +249,60 @@ fn worker_plan_from(
     configured: CodeIndexWorkerSelectionV1,
     available_logical_cpus: usize,
     available_memory_bytes: u64,
-) -> Result<CodeIndexWorkerPlanV1, CodeIndexWorkerPlanErrorV1> {
-    let available_logical_cpus = available_logical_cpus.max(1);
-    let (requested_workers, explicit, mut limiting_reason) = match configured {
-        CodeIndexWorkerSelectionV1::Automatic {} => (
-            indexing_worker_target(available_logical_cpus),
-            false,
-            if available_logical_cpus <= 8 {
-                CodeIndexWorkerLimitingReasonV1::AutomaticAllCores
-            } else {
-                CodeIndexWorkerLimitingReasonV1::AutomaticHalfCores
-            },
-        ),
-        CodeIndexWorkerSelectionV1::Exact { workers } if workers > 0 => (
-            usize::from(workers),
-            true,
-            CodeIndexWorkerLimitingReasonV1::ConfiguredExact,
-        ),
-        CodeIndexWorkerSelectionV1::Exact { workers } => {
-            return Err(CodeIndexWorkerPlanErrorV1::InvalidExactWorkerCount { workers });
-        }
+) -> Result<(NonZeroUsize, CodeIndexWorkerStatusV1), CodeIndexWorkerPlanErrorV1> {
+    let (exact, workers) = match configured {
+        CodeIndexWorkerSelectionV1::Automatic {} => (false, 0),
+        CodeIndexWorkerSelectionV1::Exact { workers } => (true, workers),
     };
-    let memory_safe_workers = memory_safe_worker_count(available_memory_bytes);
-    if memory_safe_workers == 0 {
-        return Err(CodeIndexWorkerPlanErrorV1::NoMemorySafeWorker {
-            available_bytes: available_memory_bytes,
-        });
-    }
-    if explicit && requested_workers > available_logical_cpus {
-        return Err(
-            CodeIndexWorkerPlanErrorV1::ExplicitWidthExceedsLogicalCpus {
-                requested_workers,
-                available_logical_cpus,
-            },
+    let mut allocation = WorkerAllocation::default();
+    // SAFETY: Blood exclusively borrows this initialized C record for the call.
+    let (decision, trap) = unsafe {
+        let decision = td_allocate_index_workers(
+            exact,
+            workers,
+            available_logical_cpus,
+            available_memory_bytes,
+            &mut allocation,
         );
-    }
-    if explicit && requested_workers > memory_safe_workers {
-        return Err(CodeIndexWorkerPlanErrorV1::ExplicitWidthExceedsMemorySafe {
-            requested_workers,
-            memory_safe_workers,
-        });
-    }
-    let effective_workers = requested_workers.min(memory_safe_workers);
-    if effective_workers < requested_workers {
-        limiting_reason = CodeIndexWorkerLimitingReasonV1::ResidentMemory;
-    }
-    Ok(CodeIndexWorkerPlanV1 {
+        (decision, blood_last_trap_code())
+    };
+    let invalid = CodeIndexWorkerPlanErrorV1::InvalidAllocation { decision, trap };
+    let limiting_reason = match (decision, trap) {
+        (1, 0) => CodeIndexWorkerLimitingReasonV1::AutomaticAllCores,
+        (2, 0) => CodeIndexWorkerLimitingReasonV1::AutomaticHalfCores,
+        (3, 0) => CodeIndexWorkerLimitingReasonV1::ResidentMemory,
+        (4, 0) => CodeIndexWorkerLimitingReasonV1::ConfiguredExact,
+        (5, 0) => return Err(CodeIndexWorkerPlanErrorV1::InvalidExactWorkerCount { workers }),
+        (6, 0) => {
+            return Err(CodeIndexWorkerPlanErrorV1::NoMemorySafeWorker {
+                available_bytes: available_memory_bytes,
+            });
+        }
+        (7, 0) => {
+            return Err(
+                CodeIndexWorkerPlanErrorV1::ExplicitWidthExceedsLogicalCpus {
+                    requested_workers: usize::from(workers),
+                    available_logical_cpus: allocation.available_logical_cpus,
+                },
+            );
+        }
+        (8, 0) => {
+            return Err(CodeIndexWorkerPlanErrorV1::ExplicitWidthExceedsMemorySafe {
+                requested_workers: usize::from(workers),
+                memory_safe_workers: allocation.memory_safe_workers,
+            });
+        }
+        _ => return Err(invalid),
+    };
+    let width = NonZeroUsize::new(allocation.effective_workers).ok_or(invalid)?;
+    let status = CodeIndexWorkerStatusV1 {
         configured,
-        requested_workers,
-        effective_workers,
-        available_logical_cpus,
-        memory_safe_workers,
-        memory_headroom_bytes: worker_memory_headroom_bytes(available_memory_bytes),
+        effective_workers: saturating_u16(width.get()),
+        available_logical_cpus: saturating_u16(allocation.available_logical_cpus),
+        memory_safe_workers: saturating_u16(allocation.memory_safe_workers),
         limiting_reason,
-        reservation_bytes: worker_reservation_bytes(effective_workers),
-    })
+    };
+    Ok((width, status))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -453,7 +380,7 @@ pub fn indexing_workers() -> usize {
     }
     current_runtime().map_or_else(
         || indexing_worker_target(detected_cores()),
-        |runtime| runtime.plan.effective_workers,
+        |runtime| runtime.background_cpu.width().get(),
     )
 }
 
@@ -485,7 +412,9 @@ pub(crate) fn force_install_failure_for_test(force: bool) {
 /// authority. Callers outside a runtime run directly.
 pub fn with_background_cpu_permits<R>(requested_units: usize, operation: impl FnOnce() -> R) -> R {
     match current_runtime() {
-        Some(runtime) => runtime.with_permits(requested_units, operation),
+        Some(runtime) => runtime
+            .background_cpu
+            .with_permits(requested_units, operation),
         None => operation(),
     }
 }
@@ -501,9 +430,7 @@ pub fn with_background_cpu_permit<R>(operation: impl FnOnce() -> R) -> R {
 /// [`with_background_cpu_permit`] or [`with_background_cpu_permits`], allowing
 /// indexing, semantic inference, and session preparation to share idle width.
 /// [`install`] yields the caller's units for this join only. A leaf that
-/// already holds a permit must not start another pool join: returning that
-/// unit around a nested join is what assigned the same parent the CPU role on
-/// every batch, and the wrap was dropped by merge more than once.
+/// already holds a permit must not start another pool join.
 /// A standalone caller without registration shares one process-wide automatic
 /// pool. Building one all-core pool per request oversubscribes concurrent
 /// tests and profiling harnesses, which can turn bounded parser work into
@@ -517,7 +444,9 @@ where
     #[cfg(test)]
     check_forced_install_failure()?;
     match current_runtime() {
-        Some(runtime) => Ok(runtime.install(operation)),
+        Some(runtime) => Ok(runtime
+            .background_cpu
+            .with_yielded_permits(|| runtime.indexing.install(operation))),
         None => Ok(standalone_pool()?.install(operation)),
     }
 }
@@ -672,12 +601,67 @@ mod tests {
     }
 
     #[test]
+    fn exact_width_above_the_automatic_target_preserves_saturated_status() {
+        let configured = CodeIndexWorkerSelectionV1::Exact { workers: 9 };
+        let (width, status) = worker_plan_from(configured, 16, u64::MAX).expect("exact width");
+        assert_eq!(width.get(), 9);
+        assert_eq!(
+            status,
+            CodeIndexWorkerStatusV1 {
+                configured,
+                effective_workers: 9,
+                available_logical_cpus: 16,
+                memory_safe_workers: u16::MAX,
+                limiting_reason: CodeIndexWorkerLimitingReasonV1::ConfiguredExact,
+            }
+        );
+    }
+
+    #[test]
+    fn memory_limited_owner_shares_its_width_with_pool_and_permits() {
+        let owner = CodeIndexWorkerRuntimeV1::build(
+            CodeIndexWorkerSelectionV1::Automatic {},
+            9,
+            768 * 1024 * 1024,
+        )
+        .expect("two workers fit above the headroom floor");
+        assert_eq!(
+            owner.status(),
+            CodeIndexWorkerStatusV1 {
+                configured: CodeIndexWorkerSelectionV1::Automatic {},
+                effective_workers: 2,
+                available_logical_cpus: 9,
+                memory_safe_workers: 2,
+                limiting_reason: CodeIndexWorkerLimitingReasonV1::ResidentMemory,
+            }
+        );
+        assert_eq!(owner.background_cpu().width().get(), 2);
+        let _entered = owner.enter();
+        let pooled =
+            install(|| (rayon::current_num_threads(), indexing_workers())).expect("owner pool");
+        assert_eq!(pooled, (2, 2));
+    }
+
+    #[test]
+    fn no_scratch_space_precedes_cpu_refusal_for_positive_exact_widths() {
+        let available_bytes = 640 * 1024 * 1024 - 1;
+        assert_eq!(
+            worker_plan_from(
+                CodeIndexWorkerSelectionV1::Exact { workers: 2 },
+                1,
+                available_bytes,
+            ),
+            Err(CodeIndexWorkerPlanErrorV1::NoMemorySafeWorker { available_bytes })
+        );
+    }
+
+    #[test]
     fn exact_selection_cannot_oversubscribe_logical_cpus() {
         assert_eq!(
             worker_plan_from(
                 CodeIndexWorkerSelectionV1::Exact { workers: 17 },
                 8,
-                32 * INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
+                4 * 1024 * 1024 * 1024,
             ),
             Err(
                 CodeIndexWorkerPlanErrorV1::ExplicitWidthExceedsLogicalCpus {
@@ -694,7 +678,7 @@ mod tests {
             worker_plan_from(
                 CodeIndexWorkerSelectionV1::Exact { workers: 0 },
                 8,
-                8 * INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
+                1024 * 1024 * 1024,
             ),
             Err(CodeIndexWorkerPlanErrorV1::InvalidExactWorkerCount { workers: 0 })
         );
@@ -705,7 +689,7 @@ mod tests {
         let error = worker_plan_from(
             CodeIndexWorkerSelectionV1::Exact { workers: 9 },
             128,
-            12 * INDEX_WORKER_RESIDENT_BUDGET_BYTES_V1,
+            1536 * 1024 * 1024,
         )
         .expect_err("unsafe exact width must be refused");
 

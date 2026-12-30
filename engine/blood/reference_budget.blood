@@ -1,19 +1,53 @@
 namespace engine
 
-// Only opaque borrowed record addresses cross the bridge. The low bit in
-// source distinguishes a related declaration from a supplemental one.
+// The provider renders a row by its sealed ordinal, so no address crosses the
+// bridge. The low bit in source distinguishes a related declaration from a
+// supplemental one.
 @derive(Copy)
 priv struct ReferenceCandidate {
-    address: u64
-    source: u64
     ordinal: u64
+    source: u64
+    rank: u32
+    start: u64
+    end: u64
 }
 
-extern service ReferenceProvider {
-    @indirect priv fn next_row(callback: u64, context: u64, mut row: [u64]) -> u32;
-    @indirect priv fn eligible(callback: u64, context: u64, address: u64, source: u64) -> u32;
-    @indirect priv fn compare(callback: u64, context: u64, a: u64, first: u64, b: u64, second: u64) -> u32;
-    @indirect priv fn emit(callback: u64, context: u64, address: u64, action: u32) -> u32;
+// Longer names are never displayed.
+priv const REFERENCE_UNITS: u64 = 512
+
+// Zero marks an unpublished source, and MAX a site that a relation explains.
+priv fn open_reference(slot: u64) -> bool { slot != 0 && slot != std.u64.MAX }
+
+// A reference without its own token spans the whole declaration, so a site
+// has to lie strictly inside. It must also start within the declared lines.
+priv fn holds_site(anchor: Anchor, start: u64, end: u64) -> bool {
+    anchor.file_slot != 0 && anchor.site_slot != 0 &&
+        start > anchor.start.to_u64() && end < anchor.end.to_u64() &&
+        start >= anchor.site_slot.to_u64() &&
+        (anchor.after_last == 0 || start < anchor.after_last.to_u64())
+}
+
+priv fn name_order(left: u64, right: u64, ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 {
+    let word = [0u64; 1]
+    if ask(ASK_NAME_ORDER, left, right, mut word) != 1 { return 0 }
+    word[0].to_u32()
+}
+
+// Answers as compare_value does, and 0 when the provider refused. Only rows
+// over one span need their names compared.
+priv fn compare_reference(a: ReferenceCandidate, b: ReferenceCandidate, anchors: [Anchor],
+                          ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 {
+    let first = a.source >> 1
+    let second = b.source >> 1
+    let place = compare_place(first * 2, a.rank, second * 2, b.rank, anchors)
+    if place != 2 { return place }
+    if a.start != b.start { return compare_value(a.start, b.start) }
+    if a.end != b.end { return compare_value(a.end, b.end) }
+    if a.ordinal == b.ordinal { return 2 }
+    let name = name_order(a.ordinal, b.ordinal, ask)
+    if name != 2 { return name }
+    if first != second { return compare_value(first, second) }
+    compare_value(a.ordinal, b.ordinal)
 }
 
 priv fn budget_references(limit: u64, rows: [ReferenceCandidate], emit: (u64, u32) -> bool) -> bool {
@@ -33,38 +67,49 @@ priv fn budget_references(limit: u64, rows: [ReferenceCandidate], emit: (u64, u3
             incomplete.insert(source)
             action = 3
         }
-        if !emit(row.address, action) { return false }
+        if !emit(row.ordinal, action) { return false }
     }
     true
 }
 
+priv fn emit_reference(ordinal: u64, action: u32, ask: (u32, u64, u64, mut [u64]) -> u32) -> bool {
+    let part = match action {
+        1 => WRITE_REFERENCE,
+        2 => WRITE_REFERENCES_TRUNCATED,
+        3 => WRITE_INCOMPLETE_SOURCE,
+        _ => return true,
+    }
+    let none = [0u64; 1]
+    ask(part, ordinal, 0, mut none) == 1
+}
+
 // Member sites retain extraction order. All other evidence is ordered by
 // the reader's canonical key before applying the independent result limits.
-priv fn collect_references(mut words: [u64], read: (mut [u64]) -> u32,
-                            eligible: (u64, u64) -> u32, compare: (u64, u64, u64, u64) -> u32,
-                            emit: (u64, u32) -> bool) -> bool {
+priv fn collect_references(slots: [u64], anchors: [Anchor], mut words: [u64],
+                           ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
     let rows = Vec.new<ReferenceCandidate>()
-    let row = [0u64; 3]
-    loop {
-        let status = read(mut row)
-        if status == 2 { break }
-        if status != 1 || row[0] == 0 || row[1] & 1 != 0 { return false }
-        let kind = apply_result(mut words, 8, row[2], row[1], 0, 0)
+    // Start, end, name length and the rank of the source's file.
+    let site = [0u64; 4]
+    for ordinal in 0..slots.len() {
+        if ordinal % 1024 == 0 { let _alive = answer(ASK_CONTINUE, 0, 0, ask)? }
+        if !open_reference(slots[ordinal]) { continue }
+        let source = slots[ordinal] - 1
+        let kind = apply_result(mut words, 8, ordinal, source * 2, 0, 0)
         if kind == 4 { continue }
         if kind == 3 {
-            if !emit(row[0], 1) { return false }
+            write(WRITE_REFERENCE, ordinal, 0, ask)?
             continue
         }
-        if kind != 1 && kind != 2 { return false }
-        let valid = eligible(row[0], row[1] >> 1)
-        if valid == 2 { continue }
-        if valid != 1 { return false }
-        let packed = row[1] | (if kind == 1 { 1u64 } else { 0u64 })
-        rows.push(ReferenceCandidate { address: row[0], source: packed, ordinal: row[2] })
+        if kind != 1 && kind != 2 { reject(BAD_MEMBERSHIP, ask)? }
+        if ask(ASK_REFERENCE, ordinal, source, mut site) != 1 { fail .Refused }
+        if site[2] > REFERENCE_UNITS || !holds_site(anchors[source], site[0], site[1]) { continue }
+        let related = if kind == 1 { 1u64 } else { 0u64 }
+        rows.push(ReferenceCandidate { ordinal, source: (source * 2) | related,
+            rank: site[3].to_u32(), start: site[0], end: site[1] })
     }
     let valid = true
     rows.sort_by { a, b =>
-        match compare(a.address, a.source >> 1, b.address, b.source >> 1) {
+        match compare_reference(a, b, anchors, ask) {
             1 => .Less,
             2 => a.ordinal.cmp(b.ordinal),
             3 => .Greater,
@@ -74,19 +119,8 @@ priv fn collect_references(mut words: [u64], read: (mut [u64]) -> u32,
             },
         }
     }
-    valid && budget_references(words[0], rows, emit)
-}
-
-@export("td_references")
-pub fn references(mut words: [u64], context: u64, reader: u64, valid: u64, order: u64, writer: u64) -> bool {
-    if words.len() < 2 { return false }
-    provide { std.Unsafe } {
-        provide { ReferenceProvider } {
-            collect_references(mut words,
-                { mut row => ReferenceProvider.next_row(reader, context, mut row) },
-                { address, source => ReferenceProvider.eligible(valid, context, address, source) },
-                { a, first, b, second => ReferenceProvider.compare(order, context, a, first, b, second) },
-                { address, action => ReferenceProvider.emit(writer, context, address, action) == 1 })
-        }
-    }
+    if !valid { fail .Refused }
+    let _alive = answer(ASK_CONTINUE, 0, 0, ask)?
+    if !budget_references(words[0], rows, { ordinal, action => emit_reference(ordinal, action, ask) }) { fail .Refused }
+    1
 }

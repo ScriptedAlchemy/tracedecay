@@ -1,5 +1,6 @@
 //! Answer Blood's typed questions about sealed rows, write the response values
 //! it names and lend candidate lists and graphs for one synchronous call.
+use std::cmp::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use napi::Result;
@@ -19,7 +20,6 @@ pub(super) struct SelectionHost {
     ask: usize,
     lend: usize,
     limit: usize,
-    symbols: usize,
     depth: u32,
     has_member: bool,
 }
@@ -106,7 +106,7 @@ impl From<u64> for GraphPlan {
     }
 }
 
-type Sites<'a> = Box<dyn Iterator<Item = (usize, Result<(&'a Row, Option<usize>)>)> + 'a>;
+type References<'a> = Box<dyn Iterator<Item = &'a Row> + 'a>;
 
 /// What one Blood export may observe and write. `graph` is set while evidence
 /// IDs address it.
@@ -117,7 +117,11 @@ pub(super) struct Host<'a, 'r> {
     pub(super) control: &'a Control,
     pub(super) result: &'r mut Selection,
     graph: Option<&'r Graph<'a>>,
-    sites: Option<Sites<'a>>,
+    // The ordinal and position of the next unresolved row. Each pass that
+    // Blood makes asks for rows in sealed order.
+    cursor: Option<(usize, References<'a>)>,
+    // Rows Blood is ordering, by ordinal, because it returns to them later.
+    retained: Vec<(usize, &'a Row)>,
     error: Option<napi::Error>,
 }
 
@@ -136,7 +140,8 @@ impl<'a, 'r> Host<'a, 'r> {
             control,
             result,
             graph: None,
-            sites: None,
+            cursor: None,
+            retained: Vec::new(),
             error: None,
         }
     }
@@ -144,7 +149,6 @@ impl<'a, 'r> Host<'a, 'r> {
     /// Lend this host to one Blood export and surface what a callback recorded.
     pub(super) fn invoke(&mut self, export: impl FnOnce(&SelectionHost) -> u32) -> Result<u32> {
         let limit = self.query.limit;
-        let symbols = self.index.sealed.symbols().symbols.len();
         let depth = self.query.depth;
         let has_member = self.query.member.is_some();
         let host = SelectionHost {
@@ -152,7 +156,6 @@ impl<'a, 'r> Host<'a, 'r> {
             ask: ask as *const () as usize,
             lend: lend as *const () as usize,
             limit,
-            symbols,
             depth,
             has_member,
         };
@@ -258,37 +261,61 @@ impl<'a, 'r> Host<'a, 'r> {
             .ok_or_else(|| native_error("invalid Blood caller group"))
     }
 
-    // The next unresolved call that matches the requested member pattern.
-    fn next_site(&mut self, words: &mut [u64]) -> Result<bool> {
+    fn reference(&mut self, ordinal: usize) -> Result<&'a Row> {
+        if let Ok(at) = self.retained_at(ordinal) {
+            return Ok(self.retained[at].1);
+        }
+        let (index, control) = (self.index, self.control);
+        let resumed = self.cursor.take().filter(|(next, _)| *next <= ordinal);
+        let (mut next, mut rows) = resumed.unwrap_or_else(|| {
+            let rows = index.sealed.unresolved_references().map(|(_, row)| row);
+            let rows: References<'a> = Box::new(rows);
+            (0, rows)
+        });
+        let row = loop {
+            // One request can skip most of the generation.
+            if next % 1024 == 0 {
+                control.checkpoint()?;
+            }
+            let row = rows
+                .next()
+                .ok_or_else(|| native_error("missing unresolved reference"))?;
+            next += 1;
+            if next > ordinal {
+                break row;
+            }
+        };
+        self.cursor = Some((next, rows));
+        Ok(row)
+    }
+
+    fn retained_at(&self, ordinal: usize) -> std::result::Result<usize, usize> {
+        self.retained.binary_search_by_key(&ordinal, |&(id, _)| id)
+    }
+
+    fn describe(&self, row: &Row, source: usize, words: &mut [u64]) {
+        let place = self.index.place(Node::Symbol(source));
+        words.copy_from_slice(&[
+            row.evidence_span.start_byte,
+            row.evidence_span.end_byte,
+            row.reference_name.encode_utf16().count() as u64,
+            place.map_or(0, |(rank, _)| u64::from(rank)),
+        ]);
+    }
+
+    // Describe an unresolved call only if it matches the requested pattern.
+    fn member_site(&mut self, ordinal: usize, source: usize, words: &mut [u64]) -> Result<bool> {
         let query = self.query;
         let Some((exact, suffix)) = &query.member else {
             return Err(native_error("missing member pattern"));
         };
-        let (index, control) = (self.index, self.control);
-        let sites = self
-            .sites
-            .get_or_insert_with(|| Box::new(index.unbound(control).enumerate()));
-        for (ordinal, row) in sites {
-            let (row, source) = row?;
-            if row.kind != RelationEdgeKindV1::Calls
-                || (row.reference_name != *exact && !row.reference_name.ends_with(suffix))
-            {
-                continue;
-            }
-            let at_site = source.is_some_and(|id| {
-                index
-                    .selectable(id)
-                    .is_some_and(|anchor| anchor.has_site(row.evidence_span))
-            });
-            words.copy_from_slice(&[
-                ordinal as u64,
-                source.map_or(0, |id| id as u64 + 1),
-                row.reference_name.encode_utf16().count() as u64,
-                u64::from(at_site),
-            ]);
-            return Ok(true);
+        let row = self.reference(ordinal)?;
+        let matched = row.kind == RelationEdgeKindV1::Calls
+            && (row.reference_name == *exact || row.reference_name.ends_with(suffix));
+        if matched {
+            self.describe(row, source, words);
         }
-        Ok(false)
+        Ok(matched)
     }
 
     // Question and write numbers are defined by `selector_execution.blood`.
@@ -323,14 +350,11 @@ impl<'a, 'r> Host<'a, 'r> {
             }
             5 => return Ok(index.sealed.symbols().symbols[id].kind == "method"),
             6 => {
-                self.control.checkpoint()?;
                 let symbols = &index.sealed.symbols().symbols;
                 let (row, selected) = (&symbols[id], &symbols[second as usize]);
-                return Ok(row.kind == selected.kind
-                    && row.simple_name == selected.simple_name
-                    && index.selectable(id).is_some());
+                return Ok(row.kind == selected.kind && row.simple_name == selected.simple_name);
             }
-            7 => return self.next_site(words),
+            7 => return self.member_site(id, second as usize, words),
             8 => {
                 words[0] = self
                     .query
@@ -339,6 +363,22 @@ impl<'a, 'r> Host<'a, 'r> {
                     .as_ref()
                     .and_then(|path| index.file(path))
                     .map_or(0, |file| file as u64 + 1);
+            }
+            9 => {
+                let row = self.reference(id)?;
+                if let Err(at) = self.retained_at(id) {
+                    self.retained.insert(at, (id, row));
+                }
+                self.describe(row, second as usize, words);
+            }
+            10 => {
+                let left = &self.reference(id)?.reference_name;
+                let right = &self.reference(second as usize)?.reference_name;
+                words[0] = match left.cmp(right) {
+                    Ordering::Less => 1,
+                    Ordering::Equal => 2,
+                    Ordering::Greater => 3,
+                };
             }
             20 => {
                 return Err(native_error(match first {
@@ -423,6 +463,15 @@ impl<'a, 'r> Host<'a, 'r> {
                 self.member_calls()?.sources.push(source);
             }
             35 => self.member_calls()?.truncated = true,
+            36 => {
+                let row = self.reference(id)?;
+                self.result.unresolved.push(facts::reference(row));
+            }
+            37 => self.result.unresolved_truncated = true,
+            38 => {
+                let source = self.reference(id)?.from_occurrence.to_string();
+                self.member_calls()?.incomplete_sources.push(source);
+            }
             _ => return Err(native_error("unknown Blood query request")),
         }
         Ok(true)
@@ -728,7 +777,6 @@ unsafe extern "C" fn lend(
     match catch_unwind(AssertUnwindSafe(|| match scope {
         1 => host.lend_candidates(first as u32, second as usize, plan, reply, storage),
         2 => host.lend_graph(first as usize, second as usize, plan, storage),
-        3 => host.references(storage).map(|()| 1),
         _ => Err(native_error("unknown Blood query request")),
     }))
     .unwrap_or_else(|_| Err(native_error("query provider panicked")))

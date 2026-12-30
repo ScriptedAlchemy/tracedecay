@@ -1,5 +1,5 @@
 //! File and symbol impact. Blood selects, walks, bounds and lists. This side
-//! borrows the sealed rows, orders display keys and hydrates the answer.
+//! borrows the sealed rows, lends display labels and hydrates the answer.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
@@ -27,7 +27,7 @@ unsafe extern "C" {
         control: usize,
         check: usize,
         context: usize,
-        order: usize,
+        label: usize,
         emit: usize,
     ) -> u32;
 }
@@ -51,24 +51,24 @@ fn key(index: &GenerationIndex, slot: usize) -> Option<(&str, &str, u32)> {
     ))
 }
 
-unsafe extern "C" fn order(context: usize, a: usize, b: usize) -> u32 {
+unsafe extern "C" fn label(context: usize, slot: usize, words: *mut u64, len: usize) -> u32 {
     // SAFETY: Blood calls back serially while `impact` holds the answer.
     let answer = unsafe { &mut *(context as *mut Answer<'_>) };
-    let left = key(answer.index, a);
-    let right = key(answer.index, b);
-    let (Some(left), Some(right)) = (left, right) else {
-        if answer.error.is_none() {
-            answer.error = Some(native_error(
-                "sealed relation references an unavailable symbol anchor",
-            ));
-        }
+    let Some((_, name, line)) = key(answer.index, slot).filter(|_| !words.is_null() && len == 3)
+    else {
+        answer.error.get_or_insert_with(|| {
+            native_error("sealed relation references an unavailable symbol anchor")
+        });
         return 0;
     };
-    match left.cmp(&right) {
-        std::cmp::Ordering::Less => 1,
-        std::cmp::Ordering::Equal => 2,
-        std::cmp::Ordering::Greater => 3,
+    // SAFETY: Blood lends three exclusive words for the duration of the call.
+    // The name stays in the sealed generation until the walk returns.
+    unsafe {
+        words
+            .cast::<[u64; 3]>()
+            .write([name.as_ptr() as u64, name.len() as u64, line.into()]);
     }
+    1
 }
 
 /// # Safety
@@ -174,7 +174,7 @@ fn answer(
             control as *const Control as usize,
             blood::check_control as *const () as usize,
             std::ptr::from_mut(&mut answer) as usize,
-            order as *const () as usize,
+            label as *const () as usize,
             emit as *const () as usize,
         )
     })?;
@@ -202,7 +202,7 @@ impl Generation {
         name: Option<&str>,
         control: &Control,
     ) -> Result<Impact> {
-        let (generation, coverage) = self.report.render()?;
+        let (generation, coverage) = self.report.coverage()?;
         let mut result = Impact {
             generation,
             path: path.to_owned(),

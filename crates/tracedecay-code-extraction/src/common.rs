@@ -1,16 +1,15 @@
-//! File identity, spans and traversal state shared by language extractors.
+//! The file root and the typed output shared by language extractors.
 //!
-//! Adapters with language-specific state share the file root with those
-//! using [`ExtractionState`] so their containment edges use the same keys.
+//! Blood owns scopes and relations. Adapters collect its rows here, so every
+//! extraction stamps the same file identity and observation time.
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::complexity::ComplexityMetrics;
 use crate::types::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility, generate_node_id, generate_node_id_at,
+    ComplexityAnalysisV1, Edge, ExtractionResult, Node, NodeKind, UnresolvedRef, Visibility,
+    generate_node_id, generate_node_id_at,
 };
 
 /// Seconds since the Unix epoch, stamped on every emitted node as `updated_at`.
@@ -26,8 +25,6 @@ pub(crate) struct ExtractionState<'s> {
     pub(crate) edges: Vec<Edge>,
     pub(crate) unresolved_refs: Vec<UnresolvedRef>,
     pub(crate) errors: Vec<String>,
-    /// Stack of (name, `node_id`) for building qualified names and parent edges.
-    pub(crate) node_stack: Vec<(String, String)>,
     pub(crate) file_path: String,
     /// Borrowed for the whole walk. Copying it made every changed-region walk
     /// of one small item pay for the full file.
@@ -42,24 +39,20 @@ impl<'s> ExtractionState<'s> {
             edges: Vec::new(),
             unresolved_refs: Vec::new(),
             errors: Vec::new(),
-            node_stack: Vec::new(),
             file_path: file_path.to_string(),
             source: source.as_bytes(),
             timestamp: unix_timestamp_secs(),
         }
     }
 
-    /// Adds the file root and opens its frame, so top-level items have a
-    /// parent for qualified names and containment.
+    /// Adds the file root as node zero, the parent of top-level items.
     pub(crate) fn open_file(&mut self, source: &str, tree: &Tree) {
         let file_node = file_node(&self.file_path, source, tree, self.timestamp);
-        self.node_stack
-            .push((self.file_path.clone(), file_node.id.clone()));
         self.nodes.push(file_node);
     }
 
-    /// A public declaration spanning `node` in the innermost open frame, with
-    /// no signature, docstring or complexity. Callers override what differs.
+    /// A public top-level declaration spanning `node`, with no signature,
+    /// docstring or complexity. Callers override what differs.
     pub(crate) fn declaration(
         &self,
         kind: NodeKind,
@@ -72,7 +65,7 @@ impl<'s> ExtractionState<'s> {
         Node {
             id: local_node_id(&self.file_path, self.source, &kind, &name, node),
             kind,
-            qualified_name: format!("{}::{}", self.qualified_prefix(), name),
+            qualified_name: format!("{}::{}", self.file_path, name),
             name,
             file_path: self.file_path.clone(),
             start_line: start.row as u32,
@@ -97,105 +90,6 @@ impl<'s> ExtractionState<'s> {
         }
     }
 
-    /// [`Self::declaration`] for a callable whose body was measured.
-    pub(crate) fn measured_declaration(
-        &self,
-        kind: NodeKind,
-        name: impl Into<String>,
-        node: TsNode<'_>,
-        metrics: ComplexityMetrics,
-    ) -> Node {
-        Node {
-            branches: metrics.branches,
-            loops: metrics.loops,
-            returns: metrics.returns,
-            max_nesting: metrics.max_nesting,
-            unsafe_blocks: metrics.unsafe_blocks,
-            unchecked_calls: metrics.unchecked_calls,
-            assertions: metrics.assertions,
-            complexity_analysis: metrics.analysis,
-            ..self.declaration(kind, name, node)
-        }
-    }
-
-    /// Adds `declaration` under the innermost open frame.
-    pub(crate) fn push_declaration(&mut self, declaration: Node) {
-        if let Some((_, parent_id)) = self.node_stack.last() {
-            self.edges.push(Edge {
-                source: parent_id.clone(),
-                target: declaration.id.clone(),
-                kind: EdgeKind::Contains,
-                line: Some(declaration.start_line),
-            });
-        }
-        self.nodes.push(declaration);
-    }
-
-    /// Records that `from_node_id` names `name` at `site`, to be bound later.
-    pub(crate) fn push_reference(
-        &mut self,
-        from_node_id: &str,
-        name: impl Into<String>,
-        kind: EdgeKind,
-        site: TsNode<'_>,
-    ) {
-        let start = site.start_position();
-        self.push_reference_at(
-            from_node_id,
-            name,
-            kind,
-            start.row as u32,
-            start.column as u32,
-            None,
-        );
-    }
-
-    pub(crate) fn push_reference_at(
-        &mut self,
-        from_node_id: impl Into<String>,
-        name: impl Into<String>,
-        kind: EdgeKind,
-        line: u32,
-        column: u32,
-        argument_count: Option<u32>,
-    ) {
-        self.unresolved_refs.push(UnresolvedRef {
-            from_node_id: from_node_id.into(),
-            reference_name: name.into(),
-            reference_kind: kind,
-            line,
-            column,
-            file_path: self.file_path.clone(),
-            unmodeled_import: None,
-            argument_count,
-        });
-    }
-
-    /// Adds the use of annotation `name` at `node` on the declaration
-    /// `target_id`, and a reference to the annotation's own definition.
-    pub(crate) fn push_annotation(
-        &mut self,
-        name: String,
-        signature: String,
-        node: TsNode<'_>,
-        target_id: &str,
-    ) {
-        let usage = Node {
-            qualified_name: format!("{}::@{}", self.qualified_prefix(), name),
-            signature: Some(signature),
-            visibility: Visibility::Private,
-            ..self.declaration(NodeKind::AnnotationUsage, name.as_str(), node)
-        };
-        self.push_reference(&usage.id, name, EdgeKind::Annotates, node);
-        self.edges.push(Edge {
-            source: usage.id.clone(),
-            target: target_id.to_string(),
-            kind: EdgeKind::Annotates,
-            line: Some(usage.start_line),
-        });
-        self.nodes.push(usage);
-    }
-
     /// Builds the final `ExtractionResult` from the accumulated state.
     pub(crate) fn into_result(self, start: Instant) -> ExtractionResult {
         ExtractionResult {
@@ -205,24 +99,6 @@ impl<'s> ExtractionState<'s> {
             errors: self.errors,
             duration_ms: start.elapsed().as_millis() as u64,
         }
-    }
-
-    /// Returns the current qualified name prefix from the node stack.
-    ///
-    /// The file root is pushed onto `node_stack` as the first frame when
-    /// extraction begins, so iterating the stack already yields the file
-    /// path as the leading segment.
-    pub(crate) fn qualified_prefix(&self) -> String {
-        self.node_stack
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join("::")
-    }
-
-    /// The file is the parent of top-level items while its frame is active.
-    pub(crate) fn parent_node_id(&self) -> Option<&str> {
-        self.node_stack.last().map(|(_, id)| id.as_str())
     }
 }
 
@@ -277,13 +153,6 @@ pub(crate) fn file_node_with_id_and_end_line(
     }
 }
 
-/// Gets the text of a tree-sitter node from the source.
-fn node_text(source: &[u8], node: TsNode<'_>) -> String {
-    node.utf8_text(source)
-        .unwrap_or("<invalid utf8>")
-        .to_string()
-}
-
 /// `end_line` of the file root: the zero-based index of the file's last line
 /// under the `str::lines` convention every extractor has always used, i.e.
 /// `source.lines().count().saturating_sub(1)`. `lines` yields one line per
@@ -323,7 +192,7 @@ pub(crate) fn unparsed_file_end_line(source: &str) -> u32 {
 /// identity-neutral; a construct preceded by other source on its line also
 /// carries its start column, which distinguishes `impl A { fn run() {} } impl
 /// B { fn run() {} }` before relation endpoints are bound.
-pub(crate) fn local_node_id(
+fn local_node_id(
     file_path: &str,
     source: &[u8],
     kind: &NodeKind,
@@ -349,79 +218,6 @@ fn begins_line(source: &[u8], node: TsNode<'_>) -> bool {
     source[line_start..start_byte]
         .iter()
         .all(|byte| matches!(byte, b' ' | b'\t' | b'\r'))
-}
-
-/// Strip comment markers from a single C-style comment text: `//` and `///`
-/// line comments and `/* ... */` block comments.
-pub(crate) fn clean_c_comment(comment: &str) -> String {
-    let trimmed = comment.trim();
-    // Longer prefix first so `///` is not stripped as `//`.
-    for prefix in ["///", "//"] {
-        if let Some(stripped) = trimmed.strip_prefix(prefix) {
-            return stripped.strip_prefix(' ').unwrap_or(stripped).to_string();
-        }
-    }
-    if trimmed.starts_with("/*") && trimmed.ends_with("*/") {
-        let inner = &trimmed[2..trimmed.len() - 2];
-        inner
-            .lines()
-            .map(|line| {
-                let l = line.trim();
-                l.strip_prefix("* ")
-                    .or_else(|| l.strip_prefix('*'))
-                    .unwrap_or(l)
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-            .trim()
-            .to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-/// Extract a docstring from the run of `comment` siblings immediately
-/// preceding `node`, cleaning each comment with `clean`.
-///
-/// A comment belongs to the run only when it starts its own line and no blank
-/// line separates it from what follows, so a trailing `} // namespace x` or a
-/// detached section banner never documents the next declaration.
-pub(crate) fn docstring_from_preceding_comments(
-    source: &[u8],
-    node: TsNode<'_>,
-    clean: fn(&str) -> String,
-) -> Option<String> {
-    let mut comments = Vec::new();
-    let mut following_row = node.start_position().row;
-    let mut current = node.prev_named_sibling();
-    while let Some(sibling) = current {
-        // Some grammars end a line comment after its newline, at column 0.
-        let end = sibling.end_position();
-        let last_row = if end.column == 0 && end.row > sibling.start_position().row {
-            end.row - 1
-        } else {
-            end.row
-        };
-        let adjacent = last_row + 1 >= following_row;
-        if sibling.kind() != "comment" || !adjacent || !begins_line(source, sibling) {
-            break;
-        }
-        comments.push(node_text(source, sibling));
-        following_row = sibling.start_position().row;
-        current = sibling.prev_named_sibling();
-    }
-    if comments.is_empty() {
-        return None;
-    }
-    // Comments are collected in reverse order (closest first).
-    comments.reverse();
-    let cleaned: Vec<String> = comments.iter().map(|c| clean(c)).collect();
-    let result = cleaned.join("\n").trim().to_string();
-    if result.is_empty() {
-        None
-    } else {
-        Some(result)
-    }
 }
 
 #[cfg(test)]

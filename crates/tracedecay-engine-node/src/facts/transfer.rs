@@ -24,10 +24,15 @@ const RELATIONS: u32 = 4;
 const REFERENCES: u32 = 5;
 const IMPORTS: u32 = 6;
 
+/// The strings of one row by UTF-8 length. Blood charges them.
 #[repr(C)]
+#[derive(Default)]
 struct Observation {
-    text: u64,
     slot: u64,
+    name: u64,
+    qualifier: u64,
+    detail: u64,
+    target: u64,
     admitted: bool,
 }
 
@@ -62,6 +67,10 @@ struct Host<'a> {
     error: Option<napi::Error>,
 }
 
+fn length(text: &str) -> u64 {
+    text.len() as u64
+}
+
 fn missing() -> napi::Error {
     native_error("missing sealed fact row")
 }
@@ -88,49 +97,50 @@ impl<'a> Host<'a> {
     fn measure(&mut self, kind: u32, start: usize, rows: &mut [Observation]) -> Result<()> {
         let index = self.index;
         for (ordinal, out) in (start..).zip(rows) {
-            let (mut slot, mut admitted) = (0, false);
-            let text = match kind {
-                FILES => {
-                    admitted = index.admitted_file(ordinal);
-                    self.file_row(ordinal)?.logical_path.len()
-                }
+            *out = match kind {
+                FILES => Observation {
+                    name: length(&self.file_row(ordinal)?.logical_path),
+                    admitted: index.admitted_file(ordinal),
+                    ..Observation::default()
+                },
                 SYMBOLS => {
                     let symbols = &index.sealed.symbols().symbols;
                     let row = symbols.get(ordinal).ok_or_else(missing)?;
-                    row.simple_name.len()
-                        + row.qualified_name.len()
-                        + row.signature.as_ref().map_or(0, String::len)
+                    Observation {
+                        name: length(&row.simple_name),
+                        qualifier: length(&row.qualified_name),
+                        detail: row.signature.as_deref().map_or(0, length),
+                        ..Observation::default()
+                    }
                 }
-                REFERENCES => self
-                    .references
-                    .get(ordinal)
-                    .ok_or_else(missing)?
-                    .reference_name
-                    .len(),
+                REFERENCES => {
+                    let row = self.references.get(ordinal).ok_or_else(missing)?;
+                    Observation {
+                        name: length(&row.reference_name),
+                        ..Observation::default()
+                    }
+                }
                 IMPORTS => {
                     let import = self.pending.next().ok_or_else(missing)??;
                     let row = import.row;
                     let file = index
                         .file(&row.logical_path)
                         .ok_or_else(|| native_error("sealed import names a missing file"))?;
-                    slot = file as u64 + 1;
-                    let text = row.logical_path.len()
-                        + row.module_specifier.len()
-                        + import.target_path.map_or(0, str::len)
-                        + import
+                    let observation = Observation {
+                        slot: file as u64 + 1,
+                        name: row.imported_name.as_deref().map_or(0, length),
+                        qualifier: length(&row.module_specifier),
+                        detail: import.target_path.map_or(0, length),
+                        target: import
                             .target_symbol
                             .as_ref()
-                            .map_or(0, |id| id.as_str().len())
-                        + row.imported_name.as_ref().map_or(0, String::len);
+                            .map_or(0, |id| length(id.as_str())),
+                        admitted: false,
+                    };
                     self.imports.push(import);
-                    text
+                    observation
                 }
                 _ => return Err(native_error("unknown fact row kind")),
-            };
-            *out = Observation {
-                text: text as u64,
-                slot,
-                admitted,
             };
         }
         Ok(())

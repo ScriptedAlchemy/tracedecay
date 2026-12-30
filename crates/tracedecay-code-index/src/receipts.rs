@@ -20,16 +20,18 @@
 //! and proves zero work. Failed or skipped receipts remain inspectable but
 //! cannot activate a projection generation.
 
-use std::borrow::Borrow;
+mod native;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracedecay_domain::{
-    ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeChunkProjectionReceiptV1, CodeSearchChunkId,
-    ContentDigest, DomainError, ManifestDigest, ProjectionBatchReceiptV1, ProjectionBatchRequestV1,
-    ProjectionOperationV1, ProjectionOutcomeV1, ProjectionReplayReasonV1, canonical_sha256,
+    ChangedCodeChunkV1, CodeChunkProjectionReceiptV1, CodeSearchChunkId, ContentDigest,
+    DomainError, ManifestDigest, ProjectionBatchReceiptV1, ProjectionBatchRequestV1,
+    ProjectionOperationV1, ProjectionOutcomeV1, canonical_sha256,
     projection_publication_digest_for_receipts,
 };
+
+pub(crate) use native::replay_rows;
 
 /// Domain separator for the canonical projection-batch-request digest.
 pub const PROJECTION_REQUEST_SEPARATOR: &str = "tracedecay.projection-batch-request.v1";
@@ -103,9 +105,18 @@ pub fn batch_can_activate(batch: &ProjectionBatchReceiptV1) -> bool {
     })
 }
 
+/// What an authenticated request is about to do. Publication also requires the
+/// replay reason to match how the projection key moved.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplayBoundary {
+    Evidence,
+    Publication,
+}
+
 /// Request authentication shared by the expanded and replayed receipt paths.
 pub(crate) fn validate_request(
     request: &ProjectionBatchRequestV1,
+    boundary: ReplayBoundary,
 ) -> Result<(), ProjectionReceiptErrorV1> {
     let expected = expected_request_digest(request)
         .map_err(|error| ProjectionReceiptErrorV1::Contract(error.to_string()))?;
@@ -116,65 +127,7 @@ pub(crate) fn validate_request(
         .changes
         .validate()
         .map_err(|error| ProjectionReceiptErrorV1::Contract(error.to_string()))?;
-    let projection_changed =
-        request.previous_projection_key.as_ref() != Some(&request.target_projection_key);
-    if projection_changed && request.changes.reused_count > 0 {
-        if request.replay_reason == ProjectionReplayReasonV1::ProjectionProfileChange {
-            return Err(ProjectionReceiptErrorV1::Contract(
-                "projection profile change must arrive pre-expanded without a reused complement"
-                    .to_owned(),
-            ));
-        }
-        return Err(ProjectionReceiptErrorV1::ProjectionKeyReplayRequiresAppliedWork);
-    }
-    Ok(())
-}
-
-/// Merge the already canonical partitions without copying their identities or
-/// digests. The request validator owns ordering and partition disjointness.
-#[derive(Clone)]
-pub(crate) struct OrderedProjectionChangesV1<'a> {
-    added: &'a [ChangedCodeChunkV1],
-    deleted: &'a [ChangedCodeChunkV1],
-}
-
-pub(crate) fn ordered_changes(changes: &ChangedCodeChunkSetV1) -> OrderedProjectionChangesV1<'_> {
-    OrderedProjectionChangesV1 {
-        added: &changes.added_or_changed,
-        deleted: &changes.deleted,
-    }
-}
-
-impl<'a> Iterator for OrderedProjectionChangesV1<'a> {
-    type Item = &'a ChangedCodeChunkV1;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let partition = match (self.added.first(), self.deleted.first()) {
-            (Some(added), Some(deleted)) if added.chunk_id < deleted.chunk_id => &mut self.added,
-            (Some(_), Some(_)) | (None, Some(_)) => &mut self.deleted,
-            (Some(_), None) => &mut self.added,
-            (None, None) => return None,
-        };
-        let (first, rest) = (*partition).split_first()?;
-        *partition = rest;
-        Some(first)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let len = self.added.len() + self.deleted.len();
-        (len, Some(len))
-    }
-}
-
-impl ExactSizeIterator for OrderedProjectionChangesV1<'_> {}
-
-/// Operation and default output are derived from the canonical request row.
-pub(crate) fn applied_operation(change: &ChangedCodeChunkV1) -> ProjectionOperationV1 {
-    match (&change.prior_digest, &change.current_digest) {
-        (_, None) => ProjectionOperationV1::Deleted,
-        (None, Some(_)) => ProjectionOperationV1::Added,
-        (Some(_), Some(_)) => ProjectionOperationV1::Updated,
-    }
+    native::check_replay(request, boundary)
 }
 
 fn receipt_from_decision(
@@ -199,6 +152,7 @@ fn receipt_from_decision(
 pub(crate) fn applied_receipt(
     request: &ProjectionBatchRequestV1,
     change: &ChangedCodeChunkV1,
+    operation: ProjectionOperationV1,
 ) -> CodeChunkProjectionReceiptV1 {
     receipt_from_decision(
         request,
@@ -206,7 +160,7 @@ pub(crate) fn applied_receipt(
             chunk_id: change.chunk_id.clone(),
             prior_chunk_digest: change.prior_digest.clone(),
             current_chunk_digest: change.current_digest.clone(),
-            operation: applied_operation(change),
+            operation,
             outcome: ProjectionOutcomeV1::Applied,
             output_digest: change.current_digest.clone(),
         },
@@ -219,22 +173,14 @@ pub fn build_batch_receipt(
     request: &ProjectionBatchRequestV1,
     decisions: &[ChunkProjectionDecisionV1],
 ) -> Result<ProjectionBatchReceiptV1, ProjectionReceiptErrorV1> {
-    validate_request(request)?;
+    validate_request(request, ReplayBoundary::Evidence)?;
     let mut receipts = decisions
         .iter()
         .cloned()
         .map(|decision| receipt_from_decision(request, decision))
         .collect::<Vec<_>>();
     receipts.sort_by(|left, right| left.chunk_id.cmp(&right.chunk_id));
-    if let Some(pair) = receipts
-        .windows(2)
-        .find(|pair| pair[0].chunk_id == pair[1].chunk_id)
-    {
-        return Err(ProjectionReceiptErrorV1::DuplicateChunkReceipt(
-            pair[0].chunk_id.clone(),
-        ));
-    }
-    verify_receipt_rows(request, receipts.iter())?;
+    native::verify_rows(request, &receipts)?;
     let publication_digest = projection_publication_digest_for_receipts(
         &request.target_projection_key,
         &request.request_digest,
@@ -261,7 +207,7 @@ pub fn verify_batch_receipt(
     request: &ProjectionBatchRequestV1,
     batch: &ProjectionBatchReceiptV1,
 ) -> Result<(), ProjectionReceiptErrorV1> {
-    validate_request(request)?;
+    validate_request(request, ReplayBoundary::Evidence)?;
     if batch.request_digest != request.request_digest {
         return Err(ProjectionReceiptErrorV1::DigestMismatch);
     }
@@ -278,7 +224,14 @@ pub fn verify_batch_receipt(
         };
         return Err(ProjectionReceiptErrorV1::CrossGenerationReceipt(chunk_id));
     }
-    verify_receipt_rows(request, batch.receipts.iter())?;
+    native::verify_rows(request, &batch.receipts).map_err(|error| match error {
+        // Stored rows must already be strictly ordered, so a repeat is an
+        // order fault here rather than a projector deciding one chunk twice.
+        ProjectionReceiptErrorV1::DuplicateChunkReceipt(_) => {
+            ProjectionReceiptErrorV1::NonCanonicalReceiptOrder
+        }
+        error => error,
+    })?;
     if batch.reused_count != request.changes.reused_count {
         return Err(ProjectionReceiptErrorV1::DigestMismatch);
     }
@@ -290,105 +243,11 @@ pub fn verify_batch_receipt(
     Ok(())
 }
 
-/// The single row verifier for expanded receipts and live deterministic
-/// replay. It assumes the immutable request has passed `validate_request`.
-/// Only one receipt and one request row need be live at a time.
-pub(crate) fn verify_receipt_rows<I>(
-    request: &ProjectionBatchRequestV1,
-    receipts: I,
-) -> Result<(), ProjectionReceiptErrorV1>
-where
-    I: Iterator + Clone,
-    I::Item: Borrow<CodeChunkProjectionReceiptV1>,
-{
-    let mut previous = None;
-    for row in receipts.clone() {
-        let receipt = row.borrow();
-        if previous
-            .as_ref()
-            .is_some_and(|prior| prior >= &receipt.chunk_id)
-        {
-            return Err(ProjectionReceiptErrorV1::NonCanonicalReceiptOrder);
-        }
-        previous = Some(receipt.chunk_id.clone());
-    }
-    let mut changes = ordered_changes(&request.changes);
-    for row in receipts {
-        let receipt = row.borrow();
-        if receipt.projection_key != request.target_projection_key {
-            return Err(ProjectionReceiptErrorV1::WrongProjectionKey);
-        }
-        if receipt.request_digest != request.request_digest
-            || receipt.prior_generation != request.changes.from_generation
-            || receipt.source_generation != request.changes.to_generation
-            || receipt.source_manifest_digest != request.changes.manifest_digest
-        {
-            return Err(ProjectionReceiptErrorV1::CrossGenerationReceipt(
-                receipt.chunk_id.clone(),
-            ));
-        }
-        let Some(change) = changes.next() else {
-            return Err(ProjectionReceiptErrorV1::ExtraChunkReceipt(
-                receipt.chunk_id.clone(),
-            ));
-        };
-        if receipt.chunk_id != change.chunk_id {
-            let belongs = request
-                .changes
-                .added_or_changed
-                .binary_search_by(|change| change.chunk_id.cmp(&receipt.chunk_id))
-                .is_ok()
-                || request
-                    .changes
-                    .deleted
-                    .binary_search_by(|change| change.chunk_id.cmp(&receipt.chunk_id))
-                    .is_ok();
-            return Err(if belongs {
-                ProjectionReceiptErrorV1::MissingChunkReceipt(change.chunk_id.clone())
-            } else {
-                ProjectionReceiptErrorV1::ExtraChunkReceipt(receipt.chunk_id.clone())
-            });
-        }
-        check_receipt(change, receipt)?;
-    }
-    if let Some(change) = changes.next() {
-        return Err(ProjectionReceiptErrorV1::MissingChunkReceipt(
-            change.chunk_id.clone(),
-        ));
-    }
-    Ok(())
-}
-
-fn check_receipt(
-    change: &ChangedCodeChunkV1,
-    receipt: &CodeChunkProjectionReceiptV1,
-) -> Result<(), ProjectionReceiptErrorV1> {
-    if receipt.prior_chunk_digest != change.prior_digest
-        || receipt.current_chunk_digest != change.current_digest
-        || receipt.operation != applied_operation(change)
-        || receipt.outcome == ProjectionOutcomeV1::Reused
-    {
-        return Err(ProjectionReceiptErrorV1::InconsistentOperation(
-            receipt.chunk_id.clone(),
-        ));
-    }
-    // Applied upserts require an output, but that output may legitimately
-    // differ from the source digest. Deletions and failed/skipped work have none.
-    let emits_output = receipt.operation != ProjectionOperationV1::Deleted
-        && receipt.outcome == ProjectionOutcomeV1::Applied;
-    if receipt.output_digest.is_some() != emits_output {
-        return Err(ProjectionReceiptErrorV1::InconsistentOperation(
-            receipt.chunk_id.clone(),
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use tracedecay_domain::{
-        ChangedCodeChunkV1, CodeGenerationId, ProjectionKeyV1, ProjectionKindV1,
+        ChangedCodeChunkSetV1, CodeGenerationId, ProjectionKeyV1, ProjectionKindV1,
         ProjectionReplayReasonV1,
     };
 

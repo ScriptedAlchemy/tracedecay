@@ -15,7 +15,19 @@ use crate::production::resolution_view::{ResolutionFileV1, SymbolNames, reserve_
 pub(crate) fn registry_for_snapshot(
     snapshot: &CodeSnapshotV1,
 ) -> Result<StaticLanguageRegistry, CodeIndexProductionErrorV1> {
-    let available = StaticLanguageRegistry::new();
+    compiled_snapshot_registry(snapshot)?.ok_or_else(|| {
+        CodeIndexProductionErrorV1::Contract(
+            "present snapshot language has no compiled descriptor".to_owned(),
+        )
+    })
+}
+
+// A prior snapshot may name a grammar absent from this build. That makes
+// the generation stale. Failure to construct the registry aborts the build.
+fn compiled_snapshot_registry(
+    snapshot: &CodeSnapshotV1,
+) -> Result<Option<StaticLanguageRegistry>, CodeIndexProductionErrorV1> {
+    let available = StaticLanguageRegistry::try_new()?;
     let mut languages = BTreeSet::new();
     for file in &snapshot.files {
         if file.disposition == SnapshotFileDispositionV1::Present {
@@ -32,15 +44,14 @@ pub(crate) fn registry_for_snapshot(
     }
     let mut descriptors = Vec::with_capacity(languages.len());
     for language in languages {
-        let descriptor = available.descriptor(&language).ok_or_else(|| {
-            CodeIndexProductionErrorV1::Contract(
-                "present snapshot language has no compiled descriptor".to_owned(),
-            )
-        })?;
+        let Some(descriptor) = available.descriptor(&language) else {
+            return Ok(None);
+        };
         descriptors.push(descriptor.clone());
     }
-    StaticLanguageRegistry::try_from_descriptors(descriptors)
-        .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))
+    let registry = StaticLanguageRegistry::try_from_descriptors(descriptors)
+        .map_err(LanguageRegistryError::from)?;
+    Ok(Some(registry))
 }
 
 /// Whether a generation's language pins match the currently compiled
@@ -48,9 +59,12 @@ pub(crate) fn registry_for_snapshot(
 pub fn generation_language_revisions_are_current(
     manifest: &CodeGenerationManifestV1,
     snapshot: &CodeSnapshotV1,
-) -> bool {
-    registry_for_snapshot(snapshot)
-        .is_ok_and(|registry| generation_language_revisions_match(manifest, &registry))
+) -> Result<bool, CodeIndexProductionErrorV1> {
+    let Some(registry) = compiled_snapshot_registry(snapshot)? else {
+        return Ok(false);
+    };
+    generation_language_revisions_match(manifest, &registry)
+        .map_err(CodeIndexProductionErrorV1::Capability)
 }
 
 pub(crate) fn captured_files(

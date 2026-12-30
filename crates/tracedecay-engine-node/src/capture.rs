@@ -1,24 +1,26 @@
+use std::mem::offset_of;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use napi::{JsString, Result};
 use tracedecay_code_index::chunks::content_digest;
-use tracedecay_code_index::extract::import_statements;
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
-use tracedecay_code_index::production::{CodeIndexCapturedFileV1, discover_declarations};
+use tracedecay_code_index::production::CodeIndexCapturedFileV1;
 use tracedecay_domain::{
-    CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest, FileOccurrenceId, RepositoryId,
-    SnapshotFileDispositionV1, SourceSpan, UtcMicros, WorktreeId, canonical_sha256,
+    CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest, FileOccurrenceId, LanguageId,
+    RepositoryId, SnapshotFileDispositionV1, SourceSpan, UtcMicros, WorktreeId, canonical_sha256,
     validate_code_logical_path,
 };
 
 use crate::generation::NotRead;
-use crate::{Control, blood, invalid_input, native_error, production_error};
+use crate::{Control, invalid_input, native_error};
 
 mod admission;
+mod discovery;
 mod roster;
 pub(crate) use admission::source_files;
+pub(crate) use discovery::{DiscoveryFile, discover};
 pub(crate) use roster::Roster;
 
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
@@ -46,87 +48,17 @@ enum SourceInput {
     Retained(ContentDigest),
 }
 
-#[napi_derive::napi(object, object_from_js = false)]
-pub struct DiscoveryFile {
-    pub path: String,
-    pub language: Option<String>,
-    pub names: Vec<String>,
-    pub partial: bool,
-}
-
 unsafe extern "C" {
-    fn td_discovery_limits(
-        lengths: *const u64,
-        lengths_len: usize,
-        counts: *mut u64,
-        counts_len: usize,
-        budget: u64,
-        overhead: u64,
-    ) -> u32;
+    fn td_enclosing_statement(statements: *const [u64; 2], len: usize, start: u64, end: u64)
+    -> u64;
 }
 
-pub(crate) fn discover(files: Vec<SourceFile>, control: &Control) -> Result<Vec<DiscoveryFile>> {
-    let inputs = files
-        .iter()
-        .filter_map(|file| match &file.input {
-            SourceInput::TooLarge => None,
-            SourceInput::Read(text) => Some(Ok((file.path.as_str(), text.as_str()))),
-            SourceInput::Retained(_) => {
-                Some(Err(invalid_input("discovery requires source bodies")))
-            }
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let discovered = discover_declarations(&inputs, control).map_err(production_error)?;
-    let lengths = discovered
-        .iter()
-        .filter_map(|result| result.as_ref())
-        .flat_map(|hints| hints.names.iter().map(|name| name.len() as u64))
-        .collect::<Vec<_>>();
-    let mut counts = discovered
-        .iter()
-        .map(|result| result.as_ref().map_or(0, |hints| hints.names.len() as u64))
-        .collect::<Vec<_>>();
-    // SAFETY: Lengths and counts are disjoint and live for the synchronous call.
-    let status = blood::checked(unsafe {
-        td_discovery_limits(
-            lengths.as_ptr(),
-            lengths.len(),
-            counts.as_mut_ptr(),
-            counts.len(),
-            MAX_SOURCE_BYTES as u64,
-            size_of::<String>() as u64,
-        )
-    })?;
-    if status != 1 {
-        return Err(native_error("invalid discovery name totals"));
-    }
-    let mut discovered = counts.into_iter().zip(discovered);
-    let mut rows = Vec::with_capacity(files.len());
-    for file in files {
-        control.checkpoint()?;
-        let mut row = DiscoveryFile {
-            path: file.path,
-            language: None,
-            names: Vec::new(),
-            partial: matches!(file.input, SourceInput::TooLarge),
-        };
-        if row.partial {
-            rows.push(row);
-            continue;
-        }
-        let (accepted, hints) = discovered
-            .next()
-            .ok_or_else(|| native_error("missing discovery result"))?;
-        if let Some(hints) = hints {
-            let accepted = accepted as usize;
-            row.language = Some(hints.language);
-            row.partial = hints.partial || accepted < hints.names.len();
-            row.names = hints.names.into_iter().take(accepted).collect();
-        }
-        rows.push(row);
-    }
-    Ok(rows)
-}
+// Blood reads each statement as two words, its start and then its end.
+const _: () = assert!(
+    size_of::<SourceSpan>() == 16
+        && offset_of!(SourceSpan, start_byte) == 0
+        && offset_of!(SourceSpan, end_byte) == 8
+);
 
 #[derive(Clone)]
 pub(crate) struct PreparedFile {
@@ -139,20 +71,19 @@ pub(crate) struct PreparedFile {
 }
 
 impl PreparedFile {
-    pub(crate) fn retained_source_bytes(&self) -> u64 {
-        self.captured
-            .as_ref()
-            .map_or(0, |file| file.source_bytes.len() as u64)
-            + std::mem::size_of_val(self.statements.as_ref()) as u64
-    }
-
     pub(crate) fn import_statement(&self, binding: SourceSpan) -> Option<SourceSpan> {
-        let index = self
-            .statements
-            .partition_point(|span| span.end_byte <= binding.start_byte);
-        self.statements.get(index).copied().filter(|span| {
-            span.start_byte <= binding.start_byte && binding.end_byte <= span.end_byte
-        })
+        // SAFETY: Blood borrows the spans, whose layout is checked above, only
+        // for this call. Zero means that no statement holds the binding.
+        let row = unsafe {
+            td_enclosing_statement(
+                self.statements.as_ptr().cast(),
+                self.statements.len(),
+                binding.start_byte,
+                binding.end_byte,
+            )
+        };
+        let index = usize::try_from(row).ok()?.checked_sub(1)?;
+        self.statements.get(index).copied()
     }
 }
 
@@ -217,73 +148,70 @@ pub(crate) fn capture(
     })
 }
 
-fn prepare(
-    path: &str,
+fn extension(path: &str) -> Option<&str> {
+    Path::new(path).extension()?.to_str()
+}
+
+fn registered_language(path: &str, registry: &StaticLanguageRegistry) -> Option<LanguageId> {
+    registry
+        .descriptor_for_extension(&extension(path)?.to_ascii_lowercase())
+        .map(|descriptor| descriptor.language.clone())
+}
+
+/// Record a source that Blood found no language for.
+fn unsupported(
+    path: String,
+    source: &str,
+    rank: u32,
+    repository: &RepositoryId,
+) -> Result<PreparedFile> {
+    let digest = content_digest(source.as_bytes());
+    let disposition = SnapshotFileDispositionV1::UnsupportedLanguage;
+    let occurrence = canonical_sha256(&(
+        "node.omitted-source.v1",
+        repository,
+        &path,
+        &digest,
+        disposition,
+    ))
+    .map_err(native_error)?;
+    Ok(PreparedFile {
+        file: CodeSnapshotFileV1 {
+            file_occurrence_id: FileOccurrenceId::new(occurrence.as_str()).map_err(native_error)?,
+            logical_path: path,
+            language: None,
+            content_digest: digest.clone(),
+            disposition,
+        },
+        rank,
+        statements: Arc::default(),
+        captured: None,
+        digest,
+        bytes: source.len(),
+    })
+}
+
+/// Record a source with the import statements parsed from it, if any. Digest
+/// reuse carries these offsets with the exact bytes, even when a different
+/// file changes resolution.
+fn present(
+    path: String,
     source: String,
     rank: u32,
     repository: &RepositoryId,
-    registry: &StaticLanguageRegistry,
-    not_read: &mut Vec<NotRead>,
-) -> Result<Option<PreparedFile>> {
+    language: LanguageId,
+    statements: Arc<[SourceSpan]>,
+) -> Result<PreparedFile> {
     let digest = content_digest(source.as_bytes());
     let bytes = source.len();
-    let extension = Path::new(path).extension().and_then(|ext| ext.to_str());
-    let descriptor =
-        extension.and_then(|ext| registry.descriptor_for_extension(&ext.to_ascii_lowercase()));
-    let (Some(extension), Some(descriptor)) = (extension, descriptor) else {
-        let disposition = SnapshotFileDispositionV1::UnsupportedLanguage;
-        let occurrence = canonical_sha256(&(
-            "node.omitted-source.v1",
-            repository,
-            path,
-            &digest,
-            disposition,
-        ))
-        .map_err(native_error)?;
-        return Ok(Some(PreparedFile {
-            file: CodeSnapshotFileV1 {
-                file_occurrence_id: FileOccurrenceId::new(occurrence.as_str())
-                    .map_err(native_error)?,
-                logical_path: path.to_owned(),
-                language: None,
-                content_digest: digest.clone(),
-                disposition,
-            },
-            rank,
-            statements: Arc::default(),
-            captured: None,
-            digest,
-            bytes,
-        }));
-    };
     let occurrence =
-        canonical_sha256(&("node.source.v2", repository, path, &digest)).map_err(native_error)?;
+        canonical_sha256(&("node.source.v2", repository, &path, &digest)).map_err(native_error)?;
     let file_occurrence_id = FileOccurrenceId::new(occurrence.as_str()).map_err(native_error)?;
-    // Parse only new files. Digest reuse carries these offsets with the exact
-    // bytes, even when a different file changes resolution.
-    let statements = if matches!(
-        descriptor.language.as_str(),
-        "typescript" | "tsx" | "javascript" | "python"
-    ) && source.contains("import")
-    {
-        match import_statements(&source, extension) {
-            Ok(spans) => spans.into(),
-            Err(reason) => {
-                not_read.push(NotRead {
-                    path: path.to_owned(),
-                    reason,
-                });
-                return Ok(None);
-            }
-        }
-    } else {
-        Arc::default()
-    };
-    Ok(Some(PreparedFile {
+    Ok(PreparedFile {
         file: CodeSnapshotFileV1 {
             file_occurrence_id: file_occurrence_id.clone(),
-            logical_path: path.to_owned(),
-            language: Some(descriptor.language.clone()),
+            logical_path: path,
+            language: Some(language),
             content_digest: digest.clone(),
             disposition: SnapshotFileDispositionV1::Present,
         },
@@ -295,5 +223,5 @@ fn prepare(
         }),
         digest,
         bytes,
-    }))
+    })
 }

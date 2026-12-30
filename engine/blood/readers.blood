@@ -3,7 +3,6 @@ namespace engine
 shareable extern service Reader {
     @indirect priv fn admit(callback: u64, context: u64) -> u32;
     @indirect priv fn run(callback: u64, context: u64, lane: u64, start: u64, end: u64) -> u32;
-    @indirect priv fn matches(callback: u64, line: [u8]) -> u32;
 }
 
 priv fn width(files: u64, available: u64, chunk: u64) -> u64
@@ -65,34 +64,6 @@ pub fn readers(files: u64, available: u64, context: u64,
     }
     checked[0] = std.num.min(files, next.load(.Relaxed))
     1
-}
-
-priv fn header(source: [u8], matches: ([u8]) -> u32) -> u32 {
-    let start: u64 = 0
-    for _ in 0..10 {
-        if start >= source.len() { break }
-        let end = start
-        while end < source.len() && source[end] != '\n' { end += 1 }
-        let limit = end
-        if end < source.len() && end > start && source[end - 1] == '\r' { limit -= 1 }
-        if limit - start > 1000 {
-            limit = start + 1000
-            while limit > start && source[limit] & 192 == 128 { limit -= 1 }
-        }
-        let status = matches(source[start..limit])
-        if status != 1 { return status }
-        start = end + 1
-    }
-    1
-}
-
-@export("td_header")
-pub fn generated(source: [u8], callback: u64) -> u32 {
-    provide { std.Unsafe } {
-        provide { Reader } {
-            header(source, { line => Reader.matches(callback, line) })
-        }
-    }
 }
 
 test "small checkouts need one reader and wide ones stay bounded" {

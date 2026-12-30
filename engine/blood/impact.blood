@@ -30,10 +30,27 @@ test "impact selection covers both named states and boundary counts" {
     }
 }
 
+// A one-based symbol slot with its display key. The name stays in the host.
+@derive(Copy)
+priv struct DisplayRow {
+    slot: u64
+    file: u32
+    address: u64
+    length: u64
+    line: u64
+}
+
+priv fn unlabeled(slot: u64) -> DisplayRow {
+    DisplayRow { slot, file: 0, address: 0, length: 0, line: 0 }
+}
+
 // Keep the first distinct display keys. The stream is never truncated, since
 // a later row can displace the current largest key. Duplicate edges at the
-// exact limit do not imply missing evidence.
-priv fn display_rows(mut rows: [u64], next: () -> u64, order: (u64, u64) -> u32) -> u64
+// exact limit do not imply missing evidence. Each streamed row loads its key
+// once and keeps it while listed, so comparisons never return to the host.
+// Loading slot zero refuses the stream.
+priv fn display_rows(mut rows: [DisplayRow], next: () -> u64, load: u64 -> DisplayRow,
+                     order: (DisplayRow, DisplayRow) -> u32) -> u64
 requires rows.len() > 0 && rows.len() < std.u64.MAX - 1
 ensures { count => count == std.u64.MAX || count <= rows.len() + 1 }
 {
@@ -43,12 +60,14 @@ ensures { count => count == std.u64.MAX || count <= rows.len() + 1 }
         let id = next()
         if id == std.u64.MAX { return std.u64.MAX }
         if id == 0 { break }
+        let row = load(id)
+        if row.slot == 0 { return std.u64.MAX }
         let lo = 0u64
         let hi = count
         let duplicate = false
         while lo < hi {
             let mid = lo + (hi - lo) / 2
-            match order(id, rows[mid]) {
+            match order(row, rows[mid]) {
                 1 => hi = mid,
                 2 => {
                     duplicate = true
@@ -67,7 +86,7 @@ ensures { count => count == std.u64.MAX || count <= rows.len() + 1 }
             rows[pos] = rows[pos - 1]
             pos -= 1
         }
-        rows[lo] = id
+        rows[lo] = row
     }
     if overflow { count + 1 } else { count }
 }
@@ -84,17 +103,23 @@ test "impact rows match direct membership over every four-row stream of three ke
             digits /= 3
         }
         let cursor = 0u64
-        let rows = [0u64; 2]
+        let rows = [unlabeled(0); 2]
+        let loads = 0u64
         let count = display_rows(mut rows, { =>
             if cursor == 4 { 0 } else {
                 cursor += 1
                 values[cursor - 1]
             }
-        }, { a, b => if a < b { 1 } else if a == b { 2 } else { 3 } })
+        }, { slot =>
+            loads += 1
+            unlabeled(slot)
+        }, { a, b => if a.slot < b.slot { 1 } else if a.slot == b.slot { 2 } else { 3 } })
+        // Every streamed row loads once, however many comparisons it takes.
+        assert loads == 4
         let expected = 0u64
         for id in 1..4 {
             if present[id] {
-                if expected < 2 { assert rows[expected] == id }
+                if expected < 2 { assert rows[expected].slot == id }
                 expected += 1
             }
         }

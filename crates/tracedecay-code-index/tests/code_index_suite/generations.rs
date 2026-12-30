@@ -56,7 +56,7 @@ fn planner() -> GenerationPlanner<StaticLanguageRegistry> {
     GenerationPlanner::new(
         id::<tracedecay_domain::ProjectId>("project.incremental"),
         id::<RepositoryId>("repository.incremental"),
-        StaticLanguageRegistry::new(),
+        StaticLanguageRegistry::try_new().unwrap(),
         id::<ChunkerRevision>("chunker.v1"),
     )
 }
@@ -88,7 +88,7 @@ fn immutable_generation_seals_are_deterministic_and_parent_bound() {
 
 #[test]
 fn retained_call_graph_revisions_reextract_unchanged_sources() {
-    let current_registry = StaticLanguageRegistry::new();
+    let current_registry = StaticLanguageRegistry::try_new().unwrap();
     let previous_revisions = [
         ("rust", 19),
         ("typescript", 14),

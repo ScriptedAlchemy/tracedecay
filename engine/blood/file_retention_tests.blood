@@ -8,8 +8,7 @@ priv fn retention_caller() -> FileSymbol {
 
 priv fn retention_call(name: str, path: u32) -> FileRef {
     FileRef { node: "caller", name: name.clone(), kind: REFERENCE_CALL, line: 4, column: 6,
-              arguments: 0, path, blocked: false, project_blocked: false, member: false,
-              computed: 0, elided: false }
+              arguments: 0, path }
 }
 
 test "a dotted sibling suppresses only the final name at that caller and position" {
@@ -28,14 +27,12 @@ test "a dotted sibling suppresses only the final name at that caller and positio
 
 test "computed calls retain the final UTF-8 token unless receiver text was elided" {
     let empty = Set.new<str>()
-    let call = retention_call("make().é", 5)
-    call.computed = 2
+    let call = retention_call("make().é", file_path_kind("view.tsx"))
     let .Some(token) = file_retain(call, 7, 3, retention_caller(), .Some(ModuleSpan { start: 10, end: 19 }),
                                    true, empty, empty) else { assert false; return }
     assert token.input == 7 && token.caller == 3 && token.target == std.u64.MAX && token.ambiguous
     assert token.start == 17 && token.end == 19 && token.member == 2
     call.name = "….é"
-    call.elided = true
     let .Some(elided) = file_retain(call, 7, 3, retention_caller(), .Some(ModuleSpan { start: 10, end: 16 }),
                                     false, empty, empty) else { assert false; return }
     assert elided.start == 2 && elided.end == 60 && elided.member == 2 && !elided.ambiguous
@@ -45,36 +42,46 @@ test "computed calls retain the final UTF-8 token unless receiver text was elide
 
 test "declared Rust roots relax owner blocking only for project paths" {
     let roots = Set.new<str>()
-    let call = retention_call("model::Vec::new", 1)
-    call.blocked = true
+    let call = retention_call("model::Vec::new", file_path_kind("lib.rs"))
     assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_none()
     roots.insert("model")
     assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_some()
     call.name = "crate::Vec::new"
     assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_some()
     call.name = "crate::Self::new"
-    call.project_blocked = true
     assert file_retain(call, 0, 0, retention_caller(), .None, false, roots, roots).is_none()
 }
 
 test "explicit imports rescue bare names but cannot turn a dotted use into a call" {
     let names = Set.new<str>()
-    let call = retention_call("parse", 5)
-    call.blocked = true
-    call.project_blocked = true
+    let call = retention_call("parse", file_path_kind("page.astro"))
     assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
     names.insert("parse")
     assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_some()
-    call.path = 3
+    call.path = file_path_kind("module.py")
     assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_some()
-    call.path = 2
+    call.path = file_path_kind("page.swift")
     assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
-    call.path = 5
+    call.path = file_path_kind("component.svelte")
     call.name = "parse.run"
-    call.member = true
-    call.blocked = false
-    call.project_blocked = false
     assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_some()
     call.kind = 1
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
+}
+
+test "TypeScript keeps Unicode paths intact and rejects invalid computed member names" {
+    let names = Set.new<str>()
+    let call = retention_call("é._item.值2", file_path_kind("view.d.ts"))
+    let site = ModuleSpan { start: 1, end: 14 }
+    let .Some(path) = file_retain(call, 0, 0, retention_caller(), .Some(site), false, names, names)
+        else { assert false; return }
+    assert path.member == 0 && path.start == site.start && path.end == site.end
+    call.name = "item?.值2"
+    let .Some(token) = file_retain(call, 0, 0, retention_caller(), .Some(site), false, names, names)
+        else { assert false; return }
+    assert token.member == 4 && token.start == 10 && token.end == 14
+    call.name = "item.2bad"
+    assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
+    call.name = "item."
     assert file_retain(call, 0, 0, retention_caller(), .None, false, names, names).is_none()
 }

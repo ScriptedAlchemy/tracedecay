@@ -283,14 +283,17 @@ fn retained_worker_artifact(
     pool: &SharedPhysicalCodeArtifactPoolV1,
 ) -> (ManifestDigest, Arc<FileGenerationArtifactsV1>) {
     let config = worker_config();
-    let intake = SnapshotCodeIntake::new(StaticLanguageRegistry::new(), request.sealed_at);
+    let intake = SnapshotCodeIntake::new(
+        StaticLanguageRegistry::try_new().unwrap(),
+        request.sealed_at,
+    );
     let capability = intake
         .admit(request.snapshot.clone())
         .expect("artifact intake");
     let planner = GenerationPlanner::new(
         config.project_id.clone(),
         config.repository.clone(),
-        StaticLanguageRegistry::new(),
+        StaticLanguageRegistry::try_new().unwrap(),
         config.chunker_revision.clone(),
     );
     let manifest = planner
@@ -470,6 +473,27 @@ fn held_physical_artifacts_rebind_without_pinning_the_corpus() {
 }
 
 #[test]
+fn language_reuse_distinguishes_a_missing_grammar_from_invalid_snapshot_metadata() {
+    let owner = CodeIndexProductionOwnerV1::new(worker_config()).unwrap();
+    let request = worker_request_with_source("file.worker.language", 1_100_000, b"fn main() {}");
+    let generation = owner
+        .build(request, None, &UninterruptibleCodeIndexControlV1)
+        .unwrap();
+    let manifest = generation.manifest();
+    let mut snapshot = generation.snapshot().clone();
+    assert!(generation_language_revisions_are_current(manifest, &snapshot).unwrap());
+
+    snapshot.files[0].language = Some(worker_id("unavailable"));
+    assert!(!generation_language_revisions_are_current(manifest, &snapshot).unwrap());
+
+    snapshot.files[0].language = None;
+    assert!(matches!(
+        generation_language_revisions_are_current(manifest, &snapshot),
+        Err(CodeIndexProductionErrorV1::Contract(_))
+    ));
+}
+
+#[test]
 fn physical_artifact_reuse_rejects_a_stale_extractor_revision() {
     let source = b"mod inner { pub fn value() {} }\npub use inner::*;\n";
     let pool = SharedPhysicalCodeArtifactPoolV1::default();
@@ -496,7 +520,7 @@ fn physical_artifact_reuse_rejects_a_stale_extractor_revision() {
         .language
         .as_ref()
         .expect("Rust language");
-    let registry = StaticLanguageRegistry::new();
+    let registry = StaticLanguageRegistry::try_new().unwrap();
     let descriptor = registry
         .descriptor(language)
         .expect("compiled Rust descriptor");

@@ -9,9 +9,20 @@ pub struct SourceInput {
     ranked: bool
 }
 
+// The language name and text of one new file. The host keeps both in place
+// until it materializes that file.
+@derive(Copy)
+priv struct LentSource {
+    language: u64
+    language_length: u64
+    source: u64
+    source_length: u64
+}
+
 extern service CaptureProvider {
     @indirect priv fn check(callback: u64, context: u64) -> u32;
     @indirect priv fn compare(callback: u64, context: u64, field: u32, file: u64, prior: u64) -> u32;
+    @indirect priv fn describe(callback: u64, context: u64, file: u64, mut lent: [u64]) -> u32;
     @indirect priv fn materialize(callback: u64, context: u64, kind: u32, file: u64, prior: u64, rank: u32) -> u32;
     @indirect priv fn commit(callback: u64, context: u64, identical: bool) -> u32;
 }
@@ -31,6 +42,29 @@ priv const FIELD_AFTER: u32 = 3
 priv const SOURCE_READY: u32 = 1
 priv const SOURCE_UNREAD: u32 = 2
 
+priv const LANGUAGE_UNKNOWN: u32 = 1
+priv const LANGUAGE_KNOWN: u32 = 2
+
+priv fn lent_text(address: u64, length: u64, text: str) -> bool needs { std.Unsafe } {
+    length == text.len() && same_tail(address, text)
+}
+
+// Only these languages show whole import statements. A source without the word
+// has none, so it is not parsed here.
+priv fn holds_imports(lent: LentSource) -> bool needs { std.Unsafe } {
+    let LentSource { language, language_length, source, source_length } = lent
+    if !lent_text(language, language_length, "typescript") && !lent_text(language, language_length, "tsx") &&
+       !lent_text(language, language_length, "javascript") && !lent_text(language, language_length, "python") {
+        return false
+    }
+    if source_length < 6 { return false }
+    let bytes = std.ffi.Ptr.from_raw<u8>(source)
+    for at in 0..(source_length - 5) {
+        if bytes.read_at(at) == 'i' && same_tail(source + at, "import") { return true }
+    }
+    false
+}
+
 @derive(Copy, Eq)
 priv enum CaptureResult { Complete, Refused, Stale, Empty }
 
@@ -38,11 +72,13 @@ priv enum CaptureResult { Complete, Refused, Stale, Empty }
 // that and 0 on refusal. The roster remains the authority for that count.
 priv fn capture_sources(inputs: [SourceInput], prior: u64, check: () -> bool,
                         compare: (u32, u64, u64) -> u32,
+                        describe: (u64, mut [u64]) -> u32, imports: LentSource -> bool,
                         materialize: (u32, u64, u64, u32) -> u32,
                         commit: bool -> u32) -> CaptureResult {
     let cursor = 0u64
     let unread = false
     let readable = false
+    let lent = [0u64; 4]
     for file in 0..inputs.len() {
         if !check() { return .Refused }
         let input = inputs[file]
@@ -62,8 +98,22 @@ priv fn capture_sources(inputs: [SourceInput], prior: u64, check: () -> bool,
             if digest == FIELD_BEFORE { return .Stale }
             if digest != FIELD_EQUAL { return .Refused }
         }
-        let status = materialize(input.kind, file, cursor, rank)
-        if status == SOURCE_UNREAD && input.kind != SOURCE_RETAINED {
+        let kind = input.kind
+        if kind == SOURCE_NEW {
+            let language = describe(file, mut lent)
+            if language == LANGUAGE_UNKNOWN {
+                kind = SOURCE_UNSUPPORTED
+            } else if language == LANGUAGE_KNOWN {
+                let text = LentSource {
+                    language: lent[0], language_length: lent[1], source: lent[2], source_length: lent[3],
+                }
+                if imports(text) { kind = SOURCE_IMPORTS }
+            } else {
+                return .Refused
+            }
+        }
+        let status = materialize(kind, file, cursor, rank)
+        if status == SOURCE_UNREAD && (kind == SOURCE_OVERSIZED || kind == SOURCE_IMPORTS) {
             unread = true
             continue
         }
@@ -85,13 +135,15 @@ priv fn capture_sources(inputs: [SourceInput], prior: u64, check: () -> bool,
 
 @export("td_capture_sources")
 pub fn source_capture(inputs: [SourceInput], prior: u64, context: u64, check: u64,
-                      compare: u64, materialize: u64, commit: u64) -> u32 {
+                      compare: u64, describe: u64, materialize: u64, commit: u64) -> u32 {
     if context == 0 || inputs.len() > SOURCE_FILES { return 0 }
     provide { std.Unsafe } {
         provide { CaptureProvider } {
             let result = capture_sources(inputs, prior,
                 { => CaptureProvider.check(check, context) == 1 },
                 { field, file, at => CaptureProvider.compare(compare, context, field, file, at) },
+                { file, mut lent => CaptureProvider.describe(describe, context, file, mut lent) },
+                { lent => holds_imports(lent) },
                 { kind, file, at, rank => CaptureProvider.materialize(materialize, context, kind, file, at, rank) },
                 { identical => CaptureProvider.commit(commit, context, identical) })
             match result {
@@ -102,4 +154,13 @@ pub fn source_capture(inputs: [SourceInput], prior: u64, context: u64, check: u6
             }
         }
     }
+}
+
+// Statements are disjoint and in source order. The result is one past the
+// statement that holds the whole binding, or zero.
+@export("td_enclosing_statement")
+pub fn enclosing_statement(statements: [ModuleSpan], start: u64, end: u64) -> u64 {
+    let at = std.slice.partition_point(statements, { row => row.end <= start })
+    if at == statements.len() || statements[at].start > start || end > statements[at].end { return 0 }
+    at + 1
 }

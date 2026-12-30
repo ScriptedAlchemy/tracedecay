@@ -6,6 +6,7 @@ use super::execution::{Host, SelectionHost};
 use super::{GenerationIndex, LineRange, Query, Selection, Selector};
 use crate::Control;
 use crate::capture::Roster;
+use crate::declarations::Anchor;
 use crate::{blood, native_error};
 
 #[repr(C)]
@@ -55,7 +56,15 @@ struct Availability {
 
 unsafe extern "C" {
     fn td_valid_query(shape: &QueryShape, ranges: *const LineRange, count: usize) -> bool;
-    fn td_select(operation: u32, files: &Availability, host: &SelectionHost) -> u32;
+    fn td_select(
+        operation: u32,
+        files: &Availability,
+        host: &SelectionHost,
+        slots: *const u64,
+        slot_count: usize,
+        anchors: *const Anchor,
+        anchor_count: usize,
+    ) -> u32;
 }
 
 impl Query {
@@ -100,10 +109,22 @@ impl GenerationIndex {
             limited: self.tests.limited(),
         };
         let mut result = Selection::empty(self.summary.clone(), query.operation);
+        let (_, _, anchors) = self.graph_inputs();
+        let slots = self.reference_slots();
         let mut host = Host::new(self, prepared, query, control, &mut result);
         // SAFETY: Blood borrows this host only for synchronous, serial callbacks.
-        let status =
-            host.invoke(|host| unsafe { td_select(query.operation as u32, &files, host) })?;
+        // The slots and anchors belong to the immutable generation.
+        let status = host.invoke(|host| unsafe {
+            td_select(
+                query.operation as u32,
+                &files,
+                host,
+                slots.as_ptr(),
+                slots.len(),
+                anchors.as_ptr(),
+                anchors.len(),
+            )
+        })?;
         result.state = match status {
             1 => "unavailable",
             2 => "not-required",

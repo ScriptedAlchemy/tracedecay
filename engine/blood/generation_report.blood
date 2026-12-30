@@ -15,18 +15,64 @@ priv fn copy_report_span(span: ReportText) -> Vec<u8> needs { std.Unsafe } {
     bytes
 }
 
-@export("td_store_report")
-pub fn store_report(
-    id: [u8],
-    provider: [u8],
-    counts: [ReportCounts],
-    omissions: [ReportOmission],
-) -> u64 {
-    if counts.len() != 1 || id.len() == 0 || provider.len() == 0 { return 0 }
-    for i in 0..omissions.len() {
-        let omission = omissions[i]
-        if !valid_report_span(omission.path) || !valid_report_span(omission.reason) { return 0 }
+priv const FILE_OMITTED: u32 = 1
+priv const FILE_UNSUPPORTED: u32 = 2
+priv const FILE_COMPLETE: u32 = 3
+priv const FILE_PARTIAL: u32 = 4
+
+priv struct Census {
+    counts: ReportCounts
+    omitted: Vec<u64>
+    partial: Vec<u64>
+}
+
+// Every listed file has exactly one row. Omissions keep the order of the rows.
+// Partial files sort by path, because extraction order depends on the
+// repository identity and differs between hosts.
+priv fn take_census(rows: [ReportRow], abstentions: u32, limited: bool,
+                    order: (u64, u64) -> Ordering) -> Option<Census> {
+    if rows.len() > std.u32.MAX.to_u64() { return .None }
+    let indexed = 0u32
+    let unsupported = 0u32
+    let omitted = Vec.new<u64>()
+    let partial = Vec.new<u64>()
+    for i in 0..rows.len() {
+        let outcome = rows[i].outcome
+        if outcome == FILE_OMITTED {
+            omitted.push(i)
+        } else if outcome == FILE_UNSUPPORTED {
+            unsupported += 1
+        } else if outcome == FILE_COMPLETE {
+            indexed += 1
+        } else if outcome == FILE_PARTIAL {
+            indexed += 1
+            partial.push(i)
+        } else {
+            return .None
+        }
     }
+    partial.sort_by { a, b => order(a, b) }
+    let counts = ReportCounts {
+        listed: rows.len().to_u32(), indexed, partial: partial.len().to_u32(),
+        unsupported, abstentions, limited,
+    }
+    .Some(Census { counts, omitted: move omitted, partial: move partial })
+}
+
+priv fn row_path(row: ReportRow, input: u64) -> SourcePath {
+    SourcePath { address: row.path.address, length: row.path.length, input }
+}
+
+// Copy everything the report keeps, so it holds no pointer into the host.
+priv fn collect_report(id: [u8], provider: [u8], abstentions: u32, limited: bool,
+                       rows: [ReportRow]) -> Option<GenerationReport> needs { std.Unsafe } {
+    if provider.len() == 0 { return .None }
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if !valid_report_span(row.path) || !valid_report_span(row.reason) { return .None }
+    }
+    let .Some(census) = take_census(rows, abstentions, limited,
+        { a, b => path_order(row_path(rows[a], a), row_path(rows[b], b)) }) else { return .None }
 
     let stored_id = Vec.new<u8>()
     for i in 0..id.len() {
@@ -36,29 +82,45 @@ pub fn store_report(
     for i in 0..provider.len() {
         stored_provider.push(provider[i])
     }
-
     let paths = Vec.new<Vec<u8>>()
     let reasons = Vec.new<Vec<u8>>()
-    provide { std.Unsafe } {
-        for i in 0..omissions.len() {
-            let omission = omissions[i]
-            let path = copy_report_span(omission.path)
-            let reason = copy_report_span(omission.reason)
-            paths.push(move path)
-            reasons.push(move reason)
-        }
+    for i in census.omitted {
+        let path = copy_report_span(rows[i].path)
+        let reason = copy_report_span(rows[i].reason)
+        paths.push(move path)
+        reasons.push(move reason)
     }
+    let partial = Vec.new<Vec<u8>>()
+    for i in census.partial {
+        let path = copy_report_span(rows[i].path)
+        partial.push(move path)
+    }
+    .Some(GenerationReport {
+        counts: census.counts,
+        id: move stored_id,
+        provider: move stored_provider,
+        paths: move paths,
+        reasons: move reasons,
+        partial: move partial,
+    })
+}
 
-    let report = GenerationReport {
-        counts: counts[0],
-        id: stored_id,
-        provider: stored_provider,
-        paths: paths,
-        reasons: reasons,
-    }
-    match std.hot.try_box_new_shared<GenerationReport>(move report) {
-        .Ok(handle) => handle,
-        .Err(_) => 0,
+// Only a generation has a stored report, and it must name that generation.
+@export("td_store_report")
+pub fn store_report(
+    id: [u8],
+    provider: [u8],
+    abstentions: u32,
+    limited: bool,
+    rows: [ReportRow],
+) -> u64 {
+    if id.len() == 0 { return 0 }
+    provide { std.Unsafe } {
+        let .Some(report) = collect_report(id, provider, abstentions, limited, rows) else { return 0 }
+        match std.hot.try_box_new_shared<GenerationReport>(move report) {
+            .Ok(handle) => handle,
+            .Err(_) => 0,
+        }
     }
 }
 

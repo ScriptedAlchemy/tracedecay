@@ -160,12 +160,59 @@ priv struct ItemSink {
     package_json: bool
 }
 
-extern service ItemOutput {
-    @indirect priv fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32;
-    @indirect priv fn properties(callback: u64, codepoint: u32) -> u32;
-    @indirect priv fn send(callback: u64, context: u64, kind: u32, flags: u32, detail: u32, sites: [TSNode],
-                           name: [u8], signature: [u8], doc: [u8], suffix: [u8], metrics: [u32]) -> u32;
-    priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";
+// Visitors describe what they found through this service. The layer holds the
+// document's graph between their events.
+priv service ItemOutput {
+    priv fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32;
+    priv fn properties(callback: u64, codepoint: u32) -> u32;
+    priv fn send(callback: u64, context: u64, kind: u32, flags: u32, detail: u32, sites: [TSNode],
+                 name: [u8], signature: str, doc: str, suffix: str, metrics: [u32]) -> u32;
+    priv fn reset(cursor: u64, move node: TSNode);
+    priv fn finish(complete: bool) -> u32;
+}
+
+priv layer ItemOutput.Graph(source: [u8], move state: Shared<Mutex<ItemGraph>>): ItemOutput
+needs { ItemHost, SyntaxWalkTree } {
+    fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32 {
+        if result.len() != 1 { return 0 }
+        let status = ItemHost.parse(callback, context, sites, mut result)
+        if status != 1 { return status }
+        let tree = result[0].tree
+        state.with_mutex<ItemGraph, u32> { mut g =>
+            let _ = g.embedded.insert(tree)
+            1
+        }
+    }
+
+    fn properties(callback: u64, codepoint: u32) -> u32 {
+        ItemHost.properties(callback, codepoint)
+    }
+
+    fn reset(cursor: u64, move node: TSNode) {
+        ItemHost.reset(cursor, move node)
+    }
+
+    fn send(callback: u64, context: u64, kind: u32, flags: u32, detail: u32, sites: [TSNode],
+            name: [u8], signature: str, doc: str, suffix: str, metrics: [u32]) -> u32 {
+        if sites.len() == 0 {
+            return state.with_mutex<ItemGraph, u32> { mut g =>
+                if g.fault == 0 { g.fault = FAULT_SITE }
+                0
+            }
+        }
+        let span = if sites.len() > 1 { sites[1] } else { sites[0] }
+        let event = ItemEvent { callback, context, kind, flags, detail, count: sites.len(), site: sites[0], span }
+        state.with_mutex<ItemGraph, u32> { mut g =>
+            item_accept(mut g, event, source, name, signature, doc, suffix, metrics)
+        }
+    }
+
+    fn finish(complete: bool) -> u32 {
+        state.with_mutex<ItemGraph, u32> { mut g =>
+            if g.fault == 0 && complete && g.scopes.len() != 1 { g.fault = FAULT_UNCLOSED_SCOPE }
+            g.fault
+        }
+    }
 }
 
 priv fn item_selected(start: u64, end: u64, ranges: [u64]) -> bool {
@@ -337,24 +384,28 @@ pub fn td_extract_document(document: u64, cursor: u64, dialect: u32, source: [u8
                            budget: u64, context: u64, properties: u64, parse: u64, emit: u64, full: u32,
                            ranges: [u64], mut metrics: [u64]) -> u32 {
     if document == 0 || cursor == 0 || document == cursor || context == 0 ||
-       properties == 0 || parse == 0 || emit == 0 || full > 1 || ranges.len() % 2 != 0 || metrics.len() != 3 { return 0 }
-    metrics[0] = 0
-    metrics[1] = 0
-    metrics[2] = 0
+       properties == 0 || parse == 0 || emit == 0 || full > 1 || ranges.len() % 2 != 0 || metrics.len() != 4 { return 0 }
+    for i in 0..metrics.len() { metrics[i] = 0 }
+    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
     provide { std.Unsafe } {
-        provide { SyntaxWalkTree, ItemOutput } {
-            let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
-            let package_json = dialect == 35 && std.bytes.ends_with(path, "package.json")
-            let s = ItemSink { cursor, context, emit, parse, budget, dialect, flake, package_json }
-            // Scopes, pending declarations and ordered schema evidence can span root siblings.
-            let reset = match dialect {
-                31 | 32 | 33 | 38 | 39 | 40 | 41 | 42 | 43 | 44 => full == 0,
-                _ => false,
+        provide { SyntaxWalkTree } {
+            let tree = SyntaxWalkTree.current_node(document).tree
+            let graph = Shared.new_mutex<ItemGraph>(item_graph(file, dialect, tree))
+            provide { ItemHost, ItemOutput.Graph(source, move graph) } {
+                let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
+                let package_json = dialect == 35 && std.bytes.ends_with(path, "package.json")
+                let s = ItemSink { cursor, context, emit, parse, budget, dialect, flake, package_json }
+                // Scopes, pending declarations and ordered schema evidence can span root siblings.
+                let reset = match dialect {
+                    31 | 32 | 33 | 38 | 39 | 40 | 41 | 42 | 43 | 44 => full == 0,
+                    _ => false,
+                }
+                // Reset remains authoritative even if a full walk rejects a stale tree.
+                let ok = item_document(s, document, source, path, properties, full == 1 || reset, ranges, mut metrics)
+                metrics[3] = ItemOutput.finish(ok).to_u64()
+                let status: u32 = if ok { 1 } else { 0 }
+                if reset { status | 2 } else { status }
             }
-            // Reset remains authoritative even if a full walk rejects a stale tree.
-            let ok = item_document(s, document, source, path, properties, full == 1 || reset, ranges, mut metrics)
-            let status: u32 = if ok { 1 } else { 0 }
-            if reset { status | 2 } else { status }
         }
     }
 }

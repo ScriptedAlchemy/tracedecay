@@ -1,0 +1,160 @@
+namespace engine
+
+// A view holds one pin for each listed file, or zero for a file without words.
+// The host keeps the pinned blocks alive while a query reads them.
+@repr(C) @derive(Copy)
+priv struct WordBlock {
+    address: u64
+    count: u64
+}
+
+shareable extern service WordAnswers {
+    @indirect priv fn held(callback: u64, context: u64, files: [u32], evidence: [u8]) -> u32;
+}
+
+priv const BAD_QUERY: u32 = 0xffffffff
+
+priv fn rank_pin(pin: u64, marks: [WordMark], count: u64, filter_only: bool) -> Option<WordRank>
+needs { std.Unsafe }
+{
+    let block = std.ffi.Ptr.from_raw<WordBlock>(pin).read()
+    let words = std.ffi.Ptr.from_raw<u32>(block.address)
+    rank_words(block.count, { i => words.read_at(i) }, marks, count, filter_only)
+}
+
+// Files with a word that fits, and how well. Answers how many there are.
+@export("td_word_rank")
+pub fn rank_files(pins: [u64], marks: [WordMark], count: u64, mut files: [u32], mut scores: [u8],
+                  mut declared: [u8], mut every: [u8]) -> u32 {
+    if pins.len() >= BAD_QUERY.to_u64() || files.len() != pins.len() || scores.len() != pins.len() ||
+       declared.len() != pins.len() || every.len() != pins.len() { return BAD_QUERY }
+    let found = 0u64
+    provide { std.Unsafe } {
+        for i in 0..pins.len() {
+            if pins[i] == 0 { continue }
+            let .Some(hit) = rank_pin(pins[i], marks, count, false) else { return BAD_QUERY }
+            if hit.best == 0 { continue }
+            files[found] = i.to_u32()
+            scores[found] = hit.best
+            declared[found] = hit.declared
+            every[found] = hit.every
+            found += 1
+        }
+    }
+    found.to_u32()
+}
+
+// Files whose words hold each of the first eight parts.
+@export("td_word_parts")
+pub fn files_with_parts(pins: [u64], marks: [WordMark], count: u64, mut files: [u32]) -> u32 {
+    if pins.len() >= BAD_QUERY.to_u64() || files.len() != pins.len() { return BAD_QUERY }
+    let found = 0u64
+    provide { std.Unsafe } {
+        for i in 0..pins.len() {
+            if pins[i] == 0 { continue }
+            let .Some(hit) = rank_pin(pins[i], marks, count, true) else { return BAD_QUERY }
+            if hit.every == 0 { continue }
+            files[found] = i.to_u32()
+            found += 1
+        }
+    }
+    found.to_u32()
+}
+
+priv struct WordHolders {
+    files: Vec<u32>
+    evidence: Vec<u8>
+}
+
+priv fn no_holders() -> WordHolders {
+    WordHolders { files: Vec.new(), evidence: Vec.new() }
+}
+
+// Looks up each known id once per file, however often it was asked for, and
+// then answers in the order of `ids`. An id without room is held nowhere.
+priv fn hold_words(files: u64, ids: [u32], evidence: (u64, u32) -> u8, answer: (WordHolders) -> bool) -> bool {
+    let places = Map.new<u32, u64>()
+    let wanted = Vec.new<u32>()
+    // The first row answers for every id without room.
+    let found = Vec.new<WordHolders>()
+    found.push(no_holders())
+    for id in ids {
+        if id.to_u64() >= ID_LIMIT || places.contains(id) { continue }
+        wanted.push(id)
+        places.insert(id, wanted.len())
+        found.push(no_holders())
+    }
+    if !wanted.is_empty() {
+        for file in 0..files {
+            for i in 0..wanted.len() {
+                let hit = evidence(file, wanted[i])
+                if hit == 8 { continue }
+                found[i + 1].files.push(file.to_u32())
+                found[i + 1].evidence.push(hit)
+            }
+        }
+    }
+    for id in ids {
+        let at = places.lookup(id) ?? 0
+        if !answer(found[at]) { return false }
+    }
+    true
+}
+
+// Answers once for each id, in order.
+@export("td_word_holders")
+pub fn word_holders(pins: [u64], ids: [u32], context: u64, callback: u64) -> u32 {
+    if pins.len() >= BAD_QUERY.to_u64() || callback == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { WordAnswers } {
+            let answered = hold_words(pins.len(), ids, { file, id =>
+                if pins[file] == 0 { 8 } else {
+                    let block = std.ffi.Ptr.from_raw<WordBlock>(pins[file]).read()
+                    let words = std.ffi.Ptr.from_raw<u32>(block.address)
+                    word_evidence(block.count, { i => words.read_at(i) }, id)
+                }
+            }, { row => WordAnswers.held(callback, context, row.files, row.evidence) == 1 })
+            if answered { 1 } else { 0 }
+        }
+    }
+}
+
+test "holders look up each known word once per file and answer in request order" {
+    let missing = ID_LIMIT.to_u32()
+    let looked = 0u64
+    let files = Vec.new<u64>()
+    let evidence = Vec.new<u64>()
+    assert hold_words(3, [missing, 5u32, missing, 6, 5, missing], { file, id =>
+        looked += 1
+        if id == 5 && file != 1 { file.to_u8() } else if id == 6 && file == 1 { 4 } else { 8 }
+    }, { row =>
+        let held = 0u64
+        let seen = 0u64
+        for i in 0..row.files.len() {
+            held = held * 10 + row.files[i].to_u64() + 1
+            seen = seen * 10 + row.evidence[i].to_u64() + 1
+        }
+        files.push(held)
+        evidence.push(seen)
+        true
+    })
+    // Two known words in three files, whatever else was asked for.
+    assert looked == 6
+    assert files.len() == 6 && files[0] == 0 && files[1] == 13 && files[2] == 0
+    assert files[3] == 2 && files[4] == 13 && files[5] == 0
+    assert evidence[1] == 13 && evidence[3] == 5 && evidence[4] == 13
+}
+
+test "missing words read no file, and a refused answer ends the reply" {
+    let missing = ID_LIMIT.to_u32()
+    let looked = 0u64
+    let answers = 0u64
+    let done = hold_words(3, [missing, missing, missing], { _file, _id =>
+        looked += 1
+        0
+    }, { _row =>
+        answers += 1
+        answers < 2
+    })
+    assert !done && looked == 0 && answers == 2
+}

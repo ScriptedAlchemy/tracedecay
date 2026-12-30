@@ -29,6 +29,7 @@ use tracedecay_code_index::{ParserRegistry, is_test_framework_callback};
 use tracedecay_domain::RelationEdgeKindV1;
 
 use crate::capture::Roster;
+use crate::declarations::Anchor;
 use crate::selector::{GenerationIndex, Operation, Query};
 use crate::traversal::Node;
 use crate::words::{CheckoutSource, Contents, decode, read};
@@ -93,18 +94,18 @@ unsafe extern "C" {
         reached_len: usize,
         spellings: *const u8,
         spellings_len: usize,
-        files: usize,
-        symbols: usize,
+        slots: *const usize,
+        slots_len: usize,
+        anchors: *const Anchor,
+        anchors_len: usize,
         pairs: *const u64,
         pairs_len: usize,
         classes: *const u8,
         classes_len: usize,
         context: usize,
-        compare: usize,
-        prepare: usize,
-        group: usize,
-        read: usize,
-        file: usize,
+        spell: usize,
+        spans: usize,
+        imports: usize,
         visit: usize,
         stride: usize,
         load: usize,
@@ -141,8 +142,9 @@ unsafe extern "C" {
         edge_count: usize,
         imports: *const std::ffi::c_void,
         import_count: usize,
+        locals: *const AccountText,
+        local_count: usize,
         context: usize,
-        same: usize,
         finish: usize,
         control: usize,
         check: usize,
@@ -156,21 +158,42 @@ struct AccountName {
     home: bool,
 }
 
+/// A string of the sealed generation. A zero address is no string.
 #[repr(C)]
-struct AccountInput {
+struct AccountText {
+    address: usize,
+    length: usize,
+}
+
+impl AccountText {
+    fn new(text: &str) -> Self {
+        Self {
+            address: text.as_ptr() as usize,
+            length: text.len(),
+        }
+    }
+}
+
+#[repr(C)]
+struct AccountSpan {
+    start: u64,
+    end: u64,
+    role: u32,
+}
+
+#[repr(C)]
+struct AccountImport {
     file: usize,
     start: u64,
     end: u64,
     target: usize,
-    binding: usize,
-    call: bool,
+    local: AccountText,
 }
 
-struct LocalNames<'a> {
-    accountant: &'a Accountant<'a>,
+struct FilePlaces<'a> {
+    index: &'a GenerationIndex,
+    names: &'a [AccountName],
     path: &'a str,
-    text: &'a str,
-    sites: &'a [SourceSite],
     places: &'a mut Vec<OpenPlace>,
     omitted: u32,
     error: Option<napi::Error>,
@@ -183,13 +206,13 @@ unsafe extern "C" fn finish_places(
     omitted: u32,
 ) -> u32 {
     // SAFETY: Blood lends the completed prefix to this callback exactly once.
-    let out = unsafe { &mut *(context as *mut LocalNames<'_>) };
+    let out = unsafe { &mut *(context as *mut FilePlaces<'_>) };
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         for hit in unsafe { rows(ptr, len)? } {
             let name = out
-                .accountant
-                .wanted
+                .names
                 .get(hit.name)
+                .and_then(|name| out.index.sealed.symbols().symbols.get(name.symbol))
                 .ok_or_else(|| native_error("invalid accounting name"))?;
             let form = match hit.form {
                 1 => "a member of something",
@@ -207,7 +230,7 @@ unsafe extern "C" fn finish_places(
             out.places.push(OpenPlace {
                 path: out.path.to_owned(),
                 line: hit.line,
-                name: (*name).to_owned(),
+                name: name.simple_name.clone(),
                 form: form.to_owned(),
             });
         }
@@ -219,40 +242,6 @@ unsafe extern "C" fn finish_places(
     u32::from(out.error.is_none())
 }
 
-unsafe extern "C" fn same_name(
-    context: usize,
-    binding: usize,
-    name: usize,
-    slot: usize,
-    broken: bool,
-) -> u32 {
-    // SAFETY: the visit borrows the sealed imports, text and parsed sites until return.
-    let names = unsafe { &*(context as *const LocalNames<'_>) };
-    let Some(row) = binding
-        .checked_sub(1)
-        .and_then(|id| names.accountant.index.sealed.imports().get(id))
-    else {
-        return 0;
-    };
-    let local = if broken {
-        names.accountant.wanted.get(name).copied()
-    } else {
-        let Some(site) = slot.checked_sub(1).and_then(|id| names.sites.get(id)) else {
-            return 0;
-        };
-        if site.group > 0 {
-            names.accountant.wanted.get(site.group - 1).copied()
-        } else {
-            names.text.get(site.spelling_start..site.spelling_end)
-        }
-    };
-    match local {
-        None => 0,
-        Some(word) if row.local_name.as_deref() == Some(word) => 1,
-        Some(_) => 2,
-    }
-}
-
 /// Everything in one file that a followed name stands in.
 struct Reading<'a> {
     text: Cow<'a, str>,
@@ -261,14 +250,6 @@ struct Reading<'a> {
     data: bool,
     /// A parser reads the language, but did not understand this file.
     broken: bool,
-}
-
-struct Accountant<'a> {
-    index: &'a GenerationIndex,
-    calls_only: bool,
-    wanted: Vec<&'a str>,
-    words: Vec<u8>,
-    ends: Vec<usize>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -316,6 +297,19 @@ pub(crate) fn account(
         .map(|(path, _)| path.clone())
         .chain(others.iter().cloned())
         .collect::<Vec<_>>();
+    // Text beside the sources stands outside the index even under an indexed path.
+    let slots = files
+        .iter()
+        .enumerate()
+        .map(|(at, path)| {
+            control.checkpoint()?;
+            Ok(if at < sources.len() {
+                index.file(path).map_or(0, |file| file + 1)
+            } else {
+                0
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let hosted = hosted.map(|files| {
         files
             .iter()
@@ -328,21 +322,14 @@ pub(crate) fn account(
         texts,
         hosted,
     };
-    let (pairs, classes, _) = index.graph_inputs();
-    let accountant = Accountant {
+    let (pairs, classes, anchors) = index.graph_inputs();
+    let mut context = AccountContext {
         index,
         calls_only: !matches!(query.operation, Operation::References | Operation::Impact),
-        wanted: Vec::new(),
-        words: Vec::new(),
-        ends: Vec::new(),
-    };
-    let mut context = AccountContext {
-        accountant,
         files: &files,
-        source_count: sources.len(),
         input,
         prepared,
-        evidence: None,
+        imports: None,
         account: &mut account,
         control,
         error: None,
@@ -356,18 +343,18 @@ pub(crate) fn account(
             reached.len(),
             spellings.as_ptr(),
             spellings.len(),
-            files.len(),
-            symbols.len(),
+            slots.as_ptr(),
+            slots.len(),
+            anchors.as_ptr(),
+            anchors.len(),
             pairs.as_ptr(),
             pairs.len(),
             classes.as_ptr(),
             classes.len(),
             std::ptr::from_mut(&mut context) as usize,
-            compare_names as *const () as usize,
-            prepare_names as *const () as usize,
-            account_group as *const () as usize,
-            read_evidence as *const () as usize,
-            account_file as *const () as usize,
+            spell_symbol as *const () as usize,
+            read_spans as *const () as usize,
+            read_imports as *const () as usize,
             visit_file as *const () as usize,
             size_of::<OnceLock<FileReading<'_>>>(),
             load_files as *const () as usize,
@@ -377,7 +364,7 @@ pub(crate) fn account(
         )
     })?;
     let error = context.error.take();
-    // The lazy evidence query still borrows the account through the context.
+    // The lazy import query still borrows the account through the context.
     drop(context);
     if let Some(error) = error {
         return Err(error);
@@ -409,7 +396,8 @@ struct SourceInput<'a> {
 fn read_window<'a>(
     input: &SourceInput<'a>,
     files: &[String],
-    names: &Accountant<'_>,
+    words: &[u8],
+    ends: &[usize],
     control: &Control,
     rows: &[OnceLock<FileReading<'a>>],
 ) -> Result<()> {
@@ -453,10 +441,10 @@ fn read_window<'a>(
                     td_source_scan(
                         text.as_ptr(),
                         text.len(),
-                        names.words.as_ptr(),
-                        names.words.len(),
-                        names.ends.as_ptr(),
-                        names.ends.len(),
+                        words.as_ptr(),
+                        words.len(),
+                        ends.as_ptr(),
+                        ends.len(),
                         data,
                     )
                 })?;
@@ -465,17 +453,11 @@ fn read_window<'a>(
                         2 => None,
                         3 => {
                             let mut checkpoint = Ok(());
-                            let sites = name_sites(
-                                input.parsers,
-                                path,
-                                &text,
-                                &names.words,
-                                &names.ends,
-                                &mut || {
+                            let sites =
+                                name_sites(input.parsers, path, &text, words, ends, &mut || {
                                     checkpoint = control.checkpoint();
                                     checkpoint.is_ok()
-                                },
-                            );
+                                });
                             checkpoint?;
                             sites.map_err(native_error)?
                         }
@@ -503,7 +485,16 @@ fn read_window<'a>(
     control.checkpoint()
 }
 
-unsafe extern "C" fn load_files(context: usize, address: usize, start: usize, count: usize) -> u32 {
+unsafe extern "C" fn load_files(
+    context: usize,
+    address: usize,
+    start: usize,
+    count: usize,
+    words: *const u8,
+    words_len: usize,
+    ends: *const usize,
+    ends_len: usize,
+) -> u32 {
     // SAFETY: Blood grants count aligned, uninitialized cells at the supplied
     // stride. No reader outlives read_window, including on admission failure.
     let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
@@ -518,7 +509,9 @@ unsafe extern "C" fn load_files(context: usize, address: usize, start: usize, co
             .and_then(|tail| tail.get(..count))
             .ok_or_else(|| native_error("invalid accounting window"))?;
         let cells = unsafe { slice::from_raw_parts(ptr, count) };
-        read_window(&ctx.input, files, &ctx.accountant, ctx.control, cells)?;
+        // SAFETY: Blood lends the packed names until every reader has joined.
+        let (words, ends) = unsafe { (rows(words, words_len)?, rows(ends, ends_len)?) };
+        read_window(&ctx.input, files, words, ends, ctx.control, cells)?;
         Ok(1)
     });
     if ok == 0 {
@@ -537,26 +530,19 @@ unsafe extern "C" fn discard_files(address: usize, count: usize) {
 }
 
 struct AccountContext<'a> {
-    accountant: Accountant<'a>,
+    index: &'a GenerationIndex,
+    calls_only: bool,
     files: &'a [String],
-    source_count: usize,
     input: SourceInput<'a>,
     prepared: &'a Roster,
     /// Imports are resolved on the first read, which a refused run never makes.
-    evidence: Option<Box<dyn Iterator<Item = Result<AccountInput>> + 'a>>,
+    imports: Option<Box<dyn Iterator<Item = Result<AccountImport>> + 'a>>,
     account: &'a mut Account,
     control: &'a Control,
     error: Option<napi::Error>,
 }
 
 impl AccountContext<'_> {
-    fn file(&self, at: usize) -> Option<usize> {
-        if at >= self.source_count {
-            return None;
-        }
-        self.accountant.index.file(self.files.get(at)?)
-    }
-
     fn provide<T>(&mut self, failure: T, work: impl FnOnce(&mut Self) -> Result<T>) -> T {
         match catch_unwind(AssertUnwindSafe(|| {
             self.control.checkpoint()?;
@@ -573,20 +559,6 @@ impl AccountContext<'_> {
     }
 }
 
-unsafe extern "C" fn compare_names(context: usize, left: usize, right: usize) -> u32 {
-    // SAFETY: the caller holds the sealed generation throughout sorting.
-    let ctx = unsafe { &*(context as *const AccountContext<'_>) };
-    let symbols = &ctx.accountant.index.sealed.symbols().symbols;
-    let (Some(a), Some(b)) = (symbols.get(left), symbols.get(right)) else {
-        return 0;
-    };
-    match a.simple_name.cmp(&b.simple_name) {
-        std::cmp::Ordering::Less => 1,
-        std::cmp::Ordering::Equal => 2,
-        std::cmp::Ordering::Greater => 3,
-    }
-}
-
 // SAFETY: callers must borrow only initialized, immutable rows lent by the
 // current synchronous Blood callback, and end all borrows before returning.
 unsafe fn rows<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T]> {
@@ -599,63 +571,83 @@ unsafe fn rows<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T]> {
     Ok(unsafe { slice::from_raw_parts(ptr, count) })
 }
 
-unsafe extern "C" fn prepare_names(context: usize, ptr: *const AccountName, count: usize) -> u32 {
-    // SAFETY: keep only strings borrowed from the generation after return.
-    let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
-    ctx.provide(0, |ctx| {
-        let symbols = &ctx.accountant.index.sealed.symbols().symbols;
-        for name in unsafe { rows(ptr, count)? } {
-            let symbol = symbols
-                .get(name.symbol)
-                .ok_or_else(|| native_error("invalid accounting name"))?;
-            ctx.accountant.wanted.push(&symbol.simple_name);
-            ctx.accountant
-                .words
-                .extend_from_slice(symbol.simple_name.as_bytes());
-            ctx.accountant.ends.push(ctx.accountant.words.len());
-        }
-        Ok(1)
-    })
+// SAFETY: callers must hold the only reference to a batch of initialized
+// scratch rows for the current synchronous Blood callback.
+unsafe fn batch<'a, T>(ptr: *mut T, count: usize) -> Result<&'a mut [T]> {
+    if ptr.is_null() || count == 0 || count > isize::MAX as usize / size_of::<T>() {
+        return Err(native_error("invalid accounting batch"));
+    }
+    Ok(unsafe { slice::from_raw_parts_mut(ptr, count) })
 }
 
-unsafe extern "C" fn account_group(context: usize, id: usize) -> usize {
-    // SAFETY: the query lends its symbols and sorted names until return.
+unsafe extern "C" fn spell_symbol(
+    context: usize,
+    id: usize,
+    out: *mut AccountText,
+    len: usize,
+) -> u32 {
+    // SAFETY: the query holds the sealed generation, and so its strings, until return.
     let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
-    ctx.provide(usize::MAX, |ctx| {
+    ctx.provide(0, |ctx| {
         let symbol = ctx
-            .accountant
             .index
             .sealed
             .symbols()
             .symbols
             .get(id)
             .ok_or_else(|| native_error("invalid accounting symbol"))?;
-        Ok(ctx
-            .accountant
-            .wanted
-            .binary_search(&symbol.simple_name.as_str())
-            .map_or(0, |group| group + 1))
+        for slot in unsafe { batch(out, len)? } {
+            *slot = AccountText::new(&symbol.simple_name);
+        }
+        Ok(1)
     })
 }
 
-unsafe extern "C" fn read_evidence(context: usize, out: *mut AccountInput, len: usize) -> usize {
+unsafe extern "C" fn read_spans(
+    context: usize,
+    first: usize,
+    out: *mut AccountSpan,
+    len: usize,
+) -> u32 {
     // SAFETY: Blood lends the exclusive initialized scratch batch until return.
     let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
-    if out.is_null() || len == 0 || len > isize::MAX as usize / size_of::<AccountInput>() {
-        return usize::MAX;
-    }
+    ctx.provide(0, |ctx| {
+        let edges = ctx
+            .index
+            .sealed
+            .edges()
+            .get(first..)
+            .ok_or_else(|| native_error("invalid accounting relation"))?;
+        for (slot, edge) in unsafe { batch(out, len)? }.iter_mut().zip(edges) {
+            *slot = AccountSpan {
+                start: edge.evidence_span.start_byte,
+                end: edge.evidence_span.end_byte,
+                role: match edge.kind {
+                    RelationEdgeKindV1::Calls => 1,
+                    RelationEdgeKindV1::Contains => 2,
+                    RelationEdgeKindV1::Annotates => 3,
+                    RelationEdgeKindV1::Uses
+                    | RelationEdgeKindV1::TypeOf
+                    | RelationEdgeKindV1::Returns
+                    | RelationEdgeKindV1::Receives => 4,
+                    RelationEdgeKindV1::Implements | RelationEdgeKindV1::Extends => 5,
+                },
+            };
+        }
+        Ok(1)
+    })
+}
+
+unsafe extern "C" fn read_imports(context: usize, out: *mut AccountImport, len: usize) -> usize {
+    // SAFETY: Blood lends the exclusive initialized scratch batch until return.
+    let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
     ctx.provide(usize::MAX, |ctx| {
-        let rows = unsafe { slice::from_raw_parts_mut(out, len) };
-        let evidence = match &mut ctx.evidence {
-            Some(evidence) => evidence,
-            empty => empty.insert(Box::new(Accountant::evidence_rows(
-                ctx.accountant.index,
-                ctx.prepared,
-                ctx.control,
-            )?)),
+        let imports = match &mut ctx.imports {
+            Some(imports) => imports,
+            empty => empty.insert(Box::new(import_rows(ctx.index, ctx.prepared, ctx.control)?)),
         };
-        for (i, slot) in rows.iter_mut().enumerate() {
-            let Some(row) = evidence.next() else {
+        for (i, slot) in unsafe { batch(out, len)? }.iter_mut().enumerate() {
+            let Some(row) = imports.next() else {
                 return Ok(i);
             };
             *slot = row?;
@@ -664,25 +656,25 @@ unsafe extern "C" fn read_evidence(context: usize, out: *mut AccountInput, len: 
     })
 }
 
-unsafe extern "C" fn account_file(context: usize, at: usize) -> usize {
-    // SAFETY: the driver retains the context only during this query.
-    let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
-    ctx.provide(usize::MAX, |ctx| Ok(ctx.file(at).map_or(0, |id| id + 1)))
-}
-
 unsafe extern "C" fn visit_file(
     context: usize,
     cell: usize,
     at: usize,
     slot: usize,
+    words: *const u8,
+    words_len: usize,
+    ends: *const usize,
+    ends_len: usize,
     names: *const AccountName,
     name_count: usize,
     edges: *const std::ffi::c_void,
     edge_count: usize,
     imports: *const std::ffi::c_void,
     import_count: usize,
+    locals: *const AccountText,
+    local_count: usize,
 ) -> u32 {
-    // SAFETY: the query lends all three slices only for this visit.
+    // SAFETY: the query lends every slice only for this visit.
     let ctx = unsafe { &mut *(context as *mut AccountContext<'_>) };
     ctx.provide(0, |ctx| {
         let path = ctx
@@ -698,9 +690,8 @@ unsafe extern "C" fn visit_file(
             FileReading::NoMention => {}
             FileReading::Unreadable => ctx.account.unreadable.push(path.clone()),
             FileReading::Found(reading) => {
-                let accountant = &ctx.accountant;
                 let mode = SourceMode {
-                    calls: accountant.calls_only,
+                    calls: ctx.calls_only,
                     data: reading.data,
                     broken: reading.broken,
                     indexed: slot != 0,
@@ -712,11 +703,10 @@ unsafe extern "C" fn visit_file(
                     .as_ref()
                     .map(|s| (s.sites.as_slice(), s.modules.as_slice()))
                     .unwrap_or_default();
-                let mut out = LocalNames {
-                    accountant,
+                let mut out = FilePlaces {
+                    index: ctx.index,
+                    names: unsafe { rows(names, name_count)? },
                     path,
-                    text: &reading.text,
-                    sites,
                     places: &mut ctx.account.places,
                     omitted: 0,
                     error: None,
@@ -729,10 +719,10 @@ unsafe extern "C" fn visit_file(
                         reading.text.len(),
                         path.as_ptr(),
                         path.len(),
-                        accountant.words.as_ptr(),
-                        accountant.words.len(),
-                        accountant.ends.as_ptr(),
-                        accountant.ends.len(),
+                        words,
+                        words_len,
+                        ends,
+                        ends_len,
                         names,
                         name_count,
                         sites.as_ptr(),
@@ -744,8 +734,9 @@ unsafe extern "C" fn visit_file(
                         edge_count,
                         imports,
                         import_count,
+                        locals,
+                        local_count,
                         std::ptr::from_mut(&mut out) as usize,
-                        same_name as *const () as usize,
                         finish_places as *const () as usize,
                         std::ptr::from_ref(ctx.control) as usize,
                         blood::check_control as *const () as usize,
@@ -765,56 +756,33 @@ unsafe extern "C" fn visit_file(
     })
 }
 
-impl Accountant<'_> {
-    fn evidence_rows<'b>(
-        index: &'b GenerationIndex,
-        prepared: &'b Roster,
-        control: &'b Control,
-    ) -> Result<impl Iterator<Item = Result<AccountInput>> + 'b> {
-        let edges = index
-            .relations()
-            .enumerate()
-            .filter_map(|(i, (edge, source, target))| {
-                // Skipped rows never reach the next batch checkpoint.
-                if i % 1024 == 0
-                    && let Err(error) = control.checkpoint()
-                {
-                    return Some(Err(error));
-                }
-                if matches!(
-                    edge.kind,
-                    RelationEdgeKindV1::Contains | RelationEdgeKindV1::Annotates
-                ) {
-                    return None;
-                }
-                Some(Ok(AccountInput {
-                    file: index.file_of(source)? + 1,
-                    start: edge.evidence_span.start_byte,
-                    end: edge.evidence_span.end_byte,
-                    target: target + 1,
-                    binding: 0,
-                    call: edge.kind == RelationEdgeKindV1::Calls,
-                }))
-            });
-        let imports = facts::imports(index, prepared, true, control)?
-            .enumerate()
-            .map(|(id, import)| {
-                let import = import?;
-                let target = import
-                    .target_symbol
-                    .as_ref()
-                    .and_then(|id| index.ordinal(id));
-                Ok(AccountInput {
-                    file: index
-                        .file(&import.row.logical_path)
-                        .map_or(0, |file| file + 1),
-                    start: import.row.span.start_byte,
-                    end: import.row.span.end_byte,
-                    target: target.map_or(0, |target| target + 1),
-                    binding: id + 1,
-                    call: false,
-                })
-            });
-        Ok(edges.chain(imports))
-    }
+fn import_rows<'a>(
+    index: &'a GenerationIndex,
+    prepared: &'a Roster,
+    control: &'a Control,
+) -> Result<impl Iterator<Item = Result<AccountImport>> + 'a> {
+    Ok(
+        facts::imports(index, prepared, true, control)?.map(|import| {
+            let import = import?;
+            let target = import
+                .target_symbol
+                .as_ref()
+                .and_then(|id| index.ordinal(id));
+            Ok(AccountImport {
+                file: index
+                    .file(&import.row.logical_path)
+                    .map_or(0, |file| file + 1),
+                start: import.row.span.start_byte,
+                end: import.row.span.end_byte,
+                target: target.map_or(0, |target| target + 1),
+                local: import.row.local_name.as_deref().map_or(
+                    AccountText {
+                        address: 0,
+                        length: 0,
+                    },
+                    AccountText::new,
+                ),
+            })
+        }),
+    )
 }

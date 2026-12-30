@@ -1,19 +1,20 @@
 //! Synchronous providers for the Blood source admission and capture walks.
 //! Each callback reads, compares or materializes one file and decides nothing
 //! about order, budgets, duplicates or reuse.
-use std::cmp::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
+use std::sync::Arc;
 
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
 use napi::{JsString, Result};
-use tracedecay_code_index::extract::MAX_EXTRACTION_SOURCE_BYTES;
+use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, import_statements};
 use tracedecay_code_index::languages::StaticLanguageRegistry;
-use tracedecay_domain::{ContentDigest, RepositoryId};
+use tracedecay_domain::{ContentDigest, LanguageId, RepositoryId};
 
+use super::roster::path_side;
 use super::{
-    MAX_PATH_BYTES, MAX_SOURCE_BYTES, PreparedFile, Roster, SourceFile, SourceInput, owned_string,
-    prepare, validate_path,
+    MAX_PATH_BYTES, MAX_SOURCE_BYTES, PreparedFile, Roster, SourceFile, SourceInput, extension,
+    owned_string, present, registered_language, unsupported, validate_path,
 };
 use crate::generation::NotRead;
 use crate::{Control, blood, invalid_input, native_error};
@@ -21,12 +22,14 @@ use crate::{Control, blood, invalid_input, native_error};
 const NEW: u32 = 1;
 const OVERSIZED: u32 = 2;
 const RETAINED: u32 = 3;
+const UNSUPPORTED: u32 = 4;
+const IMPORTS: u32 = 5;
 
 const REFUSED: u32 = 0;
 const REFUSED_LENGTH: u64 = u64::MAX;
 
 #[repr(C)]
-struct Input {
+pub(super) struct Input {
     kind: u32,
     rank: u32,
     ranked: bool,
@@ -65,6 +68,7 @@ unsafe extern "C" {
         context: usize,
         check: usize,
         compare: usize,
+        describe: usize,
         materialize: usize,
         commit: usize,
     ) -> u32;
@@ -72,7 +76,11 @@ unsafe extern "C" {
 
 /// Run one provider step. Blood stops at the refusal value, so the recorded
 /// error is always the first one.
-fn step<T>(error: &mut Option<napi::Error>, refused: T, work: impl FnOnce() -> Result<T>) -> T {
+pub(super) fn step<T>(
+    error: &mut Option<napi::Error>,
+    refused: T,
+    work: impl FnOnce() -> Result<T>,
+) -> T {
     *error = Some(match catch_unwind(AssertUnwindSafe(work)) {
         Ok(Ok(value)) => return value,
         Ok(Err(error)) => error,
@@ -157,9 +165,9 @@ impl Intake<'_> {
 }
 
 /// A provider and the first error it reported.
-struct Context<T> {
-    provider: T,
-    error: Option<napi::Error>,
+pub(super) struct Context<T> {
+    pub(super) provider: T,
+    pub(super) error: Option<napi::Error>,
 }
 
 unsafe extern "C" fn load(
@@ -254,6 +262,8 @@ struct Capturing<'a> {
     repository: &'a RepositoryId,
     registry: StaticLanguageRegistry,
     control: &'a Control,
+    // Blood reads the name by address between describe and materialize.
+    language: Option<LanguageId>,
     pending: Option<PreparedFile>,
     prepared: Roster,
     not_read: Vec<NotRead>,
@@ -274,13 +284,7 @@ impl Capturing<'_> {
                     .and_then(Option::as_ref)
                     .ok_or_else(|| native_error("invalid source file"))?;
                 match (field, &file.input) {
-                    (1, _) => Ok(
-                        match file.path.as_str().cmp(prior.file.logical_path.as_str()) {
-                            Ordering::Less => 1,
-                            Ordering::Equal => 2,
-                            Ordering::Greater => 3,
-                        },
-                    ),
+                    (1, _) => Ok(path_side(&file.path, prior.file.logical_path.as_str())),
                     (_, SourceInput::Retained(digest)) => Ok(equality(prior.digest == *digest)),
                     _ => Err(native_error("source file has no retained digest")),
                 }
@@ -296,29 +300,71 @@ impl Capturing<'_> {
         }
     }
 
+    fn describe(&mut self, file: usize) -> Result<Option<[u64; 4]>> {
+        let (path, source) = match self.files.get(file) {
+            Some(Some(SourceFile {
+                path,
+                input: SourceInput::Read(source),
+                ..
+            })) => (path, source),
+            _ => return Err(native_error("invalid source file")),
+        };
+        self.language = registered_language(path, &self.registry);
+        Ok(self.language.as_ref().map(|language| {
+            let language = language.as_str();
+            [
+                language.as_ptr() as u64,
+                language.len() as u64,
+                source.as_ptr() as u64,
+                source.len() as u64,
+            ]
+        }))
+    }
+
     fn materialize(&mut self, kind: u32, file: usize, prior: usize, rank: u32) -> Result<u32> {
         let SourceFile { path, input, .. } = self
             .files
             .get_mut(file)
             .and_then(Option::take)
             .ok_or_else(|| native_error("invalid source file"))?;
-        let row = match (kind, input) {
-            (OVERSIZED, SourceInput::TooLarge) => {
+        let row = match (kind, input, self.language.take()) {
+            (OVERSIZED, SourceInput::TooLarge, None) => {
                 self.not_read.push(NotRead {
                     path,
                     reason: "source exceeds the 1 MiB file limit".to_owned(),
                 });
                 None
             }
-            (NEW, SourceInput::Read(source)) => prepare(
-                &path,
+            (UNSUPPORTED, SourceInput::Read(source), None) => {
+                Some(unsupported(path, &source, rank, self.repository)?)
+            }
+            (NEW, SourceInput::Read(source), Some(language)) => Some(present(
+                path,
                 source,
                 rank,
                 self.repository,
-                &self.registry,
-                &mut self.not_read,
-            )?,
-            (RETAINED, SourceInput::Retained(_)) => {
+                language,
+                Arc::default(),
+            )?),
+            (IMPORTS, SourceInput::Read(source), Some(language)) => {
+                let extension =
+                    extension(&path).ok_or_else(|| native_error("missing source extension"))?;
+                match import_statements(&source, extension) {
+                    Ok(statements) => Some(present(
+                        path,
+                        source,
+                        rank,
+                        self.repository,
+                        language,
+                        statements.into(),
+                    )?),
+                    Err(reason) => {
+                        self.not_read.push(NotRead { path, reason });
+                        None
+                    }
+                }
+            }
+            (RETAINED, SourceInput::Retained(_), None) => {
                 let prior = self
                     .previous
                     .get(prior)
@@ -362,6 +408,23 @@ unsafe extern "C" fn compare(context: usize, field: u32, file: usize, prior: usi
     })
 }
 
+unsafe extern "C" fn describe(context: usize, file: usize, lent: *mut u64, len: usize) -> u32 {
+    // SAFETY: same loan as check.
+    let context = unsafe { &mut *(context as *mut Context<Capturing<'_>>) };
+    let provider = &mut context.provider;
+    step(&mut context.error, REFUSED, || {
+        if lent.is_null() || len != 4 {
+            return Err(native_error("invalid source text slot"));
+        }
+        let Some(text) = provider.describe(file)? else {
+            return Ok(1);
+        };
+        // SAFETY: Blood lends four exclusive words for the duration of the call.
+        unsafe { lent.cast::<[u64; 4]>().write(text) };
+        Ok(2)
+    })
+}
+
 unsafe extern "C" fn materialize(
     context: usize,
     kind: u32,
@@ -400,8 +463,9 @@ pub(super) fn prepare_sources(
             files: files.into_iter().map(Some).collect(),
             previous,
             repository,
-            registry: StaticLanguageRegistry::new(),
+            registry: StaticLanguageRegistry::try_new().map_err(native_error)?,
             control,
+            language: None,
             pending: None,
             not_read: Vec::new(),
         },
@@ -417,6 +481,7 @@ pub(super) fn prepare_sources(
             ptr::from_mut(&mut context) as usize,
             check as *const () as usize,
             compare as *const () as usize,
+            describe as *const () as usize,
             materialize as *const () as usize,
             commit as *const () as usize,
         )

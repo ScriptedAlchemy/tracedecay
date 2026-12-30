@@ -6,9 +6,10 @@ use super::{
     project_for_publication, verify_batch_receipt,
 };
 use tracedecay_domain::{
-    ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeGenerationId, CodeSearchChunkId, ContentDigest,
-    ManifestDigest, ProjectionBatchReceiptV1, ProjectionBatchRequestV1, ProjectionKeyV1,
-    ProjectionKindV1, ProjectionOperationV1, ProjectionOutcomeV1, ProjectionReplayReasonV1,
+    ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeChunkProjectionReceiptV1, CodeGenerationId,
+    CodeSearchChunkId, ContentDigest, ManifestDigest, ProjectionBatchReceiptV1,
+    ProjectionBatchRequestV1, ProjectionKeyV1, ProjectionKindV1, ProjectionOperationV1,
+    ProjectionOutcomeV1, ProjectionReplayReasonV1,
 };
 
 use tracedecay_domain::test_fixtures::id;
@@ -85,13 +86,18 @@ fn decisions() -> Vec<ChunkProjectionDecisionV1> {
     }]
 }
 
+fn replayed_rows(handoff: &ProjectionPublicationHandoffV1) -> Vec<CodeChunkProjectionReceiptV1> {
+    let bytes = serde_json::to_vec(&handoff.receipt_rows()).expect("rows serialize");
+    serde_json::from_slice(&bytes).expect("rows decode")
+}
+
 fn expanded_receipt(handoff: &ProjectionPublicationHandoffV1) -> ProjectionBatchReceiptV1 {
     ProjectionBatchReceiptV1 {
         target_projection_key: handoff.target_projection_key().clone(),
         request_digest: handoff.request_digest().clone(),
         source_generation: handoff.source_generation().clone(),
         source_manifest_digest: handoff.source_manifest_digest().clone(),
-        receipts: handoff.receipts().collect(),
+        receipts: replayed_rows(handoff),
         reused_count: handoff.reused_count(),
         publication_digest: handoff.publication_digest().clone(),
     }
@@ -452,22 +458,33 @@ fn receipt_evidence_rejects_row_coverage_order_and_identity_corruption() {
 }
 
 #[test]
-fn replay_iterators_clone_their_exact_remaining_position() {
+fn replayed_rows_merge_interleaved_partitions_in_chunk_order() {
     let mut changes = changeset();
-    changes.deleted.push(ChangedCodeChunkV1 {
-        chunk_id: chunk("deleted"),
-        prior_digest: Some(digest('f')),
-        current_digest: None,
-    });
+    changes.added_or_changed = ["b", "c", "f"]
+        .map(|name| ChangedCodeChunkV1 {
+            chunk_id: chunk(name),
+            prior_digest: None,
+            current_digest: Some(digest('a')),
+        })
+        .into();
+    changes.deleted = ["a", "d", "e", "g"]
+        .map(|name| ChangedCodeChunkV1 {
+            chunk_id: chunk(name),
+            prior_digest: Some(digest('f')),
+            current_digest: None,
+        })
+        .into();
     changes.manifest_digest = changes.compute_digest().expect("mixed seal");
     let handoff = project_for_publication(request_for(changes)).expect("mixed handoff");
-    let mut rows = handoff.receipts();
-    assert_eq!(rows.next().expect("first row").chunk_id, chunk("deleted"));
-    let remaining = rows.clone().collect::<Vec<_>>();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].chunk_id, chunk("updated"));
-    assert_eq!(rows.collect::<Vec<_>>(), remaining);
-    assert_eq!(handoff.receipts().count(), handoff.receipt_count());
+    let rows = replayed_rows(&handoff);
+    assert_eq!(
+        rows.iter().map(|row| &row.chunk_id).collect::<Vec<_>>(),
+        ["a", "b", "c", "d", "e", "f", "g"]
+            .map(chunk)
+            .iter()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(rows.len(), handoff.receipt_count());
 }
 
 #[test]
@@ -475,10 +492,8 @@ fn cloned_publications_share_the_immutable_request_and_replay_identical_rows() {
     let publication = project_for_publication(request()).expect("verified publication");
     let cloned = publication.clone();
     assert!(std::ptr::eq(publication.request(), cloned.request()));
-    assert_eq!(
-        publication.receipts().collect::<Vec<_>>(),
-        cloned.receipts().collect::<Vec<_>>()
-    );
+    let rows = replayed_rows(&publication);
+    assert_eq!(rows.len(), 1);
     drop(publication);
-    assert!(!cloned.receipts().collect::<Vec<_>>().is_empty());
+    assert_eq!(replayed_rows(&cloned), rows);
 }

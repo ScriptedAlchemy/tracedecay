@@ -267,6 +267,20 @@ test('checkout scans keep long word lists, escape suffixes and bare module uses'
     [[0], [0], [0], [0], [1], [1], [1], [1], [1], [1], [2]]);
 });
 
+test('labels count a combining mark as part of a word, but not a superscript', async () => {
+  const buffers = [
+    { path: 'marked.ts', text: "import * as cafe\u0301 from './pkg';\nexport { cafe\u0301 };" },
+    { path: 'longer.ts', text: '// @generated\u0301\nexport const one = 1;' },
+    { path: 'exact.ts', text: '// @generated\nexport const two = 2;' },
+    // A superscript is a number, but it does not continue a word.
+    { path: 'noted.ts', text: '// @generated\u00b2\nexport const three = 3;' },
+  ];
+  const view = await new WordIndex().refresh('test', buffers.map(row => row.path), 1, buffers);
+  const [module, header] = view.holders(['whole module pkg', 'generated header']);
+  assert.deepEqual([...module.files], [0]);
+  assert.deepEqual([...header.files], [2, 3]);
+});
+
 test('a single row combines repeated declarations, uses and star exports', async () => {
   const buffers = [
     { path: 'api.ts', text: "export * from './lib';\nexport class Café {}\n" + 'new Café();\n'.repeat(1024) },

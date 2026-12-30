@@ -14,19 +14,17 @@ priv fn replaceable_byte(byte: u8) -> bool {
     byte < 128 && byte != '\r' && byte != '\n'
 }
 
-@export("td_recovery_shape")
-pub fn td_recovery_shape(source: [u8], candidate: [u8], mut last: [u64]) -> u32 {
-    if last.len() != 1 { return 0 }
-    if source.len() != candidate.len() { return 2 }
-    let changed = source.len()
+// The last substituted byte, or none when the repair changed nothing or
+// touched a byte whose position or meaning must survive.
+priv fn last_substitution(source: [u8], candidate: [u8]) -> Option<u64> {
+    if source.len() != candidate.len() { return .None }
+    let last: Option<u64> = .None
     for i in 0..source.len() {
         if source[i] == candidate[i] { continue }
-        if !replaceable_byte(source[i]) || !replaceable_byte(candidate[i]) { return 2 }
-        changed = i
+        if !replaceable_byte(source[i]) || !replaceable_byte(candidate[i]) { return .None }
+        last = .Some(i)
     }
-    if changed == source.len() { return 3 }
-    last[0] = changed
-    1
+    last
 }
 
 test "preparation preserves byte length and LF offsets only" {
@@ -39,24 +37,18 @@ test "preparation preserves byte length and LF offsets only" {
 
 test "recovery reports the last changed byte before the unchanged suffix" {
     let source = std.bytes.of_str("aé\r\nbc")
-    let last = [std.u64.MAX]
-    assert td_recovery_shape(source, std.bytes.of_str("Xé\r\nYc"), mut last) == 1
-    assert last[0] == 5
-    assert td_recovery_shape(source, std.bytes.of_str("Xé\r\nbc"), mut last) == 1
-    assert last[0] == 0
-    assert td_recovery_shape(source, source, mut last) == 3
-    assert td_recovery_shape([], [], mut last) == 3
+    assert last_substitution(source, std.bytes.of_str("Xé\r\nYc")) == .Some(5)
+    assert last_substitution(source, std.bytes.of_str("Xé\r\nbc")) == .Some(0)
+    assert last_substitution(source, source) == .None
+    assert last_substitution([], []) == .None
 }
 
 test "recovery refuses changes to line endings and non-ASCII bytes in either direction" {
-    let last = [std.u64.MAX]
     let plain = std.bytes.of_str("ab")
     for text in ["a\r", "a\n", "é"] {
         let protected = std.bytes.of_str(text)
-        assert td_recovery_shape(plain, protected, mut last) == 2
-        assert td_recovery_shape(protected, plain, mut last) == 2
+        assert last_substitution(plain, protected) == .None
+        assert last_substitution(protected, plain) == .None
     }
-    assert td_recovery_shape(plain, [], mut last) == 2
-    let extra = [0u64, 0]
-    assert td_recovery_shape(plain, plain, mut extra) == 0
+    assert last_substitution(plain, []) == .None
 }

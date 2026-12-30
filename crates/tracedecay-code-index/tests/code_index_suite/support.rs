@@ -25,7 +25,7 @@ pub fn rust_source_with_unsupported_tail() -> String {
 }
 
 pub fn registry() -> StaticLanguageRegistry {
-    StaticLanguageRegistry::new()
+    StaticLanguageRegistry::try_new().unwrap()
 }
 
 pub fn rust_descriptor() -> LanguageDescriptorV1 {

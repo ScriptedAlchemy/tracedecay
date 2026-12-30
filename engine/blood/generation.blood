@@ -16,10 +16,12 @@ pub struct ReportText {
     length: u64
 }
 
+// One listed file. Its outcome is a FILE_* tag.
 @repr(C) @derive(Copy)
-pub struct ReportOmission {
+pub struct ReportRow {
     path: ReportText
     reason: ReportText
+    outcome: u32
 }
 
 priv struct GenerationReport {
@@ -28,6 +30,7 @@ priv struct GenerationReport {
     provider: Vec<u8>
     paths: Vec<Vec<u8>>
     reasons: Vec<Vec<u8>>
+    partial: Vec<Vec<u8>>
 }
 
 // Generation is a borrowed header and must never duplicate its ownership

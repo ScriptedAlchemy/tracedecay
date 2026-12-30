@@ -1,0 +1,429 @@
+namespace engine
+
+// Blood owns the scope stack, declaration ordinals and relation endpoints of
+// one document. The host constructs the typed rows and mints canonical IDs.
+
+priv const IT_CONTAINS: u32 = 115
+priv const IT_ANNOTATES: u32 = 116
+priv const IT_FILE_ROOT: u32 = 117
+
+priv const RECORD_NODE: u32 = 1
+priv const RECORD_EDGE: u32 = 2
+priv const RECORD_REFERENCE: u32 = 3
+priv const RECORD_ERROR: u32 = 4
+priv const RECORD_EVIDENCE: u32 = 5
+priv const RECORD_DISCARD: u32 = 6
+
+// An absent ordinal, or the ID column of a construct that begins its line.
+priv const ITEM_ABSENT: u32 = 4294967295
+
+// Reported to the host, which names each fault in its typed error.
+priv const FAULT_HOST: u32 = 1
+priv const FAULT_SITE: u32 = 2
+priv const FAULT_TYPESCRIPT: u32 = 3
+priv const FAULT_RUST: u32 = 4
+priv const FAULT_GO: u32 = 5
+priv const FAULT_GO_TYPE_LIMIT: u32 = 6
+priv const FAULT_GO_TYPE_OWNER: u32 = 7
+priv const FAULT_GO_SIGNATURE: u32 = 8
+priv const FAULT_GO_METHOD_OWNER: u32 = 9
+priv const FAULT_GO_MANIFEST: u32 = 10
+priv const FAULT_OWNER_INDEX: u32 = 11
+priv const FAULT_END_LINE: u32 = 12
+priv const FAULT_REFERENCE_OFFSET: u32 = 13
+priv const FAULT_DECLARATION_SPAN: u32 = 14
+priv const FAULT_METRICS: u32 = 15
+priv const FAULT_CALL_OWNER: u32 = 16
+priv const FAULT_MODULE: u32 = 17
+priv const FAULT_MODULE_SCOPE: u32 = 18
+priv const FAULT_USE_TARGET: u32 = 19
+priv const FAULT_ARITY_OWNER: u32 = 20
+priv const FAULT_ARITY: u32 = 21
+priv const FAULT_SCOPE_OWNER: u32 = 22
+priv const FAULT_ANNOTATION_OWNER: u32 = 23
+priv const FAULT_ATTRIBUTE_OWNER: u32 = 24
+priv const FAULT_ATTRIBUTE_TARGET: u32 = 25
+priv const FAULT_FILE_SCOPE: u32 = 26
+priv const FAULT_REFERENCE_FLAGS: u32 = 27
+priv const FAULT_REFERENCE_OWNER: u32 = 28
+priv const FAULT_COMMENT: u32 = 29
+priv const FAULT_REFERENCE_LINE: u32 = 30
+priv const FAULT_LINE_OVERFLOW: u32 = 31
+priv const FAULT_GLOB: u32 = 32
+priv const FAULT_KIND: u32 = 33
+priv const FAULT_DECLARATION_FLAGS: u32 = 34
+priv const FAULT_COMMENT_WRAPPER: u32 = 35
+priv const FAULT_VISIBILITY: u32 = 36
+priv const FAULT_PARAMETER_OWNER: u32 = 37
+priv const FAULT_FILE_PARENT: u32 = 38
+priv const FAULT_UNCLOSED_SCOPE: u32 = 39
+priv const FAULT_DECLARATION_INDEX: u32 = 40
+priv const FAULT_MACRO_BODY: u32 = 41
+priv const FAULT_TEXT: u32 = 42
+
+// One row per emitted node, in emission order. Row zero is the file.
+priv struct ItemDecl {
+    kind: u32
+    line: u32
+    name: str
+}
+
+// `outer` is how much of the graph's prefix belongs to the scopes around this
+// one. The rest, after the separator, is this scope's name.
+priv struct ItemScope {
+    owner: u32
+    outer: u64
+}
+
+priv struct ItemModule {
+    owner: u32
+    column: u32
+    path: Vec<u8>
+}
+
+priv struct ItemGraph {
+    dialect: u32
+    // The document's tree, then the macro bodies parsed and not yet discarded.
+    tree: u64
+    embedded: Set<u64>
+    decls: Vec<ItemDecl>
+    // The file scope is never closed.
+    scopes: Vec<ItemScope>
+    // The open scopes' names, joined. A path per scope would make deeply
+    // nested scopes cost quadratic memory.
+    prefix: Vec<u8>
+    // The declaration that later events describe. Zero means none yet.
+    latest: u32
+    module: Option<ItemModule>
+    fault: u32
+}
+
+@derive(Copy)
+priv struct ItemEvent {
+    callback: u64
+    context: u64
+    kind: u32
+    flags: u32
+    detail: u32
+    count: u64
+    site: TSNode
+    span: TSNode
+}
+
+@derive(Copy)
+priv struct ItemNode {
+    kind: u32
+    id_line: u32
+    id_column: u32
+    // An export list has no name of its own, so its text identifies it.
+    by_signature: bool
+    line: u32
+    attrs: u32
+    end: u32
+    column: u32
+    end_column: u32
+    visibility: u32
+    async_fn: bool
+    signed: bool
+    documented: bool
+    parent: u32
+}
+
+// A relation reaches an emitted node by ordinal. One that this walk may never
+// emit is named by the fields of its canonical identity.
+@derive(Copy)
+priv struct ItemEndpoint {
+    ordinal: u32
+    kind: u32
+    line: u32
+    column: u32
+}
+
+extern service ItemHost {
+    @indirect priv fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32;
+    @indirect priv fn properties(callback: u64, codepoint: u32) -> u32;
+    @indirect priv fn record(callback: u64, context: u64, record: u32, kind: u32, row: [u32], sites: [TSNode],
+                             name: [u8], qualified: [u8], signature: [u8], doc: [u8]) -> u32;
+    priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";
+}
+
+priv fn item_graph(path: str, dialect: u32, tree: u64) -> ItemGraph {
+    let decls = Vec.new<ItemDecl>()
+    decls.push(ItemDecl { kind: IT_FILE_ROOT, line: 0, name: path.clone() })
+    let scopes = Vec.new<ItemScope>()
+    scopes.push(ItemScope { owner: 0, outer: 0 })
+    let prefix = Vec.new<u8>()
+    item_append(mut prefix, path)
+    ItemGraph { dialect, tree, embedded: Set.new<u64>(), decls, scopes, prefix, latest: 0, module: .None, fault: 0 }
+}
+
+// Tree-sitter dereferences both pointers of a node, so its tree must be alive.
+priv fn item_owns(g: ItemGraph, node: TSNode) -> bool {
+    node.id != 0 && node.tree != 0 && (node.tree == g.tree || g.embedded.contains(node.tree))
+}
+
+// The first fault is final. A TypeScript declaration returns its ordinal so a
+// deferred reference can name its owner.
+priv fn item_accept(mut g: ItemGraph, e: ItemEvent, source: [u8], text: [u8], signature: str, doc: str,
+                    suffix: str, metrics: [u32]) -> u32 needs { ItemHost, SyntaxWalkTree } {
+    if g.fault != 0 { return 0 }
+    let name = std.text.from_utf8_slice(text) catch {
+        std.Malformed { .. } => { g.fault = FAULT_TEXT; return 0 },
+    }
+    g.fault = item_event(mut g, e, source, name, signature, doc, suffix, metrics)
+    if g.fault != 0 { return 0 }
+    if (g.dialect == 47 || g.dialect == 48) && item_declares(e.kind) {
+        if g.latest == 0 { g.fault = FAULT_DECLARATION_INDEX }
+        return g.latest
+    }
+    1
+}
+
+priv fn item_declares(kind: u32) -> bool {
+    match kind {
+        IT_INCLUDE | IT_CALL | IT_EXTENDS | IT_CLOSE | IT_USES | IT_IMPLEMENTS | IT_ANNOTATION |
+        IT_OPEN | IT_RECEIVES | IT_GO_MANIFEST => false,
+        _ => (kind >= IT_FUNCTION && kind <= IT_ANNOTATION_TYPE) || kind == IT_TEMPLATE || kind == IT_SCRIPT ||
+             (kind >= IT_PROTO_MESSAGE && kind <= IT_PROTO_RPC) ||
+             (kind >= IT_GO_PACKAGE && kind <= IT_INTERFACE_TYPE) ||
+             kind == IT_MACRO_INVOCATION || kind == IT_ARROW_FUNCTION || kind == IT_EXPORT,
+    }
+}
+
+priv fn item_parent(g: ItemGraph) -> u32 { g.scopes[g.scopes.len() - 1].owner }
+
+priv fn item_append(mut out: Vec<u8>, text: [u8]) {
+    for byte in text { out.push(byte) }
+}
+
+priv fn item_join(prefix: [u8], name: str) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(prefix.len() + 2 + name.len())
+    item_append(mut out, prefix)
+    item_append(mut out, "::")
+    item_append(mut out, name)
+    out
+}
+
+priv fn item_qualify(g: ItemGraph, name: str) -> Vec<u8> {
+    item_join(g.prefix, name)
+}
+
+// The name as seen from outside the innermost scope.
+priv fn item_outer_name(g: ItemGraph, name: str) -> Vec<u8> {
+    item_join(g.prefix[0..g.scopes[g.scopes.len() - 1].outer], name)
+}
+
+priv fn item_scope_name(g: ItemGraph) -> str fails { std.Malformed } {
+    let from = if g.scopes.len() == 1 { 0u64 } else { g.scopes[g.scopes.len() - 1].outer + 2 }
+    std.text.from_utf8_slice(g.prefix[from..g.prefix.len()])?
+}
+
+priv fn item_enter(mut g: ItemGraph, owner: u32, name: str) {
+    let outer = g.prefix.len()
+    g.scopes.push(ItemScope { owner, outer })
+    item_append(mut g.prefix, "::")
+    item_append(mut g.prefix, name)
+}
+
+// False at the file scope, which stays open.
+priv fn item_leave(mut g: ItemGraph) -> bool {
+    let last = g.scopes.len() - 1
+    if last == 0 { return false }
+    let outer = g.scopes[last].outer
+    g.scopes.truncate(last)
+    g.prefix.truncate(outer)
+    true
+}
+
+priv fn item_start(node: TSNode) -> TSPoint needs { SyntaxWalkTree } {
+    let current = node
+    SyntaxWalkTree.node_start_point(move current)
+}
+
+priv fn item_end(node: TSNode) -> TSPoint needs { SyntaxWalkTree } {
+    let current = node
+    SyntaxWalkTree.node_end_point(move current)
+}
+
+// Whether only blanks precede this offset on its line.
+priv fn item_begins_line(source: [u8], offset: u64) -> bool {
+    let at = std.num.min(offset, source.len())
+    while at > 0 && (source[at - 1] == ' ' || source[at - 1] == '\t' || source[at - 1] == '\r') { at -= 1 }
+    at == 0 || source[at - 1] == '\n'
+}
+
+// Two constructs that share a line need their column to stay distinct.
+// Indentation alone must never change an ID.
+priv fn item_id_column(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree } {
+    if item_begins_line(source, cpp_start(node)) { ITEM_ABSENT } else { item_start(node).column }
+}
+
+priv fn item_known(ordinal: u32) -> ItemEndpoint {
+    ItemEndpoint { ordinal, kind: 0, line: 0, column: 0 }
+}
+
+priv fn item_identity(source: [u8], kind: u32, node: TSNode) -> ItemEndpoint needs { SyntaxWalkTree } {
+    ItemEndpoint { ordinal: ITEM_ABSENT, kind, line: item_start(node).row, column: item_id_column(source, node) }
+}
+
+// A public node that spans `node`, with no text or parent.
+priv fn item_node(source: [u8], node: TSNode, kind: u32) -> ItemNode needs { SyntaxWalkTree } {
+    let start = item_start(node)
+    let end = item_end(node)
+    ItemNode {
+        kind, id_line: start.row, id_column: item_id_column(source, node), by_signature: false,
+        line: start.row, attrs: start.row, end: end.row, column: start.column, end_column: end.column,
+        visibility: 0, async_fn: false, signed: false, documented: false, parent: ITEM_ABSENT,
+    }
+}
+
+priv fn item_flag(value: bool) -> u32 { if value { 1 } else { 0 } }
+
+// Returns the new ordinal, or none when the host refuses the row.
+priv fn item_add(mut g: ItemGraph, e: ItemEvent, node: ItemNode, name: str, qualified: Vec<u8>,
+                 signature: str, doc: str, metrics: [u32]) -> Option<u32> needs { ItemHost } {
+    if g.decls.len() >= ITEM_ABSENT.to_u64() || metrics.len() > 8 { return .None }
+    let ordinal = g.decls.len().to_u32()
+    let row = [0u32; 21]
+    row[0] = node.id_line
+    row[1] = node.id_column
+    row[2] = item_flag(node.by_signature)
+    row[3] = node.line
+    row[4] = node.attrs
+    row[5] = node.end
+    row[6] = node.column
+    row[7] = node.end_column
+    row[8] = node.visibility
+    row[9] = item_flag(node.async_fn)
+    row[10] = item_flag(node.signed)
+    row[11] = item_flag(node.documented)
+    row[12] = node.parent
+    for i in 0..metrics.len() { row[13 + i] = metrics[i] }
+    if ItemHost.record(e.callback, e.context, RECORD_NODE, node.kind, row[0..13 + metrics.len()], [],
+                       name, qualified, signature, doc) != 1 { return .None }
+    if node.kind == IT_MODULE || node.kind == IT_SCRIPT {
+        g.module = .Some(ItemModule { owner: ordinal, column: node.column, path: qualified.clone() })
+    }
+    g.decls.push(ItemDecl { kind: node.kind, line: node.line, name: name.clone() })
+    .Some(ordinal)
+}
+
+priv fn item_edge(e: ItemEvent, kind: u32, from: u32, line: u32, to: ItemEndpoint, name: str) -> u32
+needs { ItemHost } {
+    let row = [from, line, to.ordinal, to.kind, to.line, to.column]
+    if ItemHost.record(e.callback, e.context, RECORD_EDGE, kind, row, [], name, "", "", "") == 1 { 0 }
+    else { FAULT_HOST }
+}
+
+// Typed evidence keeps the fields its visitor chose. Import rows also carry
+// their node, whose span the host validates.
+priv fn item_evidence(e: ItemEvent, owner: u32, sites: [TSNode], tokens: [u32],
+                      name: str, signature: str, doc: str, suffix: str) -> u32
+needs { ItemHost, SyntaxWalkTree } {
+    let row = Vec.with_capacity<u32>(5 + tokens.len())
+    row.push(e.flags)
+    row.push(e.detail)
+    row.push(owner)
+    row.push(cpp_start(e.site).to_u32())
+    row.push(cpp_end(e.site).to_u32())
+    for token in tokens { row.push(token) }
+    if ItemHost.record(e.callback, e.context, RECORD_EVIDENCE, e.kind, row, sites,
+                       name, signature, doc, suffix) == 1 { 0 } else { FAULT_HOST }
+}
+
+priv fn item_error(e: ItemEvent, message: str) -> u32 needs { ItemHost } {
+    if ItemHost.record(e.callback, e.context, RECORD_ERROR, e.kind, [], [], message, "", "", "") == 1 { 0 }
+    else { FAULT_HOST }
+}
+
+// A recovered brace can open a module after its parent has closed. The
+// declaration's own path stays right even across intervening items.
+priv fn item_open_module(mut g: ItemGraph, e: ItemEvent, name: str) -> u32 needs { SyntaxWalkTree } {
+    let start = item_start(e.site)
+    let .Some(module) = g.module else { return FAULT_MODULE }
+    let decl = g.decls[module.owner.to_u64()]
+    if decl.name != name || decl.line != start.row || module.column != start.column { return FAULT_MODULE }
+    let owner = module.owner
+    let path = module.path.clone()
+    let outer = g.prefix.len()
+    if path.len() < outer + 2 || !std.bytes.starts_with(path, g.prefix) ||
+       path[outer] != ':' || path[outer + 1] != ':' { return FAULT_MODULE_SCOPE }
+    g.scopes.push(ItemScope { owner, outer })
+    g.prefix = path
+    0
+}
+
+test "an ID carries its column only after other source on the line" {
+    let source = std.bytes.of_str("a {}\n \t\r b; c")
+    assert item_begins_line(source, 0)
+    assert item_begins_line(source, 5)
+    assert item_begins_line(source, 9)
+    assert !item_begins_line(source, 2)
+    assert !item_begins_line(source, 12)
+    assert !item_begins_line(source, 99)
+}
+
+test "nested scopes qualify names and an outer name skips the innermost scope" {
+    let g = item_graph("src/a.kt", 20, 1)
+    assert (item_scope_name(g) ?? "") == "src/a.kt"
+    assert (std.text.from_utf8_slice(item_qualify(g, "A")) ?? "") == "src/a.kt::A"
+    assert (std.text.from_utf8_slice(item_outer_name(g, "A")) ?? "") == "::A"
+    item_enter(mut g, 3, "A")
+    item_enter(mut g, 7, "é::B")
+    assert item_parent(g) == 7
+    assert (item_scope_name(g) ?? "") == "é::B"
+    assert (std.text.from_utf8_slice(item_qualify(g, "f")) ?? "") == "src/a.kt::A::é::B::f"
+    assert (std.text.from_utf8_slice(item_outer_name(g, "C")) ?? "") == "src/a.kt::A::C"
+    assert item_leave(mut g)
+    assert item_parent(g) == 3
+    assert (item_scope_name(g) ?? "") == "A"
+    assert (std.text.from_utf8_slice(item_qualify(g, "f")) ?? "") == "src/a.kt::A::f"
+    assert item_leave(mut g)
+    assert !item_leave(mut g)
+    assert (std.text.from_utf8_slice(item_qualify(g, "f")) ?? "") == "src/a.kt::f"
+}
+
+test "nested scopes store each name once and restore the prefix on the way out" {
+    let g = item_graph("a.clj", 9, 1)
+    let depth: u64 = 1000
+    for i in 0..depth {
+        item_enter(mut g, 1, "abc")
+        assert g.prefix.len() == 5 + (i + 1) * 5
+    }
+    assert g.scopes.len() == depth + 1
+    for i in 0..depth {
+        assert item_leave(mut g)
+        assert g.prefix.len() == 5 + (depth - 1 - i) * 5
+    }
+    assert !item_leave(mut g)
+    assert (item_scope_name(g) ?? "") == "a.clj"
+}
+
+test "a node is accepted only while its document or macro tree is live" {
+    let g = item_graph("a.rs", 46, 11)
+    let node = TSNode { context0: 0, context1: 0, context2: 0, context3: 0, id: 5, tree: 11 }
+    assert item_owns(g, node)
+    node.tree = 12
+    assert !item_owns(g, node)
+    let _ = g.embedded.insert(12)
+    assert item_owns(g, node)
+    let _ = g.embedded.remove(12)
+    assert !item_owns(g, node)
+    node.tree = 0
+    assert !item_owns(g, node)
+    node.tree = 11
+    node.id = 0
+    assert !item_owns(g, node)
+}
+
+test "only declaration events yield an owner ordinal" {
+    for kind in [IT_FUNCTION, IT_USE, IT_VAR_FIELD, IT_UNION, IT_ANNOTATION_TYPE, IT_TEMPLATE, IT_SCRIPT,
+                 IT_PROTO_RPC, IT_GO_PACKAGE, IT_INTERFACE_TYPE, IT_MACRO_INVOCATION, IT_ARROW_FUNCTION, IT_EXPORT] {
+        assert item_declares(kind)
+    }
+    for kind in [0u32, IT_INCLUDE, IT_CALL, IT_EXTENDS, IT_CLOSE, IT_USES, IT_IMPLEMENTS, IT_ANNOTATION, IT_OPEN,
+                 IT_RECEIVES, IT_ATTRIBUTE, IT_COUNTED_CALL, IT_IMPORT_NAMESPACE, IT_OPEN_MODULE, IT_MESSAGE_FACT,
+                 IT_GO_MANIFEST, IT_GO_FIELD, IT_RS_ANNOTATION, IT_RS_INCOMPLETE, IT_TS_INSTANCE, IT_CONTAINS] {
+        assert !item_declares(kind)
+    }
+}

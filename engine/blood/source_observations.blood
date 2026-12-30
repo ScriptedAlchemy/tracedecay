@@ -225,14 +225,3 @@ priv fn scan_source(text: [u8], path: str, words: [u8], ends: [u64], names: [Acc
     }
     check() == 1 && finish(selected[0..count], omitted) == 1
 }
-
-priv fn observe_source(text: [u8], path: [u8], words: [u8], ends: [u64], names: [AccountName],
-                      sites: [SourceSite], modules: [ModuleSpan], mode: SourceMode,
-                      edges: [AccountEdge], imports: [AccountEdge], context: u64,
-                      same: u64, finish: u64, control: u64, check: u64) -> bool needs { std.Unsafe, Graph, AccountProvider, SourceOutput } {
-    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return false }
-    scan_source(text, file, words, ends, names, sites, modules, mode, edges, imports,
-        { => Graph.check(check, control) },
-        { binding, name, slot, broken => AccountProvider.same(same, context, binding, name, slot, broken) },
-        { selected, omitted => SourceOutput.finish(finish, context, selected, omitted) })
-}

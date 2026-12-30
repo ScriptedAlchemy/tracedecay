@@ -103,10 +103,9 @@ exercise the actual host callbacks. Neither verifies every thread schedule.
 identity observations, plans extraction windows, allocates and sorts the file
 table, and sequences resolution, sealing and validation. Blood tracks the
 initialized prefix and requests charges for retained and temporary bytes.
-Rust still builds typed extraction records, performs cross-file resolution,
-computes canonical hashes and seals manifests and projections. The construction charge covers
-chunk and symbol ordering scratch. File planning and file sorting scratch
-remain outside it. The bounded model
+Rust builds typed extraction records, binds returned occurrence ordinals,
+computes canonical hashes and seals manifests and projections.
+The bounded model
 checks refusal and cleanup with simulated providers. It cannot prove actual
 allocation sizes, provider behavior or Rust destructor safety.
 
@@ -134,8 +133,9 @@ the initialized count truthfully. They do not verify the record layout,
 Rust destructors or nested string allocations.
 
 [Extraction budgets](extraction_budget.blood) admit up to four MiB of
-facts per file. Only oversized files need a selection table. Rust supplies
-row costs and source-ordered declarations and calls. Blood reserves a
+facts per file. Only oversized files need a selection table. Blood computes
+[admission costs and source order](extraction_admission.blood) from borrowed
+declarations and calls. Blood reserves a
 containment edge for each admitted declaration, then fits other edges,
 imports and calls in order. Missing endpoints cost nothing. Rust applies
 the selections to the typed records and marks incomplete evidence partial.
@@ -143,10 +143,10 @@ the selections to the typed records and marks incomplete evidence partial.
 [Parsed ranges](parsed_prefix.blood) stop at the first gap or earlier
 excluded byte. Blood computes the line starts for this prefix and
 [orders declarations](symbol_plan.blood) by span, qualified name and kind.
-Rust sorts borrowed pairs of qualified name and kind once and supplies a
-dense rank for each pair. Blood uses that rank to count occurrences while
-selecting enclosing declarations. Rust validates the returned ordinals
-and binds the canonical identities.
+The planner excludes structural nodes, clamps parser coordinates, associates
+sorted derive names with every matching node and counts occurrences for each
+qualified name and kind. Equal spans share the earliest enclosing row. Rust
+validates the returned ordinals and binds canonical identities.
 
 [Generation symbol ordering](symbol_order.blood) sorts by occurrence and
 rejects repeated occurrences before checking for duplicate identities.
@@ -155,8 +155,11 @@ position. Blood reuses the same buffer for the identity check. Rust
 compares the typed keys and swaps the existing record handles.
 
 [Same-file resolution](file_resolution.blood) indexes declarations and
-import scopes once per file. Blood selects candidates in declaration order
-and computes exact source spans. Rust impl aliases yield to inherent methods.
+import scopes once per file. [Graph construction](file_graph.blood) uses
+that index for syntax endpoints, callable arities, Go method sets and
+TypeScript type evidence. A missing or ambiguous endpoint takes precedence
+over an unsupported relation. The last extracted arity applies before
+candidate selection. Rust impl aliases yield to inherent methods.
 Eligible Rust cfg variants bind together only when they share a qualified
 name and symbol kind.
 
@@ -164,9 +167,15 @@ name and symbol kind.
 candidate only when a resolved reference has the same caller occurrence,
 relation kind, and exact byte span. A fallback declaration span cannot
 prove a call. Blood keeps a TypeScript receiver row only if an unresolved
-call remains at that caller and span. The host supplies the shared sealing
-predicates, validates the returned ordinals and receiver mask, and binds
-the canonical identities before modifying any type rows.
+call remains at that caller and span. Blood applies the same [relation masks](relation_mask.blood) to
+local, imported and cross-file targets. Syntax-exact edges bypass the masks.
+The host validates ordinals and binds the canonical identities.
+
+[Cross-file selection](cross_selection.blood) follows explicit Rust imports,
+enclosing globs and qualified paths. It handles cfg variants and shares
+[method identity rules](rust_methods.blood) with same-file resolution.
+[Module resolution](module_resolution.blood) uses project paths and package
+evidence for Python, Java, Go and Ruby.
 
 [TypeScript module resolution](ts_modules.blood) builds one source and
 package index per batch of distinct importer and specifier pairs. Blood
@@ -202,7 +211,7 @@ spellings match. Rust validates the references, assigns per-file ordinals
 and combines the reported gaps with those from the module resolvers.
 
 [Lineage](lineage.blood) resolves a generation in canonical occurrence order.
-Rust ranks each key field across both generations. Blood
+Rust lends symbol text to Blood, which ranks each field across both generations and
 [groups symbols](lineage_index.blood) by file identity, qualified name,
 and symbol kind. It excludes shared files when it selects ancestors for
 fresh symbols and consumes each selected ancestor once. Among content
@@ -218,10 +227,11 @@ Rust validates each decision, maps ordinals to occurrence IDs, and computes
 the canonical evidence digest. For abstentions, Rust omits the ancestor
 from the digest.
 
-[Parse eviction](parse_eviction.blood) keeps the newest suffix of older
-documents that fits beside the incoming document under both limits.
-Rust owns the Tree-sitter documents, maintains recency and byte charges,
-and removes the selected prefix under the pool lock.
+[Parse eviction](parse_eviction.blood) tracks document keys, active openings,
+recency and byte charges. Blood evicts the oldest entries until both the
+document and byte limits hold. Rust pins the Tree-sitter documents and
+releases evicted pins under the pool lock. A late completion cannot replace a
+newer tree for the same path.
 
 [Chunk planning](chunk_plan.blood) borrows the parsed UTF-8 prefix and its
 line starts. Blood splits oversized bodies at stable member boundaries,
@@ -290,11 +300,18 @@ pointer safety.
 
 [Word refresh](word_refresh.blood) schedules readers in batches of 32 files.
 Each reader scans straight into a row, combining evidence for repeated
-spellings. It keeps its own vocabulary until the readers join. Blood then
+spellings. It keeps its own vocabulary, file stamps and hosted versions until
+the readers join. [Labels](word_labels.blood) add words that no identifier
+spells: a generated header, and modules that a script can export as a whole.
+Blood tests ASCII word boundaries for them. Rust answers for other characters
+from `regex-syntax`, because Blood's library has no `\w` property. Blood then
 merges vocabularies in reader order, remaps each reader's rows in parallel
-and publishes in read order within each reader. If a spelling cannot fit,
+and publishes to the word pool and the checkout in read order within each
+reader. If a spelling cannot fit,
 the view lists the whole file as omitted. Rust supplies checkout bytes, file
-stamps, regex matches, vocabulary locks and the references held by Node.
+stamps, the clock, vocabulary locks and the references held by Node.
+[View queries](word_queries.blood) read the pinned rows once per call for
+ranking, part coverage and exact holders.
 
 The [word index](words.blood) admits up to 33,554,432 packed entries
 (128 MiB of identifiers and evidence). Blood allocates immutable rows,
@@ -307,9 +324,8 @@ call per search. A failed growth can leave spare capacity. Only a complete
 word advances both logical lengths. Blood stores a hash and one-based ordinal
 in each occupied slot and compares the original UTF-8 bytes on hash matches.
 The table has no deletions and grows before occupancy exceeds three quarters.
-Merging a worker batch consumes its offset array in order, replacing each
-offset with the shared ordinal after reading the corresponding spelling.
-The worker no longer needs those offsets to address text. Rust lowercases
+Merging a worker batch numbers its spellings in order and then frees them.
+Only the table of shared ordinals remains to translate its rows. Rust lowercases
 Unicode per identifier and pins shared rows across views with Arc. The
 [word pool](word_pool.blood) follows collision chains and compares the packed
 words before sharing a row. Under capacity pressure it rebuilds the directory
@@ -348,17 +364,23 @@ exercise version changes, root eviction and views retained across clear.
 [Source admission](source_admission.blood) orders validated paths, refuses
 duplicates before reading their payloads and budgets incoming source bytes.
 [Capture](source_admission_capture.blood) walks the sorted prior roster once
-to match paths and reject stale retained digests. Node lends JavaScript
-properties and owns converted strings. The bounded models assume stable path
-storage and synchronous providers.
+to match paths and reject stale retained digests. It decides which new files
+are unsupported and which are parsed for import statements, and finds the
+statement around a binding. Rust looks up the registered language, hashes
+the record and runs the parser. Node lends JavaScript properties and owns
+converted strings. The bounded models assume stable path storage and
+synchronous providers.
+[Discovery](discovery.blood) queues new sources for one parallel parse, then
+limits their names to a shared budget and marks files partial in roster order.
 
 The [file roster](roster.blood) allocates contiguous slots for the sorted
 provider records and their extraction flags. Blood checks capacity and the
 combined byte budget for new and retained files before each insertion.
 Retained bytes accumulate with saturating addition only after successful file
 admission, and a refused file leaves them unchanged.
-Rust initializes the granted slot immediately, borrows its canonical logical
-path for binary search and destroys the initialized prefix before Blood frees
+Blood adds the source and statement bytes of each record and searches the
+sorted rows, while Rust compares one canonical logical path at a time.
+Rust initializes the granted slot immediately and destroys the initialized prefix before Blood frees
 the block. The extraction provider retains the strings, source buffers and
 statement spans within those records. Outlines use the same roster. Source
 validation at the Node boundary still bounds incoming JavaScript strings.
@@ -438,8 +460,9 @@ lifetimes and unbounded cases.
 - [Reference selection](reference_budget.blood) emits member sites first,
   sorts borrowed record handles by source order and budgets related and
   supplemental evidence independently. Equal keys keep their extraction
-  order. Rust streams typed records, compares canonical keys, checks source
-  spans and writes the Node response. The ordering test covers refusal and
+  order. Blood walks the reference slots and checks token spans against
+  declaration anchors. Rust supplies typed evidence, compares tied names
+  and writes the Node response. The ordering test covers refusal and
   mixed evidence. It cannot establish pointer lifetimes, comparator laws
   or correct extraction for arbitrary languages.
 - [Declaration selection](declarations.blood) sorts anchored declarations by
@@ -511,9 +534,10 @@ lifetimes and unbounded cases.
   visited spans and starts each language visitor with a second cursor at
   the declaration. Script and package scopes can cross sibling boundaries,
   so Bash, Batch and Perl restart from the document root after an edit.
-  Blood emits scopes, declarations, documentation, annotations, metrics,
-  imports, arities and references. Rust assigns canonical graph IDs, attaches
-  shared C comments and checks balanced scopes. Haskell uses Rust’s Unicode
+  The [item graph](item_graph.blood) owns declaration ordinals, scope
+  transitions, qualified names, documentation and relation endpoints.
+  Blood validates visitor events and Rust binds canonical graph IDs.
+  Haskell uses Rust’s Unicode
   uppercase predicate for non-ASCII initials.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.
 - [Inheritance](inheritance.blood) selects owners, base links and same-name
@@ -522,7 +546,7 @@ lifetimes and unbounded cases.
   Blood walks base types and implemented interfaces using the compressed
   rows and breadth-first traversal. The accounting query keeps the resulting
   candidate set and the followed symbol-to-name map in Blood. Both are
-  released with the query. Rust supplies the sorted name lookup and retains
+  released with the query. Blood orders name lookups. Rust retains
   the canonical relation rows for reporting individual source locations.
 - [Relation selection](projection.blood) admits verified edges by view, direction,
   endpoint, and anchor availability. Blood stores a four-byte canonical ID
@@ -555,29 +579,32 @@ lifetimes and unbounded cases.
   and import links, and stores requested visits, evidence and routes in Blood.
   [Graph state](traversal.blood) owns projected relations and imports and
   releases them together. Blood allocates seeds and orders evidence by rank,
-  path ordinal and span. Rust supplies evidence fields and compares tied names.
+  path ordinal and span. Rust lends the names and kinds for bytewise tie breaking.
   Routes share a contiguous step buffer. The bridge borrows the completed
   report for synchronous rendering and can read adjacency rows directly.
 - [Accounting names](account_names.blood) groups reached declarations by
   canonical spelling before source reads. A name counts as callable only
   when every declaration in its group is callable. Blood sorts home slots
   by file and sets and clears the corresponding flags around each visit.
-  Rust compares strings and lends the extractor the ordered spellings.
+  It orders and packs the spellings, and finds the group of an override by
+  binary search. Rust copies the reached names and kinds, lends sealed
+  strings by address and passes the packed spellings to the extractor.
   A 64-state model checks all presence and callable combinations for three
-  symbols with two spellings across two files. It assumes a consistent
-  comparator and checks a visit to unindexed text as well as both files.
+  symbols with two spellings across two files. It checks a visit to
+  unindexed text as well as both files.
 - [Reach and accounting](accounting.blood) distinguish the public walk from
   the names whose uses still need explaining. Both count the full traversal
   against the budget. [Accounting execution](account_execution.blood)
-  refuses truncated walks before reading files, fills syntax rows in batches
-  of up to 1,024 and omits names at the last hop. Neither needs a list of
-  followed edges. Blood builds a
-  [per-query evidence index](account_evidence.blood) from batches of 128
-  rows, partitions by file and joins relations by end offset. Sealed import
+  refuses truncated walks before reading files and omits names at the last
+  hop. Neither needs a list of followed edges. Blood builds a
+  [per-query evidence index](account_evidence.blood) from the sealed pairs
+  and anchors. It asks for spans, roles and resolved imports 128 rows at a
+  time, partitions by file and joins relations by end offset. Sealed import
   order determines the first enclosing binding, including unresolved ones.
   Blood lends storage for up to 64 readings, joins the readers and visits
-  the initialized cells in file order before reusing the allocation. Rust
-  supplies target ordinals, syntax observations and local name comparisons.
+  the initialized cells in file order before reusing the allocation. Blood
+  compares the local name of an import with the spelling in use. Rust
+  resolves import targets and supplies file slots and syntax observations.
   It initializes the cells and drops their nested values on release.
   A 64-state model checks one relation against a parsed or broken mention,
   varying group, inheritance, call kind and span boundaries. It assumes valid
@@ -590,7 +617,7 @@ lifetimes and unbounded cases.
   input order. Blood keeps the earliest 20 unexplained positions and counts
   displaced results. It computes lines and classifies the retained positions
   before calling the renderer once. Rust supplies decoded source text, typed
-  syntax facts, spelling comparisons and the public display strings.
+  syntax facts and the public display strings.
   A 128-state model checks evidence combinations at one use. A separate
   interruption test checks that cancellation suppresses the entire prefix.
   The model assumes valid parser spans and excludes simultaneous readers.
@@ -603,7 +630,7 @@ lifetimes and unbounded cases.
   dollar signs and non-ASCII bytes in code identifiers. The independent
   [text pass](text_words.blood) splits Unicode punctuation and emits escape
   suffixes. Both passes intern names directly in the reader's vocabulary.
-  Rust retains regex capture, filesystem decoding and grammar-specific
+  Rust retains filesystem decoding and grammar-specific
   extraction.
 - [Ranking inputs](rank_inputs.blood) belong to one Blood box per call.
   Node reads JavaScript properties on the calling thread. Blood checks each
@@ -635,7 +662,9 @@ lifetimes and unbounded cases.
   A budget
   stop returns a partial view, while explicit cancellation rejects the promise
   and keeps completed reads for the next refresh. A worker error rejects the operation.
-  Rust supplies source bytes, name-site extraction, regex and result storage.
+  Rust supplies source bytes and result storage. For non-ASCII label
+  boundaries the host supplies the Unicode word property from regex-syntax.
+  Blood’s alphanumeric predicate omits combining marks used in identifiers.
 
 ## Verification boundary
 
@@ -717,8 +746,8 @@ It assumes the host lock and distinct live cell addresses. The inheritance
 model checks every non-self base graph and owner subset on three types.
 It compares the ordered candidates and accounting membership tables with
 direct reachability across 512 states, assuming correct name comparisons.
-The discovery model checks 2,160 two-file cases against maximal feasible
-prefixes. Resource cleanup across the native boundary lacks an end-to-end
+The discovery model checks 2,160 cases of two parsed files around an
+oversized one against maximal feasible prefixes. Resource cleanup across the native boundary lacks an end-to-end
 model.
 
 The claim model checks 19 schedule prefixes for cancellation and completion

@@ -1,0 +1,151 @@
+namespace engine
+
+// Rust observes how identities compare and lends the answers by row. Blood
+// orders the rows and decides what each claim still proves.
+extern service AttributionHost {
+    @indirect priv fn check(callback: u64, context: u64) -> u32;
+    @indirect priv fn compare(callback: u64, context: u64, left: u64, right: u64) -> u32;
+}
+
+// `drift` sets 1 for another generation, 2 for another source revision and 4
+// for another attribution revision. `end` closes the claim's covered rows,
+// which start where the previous claim's end.
+@repr(C) @derive(Copy)
+pub struct AttributionClaim {
+    drift: u64
+    class: u64
+    test_id: u64
+    end: u64
+}
+
+// `subject` is 0 for the test and otherwise a one-based covered position.
+@repr(C) @derive(Copy)
+pub struct AttributionVerdict {
+    disposition: u64
+    subject: u64
+}
+
+priv const ATTRIBUTION_NONE: u64 = std.u64.MAX
+
+priv const ATTRIBUTION_CURRENT: u64 = 0
+priv const ATTRIBUTION_STALE_GENERATION: u64 = 1
+priv const ATTRIBUTION_STALE_SOURCE: u64 = 2
+priv const ATTRIBUTION_REVISION_MISMATCH: u64 = 3
+priv const ATTRIBUTION_MISSING: u64 = 4
+priv const ATTRIBUTION_STALE_CONTENT: u64 = 5
+priv const ATTRIBUTION_STALE_EVIDENCE: u64 = 6
+priv const ATTRIBUTION_UNSUPPORTED: u64 = 7
+
+// Lower evidence classes are candidates and stay current.
+priv const EVIDENCE_CLASS_STALE: u64 = 3
+priv const EVIDENCE_CLASS_UNKNOWN: u64 = 4
+
+// What the snapshot says about one occurrence row.
+priv const EVIDENCE_MISSING: u8 = 0
+priv const EVIDENCE_STALE: u8 = 1
+priv const EVIDENCE_CURRENT: u8 = 2
+priv const EVIDENCE_INVALID: u8 = 3
+
+// Put rows in key order and report the earliest arrival whose key an earlier
+// arrival already used. The producer usually lends rows in order, so prove
+// that with one pass before allocating a permutation.
+priv fn order_attribution(count: u64, compare: (u64, u64) -> u32,
+                          swap: (u64, u64) -> bool) -> Option<u64> {
+    if count < 2 { return .Some(NO_REPEAT) }
+    let repeated = NO_REPEAT
+    let ordered = true
+    for i in 1..count {
+        let verdict = compare(i - 1, i)
+        if verdict == 0 || verdict > 3 { return .None }
+        if verdict == 2 {
+            ordered = false
+            break
+        }
+        if verdict == 3 && repeated == NO_REPEAT { repeated = i }
+    }
+    if ordered { return .Some(repeated) }
+    let .Some(order) = ordinal_order(count, compare) else { return .None }
+    repeated = NO_REPEAT
+    for i in 1..count {
+        let verdict = compare(order[i - 1], order[i])
+        if verdict == 3 { repeated = std.num.min(repeated, order[i]) }
+        else if verdict != 1 { return .None }
+    }
+    if !apply_order(mut order, swap) { return .None }
+    .Some(repeated)
+}
+
+priv fn occurrence_evidence(evidence: [u8], row: u64) -> u8 {
+    if row == ATTRIBUTION_NONE { return EVIDENCE_MISSING }
+    if row >= evidence.len() || evidence[row] > EVIDENCE_CURRENT { return EVIDENCE_INVALID }
+    evidence[row]
+}
+
+// The evidence class only matters once every identity holds.
+priv fn attribution_disposition(claim: AttributionClaim, state: u8) -> u64 {
+    if claim.drift & 1 != 0 { return ATTRIBUTION_STALE_GENERATION }
+    if claim.drift & 2 != 0 { return ATTRIBUTION_STALE_SOURCE }
+    if claim.drift != 0 { return ATTRIBUTION_REVISION_MISMATCH }
+    if state == EVIDENCE_MISSING { return ATTRIBUTION_MISSING }
+    if state == EVIDENCE_STALE { return ATTRIBUTION_STALE_CONTENT }
+    if claim.class == EVIDENCE_CLASS_STALE { return ATTRIBUTION_STALE_EVIDENCE }
+    if claim.class == EVIDENCE_CLASS_UNKNOWN { return ATTRIBUTION_UNSUPPORTED }
+    ATTRIBUTION_CURRENT
+}
+
+// A claim from another generation, source or producer cannot be judged by its
+// occurrences. Otherwise its first fault stands for it, the test before what
+// it covers. Verdicts are partial after a refusal and must be discarded.
+priv fn judge_attribution(evidence: [u8], claims: [AttributionClaim], covered: [u64],
+                          mut verdicts: [AttributionVerdict], check: () -> u32) -> bool {
+    if verdicts.len() != claims.len() { return false }
+    let first = 0u64
+    for i in 0..claims.len() {
+        if check() == 0 { return false }
+        let claim = claims[i]
+        if claim.drift > 7 || claim.class > EVIDENCE_CLASS_UNKNOWN ||
+           claim.end < first || claim.end > covered.len() { return false }
+        let state = EVIDENCE_CURRENT
+        let subject = 0u64
+        if claim.drift == 0 {
+            state = occurrence_evidence(evidence, claim.test_id)
+            let at = first
+            while state == EVIDENCE_CURRENT && at < claim.end {
+                if at != first && (at - first) % 1024 == 0 && check() == 0 { return false }
+                state = occurrence_evidence(evidence, covered[at])
+                at += 1
+                if state != EVIDENCE_CURRENT { subject = at - first }
+            }
+            if state == EVIDENCE_INVALID { return false }
+        }
+        verdicts[i] = AttributionVerdict { disposition: attribution_disposition(claim, state), subject }
+        first = claim.end
+    }
+    first == covered.len()
+}
+
+@export("td_order_attribution")
+pub fn td_order_attribution(count: u64, context: u64, compare: u64, swap: u64, mut repeated: [u64]) -> u32 {
+    if repeated.len() != 1 || context == 0 || compare == 0 || swap == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { ChunkOrder, AttributionHost } {
+            let .Some(row) = order_attribution(count,
+                { i, j => AttributionHost.compare(compare, context, i, j) },
+                { i, j => ChunkOrder.swap(swap, context, i, j) == 1 }) else { return 0 }
+            repeated[0] = row
+            1
+        }
+    }
+}
+
+@export("td_judge_attribution")
+pub fn td_judge_attribution(evidence: [u8], claims: [AttributionClaim], covered: [u64],
+                            mut verdicts: [AttributionVerdict], context: u64, check: u64) -> u32 {
+    if context == 0 || check == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { AttributionHost } {
+            if judge_attribution(evidence, claims, covered, mut verdicts,
+                { => AttributionHost.check(check, context) }) { 1 } else { 0 }
+        }
+    }
+}

@@ -1,19 +1,15 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 use std::time::Instant;
 
 use thiserror::Error;
-use tracedecay_domain::{SourceSpan, bounded_call_name, generate_node_id};
+use tracedecay_domain::{SourceSpan, bounded_call_name, generate_node_id, generate_node_id_at};
 use tree_sitter::ffi::{TSNode, TSTree, TSTreeCursor};
 use tree_sitter::{Node as TsNode, Range, Tree, TreeCursor};
 
-use crate::common::{
-    ExtractionState, clean_c_comment, docstring_from_preceding_comments, local_node_id,
-};
-use crate::complexity::{ComplexityError, ComplexityMetrics, TRAVERSAL_BUDGET, decode_metrics};
+use crate::common::ExtractionState;
+use crate::complexity::{ComplexityError, TRAVERSAL_BUDGET, decode_metrics};
 use crate::extraction_artifact::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
     ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedSchemaFactV1,
@@ -26,7 +22,9 @@ use crate::parsed_extraction::{
     ParsedExtractionArtifactV1, ParsedExtractionResetReason, ParsedExtractionScope,
     ParsedTraversalMetrics,
 };
-use crate::types::{Edge, EdgeKind, NodeKind, UnmodeledImportShapeV1, Visibility};
+use crate::types::{
+    Edge, EdgeKind, Node, NodeKind, UnmodeledImportShapeV1, UnresolvedRef, Visibility,
+};
 use crate::{
     ExtractedTypeScriptTypeRowV1, LanguageExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
@@ -37,7 +35,6 @@ const IT_FIELD: u32 = 3;
 const IT_CONST: u32 = 4;
 const IT_STATIC: u32 = 5;
 const IT_ALIAS: u32 = 6;
-const IT_INCLUDE: u32 = 7;
 const IT_CALL: u32 = 8;
 const IT_CLASS: u32 = 9;
 const IT_MODULE: u32 = 10;
@@ -48,7 +45,6 @@ const IT_ENUM: u32 = 14;
 const IT_VARIANT: u32 = 15;
 const IT_INTERFACE: u32 = 16;
 const IT_EXTENDS: u32 = 17;
-const IT_CLOSE: u32 = 18;
 const IT_CONSTRUCTOR: u32 = 19;
 const IT_LIBRARY: u32 = 20;
 const IT_EXTENSION: u32 = 21;
@@ -62,7 +58,6 @@ const IT_TYPEDEF: u32 = 28;
 const IT_USES: u32 = 29;
 const IT_IMPLEMENTS: u32 = 30;
 const IT_ANNOTATION: u32 = 31;
-const IT_OPEN: u32 = 32;
 const IT_ABSTRACT_METHOD: u32 = 33;
 const IT_CASE_CLASS: u32 = 34;
 const IT_COMPANION_OBJECT: u32 = 35;
@@ -91,22 +86,14 @@ const IT_EVENT: u32 = 56;
 const IT_PACKAGE: u32 = 57;
 const IT_INIT_BLOCK: u32 = 58;
 const IT_ANNOTATION_TYPE: u32 = 59;
-const IT_ATTRIBUTE: u32 = 60;
-const IT_LOOSE_ATTRIBUTE: u32 = 61;
 const IT_IMPORT_NAMED: u32 = 62;
 const IT_IMPORT_GLOB: u32 = 63;
 const IT_IMPORT_SIDE_EFFECT: u32 = 64;
 const IT_ARITY: u32 = 65;
-const IT_COUNTED_CALL: u32 = 66;
 const IT_TEMPLATE: u32 = 67;
 const IT_SCRIPT: u32 = 68;
 const IT_IMPORT_NAMESPACE: u32 = 69;
 const IT_DECORATOR: u32 = 70;
-const IT_LOOSE_DECORATOR: u32 = 71;
-const IT_FILE_USE: u32 = 72;
-const IT_STAGE_USE: u32 = 73;
-const IT_EXTERNAL_USE: u32 = 74;
-const IT_OPEN_MODULE: u32 = 75;
 const IT_PROTO_MESSAGE: u32 = 76;
 const IT_PROTO_SERVICE: u32 = 77;
 const IT_PROTO_RPC: u32 = 78;
@@ -120,7 +107,6 @@ const SC_PARSE: u32 = 1;
 const SC_DYNAMIC: u32 = 2;
 const SC_UNSUPPORTED: u32 = 3;
 const IT_GO_PACKAGE: u32 = 85;
-const IT_GO_MANIFEST: u32 = 86;
 const IT_STRUCT_METHOD: u32 = 87;
 const IT_STRUCT_TAG: u32 = 88;
 const IT_INTERFACE_TYPE: u32 = 89;
@@ -132,15 +118,11 @@ const IT_GO_RECEIVER: u32 = 94;
 const IT_GO_METHOD: u32 = 95;
 const IT_GO_PROMOTES: u32 = 96;
 const IT_GO_EMBEDS: u32 = 97;
-const IT_GO_TYPE_LIMIT: u32 = 98;
 const IT_TYPE_OF: u32 = 99;
 const IT_RETURNS: u32 = 100;
 const IT_DERIVES: u32 = 101;
-const IT_RS_USE: u32 = 102;
-const IT_RS_ANNOTATION: u32 = 103;
 const IT_MACRO_INVOCATION: u32 = 104;
 const IT_RS_INCOMPLETE: u32 = 105;
-const IT_RS_DISCARD: u32 = 106;
 const IT_ARROW_FUNCTION: u32 = 107;
 const IT_EXPORT: u32 = 108;
 const IT_TS_INSTANCE: u32 = 109;
@@ -148,36 +130,25 @@ const IT_TS_RETURN: u32 = 110;
 const IT_TS_NAMED: u32 = 111;
 const IT_TS_FACTORY: u32 = 112;
 const IT_TS_MODULE: u32 = 113;
-const IT_TS_LITERAL_ERROR: u32 = 114;
-const IT_RS_ATTRS: u32 = 33554432;
-const IT_BLOCK_GLOB: u32 = 67108864;
-const IT_MODULE_GLOB: u32 = 134217728;
-const IT_PARENT_ID: u32 = 8388608;
-const IT_END_LINE: u32 = 16777216;
 const IT_VALUE: u32 = 2097152;
 const IT_VARIADIC: u32 = 4194304;
+const IT_CONTAINS: u32 = 115;
+const IT_ANNOTATES: u32 = 116;
+const IT_FILE_ROOT: u32 = 117;
 
 const IT_PRIVATE: u32 = 1;
-const IT_SCOPE: u32 = 2;
-const IT_SIGNATURE: u32 = 4;
-const IT_COMMENT: u32 = 8;
-const IT_RAW: u32 = 16;
-const IT_FILE: u32 = 32;
-const IT_ZERO_COLUMNS: u32 = 64;
-const IT_SELF_PARENT: u32 = 128;
-const IT_OWNER_NAME: u32 = 256;
-const IT_PARENT: u32 = 512;
-const IT_DOC: u32 = 1024;
-const IT_ASYNC: u32 = 2048;
-const IT_OWNER_LINE: u32 = 4096;
-const IT_END_BODY: u32 = 8192;
-const IT_OUTER_NAME: u32 = 16384;
-const IT_PARENT_COMMENT: u32 = 32768;
-const IT_OUTER_SCOPE: u32 = 65536;
 const IT_PUB_CRATE: u32 = 131072;
 const IT_PUB_SUPER: u32 = 262144;
-const IT_AUX: u32 = 524288;
-const IT_ANNOTATED: u32 = 1048576;
+
+const RECORD_NODE: u32 = 1;
+const RECORD_EDGE: u32 = 2;
+const RECORD_REFERENCE: u32 = 3;
+const RECORD_ERROR: u32 = 4;
+const RECORD_EVIDENCE: u32 = 5;
+const RECORD_DISCARD: u32 = 6;
+
+/// An absent ordinal, or the ID column of a construct that begins its line.
+const ABSENT: u32 = u32::MAX;
 
 unsafe extern "C" {
     fn td_extract_document(
@@ -196,7 +167,8 @@ unsafe extern "C" {
             *mut c_void,
             u32,
             u32,
-            u32,
+            *const u32,
+            usize,
             *const TSNode,
             usize,
             *const u8,
@@ -206,8 +178,6 @@ unsafe extern "C" {
             *const u8,
             usize,
             *const u8,
-            usize,
-            *const u32,
             usize,
         ) -> u32,
         full: u32,
@@ -233,8 +203,59 @@ enum ItemError {
     Complexity(#[from] ComplexityError),
 }
 
-fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
+/// Names a fault that Blood reported for the document's graph.
+fn graph_fault(code: u64) -> Option<ItemError> {
+    Some(ItemError::Invalid(match code {
+        2 => "foreign or missing site",
+        3 => "foreign TypeScript event",
+        4 => "foreign Rust event",
+        5 => "foreign Go event",
+        6 => return Some(ItemError::GoTypeLimit),
+        7 => "missing Go type owner",
+        8 => "Go signature event",
+        9 => "Go method owner",
+        10 => "Go manifest event",
+        11 => "TypeScript owner index",
+        12 => "end line without module",
+        13 => "reference line outside declaration",
+        14 => "missing declaration span",
+        15 => "metrics slice",
+        16 => "missing TypeScript call owner",
+        17 => "missing module declaration",
+        18 => "module outside its enclosing scope",
+        19 => "use target",
+        20 => "arity without a declaration",
+        21 => "callable arity",
+        22 => "scope without a declaration",
+        23 => "annotation without a declaration",
+        24 => "attribute without a declaration",
+        25 => "attribute target",
+        26 => "cannot close the file scope",
+        27 => "reference flags",
+        28 => "reference without an owner",
+        29 => "malformed comment",
+        30 => "missing reference line",
+        31 => "reference line overflow",
+        32 => "conflicting glob scopes",
+        33 => "declaration kind",
+        34 => "declaration flags",
+        35 => "missing comment wrapper",
+        36 => "conflicting visibility flags",
+        37 => "parameter without a declaration",
+        38 => "missing file parent",
+        39 => "unclosed scope",
+        40 => "TypeScript declaration index",
+        41 => "foreign macro body",
+        42 => "non-UTF-8 text",
+        _ => return None,
+    }))
+}
+
+fn node_kind(kind: u32) -> Result<NodeKind, ItemError> {
     Ok(match kind {
+        IT_FILE_ROOT => NodeKind::File,
+        IT_ANNOTATION => NodeKind::AnnotationUsage,
+        IT_DECORATOR => NodeKind::Decorator,
         IT_ARROW_FUNCTION => NodeKind::ArrowFunction,
         IT_EXPORT => NodeKind::Export,
         IT_MACRO_INVOCATION => NodeKind::MacroInvocation,
@@ -300,6 +321,22 @@ fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
     })
 }
 
+fn edge_kind(kind: u32) -> Result<EdgeKind, ItemError> {
+    Ok(match kind {
+        IT_CONTAINS => EdgeKind::Contains,
+        IT_ANNOTATES => EdgeKind::Annotates,
+        IT_CALL => EdgeKind::Calls,
+        IT_USES => EdgeKind::Uses,
+        IT_EXTENDS => EdgeKind::Extends,
+        IT_IMPLEMENTS => EdgeKind::Implements,
+        IT_RECEIVES => EdgeKind::Receives,
+        IT_TYPE_OF => EdgeKind::TypeOf,
+        IT_RETURNS => EdgeKind::Returns,
+        IT_DERIVES => EdgeKind::DerivesMacro,
+        _ => return Err(ItemError::Invalid("relation kind")),
+    })
+}
+
 #[derive(Default)]
 struct Evidence {
     imports: Vec<ExtractedImportEvidenceV1>,
@@ -333,7 +370,7 @@ impl Evidence {
         kind: u32,
         flags: u32,
         detail: u32,
-        site: TsNode<'_>,
+        span: SourceSpan,
         [qualified, name, value, response]: [&str; 4],
     ) -> Result<(), ItemError> {
         let schema = self
@@ -349,10 +386,6 @@ impl Evidence {
             });
             return Ok(());
         }
-        let span = SourceSpan {
-            start_byte: site.start_byte() as u64,
-            end_byte: site.end_byte() as u64,
-        };
         schema.facts.push(match (schema.language, kind, flags) {
             (SchemaEvidenceLanguageV1::Protobuf, IT_MESSAGE_FACT, 0) => {
                 ExtractedSchemaFactV1::ProtobufMessage {
@@ -486,7 +519,6 @@ struct Sink<'a, 's> {
     tree: *const TSTree,
     embedded: HashMap<*const TSTree, Tree>,
     dialect: u32,
-    latest: Option<usize>,
     failure: Option<ItemError>,
 }
 
@@ -495,638 +527,363 @@ impl Sink<'_, '_> {
         !site.id.is_null() && (site.tree == self.tree || self.embedded.contains_key(&site.tree))
     }
 
-    fn record(
+    fn node_id(&self, kind: &NodeKind, name: &str, line: u32, column: u32) -> String {
+        if *kind == NodeKind::File {
+            generate_node_id(name, kind, name, line)
+        } else if column == ABSENT {
+            generate_node_id(&self.state.file_path, kind, name, line)
+        } else {
+            generate_node_id_at(&self.state.file_path, kind, name, line, column)
+        }
+    }
+
+    fn owner(&self, ordinal: u32) -> Result<String, ItemError> {
+        self.state
+            .nodes
+            .get(ordinal as usize)
+            .map(|node| node.id.clone())
+            .ok_or(ItemError::Invalid("node ordinal"))
+    }
+
+    fn endpoint(
+        &self,
+        [ordinal, kind, line, column]: [u32; 4],
+        name: &str,
+    ) -> Result<String, ItemError> {
+        if ordinal == ABSENT {
+            Ok(self.node_id(&node_kind(kind)?, name, line, column))
+        } else {
+            self.owner(ordinal)
+        }
+    }
+
+    fn node(
+        &mut self,
+        kind: u32,
+        row: &[u32],
+        [name, qualified, signature, doc]: [&str; 4],
+    ) -> Result<(), ItemError> {
+        let kind = node_kind(kind)?;
+        let Some((
+            &[
+                id_line,
+                id_column,
+                by_signature,
+                start_line,
+                attrs_start_line,
+                end_line,
+                start_column,
+                end_column,
+                visibility,
+                is_async,
+                signed,
+                documented,
+                parent,
+            ],
+            metrics,
+        )) = row.split_first_chunk::<13>()
+        else {
+            return Err(ItemError::Invalid("node row"));
+        };
+        let [counters @ .., status]: [u32; 8] = if metrics.is_empty() {
+            [0, 0, 0, 0, 0, 0, 0, 1]
+        } else {
+            metrics
+                .try_into()
+                .map_err(|_| ItemError::Invalid("metrics slice"))?
+        };
+        let metrics = decode_metrics(counters, status)?;
+        let identity = if by_signature == 1 { signature } else { name };
+        let node = Node {
+            id: self.node_id(&kind, identity, id_line, id_column),
+            kind,
+            name: name.to_owned(),
+            qualified_name: qualified.to_owned(),
+            file_path: self.state.file_path.clone(),
+            start_line,
+            attrs_start_line,
+            end_line,
+            start_column,
+            end_column,
+            signature: (signed == 1).then(|| signature.to_owned()),
+            docstring: (documented == 1).then(|| doc.to_owned()),
+            visibility: match visibility {
+                0 => Visibility::Pub,
+                IT_PRIVATE => Visibility::Private,
+                IT_PUB_CRATE => Visibility::PubCrate,
+                IT_PUB_SUPER => Visibility::PubSuper,
+                _ => return Err(ItemError::Invalid("node visibility")),
+            },
+            is_async: is_async == 1,
+            branches: metrics.branches,
+            loops: metrics.loops,
+            returns: metrics.returns,
+            max_nesting: metrics.max_nesting,
+            unsafe_blocks: metrics.unsafe_blocks,
+            unchecked_calls: metrics.unchecked_calls,
+            assertions: metrics.assertions,
+            complexity_analysis: metrics.analysis,
+            updated_at: self.state.timestamp,
+            parent_id: match parent {
+                ABSENT => None,
+                ordinal => Some(self.owner(ordinal)?),
+            },
+        };
+        self.state.nodes.push(node);
+        Ok(())
+    }
+
+    fn edge(&mut self, kind: u32, row: &[u32], name: &str) -> Result<(), ItemError> {
+        let &[from, line, ordinal, target, target_line, target_column] = row else {
+            return Err(ItemError::Invalid("edge row"));
+        };
+        let edge = Edge {
+            source: self.owner(from)?,
+            target: self.endpoint([ordinal, target, target_line, target_column], name)?,
+            kind: edge_kind(kind)?,
+            line: Some(line),
+        };
+        self.state.edges.push(edge);
+        Ok(())
+    }
+
+    fn reference(
+        &mut self,
+        kind: u32,
+        row: &[u32],
+        name: &str,
+        owner: &str,
+    ) -> Result<(), ItemError> {
+        let &[
+            line,
+            column,
+            counted,
+            arguments,
+            glob,
+            spelling,
+            start,
+            end,
+            ordinal,
+            from,
+            from_line,
+            from_column,
+        ] = row
+        else {
+            return Err(ItemError::Invalid("reference row"));
+        };
+        let reference = UnresolvedRef {
+            from_node_id: self.endpoint([ordinal, from, from_line, from_column], owner)?,
+            reference_name: match spelling {
+                0 => name.to_owned(),
+                1 => bounded_call_name(name).into_owned(),
+                // Slicing checks only the two ends. Validating the text again
+                // would rescan every earlier link of a call chain.
+                2 => {
+                    let callee = self
+                        .source
+                        .get(start as usize..end as usize)
+                        .ok_or(ItemError::Invalid("callee span"))?;
+                    bounded_call_name(callee).into_owned()
+                }
+                _ => return Err(ItemError::Invalid("reference spelling")),
+            },
+            reference_kind: edge_kind(kind)?,
+            line,
+            column,
+            file_path: self.state.file_path.clone(),
+            unmodeled_import: match glob {
+                0 => None,
+                1 => Some(UnmodeledImportShapeV1::BlockGlob),
+                2 => Some(UnmodeledImportShapeV1::InlineModuleGlob),
+                _ => return Err(ItemError::Invalid("glob scope")),
+            },
+            argument_count: (counted == 1).then_some(arguments),
+        };
+        self.state.unresolved_refs.push(reference);
+        Ok(())
+    }
+
+    fn evidence(
+        &mut self,
+        kind: u32,
+        row: &[u32],
+        sites: &[TSNode],
+        texts: [&str; 4],
+    ) -> Result<(), ItemError> {
+        let Some((&[flags, detail, owner, start, end], tokens)) = row.split_first_chunk::<5>()
+        else {
+            return Err(ItemError::Invalid("evidence row"));
+        };
+        let [name, signature, doc, suffix] = texts;
+        let span = SourceSpan {
+            start_byte: u64::from(start),
+            end_byte: u64::from(end),
+        };
+        match kind {
+            IT_MESSAGE_FACT..=IT_SCHEMA_ISSUE => {
+                self.evidence.schema_event(kind, flags, detail, span, texts)
+            }
+            IT_TS_INSTANCE..=IT_TS_MODULE => {
+                let node_id = self.owner(owner)?;
+                let row = typescript_row(kind, flags, span, name, signature)?;
+                self.evidence
+                    .typescript_types
+                    .push(ExtractedTypeScriptTypeRowV1 { node_id, row });
+                Ok(())
+            }
+            IT_GO_FIELD..=IT_GO_EMBEDS => {
+                let node_id = self.owner(owner)?;
+                let row = match kind {
+                    IT_GO_FIELD => GoMethodSetRowV1::Field {
+                        name: name.to_owned(),
+                    },
+                    IT_GO_EMPTY => GoMethodSetRowV1::EmptyInterface,
+                    IT_GO_NAMED => GoMethodSetRowV1::NamedType,
+                    IT_GO_GENERIC => GoMethodSetRowV1::GenericInterface,
+                    _ => go_method_row(kind, flags, detail, name, signature, doc, tokens)?,
+                };
+                self.evidence
+                    .go_method_sets
+                    .push(ExtractedGoMethodSetRowV1 { node_id, row });
+                Ok(())
+            }
+            IT_ARITY => {
+                let node_id = self.owner(owner)?;
+                self.evidence.arities.push(ExtractedCallableArityV1 {
+                    node_id,
+                    arity: CallableArityV1 {
+                        parameters: detail,
+                        variadic: flags == IT_VARIADIC,
+                    },
+                });
+                Ok(())
+            }
+            _ => {
+                let &[site] = sites else {
+                    return Err(ItemError::Invalid("import site"));
+                };
+                // SAFETY: The caller checked that this node belongs to a tree held
+                // for the document.
+                let site = unsafe { TsNode::from_raw(site) };
+                self.import(kind, flags, site, [name, signature, doc, suffix])
+            }
+        }
+    }
+
+    fn import(
         &mut self,
         kind: u32,
         flags: u32,
-        (site, span, detail): (TsNode<'_>, Option<TsNode<'_>>, u32),
-        [name, signature, doc, suffix]: [&str; 4],
-        metrics: Option<ComplexityMetrics>,
+        site: TsNode<'_>,
+        [module, imported, local, scope]: [&str; 4],
     ) -> Result<(), ItemError> {
-        if (IT_MESSAGE_FACT..=IT_SCHEMA_ISSUE).contains(&kind) {
-            return self.evidence.schema_event(
-                kind,
-                flags,
-                detail,
-                site,
-                [name, signature, doc, suffix],
-            );
-        }
-        let state = &mut *self.state;
-        let latest = self.latest.and_then(|index| state.nodes.get(index));
-        if kind == IT_TS_LITERAL_ERROR {
-            let start = site.start_position();
-            state.errors.push(format!(
-                "TypeScript import literal at {}:{}: {name}",
-                start.row + 1,
-                start.column + 1
-            ));
-            return Ok(());
-        }
-        if (IT_TS_INSTANCE..=IT_TS_MODULE).contains(&kind) {
-            let owner = latest.ok_or(ItemError::Invalid("missing TypeScript call owner"))?;
-            let row = match kind {
-                IT_TS_INSTANCE if flags == 0 => TypeScriptTypeRowV1::InstanceMethod,
-                IT_TS_RETURN if flags <= 1 => TypeScriptTypeRowV1::CallableReturn {
-                    name: name.to_owned(),
-                    promise: flags == 1,
+        let (language, namespace) = match (self.dialect, kind, flags) {
+            (47 | 48, IT_IMPORT_SIDE_EFFECT, 0) => ("typescript", ImportNamespaceV1::SideEffect),
+            (47 | 48, IT_IMPORT_NAMED | IT_IMPORT_GLOB, f) if f & !(IT_VALUE | 1) == 0 => (
+                "typescript",
+                if f & IT_VALUE == 0 {
+                    ImportNamespaceV1::Type
+                } else {
+                    ImportNamespaceV1::Value
                 },
-                _ => {
-                    let receiver = match kind {
-                        IT_TS_NAMED if flags <= 1 => TypeScriptReceiverV1::Named {
-                            name: name.to_owned(),
-                            constructor: flags == 1,
-                        },
-                        IT_TS_FACTORY if flags == 0 => TypeScriptReceiverV1::AwaitedFactory {
-                            name: name.to_owned(),
-                        },
-                        IT_TS_MODULE if flags == 0 => TypeScriptReceiverV1::ModuleExport {
-                            module_specifier: name.to_owned(),
-                            imported_name: signature.to_owned(),
-                        },
-                        _ => return Err(ItemError::Invalid("TypeScript receiver")),
+            ),
+            (46, IT_IMPORT_NAMED | IT_IMPORT_GLOB, 0..=5) => ("rust", ImportNamespaceV1::Value),
+            (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, 0) => ("java", ImportNamespaceV1::Type),
+            (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, IT_VALUE) => ("java", ImportNamespaceV1::Value),
+            (45, IT_IMPORT_NAMESPACE | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT, IT_VALUE) => {
+                ("go", ImportNamespaceV1::Value)
+            }
+            (28, IT_IMPORT_SIDE_EFFECT, 0) => ("ruby", ImportNamespaceV1::SideEffect),
+            (34, IT_IMPORT_NAMESPACE | IT_IMPORT_NAMED | IT_IMPORT_GLOB, IT_VALUE) => {
+                ("python", ImportNamespaceV1::Value)
+            }
+            _ => return Err(ItemError::Invalid("import language or namespace")),
+        };
+        let binding = match kind {
+            IT_IMPORT_NAMED => ImportBindingV1::Named { imported, local },
+            IT_IMPORT_NAMESPACE => ImportBindingV1::Namespace { local },
+            IT_IMPORT_GLOB => ImportBindingV1::Glob,
+            IT_IMPORT_SIDE_EFFECT => ImportBindingV1::SideEffect,
+            _ => return Err(ItemError::Invalid("import binding")),
+        };
+        match ExtractedImportEvidenceV1::private_binding(
+            &self.state.file_path,
+            language,
+            module,
+            binding,
+            namespace,
+            site,
+        ) {
+            Ok(mut row) => {
+                if matches!(self.dialect, 47 | 48) {
+                    row.is_public = flags & 1 != 0;
+                } else if self.dialect == 46 {
+                    row.is_public = flags == 1;
+                    row.reexport_scope = match flags {
+                        0 | 1 => None,
+                        2 => Some(ImportReexportScopeV1::Crate),
+                        3 => Some(ImportReexportScopeV1::Super),
+                        4 => Some(ImportReexportScopeV1::SelfModule),
+                        5 if !scope.is_empty() => {
+                            Some(ImportReexportScopeV1::Module(scope.to_owned()))
+                        }
+                        _ => return Err(ItemError::Invalid("Rust import visibility")),
                     };
-                    TypeScriptTypeRowV1::ReceiverCall {
-                        span: SourceSpan {
-                            start_byte: site.start_byte() as u64,
-                            end_byte: site.end_byte() as u64,
-                        },
-                        receiver,
-                    }
                 }
-            };
-            self.evidence
-                .typescript_types
-                .push(ExtractedTypeScriptTypeRowV1 {
-                    node_id: owner.id.clone(),
-                    row,
-                });
-            return Ok(());
-        }
-        if kind == IT_RS_INCOMPLETE {
-            if state.errors.is_empty() {
-                state.errors.push("incomplete Rust call target".to_owned());
+                self.evidence.imports.push(row);
             }
-            return Ok(());
-        }
-        if kind == IT_RS_USE {
-            let declaration = span.ok_or(ItemError::Invalid("missing module declaration"))?;
-            let id = local_node_id(
-                &state.file_path,
-                self.source.as_bytes(),
-                &NodeKind::Module,
-                signature,
-                declaration,
-            );
-            state.push_reference(&id, name, EdgeKind::Uses, site);
-            return Ok(());
-        }
-        if kind == IT_GO_MANIFEST {
-            let mut node = state.declaration(NodeKind::Module, name, site);
-            node.id = generate_node_id(&state.file_path, &node.kind, name, flags);
-            node.start_line = flags;
-            node.attrs_start_line = flags;
-            node.end_line = flags;
-            node.start_column = 0;
-            node.end_column = detail;
-            node.signature = Some(signature.to_owned());
-            state.push_declaration(node);
-            return Ok(());
-        }
-        if matches!(
-            kind,
-            IT_GO_FIELD | IT_GO_EMPTY | IT_GO_NAMED | IT_GO_GENERIC
-        ) {
-            let row = match kind {
-                IT_GO_FIELD => GoMethodSetRowV1::Field {
-                    name: name.to_owned(),
-                },
-                IT_GO_EMPTY => GoMethodSetRowV1::EmptyInterface,
-                IT_GO_NAMED => GoMethodSetRowV1::NamedType,
-                IT_GO_GENERIC => GoMethodSetRowV1::GenericInterface,
-                _ => return Err(ItemError::Invalid("Go type row")),
-            };
-            self.evidence
-                .go_method_sets
-                .push(ExtractedGoMethodSetRowV1 {
-                    node_id: state
-                        .parent_node_id()
-                        .ok_or(ItemError::Invalid("missing Go declaration"))?
-                        .to_owned(),
-                    row,
-                });
-            return Ok(());
-        }
-        if matches!(
-            kind,
-            IT_IMPORT_NAMED | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT | IT_IMPORT_NAMESPACE
-        ) {
-            let (language, namespace) = match (self.dialect, kind, flags) {
-                (47 | 48, IT_IMPORT_SIDE_EFFECT, 0) => {
-                    ("typescript", ImportNamespaceV1::SideEffect)
-                }
-                (47 | 48, IT_IMPORT_NAMED | IT_IMPORT_GLOB, f) if f & !(IT_VALUE | 1) == 0 => (
-                    "typescript",
-                    if f & IT_VALUE == 0 {
-                        ImportNamespaceV1::Type
-                    } else {
-                        ImportNamespaceV1::Value
-                    },
-                ),
-                (46, IT_IMPORT_NAMED | IT_IMPORT_GLOB, 0..=5) => ("rust", ImportNamespaceV1::Value),
-                (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, 0) => ("java", ImportNamespaceV1::Type),
-                (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, IT_VALUE) => {
-                    ("java", ImportNamespaceV1::Value)
-                }
-                (45, IT_IMPORT_NAMESPACE | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT, IT_VALUE) => {
-                    ("go", ImportNamespaceV1::Value)
-                }
-                (28, IT_IMPORT_SIDE_EFFECT, 0) => ("ruby", ImportNamespaceV1::SideEffect),
-                (34, IT_IMPORT_NAMESPACE | IT_IMPORT_NAMED | IT_IMPORT_GLOB, IT_VALUE) => {
-                    ("python", ImportNamespaceV1::Value)
-                }
-                _ => return Err(ItemError::Invalid("import language or namespace")),
-            };
-            let (module, imported, local) = (name, signature, doc);
-            let binding = match kind {
-                IT_IMPORT_NAMED => ImportBindingV1::Named { imported, local },
-                IT_IMPORT_NAMESPACE => ImportBindingV1::Namespace { local },
-                IT_IMPORT_GLOB => ImportBindingV1::Glob,
-                IT_IMPORT_SIDE_EFFECT => ImportBindingV1::SideEffect,
-                _ => return Err(ItemError::Invalid("import binding")),
-            };
-            match ExtractedImportEvidenceV1::private_binding(
-                &state.file_path,
-                language,
-                module,
-                binding,
-                namespace,
-                site,
-            ) {
-                Ok(mut row) => {
-                    if matches!(self.dialect, 47 | 48) {
-                        row.is_public = flags & 1 != 0;
-                    } else if self.dialect == 46 {
-                        row.is_public = flags == 1;
-                        row.reexport_scope = match flags {
-                            0 | 1 => None,
-                            2 => Some(ImportReexportScopeV1::Crate),
-                            3 => Some(ImportReexportScopeV1::Super),
-                            4 => Some(ImportReexportScopeV1::SelfModule),
-                            5 if !suffix.is_empty() => {
-                                Some(ImportReexportScopeV1::Module(suffix.to_owned()))
-                            }
-                            _ => return Err(ItemError::Invalid("Rust import visibility")),
-                        };
-                    }
-                    self.evidence.imports.push(row);
-                }
-                Err(error) => state.errors.push(error),
-            }
-            return Ok(());
-        }
-        if kind == IT_OPEN_MODULE {
-            // A recovered brace can open a module after its parent has closed.
-            // Use the declaration's original path even across intervening items.
-            let module = state
-                .nodes
-                .iter()
-                .rfind(|node| node.kind == NodeKind::Module)
-                .filter(|node| {
-                    node.name == name
-                        && node.start_line == site.start_position().row as u32
-                        && node.start_column == site.start_position().column as u32
-                })
-                .ok_or(ItemError::Invalid("missing module declaration"))?;
-            let relative = module
-                .qualified_name
-                .strip_prefix(&state.qualified_prefix())
-                .and_then(|path| path.strip_prefix("::"))
-                .ok_or(ItemError::Invalid("module outside its enclosing scope"))?;
-            state
-                .node_stack
-                .push((relative.to_owned(), module.id.clone()));
-            return Ok(());
-        }
-        if matches!(kind, IT_FILE_USE | IT_STAGE_USE | IT_EXTERNAL_USE) {
-            let source = state
-                .parent_node_id()
-                .ok_or(ItemError::Invalid("use without scope"))?
-                .to_owned();
-            let target = match (kind, span) {
-                (IT_FILE_USE, None) => generate_node_id(name, &NodeKind::File, name, 0),
-                (IT_STAGE_USE, Some(stage)) => local_node_id(
-                    &state.file_path,
-                    state.source,
-                    &NodeKind::Module,
-                    name,
-                    stage,
-                ),
-                (IT_EXTERNAL_USE, None) => {
-                    let mut usage = state.declaration(NodeKind::Use, name, site);
-                    usage.signature = Some(signature.to_owned());
-                    let id = usage.id.clone();
-                    state.nodes.push(usage);
-                    id
-                }
-                _ => return Err(ItemError::Invalid("use target")),
-            };
-            state.edges.push(Edge {
-                source,
-                target,
-                kind: EdgeKind::Uses,
-                line: Some(site.start_position().row as u32),
-            });
-            return Ok(());
-        }
-        if kind == IT_ARITY {
-            let owner = latest.ok_or(ItemError::Invalid("arity without a declaration"))?;
-            if !matches!(
-                owner.kind,
-                NodeKind::Function
-                    | NodeKind::Struct
-                    | NodeKind::Method
-                    | NodeKind::AbstractMethod
-                    | NodeKind::Constructor
-            ) || !matches!(flags, 0 | IT_VARIADIC)
-            {
-                return Err(ItemError::Invalid("callable arity"));
-            }
-            self.evidence.arities.push(ExtractedCallableArityV1 {
-                node_id: owner.id.clone(),
-                arity: CallableArityV1 {
-                    parameters: detail,
-                    variadic: flags == IT_VARIADIC,
-                },
-            });
-            return Ok(());
-        }
-        if kind == IT_OPEN {
-            let owner = latest.ok_or(ItemError::Invalid("scope without a declaration"))?;
-            let scope = if name.is_empty() { &owner.name } else { name };
-            state.node_stack.push((scope.to_owned(), owner.id.clone()));
-            return Ok(());
-        }
-        if kind == IT_ANNOTATION {
-            let target = latest.ok_or(ItemError::Invalid("annotation without a declaration"))?;
-            let id = target.id.clone();
-            state.push_annotation(name.to_owned(), signature.to_owned(), site, &id);
-            return Ok(());
-        }
-        if matches!(
-            kind,
-            IT_ATTRIBUTE
-                | IT_LOOSE_ATTRIBUTE
-                | IT_DECORATOR
-                | IT_LOOSE_DECORATOR
-                | IT_RS_ANNOTATION
-        ) {
-            let decorator = matches!(kind, IT_DECORATOR | IT_LOOSE_DECORATOR);
-            let usage_kind = if decorator {
-                NodeKind::Decorator
-            } else {
-                NodeKind::AnnotationUsage
-            };
-            let mut usage = state.declaration(usage_kind, name, site);
-            if decorator {
-                usage.visibility = Visibility::Private;
-            }
-            usage.qualified_name = format!("{}::@{name}", state.qualified_prefix());
-            usage.signature = Some(signature.to_owned());
-            let target = if kind == IT_LOOSE_DECORATOR {
-                None
-            } else if matches!(kind, IT_ATTRIBUTE | IT_DECORATOR | IT_RS_ANNOTATION) {
-                Some(
-                    latest
-                        .ok_or(ItemError::Invalid("attribute without a declaration"))?
-                        .id
-                        .clone(),
-                )
-            } else {
-                usage.visibility = Visibility::Private;
-                state.push_reference(&usage.id, name, EdgeKind::Annotates, site);
-                match (span, detail) {
-                    (None, 0) => None,
-                    (Some(target), tag) => Some(local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &declaration_kind(tag)?,
-                        suffix,
-                        target,
-                    )),
-                    _ => return Err(ItemError::Invalid("attribute target")),
-                }
-            };
-            if kind == IT_RS_ANNOTATION {
-                usage.visibility = Visibility::Private;
-                usage.attrs_start_line = detail;
-                state.push_reference(&usage.id, name, EdgeKind::Annotates, site);
-            }
-            if let Some(target) = target {
-                state.edges.push(Edge {
-                    source: usage.id.clone(),
-                    target,
-                    kind: EdgeKind::Annotates,
-                    line: Some(usage.start_line),
-                });
-            }
-            if kind == IT_ATTRIBUTE {
-                state.push_declaration(usage);
-            } else {
-                state.nodes.push(usage);
-            }
-            return Ok(());
-        }
-        if kind == IT_CLOSE {
-            if state.node_stack.len() <= 1 {
-                return Err(ItemError::Invalid("cannot close the file scope"));
-            }
-            state.node_stack.pop();
-            return Ok(());
-        }
-        if matches!(
-            kind,
-            IT_CALL
-                | IT_COUNTED_CALL
-                | IT_INCLUDE
-                | IT_EXTENDS
-                | IT_USES
-                | IT_IMPLEMENTS
-                | IT_RECEIVES
-                | IT_TYPE_OF
-                | IT_RETURNS
-                | IT_DERIVES
-        ) {
-            if flags
-                & !(IT_RAW
-                    | IT_PARENT
-                    | IT_ZERO_COLUMNS
-                    | IT_OWNER_LINE
-                    | IT_BLOCK_GLOB
-                    | IT_MODULE_GLOB)
-                != 0
-            {
-                return Err(ItemError::Invalid("reference flags"));
-            }
-            let owner = if kind == IT_INCLUDE || flags & IT_PARENT != 0 {
-                state.parent_node_id()
-            } else {
-                latest.map(|n| n.id.as_str())
-            }
-            .ok_or(ItemError::Invalid("reference without an owner"))?
-            .to_owned();
-            let edge = match kind {
-                IT_INCLUDE | IT_USES => EdgeKind::Uses,
-                IT_TYPE_OF => EdgeKind::TypeOf,
-                IT_RETURNS => EdgeKind::Returns,
-                IT_DERIVES => EdgeKind::DerivesMacro,
-                IT_RECEIVES => EdgeKind::Receives,
-                IT_IMPLEMENTS => EdgeKind::Implements,
-                IT_EXTENDS => EdgeKind::Extends,
-                _ => EdgeKind::Calls,
-            };
-            let name = if kind == IT_CALL && flags & IT_RAW == 0 {
-                let spelling = match span {
-                    Some(callee) => self
-                        .source
-                        .get(callee.byte_range())
-                        .ok_or(ItemError::Invalid("callee span"))?,
-                    None => name,
-                };
-                bounded_call_name(spelling)
-            } else {
-                Cow::Borrowed(name)
-            };
-            let start = site.start_position();
-            let column = if flags & IT_ZERO_COLUMNS != 0 {
-                0
-            } else {
-                start.column as u32
-            };
-            let (row_offset, argument_count) = if kind == IT_COUNTED_CALL {
-                (0, Some(detail))
-            } else {
-                (detail, None)
-            };
-            let line = if flags & IT_OWNER_LINE != 0 {
-                latest
-                    .ok_or(ItemError::Invalid("missing reference line"))?
-                    .start_line
-            } else {
-                (start.row as u32)
-                    .checked_add(row_offset)
-                    .ok_or(ItemError::Invalid("reference line overflow"))?
-            };
-            if kind == IT_RECEIVES
-                && let Some(declaration) = span
-            {
-                state.edges.push(Edge {
-                    source: owner.clone(),
-                    target: local_node_id(
-                        &state.file_path,
-                        state.source,
-                        &NodeKind::Struct,
-                        &name,
-                        declaration,
-                    ),
-                    kind: EdgeKind::Receives,
-                    line: Some(line),
-                });
-            }
-            state.push_reference_at(owner, name, edge, line, column, argument_count);
-            if flags & (IT_BLOCK_GLOB | IT_MODULE_GLOB) != 0 {
-                let reference = state
-                    .unresolved_refs
-                    .last_mut()
-                    .ok_or(ItemError::Invalid("missing glob reference"))?;
-                reference.unmodeled_import = Some(match flags & (IT_BLOCK_GLOB | IT_MODULE_GLOB) {
-                    IT_BLOCK_GLOB => UnmodeledImportShapeV1::BlockGlob,
-                    IT_MODULE_GLOB => UnmodeledImportShapeV1::InlineModuleGlob,
-                    _ => return Err(ItemError::Invalid("conflicting glob scopes")),
-                });
-            }
-            return Ok(());
-        }
-        let script = kind == IT_SCRIPT;
-        let kind = declaration_kind(kind)?;
-        if flags
-            & !(IT_PRIVATE
-                | IT_PUB_CRATE
-                | IT_PUB_SUPER
-                | IT_AUX
-                | IT_ANNOTATED
-                | IT_PARENT_ID
-                | IT_END_LINE
-                | IT_RS_ATTRS
-                | IT_SCOPE
-                | IT_SIGNATURE
-                | IT_COMMENT
-                | IT_FILE
-                | IT_ZERO_COLUMNS
-                | IT_SELF_PARENT
-                | IT_OWNER_NAME
-                | IT_ASYNC
-                | IT_OUTER_SCOPE
-                | IT_PARENT_COMMENT
-                | IT_OUTER_NAME
-                | IT_END_BODY
-                | IT_DOC)
-            != 0
-            || flags & IT_SIGNATURE == 0 && !signature.is_empty()
-            || flags & IT_COMMENT != 0 && !doc.is_empty()
-        {
-            return Err(ItemError::Invalid("declaration flags"));
-        }
-        let name = if script {
-            Path::new(&state.file_path)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .filter(|stem| !stem.is_empty())
-                .unwrap_or(&state.file_path)
-        } else if flags & IT_OWNER_NAME != 0 {
-            state
-                .node_stack
-                .last()
-                .ok_or(ItemError::Invalid("missing scope"))?
-                .0
-                .as_str()
-        } else {
-            name
-        };
-        let mut node = match metrics {
-            Some(metrics) => state.measured_declaration(kind, name, site, metrics),
-            None => state.declaration(kind, name, site),
-        };
-        if flags & IT_RS_ATTRS != 0 {
-            node.attrs_start_line = detail;
-        }
-        if node.kind == NodeKind::Export {
-            node.id = local_node_id(&state.file_path, state.source, &node.kind, signature, site);
-        }
-        node.is_async = flags & IT_ASYNC != 0;
-        if flags & IT_PARENT_ID != 0 {
-            node.parent_id = Some(
-                state
-                    .parent_node_id()
-                    .ok_or(ItemError::Invalid("missing parent"))?
-                    .to_owned(),
-            );
-        }
-        if flags & IT_END_LINE != 0 {
-            node.end_line = detail;
-            node.end_column = 0;
-        }
-        if let Some(span) = span {
-            if flags & IT_END_BODY == 0 {
-                let start = span.start_position();
-                node.start_line = start.row as u32;
-                if flags & IT_ANNOTATED == 0 {
-                    node.attrs_start_line = node.start_line;
-                }
-                node.start_column = start.column as u32;
-            }
-            if flags & IT_ANNOTATED == 0 {
-                let end = span.end_position();
-                node.end_line = end.row as u32;
-                node.end_column = end.column as u32;
-            }
-        }
-        if flags & IT_ZERO_COLUMNS != 0 {
-            node.start_column = 0;
-            node.end_column = 0;
-        }
-        if flags & IT_FILE != 0 {
-            let local = if suffix.is_empty() { name } else { suffix };
-            node.qualified_name = format!("{}::{local}", state.file_path);
-        } else if flags & (IT_OUTER_NAME | IT_OUTER_SCOPE) != 0 {
-            let (_, outer) = state
-                .node_stack
-                .split_last()
-                .ok_or(ItemError::Invalid("missing parent scope"))?;
-            let prefix = outer
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect::<Vec<_>>()
-                .join("::");
-            node.qualified_name = format!("{prefix}::{name}");
-        } else if !suffix.is_empty() {
-            node.qualified_name = format!("{}::{suffix}", state.qualified_prefix());
-        }
-        node.visibility = match flags & (IT_PRIVATE | IT_PUB_CRATE | IT_PUB_SUPER) {
-            0 => Visibility::Pub,
-            IT_PRIVATE => Visibility::Private,
-            IT_PUB_CRATE => Visibility::PubCrate,
-            IT_PUB_SUPER => Visibility::PubSuper,
-            _ => return Err(ItemError::Invalid("conflicting visibility flags")),
-        };
-        if flags & IT_SIGNATURE != 0 {
-            node.signature = Some(signature.to_owned());
-        }
-        node.docstring = if flags & IT_COMMENT != 0 {
-            let anchor = if flags & IT_PARENT_COMMENT != 0 {
-                site.parent()
-                    .ok_or(ItemError::Invalid("missing comment wrapper"))?
-            } else {
-                site
-            };
-            docstring_from_preceding_comments(state.source, anchor, clean_c_comment)
-        } else {
-            (flags & IT_DOC != 0 || !doc.is_empty()).then(|| doc.to_owned())
-        };
-        if flags & IT_AUX != 0 {
-            let owner = latest.ok_or(ItemError::Invalid("parameter without a declaration"))?;
-            state
-                .node_stack
-                .push((owner.name.clone(), owner.id.clone()));
-            state.push_declaration(node);
-            state.node_stack.pop();
-            return Ok(());
-        }
-        self.latest = Some(state.nodes.len());
-        if flags & IT_OUTER_SCOPE != 0 {
-            let frame = state
-                .node_stack
-                .pop()
-                .ok_or(ItemError::Invalid("missing outer scope"))?;
-            state.push_declaration(node);
-            state.node_stack.push(frame);
-        } else if flags & IT_SELF_PARENT != 0 {
-            state.node_stack.push((node.name.clone(), node.id.clone()));
-            state.push_declaration(node);
-            state.node_stack.pop();
-        } else {
-            let scope = (flags & IT_SCOPE != 0).then(|| (node.name.clone(), node.id.clone()));
-            if script {
-                state.edges.push(Edge {
-                    source: node
-                        .parent_id
-                        .clone()
-                        .ok_or(ItemError::Invalid("missing file parent"))?,
-                    target: node.id.clone(),
-                    kind: EdgeKind::Contains,
-                    line: Some(0),
-                });
-                state.nodes.push(node);
-            } else {
-                state.push_declaration(node);
-            }
-            if let Some(frame) = scope {
-                state.node_stack.push(frame);
-            }
+            Err(error) => self.state.errors.push(error),
         }
         Ok(())
     }
 }
 
-unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, ItemError> {
+fn typescript_row(
+    kind: u32,
+    flags: u32,
+    span: SourceSpan,
+    name: &str,
+    imported: &str,
+) -> Result<TypeScriptTypeRowV1, ItemError> {
+    let receiver = match kind {
+        IT_TS_INSTANCE if flags == 0 => return Ok(TypeScriptTypeRowV1::InstanceMethod),
+        IT_TS_RETURN if flags <= 1 => {
+            return Ok(TypeScriptTypeRowV1::CallableReturn {
+                name: name.to_owned(),
+                promise: flags == 1,
+            });
+        }
+        IT_TS_NAMED if flags <= 1 => TypeScriptReceiverV1::Named {
+            name: name.to_owned(),
+            constructor: flags == 1,
+        },
+        IT_TS_FACTORY if flags == 0 => TypeScriptReceiverV1::AwaitedFactory {
+            name: name.to_owned(),
+        },
+        IT_TS_MODULE if flags == 0 => TypeScriptReceiverV1::ModuleExport {
+            module_specifier: name.to_owned(),
+            imported_name: imported.to_owned(),
+        },
+        _ => return Err(ItemError::Invalid("TypeScript receiver")),
+    };
+    Ok(TypeScriptTypeRowV1::ReceiverCall { span, receiver })
+}
+
+/// Borrows a slice that Blood lends for the duration of one callback.
+unsafe fn lent<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], ItemError> {
     if len == 0 {
-        return Ok("");
+        return Ok(&[]);
     }
-    if ptr.is_null() || len > isize::MAX as usize {
-        return Err(ItemError::Invalid("text slice"));
+    if ptr.is_null() || !ptr.is_aligned() || len > isize::MAX as usize / size_of::<T>() {
+        return Err(ItemError::Invalid("lent slice"));
     }
-    // SAFETY: Blood lends initialized bytes for the duration of emit.
-    std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) })
+    // SAFETY: Blood lends initialized elements for the duration of the callback.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, ItemError> {
+    // SAFETY: The caller passes a slice lent to this callback.
+    std::str::from_utf8(unsafe { lent(ptr, len) }?)
         .map_err(|_| ItemError::Invalid("non-UTF-8 text"))
 }
 
@@ -1197,21 +954,20 @@ unsafe extern "C" fn parse_rust_body(
 
 unsafe extern "C" fn emit(
     context: *mut c_void,
+    record: u32,
     kind: u32,
-    flags: u32,
-    detail: u32,
+    row: *const u32,
+    row_len: usize,
     sites: *const TSNode,
     site_count: usize,
     name: *const u8,
     name_len: usize,
+    qualified: *const u8,
+    qualified_len: usize,
     signature: *const u8,
     signature_len: usize,
     doc: *const u8,
     doc_len: usize,
-    suffix: *const u8,
-    suffix_len: usize,
-    metrics: *const u32,
-    metrics_len: usize,
 ) -> u32 {
     // SAFETY: td_extract_document passes back the exclusive sink address synchronously.
     let Some(sink) = (unsafe { context.cast::<Sink<'_, '_>>().as_mut() }) else {
@@ -1223,196 +979,45 @@ unsafe extern "C" fn emit(
     // SAFETY: Blood lends live nodes and initialized slices from this walk.
     // Only owned graph data survives this callback.
     let result = catch_unwind(AssertUnwindSafe(|| unsafe {
-        if !(1..=2).contains(&site_count) || sites.is_null() || !sites.is_aligned() {
-            return Err(ItemError::Invalid("site slice"));
-        }
-        let sites = std::slice::from_raw_parts(sites, site_count);
+        let row = lent(row, row_len)?;
+        let sites = lent(sites, site_count)?;
         if !sites.iter().all(|site| sink.owns(site)) {
             return Err(ItemError::Invalid("foreign or missing site"));
         }
-        if kind == IT_RS_DISCARD {
-            // The scratch cursor has left this rejected body. No retained module
-            // anchor or document cursor can refer to it.
-            if sink.dialect != 46
-                || site_count != 1
-                || sink.embedded.remove(&sites[0].tree).is_none()
-            {
-                return Err(ItemError::Invalid("foreign macro body"));
+        let texts = [
+            text(name, name_len)?,
+            text(qualified, qualified_len)?,
+            text(signature, signature_len)?,
+            text(doc, doc_len)?,
+        ];
+        match record {
+            RECORD_NODE => sink.node(kind, row, texts),
+            RECORD_EDGE => sink.edge(kind, row, texts[0]),
+            RECORD_REFERENCE => sink.reference(kind, row, texts[0], texts[1]),
+            RECORD_ERROR => {
+                // One incomplete call target is enough to mark the file, and an
+                // earlier error already does.
+                if kind != IT_RS_INCOMPLETE || sink.state.errors.is_empty() {
+                    sink.state.errors.push(texts[0].to_owned());
+                }
+                Ok(())
             }
-            return Ok(());
-        }
-        let site = TsNode::from_raw(sites[0]);
-        let typescript = matches!(sink.dialect, 47 | 48);
-        if !typescript && (IT_ARROW_FUNCTION..=IT_TS_LITERAL_ERROR).contains(&kind) {
-            return Err(ItemError::Invalid("foreign TypeScript event"));
-        }
-        if sink.dialect != 46
-            && ((IT_RETURNS..=IT_RS_INCOMPLETE).contains(&kind)
-                || kind == IT_TYPE_OF && !typescript
-                || flags & (IT_RS_ATTRS | IT_BLOCK_GLOB | IT_MODULE_GLOB) != 0
-                    && kind != IT_GO_MANIFEST)
-        {
-            return Err(ItemError::Invalid("foreign Rust event"));
-        }
-        if (IT_GO_PACKAGE..=IT_GO_TYPE_LIMIT).contains(&kind) && sink.dialect != 45 {
-            return Err(ItemError::Invalid("foreign Go event"));
-        }
-        if kind == IT_GO_TYPE_LIMIT {
-            return Err(ItemError::GoTypeLimit);
-        }
-        if matches!(
-            kind,
-            IT_GO_FIELD
-                | IT_GO_NAMED
-                | IT_GO_EMPTY
-                | IT_GO_GENERIC
-                | IT_GO_METHOD
-                | IT_GO_PROMOTES
-                | IT_GO_EMBEDS
-        ) && sink.state.node_stack.len() != 2
-        {
-            return Err(ItemError::Invalid("missing Go type owner"));
-        }
-        if matches!(
-            kind,
-            IT_GO_PROMOTES | IT_GO_EMBEDS | IT_GO_RECEIVER | IT_GO_METHOD
-        ) {
-            if flags > 1 || site_count != 1 {
-                return Err(ItemError::Invalid("Go signature event"));
+            RECORD_EVIDENCE => sink.evidence(kind, row, sites, texts),
+            RECORD_DISCARD => {
+                // The scratch cursor has left this rejected body. No retained module
+                // anchor or document cursor can refer to it.
+                let &[body] = sites else {
+                    return Err(ItemError::Invalid("macro body site"));
+                };
+                sink.embedded
+                    .remove(&body.tree)
+                    .map(drop)
+                    .ok_or(ItemError::Invalid("foreign macro body"))
             }
-            let rows = if metrics_len == 0 {
-                &[]
-            } else if metrics.is_null()
-                || !metrics.is_aligned()
-                || metrics_len > isize::MAX as usize / 4
-            {
-                return Err(ItemError::Invalid("Go type slice"));
-            } else {
-                std::slice::from_raw_parts(metrics, metrics_len)
-            };
-            let owner = if kind == IT_GO_RECEIVER {
-                sink.latest
-                    .and_then(|index| sink.state.nodes.get(index))
-                    .filter(|node| node.kind == NodeKind::StructMethod)
-                    .map(|node| node.id.as_str())
-            } else {
-                sink.state.parent_node_id()
-            }
-            .ok_or(ItemError::Invalid("Go method owner"))?;
-            let row = go_method_row(
-                kind,
-                flags,
-                detail,
-                text(name, name_len)?,
-                text(signature, signature_len)?,
-                text(doc, doc_len)?,
-                rows,
-            )?;
-            sink.evidence
-                .go_method_sets
-                .push(ExtractedGoMethodSetRowV1 {
-                    node_id: owner.to_owned(),
-                    row,
-                });
-            return Ok(());
+            _ => Err(ItemError::Invalid("record kind")),
         }
-        if kind == IT_GO_MANIFEST {
-            if site_count != 1 || metrics_len != 0 {
-                return Err(ItemError::Invalid("Go manifest event"));
-            }
-            return sink.record(
-                kind,
-                flags,
-                (site, None, detail),
-                [
-                    text(name, name_len)?,
-                    text(signature, signature_len)?,
-                    "",
-                    "",
-                ],
-                None,
-            );
-        }
-        // Deferred references and parent-owned statements can follow nested declarations.
-        // Blood returns the original declaration's index in this document, never a graph ID.
-        let detail = if typescript
-            && (matches!(
-                kind,
-                IT_OPEN
-                    | IT_CALL
-                    | IT_USES
-                    | IT_TYPE_OF
-                    | IT_EXTENDS
-                    | IT_IMPLEMENTS
-                    | IT_DECORATOR
-            ) || (IT_TS_INSTANCE..=IT_TS_MODULE).contains(&kind))
-        {
-            if detail == 0 || detail as usize >= sink.state.nodes.len() {
-                return Err(ItemError::Invalid("TypeScript owner index"));
-            }
-            sink.latest = Some(detail as usize);
-            0
-        } else {
-            detail
-        };
-        if flags & IT_END_LINE != 0 && kind != IT_MODULE {
-            return Err(ItemError::Invalid("end line without module"));
-        }
-        if detail != 0
-            && flags & (IT_END_LINE | IT_RS_ATTRS) == 0
-            && !matches!(
-                kind,
-                IT_ARITY | IT_COUNTED_CALL | IT_LOOSE_ATTRIBUTE | IT_FIELD_FACT | IT_SQL_CHANGE
-            )
-            && (!matches!(kind, IT_EXTENDS | IT_IMPLEMENTS)
-                || flags != IT_ZERO_COLUMNS
-                || detail as usize > site.end_position().row - site.start_position().row)
-        {
-            return Err(ItemError::Invalid("reference line outside declaration"));
-        }
-        let span = sites.get(1).map(|s| TsNode::from_raw(*s));
-        if flags & (IT_END_BODY | IT_ANNOTATED) != 0 && span.is_none() {
-            return Err(ItemError::Invalid("missing declaration span"));
-        }
-        let metrics = match metrics_len {
-            0 => None,
-            8 if matches!(
-                kind,
-                IT_FUNCTION
-                    | IT_ARROW_FUNCTION
-                    | IT_STRUCT_METHOD
-                    | IT_METHOD
-                    | IT_CONSTRUCTOR
-                    | IT_PROCEDURE
-                    | IT_ABSTRACT_METHOD
-            ) && !metrics.is_null()
-                && metrics.is_aligned() =>
-            {
-                let [counters @ .., status] = *metrics.cast::<[u32; 8]>();
-                Some(decode_metrics(counters, status)?)
-            }
-            _ => return Err(ItemError::Invalid("metrics slice")),
-        };
-        sink.record(
-            kind,
-            flags,
-            (site, span, detail),
-            [
-                text(name, name_len)?,
-                text(signature, signature_len)?,
-                text(doc, doc_len)?,
-                text(suffix, suffix_len)?,
-            ],
-            metrics,
-        )
     }));
     sink.failure = Some(match result {
-        Ok(Ok(())) if matches!(sink.dialect, 47 | 48) && declaration_kind(kind).is_ok() => {
-            if let Some(index) = sink.latest.and_then(|i| u32::try_from(i).ok()) {
-                return index;
-            }
-            ItemError::Invalid("TypeScript declaration index")
-        }
         Ok(Ok(())) => return 1,
         Ok(Err(error)) => error,
         Err(_) => ItemError::Panicked,
@@ -1445,7 +1050,6 @@ pub(crate) fn extract_items(
         tree: tree.root_node().into_raw().tree,
         embedded: HashMap::new(),
         dialect,
-        latest: None,
         failure: None,
     };
     let mut ranges = Vec::new();
@@ -1455,7 +1059,7 @@ pub(crate) fn extract_items(
             ranges.extend([range.start_byte as u64, range.end_byte as u64]);
         }
     }
-    let mut counts = [0u64; 3];
+    let mut counts = [0u64; 4];
     let (status, trap) = crate::observe::measure_query(|| {
         let mut document = tree.walk().into_raw();
         let mut scratch = tree.walk().into_raw();
@@ -1493,9 +1097,9 @@ pub(crate) fn extract_items(
             .with(|visits| visits.set(counts[2] as usize));
     }
     let failure = match (status, trap, sink.failure.take()) {
-        (1 | 3, 0, None) if sink.state.node_stack.len() == 1 => None,
-        (1 | 3, 0, None) => Some(ItemError::Invalid("unclosed scope")),
         (_, 0, Some(error)) => Some(error),
+        (1 | 3, 0, None) if counts[3] == 0 => None,
+        (_, 0, None) => graph_fault(counts[3]).or(Some(ItemError::Walk { status, trap })),
         _ => Some(ItemError::Walk { status, trap }),
     };
     if let Some(error) = failure {
@@ -1704,3 +1308,117 @@ item_extractor!(SqlExtractor, 44, "SQL", &["sql"]);
 item_extractor!(GoExtractor, 45, "Go", &["go", "mod"]);
 
 item_extractor!(RustExtractor, 46, "Rust", &["rs"]);
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use tracedecay_domain::{ELIDED_CALL_TEXT, MAX_CALL_NAME_BYTES};
+
+    use super::{ABSENT, Evidence, IT_CALL, Sink, graph_fault};
+    use crate::common::ExtractionState;
+    use crate::{LanguageExtractor, TypeScriptExtractor};
+
+    /// The names one reference row per callee span produces, or the first refusal.
+    fn callee_names(source: &str, spans: &[(usize, usize)]) -> Result<Vec<String>, String> {
+        let tree = TypeScriptExtractor::parse_source(source, "ts").expect("parse");
+        let mut state = ExtractionState::new("calls.ts", source);
+        state.open_file(source, &tree);
+        let mut evidence = Evidence::default();
+        let mut sink = Sink {
+            source,
+            evidence: &mut evidence,
+            state: &mut state,
+            tree: tree.root_node().into_raw().tree,
+            embedded: HashMap::new(),
+            dialect: 47,
+            failure: None,
+        };
+        for &(start, end) in spans {
+            let row = [0, 0, 0, 0, 0, 2, start as u32, end as u32, 0, 0, 0, ABSENT];
+            sink.reference(IT_CALL, &row, "", "")
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(state
+            .unresolved_refs
+            .into_iter()
+            .map(|reference| reference.reference_name)
+            .collect())
+    }
+
+    #[test]
+    fn a_callee_is_read_from_its_source_span() {
+        let source = "é().run();";
+        assert_eq!(
+            callee_names(source, &[(0, 2), (0, 8)]),
+            Ok(vec!["é".to_owned(), "é().run".to_owned()])
+        );
+        for span in [(1, 8), (0, 1), (8, 0), (0, source.len() + 1)] {
+            assert_eq!(
+                callee_names(source, &[span]),
+                Err("Invalid Blood item event: callee span".to_owned()),
+                "{span:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_oversized_callee_keeps_only_its_member() {
+        let source = format!("{}.run();", "x".repeat(MAX_CALL_NAME_BYTES));
+        let end = source.len() - "();".len();
+        assert_eq!(
+            callee_names(&source, &[(0, end)]),
+            Ok(vec![format!("{ELIDED_CALL_TEXT}.run")])
+        );
+    }
+
+    #[test]
+    fn every_link_of_a_call_chain_keeps_its_own_callee() {
+        let result = TypeScriptExtractor
+            .extract_artifact("chain.ts", "function f() { é().b().c(); }\n")
+            .result;
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let mut names = result
+            .unresolved_refs
+            .iter()
+            .filter(|reference| reference.reference_kind == crate::types::EdgeKind::Calls)
+            .map(|reference| reference.reference_name.as_str())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, ["é", "é().b", "é().b().c"]);
+    }
+
+    #[test]
+    fn a_malformed_comment_is_a_typed_failure() {
+        assert_eq!(
+            graph_fault(29).map(|error| error.to_string()),
+            Some("Invalid Blood item event: malformed comment".to_owned())
+        );
+    }
+
+    #[cfg(feature = "lang-clojure")]
+    #[test]
+    fn closing_a_nested_namespace_restores_the_enclosing_path() {
+        let source = "(ns a (ns b (defn f [] 1)) (defn g [] 2))\n(defn h [] 3)\n";
+        let result = super::ClojureExtractor
+            .extract_artifact("x.clj", source)
+            .result;
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let names = result
+            .nodes
+            .iter()
+            .map(|node| node.qualified_name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "x.clj",
+                "x.clj::a",
+                "x.clj::b",
+                "x.clj::a::b::f",
+                "x.clj::a::g",
+                "x.clj::h"
+            ]
+        );
+    }
+}

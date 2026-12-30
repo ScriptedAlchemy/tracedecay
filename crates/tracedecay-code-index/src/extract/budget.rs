@@ -1,16 +1,18 @@
 //! Compact observations for files that exceed the facts transfer allowance.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use tracedecay_code_extraction::{ExtractedImportEvidenceV1, ExtractionArtifactV1};
-use tracedecay_domain::{EdgeKind, Node, UnresolvedRef};
+use tracedecay_domain::{EdgeKind, Node};
 
 use super::ExtractionFailureV1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct ExtractionBudgetCost {
-    ordinal: u64,
-    cost: u64,
+struct ExtractionSite {
+    line: u32,
+    column: u32,
+    source: u64,
+    text: u64,
 }
 
 #[repr(C)]
@@ -22,24 +24,22 @@ struct ExtractionBudgetEdge {
     contains: u64,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ExtractionBudgetCall {
-    ordinal: u64,
-    source: u64,
-    cost: u64,
-}
-
 unsafe extern "C" {
-    fn td_file_facts_fit(total: u64) -> u32;
-    fn td_fit_extraction_budget(
-        declarations: *const ExtractionBudgetCost,
+    fn td_admit_file_facts(
+        text: u64,
+        declarations: u64,
+        edges: u64,
+        imports: u64,
+        calls: u64,
+    ) -> u32;
+    fn td_select_file_facts(
+        declarations: *const ExtractionSite,
         declarations_len: usize,
         edges: *const ExtractionBudgetEdge,
         edges_len: usize,
-        imports: *const ExtractionBudgetCost,
+        imports: *const u64,
         imports_len: usize,
-        calls: *const ExtractionBudgetCall,
+        calls: *const ExtractionSite,
         calls_len: usize,
         declaration_decisions: *mut u8,
         declaration_decisions_len: usize,
@@ -59,21 +59,17 @@ fn file_budget_error(message: impl Into<String>) -> ExtractionFailureV1 {
     }
 }
 
-fn declaration_fact_cost(node: &Node) -> usize {
-    256 + node.file_path.len()
+fn declaration_text_bytes(node: &Node) -> usize {
+    node.file_path.len()
         + node.name.len()
         + node.qualified_name.len()
         + node.signature.as_ref().map_or(0, String::len)
 }
 
-fn import_fact_cost(row: &ExtractedImportEvidenceV1) -> usize {
-    512 + row.logical_path.len()
+fn import_text_bytes(row: &ExtractedImportEvidenceV1) -> usize {
+    row.logical_path.len()
         + row.module_specifier.len()
         + row.imported_name.as_ref().map_or(0, String::len)
-}
-
-fn call_fact_cost(row: &UnresolvedRef) -> usize {
-    256 + row.reference_name.len()
 }
 
 fn retain_selected<T>(rows: &mut Vec<T>, decisions: &[u8]) {
@@ -95,21 +91,30 @@ pub(super) fn fit_file_budget(
     artifact: &mut ExtractionArtifactV1,
 ) -> Result<bool, ExtractionFailureV1> {
     let result = &mut artifact.result;
-    let total = result
+    let text = result
         .nodes
         .iter()
-        .map(declaration_fact_cost)
+        .map(declaration_text_bytes)
         .sum::<usize>()
-        + result.edges.len() * 256
-        + artifact.imports.iter().map(import_fact_cost).sum::<usize>()
+        + artifact
+            .imports
+            .iter()
+            .map(import_text_bytes)
+            .sum::<usize>()
         + result
             .unresolved_refs
             .iter()
-            .map(call_fact_cost)
+            .map(|row| row.reference_name.len())
             .sum::<usize>();
     // SAFETY: scalar inputs only. Avoid preparing ordinal tables for ordinary files.
     let (status, trap) = unsafe {
-        let status = td_file_facts_fit(total as u64);
+        let status = td_admit_file_facts(
+            text as u64,
+            result.nodes.len() as u64,
+            result.edges.len() as u64,
+            artifact.imports.len() as u64,
+            result.unresolved_refs.len() as u64,
+        );
         (status, blood_last_trap_code())
     };
     match (status, trap) {
@@ -122,29 +127,18 @@ pub(super) fn fit_file_budget(
         }
     }
 
-    let node_count = result.nodes.len();
-    let mut declarations = result
+    let mut ordinals = HashMap::with_capacity(result.nodes.len());
+    let declarations = result
         .nodes
         .iter()
         .enumerate()
-        .map(|(ordinal, node)| ExtractionBudgetCost {
-            ordinal: ordinal as u64,
-            cost: declaration_fact_cost(node) as u64,
+        .map(|(ordinal, node)| ExtractionSite {
+            line: node.start_line,
+            column: node.start_column,
+            source: *ordinals.entry(node.id.as_str()).or_insert(ordinal as u64),
+            text: declaration_text_bytes(node) as u64,
         })
         .collect::<Vec<_>>();
-    declarations.sort_by_key(|row| {
-        let node = &result.nodes[row.ordinal as usize];
-        (node.start_line, node.start_column)
-    });
-
-    // Selection is a prefix. For repeated IDs the first declaration in
-    // source order determines membership, just as it does for the kept set.
-    let mut ordinals = HashMap::with_capacity(node_count);
-    for row in &declarations {
-        ordinals
-            .entry(result.nodes[row.ordinal as usize].id.as_str())
-            .or_insert(row.ordinal);
-    }
     let endpoint = |id: &str| ordinals.get(id).copied().unwrap_or(u64::MAX);
     let edges = result
         .edges
@@ -160,35 +154,27 @@ pub(super) fn fit_file_budget(
     let imports = artifact
         .imports
         .iter()
-        .enumerate()
-        .map(|(ordinal, row)| ExtractionBudgetCost {
-            ordinal: ordinal as u64,
-            cost: import_fact_cost(row) as u64,
-        })
+        .map(|row| import_text_bytes(row) as u64)
         .collect::<Vec<_>>();
-    result
-        .unresolved_refs
-        .sort_by_key(|row| (row.line, row.column));
     let calls = result
         .unresolved_refs
         .iter()
-        .enumerate()
-        .map(|(ordinal, row)| ExtractionBudgetCall {
-            ordinal: ordinal as u64,
+        .map(|row| ExtractionSite {
+            line: row.line,
+            column: row.column,
             source: endpoint(&row.from_node_id),
-            cost: call_fact_cost(row) as u64,
+            text: row.reference_name.len() as u64,
         })
         .collect::<Vec<_>>();
-    drop(ordinals);
 
-    let mut declaration_decisions = vec![0; node_count];
+    let mut declaration_decisions = vec![0; declarations.len()];
     let mut edge_decisions = vec![0; edges.len()];
     let mut import_decisions = vec![0; imports.len()];
     let mut call_decisions = vec![0; calls.len()];
     // SAFETY: every row and decision buffer is initialized and outlives this
     // synchronous call. Blood retains no pointers and writes only decisions.
     let (status, trap) = unsafe {
-        let status = td_fit_extraction_budget(
+        let status = td_select_file_facts(
             declarations.as_ptr(),
             declarations.len(),
             edges.as_ptr(),
@@ -225,26 +211,18 @@ pub(super) fn fit_file_budget(
             "invalid selection (status {status})"
         )));
     }
-    let kept = result
-        .nodes
-        .iter()
-        .zip(declaration_decisions.iter())
-        .filter(|(_, decision)| **decision == 1)
-        .map(|(node, _)| node.id.clone())
-        .collect::<HashSet<_>>();
-    result.nodes.retain(|node| kept.contains(&node.id));
+    let kept = |id: &str| {
+        ordinals
+            .get(id)
+            .is_some_and(|&ordinal| declaration_decisions[ordinal as usize] == 1)
+    };
+    artifact.callable_arities.retain(|row| kept(&row.node_id));
+    artifact.go_method_sets.retain(|row| kept(&row.node_id));
+    artifact.typescript_types.retain(|row| kept(&row.node_id));
+    retain_selected(&mut result.nodes, &declaration_decisions);
     retain_selected(&mut result.edges, &edge_decisions);
     retain_selected(&mut artifact.imports, &import_decisions);
     retain_selected(&mut result.unresolved_refs, &call_decisions);
     result.canonicalize_order();
-    artifact
-        .callable_arities
-        .retain(|row| kept.contains(&row.node_id));
-    artifact
-        .go_method_sets
-        .retain(|row| kept.contains(&row.node_id));
-    artifact
-        .typescript_types
-        .retain(|row| kept.contains(&row.node_id));
     Ok(true)
 }

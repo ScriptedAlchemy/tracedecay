@@ -2,20 +2,26 @@
 //! by ordinal and builds the domain values Blood selects.
 
 use std::cmp::Ordering;
-use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use rayon::prelude::*;
 use tracedecay_domain::{ChangedCodeChunkV1, CodeSearchChunkId, CodeSearchChunkV1, ContentDigest};
 
-use super::ChunkIncrementErrorV1;
+use super::{ChunkIncrementErrorV1, GenerationChunkManifestV1};
 use crate::chunks::CodeFileChunksV1;
 use crate::production::{
     CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as ProductionError, checkpoint,
 };
 
 unsafe extern "C" {
+    fn td_plan_chunk_manifest(
+        files: usize,
+        workers: usize,
+        context: usize,
+        chunks: usize,
+        layout: *mut ManifestLayout,
+    ) -> u32;
     fn td_first_repeated_file(
         count: usize,
         context: usize,
@@ -33,15 +39,18 @@ unsafe extern "C" {
         found: *mut usize,
         found_len: usize,
     ) -> u32;
-    fn td_plan_increment(lineage: u32, before: usize, shared_files: u64) -> u32;
-    fn td_merge_chunks(
+    fn td_plan_increment(
+        parent: bool,
+        same_generation: bool,
         before: usize,
         after: usize,
-        shared: bool,
+        shared_files: u64,
         context: usize,
         compare: usize,
         writer: usize,
-    ) -> u64;
+        reused: *mut u64,
+        reused_len: usize,
+    ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
 
@@ -114,30 +123,23 @@ fn order<T>(
     Ok(())
 }
 
-/// How the current generation's key relates to the prior one.
-#[derive(Clone, Copy)]
-pub(super) enum Lineage {
-    Initial = 0,
-    Successor = 1,
-    SameGeneration = 2,
+pub(super) enum Reuse {
+    Listed(Vec<(CodeSearchChunkId, ContentDigest)>),
+    Shared(u64),
 }
 
-/// Blood's decision for one comparison.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Plan {
-    /// Reused rows are collected and sealed from that list.
-    Listed,
-    /// The published parent authenticates the reused rows.
-    Shared,
-    Stale,
-}
-
-pub(super) struct Partition<'a> {
-    pub(super) prior: &'a [Chunk],
-    pub(super) current: &'a [Chunk],
+pub(super) struct Increment {
     pub(super) added_or_changed: Vec<ChangedCodeChunkV1>,
     pub(super) deleted: Vec<ChangedCodeChunkV1>,
-    pub(super) reused_pairs: Vec<(CodeSearchChunkId, ContentDigest)>,
+    pub(super) reuse: Reuse,
+}
+
+struct Partition<'a> {
+    prior: &'a [Chunk],
+    current: &'a [Chunk],
+    added_or_changed: Vec<ChangedCodeChunkV1>,
+    deleted: Vec<ChangedCodeChunkV1>,
+    reused_pairs: Vec<(CodeSearchChunkId, ContentDigest)>,
 }
 
 /// Run one export and refuse a trapped or zero status.
@@ -162,7 +164,7 @@ fn order_code(ordering: Ordering) -> u32 {
 }
 
 unsafe extern "C" fn compare_occurrences(context: usize, i: usize, j: usize) -> u32 {
-    // SAFETY: first_repeated_file lends this context until the export returns.
+    // SAFETY: prepare_manifest lends this context until the export returns.
     let ctx = unsafe { &mut *(context as *mut OrderContext<'_, &[&CodeFileChunksV1]>) };
     if !ctx.proceed() {
         return 0;
@@ -177,25 +179,45 @@ unsafe extern "C" fn compare_occurrences(context: usize, i: usize, j: usize) -> 
     )
 }
 
-pub(super) fn first_repeated_file(
+unsafe extern "C" fn chunk_count(context: usize, file: usize) -> usize {
+    // SAFETY: the manifest planner borrows the files synchronously.
+    let ctx = unsafe { &mut *(context as *mut OrderContext<'_, &[&CodeFileChunksV1]>) };
+    if !ctx.proceed() {
+        return usize::MAX;
+    }
+    ctx.rows
+        .get(file)
+        .map_or(usize::MAX, |row| row.chunks.len())
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct ManifestLayout {
+    pub(super) capacity: usize,
+    file_bytes: u64,
+    width: usize,
+    run_bytes: u64,
+    merge_bytes: u64,
+}
+
+pub(super) fn prepare_manifest(
     files: &[&CodeFileChunksV1],
     charge: &mut Charge<'_>,
     control: &dyn CodeIndexExecutionControlV1,
-) -> Result<Option<usize>, ProductionError> {
-    if files.len() < 2 {
-        return Ok(None);
-    }
-    let scratch = files
-        .len()
-        .checked_mul(size_of::<u64>())
-        .and_then(|bytes| u64::try_from(bytes).ok())
-        .ok_or_else(|| {
-            ProductionError::Increment(ChunkIncrementErrorV1::Table(
-                "chunk file scratch size overflowed".to_owned(),
-            ))
-        })?;
-    with_scratch(charge, scratch, || {
-        let mut found = usize::MAX;
+) -> Result<ManifestLayout, ProductionError> {
+    let mut layout = ManifestLayout::default();
+    // SAFETY: Blood borrows the file context and fills the entire layout.
+    order(files, control, |context| unsafe {
+        td_plan_chunk_manifest(
+            files.len(),
+            rayon::current_num_threads(),
+            context,
+            chunk_count as *const () as usize,
+            &mut layout,
+        )
+    })?;
+    let mut found = usize::MAX;
+    with_scratch(charge, layout.file_bytes, || {
         // SAFETY: Blood borrows the file context and writes one word.
         order(files, control, |context| unsafe {
             td_first_repeated_file(
@@ -205,9 +227,16 @@ pub(super) fn first_repeated_file(
                 &mut found,
                 1,
             )
-        })?;
-        Ok((found != usize::MAX).then_some(found))
-    })
+        })
+    })?;
+    if found != usize::MAX {
+        return Err(ProductionError::Increment(
+            ChunkIncrementErrorV1::DuplicateFileOccurrence(
+                files[found].document.file_occurrence_id.clone(),
+            ),
+        ));
+    }
+    Ok(layout)
 }
 
 unsafe extern "C" fn compare_ids(context: usize, i: usize, j: usize) -> u32 {
@@ -233,6 +262,7 @@ unsafe extern "C" fn swap_chunks(context: usize, i: usize, j: usize) -> u32 {
 }
 
 pub(super) fn order_chunks(
+    layout: ManifestLayout,
     chunks: &mut [Chunk],
     charge: &mut Charge<'_>,
     control: &dyn CodeIndexExecutionControlV1,
@@ -242,25 +272,25 @@ pub(super) fn order_chunks(
     if count < 2 {
         return Ok(None);
     }
-    let width = count.div_ceil(rayon::current_num_threads()).max(1);
-    let run_bytes = run_sort_scratch_bytes(count, width).map_err(ProductionError::Increment)?;
-    with_scratch(charge, run_bytes, || {
-        chunks.par_chunks_mut(width).try_for_each(|run| {
-            let len = run.len();
-            // SAFETY: parallel runs use disjoint slices until every call returns.
-            order(run, control, |context| unsafe {
-                td_sort_chunk_run(
-                    len,
-                    context,
-                    compare_ids as *const () as usize,
-                    swap_chunks as *const () as usize,
-                )
+    let width = layout.width;
+    if layout.run_bytes != 0 {
+        with_scratch(charge, layout.run_bytes, || {
+            chunks.par_chunks_mut(width).try_for_each(|run| {
+                let len = run.len();
+                // SAFETY: parallel runs use disjoint slices until every call returns.
+                order(run, control, |context| unsafe {
+                    td_sort_chunk_run(
+                        len,
+                        context,
+                        compare_ids as *const () as usize,
+                        swap_chunks as *const () as usize,
+                    )
+                })
             })
-        })
-    })?;
+        })?;
+    }
     checkpoint(control)?;
-    let merge_bytes = merge_scratch_bytes(count, width).map_err(ProductionError::Increment)?;
-    with_scratch(charge, merge_bytes, || {
+    with_scratch(charge, layout.merge_bytes, || {
         let mut found = usize::MAX;
         // SAFETY: the parallel calls have joined and found receives one word.
         order(chunks, control, |context| unsafe {
@@ -276,36 +306,6 @@ pub(super) fn order_chunks(
         })?;
         Ok((found != usize::MAX).then_some(found))
     })
-}
-
-fn run_sort_scratch_bytes(count: usize, width: usize) -> Result<u64, ChunkIncrementErrorV1> {
-    if width < 2 {
-        return Ok(0);
-    }
-    let full = count / width;
-    let remainder = count % width;
-    let tail = if remainder > 1 { remainder } else { 0 };
-    let rows = full
-        .checked_mul(width)
-        .and_then(|rows| rows.checked_add(tail))
-        .ok_or_else(|| {
-            ChunkIncrementErrorV1::Table("chunk run scratch size overflowed".to_owned())
-        })?;
-    rows.checked_mul(size_of::<u64>())
-        .and_then(|bytes| u64::try_from(bytes).ok())
-        .ok_or_else(|| ChunkIncrementErrorV1::Table("chunk run scratch size overflowed".to_owned()))
-}
-
-fn merge_scratch_bytes(count: usize, width: usize) -> Result<u64, ChunkIncrementErrorV1> {
-    if count <= width {
-        return Ok(0);
-    }
-    count
-        .checked_mul(2 * size_of::<u64>())
-        .and_then(|bytes| u64::try_from(bytes).ok())
-        .ok_or_else(|| {
-            ChunkIncrementErrorV1::Table("chunk merge scratch size overflowed".to_owned())
-        })
 }
 
 unsafe extern "C" fn compare_keys(context: usize, i: usize, j: usize) -> u32 {
@@ -356,50 +356,48 @@ unsafe extern "C" fn write_row(context: usize, kind: u32, i: usize, j: usize) ->
     u32::from(matches!(result, Ok(Some(()))))
 }
 
-/// Decide how, or whether, the current manifest increments over the prior one.
-pub(super) fn plan(
-    lineage: Lineage,
-    before: usize,
-    shared_files: u64,
-) -> Result<Plan, ChunkIncrementErrorV1> {
-    // SAFETY: the export takes and returns scalar observations.
-    let status = call("plan", || unsafe {
-        td_plan_increment(lineage as u32, before, shared_files)
-    })?;
-    match status {
-        1 => Ok(Plan::Listed),
-        2 => Ok(Plan::Shared),
-        3 => Ok(Plan::Stale),
-        _ => Err(ChunkIncrementErrorV1::Table(format!(
-            "chunk plan returned unknown status {status}"
-        ))),
-    }
-}
-
-/// Partition two ordered manifests and return the number of reused rows.
 pub(super) fn partition(
-    shared: bool,
-    rows: &mut Partition<'_>,
-) -> Result<u64, ChunkIncrementErrorV1> {
-    let (before, after) = (rows.prior.len(), rows.current.len());
-    let context = rows as *mut Partition<'_> as usize;
-    // SAFETY: Blood borrows the two sorted manifests synchronously. The
-    // provider writes only to the domain output and retains no row pointers.
-    let (reused, trap) = unsafe {
-        let count = td_merge_chunks(
-            before,
-            after,
-            shared,
-            context,
+    prior: Option<&GenerationChunkManifestV1>,
+    current: &GenerationChunkManifestV1,
+    shared_files: u64,
+) -> Result<Increment, ChunkIncrementErrorV1> {
+    let mut rows = Partition {
+        prior: prior.map_or(&[][..], GenerationChunkManifestV1::chunks),
+        current: current.chunks(),
+        added_or_changed: Vec::new(),
+        deleted: Vec::new(),
+        reused_pairs: Vec::new(),
+    };
+    let mut reused = 0;
+    // SAFETY: the planner borrows both sorted manifests synchronously, writes
+    // one count, and retains no row pointers after the callbacks return.
+    let status = call("increment", || unsafe {
+        td_plan_increment(
+            prior.is_some(),
+            prior.is_some_and(|parent| parent.generation_id() == current.generation_id()),
+            rows.prior.len(),
+            rows.current.len(),
+            shared_files,
+            std::ptr::from_mut(&mut rows) as usize,
             compare_keys as *const () as usize,
             write_row as *const () as usize,
-        );
-        (count, blood_last_trap_code())
+            &mut reused,
+            1,
+        )
+    })?;
+    let reuse = match status {
+        1 => Reuse::Listed(rows.reused_pairs),
+        2 => Reuse::Shared(reused),
+        3 => return Err(ChunkIncrementErrorV1::SameGeneration),
+        _ => {
+            return Err(ChunkIncrementErrorV1::Table(format!(
+                "chunk plan returned unknown status {status}"
+            )));
+        }
     };
-    if trap != 0 || reused == u64::MAX {
-        return Err(ChunkIncrementErrorV1::Table(format!(
-            "chunk merge refused (trap {trap})"
-        )));
-    }
-    Ok(reused)
+    Ok(Increment {
+        added_or_changed: rows.added_or_changed,
+        deleted: rows.deleted,
+        reuse,
+    })
 }

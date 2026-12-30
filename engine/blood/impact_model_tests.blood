@@ -58,30 +58,30 @@ priv fn correct_order(state: u64) -> bool {
     let expected_count = if overflow { cap + 1 } else { distinct }
 
     let cursor = 0u64
-    let rows = Vec.filled(cap, 0u64)
+    let rows = Vec.filled(cap, unlabeled(0))
     let count = display_rows(mut rows, { =>
         if cursor == 4 { 0 } else {
             cursor += 1
             values[cursor - 1]
         }
-    }, { a, b => compare_ids(a, b) })
+    }, { slot => unlabeled(slot) }, { a, b => compare_ids(a.slot, b.slot) })
     if count != expected_count { return false }
     for i in 0..cap {
         let want = if i < retained { expected[i] } else { 0 }
-        if rows[i] != want { return false }
+        if rows[i].slot != want { return false }
     }
 
     // A refusal sentinel after any prefix must stop the stream with the
     // sentinel rather than returning a partial count.
     for prefix in 0..5 {
         let refused_cursor = 0u64
-        let refused = Vec.filled(cap, 0u64)
+        let refused = Vec.filled(cap, unlabeled(0))
         let refused_count = display_rows(mut refused, { =>
             if refused_cursor == prefix { std.u64.MAX } else {
                 refused_cursor += 1
                 values[refused_cursor - 1]
             }
-        }, { a, b => compare_ids(a, b) })
+        }, { slot => unlabeled(slot) }, { a, b => compare_ids(a.slot, b.slot) })
         if refused_count != std.u64.MAX { return false }
     }
     true

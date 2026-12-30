@@ -1,0 +1,64 @@
+namespace engine
+
+@repr(C) @derive(Copy)
+pub struct OutlineAnnotation {
+    marker: u32
+    declaration: u32
+}
+
+// A flag is 1 for a parser-attested test marker on entry, and 1 for a test
+// declaration on return. No file is resolved against another here, so every
+// declaration of a test file counts.
+priv fn mark_outline_tests(path: [u8], annotations: [OutlineAnnotation], mut flags: [u8]) -> bool {
+    for i in 0..flags.len() {
+        if flags[i] > 1 { return false }
+    }
+    for i in 0..annotations.len() {
+        let marker = annotations[i].marker.to_u64()
+        let declaration = annotations[i].declaration.to_u64()
+        if marker >= flags.len() || declaration >= flags.len() { return false }
+        if flags[marker] & 1 != 0 { flags[declaration] |= 2 }
+    }
+    let whole = test_file(path)
+    for i in 0..flags.len() {
+        flags[i] = if whole || flags[i] & 2 != 0 { 1 } else { 0 }
+    }
+    true
+}
+
+@export("td_outline_tests")
+pub fn outline_tests(path: [u8], annotations: [OutlineAnnotation], mut flags: [u8]) -> bool {
+    mark_outline_tests(path, annotations, mut flags)
+}
+
+test "an annotation marks its declaration but not the marker or its neighbors" {
+    // Row 0 marks row 1, row 1 annotates row 2 and row 3 is a plain annotation of row 4.
+    let annotations = [
+        OutlineAnnotation { marker: 0, declaration: 1 },
+        OutlineAnnotation { marker: 1, declaration: 2 },
+        OutlineAnnotation { marker: 3, declaration: 4 },
+    ]
+    let flags = [1u8, 0, 0, 0, 0]
+    assert mark_outline_tests("src/lib.rs", annotations, mut flags)
+    assert flags[0] == 0 && flags[1] == 1 && flags[2] == 0 && flags[3] == 0 && flags[4] == 0
+}
+
+test "every declaration of a test file is a test" {
+    let flags = [0u8, 1, 0]
+    assert mark_outline_tests("tests/helper.rs", [], mut flags)
+    assert flags[0] == 1 && flags[1] == 1 && flags[2] == 1
+}
+
+test "a plain file without annotations has no tests" {
+    let flags = [0u8, 0]
+    assert mark_outline_tests("src/lib.rs", [], mut flags)
+    assert flags[0] == 0 && flags[1] == 0
+}
+
+test "an annotation outside the file or an unknown flag is refused" {
+    let flags = [1u8, 0]
+    assert !mark_outline_tests("src/lib.rs", [OutlineAnnotation { marker: 0, declaration: 2 }], mut flags)
+    assert !mark_outline_tests("src/lib.rs", [OutlineAnnotation { marker: 2, declaration: 0 }], mut flags)
+    let unknown = [2u8, 0]
+    assert !mark_outline_tests("src/lib.rs", [], mut unknown)
+}

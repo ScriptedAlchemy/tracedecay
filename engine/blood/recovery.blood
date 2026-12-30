@@ -1,0 +1,54 @@
+namespace engine
+
+// Reparsing spends the document's remaining fuel under its deadline and
+// admission. The host keeps the repaired tree and lends a cursor at its root,
+// or returns zero after recording why the parse stopped.
+extern service RecoveryHost {
+    @indirect priv fn reparse(callback: u64, context: u64, candidate: [u8]) -> u64;
+}
+
+priv const REPAIR_C: u32 = 1
+priv const REPAIR_CPP: u32 = 2
+priv const REPAIR_FORTRAN: u32 = 3
+priv const REPAIR_TYPESCRIPT: u32 = 4
+
+priv fn propose_repair(grammar: u32, cursor: u64, source: [u8], mut candidate: [u8]) -> u32
+needs { SyntaxWalkTree } {
+    match grammar {
+        REPAIR_C => repair_c(cursor, source, mut candidate),
+        REPAIR_CPP => repair_cpp(cursor, source, mut candidate),
+        REPAIR_FORTRAN => repair_fortran(cursor, source, mut candidate),
+        REPAIR_TYPESCRIPT => repair_typescript(cursor, source, mut candidate),
+        _ => 0,
+    }
+}
+
+// One retry only. Returns 1 to keep the damaged tree, 2 to publish the
+// repaired one and 3 when the host stopped the reparse.
+@export("td_recover")
+pub fn td_recover(grammar: u32, cursor: u64, source: [u8], mut candidate: [u8],
+                  reparse: u64, context: u64) -> u32 {
+    if cursor == 0 || source.len() != candidate.len() { return 0 }
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree } {
+            provide { RecoveryHost } {
+                let proposal = propose_repair(grammar, cursor, source, mut candidate)
+                if proposal != 2 { return proposal }
+                let .Some(last_edit) = last_substitution(source, candidate) else { return 1 }
+
+                let repaired = RecoveryHost.reparse(reparse, context, candidate)
+                if repaired == 0 { return 3 }
+                let root = SyntaxWalkTree.current_node(repaired)
+                if root.id == 0 { return 0 }
+                if !SyntaxWalkTree.node_has_error(move root) { return 2 }
+
+                // An unrelated error later in a C++ file must not discard the
+                // corrected prefix. Keep it only if all remaining damaged items
+                // match the original suffix, so coverage stays partial.
+                if grammar != REPAIR_CPP { return 1 }
+                while SyntaxWalkTree.parent(cursor) {}
+                unchanged_damaged_suffix(cursor, repaired, last_edit)
+            }
+        }
+    }
+}

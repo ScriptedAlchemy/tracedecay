@@ -38,18 +38,6 @@ ensures { result => result == std.u64.MAX || (result <= before && result <= afte
     reused
 }
 
-@export("td_merge_chunks")
-pub fn partition_chunks(before: u64, after: u64, shared: bool, context: u64, compare: u64, writer: u64) -> u64 {
-    if before == std.u64.MAX || after == std.u64.MAX { return std.u64.MAX }
-    provide { std.Unsafe } {
-        provide { ChunkProvider } {
-            merge_chunks(before, after, shared,
-                { i, j => ChunkProvider.compare(compare, context, i, j) },
-                { kind, i, j => ChunkProvider.write_row(writer, context, kind, i, j) == 1 })
-        }
-    }
-}
-
 @derive(Copy)
 priv struct ChunkCases {}
 

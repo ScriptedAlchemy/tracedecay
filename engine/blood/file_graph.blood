@@ -1,0 +1,73 @@
+namespace engine
+
+@repr(C)
+pub struct BindingRecord {
+    node: u64
+    target: u64
+    tag: u64
+    start: u64
+    end: u64
+    flag: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct BindingResult {
+    symbol: u64
+    target: u64
+}
+
+priv struct FileReceivers {
+    rows: Vec<FileReceiver>
+    inputs: Vec<u64>
+}
+
+priv const BIND_EDGE: u64 = 0
+priv const BIND_ARITY: u64 = 1
+priv const BIND_GO_METHOD: u64 = 2
+priv const BIND_TS_TYPE: u64 = 3
+priv const BIND_TS_RECEIVER: u64 = 4
+
+priv fn file_bind_records(text: [u8], start: u64, records: [BindingRecord], index: FileCandidates,
+                          mut symbols: [FileSymbol], mut results: [BindingResult]) -> Option<FileReceivers> {
+    let at = start
+    let receivers = FileReceivers { rows: Vec.new(), inputs: Vec.new() }
+    let arity_inputs = Vec.new<u64>()
+    for i in 0..records.len() {
+        let row = records[i]
+        let .Some(node) = file_word(text, mut at, row.node) else { return .None }
+        results[i] = BindingResult { symbol: std.u64.MAX, target: std.u64.MAX }
+        if row.tag == BIND_EDGE {
+            if row.start != 0 || row.end != 0 { return .None }
+            let .Some(target) = file_word(text, mut at, row.target) else { return .None }
+            let .Some(from) = file_caller(index, node) else { continue }
+            let .Some(to) = file_caller(index, target) else { continue }
+            if row.flag { results[i] = BindingResult { symbol: from, target: to } }
+            else { results[i].symbol = std.u64.MAX - 1 }
+            continue
+        }
+        if row.target != row.node || row.tag > BIND_TS_RECEIVER { return .None }
+        if row.tag == BIND_ARITY && (row.start > std.u32.MAX.to_u64() || row.end != 0) { return .None }
+        if (row.tag == BIND_GO_METHOD || row.tag == BIND_TS_TYPE) && (row.start != 0 || row.end != 0 || row.flag) {
+            return .None
+        }
+        let .Some(symbol) = file_caller(index, node) else { continue }
+        if row.tag == BIND_ARITY {
+            if arity_inputs.is_empty() { arity_inputs = Vec.filled(symbols.len(), std.u64.MAX) }
+            let previous = arity_inputs[symbol]
+            if previous != std.u64.MAX { results[previous].symbol = std.u64.MAX }
+            arity_inputs[symbol] = i
+            symbols[symbol].arity = row.start
+            symbols[symbol].variadic = row.flag
+        } else if row.tag == BIND_TS_RECEIVER {
+            if row.start < symbols[symbol].start || row.end > symbols[symbol].end { continue }
+            if row.start > row.end { return .None }
+            receivers.rows.push(FileReceiver {
+                occurrence: symbols[symbol].occurrence.clone(), start: row.start, end: row.end, scoped: row.flag,
+            })
+            receivers.inputs.push(i)
+        }
+        results[i].symbol = symbol
+    }
+    if at != text.len() { return .None }
+    .Some(move receivers)
+}

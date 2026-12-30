@@ -1,9 +1,18 @@
 namespace engine
 
+@repr(C) @derive(Copy)
+pub struct BuildIdentity {
+    path: ReportText
+    occurrence: ReportText
+    content: ReportText
+    language: ReportText
+    present: bool
+}
+
 // One observation per snapshot file, in snapshot order. The one-based parent
 // slot names the file a reusable generation holds at the same path.
-@repr(C) @derive(Copy)
-pub struct BuildSource {
+@derive(Copy)
+priv struct BuildSource {
     parent: u64
     present: bool
     content: bool
@@ -12,10 +21,16 @@ pub struct BuildSource {
 }
 
 // A zero parent asks for extraction. Any other slot shares the parent's file.
-@repr(C) @derive(Copy)
-pub struct BuildRow {
+@derive(Copy)
+priv struct BuildRow {
     source: u64
     parent: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct BuildJob {
+    source: u64
+    offset: u64
 }
 
 @repr(C) @derive(Copy)
@@ -52,17 +67,20 @@ pub struct BuildProvider {
     context: u64
     check: u64
     charge: u64
+    plan_charge: u64
+    identities: u64
     extract: u64
+    share: u64
     measure: u64
     commit: u64
-    compare: u64
     destroy: u64
     settle: u64
     resolve: u64
     relate: u64
     derive_calls: u64
     seal_calls: u64
-    index: u64
+    index_chunks: u64
+    index_symbols: u64
     seal_manifest: u64
     derive_lineage: u64
     seal_lineage: u64
@@ -75,10 +93,11 @@ pub struct BuildProvider {
 extern service Materializer {
     @indirect priv fn check(callback: u64, context: u64) -> u32;
     @indirect priv fn charge(callback: u64, context: u64, bytes: u64) -> u32;
-    @indirect priv fn extract(callback: u64, context: u64, rows: [BuildRow], slots: u64) -> u32;
+    @indirect priv fn identities(callback: u64, context: u64, parent: bool, first: u64, mut rows: [BuildIdentity]) -> u32;
+    @indirect priv fn extract(callback: u64, context: u64, jobs: [BuildJob], slots: u64) -> u32;
+    @indirect priv fn share(callback: u64, context: u64, parent: u64, slot: u64) -> u32;
     @indirect priv fn measure(callback: u64, context: u64, slot: u64, mut cost: [BuildCost]) -> u32;
     @indirect priv fn commit(callback: u64, context: u64, slot: u64, fresh: bool, completed: u64, total: u64) -> u32;
-    @indirect priv fn compare(callback: u64, left: u64, right: u64) -> u32;
     @indirect priv fn stage(callback: u64, context: u64, ledger: [BuildLedger], mut cost: [BuildCost]) -> u32;
 }
 
@@ -117,10 +136,36 @@ priv fn handle_table_bytes(header: u64, rows: u64) -> u64 {
     add_charge(header, std.num.min(rows, std.u64.MAX / HANDLE_BYTES) * HANDLE_BYTES)
 }
 
+priv fn build_key(text: ReportText) -> SourcePath {
+    SourcePath { address: text.address, length: text.length, input: 0 }
+}
+
+priv fn same_build_text(a: ReportText, b: ReportText) -> bool needs { std.Unsafe } {
+    a.length == b.length && path_order(build_key(a), build_key(b)) == .Equal
+}
+
+// Published parent files are strictly ordered by occurrence. A matching
+// occurrence still needs the same path, content and language.
+priv fn match_source(file: BuildIdentity, parents: [BuildIdentity]) -> BuildSource needs { std.Unsafe } {
+    let fact = BuildSource { parent: 0, present: file.present, content: false, occurrence: false, language: false }
+    if !file.present || parents.len() == 0 { return fact }
+    let key = build_key(file.occurrence)
+    let at = std.slice.partition_point(parents, { prior =>
+        path_order(build_key(prior.occurrence), key) == .Less
+    })
+    if at < parents.len() && same_build_text(file.path, parents[at].path) {
+        fact.parent = at + 1
+        fact.occurrence = same_build_text(file.occurrence, parents[at].occurrence)
+        fact.content = same_build_text(file.content, parents[at].content)
+        fact.language = same_build_text(file.language, parents[at].language)
+    }
+    fact
+}
+
 // Only an unchanged file under the same occurrence and language may keep its
 // earlier extraction. Files that are not present never reach a provider.
 priv fn plan_sources(sources: [BuildSource]) -> Vec<BuildRow> {
-    let rows = Vec.new<BuildRow>()
+    let rows = Vec.with_capacity<BuildRow>(sources.len())
     for i in 0..sources.len() {
         let file = sources[i]
         if !file.present { continue }
@@ -128,6 +173,58 @@ priv fn plan_sources(sources: [BuildSource]) -> Vec<BuildRow> {
         rows.push(BuildRow { source: i, parent: if shared { file.parent } else { 0 } })
     }
     rows
+}
+
+priv struct BuildPlan {
+    rows: Vec<BuildRow>
+    occurrences: Vec<ReportText>
+}
+
+priv const BUILD_BATCH: u64 = 128
+
+// The identity and fact batches stay on the stack. Only the parent directory
+// and one batch of selected rows coexist with the two output buffers.
+priv fn read_plan(count: u64, prior: u64, check: () -> bool,
+                  read: (bool, u64, mut [BuildIdentity]) -> bool) -> Option<BuildPlan> needs { std.Unsafe } {
+    let empty = ReportText { address: 0, length: 0 }
+    let batch = [BuildIdentity { path: empty, occurrence: empty, content: empty, language: empty, present: false }; 128]
+    let parents = Vec.with_capacity<BuildIdentity>(prior)
+    let first = 0u64
+    while first < prior {
+        let n = std.num.min(prior - first, BUILD_BATCH)
+        if !check() || !read(true, first, mut batch[0..n]) { return .None }
+        for i in 0..n { parents.push(batch[i]) }
+        first += n
+    }
+    let plan = BuildPlan { rows: Vec.with_capacity<BuildRow>(count), occurrences: Vec.with_capacity<ReportText>(count) }
+    let facts = [BuildSource { parent: 0, present: false, content: false, occurrence: false, language: false }; 128]
+    first = 0
+    while first < count {
+        let n = std.num.min(count - first, BUILD_BATCH)
+        if !check() || !read(false, first, mut batch[0..n]) { return .None }
+        for i in 0..n { facts[i] = match_source(batch[i], parents) }
+        let rows = plan_sources(facts[0..n])
+        for row in rows {
+            plan.rows.push(BuildRow { source: first + row.source, parent: row.parent })
+            plan.occurrences.push(batch[row.source].occurrence)
+        }
+        first += n
+    }
+    .Some(move plan)
+}
+
+priv fn prepare_plan(count: u64, prior: u64, charge: u64 -> bool, check: () -> bool,
+                     read: (bool, u64, mut [BuildIdentity]) -> bool) -> Option<BuildPlan> needs { std.Unsafe } {
+    let kept = binding_bytes(count, std.mem.size_of<BuildRow>() + std.mem.size_of<ReportText>())
+    let scratch = add_charge(binding_bytes(prior, std.mem.size_of<BuildIdentity>()),
+                             binding_bytes(std.num.min(count, BUILD_BATCH), std.mem.size_of<BuildRow>()))
+    if !charge(add_charge(kept, scratch)) { return .None }
+    let plan = read_plan(count, prior, check, read)
+    // The directory and selected batch have dropped. Extraction and ordering
+    // still borrow the two fixed-capacity plan buffers on success.
+    let remaining = if plan.is_some() { kept } else { 0u64 }
+    if !charge(remaining) { return .None }
+    move plan
 }
 
 priv fn no_cost() -> BuildCost {
@@ -145,6 +242,26 @@ priv fn perform(step: BuildStep, ledger: BuildLedger,
                 run: (BuildStep, BuildLedger, mut [BuildCost]) -> bool) -> bool {
     let cost = [no_cost(); 1]
     run(step, ledger, mut cost)
+}
+
+// Only fresh files enter the worker pool. Their slots are untouched on
+// refusal, so only the already cloned parent handles need to be dropped.
+priv fn extract_window(rows: [BuildRow], slots: u64, share: (u64, u64) -> bool,
+                       extract: [BuildJob] -> bool, destroy: u64 -> ()) -> bool {
+    let jobs = Vec.new<BuildJob>()
+    let filled = 0u64
+    for row in rows {
+        let slot = slots + filled * HANDLE_BYTES
+        if row.parent == 0 {
+            jobs.push(BuildJob { source: row.source, offset: filled })
+        } else if !share(row.parent - 1, slot) { break }
+        filled += 1
+    }
+    if filled == rows.len() && (jobs.is_empty() || extract(jobs)) { return true }
+    for i in 0..filled {
+        if rows[i].parent != 0 { destroy(slots + i * HANDLE_BYTES) }
+    }
+    false
 }
 
 // A window either initializes all of its slots or none. The filled prefix
@@ -183,8 +300,8 @@ requires workers > 0
 priv fn arrange_files(address: u64, count: u64, compare: (u64, u64) -> u32,
                       arrange: (u64, [u64]) -> ()) -> bool {
     if count == 0 { return true }
-    let slots = Vec.new<u64>()
-    for i in 0..count { slots.push(address + i * HANDLE_BYTES) }
+    let slots = Vec.with_capacity<u64>(count)
+    for i in 0..count { slots.push(i) }
     let valid = true
     slots.sort_by { a, b =>
         match compare(a, b) {
@@ -198,6 +315,7 @@ priv fn arrange_files(address: u64, count: u64, compare: (u64, u64) -> u32,
         }
     }
     if !valid { return false }
+    for i in 0..count { slots[i] = address + slots[i] * HANDLE_BYTES }
     arrange(address, slots)
     true
 }
@@ -285,19 +403,44 @@ priv fn build_generation(rows: [BuildRow], limits: BuildLimits, allocate: u64 ->
 }
 
 priv fn place_files(address: u64, slots: [u64]) needs { std.Unsafe } {
-    let handles = Vec.new<u64>()
+    let handles = Vec.with_capacity<u64>(slots.len())
     for i in 0..slots.len() { handles.push(std.ffi.Ptr.from_raw<u64>(slots[i]).read()) }
     let table = std.ffi.MutPtr.from_raw<u64>(address)
     for i in 0..handles.len() { table.write_at(i, handles[i]) }
 }
 
+@derive(Copy, Eq)
+priv enum BuildIndex { Chunks, Symbols }
+
+// Chunk ordering may grow the reservation above its reference array. Both
+// providers release their scratch even if they refuse the index.
+priv fn index_tables(ledger: BuildLedger, charge: u64 -> bool,
+                     index: (BuildIndex, BuildLedger) -> bool) -> bool {
+    for table in [BuildIndex.Chunks, BuildIndex.Symbols] {
+        let words = match table {
+            .Chunks => ledger.count,
+            .Symbols => if ledger.symbols < 2 { 0u64 } else { ledger.symbols },
+        }
+        if words > std.u64.MAX / HANDLE_BYTES { return false }
+        let work = ledger
+        work.retained = add_charge(ledger.retained, words * HANDLE_BYTES)
+        if !charge(work.retained) { return false }
+        let ready = index(table, work)
+        if !charge(ledger.retained) || !ready { return false }
+    }
+    true
+}
+
 priv fn run_provider(provider: BuildProvider, rows: [BuildRow], step: BuildStep, ledger: BuildLedger,
-                     mut cost: [BuildCost]) -> bool needs { Materializer, std.Unsafe } {
+                     mut cost: [BuildCost]) -> bool needs { Materializer, RecordProvider, std.Unsafe } {
     let callback: u64 = match step {
         .Check => return Materializer.check(provider.check, provider.context) == 1,
         .Charge(bytes) => return Materializer.charge(provider.charge, provider.context, bytes) == 1,
         .Extract { start, end, slots } => {
-            return Materializer.extract(provider.extract, provider.context, rows[start..end], slots) == 1
+            return extract_window(rows[start..end], slots,
+                { parent, slot => Materializer.share(provider.share, provider.context, parent, slot) == 1 },
+                { jobs => Materializer.extract(provider.extract, provider.context, jobs, slots) == 1 },
+                { slot => RecordProvider.destroy(provider.destroy, slot, 1) })
         },
         .Measure(slot) => return Materializer.measure(provider.measure, provider.context, slot, mut cost) == 1,
         .Commit { slot, fresh, completed } => {
@@ -308,7 +451,18 @@ priv fn run_provider(provider: BuildProvider, rows: [BuildRow], step: BuildStep,
         .Relate => provider.relate,
         .DeriveCalls => provider.derive_calls,
         .SealCalls => provider.seal_calls,
-        .Index => provider.index,
+        .Index => {
+            return index_tables(ledger,
+                { bytes => Materializer.charge(provider.charge, provider.context, bytes) == 1 },
+                { table, work =>
+                    let stage = match table {
+                        .Chunks => provider.index_chunks,
+                        .Symbols => provider.index_symbols,
+                    }
+                    let scratch = [no_cost(); 1]
+                    Materializer.stage(stage, provider.context, [work], mut scratch) == 1
+                })
+        },
         .SealManifest => provider.seal_manifest,
         .DeriveLineage => provider.derive_lineage,
         .SealLineage => provider.seal_lineage,
@@ -321,15 +475,29 @@ priv fn run_provider(provider: BuildProvider, rows: [BuildRow], step: BuildStep,
 }
 
 @export("td_build_generation")
-pub fn materialize_generation(sources: [BuildSource], limits: BuildLimits, provider: BuildProvider) -> u32 {
+pub fn materialize_generation(count: u64, prior: u64, limits: BuildLimits, provider: BuildProvider) -> u32 {
     if provider.context == 0 { return 0 }
-    let rows = plan_sources(sources)
     provide { std.Unsafe } {
         provide { Bridge, RecordProvider, Materializer } {
-            let status = build_generation(rows, limits,
+            if Materializer.charge(provider.charge, provider.context, limits.snapshot) != 1 { return 3 }
+            let .Some(plan) = prepare_plan(count, prior,
+                { bytes => Materializer.charge(provider.plan_charge, provider.context, bytes) == 1 },
+                { => Materializer.check(provider.check, provider.context) == 1 },
+                { parent, first, mut batch =>
+                    Materializer.identities(provider.identities, provider.context, parent, first, mut batch) == 1
+                }) else { return 3 }
+            let status = build_generation(plan.rows, limits,
                 { size => Bridge.allocate(size) },
-                { step, ledger, mut cost => run_provider(provider, rows, step, ledger, mut cost) },
-                { left, right => Materializer.compare(provider.compare, left, right) },
+                { step, ledger, mut cost => run_provider(provider, plan.rows, step, ledger, mut cost) },
+                { left, right =>
+                    let a = plan.occurrences[left]
+                    let b = plan.occurrences[right]
+                    match path_order(build_key(a), build_key(b)) {
+                        .Less => 1,
+                        .Equal => 2,
+                        .Greater => 3,
+                    }
+                },
                 { address, slots => place_files(address, slots) },
                 { address, count => RecordProvider.destroy(provider.destroy, address, count) },
                 { address => Bridge.free(address) })
@@ -340,5 +508,137 @@ pub fn materialize_generation(sources: [BuildSource], limits: BuildLimits, provi
                 .Incomplete => 3,
             }
         }
+    }
+}
+
+test "a denied planning reservation prevents even the first identity read" {
+    provide { std.Unsafe } {
+        let requested = 0u64
+        let reads = 0u64
+        let plan = prepare_plan(1, 1, { bytes =>
+            requested = bytes
+            false
+        }, { => true }, { _parent, _first, mut _batch =>
+            reads += 1
+            false
+        })
+        assert plan.is_none() && reads == 0
+        assert requested == 72 + 16 + 32
+    }
+}
+
+test "matching checkpoints each batch and releases its temporary storage" {
+    provide { std.Unsafe } {
+        let text = c"a"
+        let key = ReportText { address: text.as_ptr(), length: 1 }
+        let file = BuildIdentity { path: key, occurrence: key, content: key, language: key, present: true }
+        for cancel in [true, false] {
+            let charges = Vec.new<u64>()
+            let checks = 0u64
+            let reads = 0u64
+            let result = prepare_plan(129, 1, { bytes =>
+                charges.push(bytes)
+                true
+            }, { =>
+                checks += 1
+                !cancel || checks < 3
+            }, { parent, first, mut batch =>
+                assert parent == (reads == 0)
+                assert first == if parent { 0 } else { reads - 1 }
+                for i in 0..batch.len() {
+                    batch[i] = file
+                    batch[i].present = parent || first + i == 0 || first + i == 128
+                }
+                reads += batch.len()
+                true
+            })
+            assert checks == 3 && charges.len() == 2
+            assert charges[0] == 72 + 128 * 16 + 129 * 32
+            if cancel {
+                assert result.is_none() && reads == 129 && charges[1] == 0
+            } else {
+                let .Some(plan) = result else { assert false; return }
+                assert reads == 130 && charges[1] == 129 * 32
+                assert plan.rows.len() == 2 && plan.occurrences.len() == 2
+                assert plan.rows[0].source == 0 && plan.rows[0].parent == 1
+                assert plan.rows[1].source == 128 && plan.rows[1].parent == 1
+            }
+        }
+    }
+}
+
+test "a reused occurrence still needs the same path, content and language" {
+    provide { std.Unsafe } {
+        let a = c"a"
+        let b = c"b"
+        let first = ReportText { address: a.as_ptr(), length: 1 }
+        let second = ReportText { address: b.as_ptr(), length: 1 }
+        let left = BuildIdentity { path: second, occurrence: first, content: first, language: first, present: true }
+        let right = BuildIdentity { path: first, occurrence: second, content: first, language: first, present: true }
+        let parents = [left, right]
+        let rows = plan_sources([match_source(right, parents), match_source(left, parents)])
+        assert rows.len() == 2 && rows[0].parent == 2 && rows[1].parent == 1
+        let earlier = right
+        earlier.occurrence = first
+        let miss = plan_sources([match_source(earlier, [right])])
+        assert miss.len() == 1 && miss[0].parent == 0
+        for field in 0..4 {
+            let changed = right
+            match field {
+                0 => { changed.path = second },
+                1 => { changed.occurrence = first },
+                2 => { changed.content = second },
+                _ => { changed.language = second },
+            }
+            let fresh = plan_sources([match_source(changed, parents)])
+            assert fresh.len() == 1 && fresh[0].parent == 0
+        }
+    }
+}
+
+test "a refused mixed window drops only the successfully shared slots" {
+    let rows = [
+        BuildRow { source: 0, parent: 2 },
+        BuildRow { source: 2, parent: 0 },
+        BuildRow { source: 3, parent: 1 },
+    ]
+    for stop in 0..3 {
+        let dropped = Vec.new<u64>()
+        let batches = 0u64
+        let ready = extract_window(rows, 64, { parent, slot =>
+            assert (parent == 1 && slot == 64) || (parent == 0 && slot == 80)
+            parent == 1 || stop != 0
+        }, { jobs =>
+            batches += 1
+            assert jobs.len() == 1 && jobs[0].source == 2 && jobs[0].offset == 1
+            stop == 2
+        }, { slot => dropped.push(slot) })
+        assert ready == (stop == 2)
+        assert batches == if stop == 0 { 0 } else { 1 }
+        if stop == 0 { assert dropped.len() == 1 && dropped[0] == 64 }
+        if stop == 1 { assert dropped.len() == 2 && dropped[0] == 64 && dropped[1] == 80 }
+        if stop == 2 { assert dropped.is_empty() }
+    }
+}
+
+test "index scratch is returned on refusal before any next table can start" {
+    let ledger = BuildLedger { files: 64, count: 3, retained: 100, shared: 0, chunks: 2, symbols: 4 }
+    for stop in 0..3 {
+        let charges = Vec.new<u64>()
+        let ready = index_tables(ledger, { bytes =>
+            charges.push(bytes)
+            true
+        }, { table, work =>
+            if table == .Chunks {
+                assert work.retained == 124
+                return stop != 0
+            }
+            assert work.retained == 132
+            stop == 2
+        })
+        assert ready == (stop == 2)
+        assert charges.len() == if stop == 0 { 2 } else { 4 }
+        assert charges[0] == 124 && charges[1] == 100
+        if stop > 0 { assert charges[2] == 132 && charges[3] == 100 }
     }
 }

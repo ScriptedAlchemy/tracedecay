@@ -1,37 +1,57 @@
-//! Bounded retained parse-tree pool for production code indexing.
-//!
-//! The leaf parser owns Tree-sitter state. This pool owns only checkout/
-//! document partitioning, deterministic eviction, and aggregate operational
-//! measurements. It is process-local and is never serialized with a code
-//! generation.
+//! Blood indexes retained documents and accounts for their lifetime. Rust
+//! pins the Tree-sitter objects behind independent per-document locks.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex, Weak},
-    time::Instant,
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use thiserror::Error;
 use tracedecay_code_extraction::incremental::{
-    ParseDocumentIdentity, ParseError, ParseLimits, ParseReport, ParseResetReason, ParseReuse,
-    RetainedParseDocument,
+    ParseCompleteness, ParseDocumentIdentity, ParseError, ParseLimits, ParseReport,
+    ParseResetReason, ParseReuse, RetainedParseDocument,
 };
 use tracedecay_code_extraction::parsed_extraction::{
     ParsedExtractionArtifactV1, ParsedExtractionDisposition,
 };
 use tracedecay_code_extraction::{ExtractionArtifactV1, LanguageExtractor};
-use tracedecay_domain::{ExtractorRevision, ManifestDigest, ProjectId, RepositoryId, WorktreeId};
+use tracedecay_domain::ExtractorRevision;
 
 unsafe extern "C" {
-    fn td_plan_parse_evictions(
-        costs: *const u64,
-        costs_len: usize,
-        incoming: usize,
-        max_documents: usize,
-        max_total_source_bytes: usize,
-        count: *mut usize,
-        count_len: usize,
+    fn td_parse_pool_open(
+        documents: usize,
+        bytes: usize,
+        source: usize,
+        handle: *mut u64,
+        handle_len: usize,
     ) -> u32;
+    fn td_parse_pool_drop(handle: u64);
+    fn td_parse_pool_begin(
+        handle: u64,
+        kind: u32,
+        scope: *const u8,
+        scope_len: usize,
+        document: *const u8,
+        document_len: usize,
+        worktree: *const u8,
+        worktree_len: usize,
+        path: *const u8,
+        path_len: usize,
+        bytes: usize,
+        stats: *mut RetainedParsePoolStats,
+        ticket: *mut u64,
+        ticket_len: usize,
+    ) -> u32;
+    fn td_parse_pool_action(present: bool, same_language: bool, same_revision: bool) -> u32;
+    fn td_parse_pool_finish(
+        handle: u64,
+        id: u64,
+        result: *const ParseOutcome,
+        result_len: usize,
+        stats: *mut RetainedParsePoolStats,
+        removed: *mut u64,
+        removed_len: usize,
+    ) -> u64;
     fn blood_last_trap_code() -> i32;
 }
 
@@ -59,8 +79,11 @@ impl Default for RetainedParsePoolLimits {
 pub enum RetainedParsePoolOpenError {
     #[error("retained parse pool limits must admit at least one document and one source byte")]
     EmptyCapacity,
+    #[error("Blood retained parse pool could not open (status {status}, trap {trap})")]
+    OpenFailed { status: u32, trap: i32 },
 }
 
+#[repr(C)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RetainedParsePoolStats {
     pub retained_documents: usize,
@@ -83,97 +106,270 @@ pub struct RetainedParsePoolStats {
     pub extracted_bytes: u64,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum ParseDocumentKey {
-    Repository {
-        project_id: ProjectId,
-        repository_id: RepositoryId,
-        worktree_id: Option<WorktreeId>,
-        logical_path: String,
-    },
-    SessionOverlay {
-        scope_identity: ManifestDigest,
-        document_identity: ManifestDigest,
-        logical_path: String,
-    },
+#[repr(C)]
+#[derive(Default)]
+struct ParseOutcome {
+    reuse: u32,
+    extraction: u32,
+    bytes: usize,
+    partial: u64,
+    changed: usize,
+    micros: u64,
+    nodes: usize,
+    extracted: usize,
 }
 
-impl ParseDocumentKey {
-    fn for_identity(identity: &ParseDocumentIdentity) -> Self {
-        match identity {
-            ParseDocumentIdentity::Repository {
-                project_id,
-                repository_id,
-                worktree_id,
-                logical_path,
-                ..
-            } => Self::Repository {
-                project_id: project_id.clone(),
-                repository_id: repository_id.clone(),
-                worktree_id: worktree_id.clone(),
-                logical_path: logical_path.clone(),
+type Parsed = (ParseReport, Option<ParsedExtractionArtifactV1>);
+
+impl ParseOutcome {
+    fn from_result(result: &Result<Parsed, ParseError>, retained: Option<&RetainedEntry>) -> Self {
+        let Ok((report, extraction)) = result else {
+            return Self {
+                bytes: retained.map_or(0, |entry| entry.document.retained_source_bytes()),
+                ..Self::default()
+            };
+        };
+        let mut outcome = Self {
+            reuse: match report.reuse {
+                ParseReuse::Initial => 1,
+                ParseReuse::Incremental => 2,
+                ParseReuse::Noop => 3,
+                ParseReuse::Reset { .. } => 4,
             },
-            ParseDocumentIdentity::SessionOverlay {
-                scope_identity,
-                document_identity,
-                logical_path,
-                ..
-            } => Self::SessionOverlay {
-                scope_identity: scope_identity.clone(),
-                document_identity: document_identity.clone(),
-                logical_path: logical_path.clone(),
-            },
+            bytes: report.metrics.source_bytes,
+            partial: u64::from(matches!(
+                report.completeness,
+                ParseCompleteness::Partial { .. }
+            )),
+            changed: report.metrics.changed_bytes,
+            micros: report.metrics.parse_elapsed.as_micros() as u64,
+            ..Self::default()
+        };
+        if let Some(parsed) = extraction {
+            outcome.extraction = match parsed.disposition {
+                ParsedExtractionDisposition::FullDocument => 1,
+                ParsedExtractionDisposition::ChangedRegions => 2,
+                ParsedExtractionDisposition::Reset { .. } => 3,
+            };
+            outcome.nodes = parsed.metrics.visited_top_level_nodes;
+            outcome.extracted = parsed.metrics.visited_bytes;
         }
+        outcome
     }
 }
 
 struct RetainedEntry {
     document: RetainedParseDocument,
-    artifact: Option<ExtractionArtifactV1>,
-    artifact_revision: Option<ExtractorRevision>,
+    artifact: Option<(ExtractorRevision, ExtractionArtifactV1)>,
+}
+
+fn pool_error(operation: &'static str, status: u64, trap: i32) -> ParseError {
+    ParseError::RetainedPoolFailed {
+        operation,
+        status,
+        trap,
+    }
+}
+
+type TreePin = Arc<Mutex<Option<RetainedEntry>>>;
+
+struct ParseTicket {
+    id: u64,
+    generation: Arc<()>,
 }
 
 #[derive(Default)]
 struct RetainedParsePoolState {
-    documents: BTreeMap<ParseDocumentKey, Arc<Mutex<RetainedEntry>>>,
-    lru: VecDeque<(ParseDocumentKey, usize)>,
+    handle: u64,
+    generation: Arc<()>,
+    pins: HashMap<u64, TreePin>,
+    removed: Vec<u64>,
     stats: RetainedParsePoolStats,
-    clear_epoch: u64,
-    last_retained: Option<Instant>,
 }
 
-/// Cloneable production pool. Documents parse concurrently under per-document
-/// locks; the map lock is held only for admission, eviction, and accounting.
-#[derive(Clone)]
+impl Drop for RetainedParsePoolState {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            // SAFETY: the last pool owner holds the unique Blood handle.
+            unsafe { td_parse_pool_drop(self.handle) };
+        }
+    }
+}
+
+impl RetainedParsePoolState {
+    // A failed FFI transaction may have changed both the index and a tree.
+    // Retire them together. Older callers must never publish into a fresh
+    // handle, whose ticket numbers start over at one.
+    fn invalidate(&mut self, operation: &'static str, status: u64, trap: i32) -> ParseError {
+        let mut stats = std::mem::take(&mut self.stats);
+        stats.retained_documents = 0;
+        stats.retained_source_bytes = 0;
+        stats.failed_parses = stats.failed_parses.saturating_add(1);
+        *self = Self::default();
+        self.stats = stats;
+        pool_error(operation, status, trap)
+    }
+
+    fn open(&mut self, limits: RetainedParsePoolLimits) -> Result<(), RetainedParsePoolOpenError> {
+        if self.handle != 0 {
+            return Ok(());
+        }
+        let mut handle = 0;
+        // SAFETY: the output word is exclusive and lives through the call.
+        let (status, trap) = unsafe {
+            let status = td_parse_pool_open(
+                limits.max_documents,
+                limits.max_total_source_bytes,
+                limits.document.max_source_bytes,
+                &mut handle,
+                1,
+            );
+            (status, blood_last_trap_code())
+        };
+        match (status, trap) {
+            (1, 0) if handle != 0 => {
+                self.handle = handle;
+                Ok(())
+            }
+            (2, 0) => Err(RetainedParsePoolOpenError::EmptyCapacity),
+            _ => Err(RetainedParsePoolOpenError::OpenFailed { status, trap }),
+        }
+    }
+
+    fn begin(
+        &mut self,
+        limits: RetainedParsePoolLimits,
+        identity: Option<&ParseDocumentIdentity>,
+        size: usize,
+    ) -> Result<ParseTicket, ParseError> {
+        self.open(limits).map_err(|error| match error {
+            RetainedParsePoolOpenError::EmptyCapacity => pool_error("open", 2, 0),
+            RetainedParsePoolOpenError::OpenFailed { status, trap } => {
+                pool_error("open", u64::from(status), trap)
+            }
+        })?;
+        let (kind, scope, document, worktree, path) = match identity {
+            None => (0, "", "", "", ""),
+            Some(ParseDocumentIdentity::Repository {
+                project_id,
+                repository_id,
+                worktree_id,
+                logical_path,
+                ..
+            }) => (
+                if worktree_id.is_some() { 2 } else { 1 },
+                project_id.as_str(),
+                repository_id.as_str(),
+                worktree_id.as_ref().map_or("", |id| id.as_str()),
+                logical_path.as_str(),
+            ),
+            Some(ParseDocumentIdentity::SessionOverlay {
+                scope_identity,
+                document_identity,
+                logical_path,
+                ..
+            }) => (
+                3,
+                scope_identity.as_str(),
+                document_identity.as_str(),
+                "",
+                logical_path.as_str(),
+            ),
+        };
+        let mut ticket = 0;
+        // SAFETY: Blood copies the identity fields. The pool lock protects
+        // the handle and stats, and the ticket is local to this call.
+        let (status, trap) = unsafe {
+            let status = td_parse_pool_begin(
+                self.handle,
+                kind,
+                scope.as_ptr(),
+                scope.len(),
+                document.as_ptr(),
+                document.len(),
+                worktree.as_ptr(),
+                worktree.len(),
+                path.as_ptr(),
+                path.len(),
+                size,
+                &mut self.stats,
+                &mut ticket,
+                1,
+            );
+            (status, blood_last_trap_code())
+        };
+        match (status, trap) {
+            (1, 0) if identity.is_some() == (ticket != 0) => Ok(ParseTicket {
+                id: ticket,
+                generation: Arc::clone(&self.generation),
+            }),
+            (2, 0) => Err(ParseError::SourceTooLarge {
+                size,
+                limit: limits.max_total_source_bytes,
+            }),
+            _ => Err(self.invalidate("begin", u64::from(status), trap)),
+        }
+    }
+
+    fn finish(
+        &mut self,
+        ticket: ParseTicket,
+        result: &Result<Parsed, ParseError>,
+        retained: Option<&RetainedEntry>,
+    ) -> Result<(), ParseError> {
+        if !Arc::ptr_eq(&ticket.generation, &self.generation) {
+            return Err(ParseError::StaleReport);
+        }
+        let outcome = ParseOutcome::from_result(result, retained);
+        let mut stats = self.stats.clone();
+        self.removed.resize(self.pins.len(), 0);
+        // SAFETY: Blood borrows the outcome and both disjoint outputs only
+        // under the pool lock. A pin can be removed at most once.
+        let (status, trap) = unsafe {
+            let status = td_parse_pool_finish(
+                self.handle,
+                ticket.id,
+                &outcome,
+                1,
+                &mut stats,
+                self.removed.as_mut_ptr(),
+                self.removed.len(),
+            );
+            (status, blood_last_trap_code())
+        };
+        if trap != 0 || status == 0 || status - 1 > self.removed.len() as u64 {
+            return Err(self.invalidate("finish", status, trap));
+        }
+        for id in &self.removed[..(status - 1) as usize] {
+            if self.pins.remove(id).is_none() {
+                return Err(self.invalidate("release", status, trap));
+            }
+        }
+        self.stats = stats;
+        Ok(())
+    }
+}
+
+/// The pool lock is released before acquiring any document lock. A caller
+/// may finish on a detached pin while a new tree opens for the same path.
+#[derive(Clone, Default)]
 pub struct SharedRetainedParsePool {
     limits: RetainedParsePoolLimits,
     state: Arc<Mutex<RetainedParsePoolState>>,
-    first_admissions: Arc<Mutex<BTreeMap<ParseDocumentKey, Weak<Mutex<()>>>>>,
-}
-
-impl Default for SharedRetainedParsePool {
-    fn default() -> Self {
-        Self::with_limits(RetainedParsePoolLimits::default())
-    }
 }
 
 impl SharedRetainedParsePool {
     pub fn new(limits: RetainedParsePoolLimits) -> Result<Self, RetainedParsePoolOpenError> {
-        if limits.max_documents == 0
-            || limits.max_total_source_bytes == 0
-            || limits.document.max_source_bytes == 0
-        {
-            return Err(RetainedParsePoolOpenError::EmptyCapacity);
-        }
-        Ok(Self::with_limits(limits))
+        let pool = Self {
+            limits,
+            ..Self::default()
+        };
+        pool.lock().open(limits)?;
+        Ok(pool)
     }
 
-    fn with_limits(limits: RetainedParsePoolLimits) -> Self {
-        Self {
-            limits,
-            state: Arc::new(Mutex::new(RetainedParsePoolState::default())),
-            first_admissions: Arc::new(Mutex::new(BTreeMap::new())),
-        }
+    fn lock(&self) -> MutexGuard<'_, RetainedParsePoolState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn parse(
@@ -182,7 +378,7 @@ impl SharedRetainedParsePool {
         language_id: &str,
         source: &str,
     ) -> Result<ParseReport, ParseError> {
-        self.parse_internal(identity, language_id, source, source, None, None)
+        self.parse_internal(identity, language_id, source, None, None)
             .map(|(report, _)| report)
     }
 
@@ -201,12 +397,10 @@ impl SharedRetainedParsePool {
         control: Option<&dyn Fn() -> bool>,
     ) -> Result<(ParseReport, ParsedExtractionArtifactV1), ParseError> {
         crate::observe::measure_hot_loop!("code_index.collect.retained_artifact", {
-            let prepared_source = extractor.prepare_parse_source(source);
             let (report, extraction) = self.parse_internal(
                 identity,
                 language_id,
                 source,
-                prepared_source.as_ref(),
                 Some((extractor, artifact_revision)),
                 control,
             )?;
@@ -222,108 +416,29 @@ impl SharedRetainedParsePool {
         identity: ParseDocumentIdentity,
         language_id: &str,
         source: &str,
-        prepared_source: &str,
         extraction: Option<(&dyn LanguageExtractor, &ExtractorRevision)>,
         control: Option<&dyn Fn() -> bool>,
     ) -> Result<(ParseReport, Option<ParsedExtractionArtifactV1>), ParseError> {
-        let grammar_key = extraction
-            .map(|(extractor, _)| extractor.retained_grammar_key(identity.logical_path()));
-        let grammar_key = grammar_key.as_deref();
         crate::observe::measure_hot_loop!("code_index.collect.parse", {
-            if source.len() > self.limits.max_total_source_bytes {
-                self.record_failure();
-                return Err(ParseError::SourceTooLarge {
-                    size: source.len(),
-                    limit: self.limits.max_total_source_bytes,
-                });
-            }
-            let key = ParseDocumentKey::for_identity(&identity);
-            let (existing, admission_epoch) = {
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let existing = state.documents.get(&key).cloned();
-                if existing.is_some() {
-                    touch(&mut state.lru, &key);
-                }
-                (existing, state.clear_epoch)
+            let (ticket, pin) = {
+                let mut state = self.lock();
+                let ticket = state.begin(self.limits, Some(&identity), source.len())?;
+                let pin = Arc::clone(state.pins.entry(ticket.id).or_default());
+                (ticket, pin)
             };
-
-            match existing {
-                Some(entry) => self.parse_existing(
-                    key,
-                    entry,
-                    identity,
-                    language_id,
-                    source,
-                    prepared_source,
-                    grammar_key,
-                    extraction,
-                    control,
-                ),
-                None => {
-                    // Serialize first admission per document. Unrelated documents
-                    // parse concurrently; a second lookup after acquiring this
-                    // key's gate keeps one retained tree for duplicate callers.
-                    let first_admission = self.first_admission(&key);
-                    let _first_admission_guard = first_admission
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let mut state = self
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(entry) = state.documents.get(&key).cloned() {
-                        touch(&mut state.lru, &key);
-                        drop(state);
-                        return self.parse_existing(
-                            key,
-                            entry,
-                            identity,
-                            language_id,
-                            source,
-                            prepared_source,
-                            grammar_key,
-                            extraction,
-                            control,
-                        );
-                    }
-                    drop(state);
-                    let opened = self.open_and_extract(
-                        identity,
-                        language_id,
-                        source,
-                        prepared_source,
-                        grammar_key,
-                        extraction.map(|(extractor, _)| extractor),
-                        control,
-                    );
-                    let (document, report, parsed) = match opened {
-                        Ok(opened) => opened,
-                        Err(error) => {
-                            self.record_failure_at(admission_epoch);
-                            return Err(error);
-                        }
-                    };
-                    let current_size = document.retained_source_bytes();
-                    let entry = Arc::new(Mutex::new(RetainedEntry {
-                        document,
-                        artifact: parsed.as_ref().map(|parsed| parsed.artifact.clone()),
-                        artifact_revision: extraction.map(|(_, revision)| revision.clone()),
-                    }));
-                    let mut state = self
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if state.clear_epoch == admission_epoch {
-                        admit_document(&mut state, key, entry, current_size, self.limits)?;
-                        record_success(&mut state.stats, &report, parsed.as_ref());
-                    }
-                    drop(state);
-                    Ok((report, parsed))
-                }
-            }
+            let prepared = extraction.map(|(extractor, _)| extractor.prepare_parse_source(source));
+            let mut slot = pin.lock().unwrap_or_else(PoisonError::into_inner);
+            let result = self.parse_document(
+                &mut slot,
+                identity,
+                language_id,
+                source,
+                prepared.as_deref().unwrap_or(source),
+                extraction,
+                control,
+            );
+            self.lock().finish(ticket, &result, slot.as_ref())?;
+            result
         })
     }
 
@@ -341,75 +456,26 @@ impl SharedRetainedParsePool {
         control: Option<&dyn Fn() -> bool>,
     ) -> Result<(ParseReport, ParsedExtractionArtifactV1), ParseError> {
         crate::observe::measure_hot_loop!("code_index.collect.unretained_artifact", {
-            if source.len() > self.limits.max_total_source_bytes {
-                self.record_failure();
-                return Err(ParseError::SourceTooLarge {
-                    size: source.len(),
-                    limit: self.limits.max_total_source_bytes,
-                });
-            }
+            let ticket = self.lock().begin(self.limits, None, source.len())?;
             let prepared_source = extractor.prepare_parse_source(source);
             let grammar_key = extractor.retained_grammar_key(identity.logical_path());
-            let opened = self.open_and_extract(
-                identity,
-                language_id,
-                source,
-                prepared_source.as_ref(),
-                Some(grammar_key.as_str()),
-                Some(extractor),
-                control,
-            );
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match opened {
-                Ok((_, report, Some(extraction))) => {
-                    record_success(&mut state.stats, &report, Some(&extraction));
-                    Ok((report, extraction))
-                }
-                Ok((_, _, None)) => {
-                    state.stats.failed_parses = state.stats.failed_parses.saturating_add(1);
-                    Err(ParseError::ParseFailed)
-                }
-                Err(error) => {
-                    state.stats.failed_parses = state.stats.failed_parses.saturating_add(1);
-                    Err(error)
-                }
-            }
+            let result = self
+                .open_document(
+                    identity,
+                    language_id,
+                    source,
+                    prepared_source.as_ref(),
+                    Some(&grammar_key),
+                    control,
+                )
+                .and_then(|(document, report)| {
+                    let parsed = document.extract_canonical_artifact(extractor, &report, None)?;
+                    Ok((report, Some(parsed)))
+                });
+            self.lock().finish(ticket, &result, None)?;
+            let (report, parsed) = result?;
+            Ok((report, parsed.ok_or(ParseError::ParseFailed)?))
         })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn open_and_extract(
-        &self,
-        identity: ParseDocumentIdentity,
-        language_id: &str,
-        source: &str,
-        prepared_source: &str,
-        grammar_key: Option<&str>,
-        extractor: Option<&dyn LanguageExtractor>,
-        control: Option<&dyn Fn() -> bool>,
-    ) -> Result<
-        (
-            RetainedParseDocument,
-            ParseReport,
-            Option<ParsedExtractionArtifactV1>,
-        ),
-        ParseError,
-    > {
-        let (document, report) = self.open_document(
-            identity,
-            language_id,
-            source,
-            prepared_source,
-            grammar_key,
-            control,
-        )?;
-        let parsed = extractor
-            .map(|extractor| document.extract_canonical_artifact(extractor, &report, None))
-            .transpose()?;
-        Ok((document, report, parsed))
     }
 
     fn open_document(
@@ -438,296 +504,92 @@ impl SharedRetainedParsePool {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn parse_existing(
+    fn parse_document(
         &self,
-        key: ParseDocumentKey,
-        entry: Arc<Mutex<RetainedEntry>>,
+        slot: &mut Option<RetainedEntry>,
         identity: ParseDocumentIdentity,
         language_id: &str,
         source: &str,
         prepared_source: &str,
-        grammar_key: Option<&str>,
         extraction: Option<(&dyn LanguageExtractor, &ExtractorRevision)>,
         control: Option<&dyn Fn() -> bool>,
-    ) -> Result<(ParseReport, Option<ParsedExtractionArtifactV1>), ParseError> {
-        let mut retained = entry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let language_changed = retained.document.language_id() != language_id;
-        let report = if language_changed {
-            self.open_document(
-                identity,
-                language_id,
-                source,
-                prepared_source,
-                grammar_key,
-                control,
-            )
-            .map(|(document, mut report)| {
-                retained.document = document;
-                report.reuse = ParseReuse::Reset {
-                    reason: ParseResetReason::LanguageChanged,
-                };
-                report
-            })
-        } else {
-            match grammar_key {
-                Some(_) => retained.document.reparse_prepared_with_control(
+    ) -> Result<Parsed, ParseError> {
+        let grammar_key = extraction
+            .map(|(extractor, _)| extractor.retained_grammar_key(identity.logical_path()));
+        let same_language = slot
+            .as_ref()
+            .is_some_and(|entry| entry.document.language_id() == language_id);
+        let previous = slot.as_ref().and_then(|entry| entry.artifact.as_ref());
+        let same_revision = previous
+            .zip(extraction)
+            .is_some_and(|((revision, _), (_, next))| revision == next);
+        // SAFETY: this export takes only scalar facts sampled under the document lock.
+        let (action, trap) = unsafe {
+            let action = td_parse_pool_action(slot.is_some(), same_language, same_revision);
+            (action, blood_last_trap_code())
+        };
+        let report = match (action, trap) {
+            (1 | 2, 0) => {
+                let (document, mut report) = self.open_document(
                     identity,
+                    language_id,
                     source,
                     prepared_source,
+                    grammar_key.as_deref(),
                     control,
-                ),
-                None => retained.document.reparse(identity, source),
+                )?;
+                if action == 2 {
+                    report.reuse = ParseReuse::Reset {
+                        reason: ParseResetReason::LanguageChanged,
+                    };
+                }
+                *slot = Some(RetainedEntry {
+                    document,
+                    artifact: None,
+                });
+                report
             }
+            (3 | 4, 0) => {
+                let entry = slot.as_mut().ok_or(ParseError::ParseFailed)?;
+                match grammar_key {
+                    Some(_) => entry.document.reparse_prepared_with_control(
+                        identity,
+                        source,
+                        prepared_source,
+                        control,
+                    )?,
+                    None => entry.document.reparse(identity, source)?,
+                }
+            }
+            _ => return Err(pool_error("action", u64::from(action), trap)),
         };
-        let report = match report {
-            Ok(report) => report,
+        let entry = slot.as_mut().ok_or(ParseError::ParseFailed)?;
+        let previous = entry.artifact.take();
+        let Some((extractor, revision)) = extraction else {
+            return Ok((report, None));
+        };
+        let prior = match action {
+            4 => Some(&previous.as_ref().ok_or(ParseError::ParseFailed)?.1),
+            _ => None,
+        };
+        let parsed = match entry
+            .document
+            .extract_canonical_artifact(extractor, &report, prior)
+        {
+            Ok(parsed) => parsed,
             Err(error) => {
-                drop(retained);
-                self.record_failure();
+                if action == 1 {
+                    *slot = None;
+                }
                 return Err(error);
             }
         };
-        let extraction = match extraction {
-            Some((extractor, artifact_revision)) => {
-                let previous = if language_changed
-                    || retained.artifact_revision.as_ref() != Some(artifact_revision)
-                {
-                    None
-                } else {
-                    retained.artifact.as_ref()
-                };
-                let extracted = retained
-                    .document
-                    .extract_canonical_artifact(extractor, &report, previous);
-                match extracted {
-                    Ok(extraction) => {
-                        retained.artifact = Some(extraction.artifact.clone());
-                        retained.artifact_revision = Some(artifact_revision.clone());
-                        Some(extraction)
-                    }
-                    Err(error) => {
-                        retained.artifact = None;
-                        retained.artifact_revision = None;
-                        drop(retained);
-                        self.record_failure();
-                        return Err(error);
-                    }
-                }
-            }
-            None => {
-                retained.artifact = None;
-                retained.artifact_revision = None;
-                None
-            }
-        };
-        let current_size = retained.document.retained_source_bytes();
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let is_still_retained = state
-            .documents
-            .get(&key)
-            .is_some_and(|current| Arc::ptr_eq(current, &entry));
-        if is_still_retained {
-            admit_document(
-                &mut state,
-                key,
-                Arc::clone(&entry),
-                current_size,
-                self.limits,
-            )?;
-        }
-        record_success(&mut state.stats, &report, extraction.as_ref());
-        drop(state);
-        Ok((report, extraction))
+        entry.artifact = Some((revision.clone(), parsed.artifact.clone()));
+        Ok((report, Some(parsed)))
     }
 
     pub fn stats(&self) -> RetainedParsePoolStats {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stats
-            .clone()
-    }
-
-    fn record_failure(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.stats.failed_parses = state.stats.failed_parses.saturating_add(1);
-    }
-
-    fn record_failure_at(&self, admission_epoch: u64) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.clear_epoch == admission_epoch {
-            state.stats.failed_parses = state.stats.failed_parses.saturating_add(1);
-        }
-    }
-
-    fn first_admission(&self, key: &ParseDocumentKey) -> Arc<Mutex<()>> {
-        let mut first_admissions = self
-            .first_admissions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(admission) = first_admissions.get(key).and_then(Weak::upgrade) {
-            return admission;
-        }
-        first_admissions.retain(|_, admission| admission.strong_count() != 0);
-        let admission = Arc::new(Mutex::new(()));
-        first_admissions.insert(key.clone(), Arc::downgrade(&admission));
-        admission
-    }
-}
-
-fn take_lru_entry(
-    lru: &mut VecDeque<(ParseDocumentKey, usize)>,
-    key: &ParseDocumentKey,
-) -> Option<(ParseDocumentKey, usize)> {
-    let position = lru.iter().position(|(candidate, _)| candidate == key)?;
-    lru.remove(position)
-}
-
-fn touch(lru: &mut VecDeque<(ParseDocumentKey, usize)>, key: &ParseDocumentKey) {
-    if let Some(entry) = take_lru_entry(lru, key) {
-        lru.push_back(entry);
-    }
-}
-
-fn admit_document(
-    state: &mut RetainedParsePoolState,
-    key: ParseDocumentKey,
-    entry: Arc<Mutex<RetainedEntry>>,
-    incoming: usize,
-    limits: RetainedParsePoolLimits,
-) -> Result<(), ParseError> {
-    // A reparse has already changed the tree. On refusal, discard its stale
-    // charge and entry together, leaving all other documents untouched.
-    if let Some((_, previous)) = take_lru_entry(&mut state.lru, &key) {
-        state.stats.retained_source_bytes -= previous;
-    }
-    let evict = match eviction_count(state, incoming, limits) {
-        Ok(count) => count,
-        Err(error) => {
-            state.documents.remove(&key);
-            state.stats.retained_documents = state.documents.len();
-            state.stats.failed_parses = state.stats.failed_parses.saturating_add(1);
-            return Err(error);
-        }
-    };
-    for (candidate, bytes) in state.lru.drain(..evict) {
-        // Outstanding Arc owners finish parsing but cannot reinsert an evicted tree.
-        state.documents.remove(&candidate);
-        state.stats.retained_source_bytes -= bytes;
-        state.stats.evicted_documents = state.stats.evicted_documents.saturating_add(1);
-    }
-    state.documents.insert(key.clone(), entry);
-    state.lru.push_back((key, incoming));
-    state.stats.retained_source_bytes += incoming;
-    state.stats.retained_documents = state.documents.len();
-    state.last_retained = Some(Instant::now());
-    Ok(())
-}
-
-fn eviction_count(
-    state: &RetainedParsePoolState,
-    incoming: usize,
-    limits: RetainedParsePoolLimits,
-) -> Result<usize, ParseError> {
-    let available = limits
-        .max_total_source_bytes
-        .checked_sub(incoming)
-        .ok_or(ParseError::ParseFailed)?;
-    if state.lru.len() < limits.max_documents && state.stats.retained_source_bytes <= available {
-        return Ok(0);
-    }
-    let costs = state
-        .lru
-        .iter()
-        .map(|(_, bytes)| *bytes as u64)
-        .collect::<Vec<_>>();
-    let mut count = usize::MAX;
-    // SAFETY: the slice and output word are live for this synchronous call.
-    let (status, trap) = unsafe {
-        let status = td_plan_parse_evictions(
-            costs.as_ptr(),
-            costs.len(),
-            incoming,
-            limits.max_documents,
-            limits.max_total_source_bytes,
-            &mut count,
-            1,
-        );
-        (status, blood_last_trap_code())
-    };
-    if status != 1
-        || trap != 0
-        || count > costs.len()
-        || costs.len() - count >= limits.max_documents
-    {
-        return Err(ParseError::ParseFailed);
-    }
-    let freed = state
-        .lru
-        .iter()
-        .take(count)
-        .map(|(_, bytes)| *bytes)
-        .sum::<usize>();
-    if state.stats.retained_source_bytes - freed > available {
-        return Err(ParseError::ParseFailed);
-    }
-    Ok(count)
-}
-
-fn record_success(
-    stats: &mut RetainedParsePoolStats,
-    report: &ParseReport,
-    extraction: Option<&ParsedExtractionArtifactV1>,
-) {
-    match report.reuse {
-        ParseReuse::Initial => stats.initial_parses = stats.initial_parses.saturating_add(1),
-        ParseReuse::Incremental => {
-            stats.incremental_parses = stats.incremental_parses.saturating_add(1);
-            stats.changed_bytes = stats
-                .changed_bytes
-                .saturating_add(report.metrics.changed_bytes as u64);
-        }
-        ParseReuse::Noop => stats.noop_parses = stats.noop_parses.saturating_add(1),
-        ParseReuse::Reset { .. } => stats.reset_parses = stats.reset_parses.saturating_add(1),
-    }
-    if matches!(
-        report.completeness,
-        tracedecay_code_extraction::incremental::ParseCompleteness::Partial { .. }
-    ) {
-        stats.partial_parses = stats.partial_parses.saturating_add(1);
-    }
-    stats.parse_micros = stats
-        .parse_micros
-        .saturating_add(report.metrics.parse_elapsed.as_micros() as u64);
-    if let Some(extraction) = extraction {
-        match extraction.disposition {
-            ParsedExtractionDisposition::FullDocument => {
-                stats.full_extractions = stats.full_extractions.saturating_add(1);
-            }
-            ParsedExtractionDisposition::ChangedRegions => {
-                stats.incremental_extractions = stats.incremental_extractions.saturating_add(1);
-            }
-            ParsedExtractionDisposition::Reset { .. } => {
-                stats.reset_extractions = stats.reset_extractions.saturating_add(1);
-            }
-        }
-        stats.visited_top_level_nodes = stats
-            .visited_top_level_nodes
-            .saturating_add(extraction.metrics.visited_top_level_nodes as u64);
-        stats.extracted_bytes = stats
-            .extracted_bytes
-            .saturating_add(extraction.metrics.visited_bytes as u64);
+        self.lock().stats.clone()
     }
 }
 
@@ -755,6 +617,108 @@ mod tests {
     }
 
     #[test]
+    fn refused_finish_retires_mutated_trees_and_rejects_old_tickets_after_reopen() {
+        let source = "fn a() {}";
+        let pool = SharedRetainedParsePool::new(RetainedParsePoolLimits {
+            max_total_source_bytes: source.len(),
+            ..RetainedParsePoolLimits::default()
+        })
+        .expect("valid limits");
+        pool.parse(identity(), "rust", source).expect("cold tree");
+        let (ticket, late, pin) = {
+            let mut state = pool.lock();
+            let ticket = state
+                .begin(pool.limits, Some(&identity()), source.len())
+                .expect("reparse");
+            let late = state
+                .begin(pool.limits, Some(&identity()), source.len())
+                .expect("concurrent caller");
+            let pin = Arc::clone(&state.pins[&ticket.id]);
+            (ticket, late, pin)
+        };
+        // The document limit permits this mutation, but the real Blood
+        // finish must refuse a charge larger than the pool allowance.
+        let mut slot = pin.lock().expect("tree");
+        let report = slot
+            .as_mut()
+            .expect("retained document")
+            .document
+            .reparse(identity(), "fn larger() {}")
+            .expect("document fits its own limit");
+        let result = Ok((report, None));
+        assert_eq!(
+            pool.lock().finish(ticket, &result, slot.as_ref()),
+            Err(ParseError::RetainedPoolFailed {
+                operation: "finish",
+                status: 0,
+                trap: 0,
+            })
+        );
+        drop(slot);
+        assert_eq!(Arc::strong_count(&pin), 1);
+        let stats = pool.stats();
+        assert_eq!(stats.retained_documents, 0);
+        assert_eq!(stats.retained_source_bytes, 0);
+        assert_eq!(stats.initial_parses, 1);
+        assert_eq!(stats.failed_parses, 1);
+
+        let fresh = pool.parse(identity(), "rust", source).expect("new pool");
+        assert_eq!(fresh.reuse, ParseReuse::Initial);
+        let before = pool.stats();
+        assert_eq!(
+            pool.lock().finish(late, &result, None),
+            Err(ParseError::StaleReport)
+        );
+        assert_eq!(pool.stats(), before);
+        let reused = pool.parse(identity(), "rust", source).expect("fresh tree");
+        assert_eq!(reused.reuse, ParseReuse::Noop);
+    }
+
+    #[test]
+    fn source_refusal_preserves_the_tree_and_unretained_work_only_updates_counters() {
+        let source = "fn a() {}";
+        let pool = SharedRetainedParsePool::new(RetainedParsePoolLimits {
+            max_documents: 1,
+            max_total_source_bytes: source.len(),
+            ..RetainedParsePoolLimits::default()
+        })
+        .expect("valid limits");
+        pool.parse(identity(), "rust", source).expect("cold tree");
+        let rejected = pool.parse(identity(), "rust", "fn larger() {}");
+        assert_eq!(
+            rejected,
+            Err(ParseError::SourceTooLarge {
+                size: "fn larger() {}".len(),
+                limit: source.len(),
+            })
+        );
+        let (_, parsed) = pool
+            .parse_and_extract_artifact_unretained_with_control(
+                identity(),
+                "rust",
+                "fn b() {}",
+                &tracedecay_code_extraction::RustExtractor,
+                None,
+            )
+            .expect("unretained extraction");
+        assert_eq!(
+            parsed.disposition,
+            ParsedExtractionDisposition::FullDocument
+        );
+        let report = pool
+            .parse(identity(), "rust", source)
+            .expect("unchanged tree");
+        assert_eq!(report.reuse, ParseReuse::Noop);
+        let stats = pool.stats();
+        assert_eq!(stats.failed_parses, 1);
+        assert_eq!(stats.initial_parses, 2);
+        assert_eq!(stats.full_extractions, 1);
+        assert_eq!(stats.retained_source_bytes, source.len());
+        assert_eq!(stats.retained_documents, 1);
+        assert_eq!(stats.evicted_documents, 0);
+    }
+
+    #[test]
     fn extractor_revision_change_discards_retained_extraction_artifact() {
         let source = "mod inner { pub fn value() {} }\npub use inner::*;\n";
         let pool = SharedRetainedParsePool::default();
@@ -779,7 +743,7 @@ mod tests {
                 .state
                 .lock()
                 .expect("retained pool lock")
-                .documents
+                .pins
                 .values()
                 .next()
                 .cloned()
@@ -787,9 +751,12 @@ mod tests {
             entry
                 .lock()
                 .expect("retained entry lock")
+                .as_mut()
+                .expect("retained tree")
                 .artifact
                 .as_mut()
                 .expect("retained artifact")
+                .1
                 .imports
                 .clear();
         }

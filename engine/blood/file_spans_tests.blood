@@ -2,8 +2,7 @@ namespace engine
 
 priv fn span_reference(name: str, path: u32, column: u64) -> FileRef {
     FileRef { node: "caller", name: name.clone(), kind: REFERENCE_CALL, line: 0, column,
-              arguments: 0, path, blocked: false, project_blocked: false, member: false,
-              computed: 0, elided: false }
+              arguments: 0, path }
 }
 
 test "Swift member spans skip Unicode whitespace and preserve a dot even when the name differs" {

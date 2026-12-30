@@ -9,7 +9,7 @@ use super::binding_facts::{
 };
 use super::resolution_view::{ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_vec};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error, checkpoint};
-use crate::chunks::{CROSS_FILE_REFERENCE_BLOCKLIST, is_typescript_family, relation_target_mask};
+use crate::chunks::is_typescript_family;
 
 unsafe extern "C" {
     fn td_cross_bindings(
@@ -135,9 +135,6 @@ fn pack<T: ResolutionFileV1>(
     let mut push = |tag, fields: [&str; 4], numbers| {
         push_fact(words, facts, tag, fields, numbers, charge, control)
     };
-    for name in CROSS_FILE_REFERENCE_BLOCKLIST {
-        push(7, [name, "", "", ""], [0; 3])?;
-    }
     for (index, file) in files.iter().enumerate() {
         checkpoint_at(index, control)?;
         let language = file.language();
@@ -184,7 +181,7 @@ fn pack<T: ResolutionFileV1>(
                     &symbol.kind,
                 ],
                 [
-                    relation_target_mask(&symbol.kind),
+                    0,
                     u64::from(symbol.visibility == "public"),
                     u64::from(tuple),
                 ],

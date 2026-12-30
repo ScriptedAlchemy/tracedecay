@@ -70,7 +70,7 @@ priv fn ts_answer(outcome: TsOutcome, target: u64, receiver: bool, originals: [u
     .Some(answer)
 }
 
-priv fn ts_reference(world: [TsScope], file: u64, site: ReferenceSite, name: str, path: bool,
+priv fn ts_reference(world: [TsScope], file: u64, site: ReferenceSite, name: str,
                      originals: [u64], admit: u64 -> bool) -> Option<BindingAnswer> {
     if world[file].receivers.lookup(site) is .Some(proof) && proof is .Some(receiver) {
         return ts_answer(ts_resolve_receiver(world, file, receiver, name, admit), TS_UNRESOLVED, true, originals)
@@ -78,7 +78,7 @@ priv fn ts_reference(world: [TsScope], file: u64, site: ReferenceSite, name: str
     let absent = BindingAnswer { status: 0, target: TS_UNRESOLVED, file: std.u64.MAX, symbol: std.u64.MAX }
     if name.contains("::") { return .Some(absent) }
     let dot = std.bytes.find(name, 0, name.len(), ".")
-    if dot < name.len() && (!path || site.kind != REFERENCE_CALL) { return .Some(absent) }
+    if dot < name.len() && (site.kind != REFERENCE_CALL || !ts_identifier_path(name)) { return .Some(absent) }
     let .Some(index) = ts_local(world[file], name[0..dot], site.kind) else { return .Some(absent) }
     let members: Option<str> = .None
     if dot < name.len() { members = .Some(name[dot + 1..name.len()].clone()) }
@@ -104,9 +104,12 @@ priv fn ts_read_scope(mut scope: TsScope, mut ranks: Map<str, u64>, paths: [u64]
     let .Some(d) = file_word(words, mut at, row.d) else { return false }
     match row.tag {
         0 => scope.path = move a,
-        1 => ts_declare(mut scope, TsSymbol { occurrence: move a, name: move b, qualified: move c,
-                                             kind: move d, compatible: row.x, constant: row.y != 0,
-                                             asynchronous: row.z != 0 }),
+        1 => {
+            let compatible = relation_mask(d)
+            ts_declare(mut scope, TsSymbol { occurrence: move a, name: move b, qualified: move c,
+                                             kind: move d, compatible, constant: row.y != 0,
+                                             asynchronous: row.z != 0 })
+        },
         2 => {
             if row.x >= paths.len() || row.y > 31 || row.z > 2 { return false }
             scope.imports.push(TsImport {
@@ -211,10 +214,10 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers
         if row.tag == 9 {
             let .Some(caller) = file_word(words, mut at, row.a) else { return 0 }
             let .Some(name) = file_word(words, mut at, row.b) else { return 0 }
-            if row.x > row.y || row.z > 264 || row.z & 255 > 8 { return 0 }
+            if row.x > row.y || row.z > 8 { return 0 }
             let site = ReferenceSite { caller: ranks.lookup_str(caller) ?? std.u64.MAX,
-                                       kind: row.z & 255, start: row.x, end: row.y }
-            let .Some(answer) = ts_reference(world, file, site, name, row.z & 256 != 0,
+                                       kind: row.z, start: row.x, end: row.y }
+            let .Some(answer) = ts_reference(world, file, site, name,
                                              originals, admit) else { return 0 }
             answers[slot] = answer
             slot += 1

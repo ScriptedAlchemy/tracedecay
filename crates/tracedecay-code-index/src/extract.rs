@@ -738,9 +738,11 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use tracedecay_code_extraction::{CallableArityV1, ExtractedCallableArityV1};
     use tracedecay_domain::{
-        CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, ProjectId,
-        RepositoryId, SnapshotFileDispositionV1, UtcMicros, ValidatedCodeFileV1, WorktreeId,
+        CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, EdgeKind, FileOccurrenceId,
+        ProjectId, RepositoryId, SnapshotFileDispositionV1, UtcMicros, ValidatedCodeFileV1,
+        WorktreeId,
     };
 
     use crate::intake::{CodeIndexIntake, SnapshotCodeIntake};
@@ -791,6 +793,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn budget_keeps_every_occurrence_of_a_selected_declaration_id() {
+        let parsers = tracedecay_code_extraction::LanguageRegistry::new();
+        let parser = parsers.extractor_for_file("a.ts").expect("TypeScript");
+        let mut artifact = parser.extract_artifact("a.ts", "export function one() { two(); }");
+        let first = artifact
+            .result
+            .nodes
+            .iter()
+            .find(|n| n.name == "one")
+            .unwrap()
+            .clone();
+        let mut duplicate = first.clone();
+        duplicate.start_line = 3;
+        let mut oversized = first.clone();
+        oversized.id = "oversized".into();
+        oversized.start_line = 2;
+        oversized.signature = Some("a".repeat(4 * 1024 * 1024));
+        artifact.callable_arities = [&first, &oversized]
+            .map(|node| ExtractedCallableArityV1 {
+                node_id: node.id.clone(),
+                arity: CallableArityV1 {
+                    parameters: 0,
+                    variadic: false,
+                },
+            })
+            .into();
+        artifact.result.nodes = vec![oversized, duplicate, first.clone()];
+        artifact.result.edges = vec![Edge {
+            source: first.id.clone(),
+            target: first.id.clone(),
+            kind: EdgeKind::Contains,
+            line: None,
+        }];
+
+        assert!(fit_file_budget(&mut artifact).unwrap());
+        assert_eq!(artifact.result.nodes.len(), 2);
+        assert!(artifact.result.nodes.iter().all(|node| node.id == first.id));
+        assert_eq!(artifact.result.edges.len(), 1);
+        assert_eq!(artifact.callable_arities.len(), 1);
+        assert_eq!(artifact.callable_arities[0].node_id, first.id);
+    }
+
     struct AlwaysCancelled;
 
     impl ExtractionCancellation for AlwaysCancelled {
@@ -815,7 +860,10 @@ mod tests {
             content_digest: crate::chunks::content_digest(bytes),
             disposition: SnapshotFileDispositionV1::Present,
         };
-        let intake = SnapshotCodeIntake::new(StaticLanguageRegistry::new(), UtcMicros(1_000_000));
+        let intake = SnapshotCodeIntake::new(
+            StaticLanguageRegistry::try_new().unwrap(),
+            UtcMicros(1_000_000),
+        );
         let capability = intake
             .admit(CodeSnapshotV1 {
                 repository: RepositoryId::new("repo.fixture").expect("valid id"),
@@ -843,7 +891,8 @@ mod tests {
     }
 
     fn rust_descriptor() -> LanguageDescriptorV1 {
-        StaticLanguageRegistry::new()
+        StaticLanguageRegistry::try_new()
+            .unwrap()
             .descriptor(&tracedecay_domain::LanguageId::new("rust").expect("valid id"))
             .expect("rust descriptor")
             .clone()
@@ -924,7 +973,8 @@ mod tests {
             }) if language == descriptor.language
         ));
 
-        let python = StaticLanguageRegistry::new()
+        let python = StaticLanguageRegistry::try_new()
+            .unwrap()
             .descriptor(&tracedecay_domain::LanguageId::new("python").expect("valid id"))
             .expect("python descriptor")
             .clone();

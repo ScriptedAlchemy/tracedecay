@@ -9,23 +9,20 @@
 //! and mutable line numbers cannot affect `CodeSearchChunkId`.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tracedecay_code_extraction::{
-    CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
-    ExtractedTypeScriptTypeRowV1, ExtractionArtifactV1, TypeScriptTypeRowV1,
-};
+use tracedecay_code_extraction::ExtractionArtifactV1;
 use tracedecay_domain::{
     BoundedChunkText, CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision,
     CodeGenerationId, CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId,
-    CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, Edge, EdgeAuthorityV1, EdgeKind,
+    CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, Edge, EdgeKind,
     ExactTechnicalTermKindV1, ExactTechnicalTermV1, FileIdentityDigest, FileOccurrenceId,
-    LanguageDescriptorV1, Node, NodeKind, RelationEdgeKindV1, RepositoryId, SourceSpan,
-    SymbolIdentityDigest, SymbolOccurrenceId, UnresolvedRef, ValidatedCodeFileV1, canonical_sha256,
+    LanguageDescriptorV1, NodeKind, RelationEdgeKindV1, RepositoryId, SourceSpan,
+    SymbolIdentityDigest, SymbolOccurrenceId, ValidatedCodeFileV1, canonical_sha256,
     classify_technical_token, split_subtokens, technical_tokens,
 };
 
@@ -620,24 +617,6 @@ pub(crate) fn symbol_occurrence_id(
     })
 }
 
-/// Kinds whose nodes never become symbol chunks: imports, preprocessor
-/// lines, annotations, and other non-symbol structure. Every other kind is a
-/// symbol grain candidate.
-fn is_symbol_kind(kind: &NodeKind) -> bool {
-    !matches!(
-        kind,
-        NodeKind::File
-            | NodeKind::Use
-            | NodeKind::Include
-            | NodeKind::PreprocessorDef
-            | NodeKind::GenericParam
-            | NodeKind::Annotation
-            | NodeKind::StructTag
-            | NodeKind::Export
-            | NodeKind::Decorator
-    )
-}
-
 /// One extracted symbol reduced to chunk-relevant, identity-stable facts.
 struct SymbolRow {
     node_id: String,
@@ -660,112 +639,12 @@ struct SymbolRow {
     parent: Option<usize>,
     identity: SymbolIdentityDigest,
     occurrence: SymbolOccurrenceId,
-    /// The declared parameter list, where the extractor records one.
-    arity: Option<CallableArityV1>,
-}
-
-/// Attach each extracted parameter list to its symbol row and return them by
-/// symbol occurrence, canonically ordered. A row whose node id is not unique
-/// gets none.
-fn bind_callable_arities(
-    extracted: &[ExtractedCallableArityV1],
-    symbols: &mut [SymbolRow],
-) -> Vec<CodeIndexCallableArityV1> {
-    let by_node_id = extracted
-        .iter()
-        .map(|row| (row.node_id.as_str(), row.arity))
-        .collect::<HashMap<_, _>>();
-    let mut rows_per_node_id = HashMap::<&str, usize>::new();
-    for symbol in symbols.iter() {
-        *rows_per_node_id.entry(symbol.node_id.as_str()).or_default() += 1;
-    }
-    let unique = symbols
-        .iter()
-        .map(|symbol| rows_per_node_id[symbol.node_id.as_str()] == 1)
-        .collect::<Vec<_>>();
-    let mut bound = Vec::new();
-    for (symbol, unique) in symbols.iter_mut().zip(unique) {
-        if let Some(arity) = by_node_id.get(symbol.node_id.as_str()).filter(|_| unique) {
-            symbol.arity = Some(*arity);
-            bound.push(CodeIndexCallableArityV1 {
-                occurrence: symbol.occurrence.clone(),
-                arity: *arity,
-            });
-        }
-    }
-    bound.sort();
-    bound
-}
-
-/// Bind each extracted Go method-set row to the unique symbol row with its
-/// node id; a row whose node id binds to zero or several symbols is dropped.
-fn bind_go_method_sets(
-    extracted: &[ExtractedGoMethodSetRowV1],
-    symbols: &[SymbolRow],
-) -> Vec<CodeIndexGoMethodSetRowV1> {
-    let mut by_node_id = HashMap::<&str, Option<&SymbolRow>>::new();
-    for symbol in symbols {
-        by_node_id
-            .entry(symbol.node_id.as_str())
-            .and_modify(|unique| *unique = None)
-            .or_insert(Some(symbol));
-    }
-    let mut bound = extracted
-        .iter()
-        .filter_map(|row| {
-            let symbol = (*by_node_id.get(row.node_id.as_str())?)?;
-            Some(CodeIndexGoMethodSetRowV1 {
-                occurrence: symbol.occurrence.clone(),
-                span: symbol.span,
-                row: row.row.clone(),
-            })
-        })
-        .collect::<Vec<_>>();
-    bound.sort();
-    bound
-}
-
-fn bind_typescript_types(
-    extracted: &[ExtractedTypeScriptTypeRowV1],
-    symbols: &[SymbolRow],
-) -> Vec<CodeIndexTypeScriptTypeRowV1> {
-    let mut by_node_id = HashMap::<&str, Option<&SymbolRow>>::new();
-    for symbol in symbols {
-        by_node_id
-            .entry(&symbol.node_id)
-            .and_modify(|row| *row = None)
-            .or_insert(Some(symbol));
-    }
-    let mut bound = extracted
-        .iter()
-        .filter_map(|row| {
-            let symbol = (*by_node_id.get(row.node_id.as_str())?)?;
-            if matches!(&row.row, TypeScriptTypeRowV1::ReceiverCall { span, .. }
-            if span.start_byte < symbol.span.start_byte || span.end_byte > symbol.span.end_byte)
-            {
-                return None;
-            }
-            Some(CodeIndexTypeScriptTypeRowV1 {
-                occurrence: symbol.occurrence.clone(),
-                row: row.row.clone(),
-            })
-        })
-        .collect::<Vec<_>>();
-    bound.sort();
-    bound.dedup();
-    bound
 }
 
 /// Byte offset of one line start for every line in the source.
 #[cfg(test)]
 fn line_offsets(bytes: &[u8]) -> Vec<u64> {
     prefix::line_offsets(bytes).expect("Blood line starts")
-}
-
-/// Convert a tree-sitter row/column to a clamped byte offset.
-fn byte_offset(offsets: &[u64], len: u64, row: u32, column: u32) -> u64 {
-    let base = offsets.get(row as usize).copied().unwrap_or(len);
-    base.saturating_add(u64::from(column)).min(len)
 }
 
 /// Snap an offset down to the nearest UTF-8 char boundary.
@@ -989,10 +868,10 @@ impl DeterministicCodeChunker {
         let len = source.len() as u64;
         let offsets = prefix::line_offsets(source.as_bytes())?;
         let file_identity = self.file_identity(&file.file.logical_path)?;
-        let mut symbol_rows = {
+        let symbol_rows = {
             let _span = tracing::trace_span!("code_index.chunk.symbol_rows").entered();
             {
-                self.symbol_rows(
+                symbols::symbol_rows(
                     &file.file.file_occurrence_id,
                     &file_identity,
                     &result.nodes,
@@ -1002,9 +881,6 @@ impl DeterministicCodeChunker {
                 )
             }
         }?;
-        let callable_arities = bind_callable_arities(&artifact.callable_arities, &mut symbol_rows);
-        let go_method_sets = bind_go_method_sets(&artifact.go_method_sets, &symbol_rows);
-        let mut typescript_types = bind_typescript_types(&artifact.typescript_types, &symbol_rows);
         let chunks = {
             let _span = tracing::trace_span!("code_index.chunk.build").entered();
             {
@@ -1030,21 +906,28 @@ impl DeterministicCodeChunker {
                 )
             }
         }?;
-        let (mut edges, edge_abstentions) = canonical_relation_edges(&result.edges, &symbol_rows);
-        let (same_file_edges, unresolved_references) = resolve_file_references(
+        let file_resolution::FileGraph {
+            edges,
+            edge_abstentions,
+            unresolved_references,
+            callable_arities,
+            go_method_sets,
+            typescript_types,
+        } = resolve_file_references(
             batch.language.as_str(),
             source,
             &offsets,
-            &result.unresolved_refs,
             &symbol_rows,
-            &artifact.imports,
-            &mut typescript_types,
+            file_resolution::FileInputs {
+                cancellation: Some(cancellation),
+                edges: &result.edges,
+                callable_arities: &artifact.callable_arities,
+                go_method_sets: &artifact.go_method_sets,
+                typescript_types: &artifact.typescript_types,
+                imports: &artifact.imports,
+                unresolved: &result.unresolved_refs,
+            },
         )?;
-        if cancellation.is_cancelled() {
-            return Err(ChunkingFailureV1::Cancelled);
-        }
-        edges.extend(same_file_edges);
-        edges.sort_by(|left, right| canonical_edge_key(left).cmp(&canonical_edge_key(right)));
 
         let eligibility = if matches!(batch.parse_outcome, ParseOutcomeV1::NotRead { .. }) {
             CodeSearchEligibilityV1::Excluded {
@@ -1079,153 +962,6 @@ impl DeterministicCodeChunker {
             artifact,
             batch,
         )
-    }
-
-    /// Reduce extractor nodes to canonically ordered, identity-stable symbol
-    /// rows. Blood assigns ordering, parents, and same-name occurrence indices
-    /// from canonical spans and borrowed lexicographic ranks; Rust materializes
-    /// the rows and binds canonical identities.
-    fn symbol_rows(
-        &self,
-        file_occurrence_id: &FileOccurrenceId,
-        file_identity: &FileIdentityDigest,
-        nodes: &[Node],
-        unresolved_refs: &[UnresolvedRef],
-        offsets: &[u64],
-        len: u64,
-    ) -> Result<Vec<SymbolRow>, ChunkingFailureV1> {
-        struct Raw {
-            node_id: String,
-            kind: String,
-            name: String,
-            qualified_name: String,
-            span: SourceSpan,
-            visibility: String,
-            branches: u32,
-            loops: u32,
-            max_nesting: u32,
-            complexity_analysis: ComplexityAnalysisV1,
-            line_span: u32,
-            start_line: u32,
-            signature: Option<String>,
-            docstring: Option<String>,
-            is_async: bool,
-            derives: Vec<String>,
-            skip_test_coverage: bool,
-        }
-
-        let mut derives_by_node_id: HashMap<&str, Vec<String>> = HashMap::new();
-        for reference in unresolved_refs
-            .iter()
-            .filter(|reference| reference.reference_kind == EdgeKind::DerivesMacro)
-        {
-            derives_by_node_id
-                .entry(reference.from_node_id.as_str())
-                .or_default()
-                .push(reference.reference_name.clone());
-        }
-        for derives in derives_by_node_id.values_mut() {
-            derives.sort();
-            derives.dedup();
-        }
-
-        let raw: Vec<Raw> = nodes
-            .iter()
-            .filter(|node| is_symbol_kind(&node.kind))
-            .map(|node| {
-                let start = if node.attrs_start_line < node.start_line {
-                    byte_offset(offsets, len, node.attrs_start_line, 0)
-                } else {
-                    byte_offset(offsets, len, node.start_line, node.start_column)
-                };
-                let end = byte_offset(offsets, len, node.end_line, node.end_column);
-                Raw {
-                    node_id: node.id.clone(),
-                    kind: node.kind.as_str().to_owned(),
-                    name: node.name.clone(),
-                    qualified_name: node.qualified_name.clone(),
-                    visibility: node.visibility.as_str().to_owned(),
-                    branches: node.branches,
-                    loops: node.loops,
-                    max_nesting: node.max_nesting,
-                    complexity_analysis: node.complexity_analysis,
-                    line_span: node
-                        .end_line
-                        .saturating_sub(node.start_line)
-                        .saturating_add(1),
-                    start_line: node.start_line,
-                    signature: node.signature.clone(),
-                    docstring: node.docstring.clone(),
-                    is_async: node.is_async,
-                    derives: derives_by_node_id
-                        .get(node.id.as_str())
-                        .cloned()
-                        .unwrap_or_default(),
-                    skip_test_coverage: node
-                        .docstring
-                        .as_deref()
-                        .is_some_and(|doc| doc.contains("skip-test-coverage")),
-                    span: SourceSpan {
-                        start_byte: start.min(end),
-                        end_byte: start.max(end),
-                    },
-                }
-            })
-            .filter(|node| !node.span.is_empty())
-            .collect();
-        let planned = symbols::plan(
-            &raw,
-            |node| node.span,
-            |node| &node.qualified_name,
-            |node| &node.kind,
-        )?;
-        let mut raw = raw.into_iter().map(Some).collect::<Vec<_>>();
-        let mut rows = Vec::with_capacity(planned.len());
-        for plan in planned {
-            let node = raw[plan.original_index].take().ok_or_else(|| {
-                ChunkingFailureV1::Contract(
-                    "symbol planner emitted a non-permutation original index".into(),
-                )
-            })?;
-            let identity = canonical_digest(
-                SYMBOL_IDENTITY_SEPARATOR,
-                &(
-                    file_identity.as_str(),
-                    node.qualified_name.as_str(),
-                    node.kind.as_str(),
-                    plan.occurrence_index,
-                ),
-            )
-            .map(|digest| {
-                SymbolIdentityDigest::new(digest)
-                    .expect("canonical digest is a valid symbol identity digest")
-            })?;
-            let occurrence = symbol_occurrence_id(file_occurrence_id, &identity)?;
-            rows.push(SymbolRow {
-                node_id: node.node_id,
-                span: node.span,
-                name: node.name,
-                qualified_name: node.qualified_name,
-                kind: node.kind,
-                visibility: node.visibility,
-                branches: node.branches,
-                loops: node.loops,
-                max_nesting: node.max_nesting,
-                complexity_analysis: node.complexity_analysis,
-                line_span: node.line_span,
-                start_line: node.start_line,
-                signature: node.signature,
-                docstring: node.docstring,
-                is_async: node.is_async,
-                derives: node.derives,
-                skip_test_coverage: node.skip_test_coverage,
-                parent: plan.parent,
-                identity,
-                occurrence,
-                arity: None,
-            });
-        }
-        Ok(rows)
     }
 
     fn lineage_symbols(
@@ -1481,175 +1217,7 @@ pub(crate) fn published_symbol_spans<'a>(
     spans
 }
 
-/// Names too ubiquitous to resolve across files by name alone: standard
-/// library types, universal trait methods, and container operations that
-/// fabricate false edges when matched outside their defining file. Same-file
-/// resolution still binds them (a unique kind-compatible local definition is
-/// real evidence); generation sealing never binds them cross-file.
-pub(crate) const CROSS_FILE_REFERENCE_BLOCKLIST: &[&str] = &[
-    // Rust std types / prelude
-    "Result",
-    "Option",
-    "String",
-    "Vec",
-    "Box",
-    "Arc",
-    "Rc",
-    "Ok",
-    "Err",
-    "Some",
-    "None",
-    // Ubiquitous trait methods
-    "fmt",
-    "format",
-    "display",
-    "to_string",
-    "clone",
-    "clone_from",
-    "default",
-    "from",
-    "into",
-    "try_from",
-    "try_into",
-    "new",
-    "build",
-    "builder",
-    "parse",
-    "from_str",
-    "eq",
-    "ne",
-    "cmp",
-    "partial_cmp",
-    "hash",
-    "next",
-    "iter",
-    "into_iter",
-    "drop",
-    "deref",
-    "deref_mut",
-    "as_ref",
-    "as_mut",
-    "borrow",
-    "borrow_mut",
-    "read",
-    "write",
-    "flush",
-    "close",
-    "len",
-    "is_empty",
-    "contains",
-    "push",
-    "pop",
-    "insert",
-    "remove",
-    "get",
-    "unwrap",
-    "expect",
-    "map",
-    "and_then",
-    "or_else",
-    "unwrap_or",
-    // Common test/assertion names
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "debug_assert",
-    // Common patterns matched across files
-    "run",
-    "start",
-    "stop",
-    "init",
-    "setup",
-    // Stdlib method names that collide with user-defined functions
-    "status",
-    "modified",
-    "output",
-    "exists",
-    "join",
-    "to_owned",
-    "collect",
-    "filter",
-    "find",
-    "take",
-    "skip",
-    "count",
-    "sum",
-    "max",
-    "min",
-    "sort",
-    "extend",
-    "chain",
-    "zip",
-    "enumerate",
-    "flatten",
-    "open",
-    "create",
-    "metadata",
-    "canonicalize",
-    "spawn",
-    "wait",
-    "send",
-    "recv",
-    "lock",
-    "try_lock",
-];
-
-/// Whether a reference name can never bind cross-file because it is one of
-/// the ubiquitous names above.
-///
-/// A bare name is judged as is. A qualified path (`Type::member`,
-/// `krate::module::Type::member`) is judged by the segment that owns the
-/// member: `new`, `build`, or `default` behind a project type is a distinct
-/// path the resolver validates segment by segment, so the member itself is
-/// exempt; behind `Self` or a blocklisted std type it stays out, since those
-/// paths never lead to a project symbol. Retention cannot tell `std::fs`
-/// from a workspace module, so sealing re-applies the member's verdict when
-/// the owner is not attested by the referencing file's imports, crate roots,
-/// or modules. The reverse holds for the owner: `status::module` behind the
-/// file's own `mod status;` is a project path even though `status` is a
-/// blocklisted name, so `path_head_is_project` waives only that owner check.
-pub(crate) fn cross_file_reference_name_is_blocklisted(
-    reference_name: &str,
-    path_head_is_project: bool,
-) -> bool {
-    let Some((owner_path, member)) = reference_name.rsplit_once("::") else {
-        return reference_name.is_empty()
-            || CROSS_FILE_REFERENCE_BLOCKLIST.contains(&reference_name);
-    };
-    let owner = owner_path.rsplit("::").next().unwrap_or(owner_path);
-    member.is_empty()
-        || owner.is_empty()
-        || owner == "Self"
-        || (!path_head_is_project && CROSS_FILE_REFERENCE_BLOCKLIST.contains(&owner))
-}
-
-/// `(local name, member path)` of a TypeScript member call `a.b.c`, whose
-/// segments are all plain identifiers; `None` for a bare name or any other
-/// callee expression (calls, indexing, optional chaining).
-pub(crate) fn typescript_member_call_path(reference_name: &str) -> Option<(&str, &str)> {
-    let (head, members) = reference_name.split_once('.')?;
-    (typescript_identifier(head) && members.split('.').all(typescript_identifier))
-        .then_some((head, members))
-}
-
 const TYPESCRIPT_COMPUTED_RECEIVER: &str = "<computed>.";
-
-/// After excluding plain paths, the member a call invokes on an expression receiver rather
-/// than an identifier path (`[1, 2].map`, `make().run`, `rows[0].save`,
-/// `x?.y`). Its gap is retained as `<computed>.member` at the member token,
-/// because the receiver text is unbounded.
-fn typescript_expression_member(reference_name: &str) -> Option<&str> {
-    let (_, member) = reference_name.rsplit_once('.')?;
-    typescript_identifier(member).then_some(member)
-}
-
-fn typescript_identifier(segment: &str) -> bool {
-    !segment.is_empty()
-        && !segment.starts_with(|c: char| c.is_ascii_digit())
-        && segment
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-}
 
 /// Whether a path is a TypeScript-family source the TypeScript extractor
 /// produced import bindings for.
@@ -1683,163 +1251,18 @@ pub(crate) fn is_module_constant(kind: &str, qualified_name: &str) -> bool {
     kind == NodeKind::Const.as_str() && qualified_name.matches("::").count() == 1
 }
 
-/// Blood indexes the compatibility mask by the relation discriminant.
-pub(crate) fn relation_target_mask(target_kind: &str) -> u64 {
-    const KINDS: [RelationEdgeKindV1; 9] = [
-        RelationEdgeKindV1::Calls,
-        RelationEdgeKindV1::Uses,
-        RelationEdgeKindV1::TypeOf,
-        RelationEdgeKindV1::Contains,
-        RelationEdgeKindV1::Implements,
-        RelationEdgeKindV1::Extends,
-        RelationEdgeKindV1::Annotates,
-        RelationEdgeKindV1::Returns,
-        RelationEdgeKindV1::Receives,
-    ];
-    const {
-        let mut i = 0;
-        while i < KINDS.len() {
-            assert!(KINDS[i] as usize == i);
-            i += 1;
-        }
-    }
-    let Some(target) = NodeKind::from_str(target_kind) else {
-        return 0;
-    };
-    KINDS.into_iter().fold(0, |bits, kind| {
-        bits | (u64::from(relation_accepts(kind, &target)) << kind as u64)
-    })
-}
-
-pub(crate) fn relation_target_kind_is_compatible(
-    kind: RelationEdgeKindV1,
-    target_kind: &str,
-) -> bool {
-    NodeKind::from_str(target_kind).is_some_and(|target| relation_accepts(kind, &target))
-}
-
-/// Target shapes accepted by both file resolution and generation sealing.
-fn relation_accepts(kind: RelationEdgeKindV1, target_kind: &NodeKind) -> bool {
-    match kind {
-        RelationEdgeKindV1::Implements | RelationEdgeKindV1::Extends => matches!(
-            target_kind,
-            NodeKind::Trait
-                | NodeKind::Interface
-                | NodeKind::InterfaceType
-                | NodeKind::Class
-                | NodeKind::InnerClass
-                | NodeKind::AbstractMethod
-                | NodeKind::SealedClass
-                | NodeKind::Annotation
-                | NodeKind::TypeAlias
-        ),
-        RelationEdgeKindV1::Calls => matches!(
-            target_kind,
-            NodeKind::Function
-                | NodeKind::Method
-                | NodeKind::StructMethod
-                | NodeKind::Constructor
-                | NodeKind::AbstractMethod
-                | NodeKind::ArrowFunction
-                | NodeKind::Procedure
-                | NodeKind::Macro
-                // `new Foo()` names the class. Without this, constructor
-                // sites never became Calls edges and callers stayed empty.
-                | NodeKind::Class
-                | NodeKind::InnerClass
-                | NodeKind::SealedClass
-                | NodeKind::CaseClass
-                | NodeKind::DataClass
-                // Rust tuple constructors target the struct; Rust resolution
-                // also requires the parser's callable arity evidence.
-                | NodeKind::Struct
-        ),
-        RelationEdgeKindV1::TypeOf => matches!(
-            target_kind,
-            NodeKind::Struct
-                | NodeKind::Enum
-                | NodeKind::Trait
-                | NodeKind::TypeAlias
-                | NodeKind::Class
-                | NodeKind::Interface
-                | NodeKind::InnerClass
-                | NodeKind::Annotation
-                | NodeKind::InterfaceType
-                | NodeKind::CaseClass
-                | NodeKind::GenericParam
-                | NodeKind::Union
-                | NodeKind::Typedef
-                | NodeKind::DataClass
-                | NodeKind::SealedClass
-                | NodeKind::KotlinObject
-                | NodeKind::Mixin
-                | NodeKind::Delegate
-                | NodeKind::Record
-                | NodeKind::PascalRecord
-                | NodeKind::ProtoMessage
-        ),
-        // An `AnnotationUsage` is another place the name is written, never what
-        // the name refers to. Accepting it links every same-named marker in a
-        // file to every other, which grows with the square of their number.
-        RelationEdgeKindV1::Annotates => {
-            matches!(target_kind, NodeKind::Annotation | NodeKind::Decorator)
-        }
-        _ => true,
-    }
-}
-
-fn canonical_relation_edges(
-    raw_edges: &[Edge],
-    symbols: &[SymbolRow],
-) -> (Vec<CanonicalRelationEdgeV1>, Vec<CodeIndexEdgeAbstentionV1>) {
-    let mut by_node_id = BTreeMap::new();
-    for symbol in symbols {
-        match by_node_id.entry(symbol.node_id.as_str()) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(Some(symbol));
-            }
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
-                entry.insert(None);
-            }
-        }
-    }
-
-    let mut edges = Vec::new();
-    let mut abstentions = Vec::new();
-    for edge in raw_edges {
-        let Some(Some(from)) = by_node_id.get(edge.source.as_str()) else {
-            abstentions.push(edge_abstention(
-                edge,
-                CodeIndexEdgeAbstentionReasonV1::MissingSymbolEndpoint,
-            ));
-            continue;
-        };
-        let Some(Some(to)) = by_node_id.get(edge.target.as_str()) else {
-            abstentions.push(edge_abstention(
-                edge,
-                CodeIndexEdgeAbstentionReasonV1::MissingSymbolEndpoint,
-            ));
-            continue;
-        };
-        let Some(kind) = canonical_relation_kind(&edge.kind) else {
-            abstentions.push(edge_abstention(
-                edge,
-                CodeIndexEdgeAbstentionReasonV1::UnsupportedRelationKind,
-            ));
-            continue;
-        };
-        edges.push(CanonicalRelationEdgeV1 {
-            from_occurrence: from.occurrence.clone(),
-            to_occurrence: to.occurrence.clone(),
-            kind,
-            authority: EdgeAuthorityV1::SyntaxExact,
-            evidence_span: from.span,
-        });
-    }
-    edges.sort_by(|left, right| canonical_edge_key(left).cmp(&canonical_edge_key(right)));
-    abstentions.sort();
-    (edges, abstentions)
-}
+// Blood indexes the compatibility mask by the relation discriminant.
+const _: () = {
+    assert!(RelationEdgeKindV1::Calls as u64 == 0);
+    assert!(RelationEdgeKindV1::Uses as u64 == 1);
+    assert!(RelationEdgeKindV1::TypeOf as u64 == 2);
+    assert!(RelationEdgeKindV1::Contains as u64 == 3);
+    assert!(RelationEdgeKindV1::Implements as u64 == 4);
+    assert!(RelationEdgeKindV1::Extends as u64 == 5);
+    assert!(RelationEdgeKindV1::Annotates as u64 == 6);
+    assert!(RelationEdgeKindV1::Returns as u64 == 7);
+    assert!(RelationEdgeKindV1::Receives as u64 == 8);
+};
 
 fn canonical_relation_kind(kind: &EdgeKind) -> Option<RelationEdgeKindV1> {
     match kind {
@@ -1900,9 +1323,13 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
+    use super::file_resolution::FileInputs;
     use super::*;
-    use tracedecay_code_extraction::TypeScriptReceiverV1;
-    use tracedecay_domain::MAX_CHUNK_TEXT_BYTES;
+    use tracedecay_code_extraction::{
+        CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
+        ExtractedTypeScriptTypeRowV1, GoMethodSetRowV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
+    };
+    use tracedecay_domain::{EdgeAuthorityV1, MAX_CHUNK_TEXT_BYTES, UnresolvedRef};
 
     std::thread_local! {
         /// Pieces read while folding gaps, so a test can count work, not time.
@@ -2028,7 +1455,6 @@ mod tests {
             identity: id(&digest(identity_byte)),
             occurrence: SymbolOccurrenceId::new(occurrence)
                 .expect("valid fixture symbol occurrence"),
-            arity: None,
         }
     }
 
@@ -2217,7 +1643,10 @@ mod tests {
             content_digest: content_digest(bytes),
             disposition: SnapshotFileDispositionV1::Present,
         };
-        let intake = SnapshotCodeIntake::new(StaticLanguageRegistry::new(), UtcMicros(1_000_000));
+        let intake = SnapshotCodeIntake::new(
+            StaticLanguageRegistry::try_new().unwrap(),
+            UtcMicros(1_000_000),
+        );
         let capability = intake
             .admit(CodeSnapshotV1 {
                 repository: id("repo.fixture"),
@@ -2262,7 +1691,8 @@ mod tests {
     }
 
     fn rust_descriptor() -> tracedecay_domain::LanguageDescriptorV1 {
-        StaticLanguageRegistry::new()
+        StaticLanguageRegistry::try_new()
+            .unwrap()
             .descriptor(&id::<LanguageId>("rust"))
             .expect("rust descriptor")
             .clone()
@@ -3185,7 +2615,8 @@ mod tests {
         };
 
         // Descriptor mismatch: python descriptor against a rust extraction.
-        let python = StaticLanguageRegistry::new()
+        let python = StaticLanguageRegistry::try_new()
+            .unwrap()
             .descriptor(&id::<LanguageId>("python"))
             .expect("python descriptor")
             .clone();
@@ -3482,7 +2913,19 @@ pub fn real_symbol() {}
             },
         ];
 
-        let (edges, abstentions) = canonical_relation_edges(&raw_edges, &symbols);
+        let graph = resolve_file_references(
+            "rust",
+            &source,
+            &line_offsets(source.as_bytes()),
+            &symbols,
+            FileInputs {
+                edges: &raw_edges,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let edges = graph.edges;
+        let abstentions = graph.edge_abstentions;
 
         assert_eq!(edges.len(), 3);
         assert_eq!(edges[0].from_occurrence.as_str(), "sym.alpha");
@@ -3521,6 +2964,181 @@ pub fn real_symbol() {}
             &unsupported_kind.reason,
             CodeIndexEdgeAbstentionReasonV1::UnsupportedRelationKind
         ));
+    }
+
+    #[test]
+    fn duplicate_node_ids_abstain_before_kind_checks_and_drop_metadata() {
+        let source = "type A struct{}";
+        let span = SourceSpan {
+            start_byte: 0,
+            end_byte: source.len() as u64,
+        };
+        let symbols = [
+            fixture_function_row(source, "dup", "sym.first", "first", 'a', span),
+            fixture_function_row(source, "dup", "sym.second", "second", 'b', span),
+            fixture_function_row(source, "unique", "sym.unique", "A", 'c', span),
+        ];
+        let edges = [
+            Edge {
+                source: "unique".into(),
+                target: "dup".into(),
+                kind: EdgeKind::DerivesMacro,
+                line: None,
+            },
+            Edge {
+                source: "dup".into(),
+                target: "unique".into(),
+                kind: EdgeKind::Calls,
+                line: None,
+            },
+        ];
+        let go_type = |node: &str| ExtractedGoMethodSetRowV1 {
+            node_id: node.into(),
+            row: GoMethodSetRowV1::NamedType,
+        };
+        let graph = resolve_file_references(
+            "go",
+            source,
+            &[0],
+            &symbols,
+            FileInputs {
+                edges: &edges,
+                go_method_sets: &[
+                    go_type("unique"),
+                    go_type("dup"),
+                    go_type("missing"),
+                    go_type("unique"),
+                ],
+                callable_arities: &[ExtractedCallableArityV1 {
+                    node_id: "dup".into(),
+                    arity: CallableArityV1 {
+                        parameters: 1,
+                        variadic: false,
+                    },
+                }],
+                typescript_types: &[ExtractedTypeScriptTypeRowV1 {
+                    node_id: "dup".into(),
+                    row: TypeScriptTypeRowV1::InstanceMethod,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(graph.edges.is_empty());
+        assert_eq!(
+            graph
+                .edge_abstentions
+                .iter()
+                .map(|row| (
+                    row.source_node_id.as_str(),
+                    row.target_node_id.as_str(),
+                    row.kind,
+                    row.reason,
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "dup",
+                    "unique",
+                    EdgeKind::Calls,
+                    CodeIndexEdgeAbstentionReasonV1::MissingSymbolEndpoint
+                ),
+                (
+                    "unique",
+                    "dup",
+                    EdgeKind::DerivesMacro,
+                    CodeIndexEdgeAbstentionReasonV1::MissingSymbolEndpoint
+                ),
+            ]
+        );
+        assert!(graph.callable_arities.is_empty());
+        assert!(graph.typescript_types.is_empty());
+        let named = CodeIndexGoMethodSetRowV1 {
+            occurrence: symbols[2].occurrence.clone(),
+            span,
+            row: GoMethodSetRowV1::NamedType,
+        };
+        assert_eq!(graph.go_method_sets, [named.clone(), named]);
+    }
+
+    #[test]
+    fn last_arity_selects_the_java_overload_before_merging_syntax_edges() {
+        let source = "work(1)";
+        let span = SourceSpan {
+            start_byte: 0,
+            end_byte: source.len() as u64,
+        };
+        let symbols = [
+            fixture_function_row(source, "caller", "sym.caller", "run", 'a', span),
+            fixture_function_row(source, "varargs", "sym.varargs", "work", 'b', span),
+            fixture_function_row(source, "fixed", "sym.fixed", "work", 'c', span),
+        ];
+        let arity = |node: &str, parameters, variadic| ExtractedCallableArityV1 {
+            node_id: node.into(),
+            arity: CallableArityV1 {
+                parameters,
+                variadic,
+            },
+        };
+        let graph = resolve_file_references(
+            "java",
+            source,
+            &[0],
+            &symbols,
+            FileInputs {
+                callable_arities: &[
+                    arity("varargs", 3, false),
+                    arity("varargs", 2, true),
+                    arity("fixed", 2, false),
+                ],
+                unresolved: &[UnresolvedRef {
+                    from_node_id: "caller".into(),
+                    reference_name: "work".into(),
+                    reference_kind: EdgeKind::Calls,
+                    line: 0,
+                    column: 0,
+                    file_path: "Worker.java".into(),
+                    unmodeled_import: None,
+                    argument_count: Some(1),
+                }],
+                edges: &[Edge {
+                    source: "fixed".into(),
+                    target: "caller".into(),
+                    kind: EdgeKind::Uses,
+                    line: None,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            graph
+                .callable_arities
+                .iter()
+                .map(|row| (
+                    row.occurrence.as_str(),
+                    row.arity.parameters,
+                    row.arity.variadic,
+                ))
+                .collect::<Vec<_>>(),
+            [("sym.fixed", 2, false), ("sym.varargs", 2, true)]
+        );
+        assert!(graph.unresolved_references.is_empty());
+        assert_eq!(
+            graph
+                .edges
+                .iter()
+                .map(|edge| (
+                    edge.from_occurrence.as_str(),
+                    edge.to_occurrence.as_str(),
+                    edge.kind,
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("sym.caller", "sym.varargs", RelationEdgeKindV1::Calls),
+                ("sym.fixed", "sym.caller", RelationEdgeKindV1::Uses),
+            ]
+        );
     }
 
     /// Two same-line methods share kind, name, and start line; the parser must
@@ -3889,7 +3507,8 @@ pub fn real_symbol() {}
     /// Same-file Calls edges for one file, as `(caller, callee)` short names.
     fn index_source(path: &str, language: &str, source: &str) -> CodeFileIndexArtifactsV1 {
         let file = validated_file_in(language, path, source.as_bytes());
-        let descriptor = StaticLanguageRegistry::new()
+        let descriptor = StaticLanguageRegistry::try_new()
+            .unwrap()
             .descriptor(&id::<LanguageId>(language))
             .expect("descriptor")
             .clone();
@@ -4358,9 +3977,9 @@ pub fn real_symbol() {}
         );
     }
 
-    fn named_receiver(caller: &str, span: SourceSpan) -> CodeIndexTypeScriptTypeRowV1 {
-        CodeIndexTypeScriptTypeRowV1 {
-            occurrence: SymbolOccurrenceId::new(caller).unwrap(),
+    fn named_receiver(node: &str, span: SourceSpan) -> ExtractedTypeScriptTypeRowV1 {
+        ExtractedTypeScriptTypeRowV1 {
+            node_id: node.into(),
             row: TypeScriptTypeRowV1::ReceiverCall {
                 span,
                 receiver: TypeScriptReceiverV1::Named {
@@ -4395,31 +4014,41 @@ pub fn real_symbol() {}
             reference("bound", "work", EdgeKind::Calls),
             reference("bound", "Worker::work", EdgeKind::Uses),
         ];
-        let method = CodeIndexTypeScriptTypeRowV1 {
-            occurrence: bound.occurrence.clone(),
-            row: TypeScriptTypeRowV1::InstanceMethod,
-        };
-        let matching = named_receiver("sym.open", span);
-        let mut types = vec![
-            named_receiver("sym.bound", span),
-            method.clone(),
+        let matching = named_receiver("open", span);
+        let types = [
             matching.clone(),
-            named_receiver("sym.absent", span),
+            named_receiver("bound", span),
+            ExtractedTypeScriptTypeRowV1 {
+                node_id: "bound".into(),
+                row: TypeScriptTypeRowV1::InstanceMethod,
+            },
+            named_receiver("absent", span),
+            named_receiver(
+                "open",
+                SourceSpan {
+                    start_byte: 1,
+                    ..span
+                },
+            ),
             matching.clone(),
         ];
-        let (edges, retained) = resolve_file_references(
+        let symbols = [bound, open];
+        let graph = resolve_file_references(
             "typescript",
             source,
             &[0],
-            &references,
-            &[bound, open],
-            &[],
-            &mut types,
+            &symbols,
+            FileInputs {
+                unresolved: &references,
+                typescript_types: &types,
+                ..Default::default()
+            },
         )
         .unwrap();
-        assert_eq!(edges.len(), 1);
+        assert_eq!(graph.edges.len(), 1);
         assert_eq!(
-            retained
+            graph
+                .unresolved_references
                 .iter()
                 .map(|r| (r.from_occurrence.as_str(), r.kind))
                 .collect::<Vec<_>>(),
@@ -4428,33 +4057,115 @@ pub fn real_symbol() {}
                 ("sym.bound", RelationEdgeKindV1::Uses)
             ]
         );
-        assert_eq!(types, [method, matching.clone(), matching]);
+        assert_eq!(
+            graph.typescript_types,
+            [
+                CodeIndexTypeScriptTypeRowV1 {
+                    occurrence: symbols[0].occurrence.clone(),
+                    row: TypeScriptTypeRowV1::InstanceMethod,
+                },
+                CodeIndexTypeScriptTypeRowV1 {
+                    occurrence: symbols[1].occurrence.clone(),
+                    row: matching.row,
+                },
+            ]
+        );
     }
 
     #[test]
-    fn rejected_receiver_leaves_types_unchanged() {
-        let rows = [
-            named_receiver(
-                "sym.valid",
-                SourceSpan {
-                    start_byte: 0,
-                    end_byte: 4,
+    fn only_an_in_scope_module_export_prevents_a_local_call_binding() {
+        let source = "work()";
+        let site = SourceSpan {
+            start_byte: 0,
+            end_byte: 4,
+        };
+        let reference = UnresolvedRef {
+            from_node_id: "caller".into(),
+            reference_name: "work".into(),
+            reference_kind: EdgeKind::Calls,
+            line: 0,
+            column: 0,
+            file_path: "src/main.ts".into(),
+            unmodeled_import: None,
+            argument_count: None,
+        };
+        let receiver = ExtractedTypeScriptTypeRowV1 {
+            node_id: "binding".into(),
+            row: TypeScriptTypeRowV1::ReceiverCall {
+                span: site,
+                receiver: TypeScriptReceiverV1::ModuleExport {
+                    module_specifier: "./worker".into(),
+                    imported_name: "work".into(),
                 },
-            ),
+            },
+        };
+        let resolve = |binding_span| {
+            let symbols = [
+                fixture_function_row(source, "caller", "sym.run", "run", 'a', site),
+                fixture_function_row(source, "binding", "sym.run", "run", 'a', binding_span),
+                fixture_function_row(source, "local", "sym.work", "work", 'b', site),
+            ];
+            resolve_file_references(
+                "typescript",
+                source,
+                &[0],
+                &symbols,
+                FileInputs {
+                    unresolved: std::slice::from_ref(&reference),
+                    typescript_types: std::slice::from_ref(&receiver),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let outside = resolve(SourceSpan {
+            start_byte: 1,
+            ..site
+        });
+        assert_eq!(outside.edges.len(), 1);
+        assert_eq!(outside.edges[0].to_occurrence.as_str(), "sym.work");
+        assert!(outside.unresolved_references.is_empty());
+        assert!(outside.typescript_types.is_empty());
+
+        let scoped = resolve(site);
+        assert!(scoped.edges.is_empty());
+        assert_eq!(scoped.unresolved_references.len(), 1);
+        assert_eq!(scoped.unresolved_references[0].evidence_span, site);
+        assert_eq!(scoped.typescript_types.len(), 1);
+        assert_eq!(scoped.typescript_types[0].row, receiver.row);
+    }
+
+    #[test]
+    fn reversed_receiver_span_rejects_the_file_graph() {
+        let source = "work()";
+        let span = SourceSpan {
+            start_byte: 0,
+            end_byte: 4,
+        };
+        let caller = fixture_function_row(source, "node", "sym.work", "work", 'a', span);
+        let rows = [
+            named_receiver("node", span),
             named_receiver(
-                "sym.invalid",
+                "node",
                 SourceSpan {
                     start_byte: 4,
                     end_byte: 0,
                 },
             ),
         ];
-        let mut types = rows.to_vec();
         assert!(matches!(
-            resolve_file_references("typescript", "work()", &[0], &[], &[], &[], &mut types),
+            resolve_file_references(
+                "typescript",
+                source,
+                &[0],
+                &[caller],
+                FileInputs {
+                    typescript_types: &rows,
+                    ..Default::default()
+                },
+            ),
             Err(ChunkingFailureV1::Contract(_))
         ));
-        assert_eq!(types, rows);
     }
 
     #[test]
@@ -4483,16 +4194,19 @@ pub fn real_symbol() {}
             reference("work", 0),
         ];
 
-        let (edges, retained) = resolve_file_references(
+        let graph = resolve_file_references(
             "rust",
             source,
             &[0],
-            &references,
             &[caller],
-            &[],
-            &mut Vec::new(),
+            FileInputs {
+                unresolved: &references,
+                ..Default::default()
+            },
         )
         .unwrap();
+        let edges = graph.edges;
+        let retained = graph.unresolved_references;
 
         assert!(edges.is_empty());
         assert_eq!(retained.len(), 1);
@@ -4538,16 +4252,19 @@ pub fn real_symbol() {}
             },
         ];
 
-        let (resolved, retained) = resolve_file_references(
+        let graph = resolve_file_references(
             "rust",
             source,
             &line_offsets(source.as_bytes()),
-            &references,
             &[caller],
-            &[],
-            &mut Vec::new(),
+            FileInputs {
+                unresolved: &references,
+                ..Default::default()
+            },
         )
         .unwrap();
+        let resolved = graph.edges;
+        let retained = graph.unresolved_references;
 
         assert!(resolved.is_empty());
         assert_eq!(retained.len(), 2);
@@ -4613,16 +4330,19 @@ pub fn real_symbol() {}
         };
         let trait_occurrence = trait_target.occurrence.clone();
 
-        let (resolved, retained) = resolve_file_references(
+        let graph = resolve_file_references(
             "rust",
             source,
             &line_offsets(source.as_bytes()),
-            &[reference],
             &[implementor, enum_variant, trait_target],
-            &[],
-            &mut Vec::new(),
+            FileInputs {
+                unresolved: &[reference],
+                ..Default::default()
+            },
         )
         .unwrap();
+        let resolved = graph.edges;
+        let retained = graph.unresolved_references;
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].kind, RelationEdgeKindV1::Implements);
         assert_eq!(resolved[0].to_occurrence, trait_occurrence);
@@ -4662,31 +4382,33 @@ pub fn real_symbol() {}
         let file_identity = chunker
             .file_identity(&file.file.logical_path)
             .expect("fixture path is canonical");
-        let symbol_rows = chunker
-            .symbol_rows(
-                &file.file.file_occurrence_id,
-                &file_identity,
-                &artifact.result.nodes,
-                &artifact.result.unresolved_refs,
-                &offsets,
-                source.len() as u64,
-            )
-            .expect("symbol rows");
+        let symbol_rows = symbols::symbol_rows(
+            &file.file.file_occurrence_id,
+            &file_identity,
+            &artifact.result.nodes,
+            &artifact.result.unresolved_refs,
+            &offsets,
+            source.len() as u64,
+        )
+        .expect("symbol rows");
         let local_result = symbol_rows
             .iter()
             .find(|symbol| symbol.name == "Result")
             .expect("the fixture defines a local Result");
 
-        let (resolved, retained) = resolve_file_references(
+        let graph = resolve_file_references(
             "rust",
             source,
             &offsets,
-            &artifact.result.unresolved_refs,
             &symbol_rows,
-            &[],
-            &mut Vec::new(),
+            FileInputs {
+                unresolved: &artifact.result.unresolved_refs,
+                ..Default::default()
+            },
         )
         .unwrap();
+        let resolved = graph.edges;
+        let retained = graph.unresolved_references;
 
         assert!(
             !resolved
@@ -4754,16 +4476,19 @@ pub fn real_symbol() {}
 
         let right_occurrence = right.occurrence.clone();
         let symbols = [child, left, right];
-        let (resolved, retained) = resolve_file_references(
+        let graph = resolve_file_references(
             "rust",
             source,
             &line_offsets(source.as_bytes()),
-            std::slice::from_ref(&reference),
             &symbols,
-            &[],
-            &mut Vec::new(),
+            FileInputs {
+                unresolved: std::slice::from_ref(&reference),
+                ..Default::default()
+            },
         )
         .unwrap();
+        let resolved = graph.edges;
+        let retained = graph.unresolved_references;
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].to_occurrence, right_occurrence);
         assert!(retained.is_empty());
@@ -4772,16 +4497,18 @@ pub fn real_symbol() {}
             reference_name: "other::Base".to_owned(),
             ..reference.clone()
         };
-        let (resolved, _) = resolve_file_references(
+        let graph = resolve_file_references(
             "rust",
             source,
             &line_offsets(source.as_bytes()),
-            &[missing_namespace],
             &symbols[..2],
-            &[],
-            &mut Vec::new(),
+            FileInputs {
+                unresolved: &[missing_namespace],
+                ..Default::default()
+            },
         )
         .unwrap();
+        let resolved = graph.edges;
         assert!(
             resolved.is_empty(),
             "an explicit missing namespace must not bind a unique local short name"
@@ -4791,16 +4518,19 @@ pub fn real_symbol() {}
             reference_name: "Base".to_owned(),
             ..reference
         };
-        let (resolved, retained) = resolve_file_references(
+        let graph = resolve_file_references(
             "rust",
             source,
             &line_offsets(source.as_bytes()),
-            &[ambiguous],
             &symbols,
-            &[],
-            &mut Vec::new(),
+            FileInputs {
+                unresolved: &[ambiguous],
+                ..Default::default()
+            },
         )
         .unwrap();
+        let resolved = graph.edges;
+        let retained = graph.unresolved_references;
         assert!(resolved.is_empty());
         assert_eq!(
             retained

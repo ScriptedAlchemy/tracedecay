@@ -24,6 +24,11 @@ priv const SOURCE_NEW: u32 = 1
 priv const SOURCE_OVERSIZED: u32 = 2
 priv const SOURCE_RETAINED: u32 = 3
 
+// Capture gives these to the host in place of SOURCE_NEW. The first has no
+// registered language. The second is parsed for its import statements.
+priv const SOURCE_UNSUPPORTED: u32 = 4
+priv const SOURCE_IMPORTS: u32 = 5
+
 @derive(Copy, Eq)
 priv enum SourceAdmission { Complete, Refused, FileLimit, Duplicate, RosterLimit }
 

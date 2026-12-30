@@ -1,12 +1,17 @@
-//! Blood owns the immutable rows. Arc synchronizes their last release across
-//! the index, worker threads and views that outlive a refresh or clear.
+//! Blood owns the immutable rows and every rule that reads them. Arc
+//! synchronizes their last release across the index, worker threads and views
+//! that outlive a refresh or clear.
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
 
 use napi::Result;
 
+use super::vocabulary::Mark;
+use super::{Holders, Ranked, lent};
 use crate::{blood, native_error};
 
+/// Blood reads both fields through a pin.
+#[repr(C)]
 struct Block {
     address: usize,
     len: usize,
@@ -19,198 +24,213 @@ impl Drop for Block {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct FileWords(Arc<Block>);
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(super) struct Mark {
-    pub score: u8,
-    pub parts: u8,
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub(super) struct Rank {
-    pub best: u8,
-    pub declared: u8,
-    pub every: u8,
-}
-
 unsafe extern "C" {
     fn td_pool_open() -> usize;
-    fn td_pool_share(
-        handle: usize,
-        hash: u64,
-        words: *const u32,
-        len: usize,
-        create: usize,
-        live: usize,
-        release: usize,
-        output: *mut usize,
-        output_len: usize,
-    ) -> u32;
     fn td_pool_drop(handle: usize, release: usize);
     fn td_drop_words(address: *mut u32);
-    fn td_rank_words(
-        words: *const u32,
+    fn td_word_rank(
+        pins: *const usize,
         len: usize,
         marks: *const Mark,
         mark_len: usize,
         count: usize,
-        filter: bool,
-        output: *mut Rank,
+        files: *mut u32,
+        file_len: usize,
+        scores: *mut u8,
+        score_len: usize,
+        declared: *mut u8,
+        declared_len: usize,
+        every: *mut u8,
+        every_len: usize,
     ) -> u32;
-    fn td_word_evidence(
-        words: *const u32,
+    fn td_word_parts(
+        pins: *const usize,
+        len: usize,
+        marks: *const Mark,
+        mark_len: usize,
+        count: usize,
+        files: *mut u32,
+        file_len: usize,
+    ) -> u32;
+    fn td_word_holders(
+        pins: *const usize,
         len: usize,
         ids: *const u32,
         count: usize,
-        hits: *mut u8,
-        capacity: usize,
+        context: u64,
+        held: u64,
     ) -> u32;
 }
 
-extern "C" fn create(address: usize, count: usize) -> usize {
+pub(super) extern "C" fn create(address: usize, count: usize) -> usize {
     Arc::into_raw(Arc::new(Block {
         address,
         len: count,
     })) as usize
 }
 
-unsafe extern "C" fn live(pin: usize) -> bool {
+pub(super) unsafe extern "C" fn live(pin: usize) -> bool {
     // SAFETY: Blood passes one live strong reference owned by the pool.
     let words = ManuallyDrop::new(unsafe { Arc::from_raw(pin as *const Block) });
     Arc::strong_count(&words) > 1
 }
 
-#[derive(Default)]
-pub(super) struct Pool {
-    handle: usize,
-    bytes: usize,
+pub(super) unsafe extern "C" fn retain(pin: usize) -> usize {
+    // SAFETY: the caller holds a live strong reference during this call.
+    unsafe { Arc::increment_strong_count(pin as *const Block) };
+    pin
 }
+
+pub(super) unsafe extern "C" fn release(pin: usize) {
+    // SAFETY: Blood returns one live strong reference from create or retain.
+    drop(unsafe { Arc::from_raw(pin as *const Block) });
+}
+
+/// The rows that checkouts share, kept while anything refers to them.
+#[derive(Default)]
+pub(super) struct Pool(usize);
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        if self.handle != 0 {
+        if self.0 != 0 {
             // SAFETY: this pool exclusively owns its handle, and Blood releases
             // only the strong references retained by the pool.
-            unsafe { td_pool_drop(self.handle, FileWords::release_pin as *const () as usize) }
+            unsafe { td_pool_drop(self.0, release as *const () as usize) }
         }
     }
 }
 
 impl Pool {
-    pub(super) fn bytes(&self) -> usize {
-        self.bytes
-    }
-
-    pub(super) fn share(&mut self, hash: u64, words: &[u32]) -> Result<Option<FileWords>> {
-        if self.handle == 0 {
+    pub(super) fn handle(&mut self) -> Result<usize> {
+        if self.0 == 0 {
             // SAFETY: Blood returns a fresh pool handle or zero on allocation failure.
-            let handle = blood::checked(unsafe { td_pool_open() })?;
-            if handle == 0 {
+            self.0 = blood::checked(unsafe { td_pool_open() })?;
+            if self.0 == 0 {
                 return Err(native_error("cannot allocate word pool"));
             }
-            self.handle = handle;
         }
+        Ok(self.0)
+    }
+}
 
-        let mut output = [0; 2];
-        // SAFETY: words is immutable and output has exactly two initialized slots.
-        // Blood retains one pin and calls the supplied lifecycle callbacks only
-        // while its handle is live.
-        let status = blood::checked(unsafe {
-            td_pool_share(
-                self.handle,
-                hash,
-                words.as_ptr(),
-                words.len(),
-                create as *const () as usize,
-                live as *const () as usize,
-                FileWords::release_pin as *const () as usize,
-                output.as_mut_ptr(),
-                output.len(),
-            )
-        })?;
-        self.bytes = output[1];
-        match status {
-            1 if output[0] != 0 => {
-                // SAFETY: Blood returned a live pin owned by the pool.
-                Ok(Some(unsafe { FileWords::from_pin(output[0]) }))
-            }
-            2 => Ok(None),
-            3 => Err(native_error("cannot allocate word row")),
-            _ => Err(native_error("invalid word pool row")),
+/// One pin for each listed file, or zero for a file without words.
+pub(super) struct Rows(Vec<usize>);
+
+impl Drop for Rows {
+    fn drop(&mut self) {
+        for &pin in self.0.iter().filter(|&&pin| pin != 0) {
+            // SAFETY: `retained` took one strong reference for each entry.
+            unsafe { release(pin) }
         }
     }
 }
 
-impl FileWords {
-    pub(super) unsafe extern "C" fn retain_pin(borrowed: usize) -> usize {
-        // SAFETY: publication borrows a live FileWords until this call returns.
-        let words = unsafe { &*(borrowed as *const Self) };
-        Arc::into_raw(Arc::clone(&words.0)) as usize
-    }
-
-    pub(super) unsafe extern "C" fn release_pin(pin: usize) {
-        // SAFETY: Blood returns one live strong reference from retain_pin.
-        drop(unsafe { Arc::from_raw(pin as *const Block) });
-    }
-
-    pub(super) unsafe fn from_pin(pin: usize) -> Self {
-        let ptr = pin as *const Block;
-        // SAFETY: the owner keeps the original pin live throughout this borrow.
-        // The view takes an independent strong reference.
-        unsafe {
-            Arc::increment_strong_count(ptr);
-            Self(Arc::from_raw(ptr))
+impl Rows {
+    /// # Safety
+    /// Each nonzero pin must have a live strong reference during this call.
+    pub(super) unsafe fn retained(pins: &[usize]) -> Self {
+        for &pin in pins.iter().filter(|&&pin| pin != 0) {
+            // SAFETY: guaranteed by the caller.
+            unsafe { retain(pin) };
         }
+        Self(pins.to_vec())
     }
 
-    fn words(&self) -> &[u32] {
-        // SAFETY: the Arc pins all initialized words, including the empty allocation.
-        unsafe { std::slice::from_raw_parts(self.0.address as *const u32, self.0.len) }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.0.len
-    }
-
-    pub(super) fn rank(&self, marks: &[Mark], count: usize, filter: bool) -> Result<Rank> {
-        let mut result = Rank::default();
-        // SAFETY: the immutable row and vocabulary live through this call.
-        if blood::checked(unsafe {
-            td_rank_words(
-                self.words().as_ptr(),
-                self.len(),
-                marks.as_ptr(),
-                marks.len(),
-                count,
-                filter,
-                &mut result,
-            )
-        })? != 1
-        {
+    fn found(&self, count: u32) -> Result<usize> {
+        let count = blood::checked(count)? as usize;
+        if count > self.0.len() {
             return Err(native_error("word outside retained vocabulary"));
         }
-        Ok(result)
+        Ok(count)
     }
 
-    pub(super) fn evidence(&self, ids: &[u32], hits: &mut [u8]) -> Result<()> {
-        // SAFETY: hits is exclusive and Blood validates the output length.
-        if blood::checked(unsafe {
-            td_word_evidence(
-                self.words().as_ptr(),
-                self.len(),
+    pub(super) fn rank(&self, marks: &[Mark], parts: usize) -> Result<Ranked> {
+        let len = self.0.len();
+        let mut files = vec![0; len];
+        let [mut scores, mut declared, mut every] = [(); 3].map(|()| vec![0; len]);
+        // SAFETY: this view pins every row. The outputs are disjoint.
+        let count = self.found(unsafe {
+            td_word_rank(
+                self.0.as_ptr(),
+                len,
+                marks.as_ptr(),
+                marks.len(),
+                parts,
+                files.as_mut_ptr(),
+                len,
+                scores.as_mut_ptr(),
+                len,
+                declared.as_mut_ptr(),
+                len,
+                every.as_mut_ptr(),
+                len,
+            )
+        })?;
+        files.truncate(count);
+        for row in [&mut scores, &mut declared, &mut every] {
+            row.truncate(count);
+        }
+        Ok(Ranked {
+            files: files.into(),
+            scores: scores.into(),
+            declared: declared.into(),
+            every: every.into(),
+        })
+    }
+
+    pub(super) fn holding(&self, marks: &[Mark], parts: usize) -> Result<Vec<u32>> {
+        let mut files = vec![0; self.0.len()];
+        // SAFETY: this view pins every row. The output is exclusive.
+        let count = self.found(unsafe {
+            td_word_parts(
+                self.0.as_ptr(),
+                self.0.len(),
+                marks.as_ptr(),
+                marks.len(),
+                parts,
+                files.as_mut_ptr(),
+                files.len(),
+            )
+        })?;
+        files.truncate(count);
+        Ok(files)
+    }
+
+    pub(super) fn holders(&self, ids: &[u32]) -> Result<Vec<Holders>> {
+        let mut answers = Vec::with_capacity(ids.len());
+        // SAFETY: this view pins every row, and Blood uses the answers only
+        // through `held` before it returns.
+        let status = blood::checked(unsafe {
+            td_word_holders(
+                self.0.as_ptr(),
+                self.0.len(),
                 ids.as_ptr(),
                 ids.len(),
-                hits.as_mut_ptr(),
-                hits.len(),
+                std::ptr::from_mut(&mut answers) as u64,
+                held as *const () as u64,
             )
-        })? != 1
-        {
+        })?;
+        if status != 1 || answers.len() != ids.len() {
             return Err(native_error("invalid word evidence output"));
         }
-        Ok(())
+        Ok(answers)
     }
+}
+
+unsafe extern "C" fn held(
+    context: u64,
+    files: *const u32,
+    len: usize,
+    evidence: *const u8,
+    evidence_len: usize,
+) -> u32 {
+    // SAFETY: `holders` lends its answers, and Blood lends both lists.
+    unsafe {
+        let answers = &mut *(context as *mut Vec<Holders>);
+        answers.push(Holders {
+            files: lent(files, len).to_vec().into(),
+            evidence: lent(evidence, evidence_len).to_vec().into(),
+        });
+    }
+    1
 }

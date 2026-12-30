@@ -1,23 +1,26 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 mod assembly;
 mod impact;
 mod render;
 mod report;
 use assembly::Sealed;
 pub(crate) use assembly::destroy_index;
+use render::Rendered;
+use report::{Report, Row};
 use std::sync::Arc;
 
 use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::extract::ParseOutcomeV1;
+use tracedecay_code_index::is_test_marker;
 use tracedecay_code_index::production::{
-    CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexGenerationScopeV1,
-    CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
+    CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexFileOutlineV1,
+    CodeIndexGenerationScopeV1, CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1,
+    CodeIndexRepositoryParseIdentityV1,
 };
-use tracedecay_code_index::{is_test_file, is_test_marker};
 use tracedecay_domain::{
     ChunkerRevision, CodeSnapshotV1, CommitId, ProjectionKeyV1, ProjectionKindV1,
-    RepositoryDirtyStateV1, SnapshotFileDispositionV1, canonical_sha256,
+    RepositoryDirtyStateV1, SymbolOccurrenceId, canonical_sha256,
 };
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
@@ -25,7 +28,7 @@ use crate::accounts::{Account, account};
 use crate::capture::{Capture, Roster, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
 use crate::selector::{Query, Reached, Selection, Summary};
-use crate::{Control, Scope, native_error, production_error};
+use crate::{Control, Scope, blood, native_error, production_error};
 
 #[napi(object, object_from_js = false)]
 pub struct NotRead {
@@ -80,14 +83,41 @@ pub struct Impact {
 pub(crate) struct Generation {
     prepared: Roster,
     sealed: Sealed,
-    report: report::Report,
+    report: Report,
+}
+
+/// Pair a generation with the answer its own report gives.
+fn publish(
+    prepared: Roster,
+    sealed: Sealed,
+    report: Report,
+    head_commit: Option<String>,
+) -> Result<(Generation, Indexed)> {
+    let Rendered {
+        generation,
+        partial_paths,
+        coverage,
+    } = report.render()?;
+    Ok((
+        Generation {
+            prepared,
+            sealed,
+            report,
+        },
+        Indexed {
+            generation,
+            head_commit,
+            partial_paths,
+            coverage,
+        },
+    ))
 }
 
 /// Replace the previous generation with one that has only omissions.
 fn unread_generation(
     snapshot: &CodeSnapshotV1,
     prepared: Roster,
-    not_read: Vec<NotRead>,
+    not_read: &[NotRead],
 ) -> Result<(Generation, Indexed)> {
     let omissions = not_read
         .iter()
@@ -101,36 +131,14 @@ fn unread_generation(
     .map_err(native_error)?
     .to_string();
     // Only unsupported files can be captured when nothing was readable.
-    let unsupported = snapshot.files.len();
-    let coverage = Coverage {
-        state: "partial".to_owned(),
-        scope: "supplied_files".to_owned(),
-        relation_semantics: "static_candidates".to_owned(),
-        files_listed: (unsupported + not_read.len()) as u32,
-        files_indexed: 0,
-        not_read,
-        files_partial: 0,
-        files_unsupported: unsupported as u32,
-        edge_abstentions: 0,
-        test_provider_state: "unavailable".to_owned(),
-        test_attribution_limited: false,
-        result_limit_reached: false,
-    };
-    let indexed = Indexed {
-        generation: id,
-        head_commit: snapshot.source_revision.as_ref().map(ToString::to_string),
-        partial_paths: Vec::new(),
-        coverage,
-    };
-    let report = report::Report::new(&indexed)?;
-    Ok((
-        Generation {
-            prepared,
-            sealed: Sealed::empty(),
-            report,
-        },
-        indexed,
-    ))
+    let rows = not_read
+        .iter()
+        .map(Row::omitted)
+        .chain(snapshot.files.iter().filter_map(Row::unsupported))
+        .collect::<Vec<_>>();
+    let report = Report::new(&id, "unavailable", 0, false, &rows)?;
+    let head_commit = snapshot.source_revision.as_ref().map(ToString::to_string);
+    publish(prepared, Sealed::empty(), report, head_commit)
 }
 
 fn production_config(scope: &Scope) -> Result<CodeIndexProductionConfigV1> {
@@ -179,6 +187,65 @@ pub struct Outline {
     pub partial_paths: Vec<String>,
 }
 
+#[repr(C)]
+struct Annotation {
+    marker: u32,
+    declaration: u32,
+}
+
+unsafe extern "C" {
+    fn td_outline_tests(
+        path: *const u8,
+        path_len: usize,
+        annotations: *const Annotation,
+        annotations_len: usize,
+        flags: *mut u8,
+        flags_len: usize,
+    ) -> bool;
+}
+
+/// One flag per symbol. Blood sets it to 1 for a test.
+fn outline_tests(outline: &CodeIndexFileOutlineV1) -> Result<Vec<u8>> {
+    let mut flags = vec![0; outline.symbols.len()];
+    let mut annotations = Vec::new();
+    // Markers only matter to an annotation, and most files have none.
+    if !outline.annotated.is_empty() {
+        let mut ordinals: HashMap<&SymbolOccurrenceId, u32> =
+            HashMap::with_capacity(outline.symbols.len());
+        for (((symbol, _), flag), ordinal) in outline.symbols.iter().zip(&mut flags).zip(0..) {
+            *flag = u8::from(is_test_marker(symbol));
+            ordinals.insert(&symbol.occurrence, ordinal);
+        }
+        // An annotation or declaration without a source span is not in the outline.
+        annotations.extend(
+            outline
+                .annotated
+                .iter()
+                .filter_map(|(marker, declaration)| {
+                    Some(Annotation {
+                        marker: *ordinals.get(marker)?,
+                        declaration: *ordinals.get(declaration)?,
+                    })
+                }),
+        );
+    }
+    // SAFETY: the flags are disjoint from both inputs, and Blood retains none.
+    let marked = blood::checked(unsafe {
+        td_outline_tests(
+            outline.path.as_ptr(),
+            outline.path.len(),
+            annotations.as_ptr(),
+            annotations.len(),
+            flags.as_mut_ptr(),
+            flags.len(),
+        )
+    })?;
+    if !marked {
+        return Err(native_error("invalid Blood outline annotations"));
+    }
+    Ok(flags)
+}
+
 pub(crate) fn outline(
     scope: &Scope,
     files: Vec<SourceFile>,
@@ -189,7 +256,7 @@ pub(crate) fn outline(
     let Capture {
         snapshot,
         mut prepared,
-        mut not_read,
+        not_read,
     } = capture(
         files,
         None,
@@ -199,7 +266,6 @@ pub(crate) fn outline(
         control,
     )?;
     let captured = prepared.take_sources();
-    let listed = prepared.len() + not_read.len();
     let outlines = if captured.is_empty() {
         Vec::new()
     } else {
@@ -208,62 +274,39 @@ pub(crate) fn outline(
             .outline(build_request(snapshot, captured, memory)?, control)
             .map_err(production_error)?
     };
-    let (mut files, mut symbols, mut partial_paths) = (Vec::new(), Vec::new(), Vec::new());
+    let rows = not_read
+        .iter()
+        .map(Row::omitted)
+        .chain(
+            prepared
+                .rows()
+                .iter()
+                .filter_map(|row| Row::unsupported(&row.file)),
+        )
+        .chain(
+            outlines
+                .iter()
+                .map(|outline| Row::analyzed(&outline.path, &outline.parse_outcome)),
+        )
+        .collect::<Vec<_>>();
+    let (coverage, partial_paths) = render::outline(&rows)?;
+    drop(rows);
+    let (mut files, mut symbols) = (Vec::new(), Vec::new());
     for outline in outlines {
         control.checkpoint()?;
-        match outline.parse_outcome {
-            ParseOutcomeV1::NotRead { reason } => {
-                not_read.push(NotRead {
-                    path: outline.path,
-                    reason,
-                });
-                continue;
-            }
-            ParseOutcomeV1::Partial { .. } => partial_paths.push(outline.path.clone()),
-            _ => {}
+        if matches!(outline.parse_outcome, ParseOutcomeV1::NotRead { .. }) {
+            continue;
         }
         let row = prepared
             .get(&outline.path)
             .map(|row| &row.file)
             .ok_or_else(|| native_error("outlined a file that was not supplied"))?;
         files.push(facts::file(row)?);
-        let test_file = is_test_file(&outline.path);
-        let markers = outline
-            .symbols
-            .iter()
-            .filter(|(symbol, _)| is_test_marker(symbol))
-            .map(|(symbol, _)| &symbol.occurrence)
-            .collect::<BTreeSet<_>>();
-        let tests = outline
-            .annotated
-            .iter()
-            .filter(|(marker, _)| markers.contains(marker))
-            .map(|(_, declaration)| declaration)
-            .collect::<BTreeSet<_>>();
-        for (symbol, span) in &outline.symbols {
-            let test = test_file || tests.contains(&symbol.occurrence);
-            symbols.push(facts::symbol(symbol, &outline.path, *span, test));
+        let tests = outline_tests(&outline)?;
+        for ((symbol, span), test) in outline.symbols.iter().zip(tests) {
+            symbols.push(facts::symbol(symbol, &outline.path, *span, test == 1));
         }
     }
-    let unsupported = prepared
-        .rows()
-        .iter()
-        .filter(|row| row.file.disposition == SnapshotFileDispositionV1::UnsupportedLanguage)
-        .count();
-    let coverage = Coverage {
-        state: "partial".to_owned(),
-        scope: "supplied_files".to_owned(),
-        relation_semantics: "static_candidates".to_owned(),
-        files_listed: listed as u32,
-        files_indexed: files.len() as u32,
-        not_read,
-        files_partial: partial_paths.len() as u32,
-        files_unsupported: unsupported as u32,
-        edge_abstentions: 0,
-        test_provider_state: "unavailable".to_owned(),
-        test_attribution_limited: false,
-        result_limit_reached: false,
-    };
     Ok(Outline {
         files,
         symbols,
@@ -283,7 +326,7 @@ pub(crate) fn build_generation(
     let Capture {
         snapshot,
         mut prepared,
-        mut not_read,
+        not_read,
     } = capture(
         files,
         previous.map(|generation| &generation.prepared),
@@ -295,9 +338,16 @@ pub(crate) fn build_generation(
     let config = production_config(scope)?;
     let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
     let owner = CodeIndexProductionOwnerV1::new(config).map_err(native_error)?;
-    let previous_index = previous
-        .and_then(|prior| prior.sealed.as_index())
-        .filter(|index| owner.can_reuse(&index.sealed, &generation_scope));
+    let previous_index = match previous.and_then(|prior| prior.sealed.as_index()) {
+        Some(index)
+            if owner
+                .can_reuse(&index.sealed, &generation_scope)
+                .map_err(production_error)? =>
+        {
+            Some(index)
+        }
+        _ => None,
+    };
     control.checkpoint()?;
     let mut snapshot = Some(snapshot);
     let assembled = match assembly::build(
@@ -315,7 +365,7 @@ pub(crate) fn build_generation(
                     .as_ref()
                     .ok_or_else(|| native_error("missing unread snapshot"))?,
                 prepared,
-                not_read,
+                &not_read,
             );
         }
         Some(value) => value,
@@ -323,70 +373,36 @@ pub(crate) fn build_generation(
     let index = assembled
         .as_index()
         .ok_or_else(|| native_error("missing sealed index"))?;
-    let test_attribution_limited = index.tests.limited();
     let sealed = &index.sealed;
-    let provider = sealed.test_attribution_read();
-    let provider_state = serde_json::to_value(provider.provider_state).map_err(native_error)?;
-    let test_provider_state = provider_state
+    let provider_state = serde_json::to_value(sealed.test_attribution_read().provider_state)
+        .map_err(native_error)?;
+    let provider = provider_state
         .as_str()
-        .ok_or_else(|| native_error("invalid test provider state"))?
-        .to_owned();
-    let files = &sealed.snapshot().files;
-    let listed = files.len() + not_read.len();
-    not_read.extend(sealed.analysis_coverage().filter_map(
-        |(path, batch)| match &batch.parse_outcome {
-            ParseOutcomeV1::NotRead { reason } => Some(NotRead {
-                path: path.to_owned(),
-                reason: reason.clone(),
-            }),
-            _ => None,
-        },
-    ));
-    let coverage = Coverage {
-        state: "partial".to_owned(),
-        scope: "supplied_files".to_owned(),
-        relation_semantics: "static_candidates".to_owned(),
-        files_listed: listed as u32,
-        files_indexed: index.indexed_count(),
-        not_read,
-        files_partial: sealed.coverage().files_partial as u32,
-        files_unsupported: files
-            .iter()
-            .filter(|file| file.disposition == SnapshotFileDispositionV1::UnsupportedLanguage)
-            .count() as u32,
-        edge_abstentions: u32::try_from(sealed.edge_abstentions().len()).map_err(native_error)?,
-        test_provider_state,
-        test_attribution_limited,
-        result_limit_reached: false,
-    };
-    // Occurrence IDs include repository identity. Report paths in the same
-    // order across hosts, even when they index the same files independently.
-    let mut partial_paths: Vec<_> = sealed
-        .analysis_coverage()
-        .filter(|(_, batch)| matches!(batch.parse_outcome, ParseOutcomeV1::Partial { .. }))
-        .map(|(path, _)| path.to_owned())
-        .collect();
-    partial_paths.sort_unstable();
-    let generation = sealed.manifest().generation_id.to_string();
-    let indexed = Indexed {
-        generation,
-        head_commit: sealed
-            .snapshot()
-            .source_revision
-            .as_ref()
-            .map(ToString::to_string),
-        partial_paths,
-        coverage,
-    };
-    let report = report::Report::new(&indexed)?;
-    Ok((
-        Generation {
-            prepared,
-            sealed: assembled,
-            report,
-        },
-        indexed,
-    ))
+        .ok_or_else(|| native_error("invalid test provider state"))?;
+    // The seal analyzes every present file, so these rows cover the roster.
+    let rows = not_read
+        .iter()
+        .map(Row::omitted)
+        .chain(sealed.snapshot().files.iter().filter_map(Row::unsupported))
+        .chain(
+            sealed
+                .analysis_coverage()
+                .map(|(path, batch)| Row::analyzed(path, &batch.parse_outcome)),
+        )
+        .collect::<Vec<_>>();
+    let report = Report::new(
+        sealed.manifest().generation_id.as_str(),
+        provider,
+        u32::try_from(sealed.edge_abstentions().len()).map_err(native_error)?,
+        index.tests.limited(),
+        &rows,
+    )?;
+    let head_commit = sealed
+        .snapshot()
+        .source_revision
+        .as_ref()
+        .map(ToString::to_string);
+    publish(prepared, assembled, report, head_commit)
 }
 
 impl Generation {

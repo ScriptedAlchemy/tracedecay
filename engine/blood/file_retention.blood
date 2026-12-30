@@ -34,11 +34,66 @@ priv fn file_duplicate(duplicates: FileDuplicates, reference: FileRef) -> bool {
     duplicates.sites.len() != 0 && duplicates.sites.contains(dotted_site(reference, reference.name))
 }
 
+priv fn file_path_kind(path: str) -> u32 {
+    let dot = std.text.rfind(path, ".") catch { std.NotFound { .. } => path.len(), }
+    let start = if dot == path.len() { 0u64 } else { dot + 1 }
+    match path[start..path.len()] {
+        "rs" => if start != 0 { 1 } else { 0 },
+        "swift" => if start != 0 { 2 } else { 0 },
+        "py" => if start != 0 { 3 } else { 4 },
+        "go" | "java" | "rb" => 4,
+        "ts" | "tsx" | "js" | "jsx" | "astro" | "svelte" => 5,
+        _ => 0,
+    }
+}
+
+priv fn reference_blocked(name: str) -> bool {
+    match name {
+        "Result" | "Option" | "String" | "Vec" | "Box" | "Arc" | "Rc" | "Ok" | "Err" | "Some" | "None" |
+        "fmt" | "format" | "display" | "to_string" | "clone" | "clone_from" | "default" | "from" |
+        "into" | "try_from" | "try_into" | "new" | "build" | "builder" | "parse" | "from_str" | "eq" |
+        "ne" | "cmp" | "partial_cmp" | "hash" | "next" | "iter" | "into_iter" | "drop" | "deref" |
+        "deref_mut" | "as_ref" | "as_mut" | "borrow" | "borrow_mut" | "read" | "write" | "flush" |
+        "close" | "len" | "is_empty" | "contains" | "push" | "pop" | "insert" | "remove" | "get" |
+        "unwrap" | "expect" | "map" | "and_then" | "or_else" | "unwrap_or" | "assert" | "assert_eq" |
+        "assert_ne" | "debug_assert" | "run" | "start" | "stop" | "init" | "setup" | "status" |
+        "modified" | "output" | "exists" | "join" | "to_owned" | "collect" | "filter" | "find" | "take" |
+        "skip" | "count" | "sum" | "max" | "min" | "sort" | "extend" | "chain" | "zip" | "enumerate" |
+        "flatten" | "open" | "create" | "metadata" | "canonicalize" | "spawn" | "wait" | "send" | "recv" |
+        "lock" | "try_lock" => true,
+        _ => false,
+    }
+}
+
+priv fn ts_identifier_path(name: str) -> bool {
+    let first = true
+    for ch in std.text.chars(name) {
+        if ch == 46 {
+            if first { return false }
+            first = true
+            continue
+        }
+        if first && ch >= 48 && ch <= 57 { return false }
+        if ch != 95 && ch != 36 && !std.text.is_alphanumeric(ch) { return false }
+        first = false
+    }
+    !first
+}
+
 priv fn file_project_path(name: str, roots: Set<str>) -> bool {
     let split = std.bytes.find(name, 0, name.len(), "::")
     if split == name.len() { return false }
     let head: view str = name[0..split]
-    head == "crate" || head == "self" || head == "super" || roots.contains(head)
+    cross_relative_head(head) || roots.contains(head)
+}
+
+priv fn file_name_allowed(name: str, rust: bool, roots: Set<str>) -> bool {
+    let split = std.text.rfind(name, "::") catch {
+        std.NotFound { .. } => return !name.is_empty() && !reference_blocked(name),
+    }
+    let owner = cross_selection_tail(name[0..split].clone())
+    if split + 2 == name.len() || owner.is_empty() || owner == "Self" { return false }
+    !reference_blocked(owner) || (rust && file_project_path(name, roots))
 }
 
 priv fn file_retain(reference: FileRef, input: u64, caller: u64, from: FileSymbol,
@@ -48,20 +103,24 @@ priv fn file_retain(reference: FileRef, input: u64, caller: u64, from: FileSymbo
     let rust = reference.path == 1
     let module_import = reference.path == 3 || reference.path == 4
     let typescript = reference.path == 5
-    let member: u64 = if typescript && reference.kind == REFERENCE_CALL { reference.computed } else { 0 }
-    if reference.name.contains(".") {
-        if reference.kind != REFERENCE_CALL { return .None }
-        if !rust && !module_import && !(typescript && (reference.member || member != 0)) { return .None }
-    } else if reference.blocked {
-        let explicit = (typescript || module_import) && imported.contains(reference.name)
-        let declared = rust && !reference.project_blocked && file_project_path(reference.name, roots)
-        if !explicit && !declared { return .None }
+    let member = 0u64
+    let dot = std.text.rfind(reference.name, ".") catch { std.NotFound { .. } => reference.name.len(), }
+    if dot < reference.name.len() {
+        if reference.kind != REFERENCE_CALL || !(rust || module_import || typescript) { return .None }
+        if typescript && !ts_identifier_path(reference.name) {
+            let suffix: view str = reference.name[dot + 1..reference.name.len()]
+            if !ts_identifier_path(suffix) { return .None }
+            member = suffix.len()
+        }
+    } else if !file_name_allowed(reference.name, rust, roots) &&
+              !((typescript || module_import) && imported.contains(reference.name)) {
+        return .None
     }
 
     let span = ModuleSpan { start: from.start, end: from.end }
     if exact is .Some(site) {
         if member == 0 { span = site }
-        else if !reference.elided { span = ModuleSpan { start: site.end - member, end: site.end } }
+        else if !reference.name.starts_with("…") { span = ModuleSpan { start: site.end - member, end: site.end } }
     }
     .Some(FileDecision { input, caller, target: std.u64.MAX, start: span.start, end: span.end, member, ambiguous })
 }

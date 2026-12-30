@@ -104,7 +104,7 @@ priv fn selection_symbol(kind: str, start: u64, end: u64) -> FileSymbol {
 priv fn selection_call() -> FileRef {
     FileRef {
         node: "n", name: "work", kind: 0, line: 0, column: 0, arguments: std.u64.MAX,
-        path: 0, blocked: false, project_blocked: false, member: false, computed: 0, elided: false
+        path: 0
     }
 }
 

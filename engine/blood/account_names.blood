@@ -1,12 +1,13 @@
 namespace engine
 
-// The host supplies canonical symbol attributes. A zero file slot denotes
-// unindexed text and cannot be a declaration's home.
-@repr(C) @derive(Copy)
-pub struct AccountSymbol {
+// One followed declaration. Its spelling is a span of the reached names.
+@derive(Copy)
+priv struct AccountSymbol {
     id: u64
     file: u64
     callable: bool
+    start: u64
+    end: u64
 }
 
 @repr(C) @derive(Copy)
@@ -22,45 +23,62 @@ priv struct AccountHome {
     name: u64
 }
 
-// One group per spelling, in the same lexical order used for source scans.
+// One group per spelling, in byte order. Words and ends hold the spellings
+// back to back for source scans, extraction and lookups by later evidence.
 // A type use is exempt from call accounting only for an all-callable group.
-priv fn group_accounts(symbols: u64, input: [AccountSymbol], compare: (u64, u64) -> u32,
-                       mut names: Vec<AccountName>, mut homes: Vec<AccountHome>,
-                       mut groups: Map<u64, u64>) -> bool
-requires names.len() == 0 && homes.len() == 0 && groups.len() == 0
+priv fn group_accounts(symbols: u64, input: [AccountSymbol], spellings: [u8],
+                       mut names: Vec<AccountName>, mut words: Vec<u8>, mut ends: Vec<u64>,
+                       mut homes: Vec<AccountHome>, mut groups: Map<u64, u64>) -> bool
+requires names.len() == 0 && words.len() == 0 && ends.len() == 0 && homes.len() == 0 && groups.len() == 0
 {
     let ordered = Vec.new<AccountSymbol>()
     for row in input {
-        if row.id >= symbols || row.file == 0 { return false }
+        if row.id >= symbols || row.file == 0 || row.start >= row.end || row.end > spellings.len() { return false }
         ordered.push(row)
     }
-    let valid = true
-    ordered.sort_by { a, b =>
-        match compare(a.id, b.id) {
-            1 => .Less,
-            2 => .Equal,
-            3 => .Greater,
-            _ => {
-                valid = false
-                .Equal
-            },
-        }
-    }
-    if !valid { return false }
+    ordered.sort_by { a, b => std.slice.cmp(spellings[a.start..a.end], spellings[b.start..b.end]) }
+    let start = 0u64
+    let end = 0u64
     for row in ordered {
         if groups.contains(row.id) { return false }
-        let order = if names.len() == 0 { 1u32 } else { compare(names[names.len() - 1].symbol, row.id) }
-        if order == 1 {
+        if names.len() == 0 || !std.bytes.eq(spellings[start..end], spellings[row.start..row.end]) {
             names.push(AccountName { symbol: row.id, callable: row.callable, home: false })
-        } else if order == 2 {
-            let last = names.len() - 1
-            if !row.callable { names[last].callable = false }
-        } else { return false }
+            for at in row.start..row.end { words.push(spellings[at]) }
+            ends.push(words.len())
+            start = row.start
+            end = row.end
+        } else if !row.callable {
+            names[names.len() - 1].callable = false
+        }
         groups.insert(row.id, names.len())
         homes.push(AccountHome { file: row.file, name: names.len() - 1 })
     }
     homes.sort_by { a, b => a.file.cmp(b.file) }
     true
+}
+
+// The host lends sealed strings by address for the whole query.
+priv fn compare_text(text: ReportText, word: [u8]) -> Ordering needs { std.Unsafe } {
+    let bytes = std.ffi.Ptr.from_raw<u8>(text.address)
+    for i in 0..std.num.min(text.length, word.len()) {
+        let byte = bytes.read_at(i)
+        if byte != word[i] { return byte.cmp(word[i]) }
+    }
+    text.length.cmp(word.len())
+}
+
+// The one-based group with this spelling, or zero for a name not followed.
+priv fn account_group(words: [u8], ends: [u64], text: ReportText) -> u64 needs { std.Unsafe } {
+    let low = 0u64
+    let high = ends.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        let start = if middle == 0 { 0u64 } else { ends[middle - 1] }
+        let order = compare_text(text, words[start..ends[middle]])
+        if order == .Equal { return middle + 1 }
+        if order == .Less { high = middle } else { low = middle + 1 }
+    }
+    0
 }
 
 // Touch only groups declared in the current file. The caller clears the

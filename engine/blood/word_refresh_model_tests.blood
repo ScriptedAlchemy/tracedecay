@@ -18,7 +18,10 @@ priv fn file_tokens(state: u64) -> Vec<u32> {
 }
 
 priv fn collect(mut lane: WordLane, tokens: [u32]) {
-    let row = LaneFile { kept: true, words: Vec.new() }
+    let key = lane.files.len()
+    let row = LaneFile {
+        row: WordRow { key: key, size: 0, stamp: 0, flags: 0 }, version: Vec.new(), kept: true, words: Vec.new()
+    }
     for token in tokens { record_word(mut lane, mut row, token >> 3, token & 7) }
     lane.files.push(move row)
 }
@@ -84,58 +87,51 @@ test "a reader claims a file only while live and in time" {
     }
 }
 
-// Answer every read the way the host does, by the file's place in the list.
-priv fn answer_read(index: u64, buffers: u64) -> u32 {
-    let status = (index % 3).to_u32() + 1
-    if status == 3 {
-        let kept = std.hot.try_with_box_mut<WordLane, bool>(buffers, { mut lane =>
-            collect(mut lane, [index.to_u32() << 3])
-            true
-        }) ?? false
-        if !kept { return 0 }
-    }
-    status
+test "a stopped reader reads each file of the claimed prefix once, in order" {
+    let next = Atomic.new(0u64)
+    let seen = 0u64
+    let exit = consume(next, 97, 32,
+        { => if next.load(.Relaxed) == 64 { 2 } else { 1 } },
+        { start, end => read_files(start, end, { index =>
+            assert index == seen
+            seen += 1
+            1
+        }) })
+    assert exit == .Stopped && next.load(.Relaxed) == 64 && seen == 64
 }
 
-priv fn new_lane() -> u64 {
-    match std.hot.try_box_new_shared<WordLane>(empty_lane()) {
+test "a refused read ends its chunk" {
+    for refused in 0u64..4 {
+        let seen = 0u64
+        let read = read_files(0, 3, { index =>
+            seen += 1
+            if index == refused { 0 } else { 1 }
+        })
+        assert read == (if refused == 3 { 1u32 } else { 0u32 })
+        assert seen == std.num.min(refused + 1, 3u64)
+    }
+}
+
+test "a file without readable text keeps its row and version" {
+    let buffers = match std.hot.try_box_new_shared<WordLane>(empty_lane()) {
         .Ok(handle) => handle,
         .Err(_) => 0,
     }
-}
-
-test "a stopped reader keeps one row for each unknown file of the claimed prefix" {
-    let buffers = new_lane()
-    assert buffers != 0
-    let next = Atomic.new(0u64)
-    let exit = consume(next, 97, 32,
-        { => if next.load(.Relaxed) == 64 { 2 } else { 1 } },
-        { start, end => read_files(buffers, start, end, { index => answer_read(index, buffers) }) })
-    assert exit == .Stopped && next.load(.Relaxed) == 64
+    let row = WordRow { key: 9, size: 7, stamp: 3, flags: 8 }
+    assert word_read(buffers, row, [1u8, 2], false, [97u8], [98u8], 0) == 1
+    assert word_read(buffers, row, [], true, [97u8], [98u8, 32, 99, 32, 98], 0) == 1
+    let shared = empty_lexicon()
+    assert word_merge(buffers, mut shared) == 1 && shared.count == 2
+    assert remap_lane(buffers)
     let taken = std.hot.try_box_take<WordLane>(buffers)
     assert taken is .Some(_)
     let .Some(lane) = taken else { return }
-    // Of 64 files 22 are already known, and every third later one has no words.
-    assert lane.files.len() == 42
-    let row = 0u64
-    for index in 0u64..64 {
-        if index % 3 == 0 { continue }
-        assert lane.files[row].kept == (index % 3 == 2)
-        if lane.files[row].kept {
-            assert lane.files[row].words.len() == 1 && lane.files[row].words[0] == index.to_u32() << 3
-        }
-        row += 1
-    }
-}
-
-test "a read that fails or loses its words fails the reader" {
-    for status in 0u32..5 {
-        let buffers = new_lane()
-        assert buffers != 0
-        let read = read_files(buffers, 0, 1, { _ => status })
-        assert read == (if status == 1 || status == 2 { 1u32 } else { 0u32 })
-        assert std.hot.try_box_take<WordLane>(buffers) is .Some(_)
-    }
+    assert lane.files.len() == 2 && lane.lex.text == 0
+    assert !lane.files[0].kept && lane.files[0].words.is_empty() && lane.files[0].version.len() == 2
+    assert lane.files[0].row.key == 9 && lane.files[0].row.size == 7
+    assert lane.files[1].kept && lane.files[1].words.len() == 2
+    assert word_read(buffers, row, [], false, [], [], 0) == 0
+    drop_lexicon(mut shared)
 }
 
 test "a missing shared spelling drops only its own file" {
@@ -160,19 +156,15 @@ test "publication follows lane and read order and stops at the first refusal" {
         lanes.push(move first)
         lanes.push(move second)
         let seen = Vec.new<u64>()
-        let changed = publish_lanes(lanes, { lane, words, kept =>
-            if seen.len() == limit { 0 } else {
-                seen.push(lane * 100 + words[0].to_u64() + kept.to_u64())
+        let status = publish_lanes(lanes, { file =>
+            if seen.len() == limit { 3 } else {
+                seen.push(file.row.key * 100 + file.words[0].to_u64())
                 1
             }
         })
         assert seen.len() == std.num.min(limit, 3u64)
-        if limit == 3 {
-            assert (changed ?? 0) == 3
-            assert seen[0] == 9 && seen[1] == 17 && seen[2] == 125
-        } else {
-            assert changed is .None
-        }
+        assert status == (if limit == 3 { 1u32 } else { 3u32 })
+        if limit == 3 { assert seen[0] == 8 && seen[1] == 116 && seen[2] == 24 }
     }
 }
 
@@ -185,6 +177,7 @@ test "the listing separates pending, data, linked and left out files" {
     assert listing.data.len() == 1 && listing.data[0] == 2
     assert listing.links.len() == 1 && listing.links[0] == 3
     assert listing.left_out.len() == 1 && listing.left_out[0] == 2
+    assert listing.pins.len() == 4 && listing.pins[1] == 11 && listing.pins[2] == 0 && listing.pins[3] == 13
     assert list_rows([4u64, 0, 0]) is .None
     assert list_rows([1u64, 0]) is .None
 }

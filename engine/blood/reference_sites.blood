@@ -195,8 +195,7 @@ test "file proofs join different symbol rows by occurrence and keep receivers in
         let node = if refs.is_empty() { "node1" } else { "node2" }
         refs.push(FileRef {
             node: move node, name: "work", kind,
-            line: 0, column: 4, arguments: std.u64.MAX, path: 5, blocked: false,
-            project_blocked: false, member: false, computed: 0, elided: false,
+            line: 0, column: 4, arguments: std.u64.MAX, path: 5,
         })
     }
     let open = FileDecision { input: 0, caller: 1, target: std.u64.MAX, start: 4, end: 8, member: 0, ambiguous: true }

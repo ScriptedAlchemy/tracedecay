@@ -42,7 +42,7 @@ use super::{
         AdmittedSnapshotV1, BoundCodeFileAuthorityV1, BoundCodeFileV1, CodeIndexIntake,
         SnapshotCodeIntake,
     },
-    languages::{LanguageRegistry, StaticLanguageRegistry},
+    languages::{LanguageRegistry, LanguageRegistryError, StaticLanguageRegistry},
     lineage::{GenerationSymbolIndexV1, LineageResolutionErrorV1},
     projection::{
         ProjectionPublicationErrorV1, ProjectionPublicationHandoffV1, expected_request_digest,
@@ -178,18 +178,18 @@ impl CodeIndexGenerationCompatibilityV1 {
         manifest: &CodeGenerationManifestV1,
         snapshot: &CodeSnapshotV1,
         config: &CodeIndexProductionConfigV1,
-    ) -> Self {
+    ) -> Result<Self, CodeIndexProductionErrorV1> {
         let mut incompatibilities = BTreeSet::new();
         if manifest.project_id != config.project_id {
             incompatibilities.insert(CodeIndexGenerationIncompatibilityV1::Project);
         }
-        if !generation_language_revisions_are_current(manifest, snapshot) {
+        if !generation_language_revisions_are_current(manifest, snapshot)? {
             incompatibilities.insert(CodeIndexGenerationIncompatibilityV1::LanguageRevisions);
         }
         if manifest.chunker_revision != config.chunker_revision {
             incompatibilities.insert(CodeIndexGenerationIncompatibilityV1::ChunkerRevision);
         }
-        Self { incompatibilities }
+        Ok(Self { incompatibilities })
     }
 
     pub fn is_reusable(&self) -> bool {
@@ -465,7 +465,7 @@ fn emit_capability(
                     .map(|descriptor| (**descriptor).clone())
                     .collect(),
             )
-            .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
+            .map_err(LanguageRegistryError::from)?;
             BaseCapabilityEmitter::new(registry, coverage)
                 .emit(manifest)
                 .map_err(CodeIndexProductionErrorV1::Capability)
@@ -1033,14 +1033,14 @@ impl CodeIndexPublishedGenerationV1 {
     pub fn compatibility_with(
         &self,
         config: &CodeIndexProductionConfigV1,
-    ) -> CodeIndexGenerationCompatibilityV1 {
+    ) -> Result<CodeIndexGenerationCompatibilityV1, CodeIndexProductionErrorV1> {
         let mut compatibility = CodeIndexGenerationCompatibilityV1::for_metadata(
             &self.manifest,
             &self.snapshot,
             config,
-        );
+        )?;
         compatibility.observe_submodule_policy(self.repository_parse_identity(), config);
-        compatibility
+        Ok(compatibility)
     }
 
     /// Bytes held by this generation, including the test
@@ -1590,6 +1590,8 @@ pub enum CodeIndexProductionErrorV1 {
     Intake(IntakeRejectionV1),
     #[error("generation planning failed: {0}")]
     Generation(GenerationPlanningErrorV1),
+    #[error("language registry construction failed: {0}")]
+    LanguageRegistry(#[from] LanguageRegistryError),
     #[error("language extraction failed: {0:?}")]
     Extraction(ExtractionFailureV1),
     #[error("retained Tree-sitter parsing failed: {0}")]
@@ -1674,8 +1676,8 @@ impl CodeIndexProductionOwnerV1 {
         &self,
         prior: &CodeIndexPublishedGenerationV1,
         scope: &CodeIndexGenerationScopeV1,
-    ) -> bool {
-        prior.sealed_scope() == *scope && prior.compatibility_with(&self.config).is_reusable()
+    ) -> Result<bool, CodeIndexProductionErrorV1> {
+        Ok(prior.sealed_scope() == *scope && prior.compatibility_with(&self.config)?.is_reusable())
     }
 
     /// Build an isolated candidate. The engine publishes it only after selector
@@ -1703,7 +1705,10 @@ impl CodeIndexProductionOwnerV1 {
         )?;
         let scope = CodeIndexGenerationScopeV1::for_snapshot(&request.snapshot);
 
-        let parent = previous.filter(|prior| self.can_reuse(prior, &scope));
+        let parent = match previous {
+            Some(prior) if self.can_reuse(prior, &scope)? => Some(prior),
+            _ => None,
+        };
         checkpoint(control)?;
 
         let intake = self.intake_at(request.sealed_at, registry_for_snapshot(&request.snapshot)?);
@@ -1721,49 +1726,13 @@ impl CodeIndexProductionOwnerV1 {
             registry_for_snapshot(&validated.snapshot)?,
             self.config.chunker_revision.clone(),
         );
-        let (manifest, increment) = match parent.as_ref() {
-            Some(parent) => {
-                let plan = planner
-                    .plan_increment_with_invalidation(
-                        parent.manifest(),
-                        parent.snapshot(),
-                        validated,
-                        &request.changed_files,
-                        &request.invalidations,
-                    )
-                    .map_err(CodeIndexProductionErrorV1::Generation)?;
-                let triggers = plan
-                    .rebuild_triggers
-                    .iter()
-                    .cloned()
-                    .collect::<BTreeSet<_>>();
-                let manifest = planner
-                    .plan_generation_with_invalidation(
-                        validated,
-                        Some(parent.manifest()),
-                        &triggers,
-                        request.sealed_at,
-                    )
-                    .map_err(CodeIndexProductionErrorV1::Generation)?;
-                if manifest.invalidation_digest != plan.invalidation_digest {
-                    return Err(CodeIndexProductionErrorV1::Contract(
-                        "increment plan and generation seal disagree".to_owned(),
-                    ));
-                }
-                (manifest, Some(plan))
-            }
-            None => (
-                planner
-                    .plan_generation_with_invalidation(
-                        validated,
-                        None,
-                        &request.invalidations,
-                        request.sealed_at,
-                    )
-                    .map_err(CodeIndexProductionErrorV1::Generation)?,
-                None,
-            ),
-        };
+        let (manifest, reuse) = planner.plan_build(
+            validated,
+            parent.map(|prior| (prior.manifest(), prior.snapshot())),
+            &request.invalidations,
+            request.sealed_at,
+            control,
+        )?;
         checkpoint(control)?;
 
         crate::observe::record_generation_state(if parent.is_some() {
@@ -1772,11 +1741,7 @@ impl CodeIndexProductionOwnerV1 {
             "initial"
         });
 
-        let reusable = parent.filter(|_| {
-            increment
-                .as_ref()
-                .is_some_and(|plan| !plan.is_full_rebuild())
-        });
+        let reusable = parent.filter(|_| reuse);
         let incremental = reusable.filter(|prior| {
             prior.projection.target_projection_key() == &request.target_projection_key
         });
@@ -1816,19 +1781,19 @@ impl CodeIndexProductionOwnerV1 {
             .map_err(CodeIndexProductionErrorV1::Intake)?;
         let snapshot = &capability.snapshot().snapshot;
         let captured_files = captured_files(snapshot, request.captured_files)?;
-        let manifest = GenerationPlanner::new(
+        let (manifest, _) = GenerationPlanner::new(
             self.config.project_id.clone(),
             self.config.repository.clone(),
             registry_for_snapshot(snapshot)?,
             self.config.chunker_revision.clone(),
         )
-        .plan_generation_with_invalidation(
+        .plan_build(
             capability.snapshot(),
             None,
             &request.invalidations,
             request.sealed_at,
-        )
-        .map_err(CodeIndexProductionErrorV1::Generation)?;
+            control,
+        )?;
         let extractor = TreeSitterExtractor::new();
         let chunker = DeterministicCodeChunker::new(
             manifest.generation_id.clone(),

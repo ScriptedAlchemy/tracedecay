@@ -33,40 +33,50 @@ priv fn run_account(truncated: bool, reached: [AccountReached], spellings: [u8],
         if row.name_end < start || row.kind_end < row.name_end || row.kind_end > spellings.len() {
             return ACCOUNT_FAILED
         }
-        let kind = classify(spellings[start..row.name_end], spellings[row.name_end..row.kind_end])
+        let name = start
+        let kind = classify(spellings[name..row.name_end], spellings[row.name_end..row.kind_end])
         start = row.kind_end
         if row.file == 0 || row.test_callback || kind == 0 { continue }
-        followed.push(AccountSymbol { id: row.id, file: row.file, callable: kind == 2 })
+        followed.push(AccountSymbol { id: row.id, file: row.file, callable: kind == 2,
+            start: name, end: row.name_end })
     }
     if !run(followed) { return ACCOUNT_FAILED }
     ACCOUNT_COMPLETE
 }
 
+// Slots hold the indexed file of each path in reading order. Zero denotes
+// text outside the index, which has no evidence and declares nothing.
 @export("td_account_execute")
-pub fn account_execute(truncated: bool, reached: [AccountReached], spellings: [u8], files: u64, symbols: u64,
-                       pairs: [u64], classes: [u8], context: u64, compare: u64, prepare: u64, group: u64,
-                       read: u64, file: u64, visit: u64, stride: u64, load: u64, discard: u64,
+pub fn account_execute(truncated: bool, reached: [AccountReached], spellings: [u8], slots: [u64],
+                       anchors: [Anchor], pairs: [u64], classes: [u8], context: u64, spell: u64, spans: u64,
+                       imports: u64, visit: u64, stride: u64, load: u64, discard: u64,
                        control: u64, check: u64) -> u32 {
     provide { std.Unsafe } {
         provide { Graph, AccountProvider, IndexMemory } {
             run_account(truncated, reached, spellings, { => Graph.check(check, control) },
                 { name, kind => account_kind(name, kind) }, { followed =>
-                account_evidence(files, symbols, followed, pairs, classes, context, compare, prepare, group,
-                                 read, file, visit, stride, load, discard, control, check)
+                account_evidence(slots, followed, spellings, anchors, pairs, classes, context, spell, spans,
+                                 imports, visit, stride, load, discard, control, check)
             })
         }
     }
 }
 
+// The host lends the reading of one file back with the directory it was given.
 @export("td_account_visit")
 pub fn account_visit(text: [u8], path: [u8], words: [u8], ends: [u64], names: [AccountName],
                      sites: [SourceSite], modules: [ModuleSpan], mode: SourceMode,
-                     edges: [AccountEdge], imports: [AccountEdge], context: u64,
-                     same: u64, finish: u64, control: u64, check: u64) -> bool {
+                     edges: [AccountEdge], imports: [AccountEdge], locals: [ReportText],
+                     context: u64, finish: u64, control: u64, check: u64) -> bool {
+    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return false }
     provide { std.Unsafe } {
-        provide { Graph, AccountProvider, SourceOutput } {
-            observe_source(text, path, words, ends, names, sites, modules, mode, edges, imports,
-                           context, same, finish, control, check)
+        provide { Graph, SourceOutput } {
+            scan_source(text, file, words, ends, names, sites, modules, mode, edges, imports,
+                { => Graph.check(check, control) },
+                { binding, name, slot, broken =>
+                    same_local(binding, name, slot, broken, locals, words, ends, text, sites)
+                },
+                { selected, omitted => SourceOutput.finish(finish, context, selected, omitted) })
         }
     }
 }

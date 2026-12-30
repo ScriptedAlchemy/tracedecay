@@ -20,7 +20,7 @@ use tracedecay_domain::{
 use crate::capture::{PreparedFile, Roster};
 use crate::generation::NotRead;
 use crate::selector::GenerationIndex;
-use crate::{Control, native_error, production_error};
+use crate::{Control, blood, native_error, production_error};
 pub(crate) use transfer::read;
 
 #[napi(object, object_from_js = false)]
@@ -36,9 +36,9 @@ pub struct Catalog {
 }
 
 #[napi]
-pub fn catalog() -> Catalog {
-    let registry = StaticLanguageRegistry::new();
-    Catalog {
+pub fn catalog() -> Result<Catalog> {
+    let registry = StaticLanguageRegistry::try_new().map_err(native_error)?;
+    Ok(Catalog {
         revision: registry.registry_revision().to_string(),
         languages: registry
             .descriptors()
@@ -48,7 +48,7 @@ pub fn catalog() -> Catalog {
                 extensions: descriptor.extensions.clone(),
             })
             .collect(),
-    }
+    })
 }
 
 #[napi(object, object_from_js = false)]
@@ -241,6 +241,35 @@ pub(crate) struct ImportRow<'a> {
     pub target_symbol: Option<SymbolOccurrenceId>,
 }
 
+unsafe extern "C" {
+    fn td_import_statement(
+        enclosed: bool,
+        side_effect: bool,
+        language: *const u8,
+        len: usize,
+    ) -> u32;
+}
+
+/// The statement Blood shows for a checked import.
+fn statement(file: &PreparedFile, row: &CodeIndexImportEvidenceV1) -> Result<Option<SourceSpan>> {
+    let enclosing = file.import_statement(row.span);
+    let language = file.file.language.as_ref().map_or("", |id| id.as_str());
+    // SAFETY: Blood borrows the language bytes only for this call.
+    match blood::checked(unsafe {
+        td_import_statement(
+            enclosing.is_some(),
+            row.namespace == ImportNamespaceV1::SideEffect,
+            language.as_ptr(),
+            language.len(),
+        )
+    })? {
+        0 => Ok(None),
+        1 => Ok(enclosing),
+        2 => Ok(Some(row.span)),
+        _ => Err(native_error("invalid Blood import statement")),
+    }
+}
+
 /// Sealed import rows with their targets, when the caller asks to resolve them.
 pub(crate) fn imports<'a>(
     index: &'a GenerationIndex,
@@ -262,26 +291,14 @@ pub(crate) fn imports<'a>(
             .map_err(production_error)?
             .flatten();
         let checked = target.is_some();
+        let statement = match checked.then(|| prepared.get(&row.logical_path)).flatten() {
+            Some(file) => statement(file, row)?,
+            None => None,
+        };
         Ok(ImportRow {
             row,
             checked,
-            statement: prepared
-                .get(&row.logical_path)
-                .filter(|_| checked)
-                .and_then(|file| {
-                    // A module load inside a function has no top-level statement.
-                    // An unbound import already spans the entire expression.
-                    file.import_statement(row.span).or_else(|| {
-                        (row.namespace == ImportNamespaceV1::SideEffect
-                            && file.file.language.as_ref().is_some_and(|language| {
-                                matches!(
-                                    language.as_str(),
-                                    "typescript" | "tsx" | "javascript" | "astro" | "svelte"
-                                )
-                            }))
-                        .then_some(row.span)
-                    })
-                }),
+            statement,
             target_path: target.as_ref().and_then(|target| target.path),
             target_symbol: target.and_then(|target| target.symbol),
         })

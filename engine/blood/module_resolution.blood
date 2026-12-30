@@ -238,8 +238,9 @@ priv fn module_files(words: [u8], facts: [BindingFact], count: u64, admit: u64 -
                 let id = files[file].symbols.len()
                 module_push(mut files[file].names, c, id)
             }
+            let callable = relation_mask(d) & RELATION_CALLS != 0
             files[file].symbols.push(ModuleSymbol { occurrence: move a, name: move b,
-                qualified: move c, kind: move d, callable: row.x != 0, arity: row.y, variadic: row.z != 0 })
+                qualified: move c, kind: move d, callable, arity: row.y, variadic: row.z != 0 })
         } else {
             files[file].imports.push(ModuleImport {
                 local: if row.x & 1 != 0 { .Some(move a) } else { .None },

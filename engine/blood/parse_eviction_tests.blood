@@ -1,0 +1,120 @@
+namespace engine
+
+priv fn parse_test_key(path: str) -> ParseKey {
+    ParseKey { kind: 1, scope: "project", document: "repository", worktree: "", path: path.clone() }
+}
+
+priv fn parse_test_stats() -> ParsePoolStats {
+    ParsePoolStats {
+        retained_documents: 0, retained_source_bytes: 0, initial_parses: 0, incremental_parses: 0,
+        noop_parses: 0, reset_parses: 0, partial_parses: 0, failed_parses: 0, evicted_documents: 0,
+        changed_bytes: 0, parse_micros: 0, full_extractions: 0, incremental_extractions: 0,
+        reset_extractions: 0, visited_top_level_nodes: 0, extracted_bytes: 0,
+    }
+}
+
+priv fn parse_test_result(reuse: u32, bytes: u64) -> ParseOutcome {
+    ParseOutcome {
+        reuse, extraction: 0, bytes, partial: 0, changed: bytes, micros: 1, nodes: 0, extracted: 0,
+    }
+}
+
+test "a failed opening preserves its waiter and releases an unshared pin" {
+    let pool = new_parse_pool(1, 20)
+    let stats = parse_test_stats()
+    let removed = Vec.new<u64>()
+    let first = acquire_parse(mut pool, parse_test_key("a"))
+    assert first != 0 && acquire_parse(mut pool, parse_test_key("a")) == first
+    assert finish_parse(mut pool, first, parse_test_result(0, 0), mut stats, mut removed) == 1
+    assert stats.failed_parses == 1 && stats.retained_documents == 0
+    assert finish_parse(mut pool, first, parse_test_result(1, 10), mut stats, mut removed) == 1
+    assert acquire_parse(mut pool, parse_test_key("a")) == first
+    let failed = acquire_parse(mut pool, parse_test_key("b"))
+    assert finish_parse(mut pool, failed, parse_test_result(0, 0), mut stats, mut removed) == 2
+    assert removed[0] == failed && stats.failed_parses == 2 && stats.evicted_documents == 0
+    assert stats.retained_documents == 1 && stats.retained_source_bytes == 10
+    assert acquire_parse(mut pool, parse_test_key("b")) != failed
+}
+
+test "late completions count work without replacing a readmitted path or its charge" {
+    let pool = new_parse_pool(1, 20)
+    let stats = parse_test_stats()
+    let removed = Vec.new<u64>()
+    let old = acquire_parse(mut pool, parse_test_key("a"))
+    assert finish_parse(mut pool, old, parse_test_result(1, 11), mut stats, mut removed) == 1
+    assert acquire_parse(mut pool, parse_test_key("a")) == old
+    let other = acquire_parse(mut pool, parse_test_key("b"))
+    assert finish_parse(mut pool, other, parse_test_result(1, 12), mut stats, mut removed) == 2
+    assert removed[0] == old
+    let current = acquire_parse(mut pool, parse_test_key("a"))
+    assert current != old
+    assert finish_parse(mut pool, current, parse_test_result(1, 13), mut stats, mut removed) == 2
+    assert removed[0] == other
+    assert finish_parse(mut pool, old, parse_test_result(2, 8), mut stats, mut removed) == 1
+    assert acquire_parse(mut pool, parse_test_key("a")) == current
+    assert stats.retained_documents == 1 && stats.retained_source_bytes == 13
+    assert stats.initial_parses == 3 && stats.incremental_parses == 1 && stats.changed_bytes == 8
+    assert stats.evicted_documents == 2
+}
+
+test "growing a tree evicts the least recent prefix and preserves the exact byte bound" {
+    let pool = new_parse_pool(3, std.u64.MAX)
+    let stats = parse_test_stats()
+    let removed = Vec.new<u64>()
+    let a = acquire_parse(mut pool, parse_test_key("a"))
+    assert finish_parse(mut pool, a, parse_test_result(1, 3), mut stats, mut removed) == 1
+    let b = acquire_parse(mut pool, parse_test_key("b"))
+    assert finish_parse(mut pool, b, parse_test_result(1, 2), mut stats, mut removed) == 1
+    let c = acquire_parse(mut pool, parse_test_key("c"))
+    assert finish_parse(mut pool, c, parse_test_result(1, 1), mut stats, mut removed) == 1
+    assert acquire_parse(mut pool, parse_test_key("a")) == a
+    assert acquire_parse(mut pool, parse_test_key("c")) == c
+    let growth = parse_test_result(2, std.u64.MAX - 3)
+    assert finish_parse(mut pool, c, growth, mut stats, mut removed) == 2
+    assert removed[0] == b && stats.retained_documents == 2
+    assert stats.retained_source_bytes == std.u64.MAX && stats.changed_bytes == std.u64.MAX - 3
+    assert acquire_parse(mut pool, parse_test_key("c")) == c
+    assert finish_parse(mut pool, c, parse_test_result(2, 4), mut stats, mut removed) == 1
+    assert stats.retained_source_bytes == 7 && stats.changed_bytes == std.u64.MAX
+}
+
+test "failed extraction charges the mutated tree while failed parsing keeps the prior charge" {
+    let pool = new_parse_pool(2, 10)
+    let stats = parse_test_stats()
+    let removed = Vec.new<u64>()
+    let a = acquire_parse(mut pool, parse_test_key("a"))
+    assert finish_parse(mut pool, a, parse_test_result(1, 5), mut stats, mut removed) == 1
+    let b = acquire_parse(mut pool, parse_test_key("b"))
+    assert finish_parse(mut pool, b, parse_test_result(1, 5), mut stats, mut removed) == 1
+    assert acquire_parse(mut pool, parse_test_key("b")) == b
+    assert finish_parse(mut pool, b, parse_test_result(0, 5), mut stats, mut removed) == 1
+    assert stats.retained_source_bytes == 10 && stats.retained_documents == 2
+    assert acquire_parse(mut pool, parse_test_key("b")) == b
+    assert finish_parse(mut pool, b, parse_test_result(0, 7), mut stats, mut removed) == 2
+    assert removed[0] == a && stats.failed_parses == 2 && stats.evicted_documents == 1
+    assert stats.retained_source_bytes == 7 && stats.retained_documents == 1
+}
+
+test "bulk eviction keeps recency and individual charges of every survivor" {
+    let pool = new_parse_pool(6, 30)
+    let stats = parse_test_stats()
+    let removed = Vec.new<u64>()
+    let ids = Vec.new<u64>()
+    for i in 0u64..6 {
+        let id = acquire_parse(mut pool, parse_test_key("file-$i"))
+        ids.push(id)
+        assert finish_parse(mut pool, id, parse_test_result(1, i + 1), mut stats, mut removed) == 1
+    }
+    assert acquire_parse(mut pool, parse_test_key("file-0")) == ids[0]
+    assert finish_parse(mut pool, ids[0], parse_test_result(3, 1), mut stats, mut removed) == 1
+    let large = acquire_parse(mut pool, parse_test_key("large"))
+    assert finish_parse(mut pool, large, parse_test_result(1, 23), mut stats, mut removed) == 5
+    assert removed.len() == 4
+    for i in 0..4 { assert removed[i] == ids[i + 1] }
+    assert stats.retained_documents == 3 && stats.retained_source_bytes == 30
+    let next = acquire_parse(mut pool, parse_test_key("next"))
+    assert finish_parse(mut pool, next, parse_test_result(1, 5), mut stats, mut removed) == 2
+    assert removed[0] == ids[5] && stats.retained_source_bytes == 29
+    assert acquire_parse(mut pool, parse_test_key("file-0")) == ids[0]
+    assert stats.evicted_documents == 5
+}

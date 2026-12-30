@@ -4,7 +4,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use napi::Result;
 use napi_derive::napi;
-use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
 use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::production::{
     CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1,
@@ -12,8 +11,7 @@ use tracedecay_code_index::production::{
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
 use tracedecay_code_index::{is_test_file, is_test_marker};
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, EdgeAuthorityV1, RelationEdgeKindV1, SnapshotFileDispositionV1,
-    SourceSpan, SymbolOccurrenceId,
+    EdgeAuthorityV1, RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId,
 };
 
 use crate::capture::Roster;
@@ -37,7 +35,6 @@ unsafe extern "C" {
 mod dependencies;
 mod dispatch;
 mod execution;
-mod references;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -454,31 +451,6 @@ impl GenerationIndex {
 
     pub(crate) fn reference_slots(&self) -> &[u64] {
         self.evidence.reference_slots()
-    }
-
-    pub(crate) fn relations(
-        &self,
-    ) -> impl Iterator<Item = (&CanonicalRelationEdgeV1, usize, usize)> {
-        self.sealed
-            .edges()
-            .iter()
-            .zip(self.evidence.endpoints())
-            .filter_map(|(edge, (source, target))| Some((edge, source?, target?)))
-    }
-
-    pub(crate) fn unbound<'a>(
-        &'a self,
-        control: &'a Control,
-    ) -> impl Iterator<Item = Result<(&'a CodeIndexUnresolvedReferenceV1, Option<usize>)>> {
-        self.sealed
-            .unresolved_references()
-            .zip(self.evidence.references())
-            .filter_map(move |((_, row), source)| {
-                control
-                    .checkpoint()
-                    .map(|()| source.map(|id| (row, id)))
-                    .transpose()
-            })
     }
 
     pub(crate) fn ordinal(&self, id: &SymbolOccurrenceId) -> Option<usize> {

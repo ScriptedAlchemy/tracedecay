@@ -1,67 +1,61 @@
 namespace engine
 
-test "td_plan_symbols treats crossing spans as siblings" {
-    let rows: [u64] = [5, 20, 0, 0, 10, 1]
-    let plan = [0u64; 6]
-
-    assert td_plan_symbols(rows, mut plan) == 1
-    assert plan[0] == 1
-    assert plan[1] == std.u64.MAX
-    assert plan[2] == 0
-    assert plan[3] == 0
-    assert plan[4] == std.u64.MAX
-    assert plan[5] == 0
+priv fn empty_symbol() -> PlannedSymbol {
+    PlannedSymbol { original: 0, parent: std.u64.MAX, occurrence: 0, start: 0, end: 0,
+                    first: 0, limit: 0, skip_tests: false }
 }
 
-test "td_plan_symbols orders symbols and counts occurrences by name and kind" {
-    let rows = [
-        10u64, 25, 2,
-        5, 15, 0,
-        5, 30, 2,
-        15, 35, 0,
-        20, 25, 0,
-        22, 24, 1,
-    ]
-    let plan = [0u64; 18]
-
-    assert td_plan_symbols(rows, mut plan) == 1
-    assert plan[0] == 2
-    assert plan[1] == std.u64.MAX
-    assert plan[2] == 0
-    assert plan[3] == 1
-    assert plan[4] == 0
-    assert plan[5] == 0
-    assert plan[6] == 0
-    assert plan[7] == 0
-    assert plan[8] == 1
-    assert plan[9] == 3
-    assert plan[10] == std.u64.MAX
-    assert plan[11] == 1
-    assert plan[12] == 4
-    assert plan[13] == 3
-    assert plan[14] == 2
-    assert plan[15] == 5
-    assert plan[16] == 4
-    assert plan[17] == 0
+priv fn sample_symbol_input(base: u64, start: u32, end: u32) -> SymbolInput {
+    SymbolInput { node: base + 1, qualified: base + 2, kind: base + 7, docs: ReportText { address: 0, length: 0 },
+                  attributes: 0, line: 0, column: start, last: 0, last_column: end }
 }
 
-test "td_plan_symbols rejects malformed output buffers" {
-    let rows: [u64] = [0, 10, 0, 20, 30, 1]
-    let short = [0u64; 5]
-    let long = [0u64; 7]
-
-    assert td_plan_symbols(rows, mut short) == 0
-    assert td_plan_symbols(rows, mut long) == 0
+test "equal spans use lexical order and share the first parent and derive set" {
+    let inputs = [sample_symbol_input(0, 10, 20), sample_symbol_input(7, 10, 20), sample_symbol_input(14, 10, 20)]
+    let derives = [DeriveInput { node: 22, name: 23 }, DeriveInput { node: 24, name: 25 },
+                   DeriveInput { node: 26, name: 27 }]
+    let plan = Vec.filled(3, empty_symbol())
+    let order = [0u64; 3]
+    let text = std.bytes.of_str("xbclassyaclassyaclassyZyAyA")
+    assert td_plan_symbols(20, [0], text, inputs, derives, mut order, mut plan) == 3
+    assert plan[0].original == 1 && plan[0].parent == std.u64.MAX && plan[0].occurrence == 0
+    assert plan[1].original == 2 && plan[1].parent == 0 && plan[1].occurrence == 1
+    assert plan[2].original == 0 && plan[2].parent == 0 && plan[2].occurrence == 0
+    assert plan[0].first == 0 && plan[0].limit == 2 && plan[1].limit == 2 && plan[2].limit == 0
+    assert order[0] != 0 && order[1] == 0
 }
 
-test "td_plan_symbols rejects invalid pair ranks before writing output" {
-    let rows = [
-        0u64, 10, 0,
-        20, 30, 2,
-    ]
-    let plan = [7u64; 6]
+test "crossing spans, nested duplicates and separate occurrences" {
+    let inputs = [sample_symbol_input(0, 10, 25), sample_symbol_input(7, 5, 15), sample_symbol_input(14, 5, 30),
+                  sample_symbol_input(21, 15, 35), sample_symbol_input(28, 20, 25), sample_symbol_input(35, 22, 24)]
+    let plan = Vec.filled(6, empty_symbol())
+    let order = Vec.new<u64>()
+    let text = std.bytes.of_str("xcclassxaclassxcclassxaclassxaclassxbclass")
+    assert td_plan_symbols(35, [0], text, inputs, [], mut order, mut plan) == 6
+    assert plan[0].original == 2 && plan[0].parent == std.u64.MAX && plan[0].occurrence == 0
+    assert plan[1].original == 1 && plan[1].parent == 0 && plan[1].occurrence == 0
+    assert plan[2].original == 0 && plan[2].parent == 0 && plan[2].occurrence == 1
+    assert plan[3].original == 3 && plan[3].parent == std.u64.MAX && plan[3].occurrence == 1
+    assert plan[4].original == 4 && plan[4].parent == 3 && plan[4].occurrence == 2
+    assert plan[5].original == 5 && plan[5].parent == 4 && plan[5].occurrence == 0
+}
 
-    assert td_plan_symbols(rows, mut plan) == 0
-    assert plan[0] == 7 && plan[1] == 7 && plan[2] == 7
-    assert plan[3] == 7 && plan[4] == 7 && plan[5] == 7
+test "symbol spans honor attributes, exclude structure, clamp, and reject invalid buffers" {
+    let input = sample_symbol_input(0, 2, 32)
+    input.line = 1
+    provide { std.Unsafe } {
+        let doc = c"skip-test-coverage"
+        input.docs = ReportText { address: doc.as_ptr(), length: 18 }
+    }
+    let skip = sample_symbol_input(7, 0, 1)
+    skip.kind = 12
+    let inputs = [input, skip]
+    let order = Vec.new<u64>()
+    let plan = Vec.filled(2, empty_symbol())
+    let text = std.bytes.of_str("xaclassybuse")
+    assert td_plan_symbols(10, [0, 5], text, inputs, [], mut order, mut plan) == 1
+    assert plan[0].start == 0 && plan[0].end == 10 && plan[0].skip_tests
+    assert td_plan_symbols(10, [0, 5], text, [input], [], mut order, mut plan) == std.u64.MAX
+    assert td_plan_symbols(10, [0, 5], text, [input, skip, skip], [], mut order, mut plan) == std.u64.MAX
+    assert td_plan_symbols(10, [0, 5], text[0..11], inputs, [], mut order, mut plan) == std.u64.MAX
 }

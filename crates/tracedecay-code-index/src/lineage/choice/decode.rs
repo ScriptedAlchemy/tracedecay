@@ -2,9 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::{
-    GenerationSymbolIndexV1, LineageResolutionErrorV1, SymbolLineageCandidateV1, contract,
-};
+use super::{LineageResolutionErrorV1, Sink, SymbolLineageCandidateV1, contract};
 use crate::lineage::{
     ABSTAIN_AMBIGUOUS_CONTENT_MATCH, ABSTAIN_AMBIGUOUS_NAME_GROUP,
     ABSTAIN_CANDIDATE_COUNT_MISMATCH, ABSTAIN_CONTENT_ONLY_MATCH, LineageAbstentionV1,
@@ -12,31 +10,7 @@ use crate::lineage::{
     evidence,
 };
 
-pub(super) struct Sink<'a> {
-    prior: &'a GenerationSymbolIndexV1,
-    current: &'a GenerationSymbolIndexV1,
-    shared: &'a [u8],
-    next: usize,
-    rows: Vec<SymbolLineageCandidateV1>,
-    error: Option<LineageResolutionErrorV1>,
-}
-
-impl<'a> Sink<'a> {
-    pub(super) fn new(
-        prior: &'a GenerationSymbolIndexV1,
-        current: &'a GenerationSymbolIndexV1,
-        shared: &'a [u8],
-    ) -> Self {
-        Self {
-            prior,
-            current,
-            shared,
-            next: 0,
-            rows: Vec::new(),
-            error: None,
-        }
-    }
-
+impl Sink<'_> {
     pub(super) fn finish(
         self,
         status: u32,
@@ -66,9 +40,7 @@ impl<'a> Sink<'a> {
             .symbols
             .get(self.next)
             .ok_or_else(|| contract("extra lineage row"))?;
-        if (status == 11) != (self.shared.get(self.next) == Some(&1))
-            || (status == 11 && selected != u64::MAX)
-        {
+        if (status == 11) != self.is_shared(symbol) || (status == 11 && selected != u64::MAX) {
             return Err(contract("inconsistent shared lineage row"));
         }
         let n = others.len() as u64 + 1;
@@ -260,7 +232,7 @@ mod tests {
             (13, 1, 2, none),
             (13, 1, 3, alternative),
         ] {
-            let mut sink = Sink::new(&prior, &current, &[]);
+            let mut sink = Sink::new(&prior, &current, None);
             assert_eq!(deliver(&mut sink, 0, 4, 0, 1, &[]), 1);
             assert_eq!(deliver(&mut sink, 1, status, selected, count, others), 0);
             assert_eq!(deliver(&mut sink, 1, 5, 1, 1, &[]), 0);
@@ -274,7 +246,7 @@ mod tests {
     #[test]
     fn trap_discards_even_a_complete_delivery() {
         let (prior, current) = move_and_rename_indexes();
-        let mut sink = Sink::new(&prior, &current, &[]);
+        let mut sink = Sink::new(&prior, &current, None);
         assert_eq!(deliver(&mut sink, 0, 4, 0, 1, &[]), 1);
         assert_eq!(deliver(&mut sink, 1, 5, 1, 1, &[]), 1);
         assert!(matches!(

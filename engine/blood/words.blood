@@ -13,13 +13,11 @@ priv fn word_capacity(used: u64, count: u64) -> bool {
     used <= WORD_LIMIT && count <= WORD_LIMIT - used
 }
 
-priv fn store_words(used: u64, words: [u32], mut output: [u64]) -> u32 needs { std.Unsafe, WordMemory } {
-    if output.len() != 1 || output[0] != 0 { return 0 }
-    if !word_capacity(used, words.len()) { return 2 }
-    let .Some(row) = WordMemory.allocate(std.num.max(1u64, words.len()), 4) else { return 3 }
+// The address of a new row, or zero.
+priv fn store_words(words: [u32]) -> u64 needs { std.Unsafe, WordMemory } {
+    let .Some(row) = WordMemory.allocate(std.num.max(1u64, words.len()), 4) else { return 0 }
     for i in 0..words.len() { row.add(i).write(words[i]) }
-    output[0] = row.raw()
-    1
+    row.raw()
 }
 
 @export("td_drop_words")
@@ -33,8 +31,8 @@ pub struct WordMark {
     parts: u8
 }
 
-@repr(C) @derive(Copy)
-pub struct WordRank {
+@derive(Copy)
+priv struct WordRank {
     best: u8
     declared: u8
     every: u8
@@ -47,13 +45,14 @@ priv fn part_mask(count: u64) -> u8 {
 
 // A name must contain every part itself. A test title may collect them
 // across words. A single title word is weaker evidence than a declaration.
-priv fn rank_words(words: [u32], marks: [WordMark], count: u64, filter_only: bool) -> Option<WordRank> {
+priv fn rank_words(len: u64, word_at: u64 -> u32, marks: [WordMark], count: u64, filter_only: bool) -> Option<WordRank> {
     let all = part_mask(count)
     let held = 0u8
     let titled = 0u8
     let best = 0u8
     let declared = 0u8
-    for word in words {
+    for i in 0..len {
+        let word = word_at(i)
         let id = (word >> 3).to_u64()
         if id >= marks.len() { return .None }
         let hit = marks[id]
@@ -80,31 +79,17 @@ priv fn rank_words(words: [u32], marks: [WordMark], count: u64, filter_only: boo
     .Some(WordRank { best, declared, every: if held == all { 1 } else { 0 } })
 }
 
-@export("td_rank_words")
-pub fn query_words(words: [u32], marks: [WordMark], count: u64, filter_only: bool, mut result: WordRank) -> u32 {
-    let .Some(hit) = rank_words(words, marks, count, filter_only) else { return 0 }
-    result = hit
-    1
-}
-
 // Zero evidence is a real use. Eight is outside the three-bit vocabulary.
-priv fn word_evidence(words: [u32], id: u32) -> u8
+priv fn word_evidence(len: u64, word_at: u64 -> u32, id: u32) -> u8
 ensures { hit => hit <= 8 }
 {
     let lo = 0u64
-    let hi = words.len()
+    let hi = len
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        if words[mid] >> 3 < id { lo = mid + 1 } else { hi = mid }
+        if word_at(mid) >> 3 < id { lo = mid + 1 } else { hi = mid }
     }
-    if lo < words.len() && words[lo] >> 3 == id { (words[lo] & 7).to_u8() } else { 8 }
-}
-
-@export("td_word_evidence")
-pub fn lookup_words(words: [u32], ids: [u32], mut hits: [u8]) -> u32 {
-    if ids.len() != hits.len() { return 0 }
-    for i in 0..ids.len() { hits[i] = word_evidence(words, ids[i]) }
-    1
+    if lo < len && word_at(lo) >> 3 == id { (word_at(lo) & 7).to_u8() } else { 8 }
 }
 
 priv fn sift_words(mut words: [u32], root: u64, end: u64) {
@@ -170,14 +155,14 @@ impl verify.Model<u64, u64> for WordCases {
         let b = ((state - 1) / 8).to_u32()
         let words: Vec<u32> = [a, 16u32 + b]
         let marks: Vec<WordMark> = [WordMark { score: 3, parts: 1 }, WordMark { score: 0, parts: 0 }, WordMark { score: 3, parts: 2 }]
-        let hit = rank_words(words, marks, 2, false)
+        let hit = rank_words(words.len(), { i => words[i] }, marks, 2, false)
         let title = a % 2 == 1 && b % 2 == 1
         let correct = match hit {
             .Some(row) => row.every == 1 && row.best == (if title { 7 } else { 3 }) && row.declared == (if title { 3 } else { 0 }),
             .None => false,
         }
-        if !correct || word_evidence(words, 0) != a.to_u8() || word_evidence(words, 2) != b.to_u8() ||
-           word_evidence(words, 1) != 8 || word_evidence(words, 3) != 8 {
+        if !correct || word_evidence(words.len(), { i => words[i] }, 0) != a.to_u8() || word_evidence(words.len(), { i => words[i] }, 2) != b.to_u8() ||
+           word_evidence(words.len(), { i => words[i] }, 1) != 8 || word_evidence(words.len(), { i => words[i] }, 3) != 8 {
             broken.push(verify.FailureId.invariant("words", .Custom("split name or evidence mismatch")))
         }
     }
@@ -192,7 +177,7 @@ test "word budget and unavailable vocabulary refuse incomplete rows" {
     assert word_capacity(WORD_LIMIT - 1, 1)
     assert !word_capacity(WORD_LIMIT, 1) && !word_capacity(std.u64.MAX, 2)
     assert part_mask(0) == 1 && part_mask(9) == 255
-    assert rank_words([8u32], [WordMark { score: 1, parts: 1 }], 1, false) is .None
+    assert rank_words(1, { _ => 8u32 }, [WordMark { score: 1, parts: 1 }], 1, false) is .None
 }
 
 test "word translation preserves flags and keeps duplicate entries sorted" {

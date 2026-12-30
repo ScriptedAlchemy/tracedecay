@@ -1,35 +1,248 @@
 namespace engine
 
-// The newly parsed document is already charged against the limits. Only
-// a prefix of the older documents can be evicted, in least-recently-used order.
-@export("td_plan_parse_evictions")
-pub fn plan_parse_evictions(costs: [u64], incoming: u64, max_documents: u64,
-                            max_bytes: u64, mut count: [u64]) -> u32 {
-    if count.len() != 1 || max_documents == 0 || incoming > max_bytes { return 0 }
-    let remaining = max_bytes - incoming
-    let start = costs.len()
-    let slots = max_documents - 1
-    while start > 0 && slots > 0 {
-        let cost = costs[start - 1]
-        if cost > remaining { break }
-        remaining -= cost
-        slots -= 1
-        start -= 1
-    }
-    count[0] = start
-    1
+@derive(Eq, Hash)
+priv struct ParseKey {
+    kind: u32
+    scope: str
+    document: str
+    worktree: str
+    path: str
 }
 
-test "retained parses preserve the newest suffix within both limits" {
-    let count = [0u64]
-    assert plan_parse_evictions([9u64, 4, 7], 5, 2, 100, mut count) == 1
-    assert count[0] == 2
-    assert plan_parse_evictions([1u64, 9, 3], 5, 4, 9, mut count) == 1
-    assert count[0] == 2
-    assert plan_parse_evictions([7u64, 3], 5, 3, 15, mut count) == 1
-    assert count[0] == 0
-    assert plan_parse_evictions([std.u64.MAX, 2], 5, 3, 5, mut count) == 1
-    assert count[0] == 2
-    assert plan_parse_evictions([], 6, 1, 5, mut count) == 0
-    assert plan_parse_evictions([], 5, 0, 5, mut count) == 0
+priv struct ParsePool {
+    max_documents: u64
+    max_bytes: u64
+    serial: u64
+    index: Map<ParseKey, u64>
+    keys: Map<u64, ParseKey>
+    opening: Map<u64, u64>
+    lru: Map<u64, u64>
+}
+
+@repr(C) @derive(Copy)
+pub struct ParsePoolStats {
+    retained_documents: u64
+    retained_source_bytes: u64
+    initial_parses: u64
+    incremental_parses: u64
+    noop_parses: u64
+    reset_parses: u64
+    partial_parses: u64
+    failed_parses: u64
+    evicted_documents: u64
+    changed_bytes: u64
+    parse_micros: u64
+    full_extractions: u64
+    incremental_extractions: u64
+    reset_extractions: u64
+    visited_top_level_nodes: u64
+    extracted_bytes: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct ParseOutcome {
+    reuse: u32
+    extraction: u32
+    bytes: u64
+    partial: u64
+    changed: u64
+    micros: u64
+    nodes: u64
+    extracted: u64
+}
+
+priv fn new_parse_pool(documents: u64, bytes: u64) -> ParsePool {
+    ParsePool {
+        max_documents: documents, max_bytes: bytes, serial: 0,
+        index: Map.new(), keys: Map.new(), opening: Map.new(), lru: Map.new(),
+    }
+}
+
+@export("td_parse_pool_open")
+pub fn parse_pool_open(documents: u64, bytes: u64, source: u64, mut handle: [u64]) -> u32 {
+    if handle.len() != 1 { return 0 }
+    if documents == 0 || bytes == 0 || source == 0 { return 2 }
+    match std.hot.try_box_new_shared<ParsePool>(new_parse_pool(documents, bytes)) {
+        .Ok(id) => {
+            handle[0] = id
+            1
+        },
+        .Err(_) => 0,
+    }
+}
+
+@export("td_parse_pool_drop")
+pub fn parse_pool_drop(handle: u64) {
+    let _ = std.hot.try_box_take<ParsePool>(handle)
+}
+
+// Each opening has one mutex shared by its waiters. A failed first parse
+// releases it only when no other caller can still publish the document.
+priv fn acquire_parse(mut pool: ParsePool, move key: ParseKey) -> u64 {
+    if pool.index.lookup(key) is .Some(id) {
+        if pool.lru.shift_remove(id) is .Some(bytes) {
+            pool.lru.insert(id, bytes)
+        } else {
+            let .Some(users) = pool.opening.lookup(id) else { return 0 }
+            if users == std.u64.MAX { return 0 }
+            pool.opening.insert(id, users + 1)
+        }
+        return id
+    }
+    if pool.serial == std.u64.MAX { return 0 }
+    pool.serial += 1
+    let id = pool.serial
+    pool.index.insert(key.clone(), id)
+    pool.keys.insert(id, move key)
+    pool.opening.insert(id, 1)
+    id
+}
+
+@export("td_parse_pool_begin")
+pub fn parse_pool_begin(handle: u64, kind: u32, scope: [u8], document: [u8], worktree: [u8],
+                        path: [u8], bytes: u64, mut stats: ParsePoolStats, mut ticket: [u64]) -> u32 {
+    if ticket.len() != 1 || kind > 3 { return 0 }
+    std.hot.try_with_box_mut<ParsePool, u32>(handle, { mut pool =>
+        if bytes > pool.max_bytes {
+            stats.failed_parses = add_charge(stats.failed_parses, 1)
+            return 2
+        }
+        if kind == 0 {
+            ticket[0] = 0
+            return 1
+        }
+        let key = ParseKey {
+            kind,
+            scope: std.text.from_utf8_slice(scope) catch { std.Malformed { .. } => return 0 },
+            document: std.text.from_utf8_slice(document) catch { std.Malformed { .. } => return 0 },
+            worktree: std.text.from_utf8_slice(worktree) catch { std.Malformed { .. } => return 0 },
+            path: std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0 },
+        }
+        let id = acquire_parse(mut pool, move key)
+        if id == 0 { return 0 }
+        ticket[0] = id
+        1
+    }) ?? 0
+}
+
+// The document mutex must be held when sampling these facts. Another caller
+// may have opened the tree or changed its language since acquisition.
+@export("td_parse_pool_action")
+pub fn parse_pool_action(present: bool, same_language: bool, same_revision: bool) -> u32 {
+    if !present { return 1 }
+    if !same_language { return 2 }
+    if same_revision { 4 } else { 3 }
+}
+
+priv fn forget_parse(mut pool: ParsePool, id: u64) -> bool {
+    let .Some(key) = pool.keys.remove(id) else { return false }
+    pool.index.remove(key) is .Some(_)
+}
+
+priv fn account_parse(mut stats: ParsePoolStats, result: ParseOutcome) {
+    if result.reuse == 0 {
+        stats.failed_parses = add_charge(stats.failed_parses, 1)
+        return
+    }
+    if result.reuse == 1 { stats.initial_parses = add_charge(stats.initial_parses, 1) }
+    if result.reuse == 2 {
+        stats.incremental_parses = add_charge(stats.incremental_parses, 1)
+        stats.changed_bytes = add_charge(stats.changed_bytes, result.changed)
+    }
+    if result.reuse == 3 { stats.noop_parses = add_charge(stats.noop_parses, 1) }
+    if result.reuse == 4 { stats.reset_parses = add_charge(stats.reset_parses, 1) }
+    stats.partial_parses = add_charge(stats.partial_parses, result.partial)
+    stats.parse_micros = add_charge(stats.parse_micros, result.micros)
+    if result.extraction == 1 { stats.full_extractions = add_charge(stats.full_extractions, 1) }
+    if result.extraction == 2 { stats.incremental_extractions = add_charge(stats.incremental_extractions, 1) }
+    if result.extraction == 3 { stats.reset_extractions = add_charge(stats.reset_extractions, 1) }
+    stats.visited_top_level_nodes = add_charge(stats.visited_top_level_nodes, result.nodes)
+    stats.extracted_bytes = add_charge(stats.extracted_bytes, result.extracted)
+}
+
+// Return one plus the number of Rust pins to release. An evicted caller
+// still contributes its work, but its ticket cannot replace a newer tree.
+priv fn finish_parse(mut pool: ParsePool, id: u64, result: ParseOutcome,
+                     mut stats: ParsePoolStats, mut removed: Vec<u64>) -> u64 {
+    if result.reuse > 4 || result.extraction > 3 || result.partial > 1 { return 0 }
+    removed.truncate(0)
+    if result.bytes > pool.max_bytes { return 0 }
+    account_parse(mut stats, result)
+    if id == 0 || !pool.keys.contains(id) { return 1 }
+    if result.reuse == 0 {
+        if pool.opening.remove(id) is .Some(users) {
+            if users > 1 {
+                pool.opening.insert(id, users - 1)
+            } else {
+                if !forget_parse(mut pool, id) { return 0 }
+                removed.push(id)
+                return 2
+            }
+            return 1
+        }
+        // Extraction can fail after a successful reparse changed the tree.
+        // Keep the old charge only if the document still occupies those bytes.
+        if pool.lru.lookup(id) is .Some(charged) {
+            if charged == result.bytes { return 1 }
+        } else {
+            return 0
+        }
+    }
+
+    let _ = pool.opening.remove(id)
+    let previous = pool.lru.shift_remove(id) ?? 0
+    stats.retained_source_bytes -= previous
+    let available = pool.max_bytes - result.bytes
+    let rows = pool.lru.len()
+    let count = 0u64
+    while rows - count >= pool.max_documents || stats.retained_source_bytes > available {
+        if count == rows { return 0 }
+        let oldest = pool.lru.keys_view()[count]
+        let cost = pool.lru.values_view()[count]
+        if !forget_parse(mut pool, oldest) { return 0 }
+        removed.push(oldest)
+        count += 1
+        stats.retained_source_bytes -= cost
+    }
+    // Rebuild the ordered suffix once. Removing each old row in order
+    // would shift every survivor once per eviction under the pool mutex.
+    if count == 1 {
+        let _ = pool.lru.shift_remove(removed[0])
+    } else if count > 1 {
+        let kept = Map.with_capacity<u64, u64>(rows - count + 1)
+        for i in count..rows {
+            kept.insert(pool.lru.keys_view()[i], pool.lru.values_view()[i])
+        }
+        pool.lru = move kept
+    }
+    pool.lru.insert(id, result.bytes)
+    stats.retained_source_bytes += result.bytes
+    stats.retained_documents = pool.lru.len()
+    stats.evicted_documents = add_charge(stats.evicted_documents, count)
+    count + 1
+}
+
+@export("td_parse_pool_finish")
+pub fn parse_pool_finish(handle: u64, id: u64, result: [ParseOutcome], mut stats: ParsePoolStats,
+                         mut removed: [u64]) -> u64 {
+    if result.len() != 1 { return 0 }
+    let capacity = removed.len()
+    let initial = stats
+    let .Some(done) = std.hot.try_with_box_mut<ParsePool, ParseCompletion>(handle, { mut pool =>
+        let done = ParseCompletion { stats: initial, status: 0, released: Vec.new<u64>() }
+        if id == 0 || capacity >= pool.keys.len() {
+            done.status = finish_parse(mut pool, id, result[0], mut done.stats, mut done.released)
+        }
+        done
+    }) else { return 0 }
+    if done.status == 0 { return 0 }
+    stats = done.stats
+    for i in 0..done.released.len() { removed[i] = done.released[i] }
+    done.status
+}
+
+priv struct ParseCompletion {
+    status: u64
+    stats: ParsePoolStats
+    released: Vec<u64>
 }

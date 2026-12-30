@@ -8,7 +8,22 @@ pub struct DeltaNode {
     start_column: u32
     end_row: u32
     end_column: u32
-    file: u64
+    kind: u64
+}
+
+priv const DELTA_FILE: u64 = 1
+priv const DELTA_USE: u64 = 2
+priv const DELTA_STRUCT: u64 = 3
+priv const DELTA_STRUCT_METHOD: u64 = 4
+
+// Blood moves a prior import in place and sets kept if it survives.
+@repr(C) @derive(Copy)
+pub struct DeltaImport {
+    start_byte: u64
+    end_byte: u64
+    row: u32
+    column: u32
+    kept: u64
 }
 
 @derive(Copy, Eq, Ord)
@@ -23,6 +38,14 @@ priv struct DeltaSpan {
     end: DeltaPoint
 }
 
+priv struct DeltaEdit {
+    start_byte: u64
+    old_end_byte: u64
+    new_end_byte: u64
+    old: DeltaSpan
+    new_end: DeltaPoint
+}
+
 @derive(Copy, Eq)
 priv enum DeltaPresence { Missing, Previous, Shared }
 
@@ -33,13 +56,38 @@ priv fn delta_span(node: DeltaNode) -> DeltaSpan {
     }
 }
 
+// Input positions follow ParseInputEdit: three offsets, then three points.
+priv fn delta_edit(words: [u64]) -> Option<DeltaEdit> {
+    if words.len() != 9 { return .None }
+    .Some(DeltaEdit {
+        start_byte: words[0],
+        old_end_byte: words[1],
+        new_end_byte: words[2],
+        old: DeltaSpan {
+            start: DeltaPoint { row: words[3], column: words[4] },
+            end: DeltaPoint { row: words[5], column: words[6] },
+        },
+        new_end: DeltaPoint { row: words[7], column: words[8] },
+    })
+}
+
+priv fn shift_offset(value: u64, from: u64, to: u64) -> Option<u64> {
+    if to >= from {
+        let growth = to - from
+        if growth > std.u64.MAX - value { return .None }
+        return .Some(value + growth)
+    }
+    let shrink = from - to
+    if shrink > value { return .None }
+    .Some(value - shrink)
+}
+
 // Only the unchanged suffix on the edited line moved. Its previous column
 // may exceed u32 even though the parser supplied a u32 column.
 priv fn previous_position(point: DeltaPoint, old_end: DeltaPoint, new_end: DeltaPoint) -> Option<DeltaPoint> {
     if point.row != new_end.row || point.column < new_end.column { return .Some(point) }
-    let offset = point.column - new_end.column
-    if offset > std.u64.MAX - old_end.column { return .None }
-    .Some(DeltaPoint { row: point.row, column: old_end.column + offset })
+    let .Some(column) = shift_offset(point.column, new_end.column, old_end.column) else { return .None }
+    .Some(DeltaPoint { row: point.row, column })
 }
 
 priv fn reextracted_regions(mut spans: Vec<DeltaSpan>) {
@@ -59,7 +107,8 @@ priv fn reextracted_regions(mut spans: Vec<DeltaSpan>) {
     spans.truncate(kept)
 }
 
-priv fn reextracted_start(regions: [DeltaSpan], start: DeltaPoint) -> bool {
+// Regions are sorted by start and their ends never decrease.
+priv fn starts_inside(regions: [DeltaSpan], start: DeltaPoint) -> bool {
     let after = std.slice.partition_point(regions, { span => span.start <= start })
     after > 0 && start < regions[after - 1].end
 }
@@ -72,22 +121,61 @@ priv fn node_intersects_edit(node: DeltaSpan, edit: DeltaSpan) -> bool {
     }
 }
 
+// Import edits can change shadowing in untouched definitions. A removed
+// binding leaves no row in the new traversal, so prior rows count too.
+priv fn python_bindings_changed(imports: [DeltaImport], new_imports: bool, edit: DeltaEdit) -> bool {
+    if new_imports { return true }
+    for row in imports {
+        if row.end_byte >= edit.start_byte && row.row.to_u64() <= edit.old.end.row { return true }
+    }
+    false
+}
+
+priv fn go_binding(kind: u64, has_struct: bool) -> bool {
+    kind == DELTA_USE || kind == DELTA_STRUCT || (has_struct && kind == DELTA_STRUCT_METHOD)
+}
+
+// A direct Go receiver edge spans the struct and its later method.
+priv fn go_bindings_changed(previous: [DeltaNode], delta: [DeltaNode], edit: DeltaEdit) -> bool {
+    let has_struct = false
+    for node in previous {
+        if node.kind == DELTA_STRUCT { has_struct = true }
+    }
+    for node in delta {
+        if go_binding(node.kind, has_struct) { return true }
+    }
+    for node in previous {
+        if go_binding(node.kind, has_struct) && node.start_row.to_u64() <= edit.old.end.row &&
+           node.end_row.to_u64() >= edit.old.start.row { return true }
+    }
+    false
+}
+
+// Decided before the host interns any id, because a rebinding edit discards
+// the merge. Node rows need only a kind and a span. Python reads the imports
+// and Go reads the nodes. Returns 1 when bindings hold and 2 when they change.
+@export("td_bindings_changed")
+pub fn td_bindings_changed(language: u32, previous: [DeltaNode], delta: [DeltaNode], edit: [u64],
+                           imports: [DeltaImport], new_imports: bool) -> u32 {
+    let .Some(change) = delta_edit(edit) else { return 0 }
+    let changed = match language {
+        1 => python_bindings_changed(imports, new_imports, change),
+        2 => go_bindings_changed(previous, delta, change),
+        _ => return 0,
+    }
+    if changed { 2 } else { 1 }
+}
+
 // Parent links are indexed by row, but removal and worklist membership by
 // interned id. Duplicate ids can contribute different links, including cycles.
-@export("td_extraction_delta")
-pub fn td_extraction_delta(previous: [DeltaNode], delta: [DeltaNode], edit: [u64],
-                           mut removed: [u8]) -> u32 {
-    if edit.len() != 6 || removed.len() > previous.len() { return 0 }
-    let old_edit = DeltaSpan {
-        start: DeltaPoint { row: edit[0], column: edit[1] },
-        end: DeltaPoint { row: edit[2], column: edit[3] },
-    }
-    let new_end = DeltaPoint { row: edit[4], column: edit[5] }
+priv fn select_replaced(previous: [DeltaNode], delta: [DeltaNode], edit: DeltaEdit,
+                        mut removed: [u8]) -> u32 {
+    if removed.len() > previous.len() { return 0 }
     let has_file = false
     for node in delta {
-        if node.file > 1 || node.parent != std.u64.MAX ||
+        if node.kind > DELTA_STRUCT_METHOD || node.parent != std.u64.MAX ||
            (node.id != std.u64.MAX && node.id >= removed.len()) { return 0 }
-        if node.file == 1 { has_file = true }
+        if node.kind == DELTA_FILE { has_file = true }
     }
     if !has_file { return 1 }
 
@@ -96,7 +184,7 @@ pub fn td_extraction_delta(previous: [DeltaNode], delta: [DeltaNode], edit: [u64
     let next_sibling = Vec.filled(previous.len(), std.u64.MAX)
     for i in 0..previous.len() {
         let node = previous[i]
-        if node.file > 1 || node.id >= removed.len() || removed[node.id] != 0 { return 0 }
+        if node.kind > DELTA_STRUCT_METHOD || node.id >= removed.len() || removed[node.id] != 0 { return 0 }
         presence[node.id] = .Previous
         if node.parent != std.u64.MAX {
             if node.parent >= removed.len() { return 0 }
@@ -108,21 +196,21 @@ pub fn td_extraction_delta(previous: [DeltaNode], delta: [DeltaNode], edit: [u64
 
     let regions = Vec.with_capacity<DeltaSpan>(delta.len())
     for node in delta {
-        if node.file == 1 { continue }
+        if node.kind == DELTA_FILE { continue }
         if node.id != std.u64.MAX { presence[node.id] = .Shared }
         let span = delta_span(node)
-        let .Some(start) = previous_position(span.start, old_edit.end, new_end) else { return 0 }
-        let .Some(end) = previous_position(span.end, old_edit.end, new_end) else { return 0 }
+        let .Some(start) = previous_position(span.start, edit.old.end, edit.new_end) else { return 0 }
+        let .Some(end) = previous_position(span.end, edit.old.end, edit.new_end) else { return 0 }
         regions.push(DeltaSpan { start, end })
     }
     reextracted_regions(mut regions)
 
     let pending = Vec.new<u64>()
     for node in previous {
-        if node.file == 1 || removed[node.id] != 0 { continue }
+        if node.kind == DELTA_FILE || removed[node.id] != 0 { continue }
         let span = delta_span(node)
-        if presence[node.id] == .Shared || node_intersects_edit(span, old_edit) ||
-           reextracted_start(regions, span.start) {
+        if presence[node.id] == .Shared || node_intersects_edit(span, edit.old) ||
+           starts_inside(regions, span.start) {
             removed[node.id] = 1
             pending.push(node.id)
         }
@@ -144,8 +232,81 @@ pub fn td_extraction_delta(previous: [DeltaNode], delta: [DeltaNode], edit: [u64
     2
 }
 
-priv fn delta_test_node(id: u64, parent: u64, start: u32, end: u32, file: u64) -> DeltaNode {
-    DeltaNode { id, parent, start_row: 1, start_column: start, end_row: 1, end_column: end, file }
+// Import rows carry no node id, so a replaced statement owns every row that
+// starts inside it. Running ends cover statements nested in a wider one.
+priv fn replaced_statements(previous: [DeltaNode], removed: [u8]) -> Vec<DeltaSpan> {
+    let spans = Vec.new<DeltaSpan>()
+    for node in previous {
+        if node.kind == DELTA_USE && removed[node.id] == 1 { spans.push(delta_span(node)) }
+    }
+    spans.sort_by { left, right => left.start.cmp(right.start) }
+    for i in 1..spans.len() {
+        if spans[i].end < spans[i - 1].end { spans[i].end = spans[i - 1].end }
+    }
+    spans
+}
+
+// Imports before the edit are unchanged and imports after it move. A row the
+// edit touches cannot be carried over. The edit replaces equal row counts, so
+// only the row where it ends changes columns.
+priv fn retained_import(import: DeltaImport, edit: DeltaEdit) -> Option<DeltaImport> {
+    let next = import
+    next.kept = 1
+    if import.end_byte <= edit.start_byte { return .Some(next) }
+    if import.start_byte < edit.old_end_byte { return .None }
+    let .Some(start) = shift_offset(import.start_byte, edit.old_end_byte, edit.new_end_byte) else { return .None }
+    let .Some(end) = shift_offset(import.end_byte, edit.old_end_byte, edit.new_end_byte) else { return .None }
+    next.start_byte = start
+    next.end_byte = end
+    if import.row.to_u64() == edit.old.end.row {
+        let .Some(column) = shift_offset(import.column.to_u64(), edit.old.end.column, edit.new_end.column) else {
+            return .None
+        }
+        if column > std.u32.MAX.to_u64() { return .None }
+        next.column = column.to_u32()
+    }
+    .Some(next)
+}
+
+// Returns 1 when only a full extraction is sound and 2 when the outputs
+// describe a merge. Outputs are meaningful only for 2.
+@export("td_extraction_delta")
+pub fn td_extraction_delta(previous: [DeltaNode], delta: [DeltaNode], edit: [u64],
+                           mut removed: [u8], mut imports: [DeltaImport]) -> u32 {
+    let .Some(change) = delta_edit(edit) else { return 0 }
+    let status = select_replaced(previous, delta, change, mut removed)
+    if status != 2 { return status }
+
+    let statements = replaced_statements(previous, removed)
+    for i in 0..imports.len() {
+        let import = imports[i]
+        if import.kept != 0 { return 0 }
+        let start = DeltaPoint { row: import.row.to_u64(), column: import.column.to_u64() }
+        if starts_inside(statements, start) { continue }
+        let .Some(next) = retained_import(import, change) else { return 1 }
+        imports[i] = next
+    }
+    2
+}
+
+priv fn delta_test_node(id: u64, parent: u64, start: u32, end: u32, kind: u64) -> DeltaNode {
+    DeltaNode { id, parent, start_row: 1, start_column: start, end_row: 1, end_column: end, kind }
+}
+
+// Byte offsets equal columns because every test position is on row one.
+priv fn delta_test_words(start: u64, old_end: u64, new_end: u64) -> [u64; 9] {
+    [start, old_end, new_end, 1, start, 1, old_end, 1, new_end]
+}
+
+priv fn select_test_nodes(previous: [DeltaNode], delta: [DeltaNode], start: u64, old_end: u64,
+                          new_end: u64, mut removed: [u8]) -> u32 {
+    let words = delta_test_words(start, old_end, new_end)
+    let .Some(edit) = delta_edit(words) else { return 0 }
+    select_replaced(previous, delta, edit, mut removed)
+}
+
+priv fn delta_test_import(start: u64, end: u64) -> DeltaImport {
+    DeltaImport { start_byte: start, end_byte: end, row: 1, column: start.to_u32(), kept: 0 }
 }
 
 test "shifted delta keeps the outer span and excludes its end and crossing tail" {
@@ -156,7 +317,7 @@ test "shifted delta keeps the outer span and excludes its end and crossing tail"
     let delta = [file, delta_test_node(none, none, 14, 16, 0),
                  delta_test_node(none, none, 18, 24, 0), delta_test_node(none, none, 14, 20, 0)]
     let removed = [0u8; 4]
-    assert td_extraction_delta(previous, delta, [1u64, 2, 1, 3, 1, 7], mut removed) == 2
+    assert select_test_nodes(previous, delta, 2, 3, 7, mut removed) == 2
     assert removed == [0u8, 1, 1, 0]
 }
 
@@ -172,7 +333,7 @@ test "insertion seeds the starting node and follows duplicate ids through a cycl
     ]
     let delta = [delta_test_node(0, none, 0, 30, 1)]
     let removed = [0u8; 5]
-    assert td_extraction_delta(previous, delta, [1u64, 5, 1, 5, 1, 6], mut removed) == 2
+    assert select_test_nodes(previous, delta, 5, 5, 6, mut removed) == 2
     assert removed == [0u8, 1, 1, 1, 1]
 }
 
@@ -180,12 +341,11 @@ test "a shared id seeds removal only when the delta contains a file" {
     let none = std.u64.MAX
     let previous = [delta_test_node(0, none, 10, 12, 0)]
     let shared = delta_test_node(0, none, 30, 32, 0)
-    let edit = [1u64, 1, 1, 2, 1, 3]
     let removed = [0u8]
-    assert td_extraction_delta(previous, [shared], edit, mut removed) == 1
+    assert select_test_nodes(previous, [shared], 1, 2, 3, mut removed) == 1
     assert removed[0] == 0
     let delta = [shared, delta_test_node(none, none, 0, 40, 1)]
-    assert td_extraction_delta(previous, delta, edit, mut removed) == 2
+    assert select_test_nodes(previous, delta, 1, 2, 3, mut removed) == 2
     assert removed[0] == 1
 }
 
@@ -194,6 +354,84 @@ test "mapping a column past u64 refuses the delta before writing removals" {
     let previous = [delta_test_node(0, none, 10, 12, 0)]
     let delta = [delta_test_node(none, none, 0, 40, 1), delta_test_node(0, none, 3, 4, 0)]
     let removed = [0u8]
-    assert td_extraction_delta(previous, delta, [1u64, 0, 1, std.u64.MAX, 1, 3], mut removed) == 0
+    assert select_test_nodes(previous, delta, 0, std.u64.MAX, 3, mut removed) == 0
     assert removed[0] == 0
+}
+
+test "a merge drops imports of replaced statements and shifts only later ones" {
+    let none = std.u64.MAX
+    let previous = [delta_test_node(0, none, 0, 60, DELTA_FILE), delta_test_node(1, none, 0, 8, DELTA_USE),
+                    delta_test_node(2, none, 10, 20, DELTA_USE), delta_test_node(3, none, 12, 14, DELTA_USE)]
+    let delta = [delta_test_node(none, none, 0, 62, DELTA_FILE), delta_test_node(none, none, 10, 22, DELTA_USE)]
+    let removed = [0u8; 4]
+    let imports = [delta_test_import(2, 6), delta_test_import(11, 13), delta_test_import(16, 18),
+                   delta_test_import(22, 26)]
+    assert td_extraction_delta(previous, delta, delta_test_words(15, 16, 18),
+                               mut removed, mut imports) == 2
+    assert removed == [0u8, 0, 1, 1]
+    assert imports[0].kept == 1 && imports[0].start_byte == 2 && imports[0].column == 2
+    assert imports[1].kept == 0 && imports[2].kept == 0
+    assert imports[3].kept == 1 && imports[3].start_byte == 24 && imports[3].end_byte == 28
+    assert imports[3].column == 24
+}
+
+test "an import crossing the edit without a replaced statement requires full extraction" {
+    let none = std.u64.MAX
+    let previous = [delta_test_node(0, none, 0, 60, DELTA_FILE)]
+    let delta = [delta_test_node(none, none, 0, 62, DELTA_FILE)]
+    let removed = [0u8]
+    let imports = [delta_test_import(14, 17)]
+    assert td_extraction_delta(previous, delta, delta_test_words(15, 16, 18),
+                               mut removed, mut imports) == 1
+}
+
+test "an import on a later row keeps its column and shrinking offsets never wrap" {
+    let .Some(edit) = delta_edit(delta_test_words(4, 9, 5)) else { assert false; return }
+    let later = delta_test_import(20, 24)
+    later.row = 2
+    let .Some(moved) = retained_import(later, edit) else { assert false; return }
+    assert moved.start_byte == 16 && moved.end_byte == 20 && moved.column == 20
+    let .Some(same_row) = retained_import(delta_test_import(20, 24), edit) else { assert false; return }
+    assert same_row.column == 16
+    assert shift_offset(3, 9, 5) == .None
+    assert shift_offset(std.u64.MAX, 5, 9) == .None
+}
+
+test "python rebinding follows import rows up to the end of the edit" {
+    let .Some(edit) = delta_edit(delta_test_words(10, 12, 14)) else { assert false; return }
+    let before = delta_test_import(0, 9)
+    let touching = delta_test_import(0, 10)
+    let below = delta_test_import(40, 44)
+    below.row = 2
+    assert !python_bindings_changed([before, below], false, edit)
+    assert python_bindings_changed([before, below], true, edit)
+    assert python_bindings_changed([touching], false, edit)
+}
+
+test "go methods rebind only in files that already declare a struct" {
+    let none = std.u64.MAX
+    let .Some(edit) = delta_edit(delta_test_words(10, 12, 14)) else { assert false; return }
+    let method = delta_test_node(0, none, 0, 30, DELTA_STRUCT_METHOD)
+    let owner = delta_test_node(1, none, 0, 5, DELTA_STRUCT)
+    owner.start_row = 3
+    owner.end_row = 4
+    assert !go_bindings_changed([method], [method], edit)
+    assert !go_bindings_changed([owner], [], edit)
+    assert go_bindings_changed([method, owner], [], edit)
+    assert go_bindings_changed([owner], [method], edit)
+}
+
+test "rebinding needs no interned ids and reads only the selected language's rows" {
+    let none = std.u64.MAX
+    let words = delta_test_words(10, 12, 14)
+    let nodes = [delta_test_node(none, none, 0, 30, DELTA_USE)]
+    let imports = [delta_test_import(0, 11)]
+    assert td_bindings_changed(1, [], [], words, imports, false) == 2
+    assert td_bindings_changed(1, nodes, nodes, words, [], false) == 1
+    assert td_bindings_changed(1, [], [], words, [], true) == 2
+    assert td_bindings_changed(2, nodes, [], words, [], false) == 2
+    assert td_bindings_changed(2, [], nodes, words, [], false) == 2
+    assert td_bindings_changed(2, [], [], words, imports, true) == 1
+    assert td_bindings_changed(0, nodes, nodes, words, imports, true) == 0
+    assert td_bindings_changed(1, [], [], [0u64; 8], imports, true) == 0
 }

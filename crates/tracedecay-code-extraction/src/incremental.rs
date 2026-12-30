@@ -302,6 +302,12 @@ pub enum ParseError {
     ExtractionDeltaFailed { status: u32, trap: i32 },
     #[error("Blood syntax recovery failed (status {status}, trap {trap})")]
     RecoveryFailed { status: u32, trap: i32 },
+    #[error("Blood retained parse pool {operation} failed (status {status}, trap {trap})")]
+    RetainedPoolFailed {
+        operation: &'static str,
+        status: u64,
+        trap: i32,
+    },
     #[error("Tree-sitter did not produce a syntax tree")]
     ParseFailed,
 }

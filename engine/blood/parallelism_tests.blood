@@ -1,0 +1,36 @@
+namespace engine
+
+test "automatic width keeps small hosts intact and rounds half cores down" {
+    let plan = WorkerAllocation { effective_workers: 0, available_logical_cpus: 0, memory_safe_workers: 0 }
+    assert allocate_index_workers(false, 0, 0, 640 * 1024 * 1024, mut plan) == 1
+    assert plan.available_logical_cpus == 1 && plan.effective_workers == 1
+    assert allocate_index_workers(false, 0, 8, 1536 * 1024 * 1024, mut plan) == 1
+    assert plan.effective_workers == 8 && plan.memory_safe_workers == 8
+    assert allocate_index_workers(false, 0, 9, 1024 * 1024 * 1024, mut plan) == 2
+    assert plan.effective_workers == 4 && plan.memory_safe_workers == 4
+}
+
+test "quarter headroom limits automatic work and refuses an unsafe exact width" {
+    let plan = WorkerAllocation { effective_workers: 0, available_logical_cpus: 0, memory_safe_workers: 0 }
+    let bytes: u64 = 4 * 1024 * 1024 * 1024
+    assert allocate_index_workers(false, 0, 64, bytes, mut plan) == 3
+    assert plan.effective_workers == 24 && plan.memory_safe_workers == 24
+    assert allocate_index_workers(true, 24, 64, bytes, mut plan) == 4
+    assert plan.effective_workers == 24
+    assert allocate_index_workers(true, 25, 64, bytes, mut plan) == 8
+    assert plan.effective_workers == 0 && plan.memory_safe_workers == 24
+}
+
+test "exact admission refuses zero before memory and CPU before width limits" {
+    let plan = WorkerAllocation { effective_workers: 0, available_logical_cpus: 0, memory_safe_workers: 0 }
+    assert allocate_index_workers(true, 0, 0, 0, mut plan) == 5
+    assert allocate_index_workers(true, 3, 2, 0, mut plan) == 6
+    assert allocate_index_workers(true, 3, 2, 640 * 1024 * 1024, mut plan) == 7
+    assert plan.effective_workers == 0 && plan.available_logical_cpus == 2
+}
+
+test "scratch reservations saturate without overflowing at maximum host size" {
+    assert memory_safe_worker_count(std.u64.MAX) == 103079215104
+    assert worker_reservation_bytes(2) == 268435456
+    assert worker_reservation_bytes(std.u64.MAX) == std.u64.MAX
+}

@@ -1,0 +1,58 @@
+namespace engine
+
+priv const FACT_ROW_BYTES: u64 = 256
+priv const IMPORT_ROW_BYTES: u64 = 512
+
+// The common path needs only UTF-8 byte counts and row counts.
+@export("td_admit_file_facts")
+pub fn admit_file_facts(text: u64, declarations: u64, edges: u64, imports: u64, calls: u64) -> u32 {
+    file_facts_fit(text + FACT_ROW_BYTES * (declarations + edges + calls) + IMPORT_ROW_BYTES * imports)
+}
+
+@repr(C) @derive(Copy)
+pub struct ExtractionSite {
+    line: u32
+    column: u32
+    source: u64
+    text: u64
+}
+
+priv fn extraction_site_order(sites: [ExtractionSite], a: u64, b: u64) -> Ordering {
+    if sites[a].line != sites[b].line { sites[a].line.cmp(sites[b].line) }
+    else if sites[a].column != sites[b].column { sites[a].column.cmp(sites[b].column) }
+    else { a.cmp(b) }
+}
+
+@export("td_select_file_facts")
+pub fn select_file_facts(nodes: [ExtractionSite], edges: [ExtractionBudgetEdge],
+                         imports: [u64], calls: [ExtractionSite],
+                         mut node_decisions: [u8], mut edge_decisions: [u8],
+                         mut import_decisions: [u8], mut call_decisions: [u8]) -> u32 {
+    let declarations = Vec.with_capacity<ExtractionBudgetCost>(nodes.len())
+    for i in 0..nodes.len() {
+        let slot = nodes[i].source
+        if slot > i || nodes[slot].source != slot { return 0 }
+        declarations.push(ExtractionBudgetCost { ordinal: i, cost: FACT_ROW_BYTES + nodes[i].text })
+    }
+    declarations.sort_by { a, b => extraction_site_order(nodes, a.ordinal, b.ordinal) }
+    // Each occurrence spends its own charge, but a selected occurrence admits
+    // the shared ID for every endpoint and every duplicate declaration.
+    for row in mut declarations { row.ordinal = nodes[row.ordinal].source }
+
+    let names = Vec.with_capacity<ExtractionBudgetCost>(imports.len())
+    for i in 0..imports.len() {
+        names.push(ExtractionBudgetCost { ordinal: i, cost: IMPORT_ROW_BYTES + imports[i] })
+    }
+    let references = Vec.with_capacity<ExtractionBudgetCall>(calls.len())
+    for i in 0..calls.len() {
+        references.push(ExtractionBudgetCall {
+            ordinal: i, source: calls[i].source, cost: FACT_ROW_BYTES + calls[i].text,
+        })
+    }
+    references.sort_by { a, b => extraction_site_order(calls, a.ordinal, b.ordinal) }
+    let status = fit_file_facts(declarations, edges, names, references,
+        mut node_decisions, mut edge_decisions, mut import_decisions, mut call_decisions)
+    if status != 2 { return status }
+    for i in 0..nodes.len() { node_decisions[i] = node_decisions[nodes[i].source] }
+    status
+}

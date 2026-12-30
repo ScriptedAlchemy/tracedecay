@@ -3,7 +3,6 @@ use tracedecay_domain::RelationEdgeKindV1;
 use super::binding_facts::{BindingFact, Charge, checkpoint_at, pack_import, push_fact};
 use super::resolution_view::{ResolutionFileFactsV1, ResolutionFileV1};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error};
-use crate::chunks::relation_target_kind_is_compatible;
 
 pub(super) fn needs_import_answers(file: &dyn ResolutionFileFactsV1, dependencies: bool) -> bool {
     dependencies || (file.language() == "go" && !file.go_method_sets().is_empty())
@@ -44,8 +43,6 @@ pub(super) fn pack_module_facts<T: ResolutionFileV1>(
                 .binary_search_by(|row| row.occurrence.cmp(&symbol.occurrence))
                 .ok()
                 .map(|i| arities[i].arity);
-            let callable =
-                relation_target_kind_is_compatible(RelationEdgeKindV1::Calls, &symbol.kind);
             push(
                 1,
                 [
@@ -55,7 +52,7 @@ pub(super) fn pack_module_facts<T: ResolutionFileV1>(
                     &symbol.kind,
                 ],
                 [
-                    u64::from(callable),
+                    0,
                     arity.map_or(u64::MAX, |a| u64::from(a.parameters)),
                     u64::from(arity.is_some_and(|a| a.variadic)),
                 ],

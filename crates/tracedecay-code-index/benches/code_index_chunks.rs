@@ -880,7 +880,8 @@ fn bound_file(
         content_digest: content_digest(&source.bytes),
         disposition: SnapshotFileDispositionV1::Present,
     };
-    let intake = SnapshotCodeIntake::new(StaticLanguageRegistry::new(), UtcMicros(1_000_000));
+    let registry = StaticLanguageRegistry::try_new().map_err(|error| error.to_string())?;
+    let intake = SnapshotCodeIntake::new(registry, UtcMicros(1_000_000));
     let capability = intake
         .admit(CodeSnapshotV1 {
             repository: id::<RepositoryId>("repo.query-code-index-benchmark")?,
@@ -1012,7 +1013,7 @@ fn expand_sources(base: &[WorkloadFile], factor: usize) -> Vec<WorkloadFile> {
 }
 
 fn rust_descriptor() -> Result<LanguageDescriptorV1, String> {
-    let registry = StaticLanguageRegistry::new();
+    let registry = StaticLanguageRegistry::try_new().map_err(|error| error.to_string())?;
     registry
         .descriptor(&id::<LanguageId>("rust")?)
         .cloned()

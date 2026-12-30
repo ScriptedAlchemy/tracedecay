@@ -1234,7 +1234,7 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
- "regex",
+ "regex-syntax",
  "serde_json",
  "tracedecay-code-index",
  "tracedecay-domain",

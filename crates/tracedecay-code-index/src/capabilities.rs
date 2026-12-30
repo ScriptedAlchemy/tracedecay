@@ -9,8 +9,8 @@ use thiserror::Error;
 use tracedecay_domain::{
     ChunkerRevision, CodeGenerationId, CodeGenerationManifestV1, CodeGenerationSourceCommitmentsV1,
     CodeIndexCapabilityManifestV1, CodeSearchChunkGrainV1, CoverageSummaryV1, DomainError,
-    EdgeAuthorityV1, ExactTechnicalTermKindV1, ExtractorRevision, GrammarRevision, LanguageId,
-    LanguageRegistryRevision, ManifestDigest, canonical_sha256,
+    EdgeAuthorityV1, ExactTechnicalTermKindV1, ExtractorRevision, GrammarRevision,
+    LanguageDescriptorV1, LanguageId, LanguageRegistryRevision, ManifestDigest, canonical_sha256,
 };
 
 use super::languages::LanguageRegistry;
@@ -88,32 +88,74 @@ pub fn capability_manifest_digest(
     manifest.compute_digest()
 }
 
-/// The base capability-manifest emitter. Everything the manifest pins that
-/// the generation manifest does not already carry, descriptor revisions,
-/// supported languages, available grains, exact-term kinds, edge-authority
-/// classes, and source coverage, is supplied at
-/// construction, so one emitter describes one generation's indexing
-/// authority.
+/// The registry and coverage belong to the same snapshot as the generation.
 pub struct BaseCapabilityEmitter<R: LanguageRegistry> {
     registry: R,
-    chunk_schema_revision: String,
-    exact_term_kinds: Vec<ExactTechnicalTermKindV1>,
-    edge_authority_classes: Vec<EdgeAuthorityV1>,
     source_coverage: CoverageSummaryV1,
 }
 
-impl<R: LanguageRegistry> BaseCapabilityEmitter<R> {
-    /// Create an emitter with the query base pins: chunk schema
-    /// `code-search-chunk.v1`, the chunker's exact-term kinds, and the
-    /// tree-sitter edge-authority classes.
-    pub fn new(registry: R, source_coverage: CoverageSummaryV1) -> Self {
-        Self {
-            registry,
-            chunk_schema_revision: CHUNK_SCHEMA_REVISION_V1.to_owned(),
-            exact_term_kinds: BASE_EXACT_TERM_KINDS.to_vec(),
-            edge_authority_classes: BASE_EDGE_AUTHORITY_CLASSES.to_vec(),
-            source_coverage,
-        }
+unsafe extern "C" {
+    fn td_language_capabilities(
+        registry_matches: bool,
+        count: usize,
+        grammars: usize,
+        extractors: usize,
+        context: usize,
+        read: unsafe extern "C" fn(usize, usize) -> u32,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
+
+struct LanguagePins<'a> {
+    generation: &'a CodeGenerationManifestV1,
+    descriptors: &'a [&'a LanguageDescriptorV1],
+}
+
+unsafe extern "C" fn pin_facts(context: usize, index: usize) -> u32 {
+    // SAFETY: the caller lends an immutable view for the synchronous traversal.
+    let pins = unsafe { &*(context as *const LanguagePins<'_>) };
+    let (Some(row), Some((grammar_id, grammar)), Some((extractor_id, extractor))) = (
+        pins.descriptors.get(index),
+        pins.generation.grammar_revisions.get(index),
+        pins.generation.extractor_revisions.get(index),
+    ) else {
+        return u32::MAX;
+    };
+    u32::from(grammar_id == &row.language)
+        | (u32::from(grammar == &row.grammar_revision) << 1)
+        | (u32::from(extractor_id == &row.language) << 2)
+        | (u32::from(extractor == &row.extractor_revision) << 3)
+        | (u32::from(row.stable_member_spans) << 4)
+}
+
+fn member_capability(
+    generation: &CodeGenerationManifestV1,
+    registry_revision: LanguageRegistryRevision,
+    descriptors: &[&LanguageDescriptorV1],
+) -> Result<bool, CapabilityEmissionErrorV1> {
+    let pins = LanguagePins {
+        generation,
+        descriptors,
+    };
+    // SAFETY: Blood borrows the pins and callback only for this call.
+    let (status, trap) = unsafe {
+        let status = td_language_capabilities(
+            generation.registry_revision == registry_revision,
+            descriptors.len(),
+            generation.grammar_revisions.len(),
+            generation.extractor_revisions.len(),
+            std::ptr::from_ref(&pins) as usize,
+            pin_facts,
+        );
+        (status, blood_last_trap_code())
+    };
+    match (status, trap) {
+        (1, 0) => Err(CapabilityEmissionErrorV1::MixedGeneration),
+        (2, 0) => Ok(false),
+        (3, 0) => Ok(true),
+        _ => Err(CapabilityEmissionErrorV1::Contract(format!(
+            "Blood language capability check failed (status {status}, trap {trap})"
+        ))),
     }
 }
 
@@ -126,24 +168,26 @@ impl<R: LanguageRegistry> BaseCapabilityEmitter<R> {
 pub fn generation_language_revisions_match<R: LanguageRegistry>(
     generation: &CodeGenerationManifestV1,
     registry: &R,
-) -> bool {
-    let descriptors = registry.descriptors();
-    generation.registry_revision == registry.registry_revision()
-        && generation.grammar_revisions.len() == descriptors.len()
-        && generation.extractor_revisions.len() == descriptors.len()
-        && !generation.grammar_revisions.iter().zip(&descriptors).any(
-            |((language, revision), descriptor)| {
-                language != &descriptor.language || revision != &descriptor.grammar_revision
-            },
-        )
-        && !generation.extractor_revisions.iter().zip(&descriptors).any(
-            |((language, revision), descriptor)| {
-                language != &descriptor.language || revision != &descriptor.extractor_revision
-            },
-        )
+) -> Result<bool, CapabilityEmissionErrorV1> {
+    match member_capability(
+        generation,
+        registry.registry_revision(),
+        &registry.descriptors(),
+    ) {
+        Ok(_) => Ok(true),
+        Err(CapabilityEmissionErrorV1::MixedGeneration) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 impl<R: LanguageRegistry> BaseCapabilityEmitter<R> {
+    pub fn new(registry: R, source_coverage: CoverageSummaryV1) -> Self {
+        Self {
+            registry,
+            source_coverage,
+        }
+    }
+
     /// Emit the base capability manifest for one sealed generation.
     pub fn emit(
         &self,
@@ -164,49 +208,30 @@ impl<R: LanguageRegistry> BaseCapabilityEmitter<R> {
             return Err(CapabilityEmissionErrorV1::GenerationNotSealed);
         }
 
-        if !generation_language_revisions_match(generation, &self.registry) {
-            return Err(CapabilityEmissionErrorV1::MixedGeneration);
-        }
         let descriptors = self.registry.descriptors();
-        let supported_languages: Vec<LanguageId> = descriptors
-            .iter()
-            .map(|descriptor| descriptor.language.clone())
-            .collect();
-        let language_descriptor_revisions: Vec<_> = descriptors
-            .iter()
-            .map(|descriptor| descriptor.descriptor_revision.clone())
-            .collect();
-        let admit_members = descriptors
-            .iter()
-            .any(|descriptor| descriptor.stable_member_spans);
-        let mut available_grains: Vec<CodeSearchChunkGrainV1> = CodeSearchChunkGrainV1::ORDER
+        let admit_members =
+            member_capability(generation, self.registry.registry_revision(), &descriptors)?;
+        let (supported_languages, language_descriptor_revisions) = descriptors
+            .into_iter()
+            .map(|row| (row.language.clone(), row.descriptor_revision.clone()))
+            .unzip();
+        let available_grains = CodeSearchChunkGrainV1::ORDER
             .into_iter()
             .filter(|grain| *grain != CodeSearchChunkGrainV1::SymbolMember || admit_members)
             .collect();
-        available_grains.sort();
-        available_grains.dedup();
-
-        // Canonical sorted-unique form is a domain invariant of the
-        // manifest; normalize the configurable lists before digesting.
-        let mut exact_term_kinds = self.exact_term_kinds.clone();
-        exact_term_kinds.sort();
-        exact_term_kinds.dedup();
-        let mut edge_authority_classes = self.edge_authority_classes.clone();
-        edge_authority_classes.sort();
-        edge_authority_classes.dedup();
 
         // Stage the manifest with the generation seal as a placeholder
         // digest, then replace it with the canonical manifest digest (the
         // digest field is excluded from the hashed bytes).
         let mut manifest = CodeIndexCapabilityManifestV1 {
             generation_id: generation.generation_id.clone(),
-            chunk_schema_revision: self.chunk_schema_revision.clone(),
+            chunk_schema_revision: CHUNK_SCHEMA_REVISION_V1.to_owned(),
             chunker_revision: generation.chunker_revision.clone(),
             language_descriptor_revisions,
             available_grains,
-            exact_term_kinds,
+            exact_term_kinds: BASE_EXACT_TERM_KINDS.to_vec(),
             supported_languages,
-            edge_authority_classes,
+            edge_authority_classes: BASE_EDGE_AUTHORITY_CLASSES.to_vec(),
             source_coverage: self.source_coverage,
             manifest_digest: generation.seal.expected_digest.clone(),
         };
@@ -228,8 +253,7 @@ mod tests {
 
     use tracedecay_domain::test_fixtures::digest;
 
-    fn generation_manifest() -> CodeGenerationManifestV1 {
-        let registry = StaticLanguageRegistry::new();
+    fn generation_manifest(registry: &StaticLanguageRegistry) -> CodeGenerationManifestV1 {
         let grammar_revisions = registry
             .descriptors()
             .iter()
@@ -288,19 +312,58 @@ mod tests {
     }
 
     fn emitter() -> BaseCapabilityEmitter<StaticLanguageRegistry> {
-        BaseCapabilityEmitter::new(StaticLanguageRegistry::new(), coverage())
+        BaseCapabilityEmitter::new(StaticLanguageRegistry::try_new().unwrap(), coverage())
+    }
+
+    #[test]
+    fn capabilities_follow_snapshot_spans_and_reject_resealed_stale_pins() {
+        let compiled = StaticLanguageRegistry::try_new().unwrap();
+        let mut rust = compiled.descriptor_for_extension("rs").unwrap().clone();
+        for stable in [false, true] {
+            rust.stable_member_spans = stable;
+            let registry =
+                StaticLanguageRegistry::try_from_descriptors(vec![rust.clone()]).unwrap();
+            let generation = generation_manifest(&registry);
+            let emitter = BaseCapabilityEmitter::new(registry, coverage());
+            assert!(generation_language_revisions_match(&generation, &emitter.registry).unwrap());
+            let manifest = emitter.emit(&generation).unwrap();
+            assert_eq!(
+                manifest
+                    .available_grains
+                    .contains(&CodeSearchChunkGrainV1::SymbolMember),
+                stable
+            );
+            assert_eq!(
+                manifest.supported_languages,
+                std::slice::from_ref(&rust.language)
+            );
+            let mut stale_grammar = generation.clone();
+            stale_grammar.grammar_revisions[0].1 =
+                GrammarRevision::new("grammar.rust.v99").unwrap();
+            let mut stale_extractor = generation;
+            stale_extractor.extractor_revisions[0].1 =
+                ExtractorRevision::new("extractor.rust.v99").unwrap();
+            for mut stale in [stale_grammar, stale_extractor] {
+                stale.seal.expected_digest = expected_seal_digest(&stale).unwrap();
+                assert!(!generation_language_revisions_match(&stale, &emitter.registry).unwrap());
+                assert_eq!(
+                    emitter.emit(&stale),
+                    Err(CapabilityEmissionErrorV1::MixedGeneration)
+                );
+            }
+        }
     }
 
     #[test]
     fn emit_rejects_unsealed_and_mixed_generations() {
-        let mut unsealed = generation_manifest();
+        let mut unsealed = generation_manifest(&StaticLanguageRegistry::try_new().unwrap());
         unsealed.seal.expected_digest = digest('f');
         assert_eq!(
             emitter().emit(&unsealed),
             Err(CapabilityEmissionErrorV1::GenerationNotSealed)
         );
 
-        let mut mixed = generation_manifest();
+        let mut mixed = generation_manifest(&StaticLanguageRegistry::try_new().unwrap());
         mixed.parent_generation = Some(mixed.generation_id.clone());
         // Recompute the seal so only self-supersession is wrong.
         mixed.seal.expected_digest = expected_seal_digest(&mixed).expect("seal");

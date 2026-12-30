@@ -1,35 +1,32 @@
 namespace engine
 
-// Sealed order follows occurrence digests and changes with the project
-// identity. Source order depends only on paths, ranks and byte offsets. Blood
-// fills the endpoints and ordinal. The provider fills the evidence span, the
-// authority and the reader's rank for each endpoint's file.
+// A row shares its source (outgoing) or target (incoming). Only the
+// opposite endpoint needs a rank or declaration. File keys are odd and
+// zero means the declaration has no file.
 @repr(C) @derive(Copy)
 pub struct EdgeKey {
     id: u64
     ordinal: u64
-    source: u64
-    target: u64
+    node: u64
+    file: u64
     start: u64
     end: u64
-    source_rank: u32
-    target_rank: u32
+    rank: u32
     authority: u32
     imported: bool
-    module: bool
 }
 
-priv fn edge_key(id: u64, pairs: [u64], selected: [u32], imports: [ImportLink]) -> Option<EdgeKey> {
+priv fn edge_key(id: u64, incoming: bool, pairs: [u64], selected: [u32], imports: [ImportLink],
+                 anchors: [Anchor]) -> Option<EdgeKey> {
     let .Some(link) = evidence_link(id, pairs, selected, imports) else { return .None }
     let imported = id >= selected.len()
     let ordinal = if imported { imports[id - selected.len()].ordinal } else { selected[id].to_u64() }
-    let start = if imported { imports[id - selected.len()].start } else { 0u64 }
-    .Some(EdgeKey { id, ordinal, source: link.source, target: link.target, start, end: start,
-        source_rank: 0, target_rank: 0, authority: 0, imported, module: link.module })
+    let node = if incoming { link.source } else { link.target }
+    .Some(EdgeKey { id, ordinal, node, file: file_key(node, anchors), start: 0, end: 0,
+        rank: 0, authority: 0, imported })
 }
 
-// Comparisons answer 1 for less, 2 for equal and 3 for greater. Two
-// declarations over one span differ only by name, which the provider compares.
+// Only declarations sharing a span need their qualified names and kinds.
 priv const NAMES_TIED: u32 = 4
 
 priv fn compare_value(a: u64, b: u64) -> u32 {
@@ -39,8 +36,10 @@ priv fn compare_value(a: u64, b: u64) -> u32 {
 // Sealed file ordinals follow the path order, so they settle equal ranks.
 // Nodes without a file come first.
 priv fn compare_place(a: u64, a_rank: u32, b: u64, b_rank: u32, anchors: [Anchor]) -> u32 {
-    let first = file_key(a, anchors)
-    let second = file_key(b, anchors)
+    compare_files(file_key(a, anchors), a_rank, file_key(b, anchors), b_rank)
+}
+
+priv fn compare_files(first: u64, a_rank: u32, second: u64, b_rank: u32) -> u32 {
     if first != 0 && second != 0 && a_rank != b_rank {
         return compare_value(a_rank.to_u64(), b_rank.to_u64())
     }
@@ -66,57 +65,85 @@ priv fn compare_declaration(a: u64, b: u64, anchors: [Anchor]) -> u32 {
     NAMES_TIED
 }
 
-priv fn compare_source(a: EdgeKey, b: EdgeKey, anchors: [Anchor]) -> u32 {
+// Incoming rows compare the source before the authority. Outgoing rows
+// compare the authority before the target. Imports have no authority.
+priv fn compare_edge(a: EdgeKey, b: EdgeKey, incoming: bool, anchors: [Anchor],
+                     names: (u64, u64) -> u32) -> u32 {
     if a.imported != b.imported { return if b.imported { 1 } else { 3 } }
-    let place = compare_place(a.source, a.source_rank, b.source, b.source_rank, anchors)
-    if place != 2 { return place }
+    let place = compare_files(a.file, a.rank, b.file, b.rank)
+    if incoming && place != 2 { return place }
     if a.start != b.start { return compare_value(a.start, b.start) }
     if a.end != b.end { return compare_value(a.end, b.end) }
-    compare_declaration(a.source, b.source, anchors)
+    let authority = compare_value(a.authority.to_u64(), b.authority.to_u64())
+    if !incoming && authority != 2 { return authority }
+    if place != 2 { return place }
+    let span = compare_declaration(a.node, b.node, anchors)
+    let order = if span == NAMES_TIED { names(a.node >> 1, b.node >> 1) } else { span }
+    if order == 2 { authority } else { order }
 }
 
-priv fn compare_target(a: EdgeKey, b: EdgeKey, anchors: [Anchor]) -> u32 {
-    if a.authority != b.authority { return compare_value(a.authority.to_u64(), b.authority.to_u64()) }
-    let place = compare_place(a.target, a.target_rank, b.target, b.target_rank, anchors)
-    if place != 2 { return place }
-    compare_declaration(a.target, b.target, anchors)
+// Text borrows the sealed generation for the duration of the synchronous walk.
+// Compare the UTF-8 bytes in the same order as the other sealed string keys.
+priv fn declaration_order(fields: [ReportText]) -> u32 needs { std.Unsafe } {
+    if fields.len() != 4 { return 0 }
+    for field in 0..2 {
+        let a = fields[field]
+        let b = fields[field + 2]
+        if !valid_report_span(a) || !valid_report_span(b) { return 0 }
+        let count = std.num.min(a.length, b.length)
+        if count != 0 {
+            let left = std.ffi.Ptr.from_raw<u8>(a.address)
+            let right = std.ffi.Ptr.from_raw<u8>(b.address)
+            for i in 0..count {
+                let x = left.read_at(i)
+                let y = right.read_at(i)
+                if x != y { return if x < y { 1 } else { 3 } }
+            }
+        }
+        if a.length != b.length { return compare_value(a.length, b.length) }
+    }
+    2
 }
 
 // Relations precede imports. The evidence ID settles complete ties, so a row
 // shared by several walks always returns to the same order. A refusal leaves
 // the row untouched.
-priv fn order_row(mut ids: [u64], pairs: [u64], selected: [u32], imports: [ImportLink], anchors: [Anchor],
+priv fn order_row(mut ids: [u64], incoming: bool, pairs: [u64], selected: [u32], imports: [ImportLink], anchors: [Anchor],
                   describe: (mut [EdgeKey]) -> u32, names: (u64, u64) -> u32, check: () -> u32) -> u32 {
     if check() == 0 { return 0 }
     if ids.len() < 2 { return 1 }
-    let rows = Vec.new<EdgeKey>()
-    for i in 0..ids.len() {
-        let .Some(row) = edge_key(ids[i], pairs, selected, imports) else { return 0 }
-        rows.push(row)
-    }
+    let rows = Vec.with_capacity<EdgeKey>(ids.len())
     let start = 0u64
-    while start < rows.len() {
-        let end = start + std.num.min(rows.len() - start, 1024)
-        if check() == 0 || describe(mut rows[start..end]) != 1 { return 0 }
+    while start < ids.len() {
+        if check() == 0 { return 0 }
+        let end = start + std.num.min(ids.len() - start, 1024)
+        for i in start..end {
+            let .Some(row) = edge_key(ids[i], incoming, pairs, selected, imports, anchors) else { return 0 }
+            rows.push(row)
+        }
+        if describe(mut rows[start..end]) != 1 { return 0 }
+        for i in start..end {
+            if !rows[i].imported { continue }
+            let link = imports[rows[i].id - selected.len()]
+            // The statement can start before its binding. Both are point evidence.
+            if link.target & 1 != 0 { rows[i].start = link.start }
+            rows[i].end = rows[i].start
+        }
         start = end
     }
-    let valid = true
-    rows.sort_by { a, b =>
-        let head = compare_source(a, b, anchors)
-        let source = if head == NAMES_TIED { names(a.source >> 1, b.source >> 1) } else { head }
-        let tail = if source == 2 { compare_target(a, b, anchors) } else { source }
-        let order = if source == 2 && tail == NAMES_TIED { names(a.target >> 1, b.target >> 1) } else { tail }
-        match order {
+    let refusal = Stop.Refused
+    let comparisons = 0u64
+    rows.sort_by({ a, b =>
+        comparisons += 1
+        if comparisons % 1024 == 0 && check() == 0 { fail refusal }
+        match compare_edge(a, b, incoming, anchors, names) {
             1 => .Less,
             2 => a.id.cmp(b.id),
             3 => .Greater,
-            _ => {
-                valid = false
-                a.id.cmp(b.id)
-            },
+            _ => fail refusal,
         }
-    }
-    if !valid { return 0 }
+    }) catch { Stop.Refused => return 0 }
+    if check() == 0 { return 0 }
     for i in 0..ids.len() { ids[i] = rows[i].id }
     1
 }

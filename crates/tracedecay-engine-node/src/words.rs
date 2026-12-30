@@ -10,13 +10,12 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use napi::Result;
 use napi::bindgen_prelude::{Uint8Array, Uint32Array};
 use napi_derive::napi;
-use regex::{Regex, RegexSet};
 
 use tracedecay_process_resources::resident_memory::release_process_allocator_memory_v1;
 
@@ -28,26 +27,13 @@ mod rows;
 mod vocabulary;
 use crate::{blood, cancelled, native_error};
 use checkouts::Checkouts;
-use rows::{FileWords, Mark, Pool};
-use vocabulary::Vocabulary;
+use rows::{Pool, Rows};
+use vocabulary::{Mark, Vocabulary};
 
 /// Larger files are not parsed either.
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// A file changed this recently may change again within one clock tick.
 const SETTLING: Duration = Duration::from_secs(2);
-
-/// One of the first lines says that the file is generated.
-const HEADER: &str = "generated header";
-/// The line has to say it of the file itself, not of what the file works with.
-static GENERATED: LazyLock<std::result::Result<RegexSet, regex::Error>> = LazyLock::new(|| {
-    RegexSet::new([
-        r"(?i)@generated\b",
-        r"(?i)\bcode generated\b.*\bdo not (?:edit|modify)\b",
-        r"(?i)\bthis (?:file|code|module|source(?: file)?) (?:is|was|has been) (?:\S+ )?(?:auto-?)?generated\b",
-        r"^\W*(?:Generated|GENERATED|(?:Auto|AUTO|auto)[- ]?(?:generated|GENERATED)|Automatically generated) (?:by|from|with|using|automatically|file|code|BY|FROM|FILE|CODE)\b",
-        r"(?i)^\W*do not (?:edit|modify)(?:\W*$|\W+(?:auto[- ]?)?generated\b|,? (?:this file|manually|by hand|directly)\b)",
-    ])
-});
 
 /// The number of every word that found no room.
 const NO_ROOM: u32 = u32::MAX >> 3;
@@ -90,6 +76,7 @@ impl Stamp {
     }
 }
 
+/// What is known of a file before its words are.
 struct FileRow {
     stamp: Stamp,
     settled: bool,
@@ -97,7 +84,7 @@ struct FileRow {
     kind: Kind,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Kind {
     Text,
     /// It has NUL bytes.
@@ -129,90 +116,6 @@ pub struct CheckoutSource {
     pub version: Option<String>,
     pub size: u32,
     pub missing: bool,
-}
-
-fn is_script(path: &str) -> bool {
-    matches!(
-        path.rsplit('.').next().unwrap_or_default(),
-        "ts" | "tsx"
-            | "mts"
-            | "cts"
-            | "js"
-            | "jsx"
-            | "mjs"
-            | "cjs"
-            | "vue"
-            | "svelte"
-            | "astro"
-            | "html"
-    )
-}
-
-/// `import * as name from 'module'`
-static NAMESPACE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r#"import\s*\*\s*as\s+([\w$]+)\s+from\s*['"]([^'"\n]+)['"]"#).ok());
-
-/// Marks the modules that a file of JavaScript can export as a whole, by the last
-/// part of their name. What it passes on is not named there.
-fn whole_modules(path: &str, source: &str, text: &mut String, ends: &mut Vec<usize>) -> Result<()> {
-    if !is_script(path) || !source.contains("* as ") || !source.contains("export") {
-        return Ok(());
-    }
-    let rows = NAMESPACE
-        .iter()
-        .flat_map(|names| names.captures_iter(source));
-    for row in rows {
-        let name = &row[1];
-        // SAFETY: both UTF-8 spans remain borrowed for the synchronous scan.
-        if blood::checked(unsafe {
-            td_bare_module(source.as_ptr(), source.len(), name.as_ptr(), name.len())
-        })? {
-            let mut parts = row[2].trim_end_matches('/').rsplit('/');
-            let last = parts.next().unwrap_or_default();
-            let stem = last.split('.').next().unwrap_or(last);
-            let stem = if stem == "index" {
-                parts.next().unwrap_or(stem)
-            } else {
-                stem
-            };
-            text.push_str("whole module ");
-            text.push_str(stem);
-            ends.push(text.len());
-        }
-    }
-    Ok(())
-}
-
-unsafe extern "C" {
-    fn td_bare_module(source: *const u8, len: usize, name: *const u8, name_len: usize) -> bool;
-    fn td_header(source: *const u8, len: usize, callback: u64) -> u32;
-}
-
-unsafe extern "C" fn matches_header(line: *const u8, len: usize) -> u32 {
-    // SAFETY: Blood lends a subslice of the synchronous td_header input.
-    if len == 0 {
-        return 1;
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(line, len) };
-    let (Ok(text), Ok(marks)) = (std::str::from_utf8(bytes), GENERATED.as_ref()) else {
-        return 0;
-    };
-    1 + u32::from(marks.is_match(text))
-}
-
-fn is_generated(source: &str) -> Result<bool> {
-    // SAFETY: source remains immutable until the last regex match returns.
-    match blood::checked(unsafe {
-        td_header(
-            source.as_ptr(),
-            source.len(),
-            matches_header as *const () as u64,
-        )
-    })? {
-        1 => Ok(false),
-        2 => Ok(true),
-        _ => Err(native_error("generated header matcher failed")),
-    }
 }
 
 /// What a file holds, as far as its words are concerned.
@@ -270,6 +173,18 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Contents {
         Ok(text) => text,
         Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
     })
+}
+
+/// A slice that Blood lends to a callback. It passes no address for an empty one.
+///
+/// # Safety
+/// `data` must point to `len` initialized values unless `len` is zero.
+unsafe fn lent<'a, T>(data: *const T, len: usize) -> &'a [T] {
+    if len == 0 {
+        return &[];
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe { std::slice::from_raw_parts(data, len) }
 }
 
 /// What reading one file of a refresh needs.
@@ -483,7 +398,7 @@ impl WordIndex {
 #[napi]
 pub struct WordView {
     vocabulary: Arc<Mutex<Vocabulary>>,
-    files: Vec<Option<FileWords>>,
+    rows: Rows,
     sizes: Vec<u32>,
     /// How many files were read for this view.
     #[napi(readonly)]
@@ -508,13 +423,6 @@ impl WordView {
             .lock()
             .map_err(native_error)?
             .marks(parts, filter)
-    }
-
-    fn rows(&self) -> impl Iterator<Item = (u32, &FileWords)> {
-        self.files
-            .iter()
-            .enumerate()
-            .filter_map(|(index, words)| Some((u32::try_from(index).ok()?, words.as_ref()?)))
     }
 }
 
@@ -548,81 +456,29 @@ impl WordView {
     /// score of the best one in each.
     #[napi]
     pub fn rank(&self, parts: Vec<String>) -> Result<Ranked> {
-        let marks = self.marks(&parts, false)?;
-        let (mut files, mut scores, mut declared, mut every) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for (index, words) in self.rows() {
-            let hit = words.rank(&marks, parts.len(), false)?;
-            if hit.best != 0 {
-                files.push(index);
-                scores.push(hit.best);
-                declared.push(hit.declared);
-                every.push(hit.every);
-            }
-        }
-        Ok(Ranked {
-            files: files.into(),
-            scores: scores.into(),
-            declared: declared.into(),
-            every: every.into(),
-        })
+        self.rows.rank(&self.marks(&parts, false)?, parts.len())
     }
 
     /// The files that hold each of the first eight lowercase `parts` in some identifier.
     #[napi]
     pub fn holding_parts(&self, parts: Vec<String>) -> Result<Uint32Array> {
+        // A mark has eight bits, so matching further parts would be wasted.
         let parts = &parts[..parts.len().min(8)];
-        let marks = self.marks(parts, true)?;
-        let mut files = Vec::new();
-        for (index, words) in self.rows() {
-            if words.rank(&marks, parts.len(), true)?.every != 0 {
-                files.push(index);
-            }
-        }
-        Ok(files.into())
+        self.rows
+            .holding(&self.marks(parts, true)?, parts.len())
+            .map(Into::into)
     }
 
     /// For each of `names`, the files that hold it as a whole identifier.
     #[napi]
     pub fn holders(&self, names: Vec<String>) -> Result<Vec<Holders>> {
-        let mut vocabulary = self.vocabulary.lock().map_err(native_error)?;
-        let numbers = names
-            .iter()
-            .map(|name| vocabulary.find(name))
-            .collect::<Result<Vec<_>>>()?;
-        drop(vocabulary);
-        let mut held = numbers
-            .iter()
-            .flatten()
-            .map(|&number| (number, (Vec::new(), Vec::new())))
-            .collect::<HashMap<_, _>>();
-        let mut wanted = held.keys().copied().collect::<Vec<_>>();
-        wanted.sort_unstable();
-        let mut hits = vec![0; wanted.len()];
-        if !wanted.is_empty() {
-            for (index, words) in self.rows() {
-                words.evidence(&wanted, &mut hits)?;
-                for (&number, &hit) in wanted.iter().zip(&hits) {
-                    if hit != 8
-                        && let Some((files, evidence)) = held.get_mut(&number)
-                    {
-                        files.push(index);
-                        evidence.push(hit);
-                    }
-                }
-            }
-        }
-        Ok(numbers
-            .into_iter()
-            .map(|number| {
-                let (files, evidence) = number
-                    .and_then(|number| held.get(&number).cloned())
-                    .unwrap_or_default();
-                Holders {
-                    files: files.into(),
-                    evidence: evidence.into(),
-                }
-            })
-            .collect())
+        let ids = {
+            let mut vocabulary = self.vocabulary.lock().map_err(native_error)?;
+            names
+                .iter()
+                .map(|name| vocabulary.find(name))
+                .collect::<Result<Vec<_>>>()?
+        };
+        self.rows.holders(&ids)
     }
 }

@@ -1,6 +1,8 @@
 //! Typed boundary to Blood's batch symbol-lineage resolver.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use super::{
     GenerationSymbolIndexV1, LineageResolutionErrorV1, LineageSymbolRecordV1,
@@ -8,26 +10,20 @@ use super::{
 };
 
 mod decode;
-use decode::{Sink, receive};
 
 #[repr(C)]
-struct Key {
-    identity: u64,
-    content: u64,
-    name: u64,
-    kind: u64,
-    file: u64,
+struct Text {
+    address: usize,
+    length: usize,
 }
 
 unsafe extern "C" {
     fn td_resolve_lineage(
-        prior_keys: *const Key,
         prior_len: usize,
-        current_keys: *const Key,
         current_len: usize,
-        shared: *const u8,
-        shared_len: usize,
+        incremental: bool,
         context: usize,
+        read: unsafe extern "C" fn(usize, bool, usize, usize, *mut Text) -> u32,
         emit: unsafe extern "C" fn(usize, u64, u64, u64, u64, *const u64, usize) -> u32,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
@@ -37,30 +33,80 @@ fn contract(message: impl Into<String>) -> LineageResolutionErrorV1 {
     LineageResolutionErrorV1::Contract(message.into())
 }
 
-// Each column shares one rank space across both generations. First occurrence
-// assigns the rank, so map iteration order and hash collisions cannot affect it.
-#[derive(Default)]
-struct Ranks<'a> {
-    identity: HashMap<&'a str, u64>,
-    content: HashMap<&'a str, u64>,
-    name: HashMap<&'a str, u64>,
-    kind: HashMap<&'a str, u64>,
-    file: HashMap<&'a str, u64>,
+struct Sink<'a> {
+    prior: &'a GenerationSymbolIndexV1,
+    current: &'a GenerationSymbolIndexV1,
+    fresh: Option<&'a HashSet<*const LineageSymbolRecordV1>>,
+    next: usize,
+    rows: Vec<SymbolLineageCandidateV1>,
+    error: Option<LineageResolutionErrorV1>,
 }
 
-fn intern<'a>(ranks: &mut HashMap<&'a str, u64>, key: &'a str) -> u64 {
-    let next = ranks.len() as u64;
-    *ranks.entry(key).or_insert(next)
+impl<'a> Sink<'a> {
+    fn new(
+        prior: &'a GenerationSymbolIndexV1,
+        current: &'a GenerationSymbolIndexV1,
+        fresh: Option<&'a HashSet<*const LineageSymbolRecordV1>>,
+    ) -> Self {
+        Self {
+            prior,
+            current,
+            fresh,
+            next: 0,
+            rows: Vec::new(),
+            error: None,
+        }
+    }
+
+    fn is_shared(&self, row: &Arc<LineageSymbolRecordV1>) -> bool {
+        self.fresh
+            .is_some_and(|fresh| !fresh.contains(&Arc::as_ptr(row)))
+    }
 }
 
-impl<'a> Ranks<'a> {
-    fn key(&mut self, symbol: &'a LineageSymbolRecordV1) -> Key {
-        Key {
-            identity: intern(&mut self.identity, symbol.identity.as_str()),
-            content: intern(&mut self.content, symbol.content_digest.as_str()),
-            name: intern(&mut self.name, symbol.qualified_name.as_str()),
-            kind: intern(&mut self.kind, symbol.kind.as_str()),
-            file: intern(&mut self.file, symbol.file_identity.as_str()),
+unsafe extern "C" fn read(
+    context: usize,
+    current: bool,
+    index: usize,
+    column: usize,
+    field: *mut Text,
+) -> u32 {
+    if context == 0 || field.is_null() || !field.is_aligned() {
+        return 0;
+    }
+    // SAFETY: Blood reads synchronously before delivery. The indexes retain
+    // every string for the entire call and lend no mutable access to a row.
+    let sink = unsafe { &mut *(context as *mut Sink<'_>) };
+    match catch_unwind(AssertUnwindSafe(|| {
+        let generation = if current { sink.current } else { sink.prior };
+        let Some(row) = generation.symbols.get(index) else {
+            return 0;
+        };
+        let text = match column {
+            0 => row.identity.as_str(),
+            1 => row.content_digest.as_str(),
+            2 => row.qualified_name.as_str(),
+            3 => row.kind.as_str(),
+            4 => row.file_identity.as_str(),
+            _ => return 0,
+        };
+        // SAFETY: Blood lends one exclusive, aligned text span for this call.
+        unsafe {
+            field.write(Text {
+                address: text.as_ptr() as usize,
+                length: text.len(),
+            });
+        }
+        if column == 0 && current && sink.is_shared(row) {
+            2
+        } else {
+            1
+        }
+    })) {
+        Ok(status) => status,
+        Err(_) => {
+            sink.error = Some(contract("lineage input provider panicked"));
+            0
         }
     }
 }
@@ -68,35 +114,21 @@ impl<'a> Ranks<'a> {
 pub(super) fn resolve(
     prior: &GenerationSymbolIndexV1,
     current: &GenerationSymbolIndexV1,
-    shared: &[u8],
+    fresh: Option<&HashSet<*const LineageSymbolRecordV1>>,
 ) -> Result<Vec<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-    let (prior_keys, current_keys) = {
-        let mut ranks = Ranks::default();
-        let before = prior
-            .symbols
-            .iter()
-            .map(|row| ranks.key(row))
-            .collect::<Vec<_>>();
-        let after = current
-            .symbols
-            .iter()
-            .map(|row| ranks.key(row))
-            .collect::<Vec<_>>();
-        (before, after)
-    };
-    let mut sink = Sink::new(prior, current, shared);
-    // SAFETY: Blood borrows both key arrays and the shared mask synchronously.
-    // Each callback has exclusive access to the sink until it returns.
+    if prior.generation_id == current.generation_id {
+        return Err(LineageResolutionErrorV1::SameGeneration);
+    }
+    let mut sink = Sink::new(prior, current, fresh);
+    // SAFETY: Blood serializes reads and deliveries and retains no pointers.
     let (status, trap) = unsafe {
         let status = td_resolve_lineage(
-            prior_keys.as_ptr(),
-            prior_keys.len(),
-            current_keys.as_ptr(),
-            current_keys.len(),
-            shared.as_ptr(),
-            shared.len(),
+            prior.symbols.len(),
+            current.symbols.len(),
+            fresh.is_some(),
             std::ptr::from_mut(&mut sink) as usize,
-            receive,
+            read,
+            decode::receive,
         );
         (status, blood_last_trap_code())
     };

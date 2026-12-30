@@ -162,46 +162,63 @@ priv fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 needs { std.Unsafe, Lex
     }
 }
 
-// The lane is consumed. After a spelling has been interned its ending
-// offset is dead, so the same allocation becomes the ordinal translation.
-@export("td_merge_words")
-pub fn merge_words(mut shared: Lexicon, text: [u8], mut ends: [u32]) -> u32 {
-    provide { std.Unsafe, LexicalMemory } {
-        let start = 0u64
-        for i in 0..ends.len() {
-            let end = ends[i].to_u64()
-            if end < start || end > text.len() { return 0 }
-            let id = intern_word(mut shared, text[start..end])
-            if id == std.u32.MAX { return 2 }
-            ends[i] = id
-            start = end
+// Numbers each spelling of a lane in the shared vocabulary, in lane order.
+priv fn merge_words(mut shared: Lexicon, lane: Lexicon) -> Option<Vec<u32>>
+needs { std.Unsafe, LexicalMemory }
+{
+    let numbers = Vec.new<u32>()
+    if lane.count == 0 { return .Some(numbers) }
+    let text = std.ffi.Ptr.from_raw<u8>(lane.text)
+    let ends = std.ffi.Ptr.from_raw<u32>(lane.ends)
+    let word = Vec.new<u8>()
+    let at = 0u64
+    for i in 0..lane.count {
+        let end = ends.read_at(i).to_u64()
+        word.clear()
+        while at < end {
+            word.push(text.read_at(at))
+            at += 1
         }
-        if start == text.len() { 1 } else { 0 }
+        let id = intern_word(mut shared, word)
+        if id == std.u32.MAX { return .None }
+        numbers.push(id)
+    }
+    .Some(numbers)
+}
+
+test "lane merge respects shared spelling order" {
+    provide { std.Unsafe, LexicalMemory } {
+        let shared = empty_lexicon()
+        assert intern_word(mut shared, [98u8]) == 0
+        let lane = empty_lexicon()
+        for word in ["aa", "b", "", "a"] { let _ = intern_word(mut lane, std.bytes.of_str(word)) }
+        let merged = merge_words(mut shared, lane)
+        assert merged is .Some(_)
+        let .Some(numbers) = merged else { return }
+        assert numbers.len() == 4 && shared.count == 4
+        assert numbers[0] == 1 && numbers[1] == 0 && numbers[2] == 2 && numbers[3] == 3
+        assert lookup_word(shared, [97u8, 97], word_hash([97u8, 97])) == .Some(1u32)
+        let none = merge_words(mut shared, empty_lexicon())
+        assert none is .Some(_) && shared.count == 4
+        release_lexicon(mut lane)
+        release_lexicon(mut shared)
     }
 }
 
-test "lane merge reuses offsets and respects shared spelling order" {
-    provide { std.Unsafe, LexicalMemory } {
-        let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
-        assert intern_word(mut lex, [98u8]) == 0
-        let ends = [2u32, 3, 4]
-        assert merge_words(mut lex, [97u8, 97, 98, 97], mut ends) == 1
-        assert ends[0] == 1 && ends[1] == 0 && ends[2] == 2 && lex.count == 3
-        let malformed = [2u32, 1]
-        assert merge_words(mut lex, [97u8, 97], mut malformed) == 0
-        assert lex.count == 3
-        drop_lexicon(mut lex)
-    }
+priv fn empty_lexicon() -> Lexicon {
+    Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
+}
+
+priv fn release_lexicon(mut lex: Lexicon) needs { LexicalMemory } {
+    LexicalMemory.release(lex.text)
+    LexicalMemory.release(lex.ends)
+    LexicalMemory.release(lex.index)
+    lex = empty_lexicon()
 }
 
 @export("td_drop_lexicon")
 pub fn drop_lexicon(mut lex: Lexicon) {
-    provide { LexicalMemory } {
-        LexicalMemory.release(lex.text)
-        LexicalMemory.release(lex.ends)
-        LexicalMemory.release(lex.index)
-    }
-    lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
+    provide { LexicalMemory } { release_lexicon(mut lex) }
 }
 
 // Compare against the concatenated phrase without constructing a temporary
@@ -260,6 +277,15 @@ pub fn mark_vocabulary(text: [u8], offsets: [u32], phrase: [u8], ends: [u64], fi
         start = end
     }
     if start == text.len() { 1 } else { 0 }
+}
+
+test "a filter looks at the first eight parts only" {
+    let ends = [1u64, 2, 3, 4, 5, 6, 7, 8, 9]
+    let eight = std.bytes.of_str("abcdefgh")
+    let phrase = std.bytes.of_str("abcdefghz")
+    assert name_mark(eight, phrase, ends, true).parts == 255
+    assert name_mark(eight, eight, ends[0..8], true).parts == 255
+    assert name_mark(std.bytes.of_str("bcdefghz"), phrase, ends, true).parts == 254
 }
 
 test "vocabulary growth never publishes a prefix of a refused name" {

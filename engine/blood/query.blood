@@ -147,7 +147,7 @@ pub struct Availability {
 }
 
 @export("td_select")
-pub fn select(code: u32, files: Availability, host: SelectionHost) -> u32 {
+pub fn select(code: u32, files: Availability, host: SelectionHost, slots: [u64], anchors: [Anchor]) -> u32 {
     let limit = host.limit
     let .Some(op) = operation(code) else { return 0 }
     if limit == 0 || limit > 200 { return 0 }
@@ -156,7 +156,7 @@ pub fn select(code: u32, files: Availability, host: SelectionHost) -> u32 {
         provide { SelectionCalls } {
             let answer = execute_query(op, files.indexed && files.source && files.target, files.limited, { step, first, second, mut reply =>
                 let output = [0u64; 2]
-                let status = selection_step(host, step, first, second, mut output, mut storage)
+                let status = selection_step(host, slots, anchors, step, first, second, mut output, mut storage)
                 reply[0] = output[0]
                 reply[1] = output[1]
                 status

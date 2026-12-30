@@ -89,25 +89,20 @@ impl GenerationChunkManifestV1 {
     ) -> Result<Self, CodeIndexProductionErrorV1> {
         checkpoint(control)?;
         validate_generation(&generation_id).map_err(Increment)?;
-        validate_files(files).map_err(Increment)?;
 
         let mut charge = |bytes| resize(base.saturating_add(bytes));
-        if let Some(repeat) = native::first_repeated_file(files, &mut charge, control)? {
-            return Err(Increment(ChunkIncrementErrorV1::DuplicateFileOccurrence(
-                files[repeat].document.file_occurrence_id.clone(),
-            )));
-        }
-        let capacity = files.iter().map(|file| file.chunks.len()).sum();
         let mut repeated = Ok(None);
         let chunks = crate::parallelism::install(|| {
+            validate_files(files).map_err(Increment)?;
+            let layout = native::prepare_manifest(files, &mut charge, control)?;
             Records::seal(
-                capacity,
+                layout.capacity,
                 files.iter().flat_map(|file| file.chunks.iter().cloned()),
-                |rows| repeated = native::order_chunks(rows, &mut charge, control),
+                |rows| repeated = native::order_chunks(layout, rows, &mut charge, control),
             )
+            .map_err(|error| Increment(ChunkIncrementErrorV1::Table(error.to_string())))
         })
-        .map_err(|error| Increment(error.into()))?
-        .map_err(|error| Increment(ChunkIncrementErrorV1::Table(error.to_string())))?;
+        .map_err(|error| Increment(error.into()))??;
         if let Some(position) = repeated? {
             return Err(Increment(ChunkIncrementErrorV1::DuplicateChunk(
                 chunks[position].id.clone(),
@@ -146,24 +141,15 @@ fn validate_generation(generation_id: &CodeGenerationId) -> Result<(), ChunkIncr
 }
 
 fn validate_files(files: &[&CodeFileChunksV1]) -> Result<(), ChunkIncrementErrorV1> {
-    // Per-file validation is independent work and dominates a corpus-sized
-    // aggregate, so it fans out over the indexing pool instead of running as
-    // one serial loop; the first failure in file order is still the one
-    // reported. Each file holds one background CPU unit for its whole
-    // validation. The ordered chunk sweep stays on that caller, so it does not
-    // take the process budget lock once per chunk or join the FIFO as its own
-    // waiters.
-    let validated = crate::parallelism::install(|| {
-        files
-            .par_iter()
-            .map(|file| {
-                crate::parallelism::with_background_cpu_permit(|| {
-                    file.validate().map_err(map_chunking_error)
-                })
-            })
-            .collect::<Vec<_>>()
-    })?;
-    validated.into_iter().collect::<Result<(), _>>()
+    // Each validation holds one CPU permit. Keep the first failure in file
+    // order without collecting a second table of results for the corpus.
+    let failure = files.par_iter().find_map_first(|file| {
+        crate::parallelism::with_background_cpu_permit(|| file.validate().err())
+    });
+    match failure {
+        Some(error) => Err(map_chunking_error(error)),
+        None => Ok(()),
+    }
 }
 
 /// Compare a prior and current generation's canonical chunks.
@@ -204,49 +190,27 @@ fn plan_increment(
     current: &GenerationChunkManifestV1,
     sharing: Option<(&ManifestDigest, u64)>,
 ) -> Result<ChangedCodeChunkSetV1, ChunkIncrementErrorV1> {
-    let lineage = match prior {
-        None => native::Lineage::Initial,
-        Some(prior) if prior.generation_id == current.generation_id => {
-            native::Lineage::SameGeneration
-        }
-        Some(_) => native::Lineage::Successor,
-    };
-    let prior_chunks = prior.map_or(&[][..], GenerationChunkManifestV1::chunks);
-    let shared_files = sharing.map_or(0, |(_, files)| files);
-    let plan = native::plan(lineage, prior_chunks.len(), shared_files)?;
-    if plan == native::Plan::Stale {
-        return Err(ChunkIncrementErrorV1::SameGeneration);
-    }
-    let shared = plan == native::Plan::Shared;
-    let mut rows = native::Partition {
-        prior: prior_chunks,
-        current: current.chunks(),
-        added_or_changed: Vec::new(),
-        deleted: Vec::new(),
-        reused_pairs: Vec::new(),
-    };
-    let reused = native::partition(shared, &mut rows)?;
-    let native::Partition {
+    let native::Increment {
         added_or_changed,
         deleted,
-        reused_pairs,
-        ..
-    } = rows;
-    let sealed = if shared {
-        let (Some(parent), Some((digest, shared_files))) = (prior, sharing) else {
-            return Err(ChunkIncrementErrorV1::Table(
-                "shared partition has no published parent".to_owned(),
-            ));
-        };
-        ChangedCodeChunkSetV1::seal_arc_shared_reused_partition(
-            digest,
-            &parent.generation_id,
-            &current.generation_id,
-            reused,
-            shared_files,
-        )
-    } else {
-        ChangedCodeChunkSetV1::seal_reused_partition(&reused_pairs)
+        reuse,
+    } = native::partition(prior, current, sharing.map_or(0, |(_, files)| files))?;
+    let sealed = match reuse {
+        native::Reuse::Listed(pairs) => ChangedCodeChunkSetV1::seal_reused_partition(&pairs),
+        native::Reuse::Shared(reused) => {
+            let (Some(parent), Some((digest, shared_files))) = (prior, sharing) else {
+                return Err(ChunkIncrementErrorV1::Table(
+                    "shared partition has no published parent".to_owned(),
+                ));
+            };
+            ChangedCodeChunkSetV1::seal_arc_shared_reused_partition(
+                digest,
+                &parent.generation_id,
+                &current.generation_id,
+                reused,
+                shared_files,
+            )
+        }
     };
     let (reused_count, reused_digest) = sealed.map_err(|error| {
         ChunkIncrementErrorV1::NonCanonical(crate::noncanonical::noncanonical_from_domain(error))
@@ -291,7 +255,10 @@ mod tests {
         atomic::{AtomicBool, Ordering},
     };
 
-    use super::{ChunkIncrementErrorV1, GenerationChunkManifestV1, plan_chunk_increment};
+    use super::{
+        ChunkIncrementErrorV1, GenerationChunkManifestV1, plan_chunk_increment,
+        plan_shared_increment,
+    };
     use crate::chunks::{
         CodeFileChunksV1, CodeSearchDocumentV1, CodeSearchEligibilityV1, content_digest,
     };
@@ -399,6 +366,80 @@ mod tests {
     }
 
     #[test]
+    fn only_published_sharing_seals_reuse_against_the_parent() {
+        let generation = id::<CodeGenerationId>("generation.before");
+        let file = chunk_file(&generation, "file.carried", ["chunk.v1.a", "chunk.v1.b"]);
+        let prior = GenerationChunkManifestV1::new(generation, vec![file.clone()]).unwrap();
+        let current =
+            GenerationChunkManifestV1::new(id::<CodeGenerationId>("generation.after"), vec![file])
+                .unwrap();
+        let initial = plan_chunk_increment(None, &prior).unwrap();
+        let parent = Some((&prior, &initial.manifest_digest));
+        let listed = plan_chunk_increment(Some(&prior), &current).unwrap();
+        assert_eq!(plan_shared_increment(parent, 0, &current).unwrap(), listed);
+        let shared = plan_shared_increment(parent, 1, &current).unwrap();
+        assert_eq!(shared.reused_count, 2);
+        assert!(shared.added_or_changed.is_empty() && shared.deleted.is_empty());
+        assert_ne!(shared.reused_digest, listed.reused_digest);
+        let corpus = current
+            .chunks()
+            .iter()
+            .map(|chunk| (chunk.id.clone(), chunk.content_digest.clone()))
+            .collect::<Vec<_>>();
+        listed
+            .validate_reused_complement(Some(&corpus), &corpus)
+            .unwrap();
+        shared
+            .validate_reused_complement_for_restore(Some(&initial.manifest_digest), &corpus)
+            .unwrap();
+        assert!(
+            shared
+                .validate_reused_complement_for_restore(None, &corpus)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn singleton_runs_cost_no_sort_scratch_and_keep_the_same_manifest() {
+        let generation = id::<CodeGenerationId>("generation.tail");
+        let first = chunk_file(&generation, "file.first", ["chunk.v1.z", "chunk.v1.a"]);
+        let mut last = chunk_file(&generation, "file.last", ["chunk.v1.b", "chunk.v1.c"]);
+        last.chunks.truncate(1);
+        last.document.chunk_ids.truncate(1);
+        let files = [&first, &last];
+        let mut manifests = Vec::new();
+        for (workers, expected) in [
+            (1, vec![16, 0, 24, 0]),
+            (2, vec![16, 0, 16, 0, 48, 0]),
+            (3, vec![16, 0, 48, 0]),
+        ] {
+            let runtime = CodeIndexWorkerRuntimeV1::build(
+                CodeIndexWorkerSelectionV1::Exact { workers },
+                3,
+                1 << 40,
+            )
+            .unwrap();
+            let _entered = runtime.enter();
+            let mut charges = Vec::new();
+            let manifest = GenerationChunkManifestV1::from_files_charged(
+                generation.clone(),
+                &files,
+                0,
+                &UninterruptibleCodeIndexControlV1,
+                |bytes| {
+                    charges.push(bytes);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(charges, expected);
+            assert_eq!(manifest.chunks().len(), 3);
+            manifests.push(manifest);
+        }
+        assert!(manifests.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    #[test]
     fn pool_failure_remains_a_typed_parallelism_error() {
         struct ClearForce;
         impl Drop for ClearForce {
@@ -471,32 +512,35 @@ mod tests {
         let first = empty_file(&generation, "file.late.first");
         let second = empty_file(&generation, "file.late.second");
         let files = [&first, &second];
-        let mut charges = Vec::new();
+        // A duplicate is reported only after scratch was successfully released.
+        for input in [files, [&first, &first]] {
+            let mut charges = Vec::new();
 
-        let refused = GenerationChunkManifestV1::from_files_charged(
-            generation.clone(),
-            &files,
-            64,
-            &UninterruptibleCodeIndexControlV1,
-            |bytes| {
-                charges.push(bytes);
-                if bytes == 64 {
-                    Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(
-                        "late construction limit".to_owned(),
-                    ))
-                } else {
-                    Ok(())
+            let refused = GenerationChunkManifestV1::from_files_charged(
+                generation.clone(),
+                &input,
+                64,
+                &UninterruptibleCodeIndexControlV1,
+                |bytes| {
+                    charges.push(bytes);
+                    if bytes == 64 {
+                        Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(
+                            "late construction limit".to_owned(),
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .expect_err("late scratch release must refuse");
+
+            assert_eq!(charges, [64 + 16, 64]);
+            match refused {
+                CodeIndexProductionErrorV1::ResidentMemoryRefused(message) => {
+                    assert_eq!(message, "late construction limit");
                 }
-            },
-        )
-        .expect_err("late scratch release must refuse");
-
-        assert_eq!(charges, [64 + 16, 64]);
-        match refused {
-            CodeIndexProductionErrorV1::ResidentMemoryRefused(message) => {
-                assert_eq!(message, "late construction limit");
+                other => panic!("expected the original resident-memory refusal, got {other:?}"),
             }
-            other => panic!("expected the original resident-memory refusal, got {other:?}"),
         }
 
         let retried = GenerationChunkManifestV1::from_files_charged(

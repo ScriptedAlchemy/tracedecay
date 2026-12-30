@@ -1,7 +1,7 @@
 //! The synchronous boundary between a Blood graph and its sealed rows.
 //!
 //! Blood owns every table and scratch buffer. Callbacks fill lent storage
-//! with typed evidence, compare declaration names and consume a finished walk.
+//! with sealed evidence, lend declaration text and consume a finished walk.
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
@@ -37,7 +37,7 @@ unsafe extern "C" {
     ) -> u32;
     pub(super) fn td_close_graph(graph: *mut GraphState);
     pub(super) fn td_graph_query(
-        graph: *const GraphState,
+        incoming: bool,
         pairs: *const u64,
         pairs_len: usize,
         selected: *const u32,
@@ -50,7 +50,6 @@ unsafe extern "C" {
     ) -> u32;
     pub(super) fn td_walk(
         input: *const WalkInput,
-        graph: *const GraphState,
         tests: *const u64,
         tests_len: usize,
         base: u64,
@@ -69,7 +68,7 @@ unsafe extern "C" {
         context: u64,
         seeds: u64,
         describe: u64,
-        compare: u64,
+        titles: u64,
         check: u64,
         finish: u64,
     ) -> u32;
@@ -94,8 +93,8 @@ pub(super) struct GraphState {
     import_count: usize,
     pub(super) member_source: u64,
     pub(super) member_target: u64,
-    incoming: bool,
-    dependencies: bool,
+    pub(super) incoming: bool,
+    pub(super) dependencies: bool,
 }
 
 impl GraphState {
@@ -140,22 +139,28 @@ pub(super) struct WalkInput {
     pub(super) budget: usize,
     pub(super) seeds: usize,
     pub(super) argument: u64,
+    pub(super) incoming: bool,
+    pub(super) dependencies: bool,
 }
 
-/// Blood supplies the endpoints and ordinal of each edge it must order.
+/// Blood supplies the varying endpoint and its file key for this row.
 #[repr(C)]
 pub(super) struct EdgeKey {
     id: usize,
     ordinal: usize,
-    source: u64,
-    target: u64,
+    node: u64,
+    file: u64,
     start: u64,
     end: u64,
-    source_rank: u32,
-    target_rank: u32,
+    rank: u32,
     authority: u32,
     imported: bool,
-    module: bool,
+}
+
+#[repr(C)]
+pub(super) struct Spelling {
+    address: usize,
+    length: usize,
 }
 
 #[repr(C)]
@@ -349,19 +354,19 @@ pub(super) unsafe extern "C" fn describe(context: u64, rows: *mut EdgeKey, len: 
     // SAFETY: Blood lends one initialized, exclusive batch from its sort buffer.
     let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
     let index = cursor.graph.index;
-    let rank = |key| index.place(Node::from_key(key)).map_or(0, |(rank, _)| rank);
     settle(
         &mut cursor.checkpoint.error,
         "graph evidence provider panicked",
         || {
             for row in unsafe { lent_mut(rows, len) }? {
-                row.source_rank = rank(row.source);
-                row.target_rank = rank(row.target);
+                if row.file != 0 {
+                    row.rank = index
+                        .place(Node::from_key(row.file))
+                        .ok_or_else(|| native_error("missing traversal file"))?
+                        .0;
+                }
                 if row.imported {
-                    if !row.module {
-                        row.start = index.sealed.imports()[row.ordinal].span.start_byte;
-                    }
-                    row.end = row.start;
+                    row.start = index.sealed.imports()[row.ordinal].span.start_byte;
                 } else {
                     let edge = &index.sealed.edges()[row.ordinal];
                     row.start = edge.evidence_span.start_byte;
@@ -374,23 +379,42 @@ pub(super) unsafe extern "C" fn describe(context: u64, rows: *mut EdgeKey, len: 
     )
 }
 
-pub(super) unsafe extern "C" fn compare_names(context: u64, left: usize, right: usize) -> u32 {
-    // SAFETY: Blood lends back the cursor during the active walk only.
-    let index = unsafe { &*(context as *const Cursor<'_, '_>) }.graph.index;
-    let name = |id| {
-        index
-            .file_of(id)
-            .and_then(|_| index.declaration(Node::Symbol(id)))
-            .map(|(_, name, kind)| (name, kind))
-    };
-    let (Some(left), Some(right)) = (name(left), name(right)) else {
-        return 0;
-    };
-    match left.cmp(&right) {
-        std::cmp::Ordering::Less => 1,
-        std::cmp::Ordering::Equal => 2,
-        std::cmp::Ordering::Greater => 3,
-    }
+pub(super) unsafe extern "C" fn titles(
+    context: u64,
+    left: usize,
+    right: usize,
+    fields: *mut Spelling,
+    len: usize,
+) -> u32 {
+    // SAFETY: the walk exclusively lends four slots. The symbols and their
+    // strings belong to the generation borrowed until the walk returns.
+    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
+    let index = cursor.graph.index;
+    settle(
+        &mut cursor.checkpoint.error,
+        "graph name provider panicked",
+        || {
+            let fields = unsafe { lent_mut(fields, len) }?;
+            let [left_name, left_kind, right_name, right_kind] = fields else {
+                return Err(native_error("invalid traversal name storage"));
+            };
+            let spelling = |text: &str| Spelling {
+                address: text.as_ptr() as usize,
+                length: text.len(),
+            };
+            for (id, name, kind) in [
+                (left, left_name, left_kind),
+                (right, right_name, right_kind),
+            ] {
+                let (_, qualified, category) = index
+                    .declaration(Node::Symbol(id))
+                    .ok_or_else(|| native_error("missing traversal declaration"))?;
+                *name = spelling(qualified);
+                *kind = spelling(category);
+            }
+            Ok(())
+        },
+    )
 }
 
 pub(super) unsafe extern "C" fn finish(

@@ -79,6 +79,39 @@ test "each admitted file fits after every cheaper file and earlier tie" {
     }
 }
 
+// The source text shown for a checked import. An import inside a function has
+// no enclosing top-level statement. A side-effect import binds no name, so in
+// the TypeScript family its own span already covers the whole statement.
+priv const NO_STATEMENT: u32 = 0
+priv const ENCLOSING_STATEMENT: u32 = 1
+priv const OWN_STATEMENT: u32 = 2
+
+priv fn import_statement(enclosed: bool, side_effect: bool, language: str) -> u32 {
+    if enclosed { return ENCLOSING_STATEMENT }
+    if !side_effect { return NO_STATEMENT }
+    match language {
+        "typescript" | "tsx" | "javascript" | "astro" | "svelte" => OWN_STATEMENT,
+        _ => NO_STATEMENT,
+    }
+}
+
+@export("td_import_statement")
+pub fn td_import_statement(enclosed: bool, side_effect: bool, language: [u8]) -> u32 {
+    import_statement(enclosed, side_effect, std.text.from_utf8_slice(language) ?? "")
+}
+
+test "only an unenclosed side-effect import stands as its own statement" {
+    for language in ["typescript", "tsx", "javascript", "astro", "svelte", "python", "rust", ""] {
+        let script = language != "python" && language != "rust" && language != ""
+        for enclosed in [false, true] {
+            for side_effect in [false, true] {
+                let expected = if enclosed { 1u32 } else if side_effect && script { 2u32 } else { 0u32 }
+                assert import_statement(enclosed, side_effect, language) == expected
+            }
+        }
+    }
+}
+
 // File slots and symbol slots are one-based. Zero denotes absent evidence.
 // The result is the one-based file of a symbol slot, or zero when the slot or
 // its file is absent. A slot or file outside the tables is invalid evidence.

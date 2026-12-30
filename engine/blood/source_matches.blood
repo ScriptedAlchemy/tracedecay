@@ -62,8 +62,7 @@ requires start <= text.len()
     at
 }
 
-@export("td_bare_module")
-pub fn bare_module(text: [u8], name: [u8]) -> bool {
+priv fn bare_module(text: [u8], name: [u8]) -> bool {
     let at = 0u64
     while at < text.len() {
         let first = next_mention(text, name, at)

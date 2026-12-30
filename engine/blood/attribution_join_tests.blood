@@ -1,0 +1,141 @@
+namespace engine
+
+@derive(Copy)
+priv struct AttributionOrders {}
+
+// The key sequences of up to five rows over four keys from the chunk model.
+impl verify.Model<u64, u64> for AttributionOrders {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for input in 1..(ORDER_CASES + 1) { out.push(input) } }
+    }
+    fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state != 0 {
+            let keys = key_sequence(state - 1)
+            if !attribution_order_case(keys) {
+                broken.push(verify.FailureId.invariant("attribution_order", .Custom("wrong order or repeat")))
+            }
+        }
+    }
+}
+
+// A row carries its key and arrival, so a sorted table proves stability too.
+priv fn attribution_order_case(keys: [u64]) -> bool {
+    let expected = NO_REPEAT
+    let ascending = true
+    for j in 0..keys.len() {
+        if j != 0 && keys[j - 1] > keys[j] { ascending = false }
+        for i in 0..j {
+            if keys[i] == keys[j] { expected = std.num.min(expected, j) }
+        }
+    }
+    let rows = Vec.new<u64>()
+    for i in 0..keys.len() { rows.push(keys[i] * 100 + i) }
+    let swaps = 0u64
+    let .Some(found) = order_attribution(keys.len(), { i, j => key_order(keys[i], keys[j]) },
+        { i, j => swaps += 1; swap_rows(mut rows, i, j); true }) else { return false }
+    for i in 1..rows.len() {
+        if rows[i - 1] >= rows[i] { return false }
+    }
+    for i in 0..keys.len() {
+        if !rows.contains(keys[i] * 100 + i) { return false }
+    }
+    found == expected && (!ascending || swaps == 0)
+}
+
+test "attribution rows sort stably and report the earliest repeated arrival" {
+    let space = verify.spec<AttributionOrders, u64, u64>(AttributionOrders {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == ORDER_CASES + 1
+}
+
+test "a refused attribution comparison or swap stops ordering" {
+    let swaps = 0u64
+    assert order_attribution(3, { _, _ => 0 }, { _, _ => swaps += 1; true }).is_none()
+    assert order_attribution(3, { _, _ => 4 }, { _, _ => swaps += 1; true }).is_none()
+    assert swaps == 0
+    let keys = [3u64, 2, 1]
+    assert order_attribution(3, { i, j => key_order(keys[i], keys[j]) },
+        { _, _ => swaps += 1; false }).is_none()
+    assert swaps == 1
+}
+
+priv fn attribution_claim(test_id: u64, end: u64) -> AttributionClaim {
+    AttributionClaim { drift: 0, class: 0, test_id, end }
+}
+
+priv fn attribution_blank() -> AttributionVerdict {
+    AttributionVerdict { disposition: 99, subject: 99 }
+}
+
+priv fn expected_disposition(drift: u64, fault: u64, class: u64) -> u64 {
+    if drift & 1 != 0 { return 1 }
+    if drift & 2 != 0 { return 2 }
+    if drift & 4 != 0 { return 3 }
+    if fault == 2 { return 5 }
+    if fault > 2 { return 4 }
+    if class == 3 { return 6 }
+    if class == 4 { return 7 }
+    0
+}
+
+test "record drift precedes occurrence drift and occurrence drift precedes evidence class" {
+    // Rows 0 and 1 are current, 2 has other content, 3 lost its file and the
+    // last names no evidence at all.
+    let evidence = [2u8, 2, 1, 0]
+    let rows = [0u64, 1, 2, 3, std.u64.MAX]
+    for drift in 0..8 {
+        for class in 0..5 {
+            for test_row in 0..5 {
+                for covered_row in 0..5 {
+                    let claim = attribution_claim(rows[test_row], 1)
+                    claim.drift = drift
+                    claim.class = class
+                    let verdicts = [attribution_blank()]
+                    assert judge_attribution(evidence, [claim], [rows[covered_row]], mut verdicts, { => 1 })
+                    let fault = if test_row > 1 { test_row } else { covered_row }
+                    let subject = if drift == 0 && test_row <= 1 && covered_row > 1 { 1u64 } else { 0 }
+                    assert verdicts[0].disposition == expected_disposition(drift, fault, class)
+                    assert verdicts[0].subject == subject
+                }
+            }
+        }
+    }
+}
+
+test "the first covered fault stands for its claim and the next claim starts at its own rows" {
+    let evidence = [2u8, 2, 1]
+    let covered = [0u64, 2, std.u64.MAX, 1, std.u64.MAX, 2]
+    let claims = [attribution_claim(0, 4), attribution_claim(1, 4), attribution_claim(1, 6)]
+    let verdicts = [attribution_blank(); 3]
+    assert judge_attribution(evidence, claims, covered, mut verdicts, { => 1 })
+    assert verdicts[0].disposition == ATTRIBUTION_STALE_CONTENT && verdicts[0].subject == 2
+    assert verdicts[1].disposition == ATTRIBUTION_CURRENT && verdicts[1].subject == 0
+    assert verdicts[2].disposition == ATTRIBUTION_MISSING && verdicts[2].subject == 1
+}
+
+test "judgement checks for interruption inside one long claim" {
+    let covered = Vec.filled(4096, 0u64)
+    for stop in 0..5 {
+        let verdicts = [attribution_blank()]
+        let calls = 0u64
+        let judged = judge_attribution([2u8], [attribution_claim(0, 4096)], covered, mut verdicts,
+            { => calls += 1; if calls > stop { 0 } else { 1 } })
+        assert judged == (stop == 4)
+        assert calls == std.num.min(stop + 1, 4)
+    }
+}
+
+test "malformed attribution rows are refused" {
+    let verdicts = [attribution_blank()]
+    let claim = attribution_claim(0, 1)
+    assert judge_attribution([2u8], [claim], [0u64], mut verdicts, { => 1 })
+    assert !judge_attribution([3u8], [claim], [0u64], mut verdicts, { => 1 })
+    assert !judge_attribution([2u8], [claim], [1u64], mut verdicts, { => 1 })
+    assert !judge_attribution([2u8], [claim, claim], [0u64], mut verdicts, { => 1 })
+    for bad in [attribution_claim(1, 1), attribution_claim(0, 2), attribution_claim(0, 0)] {
+        assert !judge_attribution([2u8], [bad], [0u64], mut verdicts, { => 1 })
+    }
+    claim.class = 5
+    assert !judge_attribution([2u8], [claim], [0u64], mut verdicts, { => 1 })
+}

@@ -82,6 +82,8 @@ pub struct WalkInput {
     budget: u64
     seeds: u64
     argument: u64
+    incoming: bool
+    dependencies: bool
 }
 
 priv fn report_kind(code: u32) -> Option<Report> {
@@ -98,7 +100,7 @@ priv fn report_kind(code: u32) -> Option<Report> {
 
 // Routes to tests and dependency order are defined from a single declaration.
 // Only a path may stop early. Only reach can start from a shortened seed list.
-priv fn plan_walk(kind: Report, input: WalkInput, graph: GraphState) -> Option<WalkRequest> {
+priv fn plan_walk(kind: Report, input: WalkInput) -> Option<WalkRequest> {
     if input.seeds > std.i64.MAX.to_u64() / 8 { return .None }
     if (kind == .Dependencies || kind == .Tests) && input.seeds != 1 { return .None }
     .Some(WalkRequest {
@@ -106,7 +108,7 @@ priv fn plan_walk(kind: Report, input: WalkInput, graph: GraphState) -> Option<W
         budget: input.budget,
         total: if kind == .Reach || kind == .Names { input.argument } else { 0 },
         stop: if kind == .Path { input.argument } else { std.u64.MAX },
-        incoming: graph.incoming,
-        follow_imports: graph.dependencies,
+        incoming: input.incoming,
+        follow_imports: input.dependencies,
     })
 }

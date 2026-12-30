@@ -1,12 +1,19 @@
 //! Blood owns the exact spelling index, UTF-8 bytes and ordinal offsets.
-//! Rust borrows the text for Unicode case conversion and lane merging.
+//! Rust borrows the text for Unicode case conversion.
 use std::slice;
 
 use napi::Result;
 
 use super::NO_ROOM;
-use super::rows::Mark;
 use crate::{blood, native_error};
+
+/// How well a word fits a search, and which of its parts the word holds.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(super) struct Mark {
+    score: u8,
+    parts: u8,
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -23,25 +30,7 @@ struct Lexicon {
 
 unsafe extern "C" {
     fn td_find_word(lex: *mut Lexicon, word: *const u8, len: usize) -> u32;
-    fn td_word_scan(
-        buffers: u64,
-        lex: *mut Lexicon,
-        path: *const u8,
-        path_len: usize,
-        text: *const u8,
-        text_len: usize,
-        extra: *const u8,
-        extra_len: usize,
-        ends: *const usize,
-        count: usize,
-    ) -> u32;
-    fn td_merge_words(
-        shared: *mut Lexicon,
-        text: *const u8,
-        bytes: usize,
-        ends: *mut u32,
-        count: usize,
-    ) -> u32;
+    fn td_word_merge(buffers: u64, shared: *mut Lexicon) -> u32;
     fn td_drop_lexicon(lex: *mut Lexicon);
     fn td_mark_vocabulary(
         text: *const u8,
@@ -91,43 +80,16 @@ pub(super) struct Vocabulary {
     lex: Lexicon,
 }
 
-/// Owns only the consumed lane's offset buffer. Its entries now hold IDs,
-/// so it cannot be used to slice UTF-8 again.
-pub(super) struct Translation(Lexicon);
-
-impl Translation {
-    pub(super) fn numbers(&self) -> &[u32] {
-        self.0.offsets()
-    }
-}
-
 impl Vocabulary {
-    pub(super) fn merge(&mut self, mut lane: Self) -> Result<Translation> {
-        let source = &mut lane.lex;
-        if source.count != 0 {
-            // SAFETY: the consumed lane has distinct text and offset allocations.
-            // Only the shared lexicon may grow. A failed merge drops the lane
-            // without interpreting the partially rewritten offsets.
-            let status = blood::checked(unsafe {
-                td_merge_words(
-                    &mut self.lex,
-                    source.text().as_ptr(),
-                    source.bytes,
-                    source.ends as *mut u32,
-                    source.count,
-                )
-            })?;
-            match status {
-                1 => {}
-                2 => return Err(native_error("cannot grow word vocabulary")),
-                _ => return Err(native_error("invalid lane vocabulary offsets")),
-            }
+    /// Numbers the spellings of one finished reader, which Blood holds.
+    pub(super) fn merge(&mut self, buffers: u64) -> Result<()> {
+        // SAFETY: the shared lexicon is exclusively borrowed, and its reader
+        // has joined, so nothing else uses the lane behind `buffers`.
+        match blood::checked(unsafe { td_word_merge(buffers, &mut self.lex) })? {
+            1 => Ok(()),
+            2 => Err(native_error("cannot grow word vocabulary")),
+            _ => Err(native_error("words were not read")),
         }
-        Ok(Translation(Lexicon {
-            ends: std::mem::take(&mut source.ends),
-            count: source.count,
-            ..Lexicon::default()
-        }))
     }
 
     fn text(&self, number: u32) -> &str {
@@ -141,45 +103,14 @@ impl Vocabulary {
         (0..self.lex.count).map(|number| self.text(number as u32))
     }
 
-    pub(super) fn find(&mut self, word: &str) -> Result<Option<u32>> {
+    /// The number of a word, or `NO_ROOM` for one that no file holds.
+    pub(super) fn find(&mut self, word: &str) -> Result<u32> {
         // SAFETY: the lexicon is exclusively borrowed and the input stays live.
         let id = blood::checked(unsafe { td_find_word(&mut self.lex, word.as_ptr(), word.len()) })?;
-        match id {
-            NO_ROOM => Ok(None),
-            id if (id as usize) < self.lex.count => Ok(Some(id)),
-            _ => Err(native_error("invalid vocabulary lookup")),
+        if id != NO_ROOM && id as usize >= self.lex.count {
+            return Err(native_error("invalid vocabulary lookup"));
         }
-    }
-
-    pub(super) fn scan(&mut self, buffers: u64, path: &str, source: &str) -> Result<()> {
-        let mut extra = String::new();
-        let mut ends = Vec::new();
-        super::whole_modules(path, source, &mut extra, &mut ends)?;
-        if super::is_generated(source)? {
-            extra.push_str(super::HEADER);
-            ends.push(extra.len());
-        }
-        // SAFETY: all slices are live for the scan. This reader exclusively
-        // owns the lane handle and lexicon until its read callback returns.
-        let status = blood::checked(unsafe {
-            td_word_scan(
-                buffers,
-                &mut self.lex,
-                path.as_ptr(),
-                path.len(),
-                source.as_ptr(),
-                source.len(),
-                extra.as_ptr(),
-                extra.len(),
-                ends.as_ptr(),
-                ends.len(),
-            )
-        })?;
-        match status {
-            1 => Ok(()),
-            2 => Err(native_error("cannot grow word vocabulary")),
-            _ => Err(native_error("cannot keep the words of a file")),
-        }
+        Ok(id)
     }
 
     pub(super) fn bytes(&self) -> usize {

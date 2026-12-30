@@ -5,6 +5,7 @@ namespace engine
 // partition. An unreadable observation refuses before any row moves.
 
 extern service ChunkOrder {
+    @indirect priv fn chunks(callback: u64, context: u64, file: u64) -> u64;
     @indirect priv fn swap(callback: u64, context: u64, a: u64, b: u64) -> u32;
 }
 
@@ -211,6 +212,51 @@ priv fn plan_rows(lineage: u32, before: u64, shared_files: u64) -> IncrementPlan
     if lineage == SUCCESSOR && shared_files > 0 { .Shared } else { .Listed }
 }
 
+@repr(C) @derive(Copy)
+pub struct ChunkManifestLayout {
+    capacity: u64
+    file_bytes: u64
+    width: u64
+    run_bytes: u64
+    merge_bytes: u64
+}
+
+// Each active run owns one ordinal per row. A singleton has no permutation.
+// A multi-run merge alternates between two whole tables after all runs join.
+priv fn manifest_layout(files: u64, workers: u64, chunks: u64 -> u64) -> Option<ChunkManifestLayout> {
+    let word = std.mem.size_of<u64>()
+    if workers == 0 || files > std.u64.MAX / word { return .None }
+    let count = 0u64
+    for file in 0..files {
+        let rows = chunks(file)
+        if rows > std.u64.MAX / (2 * word) - count { return .None }
+        count += rows
+    }
+    let width = if count == 0 { 1u64 } else { 1 + (count - 1) / workers }
+    let run_rows = if width == 1 { 0u64 } else if count % width == 1 { count - 1 } else { count }
+    .Some(ChunkManifestLayout {
+        capacity: count,
+        file_bytes: if files < 2 { 0 } else { files * word },
+        width,
+        run_bytes: run_rows * word,
+        merge_bytes: if width < count { count * (2 * word) } else { 0 },
+    })
+}
+
+@export("td_plan_chunk_manifest")
+pub fn plan_chunk_manifest(files: u64, workers: u64, context: u64, chunks: u64,
+                           mut layout: ChunkManifestLayout) -> u32 {
+    if files != 0 && chunks == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { ChunkOrder } {
+            let .Some(plan) = manifest_layout(files, workers, { file => ChunkOrder.chunks(chunks, context, file) })
+                else { return 0 }
+            layout = plan
+            1
+        }
+    }
+}
+
 @export("td_first_repeated_file")
 pub fn repeated_file(count: u64, context: u64, compare: u64, mut found: [u64]) -> u32 {
     if found.len() != 1 || (count >= 2 && compare == 0) { return 0 }
@@ -250,13 +296,32 @@ pub fn merge_chunk_runs(count: u64, width: u64, context: u64, compare: u64, swap
     }
 }
 
-// 0 refused, 1 listed, 2 shared, 3 stale.
+// Choose the reuse evidence before emitting any rows. The provider cannot
+// request a shared merge for an initial or stale generation.
 @export("td_plan_increment")
-pub fn plan_increment(lineage: u32, before: u64, shared_files: u64) -> u32 {
-    match plan_rows(lineage, before, shared_files) {
-        .Refused => 0,
-        .Listed => 1,
-        .Shared => 2,
-        .Stale => 3,
+pub fn plan_increment(parent: bool, same_generation: bool, before: u64, after: u64,
+                      shared_files: u64, context: u64, compare: u64, writer: u64,
+                      mut reused: [u64]) -> u32 {
+    if reused.len() != 1 || (!parent && same_generation) { return 0 }
+    let lineage = if !parent { INITIAL } else if same_generation { SAME_GENERATION } else { SUCCESSOR }
+    let plan = plan_rows(lineage, before, shared_files)
+    if plan == .Stale { return 3 }
+    if plan == .Refused || compare == 0 || writer == 0 { return 0 }
+    if before == std.u64.MAX || after == std.u64.MAX { return 0 }
+    let count = provide { std.Unsafe } {
+        provide { ChunkProvider } {
+            merge_chunks(before, after, plan == .Shared,
+                { i, j => ChunkProvider.compare(compare, context, i, j) },
+                { kind, i, j => ChunkProvider.write_row(writer, context, kind, i, j) == 1 })
+        }
     }
+    if count == std.u64.MAX { return 0 }
+    reused[0] = count
+    if plan == .Shared { 2 } else { 1 }
+}
+
+test "chunk manifest sizing rejects unreadable files and oversized tables" {
+    assert manifest_layout(1, 0, { _ => 1 }).is_none()
+    assert manifest_layout(1, 1, { _ => std.u64.MAX }).is_none()
+    assert manifest_layout(2, 2, { _ => std.u64.MAX / 16 }).is_none()
 }

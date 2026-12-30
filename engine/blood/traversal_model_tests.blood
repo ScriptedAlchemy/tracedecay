@@ -41,10 +41,6 @@ priv fn packed_edge(state: u64, edge: u64, incoming: bool) -> u64 {
     imported * 32 + site * 16 + authority * 8 + rank * 4 + offset * 2 + name
 }
 
-priv fn sample_rank(node: u64, anchors: [Anchor]) -> u32 {
-    if file_key(node, anchors) == 1 { 1 } else { 0 }
-}
-
 priv fn correct_edge_order(state: u64, incoming: bool) -> bool {
     // Symbols 0 and 1 vary. Symbol 2 and its file are the shared endpoint.
     let anchors = [empty_anchor(); 3]
@@ -76,14 +72,13 @@ priv fn correct_edge_order(state: u64, incoming: bool) -> bool {
     let first = if packed_edge(state, owners[0], incoming) <= packed_edge(state, owners[1], incoming) { 0u64 } else { 1u64 }
     for flipped in 0..2 {
         let ids = [flipped, 1 - flipped]
-        let status = order_row(mut ids, pairs, selected, imports, anchors,
+        let status = order_row(mut ids, incoming, pairs, selected, imports, anchors,
             { mut rows =>
                 for i in 0..rows.len() {
                     let edge = rows[i].ordinal
                     rows[i].start = edge_bit(state, edge, 2)
                     rows[i].end = rows[i].start
-                    rows[i].source_rank = sample_rank(rows[i].source, anchors)
-                    rows[i].target_rank = sample_rank(rows[i].target, anchors)
+                    rows[i].rank = if rows[i].file == 1 { 1 } else { 0 }
                     if !rows[i].imported { rows[i].authority = edge_bit(state, edge, 5).to_u32() }
                 }
                 1
@@ -118,6 +113,53 @@ test "places order missing anchors, ranks and then file ordinals" {
     assert compare_declaration(2, 3, anchors) == 3
 }
 
+test "module evidence uses the statement offset and a binding uses its own offset" {
+    let anchors = [empty_anchor(); 1]
+    anchors[0].file_slot = 2
+    let pairs = Vec.new<u64>()
+    let selected = Vec.new<u32>()
+    let imports = [
+        ImportLink { source: 1, target: 0, ordinal: 0, start: 0, forwards: false, named: true },
+        ImportLink { source: 1, target: 3, ordinal: 0, start: 4, forwards: false, named: true },
+        ImportLink { source: 1, target: 0, ordinal: 1, start: 0, forwards: false, named: true },
+    ]
+    let ids = [0u64, 2, 1]
+    assert order_row(mut ids, false, pairs, selected, imports, anchors,
+        { mut rows =>
+            for i in 0..rows.len() {
+                rows[i].start = if rows[i].ordinal == 0 { 9 } else { 6 }
+            }
+            1
+        }, { _, _ => 0 }, { => 1 }) == 1
+    assert ids[0] == 1 && ids[1] == 2 && ids[2] == 0
+}
+
+test "declaration names precede kinds and compare as unsigned UTF-8" {
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            let address = IndexMemory.zeroed(1, 4)
+            assert address != 0
+            let bytes = std.ffi.MutPtr.from_raw<u8>(address)
+            bytes.write_at(0, 97u8)
+            bytes.write_at(1, 98u8)
+            bytes.write_at(2, 195u8)
+            bytes.write_at(3, 169u8)
+            let a = ReportText { address, length: 1 }
+            let ab = ReportText { address, length: 2 }
+            let accent = ReportText { address: address + 2, length: 2 }
+            let empty = ReportText { address: 0, length: 0 }
+            assert declaration_order([a, accent, ab, a]) == 1
+            assert declaration_order([accent, a, ab, accent]) == 3
+            assert declaration_order([a, ab, a, accent]) == 1
+            assert declaration_order([a, a, a, empty]) == 3
+            assert declaration_order([ab, empty, ab, empty]) == 2
+            assert declaration_order([a, empty]) == 0
+            assert declaration_order([a, ReportText { address: 0, length: 1 }, a, empty]) == 0
+            IndexMemory.release(address)
+        }
+    }
+}
+
 // Stop at each provider call. A partial order must never reach the row that
 // later walks share.
 test "a refused or interrupted order leaves the shared row untouched" {
@@ -125,12 +167,12 @@ test "a refused or interrupted order leaves the shared row untouched" {
     for i in 0..3 { anchors[i].file_slot = 1 }
     let pairs = [0x300000002u64, 0x300000001]
     let imports = Vec.new<ImportLink>()
-    for failure in 0..5 {
+    for failure in 0..6 {
         let checks = 0u64
         let ids = [0u64, 1]
-        let status = order_row(mut ids, pairs, [0u32, 1], imports, anchors,
-            { mut _rows => if failure == 3 { 0 } else { 1 } },
-            { left, right => if failure == 4 { 0 } else { compare_value(left, right) } },
+        let status = order_row(mut ids, true, pairs, [0u32, 1], imports, anchors,
+            { mut _rows => if failure == 4 { 0 } else { 1 } },
+            { left, right => if failure == 5 { 0 } else { compare_value(left, right) } },
             { =>
                 checks += 1
                 if checks == failure { 0 } else { 1 }
@@ -141,7 +183,7 @@ test "a refused or interrupted order leaves the shared row untouched" {
         assert ids[1] == (if complete { 0u64 } else { 1u64 })
     }
     let broken = [0u64, 7]
-    assert order_row(mut broken, pairs, [0u32, 1], imports, anchors,
+    assert order_row(mut broken, true, pairs, [0u32, 1], imports, anchors,
         { mut _rows => 1 }, { _, _ => 2 }, { => 1 }) == 0
     assert broken[0] == 0 && broken[1] == 7
 }
@@ -152,18 +194,16 @@ priv fn closed_state() -> GraphState {
 }
 
 test "walk planning separates seed totals, path targets and single seed reports" {
-    let graph = closed_state()
-    graph.incoming = true
-    graph.dependencies = true
     for code in 0..8 {
         for seeds in 0..3 {
-            let input = WalkInput { report: code.to_u32(), depth: 2, budget: 5, seeds, argument: 7 }
+            let input = WalkInput { report: code.to_u32(), depth: 2, budget: 5, seeds, argument: 7,
+                incoming: true, dependencies: true }
             let .Some(kind) = report_kind(input.report) else {
                 assert code == 5 || code == 7
                 continue
             }
             let single = code == 3 || code == 6
-            let .Some(q) = plan_walk(kind, input, graph) else {
+            let .Some(q) = plan_walk(kind, input) else {
                 assert single && seeds != 1
                 continue
             }
@@ -173,8 +213,9 @@ test "walk planning separates seed totals, path targets and single seed reports"
             assert q.depth == 2 && q.budget == 5 && q.incoming && q.follow_imports
         }
     }
-    let oversized = WalkInput { report: 0, depth: 1, budget: 1, seeds: std.u64.MAX, argument: 0 }
-    assert plan_walk(.Edges, oversized, graph) is .None
+    let oversized = WalkInput { report: 0, depth: 1, budget: 1, seeds: std.u64.MAX, argument: 0,
+        incoming: false, dependencies: false }
+    assert plan_walk(.Edges, oversized) is .None
 }
 
 // An empty generation never reaches a host callback.

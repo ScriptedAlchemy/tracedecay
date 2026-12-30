@@ -6,7 +6,7 @@ use tree_sitter::{Tree, TreeCursor, ffi::TSTreeCursor};
 
 use super::{ParseChangedRange, ParseError, ParseInputEdit, ParsePoint};
 
-const EDIT_WORDS: usize = 9;
+pub(super) const EDIT_WORDS: usize = 9;
 const RANGE_WORDS: usize = 6;
 
 const _: () = {

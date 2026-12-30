@@ -1,5 +1,6 @@
 //! The provider lends Blood canonical file comparisons and initializes only
 //! admitted slots. Path order comes from the validated source roster.
+use std::cmp::Ordering;
 use std::{ptr, slice};
 
 use napi::Result;
@@ -29,7 +30,29 @@ struct FileAdmission {
     bytes: usize,
     readable: bool,
     identical: bool,
-    retained: u64,
+    statements: u64,
+}
+
+struct Lookup<'a> {
+    rows: &'a [PreparedFile],
+    path: &'a str,
+}
+
+/// Where Blood places `left` against `right` in canonical path order.
+pub(super) fn path_side(left: &str, right: &str) -> u32 {
+    match left.cmp(right) {
+        Ordering::Less => 1,
+        Ordering::Equal => 2,
+        Ordering::Greater => 3,
+    }
+}
+
+unsafe extern "C" fn compare(context: usize, row: usize) -> u32 {
+    // SAFETY: Blood lends the caller's stack context for this call only.
+    let lookup = unsafe { &*(context as *const Lookup<'_>) };
+    lookup.rows.get(row).map_or(0, |row| {
+        path_side(lookup.path, row.file.logical_path.as_str())
+    })
 }
 
 unsafe extern "C" {
@@ -41,6 +64,7 @@ unsafe extern "C" {
         input: *const FileAdmission,
         input_len: usize,
     ) -> u32;
+    fn td_roster_row(count: usize, context: usize, compare: usize) -> u64;
     fn td_release_roster(state: *mut Roster);
 }
 
@@ -84,7 +108,7 @@ impl Roster {
             bytes: row.bytes,
             readable: row.captured.is_some(),
             identical,
-            retained: row.retained_source_bytes(),
+            statements: size_of_val(row.statements.as_ref()) as u64,
         };
         let status =
             unsafe { td_append_file(self, self.flags(), self.capacity as usize, &input, 1) };
@@ -117,10 +141,16 @@ impl Roster {
 
     pub(crate) fn get(&self, path: &str) -> Option<&PreparedFile> {
         let rows = self.rows();
-        let id = rows
-            .binary_search_by(|row| row.file.logical_path.as_str().cmp(path))
-            .ok()?;
-        rows.get(id)
+        let lookup = Lookup { rows, path };
+        // SAFETY: the callback matches the declared ABI and lookup outlives it.
+        let row = unsafe {
+            td_roster_row(
+                rows.len(),
+                ptr::from_ref(&lookup) as usize,
+                compare as *const () as usize,
+            )
+        };
+        rows.get(usize::try_from(row).ok()?.checked_sub(1)?)
     }
 
     pub(crate) fn take_sources(&mut self) -> Vec<CodeIndexCapturedFileV1> {

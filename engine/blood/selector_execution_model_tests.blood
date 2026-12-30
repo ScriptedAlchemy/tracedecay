@@ -132,3 +132,28 @@ test "each traversal mode names one view and unknown modes are refused" {
         }
     }
 }
+
+test "member calls count anchored namesakes and list each calling source once" {
+    let storage = result_storage(2, true)
+    let anchors = [sited(1), sited(2), sited(0), sited(3)]
+    // Bound, two sites in symbol 1, another name, a hidden source, symbol 3.
+    let slots = [std.u64.MAX, 2, 2, 2, 3, 4]
+    let writes = Vec.new<u64>()
+    trace_members(slots, anchors, mut storage, { question, a, _b, mut words =>
+        if question == ASK_MEMBER_SITE {
+            words[0] = 10
+            words[1] = 12
+            return if a == 3 { 2 } else { 1 }
+        }
+        if question >= WRITE_FAILURE { writes.push(a * 100 + question.to_u64()) }
+        1
+    })?
+    // Three namesakes, then each source followed by its file.
+    assert writes == [333u64, 134, 122, 334, 222]
+    assert apply_result(mut storage, 8, 2, 2, 0, 0) == 3 && apply_result(mut storage, 8, 3, 2, 0, 0) == 2
+}
+
+priv fn trace_members(slots: [u64], anchors: [Anchor], mut storage: [u64],
+                      ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
+    member_calls(0, slots, anchors, true, mut storage, ask)?
+}
