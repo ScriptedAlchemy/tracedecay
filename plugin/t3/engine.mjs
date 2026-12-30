@@ -20,7 +20,7 @@ import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.mjs';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
 import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.mjs';
 import { seekCheckout } from './src/core/seekCheckout.mjs';
-import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
+import { drain, generationCensus, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { argumentBatches, listNames } from './src/core/checkoutListing.mjs';
 import { CheckoutExclusionsUnavailable, HostFiles, HostSources, hostReader, submoduleSources } from './src/core/hostFiles.mjs';
 import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.mjs';
@@ -33,7 +33,7 @@ import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git, worktreeList } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { openMentions } from './src/core/mentions.mjs';
-import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
+import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, sourceStamps, stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { CitedPaths } from './src/core/impact.ts';
 import { HostedEngineCodeResult, ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
@@ -1166,7 +1166,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     const previous = yield* retainedSlot(checkout);
     const retained = previous?.current;
-    if (input.citedFiles) return yield* readCited(root, input.citedFiles, previous, own, confirmSample);
+    if (input.citedFiles) return yield* readCited(root, input.citedFiles, own, confirmSample);
     if (input.worldPlaces) return yield* readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample, own);
     if (input.codeLineage) return yield* engines.temporary(root, native =>
       proveLineage(root, checkoutPath, input.codeLineage, native, confirmSample, own));
@@ -1380,23 +1380,27 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         }
         return tooLarge;
       }
-      const facts = current.outline ?? (yield* native(engine => engine.facts(code.operation !== 'search')));
-      const indexed = { ...current.indexed, coverage: factsCoverage(current.indexed.coverage, facts) };
-      const unused = code.operation === 'dead-code'
-        ? yield* unusedFunctions(root, [code.filePath], facts, indexed)
-        : undefined;
-      // An incomplete read cannot count the generation it came from.
-      const census = generationCensus(facts.notRead?.length
-        ? (yield* native(engine => engine.selectProjectCodeV1('status', 1, 1))).summary
-        : { nodes: facts.symbols.length, edges: facts.relations.length, files: facts.files.length,
-          indexedLanguages: [...new Set(facts.files.map(file => file.language))].sort(),
-          pending: facts.unresolved.length }, current.indexedAt);
-      const checked = yield* verifySnapshot;
-      if (!checked) return checkoutChanged;
-      if (unused?.ids.size) yield* excludeImplicitUses(native, facts, checked, unused);
-      Object.assign(current, census);
-      const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, indexed });
-      return projectQuery(code, report, facts, checked, unused, codeSymbol);
+      const { filePath, limit = 50 } = code;
+      const words = code.operation === 'search' ? searchTerms(code.text) : undefined;
+      const tiers = words && snapshot.files.map(({ path }) => ({ path, tier: snapshot.tier(path) })).filter(row => row.tier);
+      const once = code.operation === 'dead-code'
+        ? yield* spelledOnce(root, [filePath], (yield* native(engine => engine.unusedCandidates(filePath))).names) : undefined;
+      const readPage = frame => native(engine => {
+        const shown = { identity: standalone, frame };
+        return words ? engine.search(words.terms, limit, tiers, shown) : once ? engine.unused(filePath, once, limit, shown) :
+          engine.dependencies(filePath, code.direction, limit, shown);
+      });
+      const page = yield* readPage();
+      if (!(yield* verifySnapshot)) return checkoutChanged;
+      if (!page.rows) return missingFile;
+      Object.assign(current, generationCensus(page.summary, current.indexedAt));
+      const report = projectReport(checkoutPath, code.operation, languages, snapshot,
+        { ...current, indexed: { ...current.indexed, coverage: factsCoverage(current.indexed.coverage, page) } });
+      report.coverage.limitations.push(...pageNotes(code.operation, page, words));
+      const answer = withRows(report, page.rows);
+      if (Buffer.byteLength(JSON.stringify(answer)) <= resultBytes) return answer;
+      const { rows } = yield* readPage({ bytes: resultBytes, host: hostBytes(report, page.rows) });
+      return rows ? withRows(report, rows) : invalidInput;
     }
     const impact = yield* native(engine => engine.impact(input.path, input.symbol));
     if (!impact.sourceDigest) return { state: 'unindexed' };
@@ -1418,7 +1422,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   // A citation is judged by the bytes of its file. Finding the callers and tests of each one, as impact does,
   // samples and indexes the checkout once per file. The files that count are the same: listed by Git, in this
   // checkout, readable, and accepted by the engine. A large file is not parsed to find out whether it gives up on it.
-  const readCited = Effect.fn('TraceDecay.readCitedFiles')(function* (root, cited, previous, own, confirmSample) {
+  const readCited = Effect.fn('TraceDecay.readCitedFiles')(function* (root, cited, own, confirmSample) {
     const head = yield* readHead(root);
     const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
       '--exclude-standard', '-z', '--', ...new Set(cited.flatMap(path => [path, ...manifestsAbove(path)]))]);
@@ -1433,12 +1437,11 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return file ? [{ ...file, manifest: read.get(manifests.get(path))?.success?.sha }] : [];
     });
     const [large, small] = [files.filter(file => file.size > citedParseBytes), files.filter(file => file.size <= citedParseBytes)];
-    const parse = engine => engine.outline(small.map(({ path, source }) => ({ path, source })));
-    const parsed = !small.length ? [] : (yield* previous ? engines.runNative(previous, parse) :
-      engines.temporary(root, native => native(parse))).files.map(file => file.path);
+    const unread = !small.length ? [] : (yield* engines.temporary(root, native => native(engine =>
+      engine.outline(small.map(({ path, source }) => ({ path, source })))))).coverage.notRead.map(file => file.path);
     if (!(yield* confirmSample(head, [...read.values()].map(result => result.success).filter(Boolean)))) return checkoutChanged;
     return { state: 'cited-files', worktree: digest(root),
-      files: [...large, ...small.filter(file => parsed.includes(file.path))]
+      files: [...large, ...small.filter(file => !unread.includes(file.path))]
         .map(({ path, sha, manifest }) => ({ path, digest: sha, ...(manifest && { manifest }) })) };
   });
 
@@ -2113,10 +2116,6 @@ function unavailableGraph(query, failure, filesListed = 0, noCode = false) {
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
 }
 
-function generationCensus({ nodes, edges, files, indexedLanguages, pending }, lastUpdated) {
-  return { stats: { nodes, edges, files, lastUpdated }, indexedLanguages, pending };
-}
-
 /** A walk that ran short of time has a new question's time to read more. The engine still holds what it read before. */
 const resumed = walk => walk.rate ? { ...walk, bytes: walk.bytes + walkMs / walk.rate } : walk;
 const walkDepth = code => code.operation === 'references' ? 1 : code.depth ?? walkDepths.get(code.operation);
@@ -2648,26 +2647,6 @@ function omitUnresolved({ operation, coverage }) {
 }
 const unresolvedShown = 'Some unresolved calls were left out to make room for the relations.';
 
-// A match appears twice in an answer. So shorten what describes it before a match is left out.
-function fitMatches(result) {
-  const size = () => Buffer.byteLength(JSON.stringify(result));
-  const shorten = change => {
-    const nodes = new Map(result.nodes.map(node => [node.id, change(node)]));
-    result.nodes = [...nodes.values()];
-    result.matches = result.matches.map(match => ({ ...match, symbol: nodes.get(match.symbol.id) }));
-  };
-  // A pair of surrogates is one character, so the cut leaves both out.
-  const sign = length => node => ({ ...node, signature: node.signature?.length > length ?
-    node.signature.slice(0, length).replace(/[\ud800-\udbff]$/, '') + '…' : node.signature });
-  const steps = [sign(160), sign(80), ({ identity: _, ...node }) => node, sign(40), node => ({ ...node, signature: null })];
-  let bytes = size();
-  while (bytes > resultBytes && steps.length) {
-    shorten(steps.shift());
-    bytes = size();
-  }
-  return bytes;
-}
-
 // Give up the least useful bytes first, so relations are the last thing cut.
 function fitAnswer(result) {
   if (!result.nodes) return result;
@@ -2880,7 +2859,14 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
     row.name.length <= unusedNameLength && /^[a-zA-Z_]\w*$/.test(row.name) && !/^(main|init|__.*__|test_.*)$/.test(row.name))
     .sort((a, b) => a.startByte - b.startByte);
   const batch = candidates.slice(0, unusedBatchSize);
-  const counts = new Map(batch.map(row => [row.name, 0]));
+  const once = new Set(yield* spelledOnce(root, paths, batch.map(row => row.name)));
+  return { ids: new Set(batch.filter(row => once.has(row.name)).map(row => row.id)),
+    limited: eligible.size < paths.length || candidates.length > batch.length };
+});
+
+/** Of these names, the ones that all Git-visible text spells once as a whole word. */
+const spelledOnce = Effect.fn('TraceDecay.spelledOnce')(function* (root, paths, names) {
+  const counts = new Map(names.map(name => [name, 0]));
   if (counts.size) {
     const count = (options, paths = []) => git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
       '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--', ...paths], { patterns: [...counts.keys()] }).pipe(
@@ -2893,151 +2879,37 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
       yield* Effect.forEach(argumentBatches(others), batch => count(untracked, batch), { discard: true });
     } else yield* count(untracked);
   }
-  return { ids: new Set(batch.filter(row => counts.get(row.name) === 1).map(row => row.id)),
-    limited: eligible.size < paths.length || candidates.length > batch.length };
+  return names.filter(name => counts.get(name) === 1);
 });
 
-// File-wide reads that rank or list declarations. They never follow edges.
-function projectQuery(query, report, facts, snapshot, unused, renderSymbol) {
-  const { operation } = query;
-  const { limitations } = report.coverage;
-  const indexed = sourceEvidence(facts.files, snapshot);
-  if (query.filePath && !indexed.has(query.filePath)) return missingFile;
-  if (!indexed.size) return missingFile;
-  if (unused?.withheld)
-    limitations.push('No hints were evaluated because complete extraction of the sample could not be verified.');
-  const symbols = new Map(facts.symbols.filter(row => indexed.has(row.path)).map(row => [row.id, row]));
-  const declarations = [...symbols.values()].filter(row =>
-    !['file', 'use', 'annotation_usage', 'include', 'decorator', 'export'].includes(row.kind))
-    .sort((a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine || a.startByte - b.startByte);
-  const display = new Map();
-  function symbol(id) {
-    if (display.has(id)) return display.get(id);
-    const row = symbols.get(id);
-    const file = indexed.get(row.path);
-    const value = renderSymbol(row, file);
-    if (value) display.set(id, value);
-    return value;
-  }
-  function addFileNode(path) {
-    const node = fileNode(path, indexed.get(path));
-    display.set(node.id, node);
-    return node.id;
-  }
-  const statements = new Map();
-  if (operation !== 'search' && facts.imports.some(row => !row.targetPath)) limitations.push(unresolvedImports);
-  if (operation === 'dependencies') {
-    for (const row of facts.imports) {
-      const { path, statementStart, statementEnd } = row;
-      if (!indexed.has(path) || statementStart === undefined || statementEnd === undefined) continue;
-      const id = 'import:' + path + ':' + statementStart;
-      if (!statements.has(id)) statements.set(id, row);
-    }
-  }
-  // Admit whole rows and their identifiers together to meet the worker's
-  // frame budget.
-  function render(limit, fileLimit) {
-    const result = { ...report, coverage: { ...report.coverage }, nodes: [], matches: [], edges: [],
-      files: [], sourceDigests: [], unresolvedReferences: [] };
-    const ids = new Set(), paths = new Set();
-    const limited = () => { result.coverage.resultLimitReached = true; };
-    function add(id) {
-      if (ids.has(id)) return true;
-      if (ids.size >= limit) return limited();
-      const node = symbol(id);
-      if (!node) return limited();
-      ids.add(id);
-      paths.add(node.path);
-      result.nodes.push(node);
-      return true;
-    }
-
-    if (operation === 'dead-code') {
-      paths.add(query.filePath);
-      if (unused.limited) limited();
-      for (const row of declarations) if (unused.ids.has(row.id)) add(row.id);
-    } else if (operation === 'search') {
-      const scoreName = nameScorer(search.terms);
-      const ranked = [];
-      for (const row of declarations) {
-        const match = scoreName(row.name.toLowerCase(), row.qualifiedName.toLowerCase());
-        if (match.score) ranked.push({ id: row.id, ...match, tier: snapshot.tier(row.path), test: Number(row.test || testPath(row.path)) });
-      }
-      ranked.sort((a, b) => b.score - a.score || b.covered - a.covered || a.tier - b.tier || a.test - b.test);
-      if (ranked.length > limit) limited();
-      for (const { id, score } of ranked.slice(0, limit)) {
-        if (add(id)) result.matches.push({ symbol: symbol(id), score, highlights: [] });
-      }
-    } else {
-      paths.add(query.filePath);
-      const related = new Set();
-      function dependency(from, to) {
-        if (from === to) return;
-        if (query.direction === 'imports' && from === query.filePath) related.add(to);
-        if (query.direction === 'imported-by' && to === query.filePath) related.add(from);
-      }
-      for (const { path, specifier, targetPath, moduleChecked } of facts.imports) {
-        if (!indexed.has(path)) continue;
-        if (targetPath) {
-          if (indexed.has(targetPath)) dependency(path, targetPath);
-          continue;
-        }
-        if (moduleChecked || !/^\.\.?\//.test(specifier)) continue;
-        const target = posix.join(posix.dirname(path), specifier);
-        const matches = [...indexed.keys()].filter(file => file === target ||
-          file.slice(0, -extname(file).length) === target || file.slice(0, -extname(file).length) === target + '/index');
-        if (matches.length === 1) dependency(path, matches[0]);
-      }
-      for (const edge of facts.relations) {
-        if (!staticAuthorities.has(edge.authority) || !['calls', 'uses'].includes(edge.kind)) continue;
-        const from = symbols.get(edge.source), to = symbols.get(edge.target);
-        if (from && to) dependency(from.path, to.path);
-      }
-      if (related.size > fileLimit) limited();
-      for (const path of [...related].slice(0, fileLimit)) paths.add(path);
-      const included = path => related.has(path) && paths.has(path);
-      for (const row of declarations) if (included(row.path)) add(row.id);
-      for (const path of paths) if (included(path)) add(addFileNode(path));
-      for (const [id, row] of statements) {
-        const { path, specifier: name } = row;
-        if (!included(path)) continue;
-        if (!name || name.length > 512) { limited(); continue; }
-        const file = indexed.get(path);
-        const start = file.position(row.statementStart), end = file.position(row.statementEnd);
-        display.set(id, { id, kind: 'import', name, qualifiedName: name, path, language: file.language,
-          startLine: start.line, startColumn: start.column, endLine: end.line, endColumn: end.column,
-          signature: null, isExported: false });
-        add(id);
-      }
-    }
-    return citeFiles(result, paths, indexed);
-  }
-
-  if (operation === 'dead-code') limitations.push(unusedLimitations.join(' '));
-  if (operation === 'dependencies') limitations.push('Dependencies include resolved imports and cross-file call or use candidates.');
-  const search = operation === 'search' ? searchTerms(query.text) : undefined;
-  if (search) {
-    limitations.push(search.terms.length > 1
+/** What the reader has to say about a page of declarations. */
+function pageNotes(operation, { withheld, unresolvedImports: open }, words) {
+  const notes = [];
+  if (withheld) notes.push('No hints were evaluated because complete extraction of the sample could not be verified.');
+  if (open) notes.push(unresolvedImports);
+  if (operation === 'dead-code') notes.push(unusedLimitations.join(' '));
+  if (operation === 'dependencies') notes.push('Dependencies include resolved imports and cross-file call or use candidates.');
+  if (words) {
+    notes.push(words.terms.length > 1
       ? 'Search ranks names that join every word first, then names containing every word, then partial matches.'
       : 'Search ranks exact names, prefixes, substrings and qualified names in that order.');
-    if (search.ignored) limitations.push(`Search used ${search.terms.length} of ${search.terms.length + search.ignored} distinct words. ` +
+    if (words.ignored) notes.push(`Search used ${words.terms.length} of ${words.terms.length + words.ignored} distinct words. ` +
       'Single characters and words past the limit were ignored.');
   }
-  let limit = query.limit ?? 50;
-  // A dependency response includes the queried path. Preserve its file list
-  // when only the extra declaration rows need to shrink to fit the frame.
-  let fileLimit = Math.min(limit, 199);
-  while (limit > 0) {
-    const result = render(limit, fileLimit);
-    const size = operation === 'search' ? fitMatches(result) : Buffer.byteLength(JSON.stringify(result));
-    if (size <= resultBytes) return result;
-    if (operation === 'dependencies') {
-      const withoutNodes = size - Buffer.byteLength(JSON.stringify(result.nodes)) + 2;
-      if (withoutNodes >= resultBytes) fileLimit = Math.floor(fileLimit * resultBytes / size);
-    }
-    limit = Math.floor(limit * resultBytes / size);
-  }
-  return invalidInput;
+  return notes;
+}
+
+/** A report with the rows of the engine. Their order of keys is the report's. */
+function withRows(report, { resultLimitReached, ...rows }) {
+  return { ...report, coverage: { ...report.coverage, resultLimitReached }, ...rows };
+}
+
+/** The bytes that a report adds to the JSON of these rows. */
+function hostBytes(report, rows) {
+  const { resultLimitReached: _, ...coverage } = report.coverage, rest = { ...report, coverage };
+  for (const key of Object.keys(rows)) delete rest[key];
+  // Two objects become one, so a pair of braces turns into a comma.
+  return Buffer.byteLength(JSON.stringify(rest)) - 1;
 }
 
 if (import.meta.main) await serve();

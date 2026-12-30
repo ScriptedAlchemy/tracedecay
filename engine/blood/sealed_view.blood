@@ -15,6 +15,8 @@ priv struct SealedIndex {
     // and never prove that a test reaches a declaration.
     tests: Vec<u64>
     limited: bool
+    // Nothing is resolved in an outline, so it has declarations only.
+    outline: bool = false
     // The first record of each indexed language, in byte order of the names.
     languages: Vec<u32>
     // The whole statement around each import. One inside a function has none.
@@ -43,6 +45,7 @@ priv struct SealedView {
     references: [OpenReference]
     tests: [u64]
     limited: bool
+    outline: bool = false
     languages: [u32]
     statements: [Option<ModuleSpan>]
 }
@@ -52,7 +55,7 @@ priv fn sealed_view(generation: StoredGeneration, index: SealedIndex) -> SealedV
         records: generation.files.view_linear(), symbols: generation.symbols, edges: generation.edges,
         imports: generation.imports, files: index.files, places: index.places, anchors: index.anchors,
         declarations: index.declarations, references: index.references, tests: index.tests, limited: index.limited,
-        languages: index.languages, statements: index.statements,
+        outline: index.outline, languages: index.languages, statements: index.statements,
     }
 }
 

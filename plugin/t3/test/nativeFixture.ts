@@ -8,7 +8,9 @@ type Impact = Extract<typeof Analysis.Type, { state: 'ready' }>;
 
 export interface NativeEngine {
   index(files: Sample[], headCommit?: string): Promise<IndexReceipt>;
-  outline(files: Sample[], headCommit?: string): Promise<{ files: unknown[]; symbols: unknown[]; coverage: object; partialPaths: string[] }>;
+  outline(files: Sample[], retained?: { path: string; digest: string }[], headCommit?: string): Promise<{
+    summary: { nodes: number; edges: number; files: number; pending: number; indexedLanguages: string[] }; coverage: object; partialPaths: string[];
+  }>;
   facts(resolveImports?: boolean): Promise<unknown>;
   selectProjectCodeV1(operation: string, limit: number, depth: number, path?: string, name?: string, filter?: {
     line?: number;

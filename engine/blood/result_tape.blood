@@ -5,11 +5,12 @@ namespace engine
 // text and no address, so a later generation cannot change it.
 // `td_release_answer` is its only release.
 //
-// A cell keeps its tag in the low three bits. A record is followed by one cell
-// for each property of its shape. A failure is followed by its code and its
+// A cell keeps its tag in the low three bits. An absent cell with a body is a
+// null. A record is followed by one cell for each property of its shape. A failure is followed by its code and its
 // message, and only ever stands alone. Texts are spans of one arena, so rows that
 // repeat a path or an identifier share the bytes.
 priv const CELL_ABSENT: u64 = 0
+priv const CELL_NULL: u64 = 8
 priv const CELL_RECORD: u64 = 1
 priv const CELL_LIST: u64 = 2
 priv const CELL_TEXT: u64 = 3

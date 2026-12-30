@@ -1,0 +1,151 @@
+namespace engine
+
+// The rows that a reader sees: declarations, files and import statements with
+// their places, and the files that an answer cites. Every path, language and
+// identifier is stored once, however often it is listed.
+priv struct RowWriter {
+    tape: Tape
+    words: RelationWords
+    // Cells by node key, and the others by file. A file without lines was not
+    // looked at yet.
+    names: Map<u64, u64>
+    paths: Map<u64, u64>
+    languages: Map<u64, u64>
+    lines: Vec<Vec<u32>>
+}
+
+priv fn row_writer() -> RowWriter {
+    let tape = new_tape()
+    let words = relation_words(mut tape)
+    RowWriter { tape: move tape, words: move words, names: [], paths: [], languages: [], lines: [] }
+}
+
+priv fn path_cell(view: SealedView, file: u64, mut w: RowWriter) -> u64 {
+    if w.paths.lookup(file) is .Some(known) { return known }
+    let cell = file_path_cell(mut w.tape, view, file)
+    w.paths.insert(file, cell)
+    cell
+}
+
+priv fn language_cell(view: SealedView, file: u64, mut w: RowWriter) -> u64 {
+    if w.languages.lookup(file) is .Some(known) { return known }
+    let cell = Shared.with(view.records[file_record(view, file)], { row => text_cell(mut w.tape, fact_bytes(row.text, row.language)) })
+    w.languages.insert(file, cell)
+    cell
+}
+
+// A file is named by its path.
+priv fn node_cell(view: SealedView, key: u64, mut w: RowWriter) -> u64 {
+    if w.names.lookup(key) is .Some(known) { return known }
+    let cell = if key & 1 == 0 { occurrence_cell(mut w.tape, view, key >> 1) } else {
+        let start = w.tape.text.len()
+        let _prefix = text_cell(mut w.tape, "file:")
+        let _path = file_path_cell(mut w.tape, view, key >> 1)
+        text_span(start, w.tape.text.len() - start)
+    }
+    w.names.insert(key, cell)
+    cell
+}
+
+// The lines of a source are counted once for a whole answer.
+priv fn with_lines(sources: [Shared<SourceFile>], file: u64, mut w: RowWriter, places: ([u8], [u32]) -> (Place, Place)) -> (Place, Place) {
+    if w.lines.is_empty() { w.lines = [[] for _ in 0..sources.len()] }
+    if w.lines[file].is_empty() { w.lines[file] = Shared.with(sources[file], { source => line_starts(source.text) }) }
+    Shared.with(sources[file], { source => places(source.text, w.lines[file]) })
+}
+
+priv fn editor_place(sources: [Shared<SourceFile>], file: u64, offset: u64, mut w: RowWriter) -> Place {
+    with_lines(sources, file, mut w, { text, lines => (place_at(text, lines, offset), place_at(text, lines, offset)) }).0
+}
+
+// How much of a declaration's description an answer shows. A cut signature
+// keeps so many UTF-16 units and ends in an ellipsis.
+@derive(Copy, Eq)
+priv enum SignatureForm { Whole, Cut(u64), Hidden }
+
+@derive(Copy)
+priv struct NodeForm { identity: bool, signature: SignatureForm }
+
+// The longest prefix of whole characters within `units`.
+priv fn unit_prefix(text: [u8], units: u64) -> u64 {
+    let used = 0u64
+    for i in 0..text.len() {
+        if utf8_tail(text[i]) { continue }
+        used += if text[i] >= 0xf0 { 2u64 } else { 1u64 }
+        if used > units { return i }
+    }
+    text.len()
+}
+
+// A signature that no reader can use is null, like an absent one.
+priv fn signature_cell(signature: Option<[u8]>, form: SignatureForm, mut tape: Tape) -> u64 {
+    let .Some(text) = signature else { return CELL_NULL }
+    if form == .Hidden || !units_fit(text, SIGNATURE_UNITS) { return CELL_NULL }
+    if form is .Cut(units) && !units_fit(text, units) {
+        let start = tape.text.len()
+        let _cut = text_cell(mut tape, text[0..unit_prefix(text, units)])
+        let _mark = text_cell(mut tape, "…")
+        return text_span(start, tape.text.len() - start)
+    }
+    text_cell(mut tape, text)
+}
+
+priv fn node_places(view: SealedView, sources: [Shared<SourceFile>], id: u64, mut w: RowWriter) -> (Place, Place) {
+    let anchor = view.anchors[id]
+    let at = view.symbols[id]
+    let (line, span) = Shared.with(view.records[at.file.to_u64()], { file =>
+        (file.symbols[at.row.to_u64()].start_line, file.symbols[at.row.to_u64()].line_span)
+    })
+    with_lines(sources, anchor.file.to_u64(), mut w, { text, lines =>
+        let shown = declared_span(text, lines, line, span, anchor) ?? DeclaredSpan { start: anchor.start, end: anchor.end, after_last: 0 }
+        (place_at(text, lines, shown.start.to_u64()), place_at(text, lines, shown.end.to_u64()))
+    })
+}
+
+// The cells of a SHAPE_NODE. The declaration has to be renderable.
+priv fn symbol_node(view: SealedView, sources: [Shared<SourceFile>], id: u64, form: NodeForm, mut w: RowWriter) -> [u64; 13] {
+    let file = view.anchors[id].file.to_u64()
+    let (start, end) = node_places(view, sources, id, mut w)
+    let name = node_cell(view, id * 2, mut w)
+    let language = language_cell(view, file, mut w)
+    let path = path_cell(view, file, mut w)
+    let at = view.symbols[id]
+    Shared.with(view.records[at.file.to_u64()], { held =>
+        let row = held.symbols[at.row.to_u64()]
+        [
+            name, text_cell(mut w.tape, fact_bytes(held.text, row.name)),
+            text_cell(mut w.tape, fact_bytes(held.text, row.qualified)), text_cell(mut w.tape, fact_bytes(held.text, row.kind)),
+            language, path, number_cell(start.line), number_cell(end.line), number_cell(start.column), number_cell(end.column),
+            if form.identity { text_cell(mut w.tape, fact_bytes(held.text, row.identity)) } else { CELL_ABSENT },
+            signature_cell(if row.signature is .Some(span) { .Some(fact_bytes(held.text, span)) } else { .None }, form.signature, mut w.tape),
+            flag_cell(std.bytes.eq(fact_bytes(held.text, row.visibility), "public")),
+        ]
+    })
+}
+
+// A file stands for its own node. It is evidence and no declaration.
+priv fn put_file_node(view: SealedView, sources: [Shared<SourceFile>], file: u64, mut out: TapeList, mut w: RowWriter) {
+    let length = Shared.with(sources[file], { source => source.text.len() })
+    let end = editor_place(sources, file, length, mut w)
+    let id = node_cell(view, file * 2 + 1, mut w)
+    let path = path_cell(view, file, mut w)
+    let language = language_cell(view, file, mut w)
+    let name = Shared.with(sources[file], { source => text_cell(mut w.tape, source.path[after_last(source.path, "/")..]) })
+    put_record(mut out, SHAPE_FILE_NODE, [id, name, path, text_cell(mut w.tape, "file"), language, path, number_cell(1),
+        number_cell(0), number_cell(end.line), number_cell(end.column), CELL_NULL, flag_cell(false)])
+}
+
+// The files that an answer cites, and the digest of each.
+priv fn cite_files(view: SealedView, files: [u64], mut w: RowWriter) -> (u64, u64) {
+    let cited = new_list()
+    let digests = new_list()
+    for file in files {
+        let path = path_cell(view, file, mut w)
+        let digest = Shared.with(view.records[file_record(view, file)], { row =>
+            text_cell(mut w.tape, fact_bytes(row.text, row.digest)[DIGEST_TAG.len()..])
+        })
+        put_record(mut cited, SHAPE_CITED, [path])
+        put_record(mut digests, SHAPE_DIGEST, [path, digest, flag_cell(true)])
+    }
+    (list_cell(mut w.tape, move cited), list_cell(mut w.tape, move digests))
+}

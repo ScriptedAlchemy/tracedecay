@@ -26,7 +26,16 @@ priv const SHAPE_SYNTAX: u64 = 20
 priv const SHAPE_DISCOVERY: u64 = 21
 priv const SHAPE_CATALOG: u64 = 22
 priv const SHAPE_LANGUAGE: u64 = 23
-priv const SHAPE_COUNT: u64 = 24
+priv const SHAPE_NODE: u64 = 24
+priv const SHAPE_FILE_NODE: u64 = 25
+priv const SHAPE_IMPORT_NODE: u64 = 26
+priv const SHAPE_MATCH: u64 = 27
+priv const SHAPE_CITED: u64 = 28
+priv const SHAPE_DIGEST: u64 = 29
+priv const SHAPE_PAGE: u64 = 30
+priv const SHAPE_ROWS: u64 = 31
+priv const SHAPE_REVIEW: u64 = 32
+priv const SHAPE_COUNT: u64 = 33
 
 // Property names in the order JavaScript lists them. `cell_value` holds up to
 // 14 of them.
@@ -52,7 +61,7 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
         SHAPE_COVERAGE => ["notRead", "state", "scope", "relationSemantics", "filesListed", "filesIndexed", "filesPartial",
             "filesUnsupported", "edgeAbstentions", "testProviderState", "testAttributionLimited",
             "resultLimitReached"],
-        SHAPE_OUTLINE => ["files", "symbols", "coverage", "partialPaths"],
+        SHAPE_OUTLINE => ["summary", "coverage", "partialPaths"],
         SHAPE_IMPACT => ["generation", "path", "selection", "symbols", "callers", "tests", "coverage", "sourceDigest"],
         SHAPE_ENTRY => ["path", "name", "line"],
         SHAPE_ACCOUNT => ["truncated", "places", "morePlaces", "unreadable"],
@@ -61,6 +70,18 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
         SHAPE_DISCOVERY => ["path", "names", "partial", "language"],
         SHAPE_CATALOG => ["revision", "languages"],
         SHAPE_LANGUAGE => ["name", "extensions"],
+        SHAPE_NODE => ["id", "name", "qualifiedName", "kind", "language", "path", "startLine", "endLine",
+            "startColumn", "endColumn", "identity", "signature", "isExported"],
+        SHAPE_FILE_NODE => ["id", "name", "qualifiedName", "kind", "language", "path", "startLine", "startColumn",
+            "endLine", "endColumn", "signature", "isExported"],
+        SHAPE_IMPORT_NODE => ["id", "kind", "name", "qualifiedName", "path", "language", "startLine", "startColumn",
+            "endLine", "endColumn", "signature", "isExported"],
+        SHAPE_MATCH => ["symbol", "score", "highlights"],
+        SHAPE_CITED => ["path"],
+        SHAPE_DIGEST => ["path", "digest", "verified"],
+        SHAPE_REVIEW => ["names", "withheld"],
+        SHAPE_PAGE => ["summary", "notRead", "unresolvedImports", "withheld", "rows"],
+        SHAPE_ROWS => ["nodes", "files", "sourceDigests", "resultLimitReached", "matches"],
         _ => [],
     }
 }

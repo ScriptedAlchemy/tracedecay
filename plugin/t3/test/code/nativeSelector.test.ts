@@ -30,6 +30,7 @@ type Engine = {
   facts(resolveImports?: boolean): Promise<Facts>;
   selectProjectCodeV1(operation: string, limit: number, depth: number, path?: string, name?: string): Promise<Transfer>;
   account(...args: unknown[]): Promise<unknown>;
+  search(words: string[], limit: number, tiers: { path: string; tier: number }[]): Promise<object>;
   close(): void;
 };
 const { CodeEngine }: {
@@ -568,12 +569,10 @@ test('a search over a limited transfer names the files it left out', async t => 
   const sources: Record<string, string> = { 'defs.ts': definition };
   for (let i = 0; i < 9; i++) sources[`left${i}.ts`] = `export function left${i}() {}\n`;
   const { run } = await fixture(t, sources);
-  const { facts } = CodeEngine.prototype;
-  rs.spyOn(CodeEngine.prototype, 'facts').mockImplementation(async function (this: Engine, ...args) {
-    const value = await facts.apply(this, args);
-    const kept = (row: { path: string }) => row.path === 'defs.ts';
-    return { ...value, files: value.files.filter(kept), symbols: value.symbols.filter(kept),
-      notRead: value.files.filter(row => !kept(row)).map(({ path }) => ({ path, reason: 'its facts did not fit' })) };
+  const { search } = CodeEngine.prototype;
+  rs.spyOn(CodeEngine.prototype, 'search').mockImplementation(async function (this: Engine, ...args) {
+    const page = await search.apply(this, args);
+    return { ...page, notRead: Object.keys(sources).filter(path => path !== 'defs.ts').map(path => ({ path, reason: 'its facts did not fit' })) };
   });
   await run({ operation: 'symbols', filePath: 'defs.ts', limit: 10 });
   const { coverage, stats } = await run({ operation: 'search', text: 'greet', limit: 10 });

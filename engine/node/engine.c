@@ -10,7 +10,7 @@
 enum { MAX_PATH_BYTES = 4096, MAX_NAME_BYTES = 1536 };
 // Numbered by requests.blood, engine.blood and lifecycle.blood.
 enum Rule { PROJECT_ID = 1, WORKTREE_ID, COMMIT_ID, LOGICAL_PATH };
-enum { READ = 1, INDEX, DISCOVER };
+enum { READ = 1, INDEX, DISCOVER, OUTLINE };
 enum { CANCEL, CLOSE, FINALIZE };
 enum { FINISHED = 1, REFUSED = 4 };
 
@@ -84,7 +84,8 @@ static bool line_ranges(Job *job, napi_value array) {
   return true;
 }
 
-static bool other_paths(Job *job, napi_value array) {
+// Paths, or the words and names of a page.
+static bool other_texts(Job *job, napi_value array) {
   uint32_t count;
   engine_ReportText *paths = td_texts(&job->call, array, NULL, &count);
   if (!paths) return false;
@@ -223,7 +224,12 @@ static bool read_names(Job *job) {
   return length(job, 0, &fresh) && begin(job) && sources(job, job->arguments[0], fresh, NULL, 0);
 }
 
-static bool read_outline(Job *job) { return read_names(job) && commit(job, job->arguments[1]); }
+static bool read_outline(Job *job) {
+  napi_value retained = td_given(&job->call, job->arguments[1]);
+  uint32_t fresh, reused = 0;
+  return length(job, 0, &fresh) && (!retained || length(job, 1, &reused)) && begin(job) &&
+         commit(job, job->arguments[2]) && sources(job, job->arguments[0], fresh, retained, reused);
+}
 
 static bool read_impact(Job *job) {
   napi_value name = td_given(&job->call, job->arguments[1]);
@@ -234,6 +240,76 @@ static bool read_impact(Job *job) {
 static bool read_facts(Job *job) {
   napi_value resolve = td_given(&job->call, job->arguments[0]);
   return (!resolve || td_flag(&job->call, resolve, NULL, &job->request.resolve)) && begin(job);
+}
+
+// How the host shows a page: with identities or without, and the frame that its
+// own part and the page have to share.
+static bool shown(Job *job, napi_value options) {
+  TdCall *call = &job->call;
+  engine_EngineRequest *request = &job->request;
+  napi_value identity, frame, bytes, host;
+  if (!(options = td_given(call, options))) return true;
+  return td_property(call, options, "identity", napi_boolean, true, &identity) &&
+         (!identity || td_flag(call, identity, NULL, &request->identity)) &&
+         td_property(call, options, "frame", napi_object, true, &frame) &&
+         (!frame || (td_property(call, frame, "bytes", napi_number, false, &bytes) &&
+                     td_number(call, bytes, NULL, &request->frame) &&
+                     td_property(call, frame, "host", napi_number, false, &host) &&
+                     td_number(call, host, NULL, &request->host)));
+}
+
+static bool path_marks(Job *job, napi_value array, const char *name) {
+  TdCall *call = &job->call;
+  uint32_t count;
+  PathMark *rows = td_rows(call, array, NULL, sizeof *rows, &count);
+  if (!rows) return false;
+  for (uint32_t i = 0; i < count; i++) {
+    napi_value row, path, mark;
+    if (!td_element(call, array, i, &row) || !td_property(call, row, "path", napi_string, false, &path) ||
+        !ruled_text(call, path, LOGICAL_PATH, &rows[i].path) || !td_property(call, row, name, napi_number, false, &mark) ||
+        !td_number(call, mark, NULL, &rows[i].mark)) return false;
+  }
+  job->request.marks = (uint64_t)rows;
+  job->request.mark_count = count;
+  return true;
+}
+
+static bool page(Job *job, napi_value limit, napi_value options, bool words) {
+  TdCall *call = &job->call;
+  if (!td_number(call, limit, NULL, &job->request.limit) || !shown(job, options)) return false;
+  bool valid = td_admit_page(&job->request, words);
+  return td_blood_ok(&call->failure) && (valid || td_fail(&call->failure, TD_INVALID, "invalid bounded page"));
+}
+
+static bool subject(Job *job, napi_value path) {
+  return ruled_text(&job->call, path, LOGICAL_PATH, &job->request.source.path);
+}
+
+static bool read_search(Job *job) {
+  napi_value *arguments = job->arguments;
+  return other_texts(job, arguments[0]) && path_marks(job, arguments[2], "tier") &&
+         page(job, arguments[1], arguments[3], true) && begin(job);
+}
+
+static bool read_dependencies(Job *job) {
+  napi_value *arguments = job->arguments;
+  engine_ReportText direction;
+  if (!subject(job, arguments[0]) || !td_bounded_text(&job->call, arguments[1], 16, &direction)) return false;
+  job->request.incoming = direction.length == 11 && !memcmp((const char *)direction.address, "imported-by", 11);
+  if (!job->request.incoming && (direction.length != 7 || memcmp((const char *)direction.address, "imports", 7)))
+    return td_fail(&job->call.failure, TD_INVALID, "unsupported dependency direction");
+  return page(job, arguments[2], arguments[3], false) && begin(job);
+}
+
+static bool read_candidates(Job *job) {
+  napi_value path = td_given(&job->call, job->arguments[0]);
+  return (!path || subject(job, path)) && begin(job);
+}
+
+static bool read_unused(Job *job) {
+  napi_value *arguments = job->arguments;
+  return subject(job, arguments[0]) && other_texts(job, arguments[1]) && page(job, arguments[2], arguments[3], false) &&
+         begin(job);
 }
 
 static bool read_syntax(Job *job) {
@@ -253,7 +329,7 @@ static bool read_account(Job *job) {
   uint32_t count;
   job->request.limit = 1;
   return td_number(call, arguments[1], NULL, &job->request.depth) && length(job, 2, &count) &&
-         td_text(call, arguments[3], NULL, &job->request.root) && other_paths(job, arguments[4]) &&
+         td_text(call, arguments[3], NULL, &job->request.root) && other_texts(job, arguments[4]) &&
          (!(hosted = td_given(call, arguments[8])) || hosted_sources(job, hosted)) &&
          query(job, arguments[0], arguments[5], arguments[6], arguments[7]) && begin(job) &&
          sources(job, arguments[2], count, NULL, 0);
@@ -388,22 +464,27 @@ static napi_value catalog(napi_env env, napi_callback_info info) {
 
 bool engine_host_register(napi_env env, napi_value exports) {
   static const Method account = {"account", read_account, td_job_account, READ},
+                      candidates = {"unusedCandidates", read_candidates, td_job_candidates, READ},
+                      dependencies = {"dependencies", read_dependencies, td_job_dependencies, READ},
                       names = {"declarationNames", read_names, td_job_names, DISCOVER},
                       facts = {"facts", read_facts, td_job_facts, READ},
                       impact = {"impact", read_impact, td_job_impact, READ},
                       index = {"index", read_index, td_job_index, INDEX},
                       index_retained = {"indexRetained", read_index_retained, td_job_index, INDEX},
-                      outline = {"outline", read_outline, td_job_outline, DISCOVER},
+                      outline = {"outline", read_outline, td_job_outline, OUTLINE},
                       reached = {"reached", read_query, td_job_reached, READ},
+                      search = {"search", read_search, td_job_search, READ},
                       select = {"selectProjectCodeV1", read_query, td_job_select, READ},
-                      syntax = {"syntax", read_syntax, td_job_syntax, READ};
+                      syntax = {"syntax", read_syntax, td_job_syntax, READ},
+                      unused = {"unused", read_unused, td_job_unused, READ};
 #define PROPERTY(key, call, value) \
   {.utf8name = key, .method = call, .attributes = napi_default_jsproperty, .data = (void *)(value)}
 #define JOB(row) PROPERTY(row.name, start, &row)
   napi_property_descriptor methods[] = {
       JOB(account), PROPERTY("beginSample", sample, 1), PROPERTY("cancel", interrupt, CANCEL),
-      PROPERTY("close", interrupt, CLOSE), JOB(names), PROPERTY("endSample", sample, 0),
-      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(outline), JOB(reached), JOB(select), JOB(syntax),
+      PROPERTY("close", interrupt, CLOSE), JOB(names), JOB(dependencies), PROPERTY("endSample", sample, 0),
+      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(outline), JOB(reached), JOB(search), JOB(select),
+      JOB(syntax), JOB(unused), JOB(candidates),
   };
 #undef JOB
 #undef PROPERTY

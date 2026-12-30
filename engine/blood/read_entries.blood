@@ -48,10 +48,16 @@ priv fn leave_answer(move tape: Option<Tape>, fault: str, job: u64, mut answer: 
 
 priv const QUERY_FAULT: str = "Blood graph query failed"
 
-// What one read asks for. Only the last two come with a query.
-priv enum ReadAsk { Facts { resolve: bool }, Selection(CodeQuery), Reached(CodeQuery) }
+priv enum ReadAsk {
+    Facts { resolve: bool }
+    Selection(CodeQuery)
+    Reached(CodeQuery)
+    Search(SearchAsk)
+    Dependencies(DependencyAsk)
+}
 
-priv fn read_view(ask: ReadAsk, view: SealedView, check: () -> bool) -> Option<Tape> {
+// Only a page reads the sources.
+priv fn read_view(ask: ReadAsk, view: SealedView, sources: [Shared<SourceFile>], check: () -> bool) -> Option<Tape> {
     match ask {
         .Facts { resolve } => {
             let targets = if resolve { view_targets(view, check)? } else { [] }
@@ -59,14 +65,28 @@ priv fn read_view(ask: ReadAsk, view: SealedView, check: () -> bool) -> Option<T
         },
         .Selection(query) => (try answer_selection(query, view, check)).ok(),
         .Reached(query) => (try answer_reached(query, view, check)).ok(),
+        .Search(search) => answer_search(view, sources, search, check),
+        .Dependencies(files) => answer_dependencies(view, sources, files, check),
     }
+}
+
+// The sources of a generation. A read holds references of its own, so the box
+// of the roster is free while it runs.
+priv fn with_sources<R>(roster: u64, read: [Shared<SourceFile>] -> R from {}) -> R {
+    let held = Vec.new_linear<Shared<SourceFile>>()
+    std.hot.with_box<SourceRoster, ()>(roster, { row => for file in row.files.view_linear() { held.push_linear(file.share()) } })
+    let answer = read(held.view_linear())
+    std.Vec.drain_with(move held, { move file => Shared.release(move file) })
+    answer
 }
 
 priv fn read_job(ask: ReadAsk, grant: JobGrant, mut answer: u64) -> bool needs { std.Unsafe, JobCell } {
     let source = read_header(grant.source)
     let job = grant.control
     if source.sealed == 0 { return leave_answer(.Some(vacant_tape(ask)), QUERY_FAULT, job, mut answer) }
-    let tape = with_sealed<Option<Tape>>(source.sealed, { view => read_view(ask, view, { => job_running(job) }) }) ?? .None
+    let tape = with_sources<Option<Tape>>(source.roster, { sources =>
+        with_sealed<Option<Tape>>(source.sealed, { view => read_view(ask, view, sources, { => job_running(job) }) }) ?? .None
+    })
     leave_answer(move tape, QUERY_FAULT, job, mut answer)
 }
 
@@ -94,6 +114,85 @@ pub fn job_reached(grant: JobGrant, request: EngineRequest, mut answer: u64) -> 
             let .Some(query) = lent_query(request) else { return leave_answer(.None, QUERY_FAULT, grant.control, mut answer) }
             read_job(.Reached(move query), grant, mut answer)
         }
+    }
+}
+
+priv fn answer_frame(request: EngineRequest) -> Option<AnswerFrame> {
+    if request.frame == 0 { .None } else { .Some(AnswerFrame { bytes: request.frame.to_u64(), host: request.host.to_u64() }) }
+}
+
+priv fn lent_texts(request: EngineRequest) -> Vec<Vec<u8>> needs { std.Unsafe } {
+    [copy_report_span(text) for text in lent_rows<ReportText>(request.others, request.other_count)]
+}
+
+priv fn search_ask(roster: u64, request: EngineRequest) -> SearchAsk needs { std.Unsafe } {
+    let words = [lowercase_text(std.text.from_utf8_lossy(text)) for text in lent_texts(request)]
+    let marks = lent_rows<PathMark>(request.marks, request.mark_count)
+    let tiers = with_sources<Vec<u32>>(roster, { sources =>
+        let tiers = Vec.filled(sources.len(), 0u32)
+        for row in marks {
+            if source_ordinal(sources, copy_report_span(row.path)) is .Some(file) { tiers[file] = row.mark }
+        }
+        tiers
+    })
+    SearchAsk { words: move words, limit: request.limit.to_u64(), tiers: move tiers, identity: request.identity, frame: answer_frame(request) }
+}
+
+@export("td_job_search")
+pub fn job_search(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { JobCell } { read_job(.Search(search_ask(read_header(grant.source).roster, request)), grant, mut answer) }
+    }
+}
+
+@export("td_job_dependencies")
+pub fn job_dependencies(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { JobCell } {
+            read_job(.Dependencies(DependencyAsk { path: copy_report_span(request.source.path), incoming: request.incoming,
+                limit: request.limit.to_u64(), identity: request.identity, frame: answer_frame(request) }), grant, mut answer)
+        }
+    }
+}
+
+// Both parts of a review need to know what the sample did not read.
+priv fn review_job(source: Generation, request: EngineRequest, candidates: bool, job: u64) -> Result<Option<Tape>, str>
+needs { std.Unsafe, HostTree } {
+    let .Some(report) = std.hot.try_with_box<GenerationReport, GenerationReport>(source.report, { held => held.clone() }) else { return .Ok(.None) }
+    with_sources<Result<Option<Tape>, str>>(source.roster, { sources =>
+        with_sealed<Result<Option<Tape>, str>>(source.sealed, { view =>
+            if candidates { return .Ok(answer_candidates(view, report, lent_argument(request.source.path), { => job_running(job) })) }
+            let names = Set.new<Vec<u8>>()
+            for name in lent_texts(request) { let _once = names.insert(name.clone()) }
+            answer_unused(view, sources, report, UnusedAsk { path: copy_report_span(request.source.path), names: move names,
+                limit: request.limit.to_u64(), identity: request.identity, frame: answer_frame(request) }, job)
+        }) ?? .Ok(.None)
+    })
+}
+
+priv fn leave_review(grant: JobGrant, request: EngineRequest, candidates: bool, mut answer: u64) -> bool
+needs { std.Unsafe, HostTree } {
+    let source = read_header(grant.source)
+    if source.sealed == 0 {
+        return leave_answer(.Some(if candidates { vacant_review() } else { vacant_page() }), QUERY_FAULT, grant.control, mut answer)
+    }
+    match move review_job(source, request, candidates, grant.control) {
+        .Ok(tape) => leave_answer(move tape, QUERY_FAULT, grant.control, mut answer),
+        .Err(reason) => leave_answer(.None, reason, grant.control, mut answer),
+    }
+}
+
+@export("td_job_candidates")
+pub fn job_candidates(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { HostTree } { leave_review(grant, request, true, mut answer) }
+    }
+}
+
+@export("td_job_unused")
+pub fn job_unused(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { HostTree } { leave_review(grant, request, false, mut answer) }
     }
 }
 

@@ -31,7 +31,7 @@ const api: {
   CodeEngine: new (project: string, worktree: string) => Pick<NativeEngine, 'index' | 'close'> & {
     declarationNames(files: Sample): Promise<{ path: string; names: string[] }[]>;
     facts(resolveImports: boolean): Promise<NativeRows>;
-    outline(files: Sample): Promise<NativeRows>;
+    outline(files: Sample): Promise<unknown>;
   };
 } = createRequire(import.meta.url)(nativeAddon);
 
@@ -261,7 +261,8 @@ test('an outline lists the declarations of a graph with the same identities', as
   for (const path of ['src/core/searchHints.mjs', 'src/core/deadline.ts', 'src/core/wordIndex.mjs', 'test/code/wordIndex.test.ts'])
     files.push({ path, source: await readFile(join(import.meta.dirname, '../..', path), 'utf8').catch(() => 'export const gone = 1;\n') });
   files.push({ path: 'a.rs', source: '#[test]\nfn checks() {}\npub struct S { field: u8 }\nimpl S { fn own(&self) {} }\n' });
-  const outline = await engine.outline(files);
+  await engine.outline(files);
+  const outline = await engine.facts(false);
   await engine.index(files);
   const facts = await engine.facts(false);
   // Only a graph knows which declarations tests reach, so the outline's mark may differ.

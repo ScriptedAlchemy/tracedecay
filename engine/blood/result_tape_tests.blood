@@ -8,7 +8,7 @@ priv fn cell_sound(tape: Tape, cells: [u64], mut at: u64) -> bool {
     at += 1
     let body = cell >> 3
     match cell & 7 {
-        CELL_ABSENT => cell == CELL_ABSENT,
+        CELL_ABSENT => cell == CELL_ABSENT || cell == CELL_NULL,
         CELL_RECORD => {
             if body >= SHAPE_COUNT { return false }
             for _ in 0..shape_keys(body).len() {

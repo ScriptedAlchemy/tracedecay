@@ -1,6 +1,6 @@
 namespace engine
 
-// Decode every field subset of all 24 record shapes. Callbacks check key
+// Decode every field subset of all 33 record shapes. Callbacks check key
 // order, absent handles and numeric values at the Node boundary. They
 // return the presence bitmap without constructing JavaScript objects.
 
@@ -52,9 +52,14 @@ priv fn text_keys(shape: u64) -> Vec<str> {
         "sources sameNameCount incompleteSources truncated", "path name qualifiedName kind visibility hop",
         "generation partialPaths coverage headCommit",
         "notRead state scope relationSemantics filesListed filesIndexed filesPartial filesUnsupported edgeAbstentions testProviderState testAttributionLimited resultLimitReached",
-        "files symbols coverage partialPaths", "generation path selection symbols callers tests coverage sourceDigest",
+        "summary coverage partialPaths", "generation path selection symbols callers tests coverage sourceDigest",
         "path name line", "truncated places morePlaces unreadable", "path line name form", "state names nodes digest",
         "path names partial language", "revision languages", "name extensions",
+        "id name qualifiedName kind language path startLine endLine startColumn endColumn identity signature isExported",
+        "id name qualifiedName kind language path startLine startColumn endLine endColumn signature isExported",
+        "id kind name qualifiedName path language startLine startColumn endLine endColumn signature isExported",
+        "symbol score highlights", "path", "path digest verified", "summary notRead unresolvedImports withheld rows",
+        "nodes files sourceDigests resultLimitReached matches", "names withheld",
     ]
     schema[shape].split(" ")
 }
@@ -64,10 +69,10 @@ priv fn text_api() -> AnswerValues needs { TextObserver } {
         record: TextObserver.record().raw(), flag: 0, list: 0, element: 0, open: 0, close: 0, words: 0, failure: 0 }
 }
 
-// 38,116 masks include even subsets a particular writer never emits. A field's
+// 54,578 masks include even subsets a particular writer never emits. A field's
 // value names its original slot, so removing a field cannot shift later ones.
 priv fn text_records(shape: u64, mutant: bool) -> bool {
-    if SHAPE_COUNT != 24 { return false }
+    if SHAPE_COUNT != 33 { return false }
     let count = text_keys(shape).len()
     let names = shape_keys(shape)
     if names != text_keys(shape) || count > 14 { return false }
@@ -100,10 +105,10 @@ priv fn text_decode(shape: u64) -> bool needs { TextObserver, AnswerApi } {
 }
 
 test "text records round trip all shapes and absent fields through the real decoder" {
-    verify_text(.Records, 24, "synthesize first absent property")
+    verify_text(.Records, 33, "synthesize first absent property")
     provide { std.Unsafe } {
         provide { TextObserver, AnswerApi } {
-            for shape in 0..24 { assert text_decode(shape) }
+            for shape in 0..33 { assert text_decode(shape) }
         }
     }
 }

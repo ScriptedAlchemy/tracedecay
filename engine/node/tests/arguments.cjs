@@ -39,8 +39,8 @@ test('the module and its class keep their names, order and property attributes',
   ]);
   assert.equal(native.CHECKOUT_SOURCE_INPUTS, 2);
   const methods = [
-    'account', 'beginSample', 'cancel', 'close', 'declarationNames', 'endSample', 'facts', 'impact', 'index',
-    'indexRetained', 'outline', 'reached', 'selectProjectCodeV1', 'syntax',
+    'account', 'beginSample', 'cancel', 'close', 'declarationNames', 'dependencies', 'endSample', 'facts', 'impact', 'index',
+    'indexRetained', 'outline', 'reached', 'search', 'selectProjectCodeV1', 'syntax', 'unused', 'unusedCandidates',
   ];
   assert.deepEqual(Object.getOwnPropertyNames(CodeEngine.prototype), [...methods, 'constructor']);
   for (const name of methods) {
@@ -85,9 +85,21 @@ test('converted arguments fail before the engine, and texts fail after its admis
     ['index', [[], 7], string, shut],
     ['index', [[{}], ''], ['InvalidArg', 'CommitId must not be empty'], shut],
     ['indexRetained', [[file]], length],
-    ['outline', [[{}], ''], ['InvalidArg',
+    ['outline', [[{}], undefined, 'a'], ['InvalidArg',
       "Object property 'path' type mismatch. Expect value to be String, but received Undefined"], shut],
-    ['outline', [[file], ' '], ['InvalidArg', 'CommitId is not canonical'], shut],
+    ['outline', [[file], null, ' '], ['InvalidArg', 'CommitId is not canonical'], shut],
+    ['outline', [[file], 7], length],
+    ['search', [7], length],
+    ['search', [['a'], 1, [{ path: '../a', tier: 1 }]], ['InvalidArg', 'snapshot logical path is not canonical']],
+    ['search', [['a'], 'x', []], number('String')],
+    ['search', [['a'], 201, []], ['InvalidArg', 'invalid bounded page']],
+    ['search', [[], 1, []], ['InvalidArg', 'invalid bounded page']],
+    ['search', [['a'], 1, [], { frame: { bytes: 1 } }], ['InvalidArg',
+      "Object property 'host' type mismatch. Expect value to be Number, but received Undefined"]],
+    ['dependencies', ['a.rs', 'both', 1], ['InvalidArg', 'unsupported dependency direction']],
+    ['dependencies', ['a.rs', 'imports', 0], ['InvalidArg', 'invalid bounded page']],
+    ['unusedCandidates', ['a/../b.rs'], ['InvalidArg', 'snapshot logical path is not canonical']],
+    ['unused', ['a.rs', 'b', 1], length],
     ['declarationNames', ['abc'], length],
     ['impact', [7], string, shut],
     ['impact', ['a.rs', 7], string, shut],
@@ -305,8 +317,9 @@ test('results list optional properties last and leave absent ones out', async t 
   assert.deepEqual(Object.keys(await engine.impact('x.none')), listed);
   assert.deepEqual(Object.keys(impact.callers[0]), ['path', 'name', 'line']);
   const outline = await engine.outline([file]);
-  assert.deepEqual(Object.keys(outline), ['files', 'symbols', 'coverage', 'partialPaths']);
-  assert.deepEqual(Object.keys(outline.symbols[0]).slice(-3), ['visibility', 'test', 'signature']);
+  assert.deepEqual(Object.keys(outline), ['summary', 'coverage', 'partialPaths']);
+  assert.deepEqual(outline.summary, { nodes: 2, edges: 0, files: 1, pending: 0, indexedLanguages: ['rust'] });
+  await engine.index([file, large], 'head');
   const syntax = await engine.syntax('a.rs');
   assert.deepEqual(Object.keys(syntax), ['state', 'names', 'nodes', 'digest']);
   assert.ok(syntax.nodes instanceof Uint32Array && syntax.nodes.length > 0 && syntax.nodes.length % 5 === 0);

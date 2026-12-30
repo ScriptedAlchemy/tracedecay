@@ -66,7 +66,8 @@ released. A header names three Blood boxes: the roster, the sealed generation
 with its index and charge, and the report. Addresses never leave the native
 engine or serve as snapshot identities.
 
-A sample holds navigation aside. Cancellation and failed builds leave both
+An outline has a slot of its own. It stands in for the graph until the next
+index, and a sample hides both. A sample holds navigation aside. Cancellation and failed builds leave both
 live generations unchanged. Ending a sample restores navigation before
 releasing the sample.
 
@@ -425,6 +426,19 @@ bitmap then names potential tests, which select no route.
   [impact](impact_query.blood) and [reports](report_render.blood) store cells in
   an owned [tape](result_tape.blood). [Node delivery](result_values.blood)
   converts those records to JavaScript on the calling thread.
+- [Pages](declaration_page.blood) list declarations of a whole generation. They
+  read the same budget of facts, so a file that does not fit is left out whole.
+  A [search](search_answer.blood) scores names in lower case. The
+  [neighbors of a file](dependency_answer.blood) come from resolved imports and
+  proven calls and uses. A [review](unused_candidates.blood) names private
+  functions without a use, and [parses](unused_syntax.blood) a file again only
+  where a decorator, an attribute or an escaped spelling could use one.
+  [Rows](answer_rows.blood) carry what a reader sees. Their
+  [places](source_places.blood) count UTF-16 units behind the UTF-8 signature.
+  A page knows the [size of its JSON](json_size.blood) and is cut until it fits
+  the frame that it shares with its host. The models compare sizes with written
+  JSON, places with a walk over the characters, scores with a list of rules and
+  every small frame with arithmetic.
 - [Impact selection](impact.blood) decides whether to walk incoming calls.
   [Impact queries](impact_query.blood) project calls, walk incoming callers and
   list symbols, callers and tests separately, keeping the first 256 distinct
@@ -739,6 +753,8 @@ has to fail for a wrong variant of itself. Its file says what the space is.
   after every two edits, for TypeScript, Rust, Go, Python, Java and Ruby.
 - **Resolution:** exports, imports, method sets, visibility and walks over all
   small projects of a given shape.
+- **Answers:** pages of declarations, their order, their places and the cut to a
+  frame, and every history of outlines, indexes and samples.
 - **Text:** byte positions, repairs, queries, budgets and the transfer of an
   answer to JavaScript.
 

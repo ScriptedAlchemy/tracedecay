@@ -108,9 +108,9 @@ priv fn text_arg(s: std.ffi.CStr) -> ReportText { ReportText { address: s.as_ptr
 
 test "text request ABI distinguishes absent empty and non BMP at the exported boundary" {
     // The host passes pointers and lengths in 64-bit slots.
-    assert std.mem.size_of<RequestSelector>() == 40 && std.mem.size_of<EngineRequest>() == 216
+    assert std.mem.size_of<RequestSelector>() == 40 && std.mem.size_of<EngineRequest>() == 240
     assert std.mem.size_of<Lines>() == 8 && std.mem.size_of<HostedSource>() == 32
-    assert std.mem.size_of<AnswerValues>() == 80
+    assert std.mem.size_of<AnswerValues>() == 88
     let none = RequestSelector { path: absent_text(), name: absent_text(), has_line: false, line: 0 }
     let req = EngineRequest { files: 0, commit: absent_text(), source: none, target: none,
         ranges: 0, range_count: 0, exact: absent_text(), suffix: absent_text(), root: absent_text(),

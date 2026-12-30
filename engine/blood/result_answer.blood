@@ -56,6 +56,25 @@ priv fn follow_names(query: CodeQuery, view: SealedView, check: () -> bool) -> F
     Followed { ids: move ids, cut: found.cut }
 }
 
+// The same for a page and for the names of a review.
+priv fn vacant_page() -> Tape {
+    let tape = new_tape()
+    let none = list_cell(mut tape, new_list())
+    push_record(mut tape.root, SHAPE_PAGE, [])
+    push_summary(AnswerCensus { nodes: 0, edges: 0, files: 0, pending: 0 }, none, mut tape.root)
+    tape.root.push(none)
+    tape.root.push(flag_cell(false))
+    tape.root.push(flag_cell(false))
+    tape.root.push(CELL_ABSENT)
+    tape
+}
+
+priv fn vacant_review() -> Tape {
+    let tape = new_tape()
+    push_record(mut tape.root, SHAPE_REVIEW, [list_cell(mut tape, new_list()), flag_cell(true)])
+    tape
+}
+
 // The answer of a generation that indexed no file. Only a census is complete
 // without one.
 priv fn vacant_tape(ask: ReadAsk) -> Tape {
@@ -73,6 +92,7 @@ priv fn vacant_tape(ask: ReadAsk) -> Tape {
             for _ in 0..3 { tape.root.push(CELL_ABSENT) }
         },
         .Reached(_) => tape.root.push(none),
+        .Search(_) | .Dependencies(_) => return vacant_page(),
     }
     tape
 }

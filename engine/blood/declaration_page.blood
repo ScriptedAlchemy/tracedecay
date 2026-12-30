@@ -1,0 +1,92 @@
+namespace engine
+
+// Reads that list declarations of a whole generation instead of following its
+// edges: a search, the neighbors of a file and the review of unused functions.
+
+// What the host puts around an answer, and how much one frame carries. Both
+// count bytes of JSON. The comma between the two parts is the host's.
+@derive(Copy)
+priv struct AnswerFrame { bytes: u64, host: u64 }
+
+// The files that a page may name. A file whose facts do not fit the budget
+// of one read is left out whole.
+priv struct PageFiles {
+    admitted: Vec<bool>
+    left: Vec<u64>
+}
+
+priv fn page_files(view: SealedView, targets: [ImportTarget], check: () -> bool) -> Option<PageFiles> {
+    let admitted = [file_shown(view.files, file) for file in 0..view.files.len()]
+    if !view.outline { admitted = fit_files(fact_costs(view, targets, check)?, FACT_BUDGET) }
+    let left = [file for file in 0..view.files.len() if file_shown(view.files, file) && !admitted[file]]
+    .Some(PageFiles { admitted: move admitted, left: move left })
+}
+
+// One answer under construction. Its rows are a SHAPE_ROWS record. No caller
+// lists a node twice.
+priv struct Page {
+    w: RowWriter
+    limit: u64
+    nodes: TapeList
+    files: Set<u64>
+    cut: bool
+}
+
+priv fn new_page(limit: u64) -> Page {
+    Page { w: row_writer(), limit, nodes: new_list(), files: [], cut: false }
+}
+
+// Whether there is room for another node. One that does not fit cuts the page.
+priv fn admits(mut out: Page) -> bool {
+    if out.nodes.count < out.limit { return true }
+    out.cut = true
+    false
+}
+
+// False for a declaration that does not fit or cannot be displayed.
+priv fn page_symbol(view: SealedView, sources: [Shared<SourceFile>], id: u64, form: NodeForm, mut out: Page) -> bool {
+    if !admits(mut out) { return false }
+    if !renderable(id, view.anchors) {
+        out.cut = true
+        return false
+    }
+    put_record(mut out.nodes, SHAPE_NODE, symbol_node(view, sources, id, form, mut out.w))
+    let _cited = out.files.insert(view.anchors[id].file.to_u64())
+    true
+}
+
+priv fn page_rows(view: SealedView, move out: Page, move matches: Option<TapeList>) -> (Tape, Vec<u64>) {
+    let Page { w, nodes, files, cut, .. } = move out
+    let (cited, digests) = cite_files(view, files.items_view(), mut w)
+    let matched = if move matches is .Some(list) { list_cell(mut w.tape, move list) } else { CELL_ABSENT }
+    let rows = Vec.new<u64>()
+    push_record(mut rows, SHAPE_ROWS, [list_cell(mut w.tape, move nodes), cited, digests, flag_cell(cut), matched])
+    (move w.tape, move rows)
+}
+
+priv fn framed_size(frame: AnswerFrame, tape: Tape, rows: [u64]) -> u64 {
+    let at = 0u64
+    frame.host + json_cell_size(tape, rows, mut at)
+}
+
+// What the host has to say about a page besides its rows.
+@derive(Copy)
+priv struct PageNotes { open_import: bool, withheld: bool }
+
+// The whole answer. Without `rows` the page has none that the host may show.
+priv fn page_tape(view: SealedView, left: [u64], notes: PageNotes, move tape: Tape, rows: [u64]) -> Tape {
+    let unread = new_list()
+    let reason = text_cell(mut tape, BUDGET_REASON)
+    for file in left {
+        let path = file_path_cell(mut tape, view, file)
+        put_record(mut unread, SHAPE_NOT_READ, [path, reason])
+    }
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_PAGE << 3)]
+    push_summary(view_census(view), language_list(view, mut tape), mut root)
+    root.push(list_cell(mut tape, move unread))
+    root.push(flag_cell(notes.open_import))
+    root.push(flag_cell(notes.withheld))
+    if rows.is_empty() { root.push(CELL_ABSENT) } else { for cell in rows { root.push(cell) } }
+    tape.root = move root
+    tape
+}
