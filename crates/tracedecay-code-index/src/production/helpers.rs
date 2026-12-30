@@ -230,9 +230,12 @@ pub(super) fn resolve_cross_file_references_charged(
                 })?)
             })
         };
-        let imports = BindingIndex::resolve(files, Group::GoImports, &mut charge, control)?;
-        let satisfaction =
-            super::go_satisfaction::go_satisfaction_charged(files, &imports, &mut charge)?;
+        let satisfaction = super::go_satisfaction::go_satisfaction_charged(
+            files,
+            &modules.modules,
+            &mut charge,
+            control,
+        )?;
         reserve_resolution_vec(&mut edges, satisfaction.len(), &mut charge)?;
         edges.extend(satisfaction);
     }
@@ -271,8 +274,8 @@ impl ResolutionModulesV1 {
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
         Ok(Self {
-            typescript: BindingIndex::resolve(files, Group::TypeScriptReferences, charge, control)?,
-            modules: BindingIndex::resolve(files, Group::ModuleReferences, charge, control)?,
+            typescript: BindingIndex::references(files, Group::TypeScript, charge, control)?,
+            modules: BindingIndex::references(files, Group::Modules, charge, control)?,
         })
     }
 }
@@ -307,22 +310,29 @@ fn resolve_one_file_cross_file_references(
             });
             Ok(())
         };
-        if is_module_import_language(language) || is_typescript_family(language) {
-            let answers = if is_typescript_family(language) {
-                &modules.typescript
-            } else {
-                &modules.modules
-            };
-            let answer = answers.row(index, ordinal)?;
-            if let Some(id) = answer.occurrence(files) {
+        if is_module_import_language(language) {
+            if let Some(id) = modules
+                .modules
+                .reference(index, ordinal)?
+                .occurrence(files)?
+            {
                 bind(id)?;
             }
-            if answer.is_settled() {
+            continue;
+        }
+        if is_typescript_family(language) {
+            let answer = modules.typescript.reference(index, ordinal)?;
+            if answer.is_receiver() || !reference.reference_name.contains("::") {
+                if (answer.is_receiver() || answer.file as usize != index)
+                    && let Some(id) = answer.occurrence(files)?
+                {
+                    bind(id)?;
+                }
                 continue;
             }
         }
         // A name with several candidates binds none of them.
-        for (target, symbol) in cross.targets(index, ordinal) {
+        for (target, symbol) in cross.targets(index, ordinal).flatten() {
             bind(files[target].symbols[symbol].occurrence.clone())?;
         }
     }

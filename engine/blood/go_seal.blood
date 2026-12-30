@@ -1,239 +1,173 @@
 namespace engine
 
-@derive(Eq, Hash)
-priv struct GoOwnerKey { scope: str, name: str }
+// What an embedding names. A predeclared type has no methods, except for the
+// error interface. An unknown one is outside the project or not a plain name.
+@derive(Copy)
+priv enum GoEmbed { Owner(u64), Error, Predeclared, Unknown }
+
+// A declaration of a named type, by its number in the generation.
+@derive(Copy)
+priv struct GoSite { symbol: u32, start: u64, end: u64 }
+
+// One type name of one package. Build tags can declare it more than once.
 priv struct GoOwner {
-    key: GoOwnerKey
-    sites: Vec<u64>
+    sites: Vec<GoSite>
     interfaces: Vec<u64>
+    // Whether each declared method depends on the receiver's type parameters.
     own: Map<u64, bool>
     promotes: Vec<GoEmbed>
     fields: Vec<u64>
 }
 
-priv struct GoEmbed { owner: u64, builtin: bool }
 priv struct GoInterface {
-    row: u64
+    symbol: u32
     methods: Vec<u64>
     embeds: Vec<GoEmbed>
     generic: bool
 }
 
-// An undecided interface is generic, empty or embeds a type outside the
-// project. It has no methods to match, so it never gains an implementor.
-priv struct GoExpansion { methods: Vec<u64>, undecided: bool }
-
-priv struct GoAlias { project: bool, path: str }
 priv struct GoWorld {
     owners: Vec<GoOwner>
     interfaces: Vec<GoInterface>
-    // The selector of each interned method signature.
+    // The selector of each method.
     selectors: Vec<u64>
     error_method: u64
 }
 
-@derive(Copy)
-priv struct GoSink { context: u64, callback: u64 }
-
-extern service GoSeal {
-    @indirect priv fn emit(callback: u64, context: u64, interface_row: u64, named_row: u64) -> u32;
-}
-
-@repr(C) @derive(Copy)
-pub struct GoUnit { dir: u64, package: u64, imports: u64, rows: u64 }
-@repr(C) @derive(Copy)
-pub struct GoImport { local: u64, path: u64, project: u64 }
-@repr(C)
-pub struct GoFact {
-    declaration: u64
-    occurrence: u64
-    simple: u64
-    name: u64
-    receiver: u64
-    kind: u64
-    generic: u64
-    exported: u64
-    params: u64
-    tokens: u64
-}
-@repr(C) @derive(Copy)
-pub struct GoPart { kind: u64, first: u64, second: u64 }
-
-priv fn go_owner_before(world: GoWorld, a: u64, b: u64) -> bool {
-    let first = world.owners[a].key
-    let second = world.owners[b].key
-    if first.scope != second.scope { return first.scope < second.scope }
-    first.name < second.name
-}
-
-priv fn go_owner_id(mut owners: Vec<GoOwner>, mut ids: Map<GoOwnerKey, u64>, move key: GoOwnerKey) -> u64 {
-    if ids.lookup(key) is .Some(id) { return id }
-    let id = owners.len()
-    ids.insert(GoOwnerKey { scope: key.scope.clone(), name: key.name.clone() }, id)
-    owners.push(GoOwner { key: move key, sites: Vec.new(), interfaces: Vec.new(), own: Map.new(),
-                          promotes: Vec.new(), fields: Vec.new() })
+priv fn go_owner(mut world: GoWorld, mut names: GoNames, move key: GoOwnerKey) -> u64 {
+    let id = names.owners.ensure(move key, ())
+    if id == world.owners.len() {
+        world.owners.push(GoOwner { sites: [], interfaces: [], own: Map.new(), promotes: [], fields: [] })
+    }
     id
 }
 
-priv fn go_read_types(text: [u8], mut at: u64, parts: [GoPart]) -> Option<Vec<Vec<GoToken>>> {
-    let types = Vec.new<Vec<GoToken>>()
-    let values = Vec.new<GoToken>()
-    for part in parts {
-        let .Some(first) = file_word(text, mut at, part.first) else { return .None }
-        let .Some(second) = file_word(text, mut at, part.second) else { return .None }
-        if part.kind != 3 && !second.is_empty() { return .None }
-        match part.kind {
-            0 => {
-                if !first.is_empty() { return .None }
-                types.push(move values)
-                values = Vec.new<GoToken>()
+// An external test package shares the directory of the package it tests.
+priv fn go_scope(file: StoredFile, project: str -> Option<str>) -> GoScope {
+    let path = fact_bytes(file.text, file.path)
+    let package = std.slice.to_vec(path[0..std.bytes.rfind_byte(path, '/') ?? 0])
+    for symbol in file.symbols {
+        if !std.bytes.eq(fact_bytes(file.text, symbol.kind), "go_package") { continue }
+        let name = fact_bytes(file.text, symbol.name)
+        if std.bytes.ends_with(name, "_test") {
+            package.push(0x1f)
+            package.push_bytes(name)
+        }
+        break
+    }
+    let aliases = Map.new<Vec<u8>, GoAlias>()
+    for row in file.imports {
+        if row.glob || row.public { continue }
+        let .Some(local) = row.local else { continue }
+        let specifier = fact_bytes(file.text, row.specifier)
+        let alias = if project(std.text.from_utf8_lossy(specifier)) is .Some(dir) {
+            GoAlias { project: true, path: std.bytes.of_str(dir) }
+        } else { GoAlias { project: false, path: std.slice.to_vec(specifier) } }
+        aliases.insert(std.slice.to_vec(fact_bytes(file.text, local)), move alias)
+    }
+    GoScope { package: move package, aliases: move aliases }
+}
+
+// Only a plain name is recorded as one token. Its bytes end the signature.
+priv fn go_embedded(mut world: GoWorld, mut names: GoNames, file: StoredFile, row: StoredMethod, scope: GoScope) -> GoEmbed {
+    if row.limit - row.first != 6 { return .Unknown }
+    let word = go_word(file, row, row.first)
+    let name = file.text[word.middle..word.end]
+    let package = match word.kind {
+        1 => return if std.bytes.eq(name, "error") { .Error } else { .Predeclared },
+        2 => scope.package.clone(),
+        _ => {
+            let .Some(at) = std.Map.index_of_slice_opt(scope.aliases, file.text[word.start..word.middle]) else { return .Unknown }
+            if !scope.aliases.values_view()[at].project { return .Unknown }
+            scope.aliases.values_view()[at].path.clone()
+        },
+    }
+    .Owner(go_owner(mut world, mut names, GoOwnerKey { scope: move package, name: std.slice.to_vec(name) }))
+}
+
+priv fn go_read_file(mut world: GoWorld, mut names: GoNames, file: StoredFile, ordinal: u32 -> u32,
+                     project: str -> Option<str>) {
+    let scope = go_scope(file, project)
+    let last: Option<u32> = .None
+    let owner = 0u64
+    let interface = 0u64
+    // The rows of one symbol are adjacent, and an interface has no other rows.
+    for row in file.methods {
+        if last != .Some(row.symbol) {
+            last = .Some(row.symbol)
+            let named = if row.kind == IT_GO_RECEIVER { row.receiver } else { file.symbols[row.symbol.to_u64()].name }
+            owner = go_owner(mut world, mut names, GoOwnerKey { scope: scope.package.clone(),
+                                                                name: std.slice.to_vec(fact_bytes(file.text, named)) })
+            match row.kind {
+                IT_GO_METHOD | IT_GO_EMBEDS | IT_GO_GENERIC | IT_GO_EMPTY => {
+                    interface = world.interfaces.len()
+                    world.owners[owner].interfaces.push(interface)
+                    world.interfaces.push(GoInterface { symbol: ordinal(row.symbol), methods: [], embeds: [], generic: false })
+                },
+                _ => {},
+            }
+        }
+        match row.kind {
+            IT_GO_NAMED => world.owners[owner].sites.push(GoSite { symbol: ordinal(row.symbol), start: row.start, end: row.end }),
+            IT_GO_FIELD => world.owners[owner].fields.push(go_selector(mut names, scope.package, fact_bytes(file.text, row.name))),
+            IT_GO_RECEIVER => {
+                let method = go_method(mut names, file, row, scope)
+                world.owners[owner].own.insert(method, row.generic)
             },
-            1 => values.push(.Text(move first)),
-            2 => values.push(.Local(move first)),
-            3 => values.push(.Qualified(move first, move second)),
-            _ => return .None,
+            IT_GO_METHOD => world.interfaces[interface].methods.push(go_method(mut names, file, row, scope)),
+            IT_GO_PROMOTES | IT_GO_EMBEDS => {
+                let embed = go_embedded(mut world, mut names, file, row, scope)
+                if row.kind == IT_GO_PROMOTES { world.owners[owner].promotes.push(embed) }
+                else { world.interfaces[interface].embeds.push(embed) }
+            },
+            IT_GO_GENERIC => { world.interfaces[interface].generic = true },
+            _ => {},
         }
     }
-    if values.len() != 0 { return .None }
-    .Some(move types)
 }
 
-priv struct GoDeclaration { occurrence: str, simple: str, owner: u64 }
-
-priv struct GoNames {
-    declarations: Vec<GoDeclaration>
-    keys: GoKeys
-    owners: Map<GoOwnerKey, u64>
-    interfaces: Map<str, u64>
-}
-
-priv fn go_read_fact(mut world: GoWorld, mut names: GoNames, scope: str, aliases: Map<str, GoAlias>,
-                     text: [u8], mut at: u64, row: u64, fact: GoFact, parts: [GoPart]) -> bool {
-    if fact.generic > 1 || fact.exported > 1 || fact.kind > 7 { return false }
-    let id = fact.declaration
-    if id == names.declarations.len() {
-        let .Some(occurrence) = file_word(text, mut at, fact.occurrence) else { return false }
-        let .Some(simple) = file_word(text, mut at, fact.simple) else { return false }
-        names.declarations.push(GoDeclaration { occurrence: move occurrence, simple: move simple,
-                                                owner: std.u64.MAX })
-    } else if id > names.declarations.len() || fact.occurrence != at || fact.simple != at {
-        return false
-    }
-    let .Some(name) = file_word(text, mut at, fact.name) else { return false }
-    let .Some(receiver) = file_word(text, mut at, fact.receiver) else { return false }
-    let .Some(types) = go_read_types(text, mut at, parts) else { return false }
-    if fact.params > types.len() { return false }
-    let owner = names.declarations[id].owner
-    if fact.kind == 2 {
-        owner = go_owner_id(mut world.owners, mut names.owners, GoOwnerKey { scope: scope.clone(), name: move receiver })
-    } else if owner == std.u64.MAX {
-        let key = GoOwnerKey { scope: scope.clone(), name: names.declarations[id].simple.clone() }
-        owner = go_owner_id(mut world.owners, mut names.owners, move key)
-        names.declarations[id].owner = owner
-    }
-    if fact.kind == 0 {
-        world.owners[owner].sites.push(row)
-        return true
-    }
-    if fact.kind == 1 {
-        let selector = go_selector(mut names.keys, scope, name, fact.exported == 1)
-        world.owners[owner].fields.push(selector)
-        return true
-    }
-    let interface = std.u64.MAX
-    if fact.kind >= 4 {
-        if names.interfaces.lookup_str(names.declarations[id].occurrence) is .Some(found) {
-            interface = found
-        } else {
-            interface = world.interfaces.len()
-            names.interfaces.insert(names.declarations[id].occurrence.clone(), interface)
-            world.owners[owner].interfaces.push(interface)
-            world.interfaces.push(GoInterface { row, methods: Vec.new(), embeds: Vec.new(), generic: false })
-        }
-    }
-    if fact.kind == 2 || fact.kind == 4 {
-        let id = go_method(mut names.keys, mut world.selectors, scope, aliases, name,
-                           fact.exported == 1, types, fact.params)
-        if fact.kind == 2 { world.owners[owner].own.insert(id, fact.generic == 1) }
-        else { world.interfaces[interface].methods.push(id) }
-    } else if fact.kind == 3 || fact.kind == 5 {
-        if types.len() != 1 { return false }
-        let tokens = types[0]
-        // Only the predeclared error interface promotes a method.
-        if fact.kind == 3 && tokens.len() == 1 && tokens[0] is .Text(word) {
-            if word == "error" {
-                world.owners[owner].promotes.push(GoEmbed { owner: std.u64.MAX, builtin: true })
+// What reading a file can add for each row: a type or an interface, and keys
+// that spell its names and its signature.
+priv fn go_world_bytes(files: [Shared<StoredFile>]) -> u64 {
+    let bytes = 0u64
+    for i in 0..files.len() {
+        bytes += Shared.with(files[i], { file =>
+            let held = 0u64
+            for row in file.methods {
+                held += std.mem.size_of<GoOwner>() + std.mem.size_of<GoInterface>() + 4 * std.mem.size_of<GoMethodKey>() +
+                    2 * (file.path.len + row.name.len + row.receiver.len + row.signature.len) +
+                    (row.limit - row.first) / 3 * file.path.len
             }
-            return true
-        }
-        let id = if go_embedded_key(scope, aliases, tokens) is .Some(key) {
-            go_owner_id(mut world.owners, mut names.owners, move key)
-        } else { std.u64.MAX }
-        let embed = GoEmbed { owner: id, builtin: false }
-        if fact.kind == 3 { world.owners[owner].promotes.push(move embed) }
-        else { world.interfaces[interface].embeds.push(move embed) }
-    } else if fact.kind == 6 {
-        world.interfaces[interface].generic = true
+            held
+        })
     }
-    true
+    bytes
 }
 
-priv fn go_world(text: [u8], files: [GoUnit], imports: [GoImport], rows: [GoFact],
-                 tokens: [GoPart]) -> Option<GoWorld> {
-    let names = GoNames { declarations: Vec.new(), keys: go_keys(), owners: Map.new(), interfaces: Map.new() }
-    let selectors = Vec.new<u64>()
-    let results = Vec.new<Vec<GoToken>>()
-    let result = Vec.new<GoToken>()
-    result.push(.Text("string"))
-    results.push(move result)
-    let error_method = go_method(mut names.keys, mut selectors, "", Map.new<str, GoAlias>(), "Error", true, results, 0)
-    let world = GoWorld { owners: Vec.new(), interfaces: Vec.new(), selectors: move selectors, error_method }
-    let at = 0u64
-    let binding = 0u64
-    let row = 0u64
-    let part = 0u64
-    for file in files {
-        if file.imports < binding || file.imports > imports.len() || file.rows < row || file.rows > rows.len() {
-            return .None
-        }
-        let .Some(scope) = file_word(text, mut at, file.dir) else { return .None }
-        let .Some(package) = file_word(text, mut at, file.package) else { return .None }
-        if package.ends_with("_test") {
-            scope.push("\u{1f}")
-            scope.push(package)
-        }
-        let aliases = Map.new<str, GoAlias>()
-        while binding < file.imports {
-            let entry = imports[binding]
-            let .Some(local) = file_word(text, mut at, entry.local) else { return .None }
-            let .Some(path) = file_word(text, mut at, entry.path) else { return .None }
-            if entry.project > 1 { return .None }
-            aliases.insert(move local, GoAlias { project: entry.project == 1, path: move path })
-            binding += 1
-        }
-        while row < file.rows {
-            let end = rows[row].tokens
-            if end < part || end > tokens.len() { return .None }
-            if !go_read_fact(mut world, mut names, scope, aliases, text, mut at, row, rows[row], tokens[part..end]) {
-                return .None
+priv fn go_world(files: [Shared<StoredFile>], ordinal: (u64, u32) -> u32, project: str -> Option<str>,
+                 admit: u64 -> bool) -> Option<GoWorld> {
+    let names = GoNames { owners: Map.new(), selectors: Map.new(), methods: Map.new() }
+    let world = GoWorld { owners: [], interfaces: [], selectors: [], error_method: go_error_method(mut names) }
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        Shared.with(files[i], { file =>
+            if !file.methods.is_empty() {
+                go_read_file(mut world, mut names, file, { row => ordinal(i, row) }, project)
             }
-            part = end
-            row += 1
-        }
+        })
     }
-    if at != text.len() || binding != imports.len() || row != rows.len() || part != tokens.len() { return .None }
+    world.selectors = std.slice.to_vec(names.methods.values_view())
     .Some(move world)
 }
 
-@export("td_go_satisfaction")
-pub fn td_go_satisfaction(text: [u8], files: [GoUnit], imports: [GoImport], rows: [GoFact],
-                          tokens: [GoPart], context: u64, callback: u64) -> u32 {
-    if context == 0 || callback == 0 { return 0 }
-    let .Some(world) = go_world(text, files, imports, rows, tokens) else { return 0 }
-    let expansions = go_expand(world)
-    provide { std.Unsafe } {
-        provide { GoSeal } {
-            if go_satisfy(world, expansions, GoSink { context, callback }) { 1 } else { 0 }
-        }
-    }
+// The types that implement each interface of the project, as relations in any
+// order. `ordinal` numbers a row of a file's symbols in the generation, and
+// `project` names the directory that an import path means inside the project.
+// None means that `admit` refused.
+priv fn go_satisfaction(files: [Shared<StoredFile>], ordinal: (u64, u32) -> u32, project: str -> Option<str>,
+                        admit: u64 -> bool) -> Option<Vec<StoredEdge>> {
+    let held = go_world_bytes(files)
+    if !admit(held) { return .None }
+    let .Some(world) = go_world(files, ordinal, project, admit) else { return .None }
+    go_satisfy(world, go_expand(world), held, admit)
 }

@@ -1,6 +1,4 @@
 //! Memory charges for the tables that cross-file resolution builds.
-use std::collections::HashMap;
-use std::hash::Hash;
 use std::mem::size_of;
 
 use super::CodeIndexProductionErrorV1;
@@ -102,27 +100,5 @@ pub(super) fn reserve_resolution_vec<T>(
         .ok_or_else(|| {
             CodeIndexProductionErrorV1::Contract("resolution vector bytes overflowed".to_owned())
         })?;
-    settle_replacement(before, replacement, actual, charge)
-}
-
-pub(super) fn reserve_resolution_map<K: Eq + Hash, V>(
-    values: &mut HashMap<K, V>,
-    charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<(), CodeIndexProductionErrorV1> {
-    if values.len() < values.capacity() {
-        return Ok(());
-    }
-    let requested = values.capacity().checked_add(1).ok_or_else(|| {
-        CodeIndexProductionErrorV1::Contract("resolution map capacity overflowed".to_owned())
-    })?;
-    let capacity = super::resident_bytes::hash_table_capacity::<(K, V)>(requested)?;
-    let before = super::resident_bytes::hash_table_bytes::<(K, V)>(values.capacity());
-    let replacement = super::resident_bytes::hash_table_bytes::<(K, V)>(capacity);
-    charge(ResolutionMemoryChangeV1::Retain(replacement))?;
-    if let Err(error) = values.try_reserve(capacity - values.len()) {
-        charge(ResolutionMemoryChangeV1::Release(replacement))?;
-        return Err(allocation_error(error));
-    }
-    let actual = super::resident_bytes::hash_table_bytes::<(K, V)>(values.capacity());
     settle_replacement(before, replacement, actual, charge)
 }

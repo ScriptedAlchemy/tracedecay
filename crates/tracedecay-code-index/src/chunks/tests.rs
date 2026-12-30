@@ -175,7 +175,7 @@ fn files_without_declarations_have_no_symbols() {
         let file = index_rust("src/lib.rs", source);
         assert!(file.symbols.is_empty(), "{source:?}");
         assert_eq!(file.parse_outcome, ParseOutcomeV1::Complete);
-        assert!(!file.is_incomplete());
+        assert!(!file.truncated);
     }
 }
 

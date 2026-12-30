@@ -1,80 +1,103 @@
 namespace engine
 
 @derive(Eq, Hash)
-priv struct GoSelectorKey { name: str, scope: Option<str> }
+priv struct GoOwnerKey { scope: Vec<u8>, name: Vec<u8> }
 
 @derive(Eq, Hash)
-priv struct GoMethodKey { selector: u64, params: u64, types: Vec<str> }
+priv struct GoSelectorKey { scope: Option<Vec<u8>>, name: Vec<u8> }
 
-priv struct GoKeys {
-    selectors: Map<GoSelectorKey, u64>
+// Two methods are one when they agree on the selector, the parameter count
+// and every qualified type.
+@derive(Eq, Hash)
+priv struct GoMethodKey { selector: u64, params: u32, types: Vec<u8> }
+
+// An ID is the position of its key. A method maps to its selector.
+priv struct GoNames {
+    owners: Map<GoOwnerKey, ()>
+    selectors: Map<GoSelectorKey, ()>
     methods: Map<GoMethodKey, u64>
 }
 
-priv fn go_keys() -> GoKeys {
-    GoKeys { selectors: Map.new(), methods: Map.new() }
+// What an import binds: a directory of the project, or a path outside it.
+priv struct GoAlias { project: bool, path: Vec<u8> }
+
+// The package and the imports that give one file's names their meaning.
+priv struct GoScope { package: Vec<u8>, aliases: Map<Vec<u8>, GoAlias> }
+
+priv fn go_exported(name: [u8]) -> bool {
+    if name.is_empty() { return false }
+    if name[0] < 128 { return std.text.is_ascii_upper(name[0]) }
+    scalar_uppercase(std.text.decode_char(std.text.from_utf8_lossy(name), 0).c)
 }
 
-priv fn go_selector(mut keys: GoKeys, scope: str, name: str, exported: bool) -> u64 {
-    let package: Option<str> = if exported { .None } else { .Some(scope.clone()) }
-    let key = GoSelectorKey { name: name.clone(), scope: move package }
-    if keys.selectors.lookup(key) is .Some(id) { return id }
-    let id = keys.selectors.len()
-    keys.selectors.insert(move key, id)
-    id
+// An unexported name is a different selector in every package.
+priv fn go_selector(mut names: GoNames, package: [u8], name: [u8]) -> u64 {
+    let scope: Option<Vec<u8>> = if go_exported(name) { .None } else { .Some(std.slice.to_vec(package)) }
+    names.selectors.ensure(GoSelectorKey { scope: move scope, name: std.slice.to_vec(name) }, ())
+}
+
+// One token of a type. A qualified one splits into a package and a name.
+@derive(Copy)
+priv struct GoWord { kind: u32, start: u64, middle: u64, end: u64 }
+
+// Tokens come as (kind, middle, end), and kind 0 ends a type. Both offsets
+// count from the start of the signature.
+priv fn go_word(file: StoredFile, row: StoredMethod, at: u64) -> GoWord {
+    let base = row.signature.at
+    let start = if at == row.first { base } else { base + file.tokens[at - 1].to_u64() }
+    GoWord { kind: file.tokens[at], start,
+             middle: base + file.tokens[at + 1].to_u64(), end: base + file.tokens[at + 2].to_u64() }
 }
 
 priv const GO_PROJECT_TYPE: str = "\u{1f}d:"
 
-priv fn go_push_type_name(mut qualified: str, prefix: str, path: str, name: str) {
-    qualified.push(prefix)
-    qualified.push(path)
-    qualified.push("#")
-    qualified.push(name)
-    qualified.push("\u{1f}")
+priv fn go_push_name(mut types: Vec<u8>, prefix: str, path: [u8], name: [u8]) {
+    types.push_str(prefix)
+    types.push_bytes(path)
+    types.push('#')
+    types.push_bytes(name)
+    types.push(0x1f)
 }
 
-priv fn go_qualify(scope: str, aliases: Map<str, GoAlias>, tokens: [GoToken]) -> str {
-    let qualified = ""
-    for token in tokens {
-        match token {
-            .Text(text) => qualified.push(text),
-            .Local(name) => go_push_type_name(mut qualified, GO_PROJECT_TYPE, scope, name),
-            .Qualified(package, name) => {
-                if aliases.get_view_str(package) is .Some(alias) {
-                    let prefix = if alias.project { GO_PROJECT_TYPE } else { "\u{1f}i:" }
-                    go_push_type_name(mut qualified, prefix, alias.path, name)
+// Each type's length follows it, so the bytes read back in only one way.
+priv fn go_types(file: StoredFile, row: StoredMethod, scope: GoScope) -> Vec<u8> {
+    let types = Vec.new<u8>()
+    let start = 0u64
+    let at = row.first
+    while at < row.limit {
+        let word = go_word(file, row, at)
+        at += 3
+        match word.kind {
+            0 => {
+                types.push_u64_le(types.len() - start)
+                start = types.len()
+            },
+            1 => types.push_bytes(file.text[word.start..word.end]),
+            2 => go_push_name(mut types, GO_PROJECT_TYPE, scope.package, file.text[word.start..word.end]),
+            _ => {
+                let package = file.text[word.start..word.middle]
+                let name = file.text[word.middle..word.end]
+                if std.Map.index_of_slice_opt(scope.aliases, package) is .Some(at) {
+                    let alias = scope.aliases.values_view()[at]
+                    go_push_name(mut types, if alias.project { GO_PROJECT_TYPE } else { "\u{1f}i:" }, alias.path, name)
                 } else {
-                    go_push_type_name(mut qualified, "\u{1f}?:", package, name)
+                    go_push_name(mut types, "\u{1f}?:", package, name)
                 }
             },
         }
     }
-    qualified
+    types
 }
 
-priv fn go_method(mut keys: GoKeys, mut selectors: Vec<u64>, scope: str, aliases: Map<str, GoAlias>,
-                  name: str, exported: bool, types: Vec<Vec<GoToken>>, params: u64) -> u64 {
-    let selector = go_selector(mut keys, scope, name, exported)
-    let qualified = Vec.with_capacity<str>(types.len())
-    for i in 0..types.len() { qualified.push(go_qualify(scope, aliases, types[i])) }
-    let key = GoMethodKey { selector, params, types: move qualified }
-    if keys.methods.lookup(key) is .Some(id) { return id }
-    let id = selectors.len()
-    keys.methods.insert(move key, id)
-    selectors.push(selector)
-    id
+priv fn go_method(mut names: GoNames, file: StoredFile, row: StoredMethod, scope: GoScope) -> u64 {
+    let selector = go_selector(mut names, scope.package, fact_bytes(file.text, row.name))
+    names.methods.ensure(GoMethodKey { selector, params: row.parameters, types: go_types(file, row, scope) }, selector)
 }
 
-priv fn go_embedded_key(scope: str, aliases: Map<str, GoAlias>, tokens: [GoToken]) -> Option<GoOwnerKey> {
-    if tokens.len() != 1 { return .None }
-    match tokens[0] {
-        .Local(name) => .Some(GoOwnerKey { scope: scope.clone(), name: name.clone() }),
-        .Qualified(package, name) => {
-            let .Some(alias) = aliases.get_view_str(package) else { return .None }
-            if !alias.project { return .None }
-            .Some(GoOwnerKey { scope: alias.path.clone(), name: name.clone() })
-        },
-        .Text(_) => .None,
-    }
+// The predeclared error interface declares only `Error() string`.
+priv fn go_error_method(mut names: GoNames) -> u64 {
+    let selector = go_selector(mut names, [], "Error")
+    let types = std.bytes.of_str("string")
+    types.push_u64_le(6)
+    names.methods.ensure(GoMethodKey { selector, params: 0, types: move types }, selector)
 }
