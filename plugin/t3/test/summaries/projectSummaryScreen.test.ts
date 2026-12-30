@@ -13,7 +13,7 @@ import {
   conversationSummariesScreen, deleteProjectSummaries, projectSummaryDomain, readConversationSummariesScreen, saveConversationSummaries,
 } from '../../src/lcm/projectDefinition.ts';
 import { traceDecayRelease } from '../../src/release.ts';
-import { projectSummaryHost } from '../projectSummaryFixture.mjs';
+import { model as fixtureModel, projectSummaryHost } from '../projectSummaryFixture.mjs';
 
 const hostTest = test.skipIf(!process.env.T3_ROOT);
 const options = { timeout: 30_000 };
@@ -32,15 +32,16 @@ function command(view: PluginScreenView, label: string) {
 
 function modelChoice(view: PluginScreenView, name: string) {
   const choice = items(view, 'choice').find(item => item.label === 'Summary model');
-  const value = choice?.options.find(option => option.label.endsWith(' / ' + name))?.value;
-  assert.ok(value, name);
-  return value;
+  const option = choice?.options.find(item => item.label.endsWith(' / ' + name));
+  assert.ok(option?.value, name);
+  assert.deepEqual(option.generationModel, { instanceId: fixtureModel.instanceId, model: name });
+  return option.value;
 }
 
 const read = (app: App, parameters: PluginScreenParameters = {}, project = app.project) =>
   Effect.map(app.invoke(readConversationSummariesScreen, project, { screenId, parameters }),
     Schema.decodeUnknownSync(readConversationSummariesScreen.output));
-const review = (app: App, model: string, hourlyLimit: string) => read(app, { model, hourlyLimit, review: true });
+const review = (app: App, model: string, hourlyLimit: string) => read(app, { enabled: true, model, hourlyLimit, review: true });
 const commandFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.map(Effect.flip(effect), error => {
   assert.ok(error instanceof PluginCommandError);
   return error;
@@ -64,17 +65,27 @@ test('the hosted release declares one project summary screen and a destructive c
 
 hostTest('review, save, retry and pause summaries in the addressed project', options, async t => {
   let account = 'first@example.com';
+  let offered = true;
   const app = await projectSummaryHost(t, 'summary-screen-a', {
-    otherModels: ['second-model'], account: () => account,
+    otherModels: ['second-model'], account: () => account, offersModels: () => offered,
   });
   const second = { ...app.project, projectId: 'summary-screen-b' };
   await app.run(Effect.gen(function* () {
     yield* app.start('screen-a-thread');
     yield* app.host.createProjectAt(second.projectId, app.host.workspaceRoot);
+    yield* app.modelUse({ enabled: false });
     const initial = yield* read(app);
     assert.match(items(initial, 'text')[0]?.text ?? '', /Summaries are off/);
+    assert.partialDeepStrictEqual(items(initial, 'toggle')[0], { id: 'enabled', label: 'Summarize conversations', value: false });
+    const picker = items(initial, 'choice')[0];
+    assert.ok(picker);
+    assert.equal(picker.value, '');
+    assert.deepEqual(picker.options.find(option => option.value === ''), { value: '', label: 'Choose a model' });
     assert.ok(items(initial, 'text-input').some(item => item.label === 'Requests per hour (1–50)'));
     const old = modelChoice(initial, 'small-model');
+    const off = yield* read(app, { model: old, hourlyLimit: '7', review: true });
+    assert.equal(items(off, 'command').length, 0);
+    assert.equal(items(yield* review(app, '', '7'), 'command').length, 0);
     const badLimit = yield* review(app, old, '51');
     assert.match(items(badLimit, 'text').find(item => item.tone === 'danger')?.text ?? '', /whole number/);
     assert.equal(items(badLimit, 'command').length, 0);
@@ -107,8 +118,6 @@ hostTest('review, save, retry and pause summaries in the addressed project', opt
     assert.equal(first?.modelSelection.model, 'second-model');
     assert.equal(first?.hourlyLimit, 7);
     assert.match(items(yield* read(app, {}, second), 'text')[0]?.text ?? '', /Summaries are off/);
-    // T3 applies its own background permission at dispatch and the plugin records why it stopped.
-    yield* app.modelUse({ enabled: false });
     yield* app.say('screen-a-thread', 1);
     yield* app.settle;
     assert.equal((yield* settings(app))?.stopped?.reason, 'model-use-off');
@@ -120,13 +129,24 @@ hostTest('review, save, retry and pause summaries in the addressed project', opt
     assert.equal(retried?.optIn, first?.optIn);
     assert.equal(retried?.hourlyLimit, 8);
 
-    const changed = modelChoice(yield* read(app), 'small-model');
+    const active = yield* read(app);
+    assert.equal(items(active, 'choice')[0]?.value, newChoice);
+    const changed = modelChoice(active, 'small-model');
     yield* save(command(yield* review(app, changed, '9'), 'Save changes'));
     assert.equal((yield* settings(app))?.modelSelection.model, 'small-model');
     assert.notEqual((yield* settings(app))?.optIn, retried?.optIn);
-    yield* save(command(yield* read(app), 'Pause summaries'));
+    offered = false;
+    const unavailable = yield* read(app);
+    assert.equal(items(unavailable, 'toggle')[0]?.value, true);
+    assert.ok(items(unavailable, 'submit').some(item => item.parameters?.review === true));
+    assert.equal(items(unavailable, 'command').length, 0);
+    const pause = command(yield* read(app, { enabled: false, review: true }), 'Pause summaries');
+    assert.equal((yield* settings(app))?.enabled, true);
+    yield* save(pause);
     assert.equal((yield* settings(app))?.enabled, false);
-    assert.match(items(yield* read(app), 'text')[0]?.text ?? '', /Summaries are paused/);
+    const paused = yield* read(app);
+    assert.equal(items(paused, 'toggle')[0]?.value, false);
+    assert.match(items(paused, 'text')[0]?.text ?? '', /Summaries are paused/);
   }));
 });
 
@@ -169,7 +189,8 @@ hostTest('a project without models offers a refresh that keeps the choices', opt
     const refresh = items(empty, 'submit').find(item => item.label === 'Refresh models');
     assert.ok(refresh);
     offered = true;
-    const back = yield* read(app, refresh.parameters);
+    const back = yield* read(app, { enabled: items(empty, 'toggle')[0]!.value, ...refresh.parameters });
+    assert.equal(items(back, 'toggle')[0]?.value, true);
     assert.equal(items(back, 'choice')[0]?.value, model);
     assert.equal(items(back, 'text-input')[0]?.value, '7');
   }));
@@ -235,7 +256,8 @@ hostTest('a cancelled save changes nothing and its retry cannot undo a later pau
 
     assert.equal((yield* save).replayed, false);
     assert.equal((yield* settings(app))?.enabled, true);
-    yield* app.command(app.project, saveConversationSummaries.localId, command(yield* read(app), 'Pause summaries'));
+    const pause = command(yield* read(app, { enabled: false, review: true }), 'Pause summaries');
+    yield* app.command(app.project, saveConversationSummaries.localId, pause);
     assert.equal((yield* save).replayed, true);
     assert.equal((yield* settings(app))?.enabled, false);
   }));

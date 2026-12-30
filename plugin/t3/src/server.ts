@@ -40,7 +40,8 @@ import { Decision, decisions } from './impact.ts';
 import { issueWork, openPullRequestWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
 import { fileOrder, linkedWorkGap, threadKey, toolOrder, unreadGap, withoutAttribution } from './projection.ts';
-import { collection, landWorker, worker } from './release.ts';
+import { collection, landWorker, skills, worker } from './release.ts';
+import { readSkillMarkdown } from './skillMarkdown.ts';
 import { linkedWork } from './linkedWork.ts';
 import { threadSearch } from './threadSearch.ts';
 import { earlierTurns, projectSummaryReader, projectSummarySearch, projectSummarySettings, threadSummaries } from './lcm/projectRead.ts';
@@ -1133,6 +1134,12 @@ const modelChoices = implementFeatureOperation(generationModels, Effect.fn('Trac
   return choices;
 }));
 
+declare const __TRACEDECAY_SKILLS__: Record<string, string>;
+const skillReader = skills.implement({
+  version: identity.releaseId,
+  skills: typeof __TRACEDECAY_SKILLS__ === 'undefined' ? readSkillMarkdown() : __TRACEDECAY_SKILLS__,
+});
+
 export const featurePlugin = {
   ...identity, target: 'node',
   domains: [knowledge, decisionCuration, decisionReview, facts, projectSummaries], contexts: [decisionContext],
@@ -1145,5 +1152,5 @@ export const featurePlugin = {
   activate: Effect.succeed([read, impact, orchard, harborReader, listWorktrees, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeSource, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity,
     decisionCurationReader, modelReviewReader, modelChoices, memorySearch,
-    threadSearch, threadSummaries, linkedWork, projectSummaryScreen, projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns]),
+    threadSearch, threadSummaries, linkedWork, projectSummaryScreen, projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns, skillReader]),
 } satisfies ServerFeaturePlugin;
