@@ -202,7 +202,7 @@ test "only a partial file cuts its first error, after 200 characters" {
 
 test "an incomplete parse is the last error and a cut the first" {
     let f = file_facts()
-    let _ = item_error(mut f, "visitor")
+    item_error(mut f, "visitor")
     let .Some(partial) = admit_facts(move f, 0, 9, 9, .Some("retained parse incomplete: [SyntaxErrors]"), { _ => true }) else { assert false; return }
     assert partial.reason == "2 extraction error(s); first: visitor"
     let .Some(alone) = admit_facts(file_facts(), 0, 9, 9, .Some("retained parse incomplete: [SyntaxErrors]"), { _ => true }) else { assert false; return }

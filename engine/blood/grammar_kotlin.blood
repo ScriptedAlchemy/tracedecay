@@ -139,16 +139,13 @@ test "Kotlin counts active templates and preserves comments, quotes and line bre
     assert fit_kotlin(source, mut probe)
     let output = std.bytes.of_str(input)
     assert fit_kotlin(source, mut output)
-    let expected = "$prefix\"\"\"   \r\n  \"\"\"\"  b $$_ $$9"
-    assert output.len() == expected.len()
-    for i in 0..output.len() { assert output[i] == expected.byte(i) }
+    assert output == std.bytes.of_str("$prefix\"\"\"   \r\n  \"\"\"\"  b $$_ $$9")
 }
 
 test "Kotlin blanks a deep outer string as a unit and retains the next string" {
-    let input = ""
-    for _ in 0..3000 { input.push("\"$${") }
+    let input = std.text.repeat("\"$${", 3000)
     input.push("1")
-    for _ in 0..3000 { input.push("}\"") }
+    input.push(std.text.repeat("}\"", 3000))
     let closing = input.len() - 1
     input.push("\nval b = \"$$c\"\n")
     let source = std.bytes.of_str(input)

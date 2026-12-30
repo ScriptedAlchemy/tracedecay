@@ -21,10 +21,10 @@ test "a refused job withholds finished syntax while an expired clock keeps it" {
     assert settle_syntax(.TimedOut, .Expired) == .TimedOut
 }
 
-priv fn syntax_state_of(outcome: SyntaxOutcome) -> Result<str, u32> {
+priv fn syntax_state_of(outcome: SyntaxOutcome) -> Result<str, ParseRefusal> {
     let table = syntax_table()
     table.words.push(7)
-    let read = syntax_answer(outcome, move table) catch { refusal => return .Err(refusal.status) }
+    let read = syntax_answer(outcome, move table) catch { refusal => return .Err(refusal) }
     assert read.nodes.len() == if outcome == .Rows { 1 } else { 0 }
     .Ok(read.state.clone())
 }
@@ -34,8 +34,8 @@ test "syntax states keep their published spellings and only rows carry a table" 
     assert syntax_state_of(.Rows) == .Ok("rows")
     assert syntax_state_of(.TooLarge) == .Ok("too-large")
     assert syntax_state_of(.TimedOut) == .Ok("timed-out")
-    assert syntax_state_of(.Interrupted) == .Err(PARSE_TIMED_OUT)
-    assert syntax_state_of(.Failed) == .Err(PARSE_READ_FAILED)
+    assert syntax_state_of(.Interrupted) == .Err(.Stopped)
+    assert syntax_state_of(.Failed) == .Err(.ReadFailed)
 }
 
 test "only C sharp reads syntax under another grammar key" {

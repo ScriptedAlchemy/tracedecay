@@ -31,8 +31,8 @@ priv struct DeclaredNames { language: str, names: Vec<str>, partial: bool }
 priv fn declared_names(path: str, source: [u8], telemetry: u64) -> Option<DeclaredNames> needs { std.Unsafe, HostTree } {
     let .Some(language) = language_for_path(path) else { return .None }
     let id = language.id.clone()
-    let read = read_document(language, declaration_dialect(language), path, source, 0, telemetry) catch {
-        ParseRefusal { .. } => return .Some(DeclaredNames { language: id, names: [], partial: true }),
+    let .Some(read) = (try read_document(language, declaration_dialect(language), path, source, 0, telemetry)).ok() else {
+        return .Some(DeclaredNames { language: id, names: [], partial: true })
     }
     .Some(DeclaredNames { language: id, names: fact_names(read.facts), partial: !read.facts.errors.is_empty() })
 }

@@ -39,8 +39,7 @@ priv fn fit_perl(source: [u8], mut output: [u8]) -> bool {
 }
 
 test "Perl splits long words only with a heredoc marker and preserves punctuation" {
-    let run = ""
-    for _ in 0..896 { run.push("A") }
+    let run = std.text.repeat("A", 896)
     let probe = Vec.new<u8>()
     assert !fit_perl(std.bytes.of_str("${run}BC\";!"), mut probe)
     assert !fit_perl(std.bytes.of_str("${run}BC\";\r\n<<EOT"), mut probe)
@@ -53,8 +52,7 @@ test "Perl splits long words only with a heredoc marker and preserves punctuatio
 }
 
 test "Perl blanks a whole character spanning the byte limit and resumes after it" {
-    let run = ""
-    for _ in 0..899 { run.push(".") }
+    let run = std.text.repeat(".", 899)
     let text = "<<EOT\n${run}🌍${run}é\nEOT"
     let output = std.bytes.of_str(text)
     assert fit_perl(std.bytes.of_str(text), mut output)

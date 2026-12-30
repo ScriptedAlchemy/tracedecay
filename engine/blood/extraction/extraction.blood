@@ -199,7 +199,7 @@ priv fn languages_text() -> str {
     let rows = Vec.new<LanguageRow>()
     let ordinal = 1u32
     while parser_language(ordinal) is .Some(row) {
-        rows.push(LanguageRow { name: row.name.clone(), extensions: [spelling.to_str() ?? "" for spelling in row.extensions] })
+        rows.push(LanguageRow { name: row.name.clone(), extensions: row.extensions.clone() })
         ordinal += 1
     }
     std.json.encode(rows)

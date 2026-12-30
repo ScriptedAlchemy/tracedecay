@@ -52,8 +52,7 @@ priv fn fit_ruby(source: [u8], mut output: [u8]) -> bool {
 }
 
 test "Ruby measures heredoc names in characters and preserves quoted operands" {
-    let name = ""
-    for _ in 0..255 { name.push("🌍") }
+    let name = std.text.repeat("🌍", 255)
     let probe = Vec.new<u8>()
     assert !fit_ruby(std.bytes.of_str("<<~$name"), mut probe)
     assert !fit_ruby(std.bytes.of_str("<<\"$name\"x"), mut probe)
@@ -67,8 +66,7 @@ test "Ruby measures heredoc names in characters and preserves quoted operands" {
 }
 
 test "Ruby charges four bytes per accepted name and resets at a line feed" {
-    let name = ""
-    for _ in 0..230 { name.push("E") }
+    let name = std.text.repeat("E", 230)
     // Two accepted names cost 468, leaving 232 characters on the line.
     let line = "<<$name, <<$name, <<${name}12"
     let probe = Vec.new<u8>()

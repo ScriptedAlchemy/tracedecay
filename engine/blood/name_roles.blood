@@ -1,14 +1,15 @@
 namespace engine
 
+// The role of a name inside an import or an export clause.
 priv fn site_import_role(source: [u8], node: TSNode, parent: TSNode, statement: TSNode,
-                         name: str, group: u64, original: u64, mut aliases: Map<str, u64>) -> SiteRole
+                         name: str, group: u64, original: u64, mut aliases: Map<str, u64>) -> u8
 needs { SyntaxWalkTree } {
     let below = node
     let above = parent
     while above.id != 0 && above.id != statement.id {
         let kind = complexity_child_kind(above)
         if (kind is "scoped_identifier" | "scoped_use_list") && site_field(above, "path", below) {
-            return SiteRole { tag: 10 }
+            return 10
         }
         below = above
         above = cpp_parent(above)
@@ -33,19 +34,18 @@ needs { SyntaxWalkTree } {
         if spelling != name {
             if exported || (recovery_kind(statement, "use_declaration") &&
                             site_has(statement, "visibility_modifier")) {
-                return SiteRole { tag: 11 }
+                return 11
             }
             if original == 0 { aliases.insert(move spelling, group) }
         }
-        return SiteRole { tag: 7 }
+        return 7
     }
     if exported {
-        if alias.id == node.id { return SiteRole { tag: 11 } }
-        if cpp_field(cpp_parent(statement), "source").id != 0 { return SiteRole { tag: 7 } }
-        if original != 0 { return SiteRole { tag: 11 } }
-        return SiteRole { tag: 4 }
+        if alias.id == node.id { return 11 }
+        if cpp_field(cpp_parent(statement), "source").id != 0 { return 7 }
+        return if original != 0 { 11 } else { 4 }
     }
-    SiteRole { tag: 7 }
+    7
 }
 
 priv fn site_is_member(node: TSNode, parent: TSNode, kind: str) -> bool
@@ -58,10 +58,7 @@ needs { SyntaxWalkTree } {
     if kind == "token_tree" {
         return recovery_kind(cpp_prev(node), ".") || recovery_kind(cpp_next(node), ":")
     }
-    match complexity_child_kind(node) {
-        "property_identifier" | "private_property_identifier" | "field_identifier" => true,
-        _ => false,
-    }
+    complexity_child_kind(node) is "property_identifier" | "private_property_identifier" | "field_identifier"
 }
 
 priv fn site_classify(source: [u8], node: TSNode, name: str, group: u64, original: u64,
@@ -81,7 +78,7 @@ priv fn site_classify(source: [u8], node: TSNode, name: str, group: u64, origina
         match ancestor {
             "import_statement" | "export_clause" | "use_declaration" | "import_from_statement" |
             "import_declaration" | "import_spec" => {
-                return site_import_role(source, node, parent, above, name, group, original, mut aliases)
+                return SiteRole { tag: site_import_role(source, node, parent, above, name, group, original, mut aliases) }
             },
             "lifetime" => { lifetime = true },
             "type_query" => { type_query = true },

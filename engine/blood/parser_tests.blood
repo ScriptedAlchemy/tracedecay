@@ -15,9 +15,9 @@ impl verify.Model<u64, u64> for ParseSignals {
     fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
         let valid = match refuse_parse(s & 1 != 0, s & 2 != 0, s & 4 != 0) {
             .None => s == 1,
-            .Some(PARSE_WORK_LIMIT) => s & 2 != 0,
-            .Some(PARSE_TIMED_OUT) => s & 6 == 4,
-            .Some(status) => status == PARSE_FAILED && s == 0,
+            .Some(.WorkLimit) => s & 2 != 0,
+            .Some(.Stopped) => s & 6 == 4,
+            .Some(refusal) => refusal == .NoTree && s == 0,
         }
         if !valid {
             broken.push(verify.FailureId.invariant("parse", .Custom("unsafe parse outcome")))
@@ -31,22 +31,22 @@ test "parser settlement covers every combination of scanner and admission signal
 }
 
 test "a refusal names its cause, and the language when the grammar is at fault" {
+    let grammar = "Tree-sitter rejected the bundled grammar for rust: "
+    let refusals: Vec<ParseRefusal> = [.Version(9), .Unusable, .NotInstalled, .NoTree, .Stopped, .WorkLimit, .DepthFailed,
+        .Unsupported, .ReadFailed]
     let expected = [
-        "Tree-sitter rejected the bundled grammar for rust: Incompatible language version 9. Expected minimum 13, maximum 15",
-        "Tree-sitter rejected the bundled grammar for rust: Language cannot be used for parsing.",
-        "Tree-sitter rejected the bundled grammar for rust: Tree-sitter refused grammar installation",
+        "${grammar}Incompatible language version 9. Expected minimum 13, maximum 15",
+        "${grammar}Language cannot be used for parsing.",
+        "${grammar}Tree-sitter refused grammar installation",
         "Tree-sitter did not produce a syntax tree",
         "Tree-sitter parsing was stopped",
         "parser work limit exceeded",
-        "Tree-sitter rejected the bundled grammar for rust: invalid Blood parser status (8)",
         "Blood syntax depth walk failed (status 9, trap 0)",
-        "Tree-sitter rejected the bundled grammar for rust: invalid Blood parser status (10)",
         "no bundled Tree-sitter grammar is available for language rust",
+        "Blood syntax read failed (status 0, trap 0)",
     ]
-    for i in 0..expected.len() {
-        let refusal = ParseRefusal { status: PARSE_VERSION + i.to_u32(), detail: 9 }
-        assert refusal_text("rust", refusal) == expected[i]
-    }
+    assert refusals.len() == expected.len()
+    for i in 0..expected.len() { assert refusal_text("rust", refusals[i]) == expected[i] }
 }
 
 test "a read stops at the end of the source and never exceeds one chunk" {

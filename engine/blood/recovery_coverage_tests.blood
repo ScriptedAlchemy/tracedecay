@@ -87,10 +87,14 @@ test "a missing token without a spelling is still a site" {
         .Some("retained parse incomplete: [SyntaxErrors]; first Missing { token: \"\" } at 2:3")
 }
 
+priv fn quoted_site(token: str) -> str {
+    site_text(RecoverySite { start: 0, point: RecoveryPoint { row: 0, column: 0 }, token: .Some(token.clone()) })
+}
+
 test "a missing token is quoted as Rust debug text" {
-    assert quoted_token(";") == "\";\""
-    assert quoted_token("\"") == "\"\\\"\""
-    assert quoted_token("\\") == "\"\\\\\""
-    assert quoted_token("\r\n\t") == "\"\\r\\n\\t\""
-    assert quoted_token("'→") == "\"'→\""
+    assert quoted_site(";") == "; first Missing { token: \";\" } at 1:1"
+    assert quoted_site("\"") == "; first Missing { token: \"\\\"\" } at 1:1"
+    assert quoted_site("\\") == "; first Missing { token: \"\\\\\" } at 1:1"
+    assert quoted_site("\r\n\t") == "; first Missing { token: \"\\r\\n\\t\" } at 1:1"
+    assert quoted_site("'→") == "; first Missing { token: \"'→\" } at 1:1"
 }
