@@ -176,9 +176,7 @@ test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
       ['contains', 'region.vb', 'region.vb::Tiny', lines],
     ],
   });
-  // The grammar has a node for every blank line, and the walk allocates and frees 392 bytes at each, however long the
-  // line is. The 1,560 lines take 614 KB of the 632 KB that this allows, and a copy of the source would take 1.5 MB.
-  file.assertBorrowed(400 * lines + 8 * 1024);
+  file.assertBorrowed();
 });
 
 // Every row that a small file has.

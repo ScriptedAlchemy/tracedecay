@@ -185,7 +185,8 @@ needs { SyntaxWalkTree } {
                     true
                 },
                 _ => {
-                    children = .Some(.Search)
+                    // The grammar makes a node of every blank line.
+                    if cpp_count(current) != 0 { children = .Some(.Search) }
                     true
                 },
             },

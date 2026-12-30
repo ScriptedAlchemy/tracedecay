@@ -1,9 +1,5 @@
 namespace engine
 
-extern service Graph {
-    @indirect priv fn check(callback: u64, context: u64) -> u32;
-}
-
 // Each key's position is its evidence ID. Scatter backwards to preserve
 // insertion order while turning cumulative ends into row starts.
 priv fn construct(keys: [u64], base: u64, mut offsets: [u64], mut ids: [u64],

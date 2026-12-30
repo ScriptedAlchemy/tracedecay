@@ -6,7 +6,7 @@ priv const LIFECYCLE_OPEN: u64 = 0
 priv const LIFECYCLE_CLOSED: u64 = 1
 priv const LIFECYCLE_FINALIZED: u64 = 2
 
-priv const SIGNAL_CANCEL: u32 = 0
+// Signal 0 stops the running job and nothing else.
 priv const SIGNAL_CLOSE: u32 = 1
 priv const SIGNAL_FINALIZE: u32 = 2
 
