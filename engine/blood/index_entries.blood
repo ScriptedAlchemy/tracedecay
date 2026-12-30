@@ -95,17 +95,21 @@ priv fn release_previous(move previous: PreviousBuild) {
 
 priv const NO_STORAGE: str = "cannot allocate generation storage"
 
+priv fn release_sources(made: SourceAnswer) {
+    drop_generation(made.next)
+    if made.answer != 0 { let _ = std.hot.try_box_drop<Tape>(made.answer) }
+}
+
 // Box a finished generation with its answer. Nothing of it is visible yet.
 priv fn finish_index(move roster: SourceRoster, sealed: u64, move report: GenerationReport, commit: [u8]) -> SourceAnswer
 fails { JobStop } {
     let answer = publish_tape(indexed_tape(report, commit))
-    let next = Generation {
+    let made = SourceAnswer { answer, next: Generation {
         roster: keep_boxed<SourceRoster>(move roster, { move held => release_roster(move held) }), sealed,
         report: keep_boxed<GenerationReport>(move report, { move _ => () }),
-    }
-    if answer != 0 && next.roster != 0 && next.report != 0 { return SourceAnswer { next, answer } }
-    drop_generation(next)
-    if answer != 0 { let _ = std.hot.try_box_drop<Tape>(answer) }
+    } }
+    if answer != 0 && made.next.roster != 0 && made.next.report != 0 { return made }
+    release_sources(made)
     fail .Failed(NO_STORAGE)
 }
 
@@ -205,9 +209,12 @@ pub fn td_run_sources(job: SourceJob, mut answer: u64) -> bool {
         provide {
             HostTree, FileUnits, TrapCode, MemoryHost, std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.SystemFs
         } {
-            answer_unit<Result<SourceAnswer, JobStop>>(try read_sources(job), mut answer)
+            answer = keep_boxed<Result<SourceAnswer, JobStop>>(try read_sources(job), { move refused =>
+                if move refused is .Ok(made) { release_sources(made) }
+            })
         }
     }
+    answer != 0
 }
 
 priv const NO_INDEX_THREAD: str = "code-index worker pool is unavailable: the indexing thread could not start"
@@ -215,12 +222,12 @@ priv const NO_INDEX_THREAD: str = "code-index worker pool is unavailable: the in
 priv fn trap_text(code: i32) -> str { "Blood engine trapped ($code)" }
 
 // The outer error means that the thread did not start, the inner one that its
-// work trapped.
+// work trapped or, with code zero, found no memory for its answer.
 priv fn job_result<T: ?Discard>(move finished: Option<Result<Result<T, JobStop>, i32>>) -> Result<T, JobStop> {
     let .Some(ended) = move finished else { return .Err(.Failed(NO_INDEX_THREAD)) }
     match move ended {
         .Ok(result) => result,
-        .Err(code) => .Err(.Failed(trap_text(code))),
+        .Err(code) => .Err(.Failed(if code == 0 { NO_STORAGE.clone() } else { trap_text(code) })),
     }
 }
 
