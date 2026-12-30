@@ -50,17 +50,34 @@ test "a handle carries samples and totals between calls" {
     let id = handle[0]
     assert telemetry_sample(id) == 1 && telemetry_sample(id) == 2
 
-    let name = std.bytes.of_str("parse")
-    let totals = SpanTotals { closed: 0, busy: 0, longest: 0 }
-    assert telemetry_close(id, name, 900, mut totals) == 1
-    assert telemetry_close(id, name, 100, mut totals) == 1
-    assert totals == SpanTotals { closed: 2, busy: 1000, longest: 900 }
+    assert record_span(id, "parse", 900).is_some()
+    assert record_span(id, "parse", 100) == .Some(SpanTotals { closed: 2, busy: 1000, longest: 900 })
+    assert telemetry_close(id, [255u8], 1, false) == 0
+    assert telemetry_close(id, [], 1, false) == 0
+    Shared.release_mutex<Telemetry>(std.hot.box_into_inner<Shared<Mutex<Telemetry>>>(id))
+    assert telemetry_sample(id) == 0 && record_span(id, "parse", 1).is_none()
+}
 
-    assert telemetry_close(id, [255u8], 1, mut totals) == 0
-    assert telemetry_close(id, [], 1, mut totals) == 0
-    std.hot.box_drop<Telemetry>(id)
-    assert telemetry_sample(id) == 0 && telemetry_close(id, name, 1, mut totals) == 0
-    assert totals == SpanTotals { closed: 2, busy: 1000, longest: 900 }
+test "parallel closes share totals and one sampling sequence" {
+    let handle = [0u64]
+    assert telemetry_open(std.bytes.of_str("1"), mut handle) == 1
+    let id = handle[0]
+    provide { std.tasks.PoolTasks } {
+        let counts = std.tasks.run_workers(4, { _ =>
+            let sampled = 0u64
+            for _ in 0..64u64 {
+                let decision = sample_telemetry(id)
+                if decision == 1 { sampled += 1 } else if decision != 2 { return 1000u64 }
+                if record_span(id, "parser", 2).is_none() { return 1000u64 }
+            }
+            sampled
+        })
+        let total = 0u64
+        for count in counts { total += count }
+        assert total == 8
+    }
+    assert record_span(id, "parser", 3) == .Some(SpanTotals { closed: 257, busy: 515, longest: 3 })
+    Shared.release_mutex<Telemetry>(std.hot.box_into_inner<Shared<Mutex<Telemetry>>>(id))
 }
 
 test "events name their level and source" {

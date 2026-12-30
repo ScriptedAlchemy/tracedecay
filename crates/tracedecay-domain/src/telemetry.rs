@@ -7,15 +7,7 @@
 
 use std::fmt::Arguments;
 use std::io::Write as _;
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
-
-#[repr(C)]
-#[derive(Default)]
-struct SpanTotals {
-    closed: u64,
-    busy: u64,
-    longest: u64,
-}
+use std::sync::LazyLock;
 
 unsafe extern "C" {
     fn td_telemetry_open(
@@ -30,14 +22,7 @@ unsafe extern "C" {
         handle: u64,
         name: *const u8,
         name_len: usize,
-        nanos: u64,
-        totals: *mut SpanTotals,
-    ) -> u32;
-    fn td_telemetry_report(
-        name: *const u8,
-        name_len: usize,
-        nanos: u64,
-        totals: *const SpanTotals,
+        started: u64,
         sampled: bool,
     ) -> u32;
     fn td_telemetry_event(
@@ -50,10 +35,10 @@ unsafe extern "C" {
     fn blood_last_trap_code() -> i32;
 }
 
-/// The Blood handle admits one caller at a time. `None` leaves timings off.
-static TELEMETRY: LazyLock<Option<Mutex<u64>>> = LazyLock::new(open);
+/// Blood shares a process-wide handle. `None` leaves timings off.
+static TELEMETRY: LazyLock<Option<u64>> = LazyLock::new(open);
 
-fn open() -> Option<Mutex<u64>> {
+fn open() -> Option<u64> {
     let setting = std::env::var_os("TRACEDECAY_SPAN_TIMINGS").unwrap_or_default();
     let setting = setting.as_encoded_bytes();
     let mut handle = 0;
@@ -63,17 +48,13 @@ fn open() -> Option<Mutex<u64>> {
         (status, blood_last_trap_code())
     };
     match (status, trap) {
-        (1, 0) => Some(Mutex::new(handle)),
+        (1, 0) => Some(handle),
         (2, 0) => None,
         _ => {
             report_refusal("telemetry", format_args!("span timings stay off"), trap);
             None
         }
     }
-}
-
-fn enter(telemetry: &Mutex<u64>) -> MutexGuard<'_, u64> {
-    telemetry.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Blood could not log this, so Rust writes it. A closed stderr leaves nowhere
@@ -89,14 +70,14 @@ fn report_refusal(name: &str, message: Arguments<'_>, trap: i32) {
 /// unwind.
 #[must_use = "dropping the span closes it"]
 pub struct Span {
-    telemetry: &'static Mutex<u64>,
+    telemetry: u64,
     name: &'static str,
     sampled: bool,
     started: u64,
 }
 
 impl Span {
-    fn start(telemetry: &'static Mutex<u64>, name: &'static str, sampled: bool) -> Self {
+    fn start(telemetry: u64, name: &'static str, sampled: bool) -> Self {
         Self {
             telemetry,
             name,
@@ -109,35 +90,13 @@ impl Span {
 
 impl Drop for Span {
     fn drop(&mut self) {
-        // SAFETY: the call takes no arguments and only reads the clock.
-        let nanos = unsafe { td_telemetry_now() }.saturating_sub(self.started);
-        let mut totals = SpanTotals::default();
-        let (status, trap) = {
-            let handle = enter(self.telemetry);
-            // SAFETY: the lock serializes the handle. The name and the
-            // exclusive totals outlive the call.
-            unsafe {
-                let status = td_telemetry_close(
-                    *handle,
-                    self.name.as_ptr(),
-                    self.name.len(),
-                    nanos,
-                    &mut totals,
-                );
-                (status, blood_last_trap_code())
-            }
-        };
-        if (status, trap) != (1, 0) {
-            report_refusal(self.name, format_args!("span close not recorded"), trap);
-            return;
-        }
-        // SAFETY: the name and the totals outlive the call.
+        // SAFETY: the name and shared handle are valid for the process lifetime.
         let (status, trap) = unsafe {
-            let status = td_telemetry_report(
+            let status = td_telemetry_close(
+                self.telemetry,
                 self.name.as_ptr(),
                 self.name.len(),
-                nanos,
-                &totals,
+                self.started,
                 self.sampled,
             );
             (status, blood_last_trap_code())
@@ -153,23 +112,18 @@ impl Drop for Span {
 #[inline]
 #[must_use = "dropping the span closes it"]
 pub fn span(name: &'static str) -> Option<Span> {
-    TELEMETRY
-        .as_ref()
-        .map(|telemetry| Span::start(telemetry, name, false))
+    TELEMETRY.map(|telemetry| Span::start(telemetry, name, false))
 }
 
 /// Open a span if Blood picks this pass of a hot loop.
 #[inline]
 #[must_use = "dropping the span closes it"]
 pub fn sampled(name: &'static str) -> Option<Span> {
-    let telemetry = TELEMETRY.as_ref()?;
-    let (decision, trap) = {
-        let handle = enter(telemetry);
-        // SAFETY: the lock serializes the handle.
-        unsafe {
-            let decision = td_telemetry_sample(*handle);
-            (decision, blood_last_trap_code())
-        }
+    let telemetry = (*TELEMETRY)?;
+    // SAFETY: the shared handle remains valid for the process lifetime.
+    let (decision, trap) = unsafe {
+        let decision = td_telemetry_sample(telemetry);
+        (decision, blood_last_trap_code())
     };
     match (decision, trap) {
         (1, 0) => Some(Span::start(telemetry, name, true)),

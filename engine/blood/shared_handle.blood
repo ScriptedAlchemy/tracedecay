@@ -1,0 +1,30 @@
+namespace engine
+
+priv const HANDLE_STALLED: u32 = 2
+priv const HANDLE_STALE: u32 = 4
+
+// A claim lasts as long as one reference count. One that outlives these
+// retries, about a second of pauses, was abandoned by a trap.
+priv const CLAIM_SPINS: u64 = 64
+priv const CLAIM_PAUSES: u64 = 10_000
+priv const CLAIM_PAUSE_NS: u64 = 100_000
+
+priv fn share_handle<T: ?Discard + std.Portable + std.Shareable>(handle: u64) -> Result<Shared<T>, u32> {
+    let pause = std.sync.WaitFlag.new()
+    let attempts = 0u64
+    loop {
+        match std.hot.try_box_claim<Shared<T>>(handle) {
+            .Claimed(owner) => {
+                let shared = owner.share()
+                std.hot.box_put<Shared<T>>(handle, move owner)
+                return .Ok(move shared)
+            },
+            .Invalid => return .Err(HANDLE_STALE),
+            .Busy => {
+                if attempts == CLAIM_SPINS + CLAIM_PAUSES { return .Err(HANDLE_STALLED) }
+                if attempts >= CLAIM_SPINS { let _ = pause.wait_timeout(CLAIM_PAUSE_NS) }
+                attempts += 1
+            },
+        }
+    }
+}

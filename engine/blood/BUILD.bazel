@@ -36,7 +36,6 @@ _STAGE = """
     export HOME TMPDIR="$$HOME"
     trap 'rm -rf "$$HOME"' EXIT
     mkdir -p "$$HOME/src/pkg/verify" "$$HOME/src/pkg/engine"
-    cp $(locations @blood_verify//:sources) "$$HOME/src/pkg/verify/"
     cp $(locations :production) "$$HOME/src/pkg/engine/"
 """
 
@@ -48,6 +47,7 @@ genrule(
     tools = [":toolchain"],
     outs = ["workspace.blood"],
     cmd = _STAGE + """
+    cp $(locations @blood_verify//:sources) "$$HOME/src/pkg/verify/"
     cp $(locations :tests) "$$HOME/src/pkg/engine/"
     cp $(location blood-lint.json) "$$HOME/src/"
     echo 'Workspace { members: ["pkg/engine", "pkg/verify"] }' > "$$HOME/src/workspace.blood"
@@ -55,13 +55,18 @@ genrule(
     "$$compiler" check
     "$$compiler" lint engine
     "$$compiler" test --release --all-reaching --engine native engine
-    mv "$$HOME/src/workspace.blood" "$$root/$@"
+    echo 'Workspace { members: ["pkg/engine"] }' > "$$root/$@"
     """,
 )
 
-_SOURCES = [":production", ":verified_workspace", "@blood_verify//:sources"]
+# Blood resolves even test dependencies when loading a workspace. Stage the
+# release package without the test_deps field so neither archive action needs
+# the model checker or its own test suite.
+_SOURCES = [":production", ":verified_workspace"]
 
 _RELEASE = _STAGE + """
+    sed '/^[[:space:]]*test_deps:/d' "$$HOME/src/pkg/engine/package.blood" > "$$HOME/release.blood"
+    mv -f "$$HOME/release.blood" "$$HOME/src/pkg/engine/package.blood"
     cp $(location :verified_workspace) "$$HOME/src/workspace.blood"
     cd "$$HOME/src/pkg/engine"
 """

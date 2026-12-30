@@ -1,0 +1,60 @@
+namespace engine
+
+test "checkout chain replacement, growth and expiry preserve unrelated versions" {
+    let root = checkout_select(0, [97u8], 0)
+    assert root != 0
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordPins } {
+            for i in 0..40 {
+                assert put_file(root, WordRow { key: i * 64, size: 2, stamp: i, flags: 8 }, [i.to_u8()], 0, 0, 0)
+            }
+            assert put_file(root, WordRow { key: 64, size: 2, stamp: 1, flags: 4 }, [], 0, 0, 0)
+            assert checkout_known(root, 64, false, [], 2, 1)
+            assert !checkout_known(root, 64, false, [], 2, 0)
+            assert !checkout_known(root, 64, true, [1u8], 0, 0)
+            assert checkout_known(root, 128, true, [2u8], 0, 0)
+            let before = finish_files(root, 0)
+            for i in 0..32 {
+                let output = view_files(root, [64u64, 128], 1)
+                assert output.len() == 6 && output[0] == 1 && output[1] == 2 && output[3] == 0
+                let bytes = finish_files(root, 0)
+                assert (bytes == before) == (i < 31)
+            }
+        }
+    }
+    assert checkout_known(root, 64, false, [], 2, 1)
+    assert !checkout_known(root, 128, true, [2u8], 0, 0)
+    checkout_drop(root, 0)
+}
+
+@derive(Copy)
+priv struct CheckoutAges {}
+
+// State zero is absent. Live states encode one plus consecutive omissions.
+// A successful read resets the age even when the contents did not change.
+impl verify.Model<u64, u64> for CheckoutAges {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, _state: u64, mut out: Vec<u64>) {
+        out.push(0)
+        out.push(1)
+    }
+    fn step(_m: Self, state: u64, checked: u64) -> Option<u64> {
+        if state == 0 && checked == 0 { return .Some(0) }
+        match next_file_age(if checked == 1 { 0 } else { state }) {
+            .Some(age) => .Some(age),
+            .None => .Some(0),
+        }
+    }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state > 32 || next_file_age(0) != .Some(1) ||
+           (state < 32 && next_file_age(state) != .Some(state + 1)) ||
+           (state == 32 && next_file_age(state) is .Some(_)) {
+            broken.push(verify.FailureId.invariant("checkout", .Custom("wrong refresh retention interval")))
+        }
+    }
+}
+
+test "a cached file expires after exactly 32 omissions" {
+    let space = verify.spec<CheckoutAges, u64, u64>(CheckoutAges {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 33
+}

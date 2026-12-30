@@ -1,0 +1,64 @@
+namespace engine
+
+@derive(Copy)
+priv struct WordCases {}
+
+impl verify.Model<u64, u64> for WordCases {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for input in 1..65 { out.push(input) } }
+    }
+    fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state == 0 { return }
+        let a = ((state - 1) % 8).to_u32()
+        let b = ((state - 1) / 8).to_u32()
+        let words: Vec<u32> = [a, 16u32 + b]
+        let marks: Vec<WordMark> = [WordMark { score: 3, parts: 1 }, WordMark { score: 0, parts: 0 }, WordMark { score: 3, parts: 2 }]
+        let hit = rank_words(words.len(), { i => words[i] }, marks, 2, false)
+        let title = a % 2 == 1 && b % 2 == 1
+        let correct = match hit {
+            .Some(row) => row.every == 1 && row.best == (if title { 7 } else { 3 }) && row.declared == (if title { 3 } else { 0 }),
+            .None => false,
+        }
+        if !correct || word_evidence(words.len(), { i => words[i] }, 0) != a.to_u8() || word_evidence(words.len(), { i => words[i] }, 2) != b.to_u8() ||
+           word_evidence(words.len(), { i => words[i] }, 1) != 8 || word_evidence(words.len(), { i => words[i] }, 3) != 8 {
+            broken.push(verify.FailureId.invariant("words", .Custom("split name or evidence mismatch")))
+        }
+    }
+}
+
+test "split declarations cannot claim a whole name across two identifiers" {
+    let space = verify.spec<WordCases, u64, u64>(WordCases {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 65
+}
+
+test "word budget and unavailable vocabulary refuse incomplete rows" {
+    assert word_capacity(WORD_LIMIT - 1, 1)
+    assert !word_capacity(WORD_LIMIT, 1) && !word_capacity(std.u64.MAX, 2)
+    assert part_mask(0) == 1 && part_mask(9) == 255
+    assert rank_words(1, { _ => 8u32 }, [WordMark { score: 1, parts: 1 }], 1, false) is .None
+}
+
+test "word translation preserves flags and keeps duplicate entries sorted" {
+    let numbers = [7u32, 2u32, 0u32]
+    let words = [1u32 << 3 | 5, 2 << 3 | 3, 0 << 3 | 7, 2 << 3 | 1, 1 << 3 | 5]
+    assert translate_words(numbers, mut words, 99u32) == 1
+    assert words[0] == 1 && words[1] == 3 && words[2] == 21 && words[3] == 21 && words[4] == 63
+}
+
+test "word translation discards rows with bad or unmapped identifiers" {
+    let numbers = [4u32, 99u32]
+    let bad = [0u32 << 3 | 1, 2 << 3 | 3]
+    assert translate_words(numbers, mut bad, 99u32) == 2
+    let missing = [0u32 << 3 | 1, 1 << 3 | 3]
+    assert translate_words(numbers, mut missing, 99u32) == 2
+    let unknown = [9u32 << 3 | 6]
+    assert translate_words([1u32], mut unknown, 99u32) == 2
+}
+
+test "word translation accepts an empty row" {
+    let empty = Vec.new<u32>()
+    assert translate_words(Vec.new<u32>(), mut empty, 99u32) == 1
+    assert empty.len() == 0
+}

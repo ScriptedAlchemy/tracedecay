@@ -1,0 +1,266 @@
+namespace engine
+
+priv fn bits_digest(values: [f64]) -> str {
+    let hasher = std.crypto.Sha256.new()
+    let block = [0u8; 8]
+    for i in 0..values.len() {
+        std.bytes.store_u64_le_slice(mut block, 0, std.f64.to_bits(values[i]))
+        hasher.update(block)
+    }
+    let digest = hasher.finish()
+    let out = Vec.new<u8>()
+    for i in 0..32 { out.push(digest[i]) }
+    std.text.to_hex(out)
+}
+
+// Recorded from the Rust encoder before this policy moved into Blood. Any
+// drift in coefficients, signed zeros, token order or similarity rounding
+// changes a digest.
+test "encoding preserves recorded FHRR coefficient bits" {
+    provide { Math } {
+        let role_content = encode_atom(ROLE_CONTENT, { => 1 }) catch { _ => { assert false; return } }
+        let role_entity = encode_atom(ROLE_ENTITY, { => 1 }) catch { _ => { assert false; return } }
+        let contents: Vec<str> = ["", "a b", "duplicate duplicate words", "Grüße 東京 naïve café", "src/memory/encoding.rs crate::memory::encoding v1.2"]
+        let entity_lists: Vec<Vec<str>> = [
+            [],
+            [" "],
+            ["SQLite", "sqlite", "Grafeo"],
+            ["Ünïcode", "東京"],
+            ["path/to/file.rs", "crate::memory"],
+        ]
+        let fact_digests = Vec.new<str>()
+        let text_digests = Vec.new<str>()
+        for i in 0..5 {
+            let fact = encode_fact(contents[i], entity_lists[i], role_content, role_entity, { => 1 }) catch { _ => { assert false; return } }
+            fact_digests.push(bits_digest(fact))
+            let text = encode_text(contents[i], { => 1 }) catch { _ => { assert false; return } }
+            text_digests.push(bits_digest(text))
+        }
+        let empty_fact = "0c08ff5e22e7be2347afb9f78422791d5bbc914c49d704a52693c5aa5d049390"
+        let empty_text = "e593b72f6e003502f1349297be6864ab34cb1512a6959e539e165bd5c0398c88"
+        assert fact_digests[0] == empty_fact
+        assert fact_digests[1] == empty_fact
+        assert fact_digests[2] == "2de528046e516045c693b05a64cae2cb4315387d66c4e7ff5d217f4e6902706b"
+        assert fact_digests[3] == "1b37fe065aec12b6900dabb6f798212da901b125eb2de36de58eb951a7a5c472"
+        assert fact_digests[4] == "d1f062a392f72a47b4bd48e2091ac17b01031ff2a2e9196afdb18775ff195213"
+        assert text_digests[0] == empty_text
+        assert text_digests[1] == empty_text
+        assert text_digests[2] == "a432fed6f54c020a9295fa4aa163994ad8fe647751b29e57e4a0611a94b38114"
+        assert text_digests[3] == "8b31db77b36075fbfc50140812250700d12b2c6a112c42fe01e77e9eba2145ea"
+        assert text_digests[4] == "01126c766c9a8c83f1c51f791be3c8492cfbaacdada83d4bd143a9c0bf3fc51c"
+    }
+}
+
+test "streaming averages a legal 16 KiB text with thousands of distinct tokens" {
+    provide { Math } {
+        let text = std.text.Builder.new()
+        let count = 0u64
+        for i in 0..2800 {
+            let token = std.text.Builder.new()
+            token.push_str("t")
+            token.push_u64(i)
+            token.push_str(" ")
+            text.push_str(token.to_str())
+            count += 1
+        }
+        let source = text.finish()
+        assert source.len() <= 16384 && source.len() >= 12000
+        let tokens = tokenize_text(source, { => 1 }) catch { _ => { assert false; return } }
+        assert tokens.len() == count
+        let encoded = encode_text(source, { => 1 }) catch { _ => { assert false; return } }
+        assert encoded.len() == 2048
+        let magnitude = norm_of(encoded)
+        assert magnitude > 0.999999 && magnitude < 1.000001
+    }
+}
+
+test "tokenization keeps Unicode lowercase, significant spaces and final sigma" {
+    let tokens = tokenize_text("Grüße 東京 naïve café", { => 1 }) catch { _ => { assert false; return } }
+    assert tokens.len() == 4
+    assert tokens[0] == "café" && tokens[1] == "grüße" && tokens[2] == "naïve" && tokens[3] == "東京"
+    let dotted = tokenize_text("İ", { => 1 }) catch { _ => { assert false; return } }
+    assert dotted.len() == 1 && dotted[0] == "i\u{307}"
+    let upper = tokenize_text("ΟΣ", { => 1 }) catch { _ => { assert false; return } }
+    let lower = tokenize_text("οσ", { => 1 }) catch { _ => { assert false; return } }
+    let final = tokenize_text("ος", { => 1 }) catch { _ => { assert false; return } }
+    assert upper[0] == lower[0] && lower[0] == "οσ" && final[0] == "ος"
+    let paths = tokenize_text("src/memory/encoding.rs crate::memory::encoding v1.2", { => 1 }) catch { _ => { assert false; return } }
+    assert paths.len() == 3
+    assert paths[0] == "crate::memory::encoding" && paths[1] == "src/memory/encoding.rs" && paths[2] == "v1.2"
+    let split = tokenize_text("a-b x_y", { => 1 }) catch { _ => { assert false; return } }
+    assert split.len() == 1 && split[0] == "x_y"
+}
+
+test "scoring boundaries, clamped trust and annual half-life" {
+    provide { Math } {
+        let year = 31536000000.0
+        let outputs = Vec.filled<f64>(15, -1.0)
+        let millionths = Vec.filled<u32>(3, 99)
+        score_candidate(0.6225797407729144, 0.21927807219278073, 0.23456788022, 1.0,
+            0.0, 10.0 * year + 0.25, 0, mut outputs, mut millionths, 0)
+        score_candidate(1.0, 1.0, 1.0, 2.0, 9.0 * year + 0.25, 10.0 * year + 0.25, 0,
+            mut outputs, mut millionths, 1)
+        score_candidate(1.0, 1.0, -1.0, -1.0, 0.25, 10.0 * year + 0.25, 20,
+            mut outputs, mut millionths, 2)
+        assert outputs[0] == 0.23456788022
+        assert outputs[1] == 0.61728394011
+        assert outputs[2] == 1.0
+        assert outputs[3] == 1.0
+        assert millionths[0] == 500001
+        assert outputs[7] == 0.5
+        assert millionths[1] == 500000
+        assert outputs[12] == 0.1
+        assert millionths[2] == 0
+    }
+}
+
+test "ranking stops on interruption and refuses mismatched outputs" {
+    provide { Math } {
+        let query = RankText { content: "sqlite", entities: [] }
+        let candidates = Vec.new<RankCandidate>()
+        for _ in 0..2 {
+            candidates.push(RankCandidate {
+                text: RankText { content: "sqlite", entities: [] },
+                count: 0, fts: 1.0, jaccard: 1.0, trust: 1.0, updated: 0.0,
+            })
+        }
+        let outputs = Vec.filled<f64>(10, -1.0)
+        let millionths = Vec.filled<u32>(2, 99)
+        let state = try {
+            rank_all(query, candidates, 1.0,
+                { => 1 }, mut outputs, mut millionths)?
+            1u32
+        } catch {
+            RankError.InvalidInput => 3u32,
+            RankError.Interrupted => 2u32,
+        }
+        assert state == 1
+        assert millionths[0] == 1000000 && millionths[1] == 1000000
+
+        let cancelled = 0u32
+        let stopped = try {
+            rank_all(query, candidates, 1.0,
+                { => cancelled += 1; if cancelled == 3 { 0 } else { 1 } }, mut outputs, mut millionths)?
+            1u32
+        } catch {
+            RankError.InvalidInput => 3u32,
+            RankError.Interrupted => 2u32,
+        }
+        assert stopped == 2
+
+        let short = Vec.filled<f64>(9, -1.0)
+        let bad_state = try {
+            rank_all(query, candidates, 1.0, { => 1 }, mut short, mut millionths)?
+            1u32
+        } catch {
+            RankError.InvalidInput => 3u32,
+            RankError.Interrupted => 2u32,
+        }
+        assert bad_state == 3 && short[0] == -1.0
+    }
+}
+
+// The production acquire/release loops run against a real atomic cell. The
+// bounded model explores every outstanding count through valid, oversized,
+// saturated and lost-CAS retries.
+priv fn admit_cell(cell: Atomic<u64>, candidates: u32) -> u32 {
+    acquire_with(candidates, { => cell.load(.Relaxed) }, { expected, desired =>
+        let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
+        if won { 1 } else { 0 }
+    })
+}
+
+priv fn release_cell(cell: Atomic<u64>) -> u32 {
+    release_with({ => cell.load(.Relaxed) }, { expected, desired =>
+        let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
+        if won { 1 } else { 0 }
+    })
+}
+
+priv fn contended_admit(cell: Atomic<u64>, candidates: u32) -> u32 {
+    let lost = false
+    acquire_with(candidates, { => cell.load(.Relaxed) }, { expected, desired =>
+        if !lost {
+            lost = true
+            let (_, _) = cell.compare_exchange(expected, expected + 1, .Relaxed, .Relaxed)
+            0
+        } else {
+            let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
+            if won { 1 } else { 0 }
+        }
+    })
+}
+
+priv fn contended_release(cell: Atomic<u64>) -> u32 {
+    let lost = false
+    release_with({ => cell.load(.Relaxed) }, { expected, desired =>
+        if !lost {
+            lost = true
+            if expected != 0 {
+                let (_, _) = cell.compare_exchange(expected, expected - 1, .Relaxed, .Relaxed)
+            }
+            0
+        } else {
+            let (_, won) = cell.compare_exchange(expected, desired, .Relaxed, .Relaxed)
+            if won { 1 } else { 0 }
+        }
+    })
+}
+
+@derive(Copy)
+priv struct AdmissionTransitions {}
+
+impl verify.Model<u64, u64> for AdmissionTransitions {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, _state: u64, mut out: Vec<u64>) {
+        for action in 0..6 { out.push(action) }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
+        let cell = Atomic.new(state)
+        match action {
+            0 => { admit_cell(cell, 0); },
+            1 => { admit_cell(cell, 32); },
+            2 => { admit_cell(cell, 33); },
+            3 => { release_cell(cell); },
+            4 => { contended_admit(cell, 32); },
+            5 => { contended_release(cell); },
+            _ => return .None,
+        }
+        .Some(cell.load(.Relaxed))
+    }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state > 2 {
+            broken.push(verify.FailureId.invariant("admission", .Custom("capacity exceeded")))
+            return
+        }
+        let expected_small = if state < 2 { 1 } else { 2 }
+        let expected_release = if state == 0 { 0 } else { 1 }
+        let expected_contended_admit = if state == 0 { 1 } else { 2 }
+        let expected_contended_release = if state == 2 { 1 } else { 0 }
+        let small = [admit_cell(Atomic.new(state), 0), admit_cell(Atomic.new(state), 32)]
+        let large = admit_cell(Atomic.new(state), 33)
+        let released = release_cell(Atomic.new(state))
+        let contended_admit_code = contended_admit(Atomic.new(state), 32)
+        let contended_release_code = contended_release(Atomic.new(state))
+        let after_admit = Atomic.new(state)
+        admit_cell(after_admit, 32)
+        let admitted_count = after_admit.load(.Relaxed)
+        let after_release = Atomic.new(state)
+        release_cell(after_release)
+        let released_count = after_release.load(.Relaxed)
+        let expected_admitted = if state < 2 { state + 1 } else { state }
+        let expected_released = if state == 0 { 0 } else { state - 1 }
+        if small[0] != expected_small || small[1] != expected_small ||
+            large != 3 || released != expected_release ||
+            contended_admit_code != expected_contended_admit ||
+            contended_release_code != expected_contended_release ||
+            admitted_count != expected_admitted || released_count != expected_released {
+            broken.push(verify.FailureId.invariant("admission", .Custom("wrong admission transition")))
+        }
+    }
+}
+
+test "bounded ranking admission transitions preserve capacity and codes" {
+    let space = verify.spec<AdmissionTransitions, u64, u64>(AdmissionTransitions {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 3
+}

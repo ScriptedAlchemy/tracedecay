@@ -1,0 +1,66 @@
+namespace engine
+
+priv fn cpu_refusal(handle: u64) -> u32 {
+    match take_cpu_unit(handle) {
+        .Ok(_) => CPU_OK,
+        .Err(refusal) => refusal,
+    }
+}
+
+test "concurrent holders all finish without exceeding the width" {
+    let handle = open_cpu_budget(2)
+    let active = Atomic.new(0u64)
+    let exceeded = Atomic.new(0u64)
+    let holders = Vec.new<u64>()
+    for i in 0u64..16 { holders.push(i) }
+    provide { std.tasks.PoolTasks } {
+        let statuses = std.tasks.par_map(holders, { _ =>
+            match take_cpu_unit(handle) {
+                .Ok(permit) => {
+                    if active.fetch_add(1, .SeqCst) >= 2 { let _ = exceeded.fetch_add(1, .SeqCst) }
+                    let _ = active.fetch_sub(1, .SeqCst)
+                    return_cpu_unit(permit)
+                },
+                .Err(refusal) => refusal,
+            }
+        })
+        assert statuses.len() == 16
+        for status in statuses { assert status == CPU_OK }
+    }
+    assert exceeded.load(.SeqCst) == 0
+    assert end_cpu_budget(handle) == CPU_OK
+}
+
+test "a permit returns one unit once and is not a budget" {
+    let handle = open_cpu_budget(1)
+    let .Ok(permit) = take_cpu_unit(handle) else { assert false; return }
+    assert cpu_refusal(permit) == HANDLE_STALE
+    assert return_cpu_unit(handle) == HANDLE_STALE
+    assert return_cpu_unit(permit) == CPU_OK
+    assert return_cpu_unit(permit) == HANDLE_STALE
+    assert end_cpu_budget(handle) == CPU_OK
+}
+
+test "closed and empty handles are stale" {
+    assert open_cpu_budget(0) == 0
+    assert cpu_refusal(0) == HANDLE_STALE
+    let handle = open_cpu_budget(1)
+    let .Ok(permit) = take_cpu_unit(handle) else { assert false; return }
+    assert end_cpu_budget(handle) == CPU_OK
+    assert cpu_refusal(handle) == HANDLE_STALE
+    assert end_cpu_budget(handle) == HANDLE_STALE
+    assert return_cpu_unit(permit) == CPU_OK
+}
+
+// The last acquisition would wait forever if the stalled return lost its unit.
+test "a unit returned during an abandoned claim is admitted again" {
+    let handle = open_cpu_budget(1)
+    let .Ok(permit) = take_cpu_unit(handle) else { assert false; return }
+    let .Some(owner) = std.hot.try_box_take<Shared<std.sync.Semaphore>>(handle) else { assert false; return }
+    assert cpu_refusal(handle) == HANDLE_STALLED
+    assert return_cpu_unit(permit) == CPU_OK
+    std.hot.box_put<Shared<std.sync.Semaphore>>(handle, move owner)
+    let .Ok(again) = take_cpu_unit(handle) else { assert false; return }
+    assert return_cpu_unit(again) == CPU_OK
+    assert end_cpu_budget(handle) == CPU_OK
+}

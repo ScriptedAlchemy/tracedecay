@@ -2,7 +2,7 @@ namespace engine
 
 // Process telemetry. Blood decides whether timings are on and which hot-loop
 // passes to measure. It reads the clock, totals each span and writes the
-// operator log. The host reads the setting and serializes the handle.
+// operator log. The host reads the setting once and holds the span guard.
 //
 // A span opens and closes in separate exports, so its state cannot live in a
 // std.log.Span, which must end inside the call that opened it.
@@ -13,8 +13,8 @@ priv const HOT_LOOP_PERIOD: u64 = 32
 // names from paths or generations.
 priv const TELEMETRY_NAMES: u64 = 128
 
-@repr(C) @derive(Copy, Eq)
-pub struct SpanTotals {
+@derive(Copy, Eq)
+priv struct SpanTotals {
     closed: u64
     busy: u64
     longest: u64
@@ -86,43 +86,48 @@ priv fn event_text(failed: bool, name: str, message: str) -> str {
 pub fn telemetry_open(setting: [u8], mut handle: [u64]) -> u32 {
     if handle.len() != 1 { return 0 }
     if setting.len() != 1 || setting[0] != 49 { return 2 }
-    match std.hot.try_box_new_shared<Telemetry>(new_telemetry()) {
+    match std.hot.try_box_new_shared<Shared<Mutex<Telemetry>>>(Shared.new_mutex<Telemetry>(new_telemetry())) {
         .Ok(id) => {
             handle[0] = id
             1
         },
-        .Err(_) => 0,
+        .Err(refused) => {
+            Shared.release_mutex<Telemetry>(move refused)
+            0
+        },
     }
 }
 
 // 1 measures this pass, 2 skips it, 0 is a fault.
 @export("td_telemetry_sample")
-pub fn telemetry_sample(handle: u64) -> u32 {
-    std.hot.try_with_box_mut<Telemetry, u32>(handle, { mut telemetry =>
+pub fn telemetry_sample(handle: u64) -> u32 { sample_telemetry(handle) }
+
+priv fn sample_telemetry(handle: u64) -> u32 {
+    let .Ok(state) = share_handle<Mutex<Telemetry>>(handle) else { return 0 }
+    defer Shared.release_mutex<Telemetry>(move state)
+    state.with_mutex<Telemetry, u32> { mut telemetry =>
         if sample_pass(mut telemetry) { 1 } else { 2 }
-    }) ?? 0
+    }
 }
 
 @export("td_telemetry_now")
 pub fn telemetry_now() -> u64 { std.perf.now_ns() }
 
-// Adds one close to its span. The host releases its lock before it asks
-// td_telemetry_report to write the returned totals.
-@export("td_telemetry_close")
-pub fn telemetry_close(handle: u64, name: [u8], nanos: u64, mut totals: SpanTotals) -> u32 {
-    let label = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return 0 }
-    if label.is_empty() { return 0 }
-    let recorded = std.hot.try_with_box_mut<Telemetry, Option<SpanTotals>>(handle, { mut telemetry =>
-        close_span(mut telemetry, label.clone(), nanos)
-    }) ?? .None
-    let .Some(latest) = recorded else { return 0 }
-    totals = latest
-    1
+priv fn record_span(handle: u64, name: str, nanos: u64) -> Option<SpanTotals> {
+    if name.is_empty() { return .None }
+    let .Ok(state) = share_handle<Mutex<Telemetry>>(handle) else { return .None }
+    defer Shared.release_mutex<Telemetry>(move state)
+    state.with_mutex<Telemetry, Option<SpanTotals>> { mut telemetry =>
+        close_span(mut telemetry, name.clone(), nanos)
+    }
 }
 
-@export("td_telemetry_report")
-pub fn telemetry_report(name: [u8], nanos: u64, totals: SpanTotals, sampled: bool) -> u32 {
+// Take the end timestamp before contention and never hold the lock across I/O.
+@export("td_telemetry_close")
+pub fn telemetry_close(handle: u64, name: [u8], started: u64, sampled: bool) -> u32 {
+    let nanos = std.u64.saturating_sub(telemetry_now(), started)
     let label = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return 0 }
+    let .Some(totals) = record_span(handle, label, nanos) else { return 0 }
     provide { std.sys.SystemStdio } {
         std.sys.Stdio.eprintln(close_text(label, nanos, totals, sampled))
     }
