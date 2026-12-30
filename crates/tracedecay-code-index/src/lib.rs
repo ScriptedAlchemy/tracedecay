@@ -21,7 +21,7 @@ pub mod parallelism;
 pub mod production;
 mod stored;
 
-pub use tracedecay_code_extraction::{ImportNamespaceV1, LanguageRegistry as ParserRegistry};
+pub use tracedecay_code_extraction::ImportNamespaceV1;
 
 /// Whether an extracted symbol is the callback of a JavaScript/TypeScript
 /// test-framework call (`test("title", …)`, `it(…)`, `describe(…)`). The

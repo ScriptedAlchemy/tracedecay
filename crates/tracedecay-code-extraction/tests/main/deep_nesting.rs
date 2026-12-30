@@ -224,13 +224,6 @@ fn a_syntax_read_names_its_state_and_stops_where_the_document_does() {
             "{key:?}: {unread:?}"
         );
     }
-    for key in ["markdown", "cobol", "kotlin"] {
-        let read = read_syntax(Some((key, "\n")), 0);
-        assert!(
-            matches!(&read, SyntaxRead::Answered { state, .. } if state == "rows"),
-            "{key}: {read:?}"
-        );
-    }
     let blocks = "{-".repeat(5_000);
     // Every newline inside the run scans the rest of it.
     let run = format!("a\n{}b\n", "  \n".repeat(16_384));

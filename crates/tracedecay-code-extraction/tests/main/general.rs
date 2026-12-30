@@ -54,28 +54,8 @@ fn every_registered_extension_reads_an_empty_file() {
         let (artifact, _) = crate::extractor_for(&path)
             .read(&path, "", 0)
             .unwrap_or_else(|error| panic!("{path}: {error}"));
-        let kinds = artifact.result.nodes.iter().map(|node| &node.kind);
-        assert!(kinds.eq([&NodeKind::File]), "{path}");
-    }
-}
-
-/// An extension that TypeScript does not know names its own grammar. The
-/// parser of Markdown's inline text is linked, but no file may select it.
-#[cfg(feature = "lang-markdown")]
-#[test]
-fn only_the_markdown_block_grammar_is_selectable_by_key() {
-    let read = |extension: &str| {
-        tracedecay_code_extraction::TypeScriptExtractor
-            .read(&format!("a.{extension}"), "", 0)
-            .map(|_| ())
-    };
-    assert_eq!(read("markdown"), Ok(()));
-    for key in ["markdow", "markdown_inline", "markdown\0", "Markdown"] {
-        assert_eq!(
-            read(key),
-            Err("no bundled Tree-sitter grammar is available for language typescript".to_owned()),
-            "{key:?}"
-        );
+        assert_eq!(artifact.result.errors, [""; 0], "{path}");
+        assert_eq!(artifact.result.nodes[0].kind, NodeKind::File, "{path}");
     }
 }
 

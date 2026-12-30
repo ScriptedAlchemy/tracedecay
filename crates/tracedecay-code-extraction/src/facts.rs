@@ -3,7 +3,6 @@
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::Instant;
 
 use thiserror::Error;
 use tracedecay_domain::{
@@ -74,7 +73,7 @@ struct Sink<'a> {
     failure: Option<ItemError>,
 }
 
-/// Mask, parse and read a whole file. A refused parse is the error text.
+/// Mask, parse and read a whole file. A refused parse or a trap is the error text.
 /// `job` is the address of the control cell that can stop the parse, or zero.
 pub(crate) fn read(
     language: u32,
@@ -84,35 +83,8 @@ pub(crate) fn read(
     job: usize,
 ) -> Result<Document, String> {
     let _span = tracedecay_domain::telemetry::span("code_extraction.traverse_file");
-    let (status, document) = receive(path, |context, publish| {
-        // SAFETY: Blood borrows both texts, the cell and the sink for this call.
-        unsafe {
-            td_read_document(
-                language,
-                declarations,
-                path.as_ptr(),
-                path.len(),
-                source.as_ptr(),
-                source.len(),
-                job,
-                context,
-                publish,
-            )
-        }
-    });
-    if status == 2 {
-        return Err(document.line);
-    }
-    Ok(document)
-}
-
-fn receive(
-    file_path: &str,
-    run: impl FnOnce(*mut c_void, *const c_void) -> u32,
-) -> (u32, Document) {
-    let start = Instant::now();
     let mut sink = Sink {
-        file_path,
+        file_path: path,
         document: Document {
             artifact: ExtractionArtifactV1::empty(),
             line: String::new(),
@@ -120,23 +92,28 @@ fn receive(
         },
         failure: None,
     };
-    let status = run(
-        std::ptr::from_mut(&mut sink).cast(),
-        publish as *const c_void,
-    );
-    // SAFETY: reads this thread's result of the call above.
-    let trap = unsafe { blood_last_trap_code() };
-    let failure = match (status, trap, sink.failure) {
-        (1 | 2, 0, None) => None,
-        (_, 0, Some(error)) => Some(error),
-        _ => Some(ItemError::Walk { status, trap }),
+    // SAFETY: Blood borrows both texts, the cell and the sink for this call.
+    let (status, trap) = unsafe {
+        let status = td_read_document(
+            language,
+            declarations,
+            path.as_ptr(),
+            path.len(),
+            source.as_ptr(),
+            source.len(),
+            job,
+            std::ptr::from_mut(&mut sink).cast(),
+            publish as *const c_void,
+        );
+        (status, blood_last_trap_code())
     };
-    let mut document = sink.document;
-    if let Some(error) = failure {
-        document.artifact = ExtractionArtifactV1::unread(error.to_string());
-    }
-    document.artifact.result.duration_ms = start.elapsed().as_millis() as u64;
-    (status, document)
+    let failure = match (status, trap, sink.failure) {
+        (1, 0, None) => return Ok(sink.document),
+        (2, 0, None) => return Err(sink.document.line),
+        (_, 0, Some(error)) => error,
+        _ => ItemError::Walk { status, trap },
+    };
+    Err(failure.to_string())
 }
 
 /// Borrows a slice that Blood lends for the duration of one callback.
