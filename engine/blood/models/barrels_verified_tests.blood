@@ -1,0 +1,329 @@
+namespace engine
+
+// Compare Rust and TypeScript exports on three modules with the least
+// fixed point of their reachable declarations. Both star orders, cycles,
+// shadows and aliases occur. The models start after parsing and exclude
+// arbitrary namespace chains and walks beyond the forwarding limit.
+@derive(Copy)
+priv struct ResolutionBarrel { stars: u64, named: u64, second: bool }
+
+priv fn resolution_barrels(code: u64, radix: u64) -> Vec<ResolutionBarrel> {
+    let rows = Vec.new<ResolutionBarrel>()
+    let rest = code
+    for i in 0..3 {
+        let digit = rest % radix
+        rest /= radix
+        let left = 1u64 << ((i + 1) % 3)
+        let right = 1u64 << ((i + 2) % 3)
+        let stars = match digit % 5 { 0 => 0u64, 1 => left, 2 => right, _ => left | right }
+        rows.push(ResolutionBarrel { stars, named: digit / 5 % 6, second: digit >= 30 })
+    }
+    rows
+}
+
+// Least fixed point over (file, spelling). A simple path on six slots
+// takes at most five edges. Repeated visits cannot introduce another bit.
+priv fn resolution_closure(rows: [ResolutionBarrel]) -> Vec<u64> {
+    let bits = Vec.filled(6, 0u64)
+    for i in 0..3 {
+        if rows[i].named == 1 { bits[i] = 1u64 << i }
+        if rows[i].second { bits[i + 3] = 1u64 << (i + 3) }
+    }
+    for _ in 0..5 {
+        let before = bits.clone()
+        for i in 0..3 {
+            if rows[i].named >= 2 {
+                let edge = rows[i].named - 2
+                bits[i] = before[(i + 1 + edge % 2) % 3 + 3 * (edge / 2)]
+            }
+            for j in 0..3 {
+                if !resolution_bit(rows[i].stars, j) { continue }
+                if rows[i].named == 0 { bits[i] |= before[j] }
+                if !rows[i].second { bits[i + 3] |= before[j + 3] }
+            }
+        }
+        if before == bits { break }
+    }
+    bits
+}
+
+priv fn resolution_barrel_files(rows: [ResolutionBarrel], code: u64, radix: u64, rust: bool) -> Vec<StoredFile> {
+    let files = Vec.new<StoredFile>()
+    let rest = code
+    for i in 0..3 {
+        let row = rows[i]
+        let file = if rust { resolution_file("src/m$i.rs", "rust") } else { resolution_file("m$i.ts", "typescript") }
+        if row.named == 1 { let _ = resolution_symbol(mut file, "render", "function", "public") }
+        if row.second { let _ = resolution_symbol(mut file, "other", "function", "public") }
+        if row.named >= 2 {
+            let target = if row.named == 2 || row.named == 4 { (i + 1) % 3 } else { (i + 2) % 3 }
+            resolution_import(mut file, if rust { "crate::m$target" } else { "./m$target" },
+                "render", if row.named < 4 { "render" } else { "other" }, true)
+        }
+        for k in 0..3 {
+            let j = if rest % 5 == 4 { 2 - k } else { k }
+            if resolution_bit(row.stars, j) {
+                resolution_import(mut file, if rust { "crate::m$j" } else { "./m$j" }, "", "*", true)
+            }
+        }
+        rest /= radix
+        files.push(move file)
+    }
+    files
+}
+
+priv fn resolution_ts_graph(code: u64, mutant: u64) -> bool {
+    let rows = resolution_barrels(code, 60)
+    let expected = resolution_closure(rows)
+    let files = resolution_share(resolution_barrel_files(rows, code, 60, false))
+    defer release_files(move files)
+    let shared = files.view_linear()
+    let .Some(scopes) = ts_module_scopes(shared, true, 0, { _ => true }) else { return false }
+    for i in 0..3 { Shared.with(shared[i], { file => ts_fill_scope(mut scopes[i], file) }) }
+    let world = TsWorld { files: shared, scopes }
+    for i in 0..3 {
+        let walk = ts_export_walk(RELATION_CALLS, .Missing)
+        ts_walk_exports(world, i, "render", 0, mut walk, { _ => true }) catch { BindingStop.Interrupted => return false }
+        let bits = expected[i]
+        // Each visited slot is charged at most its import rows and declarations.
+        if walk.visited.len() > 6 || walk.steps > 30 { return false }
+        if bits == 0 {
+            if !(walk.result is .Missing) { return false }
+        } else if bits & (bits - 1) != 0 {
+            if mutant == 1 { walk.result = .Missing }
+            if !(walk.result is .Ambiguous) { return false }
+        } else {
+            let .Found(hit) = walk.result else { return false }
+            let name = Shared.with(shared[hit.file.to_u64()], { file => stored_word(file, file.symbols[hit.row.to_u64()].name) })
+            let slot = hit.file.to_u64() + (if name == "other" && mutant != 2 { 3u64 } else { 0u64 })
+            if bits != 1u64 << slot { return false }
+        }
+    }
+    true
+}
+
+test "resolution TypeScript aliases and ordered barrels equal the occurrence fixed point" {
+    verify_resolution(60 * 60 * 60, resolution_ts_graph, ["erase ambiguity", "lose renamed declaration"])
+}
+
+priv fn resolution_rust_graph(code: u64, mutant: u64) -> bool {
+    // Same-name pub use, local, or neither, crossed with every ordered
+    // star list. All six file permutations change the physical ordinals.
+    let rows = resolution_barrels(code, 20)
+    let expected = resolution_closure(rows)
+    let sources = resolution_barrel_files(rows, code, 20, true)
+    let caller = resolution_file("src/lib.rs", "rust")
+    for i in 0..3 { resolution_import(mut caller, "crate::m$i", "entry$i", "render", false) }
+    sources.push(move caller)
+    let files = resolution_share(move sources)
+    defer release_files(move files)
+    for shift in 0..3 {
+        for delta in 1..3 {
+            let order = [shift, (shift + delta) % 3, (shift + delta * 2) % 3, 3u64]
+            let batch = Vec.new_linear<Shared<StoredFile>>()
+            for id in order { batch.push_linear(files.view_linear()[id].share()) }
+            defer release_files(move batch)
+            let shared = batch.view_linear()
+            let .Some(index) = cross_index(shared, [CROSS_RUST; 4], { _ => true }) else { return false }
+            for i in 0..3 {
+                let bits = expected[i]
+                let single = bits != 0 && (bits & (bits - 1)) == 0
+                let .Some(hit) = cross_dependency(index, shared, 3, i, { _ => true }) else { return false }
+                if hit.is_some() != single { return false }
+                for name in ["entry$i", "crate::m$i::render"] {
+                    let selected = Shared.with(shared[3], { file =>
+                        cross_select(index, shared, file, 3, name, RELATION_CALLS, { _ => true })
+                    })
+                    let .Some(call) = selected else { return false }
+                    if single {
+                        let .Some(imported) = hit else { return false }
+                        if call.len() != 1 || imported.file != call[0].file || imported.symbol != 0 ||
+                           call[0].symbol != 0 { return false }
+                        let logical = if mutant == 1 { call[0].file } else { order[call[0].file] }
+                        if bits != 1u64 << logical { return false }
+                    } else if !call.is_empty() || (mutant == 2 && bits != 0) { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
+test "resolution Rust imports and qualified calls agree across file and row permutations" {
+    verify_resolution(20 * 20 * 20, resolution_rust_graph, ["reuse ordinal after sort", "first conflict wins"])
+}
+
+// An import misses render renamed to paint, and the released engine does the same.
+test "KNOWN BUG: Rust named imports lose renamed re-exports" {
+    let leaf = resolution_file("src/leaf.rs", "rust")
+    let _ = resolution_symbol(mut leaf, "render", "function", "public")
+    let barrel = resolution_file("src/barrel.rs", "rust")
+    resolution_import(mut barrel, "crate::leaf", "paint", "render", true)
+    let caller = resolution_file("src/lib.rs", "rust")
+    resolution_import(mut caller, "crate::barrel", "paint", "paint", false)
+    let files = resolution_share([move caller, move barrel, move leaf])
+    defer release_files(move files)
+    let shared = files.view_linear()
+    let .Some(index) = cross_index(shared, [CROSS_RUST; 3], { _ => true }) else { assert false; return }
+    assert cross_dependency(index, shared, 0, 0, { _ => true }) is .Some(.None)
+    for name in ["paint", "crate::barrel::paint"] {
+        let found = Shared.with(shared[0], { source =>
+            cross_select(index, shared, source, 0, name, RELATION_CALLS, { _ => true })
+        })
+        let .Some(call) = found else { assert false; return }
+        if name == "paint" { assert call.is_empty() } else { assert call.len() == 1 && call[0].file == 2 }
+    }
+}
+
+// The private render hides the star export from b, and the released engine does the same.
+test "KNOWN BUG: a private TypeScript function steals an exported star binding" {
+    let caller = resolution_file("main.ts", "typescript")
+    resolution_import(mut caller, "./a", "render", "render", false)
+    resolution_call(mut caller, "render")
+    let a = resolution_file("a.ts", "typescript")
+    let _ = resolution_symbol(mut a, "render", "function", "private")
+    resolution_import(mut a, "./b", "", "*", true)
+    let b = resolution_file("b.ts", "typescript")
+    let _ = resolution_symbol(mut b, "render", "function", "public")
+    let files = resolution_share([move caller, move a, move b])
+    defer release_files(move files)
+    for imports in [false, true] {
+        let table = typescript_bindings(files.view_linear(), imports, { _ => true })
+        assert table is .Some(rows) && rows.rows[0].symbol is .Some(hit) && hit.file == 1
+    }
+}
+
+// hub re-exports left and right with stars. Each exports a different
+// namespace as api. ECMAScript ResolveExport says ambiguous in both orders.
+priv fn resolution_namespace(reverse: bool) -> Option<u32> {
+    let caller = resolution_file("main.ts", "typescript")
+    resolution_import(mut caller, "./hub", "api", "api", false)
+    resolution_call(mut caller, "api.render")
+    let hub = resolution_file("hub.ts", "typescript")
+    for i in 0..2 {
+        let id = if reverse { 1 - i } else { i }
+        resolution_import(mut hub, "./m$id", "", "*", true)
+    }
+    let rows: Vec<StoredFile> = [move caller, move hub]
+    for i in 0..2 {
+        let file = resolution_file("m$i.ts", "typescript")
+        resolution_import(mut file, "./leaf$i", "api", "*", true)
+        rows.push(move file)
+    }
+    for i in 0..2 {
+        let file = resolution_file("leaf$i.ts", "typescript")
+        let _ = resolution_symbol(mut file, "render", "function", "public")
+        rows.push(move file)
+    }
+    let files = resolution_share(move rows)
+    defer release_files(move files)
+    let .Some(table) = typescript_bindings(files.view_linear(), false, { _ => true }) else { return .None }
+    let .Some(hit) = table.rows[0].symbol else { return .None }
+    .Some(hit.file)
+}
+
+// Two different namespaces called api should be ambiguous in either star order.
+test "KNOWN BUG: TypeScript namespace ambiguity follows the first star" {
+    assert resolution_namespace(false) == .Some(4)
+    assert resolution_namespace(true) == .Some(5)
+}
+
+// End-to-end through an index barrel and an aliased caller. Cross all
+// declaration subsets with both import orders and all 24 file orders.
+// An occurrence is identified by its original file, never the new ordinal.
+priv fn resolution_directory(code: u64, mutant: u64) -> bool {
+    let caller = resolution_file("main.ts", "typescript")
+    resolution_import(mut caller, "./api", "paint", "render", false)
+    resolution_call(mut caller, "paint")
+    let sources: Vec<StoredFile> = [move caller]
+    for i in 0..3 {
+        let path = if i == 0 { "api/index.ts" } else { "api/leaf$i.ts" }
+        let file = resolution_file(path, "typescript")
+        if resolution_bit(code, i) { let _ = resolution_symbol(mut file, "render", "function", "public") }
+        if i == 0 {
+            for k in 1..3 {
+                let leaf = if resolution_bit(code, 3) { 3 - k } else { k }
+                resolution_import(mut file, "./leaf$leaf", "", "*", true)
+            }
+        }
+        sources.push(move file)
+    }
+    let files = resolution_share(move sources)
+    defer release_files(move files)
+    let order = Vec.new<u64>()
+    let perm = code / 16
+    let batch = Vec.new_linear<Shared<StoredFile>>()
+    defer release_files(move batch)
+    let app = 0u64
+    for i in 0..4 {
+        let index = perm % (4 - i)
+        perm /= 4 - i
+        let skipped = 0u64
+        for id in 0..4 {
+            if order.contains(id) { continue }
+            if skipped == index {
+                if id == 0 { app = i }
+                order.push(id)
+                batch.push_linear(files.view_linear()[id].share())
+                break
+            }
+            skipped += 1
+        }
+    }
+    let expected = if resolution_bit(code, 0) && mutant != 2 { 1u64 }
+                   else if code & 6 == 2 { 2u64 } else if code & 6 == 4 { 3u64 } else { 0u64 }
+    for imports in [false, true] {
+        let .Some(table) = typescript_bindings(batch.view_linear(), imports, { _ => true }) else { return false }
+        let answers = table_rows(table, app)
+        if answers.len() != 1 || !answers[0].settled { return false }
+        if imports {
+            let .Some(module) = answers[0].module else { return false }
+            if order[module.to_u64()] != 1 { return false }
+        }
+        if answers[0].symbol is .Some(hit) {
+            let logical = if mutant == 1 { hit.file.to_u64() } else { order[hit.file.to_u64()] }
+            if expected == 0 || logical != expected || hit.row != 0 { return false }
+        } else if expected != 0 { return false }
+    }
+    true
+}
+
+test "resolution TypeScript directory imports and calls survive all file and star orders" {
+    verify_resolution(384, resolution_directory, ["stale physical index", "ignore barrel declaration"])
+}
+
+// Two barrels independently forward a name explicitly or with a star.
+// A star passes an ordinary name and always stops a default export.
+priv fn resolution_default(code: u64, mutant: u64) -> bool {
+    let name = if resolution_bit(code, 2) { "default" } else { "render" }
+    let rows = Vec.new<StoredFile>()
+    for i in 0..2 {
+        let file = resolution_file("m$i.ts", "typescript")
+        let target = "./m${i + 1}"
+        if resolution_bit(code, i) { resolution_import(mut file, target, name, name, true) }
+        else { resolution_import(mut file, target, "", "*", true) }
+        rows.push(move file)
+    }
+    let leaf = resolution_file("m2.ts", "typescript")
+    let _ = resolution_symbol(mut leaf, "render", "function", "public")
+    resolution_import(mut leaf, "./m2", "default", "render", true)
+    rows.push(move leaf)
+    let caller = resolution_file("main.ts", "typescript")
+    resolution_import(mut caller, "./m0", "paint", name, false)
+    resolution_call(mut caller, "paint")
+    rows.push(move caller)
+    let files = resolution_share(move rows)
+    defer release_files(move files)
+    let expected = name != "default" || code & 3 == 3 || mutant == 1
+    for imports in [true, false] {
+        let .Some(table) = typescript_bindings(files.view_linear(), imports, { _ => true }) else { return false }
+        let answers = table_rows(table, 3)
+        if answers.len() != 1 || answers[0].symbol.is_some() != expected { return false }
+        if answers[0].symbol is .Some(hit) && (hit.file != 2 || hit.row != 0) { return false }
+    }
+    true
+}
+
+test "resolution TypeScript default exports require an explicit clause at each hop" {
+    verify_resolution(8, resolution_default, ["pass default through a star"])
+}

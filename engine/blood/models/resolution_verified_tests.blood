@@ -1,0 +1,78 @@
+namespace engine
+
+// Each synchronous resolution model checks one complete input per leaf.
+// The case number identifies the input. Exact counts and failed mutations
+// check that every domain was exercised. No parser or host threads run.
+priv struct ResolutionCases {
+    total: u64
+    mutant: u64
+    agrees: fn(u64, u64) -> bool
+}
+
+impl verify.Model<u64, u64> for ResolutionCases {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for i in 1..=m.total { out.push(i) } }
+    }
+    fn step(_m: Self, _state: u64, action: u64) -> Option<u64> { .Some(action) }
+    fn check(m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        let agrees = m.agrees
+        if state != 0 && !agrees(state - 1, m.mutant) {
+            broken.push(verify.FailureId.invariant("resolution", .Custom("case ${state - 1}")))
+        }
+    }
+}
+
+priv fn verify_resolution(total: u64, agrees: fn(u64, u64) -> bool, mutations: [str]) needs { std.test.Asserts } {
+    let model = ResolutionCases { total, agrees, mutant: 0 }
+    let space = verify.spec<ResolutionCases, u64, u64>(move model).explore(.{})
+    assert space.is_exhausted() && space.states_len() == total + 1 && space.generated_edges() == total
+    for i in 0..mutations.len() {
+        let mutant = ResolutionCases { total, agrees, mutant: i + 1 }
+        let proof = verify.spec<ResolutionCases, u64, u64>(move mutant).try_explore(.{}).verdict
+        verify.breaks(mutations[i], proof, op: .Some("resolution")).assert_caught()
+    }
+}
+
+priv fn resolution_file(path: str, language: str) -> StoredFile {
+    let file = empty_file()
+    file.path = fact_text(mut file.text, path)
+    file.language = fact_text(mut file.text, language)
+    file
+}
+
+priv fn resolution_symbol(mut file: StoredFile, name: str, kind: str, visibility: str) -> u32 {
+    let path = stored_word(file, file.path)
+    let row = file.symbols.len()
+    file.symbols.push(StoredSymbol {
+        occurrence: fact_text(mut file.text, "$path::$name#$row"), identity: FactText { at: 0, len: 0 },
+        qualified: fact_text(mut file.text, "$path::$name"), name: fact_text(mut file.text, name),
+        kind: fact_text(mut file.text, kind), visibility: fact_text(mut file.text, visibility),
+        signature: .None, line_span: 1, start_line: row.to_u32(), async_fn: false, start: row * 10, end: row * 10 + 9,
+    })
+    row.to_u32()
+}
+
+priv fn resolution_import(mut file: StoredFile, path: str, local: str, imported: str, public: bool) {
+    let start = file.imports.len() * 10
+    file.imports.push(StoredImport {
+        specifier: fact_text(mut file.text, path), imported: .Some(fact_text(mut file.text, imported)),
+        local: if local.is_empty() { .None } else { .Some(fact_text(mut file.text, local)) },
+        scope: FactText { at: 0, len: 0 }, restriction: 0, space: 0, public,
+        glob: local.is_empty(), relative: path.starts_with(".") || path.starts_with("crate"), start, end: start + 5,
+    })
+}
+
+priv fn resolution_share(move rows: Vec<StoredFile>) -> Vec<Shared<StoredFile>> {
+    let files = Vec.new_linear<Shared<StoredFile>>()
+    for file in move rows { files.push_linear(Shared.new(move file)) }
+    files
+}
+
+priv fn resolution_bit(mask: u64, id: u64) -> bool { mask & (1u64 << id) != 0 }
+
+priv fn resolution_call(mut file: StoredFile, name: str) {
+    let from = resolution_symbol(mut file, "main", "function", "public")
+    file.references.push(StoredReference { from, name: fact_text(mut file.text, name), kind: RELATION_CALLS,
+        start: 2, end: 5, arguments: .None, ambiguous: false, unmodeled: 0 })
+}

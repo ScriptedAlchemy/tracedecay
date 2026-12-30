@@ -1,0 +1,131 @@
+namespace engine
+
+// Match names at every byte in strings of up to four scalars. Decode
+// two-piece manifest values at every cut under both CR blanking rules.
+// The checks cover text scans, independent of parser and index state.
+
+priv fn text_mentions(index: u64, mutant: bool) -> bool {
+    let symbols = ["x", "_", "é", "界", "🌍", "\\", "\n", "\u{2003}"]
+    let widths = [1u64, 1, 2, 3, 4, 1, 1, 3]
+    let ids = Vec.new<u64>()
+    let starts = Vec.new<u64>()
+    let s = ""
+    let code = index
+    while code > 0 {
+        let k = (code - 1) % 8
+        code = (code - 1) / 8
+        starts.push(s.len())
+        ids.push(k)
+        s.push(symbols[k])
+    }
+    for offset in 0..=s.len() {
+        for needle in 0..4 {
+            let expected = s.len()
+            for j in 0..ids.len() {
+                if starts[j] < offset || ids[j] != needle { continue }
+                let escaped = j >= 2 && ids[j - 2] == 5 && ids[j - 1] == 0
+                if j > 0 && ids[j - 1] < 4 && !escaped { continue }
+                if !mutant && j + 1 < ids.len() && ids[j + 1] < 4 { continue }
+                expected = starts[j]
+                break
+            }
+            let got = next_mention(s, symbols[needle], offset)
+            if got != expected { return false }
+            if got != s.len() {
+                let point = text_point(s, got)
+                let ref = FileRef { name: symbols[needle], ..text_reference(point.row, point.column) }
+                let spans = file_spans(s, line_starts(s), 0, [ref])
+                let .Some(exact) = spans[0].exact else { return false }
+                if exact.start != got || exact.end != got + widths[needle] { return false }
+            }
+        }
+    }
+    true
+}
+
+test "text mentions and reference spans agree with token boundaries" {
+    verify_text(.Mentions, 4681, "ignore right neighbor")
+}
+
+test "KNOWN BUG: a same-line re-export loses the whole module label" {
+    // The released engine also skips a bare use on the same line as its import.
+    let stmt = "import * as x from 'm';"
+    for gap in ["", "\n"] {
+        let output = ""
+        assert whole_modules("a.js", "$stmt$gap export{x}", { bytes =>
+            output.push(std.text.from_utf8_lossy(bytes))
+            true
+        })
+        assert output == (if gap.is_empty() { "" } else { "whole module m" })
+    }
+}
+
+priv fn text_manifest_values(bytes: [u8]) -> Vec<str> {
+    let found = Vec.new<str>()
+    manifest_value(bytes, "k", { v => manifest_strings(v, mut found) })
+    found
+}
+
+// Only LF ends a line comment. A final lone CR leaves the entire quoted
+// value inside that comment. The generated strings contain no raw newlines.
+priv fn text_comment_pair(comment: str, hidden: bool, encoded: str, value: str, mutant: bool) -> bool {
+    let input = "\"k\":$comment\"$encoded\""
+    let bytes = std.bytes.of_str(input)
+    let stop = if hidden { input.len() } else { 4 + comment.len() }
+    for end in 0..=bytes.len() {
+        let out = bytes.clone()
+        out.truncate(end)
+        let lf_only = out.clone()
+        json_blank_comments(mut out)
+        for j in 0..end {
+            let b = bytes[j]
+            // A cut after the first slash leaves an incomplete opener.
+            // The second comment follows a space or LF in these templates.
+            let pending = j >= 4 && j + 1 == end && b == '/' &&
+                (j == 4 || bytes[j - 1] == ' ' || bytes[j - 1] == '\n')
+            if j >= 4 && j < stop && !pending && b != '\n' { lf_only[j] = ' ' }
+            let expected = if b == '\r' || mutant { b } else { lf_only[j] }
+            if out[j] != expected { return false }
+        }
+        let found = text_manifest_values(bytes[0..end])
+        if found != text_manifest_values(lf_only) { return false }
+        if end == bytes.len() && !hidden {
+            if found.len() != 1 || found[0] != value { return false }
+        } else if !found.is_empty() { return false }
+    }
+    true
+}
+
+// Generate encoded and decoded text together. Two pieces cover adjacent
+// escape sequences and comment delimiters split across pieces. Every strict
+// prefix of the quoted pair, including a cut inside UTF-8, is malformed.
+priv fn text_manifest(index: u64, mutant: bool) -> bool {
+    let raw = ["a", "/", "*", "\\\"", "\\\\", "\\n", "é", "界", "🌍", "\\u00e9"]
+    let decoded = ["a", "/", "*", "\"", "\\", "\n", "é", "界", "🌍", "é"]
+    let encoded = ""
+    let value = ""
+    let code = index
+    while code != 0 {
+        let k = (code - 1) % raw.len()
+        code = (code - 1) / raw.len()
+        encoded.push(raw[k])
+        value.push(decoded[k])
+    }
+    let toml = "k = \"$encoded\""
+    if toml_string("$toml\r", "k") != .Some(value.clone()) { return false }
+    for i in 0..toml.len() {
+        if toml.is_char_boundary(i) && toml_string(toml[0..i], "k").is_some() { return false }
+    }
+    for inside in ["\r", "\n", "\r\n"] {
+        for end in ["\r", "\n", "\r\n"] {
+            if !text_comment_pair("/*é$inside*/ //界$end", end == "\r", encoded, value, mutant) ||
+                !text_comment_pair("/*é$inside界$end*/", false, encoded, value, mutant) ||
+                !text_comment_pair("//é$inside//界$end", end == "\r", encoded, value, mutant) { return false }
+        }
+    }
+    true
+}
+
+test "text manifest pairs survive comments and reject every cut" {
+    verify_text(.Manifest, 111, "leave comments intact")
+}

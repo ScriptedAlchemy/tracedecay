@@ -1,0 +1,551 @@
+namespace engine
+
+// Every history through two edits must seal like a clean build, including
+// after retiring the parent. The 26 TypeScript versions also cover all input
+// orders and worker widths. Facts replace parsing and workers run synchronously.
+priv const INCREMENTS_VERSIONS: u64 = 26
+priv const INCREMENTS_FORWARD: str = "export {work} from './leaf';"
+priv const INCREMENTS_IMPORT: str = "import {work} from 'api';"
+priv const INCREMENTS_BASE: str = "export function work(): A {return a;}"
+priv const INCREMENTS_EDIT: str = "export function work(x: B): B {return x;} ?"
+priv const INCREMENTS_REPO: str = "repo.increments"
+
+priv fn increments_input(path: str, text: str) -> SourceInput {
+    SourceInput { path: std.bytes.of_str(path), text: std.bytes.of_str(text), kind: .Fresh, rank: .None }
+}
+
+// Two callers and two compiler aliases cross six leaf states (absent,
+// unique, duplicate, partial, moved and cyclic). Versions 24 and 25 add a
+// local declaration beside an explicit export with a missing or unique target.
+priv fn increments_typescript(version: u64) -> Vec<SourceInput> {
+    let local = if version >= 12 && version < 24 { "function work(){} " } else { "" }
+    let caller = INCREMENTS_IMPORT.clone()
+    caller.push(" function main(){")
+    caller.push(local)
+    caller.push("work();}")
+    let hub = INCREMENTS_FORWARD.clone()
+    if version >= 24 { hub.push(" function work(){}") }
+    let files: Vec<SourceInput> = [increments_input("app.ts", caller), increments_input("hub.ts", hub)]
+    let leaf = version % 6
+    if leaf != 0 {
+        let text = match leaf {
+            2 => "export function work(): A {return a;} export function work(): A {return b;}",
+            3 => INCREMENTS_EDIT.clone(),
+            5 => "export {work} from './hub';",
+            _ => INCREMENTS_BASE.clone(),
+        }
+        files.push(increments_input(if leaf == 4 { "moved.ts" } else { "leaf.ts" }, text))
+    }
+    let config = if version / 6 % 2 == 0 {
+        r#"{"compilerOptions":{"paths":{"api":["./hub"]}}}"#
+    } else {
+        r#"{"compilerOptions":{"paths":{"api":["./moved"]}}}"#
+    }
+    files.push(increments_input("tsconfig.json", config))
+    files
+}
+
+// Each TypeScript fixture occupies one line.
+priv fn increments_decl(mut f: FileFacts, name: str, qualified: str, kind: u32, start: u64, end: u64, signature: str) {
+    let ordinal = f.declarations.len()
+    f.declarations.push(DeclarationFact {
+        id: fact_text(mut f.text, "node.$ordinal"), name: fact_text(mut f.text, name),
+        qualified: fact_text(mut f.text, qualified), signature: fact_text(mut f.text, signature),
+        kind, parent: ITEM_ABSENT, line: 0, column: start.to_u32(), end: 0, end_column: end.to_u32(),
+        visibility: 0, async_fn: false, signed: !signature.is_empty(), attrs: 0,
+    })
+}
+
+priv fn increments_import(mut f: FileFacts, specifier: str, public: bool) {
+    f.imports.push(ItemImportFact {
+        module: fact_text(mut f.text, specifier), imported: fact_text(mut f.text, "work"),
+        local: fact_text(mut f.text, "work"), scope: FactText { at: 0, len: 0 },
+        start: 8, end: 12, line: 0, column: 8, space: 0, relative: public, public, restriction: 0, glob: false,
+    })
+}
+
+priv fn increments_call(mut f: FileFacts, column: u64) {
+    f.references.push(ReferenceFact { external: FactText { at: 0, len: 0 }, name: fact_text(mut f.text, "work"),
+        owner: 0, kind: IT_CALL, line: 0, column: column.to_u32(), glob: 0, arguments: .Some(0) })
+}
+
+priv fn increments_facts(path: str, text: str) -> FileFacts {
+    let f = file_facts()
+    if path == "app.ts" {
+        increments_import(mut f, "api", false)
+        increments_decl(mut f, "main", "app.ts::main", IT_FUNCTION, INCREMENTS_IMPORT.len() + 1, text.len(), "function main()")
+        if (try text.find("function work")).ok() is .Some(start) {
+            increments_decl(mut f, "work", "app.ts::main::work", IT_FUNCTION, start, start + 17, "function work()")
+            f.declarations[1].parent = 0
+            f.edges.push(EdgeFact { external: FactText { at: 0, len: 0 }, owner: 0, target: 1, kind: IT_CONTAINS, line: 0 })
+        }
+        increments_call(mut f, text.len() - 8)
+    } else if path == "tsconfig.json" {
+        increments_decl(mut f, "compilerOptions", "tsconfig.json::compilerOptions", IT_CONST, 1, text.len() - 1,
+            text[1..text.len() - 1])
+    } else if text.starts_with("export {") {
+        increments_import(mut f, if path == "hub.ts" { "./leaf" } else { "./hub" }, true)
+        if text.ends_with("function work(){}") {
+            increments_decl(mut f, "work", "hub.ts::work", IT_FUNCTION, INCREMENTS_FORWARD.len() + 1, text.len(), "function work()")
+            f.declarations[0].visibility = IT_PRIVATE
+        }
+    } else {
+        let edited = text == INCREMENTS_EDIT
+        let signature = if edited { "function work(x: B): B" } else { "function work(): A" }
+        let end = if edited { text.len() - 2 } else { INCREMENTS_BASE.len() }
+        increments_decl(mut f, "work", "$path::work", IT_FUNCTION, 0, end, signature)
+        f.arities.push(ArityFact { owner: 0, parameters: if edited { 1 } else { 0 }, variadic: false })
+        f.types.push(TypeFact { name: fact_text(mut f.text, if edited { "B" } else { "A" }),
+            imported: FactText { at: 0, len: 0 }, owner: 0, kind: IT_TS_RETURN, flag: false, start: 0, end: 0 })
+        if edited { let _ = item_error(mut f, "unexpected token") }
+        else if text.len() > end {
+            increments_decl(mut f, "work", "$path::work", IT_FUNCTION, end + 1, text.len(), signature)
+        }
+    }
+    f
+}
+
+priv fn increments_record(source: SourceFile, repository: [u8], stable_members: bool, move f: FileFacts) -> Result<StoredFile, FileStop> {
+    order_facts(mut f)
+    let size = source.text.len()
+    let .Some(admitted) = admit_facts(move f, source.path.len(), size, size, .None, { _ => true }) else { return .Err(.Stopped) }
+    let from = FileSource { repository, path: source.path, occurrence: source.occurrence,
+        digest: source.digest, language: source.language, source: source.text, stable_members }
+    try store_admitted(from, move admitted, { => true })
+}
+
+priv linear struct IncrementsBuild {
+    roster: SourceRoster
+    generation: StoredGeneration
+    index: SealedIndex
+}
+
+priv fn increments_empty() -> IncrementsBuild {
+    let generation = StoredGeneration { id: [], files: Vec.new_linear<Shared<StoredFile>>(),
+        symbols: [], edges: [], imports: [], abstentions: 0 }
+    IncrementsBuild { roster: empty_roster(), generation: move generation, index: empty_index() }
+}
+
+priv fn increments_release(move build: IncrementsBuild) {
+    let IncrementsBuild { roster, generation, .. } = move build
+    release_generation(move generation)
+    release_roster(move roster)
+}
+
+// A reuse may only carry facts of the same bytes, path and language. Compare
+// directly to the request, independently of occurrence and lookup order.
+priv fn increments_safe(sources: [Shared<SourceFile>], parent: [Shared<StoredFile>], requested: [IncrementsUnit], catalog: LanguageCatalog) -> bool {
+    let plan = plan_files(sources, parent)
+    if plan.len() != requested.len() { return false }
+    for i in 0..plan.len() {
+        let job = plan[i]
+        if !Shared.with(sources[i], { source => std.bytes.eq(source.path, requested[i].path) && std.bytes.eq(source.text, requested[i].text) }) {
+            return false
+        }
+        if job.source != i { return false }
+        if job.shared is .Some(at) {
+            if at >= parent.len() { return false }
+            let valid = Shared.with(parent[at], { file =>
+                let lang = source_language(catalog, requested[i].path)
+                stored_is(file, .Some(file.path), requested[i].path) && stored_is(file, .Some(file.language), lang) &&
+                    stored_is(file, .Some(file.digest), content_digest(requested[i].text))
+            })
+            if !valid { return false }
+        }
+    }
+    true
+}
+
+// Vary worker input order below the roster boundary. seal_index and source
+// lookup require a roster sorted by path. Ranks remain fixed throughout.
+priv fn increments_permute(mut files: Vec<Shared<SourceFile>>, permutation: u64) {
+    let p = permutation
+    let n = files.len_linear()
+    for i in 0..n {
+        files.swap(i, i + p % (n - i))
+        p /= n - i
+    }
+}
+
+priv fn increments_read(sources: [Shared<SourceFile>], jobs: [FreshFile], units: [IncrementsUnit], catalog: LanguageCatalog) -> Vec<Result<StoredFile, FileStop>> {
+    let answers = Vec.new<Result<StoredFile, FileStop>>()
+    for job in jobs {
+        answers.push(Shared.with(sources[job.source], { source =>
+            let .Some(row) = language_row(catalog, source.language) else { return .Err(.Refused("unknown language")) }
+            for unit in units {
+                if std.bytes.eq(source.path, unit.path) && std.bytes.eq(source.text, unit.text) {
+                    return increments_record(source, INCREMENTS_REPO, catalog.languages[row].stable_member_spans, unit.facts.clone())
+                }
+            }
+            .Err(.Refused("source has no facts"))
+        }))
+    }
+    answers
+}
+
+// Supply fresh files on the first edit and retain unchanged bytes by
+// digest on the second. Use the same sorted insertion as the Node reader.
+// The test decides what to retain by comparing raw bytes, never digest.
+priv fn increments_inputs(units: [IncrementsUnit], permutation: u64, previous: [Shared<SourceFile>], retain: bool)
+-> SourceInputs fails { SourceRefusal } {
+    let requested = Vec.new<SourceInput>()
+    for unit in units { requested.push(increments_input(unit.path, unit.text)) }
+    let p = permutation
+    let n = requested.len()
+    let retained = 0u64
+    for i in 0..n {
+        requested.swap(i, i + p % (n - i))
+        p /= n - i
+        if !retain { continue }
+        let row = requested[i]
+        for prior in previous {
+            if Shared.with(prior, { source => source.path == row.path && source.text == row.text }) {
+                requested[i].kind = .Retained
+                retained += 1
+                break
+            }
+        }
+    }
+    let inputs = open_inputs(n - retained, retained)?
+    for kind in [SourceKind.Fresh, SourceKind.Retained] {
+        for row in requested {
+            if row.kind != kind { continue }
+            list_input(mut inputs, row.path.clone())?
+            if kind == .Retained {
+                retain_input(mut inputs, std.slice.to_vec(content_digest(row.text)))?
+            } else {
+                if !charge_input(mut inputs, row.text.len())? { fail .OverBudget }
+                inputs.files[inputs.row].text = row.text.clone()
+            }
+        }
+    }
+    inputs
+}
+
+priv fn increments_build(parent: IncrementsBuild, language: IncrementsLanguage, version: u64, width: u64, permutation: u64, retain: bool,
+                         mut valid: bool) -> IncrementsBuild {
+    let units = increments_units(language, version)
+    let .Some(catalog) = language_catalog(increments_parsers(language)) else { valid = false; return increments_empty() }
+    let requested = try increments_inputs(units, permutation, parent.roster.files.view_linear(), retain)
+    let .Ok(inputs) = move requested else { valid = false; return increments_empty() }
+    let captured = try capture_with(move inputs, parent.roster.files.view_linear(), INCREMENTS_REPO, catalog,
+        { _, path, _ =>
+            for unit in units { if std.bytes.eq(unit.path, path) { return .Ok(unit.statements.clone()) } }
+            .Err("source has no statements")
+        }, { => true })
+    let .Ok(roster) = move captured else { valid = false; return increments_empty() }
+    let scope = BuildScope { project: "increments", repository: INCREMENTS_REPO, worktree: "", commit: "", captured_at: 1 }
+    let planned = try plan_identity(scope, CHUNKER_REVISION, roster_digest(scope, roster), roster_parsers(roster, catalog),
+                                parent.generation.id)
+    let .Ok(id) = planned else { valid = false; release_roster(move roster); return increments_empty() }
+    let old = parent.generation.files.view_linear()
+    if !increments_safe(roster.files.view_linear(), old, units, catalog) { valid = false }
+    let work = Vec.new_linear<Shared<SourceFile>>()
+    for file in roster.files.view_linear() { work.push_linear(file.share()) }
+    increments_permute(mut work, permutation)
+    let sources = work.view_linear()
+    let result = try build_generation_files(id, sources, old, width,
+        { jobs => increments_read(sources, jobs, units, catalog) }, { _ => true }, { => true })
+    std.Vec.drain_with(move work, { move source => Shared.release(move source) })
+    let generation = match move result {
+        .Ok(g) => move g,
+        .Err(_) => { valid = false; release_roster(move roster); return increments_empty() },
+    }
+    let sealed = provide { std.sys.Stdio.Null } {
+        try seal_index(generation, roster.files.view_linear(), roster.ranks, 0, { => true })
+    }
+    let index = match move sealed {
+        .Ok(made) => move made,
+        .Err(_) => { valid = false; empty_index() },
+    }
+    IncrementsBuild { roster: move roster, generation: move generation, index: move index }
+}
+
+// Equal text buffers can still hold different references to the same words.
+// Compare the offsets and lengths of each stored value too.
+priv fn increments_key(a: FactText, b: FactText) -> bool { a.at == b.at && a.len == b.len }
+
+priv fn increments_optional(a: Option<FactText>, b: Option<FactText>) -> bool {
+    if a is .Some(key) { return b is .Some(other) && increments_key(key, other) }
+    b.is_none()
+}
+
+priv fn increments_edges(a: [StoredEdge], b: [StoredEdge]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.from != y.from || x.to != y.to || x.kind != y.kind || x.authority != y.authority ||
+           x.start != y.start || x.end != y.end { return false }
+    }
+    true
+}
+
+priv fn increments_same_file(a: StoredFile, b: StoredFile) -> bool {
+    if a.text != b.text || !increments_key(a.path, b.path) || !increments_key(a.digest, b.digest) ||
+       !increments_key(a.occurrence, b.occurrence) || !increments_key(a.language, b.language) ||
+       a.outcome != b.outcome || a.truncated != b.truncated || !increments_key(a.reason, b.reason) ||
+       a.symbols.len() != b.symbols.len() || !increments_edges(a.edges, b.edges) ||
+       a.references.len() != b.references.len() || a.imports.len() != b.imports.len() ||
+       a.arities.len() != b.arities.len() || a.types.len() != b.types.len() ||
+       a.methods.len() != b.methods.len() || a.tokens != b.tokens ||
+       !a.abstentions.is_empty() || !b.abstentions.is_empty() { return false }
+    for i in 0..a.symbols.len() {
+        let x = a.symbols[i]
+        let y = b.symbols[i]
+        if !increments_key(x.identity, y.identity) || !increments_key(x.occurrence, y.occurrence) ||
+           !increments_key(x.qualified, y.qualified) || !increments_key(x.name, y.name) ||
+           !increments_key(x.kind, y.kind) || !increments_key(x.visibility, y.visibility) ||
+           !increments_optional(x.signature, y.signature) || x.async_fn != y.async_fn ||
+           x.start_line != y.start_line || x.line_span != y.line_span || x.start != y.start || x.end != y.end { return false }
+    }
+    for i in 0..a.references.len() {
+        let x = a.references[i]
+        let y = b.references[i]
+        if x.from != y.from || !increments_key(x.name, y.name) || x.kind != y.kind ||
+           x.start != y.start || x.end != y.end || x.arguments != y.arguments ||
+           x.unmodeled != y.unmodeled || x.ambiguous != y.ambiguous { return false }
+    }
+    for i in 0..a.imports.len() {
+        let x = a.imports[i]
+        let y = b.imports[i]
+        if !increments_key(x.specifier, y.specifier) || !increments_optional(x.imported, y.imported) ||
+           !increments_optional(x.local, y.local) || !increments_key(x.scope, y.scope) ||
+           x.restriction != y.restriction || x.space != y.space || x.public != y.public ||
+           x.glob != y.glob || x.relative != y.relative || x.start != y.start || x.end != y.end { return false }
+    }
+    for i in 0..a.arities.len() {
+        let x = a.arities[i]
+        let y = b.arities[i]
+        if x.symbol != y.symbol || x.parameters != y.parameters || x.variadic != y.variadic { return false }
+    }
+    for i in 0..a.methods.len() {
+        let x = a.methods[i]
+        let y = b.methods[i]
+        if x.symbol != y.symbol || x.start != y.start || x.end != y.end || x.kind != y.kind ||
+           x.generic != y.generic || x.parameters != y.parameters || x.first != y.first || x.limit != y.limit ||
+           !increments_key(x.name, y.name) || !increments_key(x.receiver, y.receiver) ||
+           !increments_key(x.signature, y.signature) { return false }
+    }
+    for i in 0..a.types.len() {
+        let x = a.types[i]
+        let y = b.types[i]
+        if x.symbol != y.symbol || x.kind != y.kind || x.flag != y.flag || !increments_key(x.name, y.name) ||
+           !increments_key(x.imported, y.imported) || x.start != y.start || x.end != y.end { return false }
+    }
+    true
+}
+
+priv fn increments_rows(a: [FileRow], b: [FileRow]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].file != b[i].file || a[i].row != b[i].row { return false } }
+    true
+}
+
+priv fn increments_same_index(a: SealedIndex, b: SealedIndex) -> bool {
+    if a.limited != b.limited || a.tests != b.tests || a.languages != b.languages || a.places != b.places ||
+       a.files.len() != b.files.len() || a.references.len() != b.references.len() ||
+       a.anchors.len() != b.anchors.len() || a.declarations.len() != b.declarations.len() ||
+       a.statements.len() != b.statements.len() { return false }
+    for i in 0..a.files.len() {
+        if a.files[i].rank != b.files[i].rank || a.files[i].record != b.files[i].record { return false }
+    }
+    for i in 0..a.references.len() {
+        if a.references[i].source != b.references[i].source || a.references[i].row != b.references[i].row { return false }
+    }
+    for i in 0..a.anchors.len() {
+        let x = a.anchors[i]
+        let y = b.anchors[i]
+        if x.file != y.file || x.start != y.start || x.end != y.end ||
+           x.site_slot != y.site_slot || x.after_last != y.after_last { return false }
+    }
+    for i in 0..a.declarations.len() {
+        let x = a.declarations[i]
+        let y = b.declarations[i]
+        if x.file != y.file || x.id != y.id || x.start != y.start || x.span != y.span { return false }
+    }
+    for i in 0..a.statements.len() {
+        if a.statements[i].is_some() != b.statements[i].is_some() { return false }
+        if a.statements[i] is .Some(x) && b.statements[i] is .Some(y) && (x.start != y.start || x.end != y.end) { return false }
+    }
+    true
+}
+
+// Generation IDs commit to history. Only the snapshot and observable index
+// should agree between builds with different parents.
+priv fn increments_same(left: IncrementsBuild, right: IncrementsBuild) -> bool {
+    let a = left.generation
+    let b = right.generation
+    if left.roster.identity != right.roster.identity || a.files.len_linear() != b.files.len_linear() ||
+       !increments_rows(a.symbols, b.symbols) || !increments_rows(a.imports, b.imports) ||
+       a.abstentions != b.abstentions || !increments_edges(a.edges, b.edges) ||
+       !increments_same_index(left.index, right.index) { return false }
+    for i in 0..a.files.len_linear() {
+        let equal = Shared.with(a.files.view_linear()[i], { x =>
+            Shared.with(b.files.view_linear()[i], { y => increments_same_file(x, y) })
+        })
+        if !equal { return false }
+    }
+    true
+}
+
+priv fn increments_name(g: StoredGeneration, ordinal: u32) -> str {
+    let row = g.symbols[ordinal.to_u64()]
+    Shared.with(g.files.view_linear()[row.file.to_u64()], { file =>
+        stored_word(file, file.symbols[row.row.to_u64()].qualified)
+    })
+}
+
+// A truth table independent of both builds. In particular the two overloads
+// and the cycle must leave the call open, and changing just the alias can
+// turn an open call into a call of the renamed file.
+priv fn increments_expected(build: IncrementsBuild, v: u64) -> bool {
+    let shadowed = v >= 12 && v < 24
+    let target = match v {
+        1 | 3 | 25 => "leaf.ts::work",
+        10 => "moved.ts::work",
+        _ if shadowed => "app.ts::main::work",
+        _ => "",
+    }
+    let calls = 0u64
+    for edge in build.generation.edges {
+        if edge.kind != RELATION_CALLS { continue }
+        calls += 1
+        if increments_name(build.generation, edge.from) != "app.ts::main" ||
+           increments_name(build.generation, edge.to) != target ||
+           edge.authority != (if shadowed { AUTHORITY_SYNTAX } else { NAME_RESOLVED }) { return false }
+    }
+    let expected_edges = if shadowed { 2u64 } else { calls }
+    if build.generation.edges.len() != expected_edges { return false }
+    if calls + build.index.references.len() != 1 || (calls == 0) != target.is_empty() { return false }
+    for open in build.index.references {
+        if increments_name(build.generation, open.source) != "app.ts::main" || open.row != 0 { return false }
+    }
+    let partial = 0u64
+    for record in build.generation.files.view_linear() {
+        if Shared.with(record, { file => file.outcome == FILE_PARTIAL }) { partial += 1 }
+    }
+    partial == (if v % 6 == 3 { 1u64 } else { 0u64 })
+}
+
+@derive(Copy)
+priv enum IncrementsFault { None, StaleEdges, ForgetOpen, ReverseSymbols }
+
+@derive(Copy)
+priv struct IncrementsHistories { language: IncrementsLanguage, count: u64, fault: IncrementsFault }
+
+// Histories are distinct even when they end at the same version. Replay
+// keeps linear handles out of the verifier's hash keys. Every prefix is a
+// separate state, so the final comparison also checks every earlier seal.
+priv fn increments_history(state: u64, m: IncrementsHistories) -> bool {
+    let versions = Vec.new<u64>()
+    let rest = state
+    while rest > 0 {
+        versions.push((rest - 1) % m.count)
+        rest = (rest - 1) / m.count
+    }
+    let valid = true
+    let empty = increments_empty()
+    let parent = increments_empty()
+    for depth in 0..versions.len() {
+        let v = versions[versions.len() - depth - 1]
+        let next = increments_build(parent, m.language, v, depth + 1, 0, depth == 2, mut valid)
+        if depth > 0 && next.generation.id == parent.generation.id { valid = false }
+        if depth > 0 && m.fault is .StaleEdges { next.generation.edges = parent.generation.edges.clone() }
+        if depth > 0 && m.fault is .ForgetOpen { next.index.references = [] }
+        increments_release(move parent)
+        parent = move next
+    }
+    let target = versions[0]
+    let clean = increments_build(empty, m.language, target, 1, 0, false, mut valid)
+    let same = valid && increments_same(parent, clean) && increments_oracle(clean, m.language, target)
+    for file in parent.generation.files.view_linear() {
+        if file.strong_count() != 1 { same = false }
+    }
+    increments_release(move clean)
+    increments_release(move parent)
+    increments_release(move empty)
+    same
+}
+
+impl verify.Model<u64, u64> for IncrementsHistories {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(m: Self, s: u64, mut out: Vec<u64>) {
+        if s <= m.count * (m.count + 1) {
+            for v in 0..m.count { out.push(v) }
+        }
+    }
+    fn step(m: Self, s: u64, v: u64) -> Option<u64> { .Some(s * m.count + v + 1) }
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if s > 0 && !increments_history(s, m) {
+            broken.push(verify.FailureId.invariant("increment", .Custom("history $s")))
+        }
+    }
+}
+
+priv fn verify_increments(language: IncrementsLanguage, count: u64) needs { std.test.Asserts } {
+    let space = verify.spec<IncrementsHistories, u64, u64>(.{ language, count, fault: .None }).explore(.{})
+    let histories = count + count * count + count * count * count
+    assert space.is_exhausted() && space.states_len() == histories + 1 && space.generated_edges() == histories
+    for fault in [IncrementsFault.StaleEdges, IncrementsFault.ForgetOpen] {
+        let found = verify.spec<IncrementsHistories, u64, u64>(.{ language, count, fault }).try_explore(.{})
+        assert verify.breaks("reuse resolved edges or lose open calls", found.verdict, op: .Some("increment")) is .Caught { .. }
+    }
+}
+
+test "increments match a clean seal through two edits and parent retirement" {
+    verify_increments(.Typescript, INCREMENTS_VERSIONS)
+}
+
+@derive(Copy)
+priv struct IncrementsOrders { fault: IncrementsFault }
+
+// Every permutation in mixed radix, crossed with every window width. Wider
+// windows have the same single batch. The callback returns in request order,
+// the contract of read_window. There is no scheduler or fairness assumption.
+priv fn increments_orders(version: u64, fault: IncrementsFault) -> bool {
+    let valid = true
+    let empty = increments_empty()
+    let base = increments_build(empty, .Typescript, version, 1, 0, false, mut valid)
+    // Changing the caller forces fresh work beside retained files.
+    let parent = increments_build(empty, .Typescript, (version + 12) % 24, 1, 0, false, mut valid)
+    let child = increments_build(parent, .Typescript, version, 1, 0, false, mut valid)
+    if !increments_same(base, child) { valid = false }
+    let n = base.roster.files.len_linear()
+    let permutations = if version % 6 == 0 { 6u64 } else { 24u64 }
+    if n != (if permutations == 6 { 3u64 } else { 4u64 }) { valid = false }
+    for width in 1..=n {
+        for order in 0..permutations {
+            let built = increments_build(empty, .Typescript, version, width, order, false, mut valid)
+            if fault is .ReverseSymbols && order > 0 { built.generation.symbols.reverse() }
+            if !increments_same(base, built) || base.generation.id != built.generation.id { valid = false }
+            increments_release(move built)
+            let mixed = increments_build(parent, .Typescript, version, width, order, true, mut valid)
+            if !increments_same(base, mixed) || mixed.generation.id != child.generation.id { valid = false }
+            increments_release(move mixed)
+        }
+    }
+    increments_release(move child)
+    increments_release(move parent)
+    increments_release(move base)
+    increments_release(move empty)
+    valid
+}
+
+impl verify.Model<u64, u64> for IncrementsOrders {
+    fn init(_m: Self, mut out: Vec<u64>) { for v in 0..INCREMENTS_VERSIONS { out.push(v) } }
+    fn actions(_m: Self, _s: u64, mut _out: Vec<u64>) {}
+    fn step(_m: Self, _s: u64, _v: u64) -> Option<u64> { .None }
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if !increments_orders(s, m.fault) {
+            broken.push(verify.FailureId.invariant("order", .Custom("version $s")))
+        }
+    }
+}
+
+test "increments seal identically across all file orders and worker widths" {
+    let space = verify.spec<IncrementsOrders, u64, u64>(.{ fault: .None }).explore(.{})
+    assert space.is_exhausted() && space.states_len() == INCREMENTS_VERSIONS
+    let bad = verify.spec<IncrementsOrders, u64, u64>(.{ fault: .ReverseSymbols }).try_explore(.{})
+    assert verify.breaks("reverse global ordinals", bad.verdict, op: .Some("order")) is .Caught { .. }
+}

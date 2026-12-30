@@ -1,0 +1,181 @@
+namespace engine
+
+// Check every nested or disjoint triple over three atoms, every subset
+// of six scopes, and all four UTF-8 alignments at the window limit.
+// Symbol endpoints are nonblank and come in source order.
+
+priv fn text_symbol(start: u64, end: u64) -> FileSymbol {
+    FileSymbol { declaration: 0, node: 0, name: "x", qualified: "x", kind: IT_FUNCTION,
+        group: 0, repeat: 0, parent: .None, start, end, shown: ModuleSpan { start, end },
+        relations: 0, role: .Function, arity: .None, variadic: false }
+}
+
+// With nonblank endpoints, the last symbol ending before a blank gap wins
+// (innermost then latest equal span). Compute ownership per outside byte,
+// independently of how signatures, pieces and endpoint chains are built.
+priv fn text_ownership(s: str, mut symbols: [FileSymbol], mutant: bool) -> bool {
+    let source = std.bytes.of_str(s)
+    nest_symbols(mut symbols)
+    if !show_symbols(source, line_starts(source), mut symbols, true, { => true }) { return false }
+    if mutant { symbols[0].shown.end = s.len() }
+    for i in 0..symbols.len() {
+        let row = symbols[i]
+        let span = row.shown
+        if span.start != row.start || span.end < row.end || span.end > s.len() ||
+            !s.is_char_boundary(span.start) || !s.is_char_boundary(span.end) { return false }
+        let parent: Option<u32> = .None
+        let width = std.u64.MAX
+        for j in 0..i {
+            let outer = symbols[j]
+            if outer.end >= row.end && outer.end - outer.start < width {
+                width = outer.end - outer.start
+                parent = .Some(j.to_u32())
+            }
+        }
+        if row.parent != parent { return false }
+    }
+    for at in 0..s.len() {
+        let left = 0u64
+        let right = s.len()
+        let owner = std.u64.MAX
+        let inside = false
+        let added = std.u64.MAX
+        for i in 0..symbols.len() {
+            let a = symbols[i]
+            if a.start <= at && at < a.end { inside = true }
+            if a.start > at { right = std.num.min(right, a.start) }
+            if a.end <= at && a.end >= left { left = a.end; owner = i }
+            if a.end <= at && at < a.shown.end {
+                if added != std.u64.MAX { return false }
+                added = i
+            }
+        }
+        if inside || left == 0 { owner = std.u64.MAX }
+        // Blood trim is ASCII-only. The engine also folds no-break spaces.
+        for c in s[left..right].chars() {
+            if !std.text.is_whitespace(c) { owner = std.u64.MAX }
+        }
+        if added != owner { return false }
+    }
+    true
+}
+
+// Three nonempty atoms suffice for two siblings in a parent, three nested
+// spans, and equal endpoint ties. All 50 laminar triples over six intervals.
+priv fn text_symbols(index: u64, mutant: bool) -> bool {
+    let gaps = ["", " ", "\r\n", "\u{00a0}", "/*é*/"]
+    let s = " \t"
+    let starts = [0u64; 3]
+    let ends = [0u64; 3]
+    let atoms = ["é", "界", "🌍"]
+    let code = index
+    for i in 0..3 {
+        starts[i] = s.len()
+        s.push(atoms[i])
+        ends[i] = s.len()
+        s.push(gaps[code % 5])
+        code = code / 5
+    }
+    let spans = Vec.new<FileSymbol>()
+    for a in 0..3 {
+        for j in 0..(3 - a) { spans.push(text_symbol(starts[a], ends[2 - j])) }
+    }
+    let seen = 0u64
+    for i in 0..6 {
+        for j in i..6 {
+            for k in j..6 {
+                let rows = [spans[i], spans[j], spans[k]]
+                let crosses = false
+                for x in 0..3 {
+                    for y in (x + 1)..3 {
+                        if rows[x].start < rows[y].start && rows[y].start < rows[x].end &&
+                            rows[x].end < rows[y].end { crosses = true }
+                    }
+                }
+                if crosses { continue }
+                seen += 1
+                if !text_ownership(s, mut rows, mutant) { return false }
+            }
+        }
+    }
+    seen == 50
+}
+
+test "text symbols assign outside whitespace once and never absorb comments" {
+    verify_text(.Symbols, 125, "first symbol swallows suffix")
+}
+
+// Cross every possible phase of a four-byte character at the window,
+// overlap and signature limits. A fifth window includes the short tail.
+priv fn text_windows(index: u64, mutant: bool) -> bool {
+    let s = ""
+    for _ in 0..(index % 4) { s.push("x") }
+    let size = 65535 + index / 4
+    while s.len() + 4 <= size { s.push("🌍") }
+    while s.len() < size { s.push("z") }
+    let bytes = std.bytes.of_str(s)
+    let pieces = Vec.new<SpanPiece>()
+    let calls = 0u64
+    if !emit_windows(bytes, 0, size, 7, false, { => calls += 1; true }, mut pieces) { return false }
+    if pieces.len() != (if size <= 65536 { 1u64 } else { 5u64 }) { return false }
+    let start = 0u64
+    for piece in pieces {
+        let stop = if size <= 65536 { size } else { std.num.min(size, start + 16384) }
+        if piece.start != start || piece.end != s.floor_char_boundary(stop) || piece.symbol != 7 ||
+            piece.gap || piece.end <= start { return false }
+        if piece.end < size {
+            start = s.floor_char_boundary(start + (if mutant { 16384u64 } else { 15360u64 }))
+        }
+    }
+    if signature_end(bytes, [0u32], 0, size) != s.floor_char_boundary(std.num.min(size, 65536u64)) { return false }
+    for stop in 0..calls {
+        let n = 0u64
+        let prefix = Vec.new<SpanPiece>()
+        if emit_windows(bytes, 0, size, 7, false, { => n += 1; n <= stop }, mut prefix) ||
+            n != stop + 1 || prefix.len() != stop { return false }
+    }
+    pieces[pieces.len() - 1].end == size
+}
+
+test "text windows round down and stop at every cancellation point" {
+    verify_text(.Windows, 12, "omit window overlap")
+}
+
+// Every subset of the six nonempty intervals on four boundaries. Uses at
+// every endpoint precede the declarations. Other names and bindings survive.
+priv fn text_scopes(mask: u64, mutant: bool) -> bool {
+    let scopes = SiteScopes { spellings: Map.new(), locals: [] }
+    let rows = Vec.new<SourceSite>()
+    for at in 0..4 {
+        for k in 0..3 {
+            let role = if k == 2 { 8u8 } else { 6u8 }
+            site_record(mut scopes, if k == 1 { "y" } else { "x" }, .None, role, rows.len(), at)
+            rows.push(SourceSite { start: at, end: at + 1, spelling_start: at, spelling_end: at + 1,
+                group: 1, original: 0, role, default_export: true, top: true })
+        }
+    }
+    let hidden = [false; 4]
+    let bit = 1u64
+    for start in 0..3 {
+        for end in (start + 1)..4 {
+            if mask & bit != 0 {
+                let span = ModuleSpan { start, end }
+                site_record(mut scopes, "x", .Some(span), 2, 0, start)
+                for i in start..end { hidden[i] = true }
+                if mutant { hidden[end] = true }
+            }
+            bit = bit << 1
+        }
+    }
+    if !site_apply_scopes(mut scopes, mut rows, { => true }) { return false }
+    for i in 0..rows.len() {
+        let hide = i % 3 == 0 && hidden[i / 3]
+        let role = if hide { 2u8 } else if i % 3 == 2 { 8u8 } else { 6u8 }
+        if rows[i].role != role || rows[i].default_export == hide || rows[i].top == hide { return false }
+    }
+    true
+}
+
+test "text scopes hide matching uses in half open ranges" {
+    verify_text(.Scopes, 64, "include scope end")
+}

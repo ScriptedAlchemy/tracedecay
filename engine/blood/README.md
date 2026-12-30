@@ -714,6 +714,40 @@ combinations, 1,296 packed word streams and 121 collision histories for
 the spelling index. These small inputs exercise insertion and reuse.
 They do not cover arbitrary table growth.
 
+### Formal models
+
+[`models`](models) holds larger models, which take longer than the tests beside
+the code. No archive depends on them. `bazel test //engine/...` runs them, and
+this command runs nothing else:
+
+```sh
+bazel build //engine/blood:verified_models
+```
+
+Each model calls the production functions, visits every state of a finite space
+and compares with an oracle that states the rule in another way. Each one also
+has to fail for a wrong variant of itself. Its file says what the space is.
+
+- **Jobs:** cancellation, close and publication race with both generation slots
+  occupied. Every job settles once, every wait ends, and the ledger returns to
+  what the published generation holds.
+- **Word index:** histories of partial, cancelled and complete refreshes over
+  two checkouts, the pool with its pins, readers, tickets and text decoding. A
+  file counts as checked only if the refresh read or confirmed it, and every
+  refresh gives its slots back.
+- **Updates:** a generation that is built from its parent equals a clean build
+  after every two edits, for TypeScript, Rust, Go, Python, Java and Ruby.
+- **Resolution:** exports, imports, method sets, visibility and walks over all
+  small projects of a given shape.
+- **Text:** byte positions, repairs, queries, budgets and the transfer of an
+  answer to JavaScript.
+
+A test whose name starts with `KNOWN BUG` records a wrong answer that the engine
+still gives. A change that corrects the answer turns it into an ordinary test.
+
+Threads, C code and the parsers are outside these models. Where a model needs
+them, it steps through their protocol or supplies their results.
+
 The models do not prove C pointer lifetimes,
 unbounded graphs, parser correctness or scheduling fairness. The addon
 conformance tests exercise these interfaces with actual Node workers.

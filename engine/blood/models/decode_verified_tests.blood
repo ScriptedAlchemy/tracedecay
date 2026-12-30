@@ -1,0 +1,108 @@
+namespace engine
+
+// All byte strings up to four bytes over NUL, CR, LF, identifier, BOM,
+// UTF-8 and UTF-16 bytes, with and without each BOM, plus checkout_bytes
+// on every short payload and output length. Exhaustive over 162,723 strings
+// and 54,241 payloads. Not covered: filesystem reads or longer inputs.
+priv const WORDS_BYTES: [u8; 15] = [
+    0, 13, 10, 97, 255, 254, 239, 187, 191, 194, 128, 240, 144, 216, 220,
+]
+
+@derive(Copy)
+priv enum WordsDecodeBug { None, Data, Endian, Line }
+
+@derive(Copy)
+priv struct WordsDecode { bug: WordsDecodeBug }
+
+priv fn words_text_case(bytes: [u8], bug: WordsDecodeBug) -> bool {
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(bytes)
+    let result = checkout_text(move input)
+    let text = std.bytes.of_str(result.text)
+    if !(try std.text.from_utf8_slice(text)).is_ok() { return false }
+    let le = std.bytes.starts_with(bytes, [255u8, 254])
+    let be = std.bytes.starts_with(bytes, [254u8, 255])
+    if le || be {
+        if result.data { return false }
+        let units = Vec.new<u16>()
+        let at = 2u64
+        while at + 1 < bytes.len() {
+            let a = bytes[at].to_u16()
+            let b = bytes[at + 1].to_u16()
+            units.push(if le { a + b * 256 } else { b + a * 256 })
+            at += 2
+        }
+        if bug is .Endian { units.reverse() }
+        if result.text != std.utf16.utf16_to_utf8_lossy(units) { return false }
+    } else {
+        let clean = Vec.new<u8>()
+        for byte in bytes { if byte != 0 { clean.push(byte) } }
+        if (result.data && !(bug is .Data)) != (clean.len() != bytes.len()) ||
+            result.text != std.text.from_utf8_lossy(clean) { return false }
+    }
+
+    // Check both paths from scan_file, including the UTF-8 boundaries
+    // needed to use an emitted range as a source slice.
+    if !token_scan(b"file.ts", text, { a, b, _ =>
+        a <= b && b <= text.len() && result.text.is_char_boundary(a) && result.text.is_char_boundary(b)
+    }) || !scan_words(text, false, { a, b =>
+        a <= b && b <= text.len() && result.text.is_char_boundary(a) && result.text.is_char_boundary(b)
+    }) { return false }
+
+    let sites = Vec.from_fn(text.len() + 1, { i => OpenSite { start: i, name: 0, line: 0, form: 0 } })
+    if !locate_places(text.len() + 1, text, result.data, mut sites, { => true }) { return false }
+    for site in sites {
+        let expected = 1u32
+        for byte in text[0..site.start] { if byte == 10 { expected += 1 } }
+        if bug is .Line && site.start > 0 { expected -= 1 }
+        if site.line != (if result.data { 0u32 } else { expected }) { return false }
+    }
+    true
+}
+
+impl verify.Model<u64, u64> for WordsDecode {
+    fn init(_m: Self, mut out: Vec<u64>) { for prefix in 0..3 { out.push(prefix) } }
+    fn actions(_m: Self, s: u64, mut out: Vec<u64>) {
+        // There are 1 + 15 + 225 + 3375 shorter payloads per prefix.
+        if s / 3 < 3616 { for b in 0..15 { out.push(b) } }
+    }
+    fn step(_m: Self, s: u64, b: u64) -> Option<u64> { .Some((s / 3 * 15 + b + 1) * 3 + s % 3) }
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        let bytes = Vec.new<u8>()
+        if s % 3 == 1 { bytes.push(255); bytes.push(254) }
+        if s % 3 == 2 { bytes.push(254); bytes.push(255) }
+        let n = s / 3
+        while n != 0 { bytes.push(WORDS_BYTES[(n - 1) % 15]); n = (n - 1) / 15 }
+        if !words_text_case(bytes, m.bug) {
+            broken.push(verify.FailureId.invariant("text", .Custom("decoding or location")))
+        }
+    }
+}
+
+test "words byte strings cover decoding, slicing, locations and CRLF reconstruction" {
+    let run = verify.spec<WordsDecode, u64, u64>(WordsDecode { bug: .None }).explore(.{})
+    assert run.is_exhausted() && run.states_len() == 162723
+    for bug in [WordsDecodeBug.Data, .Endian, .Line] {
+        let proof = verify.spec<WordsDecode, u64, u64>(WordsDecode { bug }).try_explore(.{}).verdict
+        verify.breaks("decode", proof, op: .Some("text")).assert_caught()
+    }
+    // checkout_bytes is an export. Exercise it at the test root on every
+    // payload. Inserting before every LF and collapsing CR CR LF would
+    // mishandle repeated CRs, so classify each LF by its input predecessor.
+    for i in 0..54241 {
+        let input = Vec.new<u8>()
+        let n = i
+        while n != 0 { input.push(WORDS_BYTES[(n - 1) % 15]); n = (n - 1) / 15 }
+        let oracle = Vec.new<u8>()
+        for j in 0..input.len() {
+            if input[j] == 10 && (j == 0 || input[j - 1] != 13) { oracle.push(13) }
+            oracle.push(input[j])
+        }
+        for length in 0..(oracle.len() + 2) {
+            let out = Vec.filled(length, 0u8)
+            let accepted = checkout_bytes(input, mut out)
+            assert accepted == (length == oracle.len())
+            if accepted { assert std.bytes.eq(out, oracle) }
+        }
+    }
+}

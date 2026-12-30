@@ -1,0 +1,118 @@
+namespace engine
+
+// Compare Python aliases and Ruby loads with reachability on three files.
+// Each Python file has at most one forwarding row and an optional second
+// declaration. Ruby permits every require graph. Dynamic imports and
+// runtime rebinding are outside the model.
+priv fn resolution_python(code: u64, mutant: u64) -> bool {
+    let rows = Vec.new<ResolutionBarrel>()
+    let files = Vec.new<StoredFile>()
+    let rest = code
+    for i in 0..3 {
+        let digit = rest % 8
+        rest /= 8
+        let target = (i + 1 + digit % 2) % 3
+        let second = resolution_bit(code, 9 + i)
+        let file = resolution_file("m$i.py", "python")
+        let stars = 0u64
+        let named = 0u64
+        if digit == 1 {
+            let _ = resolution_symbol(mut file, "render", "function", "public")
+            named = 1
+        } else if digit == 2 || digit == 3 {
+            resolution_import(mut file, "m$target", "", "*", false)
+            stars = 1u64 << target
+        } else if digit >= 4 {
+            resolution_import(mut file, "m$target", "render", if digit < 6 { "render" } else { "other" }, false)
+            named = digit - 2
+        }
+        if second { let _ = resolution_symbol(mut file, "other", "function", "public") }
+        rows.push(ResolutionBarrel { stars, named, second })
+        files.push(move file)
+    }
+    let expected = resolution_closure(rows)
+    let app = resolution_file("main.py", "python")
+    for i in 0..3 {
+        resolution_import(mut app, "m$i", "entry$i", "render", false)
+        resolution_call(mut app, "entry$i")
+    }
+    files.push(move app)
+    let shared = resolution_share(move files)
+    defer release_files(move shared)
+    for imports in [true, false] {
+        let .Some(table) = module_bindings(shared.view_linear(), imports, { _ => true }) else { return false }
+        let answers = table_rows(table, 3)
+        if answers.len() != 3 { return false }
+        for i in 0..3 {
+            if imports && answers[i].module != .Some(i.to_u32()) { return false }
+            let bits = expected[i]
+            if answers[i].symbol is .Some(hit) {
+                let file = hit.file.to_u64()
+                let name = Shared.with(shared.view_linear()[file], { source =>
+                    stored_word(source, source.symbols[hit.row.to_u64()].name)
+                })
+                let slot = (if mutant == 1 { i } else { file }) + (if name == "other" { 3u64 } else { 0u64 })
+                if bits != 1u64 << slot { return false }
+            } else if bits != 0 { return false }
+        }
+    }
+    true
+}
+
+test "resolution Python imports keep the direct file and follow aliases to a unique definition" {
+    verify_resolution(4096, resolution_python, ["stop at direct file"])
+}
+
+// Ruby require_relative is a load set, so a cycle and two paths to
+// the same file each include it once. All 9 edges including self requires
+// and every subset of files declaring the requested singleton method.
+priv fn resolution_ruby(code: u64, mutant: u64) -> bool {
+    let edges = Vec.new<StoredEdge>()
+    let distances = resolution_distances(3, code, mut edges)
+    let sources = Vec.new<StoredFile>()
+    let wanted = Vec.new<u64>()
+    for i in 0..3 {
+        let file = resolution_file("m$i.rb", "ruby")
+        for j in 0..3 {
+            if !resolution_bit(code, 3 * i + j) { continue }
+            resolution_import(mut file, "./m$j", "", "*", false)
+            let slot = file.imports.len() - 1
+            file.imports[slot].space = 2
+            file.imports[slot].glob = false
+            file.imports[slot].imported = .None
+        }
+        if resolution_bit(code, 9 + i) {
+            let _ = resolution_symbol(mut file, "Tool", "class", "public")
+            let id = resolution_symbol(mut file, "render", "method", "public")
+            file.symbols[id.to_u64()].qualified = fact_text(mut file.text, "m$i.rb::Tool::render")
+            if distances[i] <= (if mutant == 1 { 1u64 } else { 2u64 }) { wanted.push(i) }
+        }
+        if i == 0 { resolution_call(mut file, "Tool.render") }
+        sources.push(move file)
+    }
+    let files = resolution_share(move sources)
+    defer release_files(move files)
+    let .Some(table) = module_bindings(files.view_linear(), false, { _ => true }) else { return false }
+    if wanted.len() != 1 { return table.rows[0].symbol.is_none() }
+    table.rows[0].symbol is .Some(hit) && hit.file == wanted[0] && hit.row == 1
+}
+
+test "resolution Ruby require cycles bind exactly one loaded method" {
+    verify_resolution(4096, resolution_ruby, ["only direct requires"])
+}
+
+// Two star paths to b.render lose the unique declaration, and the released engine does the same.
+test "KNOWN BUG: Python star paths to one declaration leave a call open" {
+    let app = resolution_file("main.py", "python")
+    resolution_import(mut app, "a", "", "*", false)
+    resolution_import(mut app, "b", "", "*", false)
+    resolution_call(mut app, "render")
+    let a = resolution_file("a.py", "python")
+    resolution_import(mut a, "b", "render", "render", false)
+    let b = resolution_file("b.py", "python")
+    let _ = resolution_symbol(mut b, "render", "function", "public")
+    let files = resolution_share([move app, move a, move b])
+    defer release_files(move files)
+    let .Some(table) = module_bindings(files.view_linear(), false, { _ => true }) else { assert false; return }
+    assert table.rows.len() == 1 && table.rows[0].symbol.is_none()
+}

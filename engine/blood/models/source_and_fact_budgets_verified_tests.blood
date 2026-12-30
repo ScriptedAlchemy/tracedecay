@@ -1,0 +1,139 @@
+namespace engine
+
+// Check every split around 512 sources, three variable file sizes after six
+// full files, and all three costs around the per-file fact limit.
+// The model exercises admission and capture without parsing files.
+
+priv fn text_inputs(index: u64, mutant: bool) -> bool {
+    if index < 3 {
+        let total = 511 + index
+        for n in 0..=total {
+            let opened = try open_inputs(n, total - n)
+            if opened.is_ok() != (total <= 512) { return false }
+            if opened is .Err(e) && (e != .TooManyFiles || source_refusal_text(e).is_empty()) { return false }
+        }
+    }
+    let sizes = [0u64, 1, 1048575, 1048576, 1048577, 4294967295, 1u64 << 63, std.u64.MAX]
+    let .Ok(inputs) = try open_inputs(9, 0) else { return false }
+    let spent = 0u64
+    let code = index
+    for i in 0..9 {
+        let length = if i < 6 { 1048576u64 } else { sizes[code % 8] }
+        if i >= 6 { code = code / 8 }
+        if (try list_input(mut inputs, std.bytes.of_str("$i.rs"))).is_err() { return false }
+        let got = try charge_input(mut inputs, length)
+        if length > 1048576 || (mutant && length == 1048576) {
+            if got != .Ok(false) || inputs.files[i].kind != .Oversized { return false }
+        } else if spent + length > 8388608 {
+            return got == .Err(.OverBudget) && inputs.remaining + spent == 8388608 &&
+                !source_refusal_text(.OverBudget).is_empty()
+        } else {
+            if got != .Ok(true) || inputs.files[i].kind != .Fresh { return false }
+            spent += length
+        }
+        if inputs.remaining + spent != 8388608 { return false }
+    }
+    true
+}
+
+test "text inputs charge only admitted sources and report every refusal" {
+    verify_text(.Inputs, 512, "exclude exact one MiB file")
+    for a in [0u64, 1, 511, 512, 513, 4294967295, 1u64 << 63, std.u64.MAX] {
+        for b in [0u64, 1, 511, 512, 513, 4294967295, 1u64 << 63, std.u64.MAX] {
+            let valid = a <= 512 && b <= 512 && a + b <= 512
+            assert (try open_inputs(a, b)).is_ok() == valid
+        }
+    }
+    for cap in [4096u64, 71, 1048576] {
+        for length in [0u64, cap - 1, cap, cap + 1, 4294967295, std.u64.MAX] {
+            for readable in [false, true] {
+                let calls = 0u64
+                let got = try read_input(length, cap, { mut bytes =>
+                    calls += 1
+                    readable && bytes.len() == length + 1
+                })
+                if length > cap { assert got == .Err(.LongText) && calls == 0 }
+                else if !readable { assert got == .Err(.Unread) && calls == 1 }
+                else { assert got is .Ok(value) && value.len() == length && calls == 1 }
+            }
+        }
+    }
+}
+
+test "text oversize report survives capture in path order without calling the reader" {
+    let held = open_inputs(3, 0)?
+    let calls = 0u64
+    for path in ["z.rs", "a.rs", "m.rs"] {
+        list_input(mut held, std.bytes.of_str(path))?
+        supply_source(mut held, if path == "m.rs" { 0u64 } else { std.u64.MAX }, { mut dst =>
+            calls += 1
+            dst.len() == 1
+        })?
+    }
+    assert calls == 1
+    let prior = empty_roster()
+    defer release_roster(move prior)
+    let .Some(catalog) = language_catalog([1u32, 5, 6]) else { assert false; return }
+    let roster = capture_with(move held, prior.files.view_linear(), "repo", catalog,
+        { _, _, _ => .Err("unexpected import") }, { => true })?
+    defer release_roster(move roster)
+    assert roster.unread.len() == 2 && roster.files.len() == 1
+    assert std.bytes.eq(roster.unread[0].path, "a.rs") && std.bytes.eq(roster.unread[1].path, "z.rs")
+    for row in roster.unread { assert row.reason == "source exceeds the 1 MiB file limit" }
+}
+
+// A 4096-byte path brings the 909 imports and one declaration to
+// 909 * 4608 + 4354 bytes. The last call has 1278 bytes including its row.
+priv fn text_facts(index: u64, mutant: bool) -> bool {
+    let f = file_facts()
+    let none = FactText { at: 0, len: 0 }
+    let name = fact_text(mut f.text, "x")
+    f.declarations.push(DeclarationFact { id: name, name, qualified: name, signature: none,
+        kind: IT_FUNCTION, parent: ITEM_ABSENT, line: 0, column: 0, end: 0, end_column: 1,
+        visibility: 0, async_fn: false, signed: false, attrs: 0 })
+    for i in 0u32..909 {
+        f.imports.push(ItemImportFact { module: none, imported: none, local: none, scope: none, start: i,
+            end: i + 1, line: 0, column: 0, space: 0, relative: false, public: false, restriction: 0, glob: false })
+    }
+    let extra = index % 3
+    let call = fact_text(mut f.text, text_repeat("x", 1021 + extra))
+    f.references.push(ReferenceFact { external: none, name: call, owner: 0, kind: IT_CALL,
+        line: 0, column: 0, glob: 0, arguments: .None })
+    order_facts(mut f)
+    let truncated = (index / 3) & 1 != 0
+    let reason: Option<str> = if (index / 3) & 2 != 0 { .Some("parse") } else { .None }
+    let stop = index / 12
+    let polls = 0u64
+    let result = admit_facts(move f, 4096, 1, if truncated { 2 } else { 1 }, reason.clone(), { _ =>
+        polls += 1
+        polls != stop
+    })
+    let cut = extra == 2 || (mutant && extra == 1)
+    let interrupted = stop == 1 || (cut && (stop == 2 || stop == 3))
+    let .Some(kept) = result else { return interrupted && polls == stop }
+    if interrupted || kept.facts.order.len() != 1 || kept.facts.imports.len() != 909 ||
+        kept.facts.references.len() != (if cut { 0u64 } else { 1u64 }) { return false }
+    let partial = cut || truncated || reason.is_some()
+    kept.outcome == (if partial { FILE_PARTIAL } else { FILE_COMPLETE }) &&
+        kept.reason.contains("per-file budget") == cut && kept.reason.contains("source byte cap") == truncated &&
+        kept.reason.contains("parse") == (!cut && reason.is_some()) && kept.reason.is_empty() != partial
+}
+
+test "text facts account for the final byte with parse loss and cancellation" {
+    verify_text(.Facts, 48, "cut the exactly full file")
+}
+
+test "text prefix stops on a scalar boundary at both display limits" {
+    for scalar in ["x", "é", "界", "🌍"] {
+        for distance in 0..=scalar.len() + 1 {
+            let bytes = Vec.filled(1048576 - distance, 97u8)
+            bytes.push_bytes(scalar)
+            let expected = if distance < scalar.len() { 1048576 - distance } else { bytes.len() }
+            assert source_prefix(bytes) == expected
+        }
+        for count in 199u64..202 {
+            let message = text_repeat(scalar, count)
+            assert reason_prefix(message) == std.num.min(count, 200u64) * scalar.len()
+        }
+    }
+}

@@ -29,6 +29,11 @@ filegroup(
     srcs = glob(["*_tests.blood"]),
 )
 
+filegroup(
+    name = "models",
+    srcs = glob(["models/*.blood"]),
+)
+
 _HOME = """
     root=$$PWD
     if command -v clang-18 >/dev/null; then export BLOOD_CC=$$(command -v clang-18); fi
@@ -45,6 +50,34 @@ _STAGE = _HOME + """
     cp $(locations :production) "$$HOME/src/pkg/engine/"
 """
 
+_VERIFY = _STAGE + """
+    cp $(locations @blood_verify//:sources) "$$HOME/src/pkg/verify/"
+    cp $(location blood-lint.json) "$$HOME/src/"
+    echo 'Workspace { members: ["pkg/engine", "pkg/verify"] }' > "$$HOME/src/workspace.blood"
+"""
+
+_CHECK = """
+    cd "$$HOME/src/pkg/engine"
+    "$$compiler" check
+    "$$compiler" lint engine
+    "$$compiler" test --release --all-reaching --engine native engine
+"""
+
+# The formal models take longer than the tests beside the code and no archive
+# needs them, so only this target runs them.
+genrule(
+    name = "verified_models",
+    testonly = True,
+    srcs = [":production", ":models", "blood-lint.json", "@blood_verify//:sources"],
+    tools = [":toolchain"],
+    outs = ["models/verified.txt"],
+    cmd = _VERIFY + """
+    cp $(locations :models) "$$HOME/src/pkg/engine/"
+    """ + _CHECK + """
+    echo verified > "$$root/$@"
+    """,
+)
+
 # Both archive formats use the same host compiler checks. Test-only edits
 # rerun verification without invalidating either archive's production inputs.
 genrule(
@@ -52,15 +85,9 @@ genrule(
     srcs = [":production", ":tests", "blood-lint.json", "@blood_verify//:sources"],
     tools = [":toolchain"],
     outs = ["workspace.blood"],
-    cmd = _STAGE + """
-    cp $(locations @blood_verify//:sources) "$$HOME/src/pkg/verify/"
+    cmd = _VERIFY + """
     cp $(locations :tests) "$$HOME/src/pkg/engine/"
-    cp $(location blood-lint.json) "$$HOME/src/"
-    echo 'Workspace { members: ["pkg/engine", "pkg/verify"] }' > "$$HOME/src/workspace.blood"
-    cd "$$HOME/src/pkg/engine"
-    "$$compiler" check
-    "$$compiler" lint engine
-    "$$compiler" test --release --all-reaching --engine native engine
+    """ + _CHECK + """
     echo 'Workspace { members: ["pkg/engine"] }' > "$$root/$@"
     """,
 )

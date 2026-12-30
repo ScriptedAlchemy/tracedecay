@@ -1,0 +1,240 @@
+namespace engine
+
+// Ticket registration, routing, cancellation, retirement and settlement over
+// two cells and two keys, plus both directory list orders against real exports.
+// Exhaustive over 1,265 states and checked for liveness under worker fairness.
+// Not covered: Node conversion, actual threads, allocation failure or cell reuse.
+
+// A cell is a reusable address, not a ticket. Two cells and two keys
+// admit displacement, removal of either link, and reuse after a cancel.
+// Infinite cyclic graph. No generation counter is needed: the old worker
+// has no reference once dispose returns.
+@derive(Copy, Eq, Ord, Hash)
+priv enum WordsJobPhase { Free, Queued, Computing, Unlocked, Retired, Sampled, Settled }
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct WordsJob {
+    phase: WordsJobPhase = .Free
+    ticket: u64 = 0
+    cell: u32 = 0
+    rejected: bool = false
+    owned: bool = false
+    settlements: u64 = 0
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct WordsJobs {
+    a: WordsJob
+    b: WordsJob
+    zero: u64 = 0
+    one: u64 = 0
+    bad: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum WordsTicketBug { None, EarlyFree, Twice, Hang, WrongCell }
+
+@derive(Copy)
+priv struct WordsTickets { bug: WordsTicketBug }
+
+priv fn words_target(s: WordsJobs, ticket: u64) -> u64 { if ticket == 0 { s.zero } else { s.one } }
+
+priv fn words_job(s: WordsJobs, id: u64) -> WordsJob { if id == 1 { s.a } else { s.b } }
+
+priv fn words_transition(m: WordsTickets, s: WordsJobs, action: u64) -> Option<WordsJobs> {
+    let n = s
+    if action == 10 { return .Some(n) }
+    let id = 1 + action % 2
+    if action == 6 || action == 7 {
+        // The directory lock spans lookup and CAS.
+        id = words_target(s, action - 6)
+        if id == 0 { return .Some(n) }
+    }
+    let j = words_job(s, id)
+    if action < 4 {
+        // An accepted submission replaces the routing entry. The displaced
+        // worker retains its own cell.
+        if j.phase != .Free { return .None }
+        j = WordsJob { phase: .Queued, ticket: action / 2, owned: true }
+        if j.ticket == 0 { n.zero = id } else { n.one = id }
+    } else if action == 6 || action == 7 {
+        let before = j.cell
+        let status = cancel_with({ => before }, { expected, desired =>
+            if j.cell != expected { return 0 }
+            j.cell = desired
+            1
+        })
+        if status != (if before == 0 { 1u32 } else { 2u32 }) || j.cell != 1 { n.bad = true }
+    } else if action >= 8 {
+        // Node cancels a queued task without execute. Settlement precedes
+        // disposal on JS.
+        if j.phase != .Queued { return .None }
+        j.rejected = true
+        j.settlements += 1
+        j.phase = .Settled
+        if n.zero == id { n.zero = 0 }
+        if n.one == id { n.one = 0 }
+    } else {
+        match j.phase {
+            .Free => return .None,
+            .Queued => {
+                // Only compute holds the work lock.
+                if words_job(s, 3 - id).phase == .Computing { return .None }
+                j.phase = .Computing
+            },
+            .Computing => j.phase = .Unlocked,
+            .Unlocked => {
+                // Retirement compares cell identity.
+                if n.zero == id || (m.bug == .WrongCell && j.ticket == 0) { n.zero = 0 }
+                if n.one == id { n.one = 0 }
+                if m.bug == .EarlyFree { j.owned = false }
+                j.phase = .Retired
+            },
+            .Retired => {
+                // No more cancellation after retire.
+                j.rejected = j.cell == 1
+                j.phase = .Sampled
+            },
+            .Sampled => {
+                // Assume Node's conversion and deferred settlement succeed.
+                // Errors are rejections.
+                if m.bug == .Hang { return .Some(s) }
+                j.settlements += if m.bug == .Twice { 2 } else { 1 }
+                j.phase = .Settled
+            },
+            .Settled => {
+                // Disposal is the last owner.
+                if j.settlements != 1 || !j.owned { n.bad = true }
+                j = WordsJob {}
+            },
+        }
+    }
+    if id == 1 { n.a = j } else { n.b = j }
+    for key in 0..2 {
+        let old = words_target(s, key)
+        if old != 0 && old != id && action >= 4 && words_target(n, key) != old { n.bad = true }
+    }
+    .Some(n)
+}
+
+impl verify.Model<WordsJobs, u64> for WordsTickets {
+    fn init(_m: Self, mut out: Vec<WordsJobs>) { out.push(WordsJobs { a: WordsJob {}, b: WordsJob {} }) }
+    fn actions(m: Self, s: WordsJobs, mut out: Vec<u64>) {
+        for a in 0..11 { if words_transition(m, s, a).is_some() { out.push(a) } }
+    }
+    fn step(m: Self, s: WordsJobs, a: u64) -> Option<WordsJobs> { words_transition(m, s, a) }
+    fn check(_m: Self, s: WordsJobs, mut broken: Vec<verify.FailureId>) {
+        let bad = s.bad
+        for id in 1..3 {
+            let j = words_job(s, id)
+            if j.owned == (j.phase == .Free) || j.settlements != (if j.phase == .Settled { 1u64 } else { 0u64 }) ||
+                (j.phase == .Sampled && j.rejected != (j.cell == 1)) { bad = true }
+            for key in 0..2 {
+                if words_target(s, key) == id &&
+                    (key != j.ticket || !(j.phase is .Queued | .Computing | .Unlocked)) { bad = true }
+            }
+        }
+        if bad { broken.push(verify.FailureId.invariant("ticket", .Custom("ownership or settlement"))) }
+    }
+}
+
+impl verify.Temporal<WordsJobs, u64, u64, u64> for WordsTickets {
+    fn holds(_m: Self, id: u64, s: WordsJobs) -> bool { words_job(s, id).phase == .Free }
+    fn law(_m: Self, a: u64) -> Option<u64> { if a == 4 || a == 5 { .Some(a - 3) } else { .None } }
+    fn law_bit(_m: Self, id: u64) -> u8 { id.to_u8() }
+    fn properties(_m: Self, mut props: Vec<verify.Property<u64>>, mut fair: Vec<verify.Fairness<u64>>) {
+        for id in 1..3 {
+            // Repeated arrivals can keep taking a briefly free lock.
+            // Assume a worker enabled infinitely often is scheduled.
+            fair.push(.Strong { law: id })
+            props.push(.AlwaysEventually { pred: id })
+        }
+    }
+}
+
+// Calls are serialized under the directory mutex and no worker writes the
+// cancellation byte. These are the host atomics used by JobCell in tests.
+extern service WordsCells {
+    @c_symbol("td_load_byte") priv fn load() -> std.ffi.CFn<fn(u64) -> u32>;
+    @c_symbol("td_exchange_byte") priv fn cas() -> std.ffi.CFn<fn(u64, u32, u32) -> u32>;
+}
+
+@c_fn("td_load_byte")
+pub fn words_load(address: u64) -> u32 {
+    provide { std.Unsafe } { std.ffi.Ptr.from_raw<u8>(address).read().to_u32() }
+}
+
+@c_fn("td_exchange_byte")
+pub fn words_cas(address: u64, expected: u32, desired: u32) -> u32 {
+    provide { std.Unsafe } {
+        let ptr = std.ffi.MutPtr.from_raw<u8>(address)
+        if ptr.read().to_u32() != expected { return 0 }
+        ptr.write(desired.to_u8())
+        1
+    }
+}
+
+test "words tickets settle once, route cancellation and recycle only disposed cells" {
+    let m = WordsTickets { bug: .None }
+    let spec = verify.spec<WordsTickets, WordsJobs, u64>(m)
+    let space = spec.explore(.{})
+    spec.liveness(space, .{})
+    let edges = 0u64
+    let reuse = false
+    provide { std.Unsafe, WordsCells } {
+        let _ = WordsCells.load().raw()
+        let _ = WordsCells.cas().raw()
+        // Conform every outgoing edge in BOTH possible linked list
+        // orders. Recreate the observation, then invoke the real exports.
+        for i in 0..space.states_len() {
+            let .Some(s) = space.get_cloned(i) else { assert false; return }
+            let actions = Vec.new<u64>()
+            verify.Model.actions(m, s, mut actions)
+            for action in actions {
+                let .Some(after) = words_transition(m, s, action) else { assert false; return }
+                for first in 0..2 {
+                    let cells = [0u64, open_control(), open_control()]
+                    assert cells[1] != 0 && cells[2] != 0 && cells[1] != cells[2]
+                    let head = 0u64
+                    for key in [first, 1 - first] {
+                        let target = words_target(s, key)
+                        if target != 0 { assert register_refresh(mut head, key, cells[target]) }
+                    }
+                    for id in 1..3 {
+                        if words_job(s, id).cell == 1 { assert cancel_at(cells[id]) == 1 }
+                    }
+                    let id = 1 + action % 2
+                    if action < 4 {
+                        assert register_refresh(mut head, action / 2, cells[id])
+                        let old = words_target(s, action / 2)
+                        if old != 0 && words_job(s, old).phase == .Queued && words_job(s, old).cell == 1 { reuse = true }
+                    } else if action == 6 || action == 7 {
+                        let target = words_target(s, action - 6)
+                        let win = target != 0 && words_job(s, target).cell == 0
+                        assert cancel_refresh(head, action - 6) == (if win { 1u32 } else { 2u32 })
+                    } else if action != 10 && (action >= 8 || words_job(s, id).phase == .Unlocked) {
+                        retire_refresh(mut head, cells[id])
+                    }
+                    for key in 0..2 { assert ticket_cell(head, key) == cells[words_target(after, key)] }
+                    for slot in 1..3 {
+                        let job = words_job(after, slot)
+                        if job.owned { assert is_cancelled_at(cells[slot]) == job.cell }
+                        retire_refresh(mut head, cells[slot])
+                        close_control(cells[slot])
+                    }
+                    assert head == 0
+                    edges += 1
+                }
+            }
+        }
+    }
+    assert reuse && edges == space.generated_edges() * 2
+    for bug in [WordsTicketBug.EarlyFree, .Twice, .WrongCell, .Hang] {
+        let bad = verify.spec<WordsTickets, WordsJobs, u64>(WordsTickets { bug })
+        let run = bad.try_explore(.{})
+        if bug == .Hang {
+            verify.breaks("hung", bad.try_liveness(run.space, .{}), kind: .Some(.Liveness)).assert_caught()
+        } else { verify.breaks("ticket", run.verdict, op: .Some("ticket")).assert_caught() }
+    }
+    assert space.states_len() == 1265
+}

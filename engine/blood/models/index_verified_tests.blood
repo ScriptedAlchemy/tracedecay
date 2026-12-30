@@ -1,0 +1,384 @@
+namespace engine
+
+// Refreshes, queries, clears, evictions and retained views over two roots,
+// two files and four versions, plus the host/engine pin and version contracts.
+// Exhaustive over 40,495 histories and checked against a fresh spelling oracle.
+// Not covered: C pointer lifetimes, real threads, file I/O or larger checkouts.
+
+// Keep a zero-count pin as a tombstone until the oracle checks it.
+// No pointer in a state survives a replay.
+@repr(C) @derive(Copy)
+priv struct WordsPin {
+    address: u64
+    count: u64
+    owners: u64
+    invalid: u64
+}
+
+extern service WordsCallbacks {
+    @c_symbol("td_words_create") priv fn create() -> std.ffi.CFn<fn(u64, u64) -> u64>;
+    @c_symbol("td_words_live") priv fn live() -> std.ffi.CFn<fn(u64) -> bool>;
+    @c_symbol("td_words_retain") priv fn retain() -> std.ffi.CFn<fn(u64) -> u64>;
+    @c_symbol("td_words_release") priv fn release() -> std.ffi.CFn<fn(u64) -> ()>;
+}
+
+@c_fn("td_words_create")
+pub fn words_create(address: u64, count: u64) -> u64 {
+    provide { std.Unsafe, IndexMemory } {
+        let pin = IndexMemory.zeroed(1, std.mem.size_of<WordsPin>())
+        if pin != 0 {
+            std.ffi.MutPtr.from_raw<WordsPin>(pin).write(WordsPin { address, count, owners: 1, invalid: 0 })
+        }
+        pin
+    }
+}
+
+@c_fn("td_words_live")
+pub fn words_live(pin: u64) -> bool {
+    provide { std.Unsafe } { std.ffi.Ptr.from_raw<WordsPin>(pin).read().owners > 1 }
+}
+
+@c_fn("td_words_retain")
+pub fn words_retain(pin: u64) -> u64 {
+    provide { std.Unsafe } {
+        let ptr = std.ffi.MutPtr.from_raw<WordsPin>(pin)
+        let row = ptr.read()
+        if row.owners == 0 { row.invalid = 1 }
+        row.owners += 1
+        ptr.write(row)
+    }
+    pin
+}
+
+@c_fn("td_words_release")
+pub fn words_release(pin: u64) {
+    if pin == 0 { return }
+    provide { std.Unsafe } {
+        let ptr = std.ffi.MutPtr.from_raw<WordsPin>(pin)
+        let row = ptr.read()
+        if row.owners == 0 { row.invalid = 1 } else { row.owners -= 1 }
+        ptr.write(row)
+    }
+}
+
+priv fn words_host() -> RefreshHost needs { std.Unsafe, WordsCallbacks } {
+    provide { std.Unsafe, WordsCallbacks } {
+        RefreshHost { context: 0, cancelled: 0, expired: 0, read: 0, vocabulary: 0, list: 0,
+            create: WordsCallbacks.create().raw(), live: WordsCallbacks.live().raw(),
+            retain: WordsCallbacks.retain().raw(), release: WordsCallbacks.release().raw() }
+    }
+}
+
+// Two different roots with identical file keys (also colliding buckets).
+// Two independent versions per file. Their contents are a fresh oracle:
+// the root and the version alone determine each visible spelling.
+priv fn words_name(id: u64) -> str {
+    match id { 0 => "aa", 1 => "bb", 2 => "cc", _ => "dd" }
+}
+
+priv struct WordsView {
+    vocab: u64
+    prefix: u64
+    pins: Vec<u64>
+    expected: Vec<u64>
+    visible: u64
+}
+
+priv struct WordsIndex {
+    head: u64
+    pool: WordPool
+    vocab: u64
+    visible: u64
+    views: Vec<WordsView>
+    detached: Vec<u64>
+    pins: Vec<u64>
+    versions: Vec<u64>
+}
+
+priv fn words_index(vocab: u64) -> WordsIndex {
+    WordsIndex { head: 0, pool: empty_pool(), vocab, visible: 0,
+        views: [], detached: [], pins: [], versions: Vec.filled(4, 2u64) }
+}
+
+// Check the prefix itself as well as its use in exact, repeated, rank and
+// part-coverage queries.
+priv fn words_query(v: WordsView, future: bool) -> bool needs { std.Unsafe } {
+    let count = 0u64
+    if future { let _ = with_vocabulary(v.vocab, { mut lex => { count = lex.count; true } }) }
+    let limit = if future { count } else { v.prefix }
+    let .Some(ids) = word_ids(v.vocab, limit, b"aabbccddaa", [2u64, 4, 6, 8, 10]) else { return false }
+    for id in 0..4 {
+        if (ids[id].to_u64() < ID_LIMIT) != (v.visible & (1u64 << id) != 0) { return false }
+    }
+    for pin in v.pins {
+        if pin != 0 && std.ffi.Ptr.from_raw<WordsPin>(pin).read().owners == 0 { return false }
+    }
+    let asked = 0u64
+    let status = hold_words(2, ids, { i, id =>
+        if v.pins[i] == 0 { 8 } else {
+            let block = std.ffi.Ptr.from_raw<WordBlock>(v.pins[i]).read()
+            let words = std.ffi.Ptr.from_raw<u32>(block.address)
+            word_evidence(block.count, { j => words.read_at(j) }, id)
+        }
+    }, { row =>
+        let at = 0u64
+        for i in 0..2 {
+            if v.expected[i] != asked % 4 { continue }
+            if at >= row.files.len() || row.files[at].to_u64() != i || row.evidence[at] != 0 { return 1 }
+            at += 1
+        }
+        asked += 1
+        if at == row.files.len() && at == row.evidence.len() { 0 } else { 1 }
+    })
+    if status != 0 || asked != 5 { return false }
+    for filter in [false, true] {
+        let .Some(marks) = mark_vocabulary(v.vocab, v.prefix, b"aa", [2u64], filter) else { return false }
+        for i in 0..2 {
+            if v.pins[i] == 0 { continue }
+            let .Some(hit) = rank_pin(v.pins[i], marks, 1, filter) else { return false }
+            let yes = v.expected[i] == 0
+            if (hit.every == 1) != yes || hit.declared != 0 { return false }
+            if hit.best != (if yes && !filter { 4u8 } else { 0u8 }) { return false }
+        }
+    }
+    true
+}
+
+// Quiesce detached storage immediately. Old vocabularies stay alive until
+// all retained views have been queried.
+priv fn words_clear(mut s: WordsIndex, host: RefreshHost) needs { std.Unsafe, WordPins, IndexMemory } {
+    while s.head != 0 { s.head = discard_root(s.head, host.release) }
+    for row in s.pool.rows {
+        s.pins.push(row.pin)
+        WordPins.release(host.release, row.pin)
+    }
+    s.pool = empty_pool()
+    s.detached.push(s.vocab)
+    s.vocab = 0
+    s.visible = 0
+    s.versions = Vec.filled(4, 2u64)
+}
+
+priv fn words_finish(mut s: WordsIndex, host: RefreshHost, future: bool) -> bool
+needs { std.Unsafe, IndexMemory, WordPins } {
+    words_clear(mut s, host)
+    let ok = true
+    for v in s.views {
+        if !words_query(v, future) { ok = false }
+        for pin in v.pins { WordPins.release(host.release, pin) }
+    }
+    for pin in s.pins {
+        let row = std.ffi.Ptr.from_raw<WordsPin>(pin).read()
+        if row.owners != 0 || row.invalid != 0 { ok = false }
+        IndexMemory.release(row.address)
+        IndexMemory.release(pin)
+    }
+    ok
+}
+
+@derive(Copy, Eq)
+priv enum WordsFault { Clean, Reveal, Cross, Future, SkipRetain }
+
+priv fn words_publish(mut s: WordsIndex, host: RefreshHost, buffer: u64, keys: [u64],
+                      move expected: Vec<u64>, checked: u64, cancelled: bool, fault: WordsFault) -> bool
+needs { std.Unsafe, std.tasks.Tasks, IndexMemory, PoolPins, WordPins } {
+    let valid = true
+    let .Some(lane) = std.hot.try_with_box_mut<WordLane, WordLane>(buffer,
+        { mut lane => std.mem.replace(mut lane, empty_lane()) }) else { return false }
+    let lanes = Vec.new<WordLane>()
+    lanes.push(lane)
+    let .Ok(batch) = merge_lanes(mut lanes, s.vocab) else { return false }
+    let prefix = batch.words
+    if publish_rows(mut s.pool, lanes, s.head, host) != 1 { return false }
+    let listing = list_files(s.head, keys, if fault == .Reveal { 2 } else { checked })
+    let _ = finish_files(s.head, host.release)
+    if listing.pending != 2 - checked || !listing.left_out.is_empty() { valid = false }
+    for i in 0..2 {
+        if (listing.pins[i] != 0) != (i < checked) { valid = false }
+        if listing.sizes[i] != (if i < checked { 2u32 } else { 0u32 }) { valid = false }
+        // The promise either transfers this pin to a view or immediately
+        // gives it back on cancellation.
+        if listing.pins[i] != 0 && fault != .SkipRetain { let _ = WordPins.retain(host.retain, listing.pins[i]) }
+    }
+    if cancelled {
+        for pin in listing.pins { WordPins.release(host.release, pin) }
+    } else {
+        s.views.push(WordsView { vocab: s.vocab, prefix, pins: listing.pins, expected, visible: s.visible })
+    }
+    for v in s.views { if !words_query(v, fault == .Future) { valid = false } }
+    valid
+}
+
+// Replay because the checkout, pool and vocabulary contain owning pointers.
+// Three operations include A/B/A, change/stop/repair and eviction between
+// two reads. Each replay additionally repairs BOTH roots with full reads.
+// Native exports are root-only. Record the outcomes at the test root
+// before feeding them to the pure verifier, indexed by the same history.
+priv struct WordsHistories { valid: Vec<bool> }
+
+impl verify.Model<u64, u64> for WordsHistories {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(1) }
+    fn actions(_m: Self, s: u64, mut out: Vec<u64>) {
+        if s < 34 * 34 * 34 { for i in 0..34 { out.push(i) } }
+    }
+    fn step(_m: Self, s: u64, a: u64) -> Option<u64> { .Some(s * 34 + a) }
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if !m.valid[s] { broken.push(verify.FailureId.invariant("views", .Custom("history"))) }
+    }
+}
+
+test "words refresh histories preserve old views and repair both checkouts" {
+    provide { std.Unsafe } {
+        provide { WordsCallbacks, IndexMemory, PoolPins, WordPins, std.tasks.PoolTasks } {
+            // One empty reusable lane. Taking its contents after remapping
+            // isolates histories from the runtime's handle generation limit.
+            let .Ok(buffer) = std.hot.try_box_new_shared<WordLane>(empty_lane()) else { assert false; return }
+            for fault in [WordsFault.Clean, .Reveal, .Cross, .Future, .SkipRetain] {
+                let outcomes = Vec.filled(78608, true)
+                let count = 0u64
+                for start in [1u64, 34, 1156, 39304] {
+                    for code in start..(start * 2) {
+                        let host = words_host()
+                        let s = words_index(vocabulary_open())
+                        let actions = Vec.new<u64>()
+                        let n = code
+                        while n > 1 { actions.push(n % 34); n = n / 34 }
+                        actions.reverse()
+                        let final_versions = [0u64; 2]
+                        let ok = true
+                        // Always finish with a full refresh on each root, including
+                        // after a stop or clear. Rebuild the oracle from the final files.
+                        for step in 0..(actions.len() + 2) {
+                            let a = if step < actions.len() { actions[step] } else {
+                                let target = step - actions.len()
+                                target * 16 + final_versions[target] * 4 + 2
+                            }
+                            if a == 32 {
+                                words_clear(mut s, host)
+                                s.vocab = vocabulary_open()
+                                continue
+                            }
+                            if a == 33 {
+                                for i in 2..18 { s.head = checkout_select(s.head, [i.to_u8()], host.release) }
+                                s.versions = Vec.filled(4, 2u64)
+                                continue
+                            }
+                            let root = a / 16
+                            let mode = a % 4
+                            let versions = (a / 4) % 4
+                            final_versions[root] = versions
+                            let checked = if mode == 3 { 1u64 } else { mode }
+                            let owner = if fault == .Cross { 0u64 } else { root }
+                            s.head = select_root(s.head, [owner.to_u8()], host.release)
+                            let keys = [1u64, 9]
+                            let expected = Vec.filled(2, 4u64)
+                            let valid = true
+                            for i in 0..checked {
+                                let v = (versions >> i) & 1
+                                let id = 2 * root + v
+                                expected[i] = id
+                                let version = [v.to_u8()]
+                                let row = WordRow { key: keys[i], size: 2, flags: 8, stamp: 0 }
+                                // A repeated version skips the read.
+                                let known = version_known(s.head, keys[i], version)
+                                if known != (s.versions[root * 2 + i] == v) { valid = false }
+                                if !known && word_read(buffer, row, version, true, b"a.ts", std.bytes.of_str(words_name(id)), true) != 1 {
+                                    valid = false
+                                }
+                                s.visible |= 1u64 << id
+                                s.versions[root * 2 + i] = v
+                            }
+                            if !words_publish(mut s, host, buffer, keys, move expected, checked, mode == 3, fault) || !valid {
+                                ok = false
+                                break
+                            }
+                        }
+                        outcomes[code] = words_finish(mut s, host, fault == .Future) && ok
+                        for handle in s.detached { vocabulary_drop(handle) }
+                        count += 1
+                        if !outcomes[code] { break }
+                    }
+                    if !outcomes[start * 2 - 1] { break }
+                }
+                let run = verify.spec<WordsHistories, u64, u64>(WordsHistories { valid: outcomes }).try_explore(.{})
+                if fault == .Clean {
+                    run.verdict.assert_proved()
+                    assert run.space.states_len() == 40495 && count == 40495
+                } else { verify.breaks("view mutation", run.verdict, op: .Some("views")).assert_caught() }
+            }
+            assert std.hot.try_box_into_inner<WordLane>(buffer).is_some()
+        }
+    }
+}
+
+// A retired shared box returns its slot. Repeating this past 65,535 requests
+// must keep succeeding, and the first handle is stale immediately after use.
+test "words lane boxes recycle their slots across many requests" {
+    let .Ok(first) = std.hot.try_box_new_shared<WordLane>(empty_lane()) else { assert false; return }
+    assert std.hot.try_box_into_inner<WordLane>(first).is_some()
+    let stale = match std.hot.try_box_claim<WordLane>(first) {
+        .Invalid => true,
+        .Busy => false,
+        .Claimed(owner) => { std.hot.box_put<WordLane>(first, move owner); false },
+    }
+    assert stale
+    for _ in 1..65536 {
+        let .Ok(handle) = std.hot.try_box_new_shared<WordLane>(empty_lane()) else { assert false; return }
+        assert std.hot.try_box_into_inner<WordLane>(handle).is_some()
+    }
+    let .Ok(last) = std.hot.try_box_new_shared<WordLane>(empty_lane()) else { assert false; return }
+    assert std.hot.try_box_into_inner<WordLane>(last).is_some()
+}
+
+// Contract between host and engine: the host sets flag 8 only for a readable
+// hosted file. A row without words and with flag 0 is never known or settled,
+// while a row with flag 8 is known for its version even without a word pin.
+test "words hosted row is known only when flag 8 is set" {
+    let root = checkout_select(0, b"r", 0)
+    let .Ok(buffer) = std.hot.try_box_new_shared<WordLane>(empty_lane()) else { assert false; return }
+    let plain = WordRow { key: 1, size: 2, stamp: 0, flags: 0 }
+    let marked = WordRow { key: 9, size: 2, stamp: 0, flags: 8 }
+    assert word_read(buffer, plain, b"v", false, b"a.ts", [], true) == 1
+    assert word_read(buffer, marked, b"v", false, b"a.ts", [], true) == 1
+    let .Some(lane) = std.hot.try_box_into_inner<WordLane>(buffer) else { assert false; return }
+    assert !lane.files[0].kept && !lane.files[1].kept
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordPins, PoolPins, WordsCallbacks } {
+            let pool = empty_pool()
+            let host = words_host()
+            assert publish_file(mut pool, root, lane.files[0], host) == 1
+            assert publish_file(mut pool, root, lane.files[1], host) == 1
+            assert !version_known(root, 1, b"v") && !stamp_known(root, 1, 2, 0)
+            assert version_known(root, 9, b"v") && !stamp_known(root, 9, 2, 0)
+            let listing = list_files(root, [1u64, 9], 2)
+            assert listing.pending == 0 && listing.pins[0] == 0 && listing.pins[1] == 0
+            assert listing.left_out.len() == 2 && listing.sizes[0] == 2 && listing.sizes[1] == 2
+        }
+    }
+    checkout_drop(root, 0)
+}
+
+// The file stamp includes the change time on every system, so replacing a file
+// with the same size and write time but another change time is not a cache hit.
+test "words replacement with another change time is read again" {
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordPins, PoolPins, WordsCallbacks } {
+            let root = checkout_select(0, b"r", 0)
+            let row = WordRow { key: 1, size: 0, stamp: 0, flags: 0 }
+            let stat = WordStat { size: 2, changed: 1, modified: 2, regular: 1, exists: 1, inode: 0, device: 0 }
+            assert word_disk(root, 100, WordSource {}, stat, 3000000000, 0.0, mut row) == 4
+            let host = words_host()
+            let pool = empty_pool()
+            let file = LaneFile { row, version: [], words: [0], kept: true }
+            assert publish_file(mut pool, root, file, host) == 1
+            stat.changed = 3000000000
+            let other = WordRow { key: 1, size: 0, stamp: 0, flags: 0 }
+            assert word_disk(root, 100, WordSource {}, stat, 3000000001, 0.0, mut other) == 4
+            assert !stamp_known(root, 1, 2, other.stamp)
+            checkout_drop(root, host.release)
+            words_release(pool.rows[0].pin)
+            drop_words(pool.rows[0].address)
+            IndexMemory.release(pool.rows[0].pin)
+        }
+    }
+}

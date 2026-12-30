@@ -1,0 +1,376 @@
+namespace engine
+
+// Compare incremental and clean seals for every pair and triple of versions
+// in each language. Rust has 24 versions, Go 14, and Python, Java and Ruby
+// eight each. Expected targets and gaps check resolution independently of parsing.
+
+@derive(Copy)
+priv enum IncrementsLanguage { Typescript, Rust, Go, Python, Java, Ruby }
+
+// Each file supplies its own facts. The engine binds them across files.
+priv struct IncrementsUnit {
+    path: str
+    text: str
+    facts: FileFacts
+    statements: Vec<ModuleSpan>
+    lines: u32
+}
+
+priv fn increments_unit(path: str) -> IncrementsUnit {
+    IncrementsUnit { path: path.clone(), text: "", facts: file_facts(), statements: [], lines: 0 }
+}
+
+priv fn increments_parsers(language: IncrementsLanguage) -> Vec<u32> {
+    match language {
+        .Typescript => [5, 41], .Rust => [1, 52], .Go => [2], .Python => [6], .Java => [3], .Ruby => [17],
+    }
+}
+
+priv fn increments_units(language: IncrementsLanguage, v: u64) -> Vec<IncrementsUnit> {
+    match language {
+        .Rust => increments_rust(v),
+        .Go => increments_go(v),
+        .Python => increments_python(v),
+        .Java => increments_java(v),
+        .Ruby => increments_ruby(v),
+        .Typescript => {
+            let units = Vec.new<IncrementsUnit>()
+            for input in increments_typescript(v) {
+                let unit = increments_unit(std.text.from_utf8_lossy(input.path))
+                unit.text = std.text.from_utf8_lossy(input.text)
+                unit.facts = increments_facts(unit.path, unit.text)
+                if unit.path == "app.ts" { unit.statements.push(ModuleSpan { start: 0, end: INCREMENTS_IMPORT.len() }) }
+                units.push(move unit)
+            }
+            units
+        },
+    }
+}
+
+priv fn increments_line(mut unit: IncrementsUnit, line: str) {
+    unit.text.push(line)
+    unit.text.push("\n")
+    unit.lines += 1
+}
+
+priv fn increments_def(mut unit: IncrementsUnit, kind: u32, path: str, line: str) {
+    let start = std.text.rfind(path, "::") catch { std.NotFound { .. } => std.u64.MAX }
+    let name = if start == std.u64.MAX { path.clone() } else { path[start + 2..].clone() }
+    let i = unit.facts.declarations.len()
+    increments_decl(mut unit.facts, name, "${unit.path}::$path", kind, 0, line.len(), line)
+    unit.facts.declarations[i].line = unit.lines
+    unit.facts.declarations[i].end = unit.lines
+    unit.facts.declarations[i].attrs = unit.lines
+    increments_line(mut unit, line)
+}
+
+// Each call is in the last declaration, at its written token. Java counts
+// arguments. References of the other languages carry no argument count.
+priv fn increments_site(mut unit: IncrementsUnit, name: str, arguments: Option<u32>) {
+    let i = unit.facts.declarations.len() - 1
+    let declaration = unit.facts.declarations[i]
+    let line = fact_bytes(unit.facts.text, declaration.signature)
+    let column = std.bytes.find(line, 0, line.len(), name)
+    unit.facts.references.push(ReferenceFact {
+        external: FactText { at: 0, len: 0 }, owner: i.to_u32(), name: fact_text(mut unit.facts.text, name),
+        kind: IT_CALL, line: declaration.line, column: column.to_u32(), glob: 0, arguments,
+    })
+}
+
+priv fn increments_use(mut unit: IncrementsUnit, line: str, module: str, imported: str, local: str,
+                       relative: bool, public: bool) {
+    let at = unit.text.len()
+    let span = ModuleSpan { start: at, end: at + line.len() }
+    if unit.path.ends_with(".py") { unit.statements.push(span) }
+    unit.facts.imports.push(ItemImportFact {
+        module: fact_text(mut unit.facts.text, module), imported: fact_text(mut unit.facts.text, imported),
+        local: fact_text(mut unit.facts.text, local), scope: FactText { at: 0, len: 0 },
+        start: at.to_u32(), end: span.end.to_u32(), line: unit.lines, column: 0,
+        space: if imported.is_empty() { 2 } else { 0 }, relative, public, restriction: 0,
+        glob: imported == "*" && local.is_empty(),
+    })
+    increments_line(mut unit, line)
+}
+
+// A second oracle checks the actual targets and open spellings, even when
+// both builds would agree on the same mistake. Keep duplicate rows for cfg
+// sites. The Java overloads have the same name, so observe their arities too.
+priv fn increments_destination(g: StoredGeneration, ordinal: u32, language: IncrementsLanguage) -> str {
+    let name = increments_name(g, ordinal)
+    if language is .Java {
+        let row = g.symbols[ordinal.to_u64()]
+        Shared.with(g.files.view_linear()[row.file.to_u64()], { file =>
+            for arity in file.arities { if arity.symbol == row.row { name.push("/${arity.parameters}") } }
+        })
+    }
+    name
+}
+
+priv fn increments_oracle(build: IncrementsBuild, language: IncrementsLanguage, v: u64) -> bool {
+    if language is .Typescript { return increments_expected(build, v) }
+    let expected = match language {
+        .Rust => increments_rust_targets(v),
+        .Go => increments_go_targets(v),
+        .Python => increments_python_targets(v),
+        .Java => increments_java_targets(v),
+        .Ruby => increments_ruby_targets(v),
+        .Typescript => return false,
+    }
+    let actual = Vec.new<str>()
+    let targets = Set.new<u32>()
+    let g = build.generation
+    for edge in g.edges {
+        if edge.kind == RELATION_CONTAINS { continue }
+        if edge.authority != NAME_RESOLVED { return false }
+        let to = increments_destination(g, edge.to, language)
+        if edge.kind == RELATION_IMPLEMENTS {
+            actual.push("${increments_name(g, edge.from)}~$to")
+        } else if edge.kind == RELATION_CALLS {
+            let place = build.index.anchors[edge.from.to_u64()].file.to_u64()
+            let spelling = Shared.with(build.roster.files.view_linear()[place], { source =>
+                std.text.from_utf8_lossy(source.text[edge.start..edge.end])
+            })
+            // Two cfg hits must reach distinct symbols.
+            if language is .Rust && !targets.insert(edge.to) { return false }
+            let caller = increments_name(g, edge.from)
+            actual.push("$caller:$spelling>$to")
+        } else { return false }
+    }
+    for gap in build.index.references {
+        let source = g.symbols[gap.source.to_u64()]
+        let name = Shared.with(g.files.view_linear()[source.file.to_u64()], { file =>
+            stored_word(file, file.references[gap.row.to_u64()].name)
+        })
+        let caller = increments_name(g, gap.source)
+        actual.push("$caller:$name>?")
+    }
+    expected.sort()
+    actual.sort()
+    actual == expected
+}
+
+// Package forwarding and a competing star export. app.py never changes.
+priv fn increments_python(v: u64) -> Vec<IncrementsUnit> {
+    let app = increments_unit("app.py")
+    increments_use(mut app, "from pkg import helper", "pkg", "helper", "helper", false, false)
+    increments_def(mut app, IT_FUNCTION, "main", "def main(): return helper()")
+    increments_site(mut app, "helper", .None)
+    let init = increments_unit("pkg/__init__.py")
+    if v % 4 == 0 {
+        increments_use(mut init, "from .left import helper", ".left", "helper", "helper", true, false)
+    } else {
+        if v % 4 != 2 { increments_use(mut init, "from .left import *", ".left", "*", "", true, false) }
+        if v % 4 != 1 { increments_use(mut init, "from .right import *", ".right", "*", "", true, false) }
+    }
+    let left = increments_unit("pkg/left.py")
+    if v < 4 { increments_def(mut left, IT_FUNCTION, "helper", "def helper(): return 1") }
+    else { increments_def(mut left, IT_FUNCTION, "other", "def other(): return 1") }
+    let right = increments_unit("pkg/right.py")
+    increments_def(mut right, IT_FUNCTION, "helper", "def helper(): return 2")
+    [move app, move init, move left, move right]
+}
+
+priv fn increments_python_targets(v: u64) -> Vec<str> {
+    match v {
+        0 | 1 => ["app.py::main:helper>pkg/left.py::helper"],
+        2 | 6 | 7 => ["app.py::main:helper>pkg/right.py::helper"],
+        _ => ["app.py::main:helper>?"],
+    }
+}
+
+// Each subset of two one-argument overloads and a two-argument overload.
+// A tie on arity leaves one site open even if the other call resolves.
+priv fn increments_java(v: u64) -> Vec<IncrementsUnit> {
+    let app = increments_unit("App.java")
+    increments_use(mut app, "import static tools.Tool.calculate;", "tools.Tool", "calculate", "calculate", false, false)
+    increments_line(mut app, "class App {")
+    increments_def(mut app, IT_METHOD, "App::one", "int one(){return calculate(1);}")
+    increments_site(mut app, "calculate", .Some(1))
+    increments_def(mut app, IT_METHOD, "App::two", "int two(){return calculate(1,2);}")
+    increments_site(mut app, "calculate", .Some(2))
+    increments_line(mut app, "}")
+    let tool = increments_unit("tools/Tool.java")
+    increments_def(mut tool, IT_PACKAGE, "tools", "package tools;")
+    increments_def(mut tool, IT_CLASS, "Tool", "public class Tool {")
+    let signatures = ["int x", "long x", "int x,int y"]
+    for i in 0..3 {
+        if v & (1u64 << i) == 0 { continue }
+        let owner = tool.facts.declarations.len().to_u32()
+        increments_def(mut tool, IT_METHOD, "Tool::calculate", "public static int calculate(${signatures[i]}){return 1;}")
+        tool.facts.arities.push(ArityFact { owner, parameters: if i == 2 { 2 } else { 1 }, variadic: false })
+    }
+    increments_line(mut tool, "}")
+    [move app, move tool]
+}
+
+priv fn increments_java_targets(v: u64) -> Vec<str> {
+    [if v is 1 | 2 | 5 | 6 { "App.java::App::one:calculate>tools/Tool.java::Tool::calculate/1" } else { "App.java::App::one:calculate>?" },
+     if v >= 4 { "App.java::App::two:calculate>tools/Tool.java::Tool::calculate/2" } else { "App.java::App::two:calculate>?" }]
+}
+
+// Both files open Tool. Only a required file can contribute a method.
+// Enabling the second require changes the answer with app.rb held fixed.
+priv fn increments_ruby(v: u64) -> Vec<IncrementsUnit> {
+    let app = increments_unit("app.rb")
+    increments_use(mut app, "require_relative 'lib/tool'", "lib/tool", "", "", true, false)
+    increments_def(mut app, IT_METHOD, "main", "def main; Tool.work(); end")
+    increments_site(mut app, "Tool.work", .None)
+    let patch = increments_unit("lib/patch.rb")
+    increments_def(mut patch, IT_CLASS, "Tool", "class Tool")
+    if v & 2 != 0 { increments_def(mut patch, IT_METHOD, "Tool::work", "def self.work; 2; end") }
+    increments_line(mut patch, "end")
+    let tool = increments_unit("lib/tool.rb")
+    if v & 4 != 0 { increments_use(mut tool, "require_relative 'patch'", "patch", "", "", true, false) }
+    increments_def(mut tool, IT_CLASS, "Tool", "class Tool")
+    if v & 1 != 0 { increments_def(mut tool, IT_METHOD, "Tool::work", "def self.work; 1; end") }
+    increments_line(mut tool, "end")
+    [move app, move patch, move tool]
+}
+
+priv fn increments_ruby_targets(v: u64) -> Vec<str> {
+    match v {
+        1 | 3 | 5 => ["app.rb::main:Tool.work>lib/tool.rb::Tool::work"],
+        6 => ["app.rb::main:Tool.work>lib/patch.rb::Tool::work"],
+        _ => ["app.rb::main:Tool.work>?"],
+    }
+}
+
+test "increments Python package exports" { verify_increments(.Python, 8) }
+test "increments Java static overloads" { verify_increments(.Java, 8) }
+test "increments Ruby reopened constants" { verify_increments(.Ruby, 8) }
+
+// The workspace caller imports an alias from the parent module. The child
+// module imports its parent's helper and type through a glob. The type and
+// its inherent impl must be joined across files. Four independent choices:
+// package name, public forwarding, method presence and 0/1/2 cfg sites.
+priv fn increments_rust(v: u64) -> Vec<IncrementsUnit> {
+    let app = increments_unit("app/src/main.rs")
+    increments_use(mut app, "use widget_core::work as task;", "widget_core", "work", "task", false, false)
+    increments_use(mut app, "use widget_core::Widget;", "widget_core", "Widget", "Widget", false, false)
+    increments_def(mut app, IT_FUNCTION, "main", "fn main(){task(); Widget::make();}")
+    increments_site(mut app, "task", .None)
+    increments_site(mut app, "Widget::make", .None)
+    let cargo = increments_unit("core/Cargo.toml")
+    increments_line(mut cargo, "[package]")
+    increments_def(mut cargo, IT_CONST, "package::name",
+        if v < 12 { r#"name = "widget-core""# } else { r#"name = "changed""# })
+    let child = increments_unit("core/src/defs.rs")
+    increments_use(mut child, "use super::*;", "super", "*", "", true, false)
+    increments_def(mut child, IT_FUNCTION, "probe", "fn probe(){helper();}")
+    increments_site(mut child, "helper", .None)
+    if v % 3 == 1 { increments_def(mut child, IT_FUNCTION, "work", "pub fn work(){}") }
+    if v % 3 == 2 {
+        increments_def(mut child, IT_FUNCTION, "work", "#[cfg(unix)] pub fn work(){}")
+        increments_def(mut child, IT_FUNCTION, "work", "#[cfg(not(unix))] pub fn work(){}")
+    }
+    if v / 3 % 2 == 1 {
+        let owner = child.facts.declarations.len().to_u32()
+        increments_def(mut child, IT_IMPL, "Widget", "impl Widget {")
+        increments_def(mut child, IT_METHOD, "Widget::make", "pub fn make(){}")
+        increments_line(mut child, "}")
+        child.facts.declarations[owner.to_u64()].end = child.lines - 1
+        child.facts.declarations[owner.to_u64()].end_column = 1
+        child.facts.declarations[owner.to_u64() + 1].parent = owner
+        child.facts.edges.push(EdgeFact { external: FactText { at: 0, len: 0 }, owner, target: owner + 1,
+            kind: IT_CONTAINS, line: child.lines - 3 })
+    }
+    let root = increments_unit("core/src/lib.rs")
+    increments_def(mut root, IT_MODULE, "defs", "mod defs;")
+    increments_def(mut root, IT_STRUCT, "Widget", "pub struct Widget;")
+    increments_def(mut root, IT_FUNCTION, "helper", "fn helper(){}")
+    let public = v / 6 % 2 == 0
+    increments_use(mut root, if public { "pub use crate::defs::work;" } else { "use crate::defs::work;" },
+        "crate::defs", "work", "work", true, public)
+    [move app, move cargo, move child, move root]
+}
+
+priv fn increments_rust_targets(v: u64) -> Vec<str> {
+    let rows: Vec<str> = ["core/src/defs.rs::probe:helper>core/src/lib.rs::helper"]
+    if v is 1 | 2 | 4 | 5 {
+        rows.push("app/src/main.rs::main:task>core/src/defs.rs::work")
+        if v is 2 | 5 { rows.push("app/src/main.rs::main:task>core/src/defs.rs::work") }
+    } else { rows.push("app/src/main.rs::main:task>?") }
+    if v is 3 | 4 | 5 | 9 | 10 | 11 { rows.push("app/src/main.rs::main:Widget::make>core/src/defs.rs::Widget::make") }
+    else { rows.push("app/src/main.rs::main:Widget::make>?") }
+    rows
+}
+
+// Go method evidence uses the production token writer. Every signature
+// here has either one parameter or one embedded type, or no token at all.
+priv fn increments_go_row(mut unit: IncrementsUnit, kind: u32, name: str, receiver: str, token: str) {
+    let first = unit.facts.tokens.len()
+    let types = Vec.new<Vec<GoToken>>()
+    if !token.is_empty() {
+        if kind is IT_GO_PROMOTES | IT_GO_EMBEDS { types.push([.Local(token.clone())]) }
+        else { types.push([.Text(token.clone())]) }
+    }
+    let signature = ""
+    go_token_rows(types, mut signature, mut unit.facts.tokens)
+    unit.facts.methods.push(FileMethod {
+        name: fact_text(mut unit.facts.text, name), receiver: fact_text(mut unit.facts.text, receiver),
+        text: fact_text(mut unit.facts.text, signature), first, limit: unit.facts.tokens.len(),
+        owner: (unit.facts.declarations.len() - 1).to_u32(), kind, generic: false, parameters: types.len().to_u32(),
+    })
+}
+
+priv fn increments_go_method(mut unit: IncrementsUnit, owner: str, parameter: str) {
+    increments_def(mut unit, IT_STRUCT_METHOD, "$owner::Act", "func ($owner) Act(x $parameter){}")
+    increments_go_row(mut unit, IT_GO_RECEIVER, "Act", owner, parameter)
+}
+
+// Box promotes through Left and Right in a different file. Two paths are
+// enough for a tie, even when only one signature would satisfy the interface.
+// The module path independently controls the unchanged caller in main.go.
+priv fn increments_go(v: u64) -> Vec<IncrementsUnit> {
+    let manifest = increments_unit("go.mod")
+    let module = if v < 7 { "example.org/app" } else { "example.org/renamed" }
+    increments_def(mut manifest, IT_MODULE, module, "module $module")
+    let api = increments_unit("lib/api.go")
+    increments_def(mut api, IT_GO_PACKAGE, "lib", "package lib")
+    increments_def(mut api, IT_FUNCTION, "Do", "func Do(){}")
+    increments_def(mut api, IT_INTERFACE_TYPE, "Actor", "type Actor interface { Act(int) }")
+    increments_go_row(mut api, IT_GO_METHOD, "Act", "", "int")
+    increments_def(mut api, IT_STRUCT, "Box", "type Box struct { Left; Right }")
+    increments_go_row(mut api, IT_GO_NAMED, "", "", "")
+    for field in ["Left", "Right"] {
+        increments_go_row(mut api, IT_GO_PROMOTES, "", "", field)
+        increments_go_row(mut api, IT_GO_FIELD, field, "", "")
+    }
+    let types = increments_unit("lib/types.go")
+    increments_def(mut types, IT_GO_PACKAGE, "lib", "package lib")
+    increments_def(mut types, IT_INTERFACE_TYPE, "Handler", "type Handler interface { Actor }")
+    increments_go_row(mut types, IT_GO_EMBEDS, "", "", "Actor")
+    for name in ["Left", "Right"] {
+        let line = "type $name struct"
+        line.push("{}")
+        increments_def(mut types, IT_STRUCT, name, line)
+        increments_go_row(mut types, IT_GO_NAMED, "", "", "")
+    }
+    let shape = v % 7
+    if shape is 1 | 5 | 6 { increments_go_method(mut types, "Left", "int") }
+    if shape == 2 { increments_go_method(mut api, "Left", "int") }
+    if shape == 3 { increments_go_method(mut types, "Left", "string") }
+    if shape is 4 | 5 { increments_go_method(mut types, "Right", "int") }
+    if shape == 6 { increments_go_method(mut types, "Right", "string") }
+    let main = increments_unit("main.go")
+    increments_def(mut main, IT_GO_PACKAGE, "main", "package main")
+    increments_use(mut main, r#"import "example.org/app/lib""#, "example.org/app/lib", "*", "lib", false, false)
+    increments_def(mut main, IT_FUNCTION, "main", "func main(){lib.Do()}")
+    increments_site(mut main, "lib.Do", .None)
+    [move manifest, move api, move types, move main]
+}
+
+priv fn increments_go_targets(v: u64) -> Vec<str> {
+    let rows: Vec<str> = [if v < 7 { "main.go::main:lib.Do>lib/api.go::Do" } else { "main.go::main:lib.Do>?" }]
+    let shape = v % 7
+    // Handler embeds Actor and must have exactly the same implementors.
+    for target in ["lib/api.go::Actor", "lib/types.go::Handler"] {
+        if shape is 1 | 2 | 5 | 6 { rows.push("lib/types.go::Left~$target") }
+        if shape is 4 | 5 { rows.push("lib/types.go::Right~$target") }
+        if shape is 1 | 2 | 4 { rows.push("lib/api.go::Box~$target") }
+    }
+    rows
+}
+
+test "increments Rust imports impls cfg and Cargo roots" { verify_increments(.Rust, 24) }
+test "increments Go promotion signatures and module paths" { verify_increments(.Go, 14) }
