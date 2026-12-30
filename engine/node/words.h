@@ -43,10 +43,10 @@ typedef struct {
 extern int32_t blood_last_trap_code(void);
 extern uint64_t td_control_open(void);
 extern void td_control_close(uint64_t);
-extern uint32_t td_control_is_cancelled(uint64_t, uint64_t);
+extern uint32_t td_control_is_cancelled(uint64_t);
 extern bool td_register_refresh(uint64_t *, uint64_t, uint64_t);
 extern void td_retire_refresh(uint64_t *, uint64_t);
-extern uint32_t td_cancel_refresh(uint64_t, uint64_t, uint64_t, uint64_t);
+extern uint32_t td_cancel_refresh(uint64_t, uint64_t);
 extern uint64_t td_checkout_select(uint64_t, const uint8_t *, size_t, uint64_t);
 extern void td_checkout_drop(uint64_t, uint64_t);
 extern bool td_checkout_known(uint64_t, uint64_t, const uint8_t *, size_t);

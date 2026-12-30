@@ -14,9 +14,6 @@
 
 #include "engine/blood/engine.h"
 
-int32_t blood_last_trap_code(void);
-uint32_t td_load_byte(uint64_t address);
-
 // The look at an end that gets a wrong answer, counted from one. Zero is none.
 static size_t looks, wrong;
 
@@ -146,34 +143,18 @@ static const engine_AnswerValues values = {
     .failure = (uint64_t)put_failure,
 };
 
-static uint32_t exchange(uint64_t address, uint32_t expected, uint32_t desired) {
-    uint8_t held = (uint8_t)expected;
-    return __atomic_compare_exchange_n((uint8_t *)address, &held, (uint8_t)desired, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-}
-
 typedef bool Entry(const engine_JobGrant *, const engine_EngineRequest *, uint64_t *);
 enum { READ = 1, INDEX = 2, CALLERS = 3, FINISHED = 1, REFUSED = 4 };
 
 typedef struct {
     Entry *entry;
     engine_EngineRequest request;
-    uint64_t answer;
-    int32_t trap;
 } Job;
-
-static bool work(uint64_t context, const engine_JobGrant *grant) {
-    Job *job = (Job *)context;
-    bool succeeded = job->entry(grant, &job->request, &job->answer);
-    job->trap = blood_last_trap_code();
-    return succeeded;
-}
 
 static uint64_t owner;
 
 typedef struct {
     uint32_t status;
-    // Of an entry that could not store an answer.
-    int32_t trap;
     size_t trees;
     const char *text;
 } Outcome;
@@ -181,19 +162,17 @@ typedef struct {
 // Runs one job as the addon does, on one processor to keep the looks in order.
 // The text is its answer or its error.
 static Outcome run(Job job, uint32_t operation) {
-    uint64_t grant[2] = {0};
-    check(td_admit_job(owner, false, grant, 2) == 1, "the engine admits the next job", NULL);
+    uint64_t engine = 0, control = 0, answer = 0;
+    check(td_admit_job(owner, false, &engine, &control) == 1, "the engine admits the next job", NULL);
     looks = trees = 0;
-    uint32_t status = td_execute(grant[0], operation, 1, (uint64_t)&job, (uint64_t)work, grant[1],
-                                 (uint64_t)td_load_byte, (uint64_t)exchange, 0);
+    uint32_t status = td_execute(engine, operation, 1, (uint64_t)job.entry, &job.request, control, 0, &answer);
     check(status == FINISHED || status == REFUSED, "a job finishes or is refused", NULL);
     Value *value = NULL;
     bool rejected = false;
-    if (job.answer)
-        check(td_settle_job(&values, 0, status, job.answer, &rejected, (uint64_t *)&value) == 0 && value, "an answer settles", NULL);
-    td_release_answer(job.answer);
-    td_retire_job(owner, (uint64_t)td_memory_trim);
-    return (Outcome){status, job.trap, trees, value ? value->text : ""};
+    check(td_settle_job(&values, 0, status, answer, &rejected, (uint64_t *)&value) == 0 && value, "a job settles", NULL);
+    td_release_answer(answer);
+    td_retire_job(owner);
+    return (Outcome){status, trees, value->text};
 }
 
 static const char *finished(Outcome outcome, const char *what) {
@@ -330,7 +309,7 @@ static size_t trap_syntax(void) {
         check((outcome.status == REFUSED) == (outcome.trees > 0), "only a trap refuses a read", outcome.text);
         if (outcome.status == FINISHED) continue;
         traps++;
-        check(outcome.trap != 0 && !*outcome.text, "a refused read trapped", outcome.text);
+        check(strstr(outcome.text, "GenericFailure: Blood engine trapped (") == outcome.text, "a refused read trapped", outcome.text);
         check(strcmp(finished(syntax(wrapped.path), "syntax after a trap"), tree) == 0, "the next read has the syntax", NULL);
         check(strcmp(facts(), grown) == 0, "the generation answers as before", NULL);
         finished(index_files(kept, 2), "an index of the kept files");
@@ -394,7 +373,7 @@ int main(void) {
     check(index && read && indexed && disk, "every place has a trap", NULL);
 
     enum { CLOSE = 1, FINALIZE = 2 };
-    td_signal_job(owner, CLOSE, (uint64_t)td_load_byte, (uint64_t)exchange, (uint64_t)td_memory_trim);
-    td_signal_job(owner, FINALIZE, (uint64_t)td_load_byte, (uint64_t)exchange, (uint64_t)td_memory_trim);
+    td_signal_job(owner, CLOSE);
+    td_signal_job(owner, FINALIZE);
     return 0;
 }

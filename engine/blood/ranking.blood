@@ -52,22 +52,16 @@ priv fn release_with(load: () -> u32, cas: (u32, u32) -> u32) -> bool {
 }
 
 @export("td_rank_acquire")
-pub fn acquire_admission(address: u64, load: u64, cas: u64) -> bool {
-    provide { std.Unsafe } {
-        provide { ControlAtomics } {
-            acquire_with({ => ControlAtomics.load(load, address) },
-                { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
-        }
+pub fn acquire_admission(address: u64) -> bool {
+    provide { JobCell } {
+        acquire_with({ => JobCell.state(address) }, { expected, desired => JobCell.exchange(address, expected, desired) })
     }
 }
 
 @export("td_rank_release")
-pub fn release_admission(address: u64, load: u64, cas: u64) -> bool {
-    provide { std.Unsafe } {
-        provide { ControlAtomics } {
-            release_with({ => ControlAtomics.load(load, address) },
-                { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
-        }
+pub fn release_admission(address: u64) -> bool {
+    provide { JobCell } {
+        release_with({ => JobCell.state(address) }, { expected, desired => JobCell.exchange(address, expected, desired) })
     }
 }
 

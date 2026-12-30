@@ -62,10 +62,10 @@ pub fn retire_refresh(mut head: u64, cell: u64) {
 }
 
 @export("td_cancel_refresh")
-pub fn cancel_refresh(head: u64, ticket: u64, load: u64, cas: u64) -> u32 {
+pub fn cancel_refresh(head: u64, ticket: u64) -> u32 {
     let cell = provide { std.Unsafe } { ticket_cell(head, ticket) }
     if cell == 0 { return 2 }
-    cancel_at(cell, load, cas)
+    cancel_at(cell)
 }
 
 test "a displaced refresh cannot unregister its successor" {

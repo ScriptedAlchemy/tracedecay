@@ -8,7 +8,6 @@
 #include <string.h>
 
 extern uint32_t td_available_processors(void);
-extern void td_memory_trim(void);
 
 enum { MAX_PATH_BYTES = 4096, MAX_NAME_BYTES = 1536, DIGEST_BYTES = 71 };
 // Numbered by requests.blood, engine.blood and lifecycle.blood.
@@ -47,14 +46,9 @@ static uint64_t telemetry;
 
 void td_open_telemetry(void) {
   const char *setting = getenv("TRACEDECAY_SPAN_TIMINGS");
-  uint32_t status = td_telemetry_open((const uint8_t *)setting, setting ? strlen(setting) : 0, &telemetry, 1);
+  bool ready = td_telemetry_open((const uint8_t *)setting, setting ? strlen(setting) : 0, &telemetry);
   int32_t trap = blood_last_trap_code();
-  if (!status || trap) fprintf(stderr, "ERROR telemetry: span timings stay off (telemetry refused, trap %d)\n", trap);
-}
-
-static uint32_t signal_engine(uint64_t owner, uint32_t action) {
-  return td_signal_job(owner, action, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte,
-                       (uint64_t)td_memory_trim);
+  if (!ready || trap) fprintf(stderr, "ERROR telemetry: span timings stay off (telemetry refused, trap %d)\n", trap);
 }
 
 // Turns one tape into the value or the error it holds. 0 records a failure.
@@ -308,8 +302,8 @@ static bool query(Job *job, napi_value name_of_operation, napi_value path, napi_
          (valid || td_fail(&job->failure, TD_INVALID, "invalid bounded project-code selector"));
 }
 
-static bool admit(uint64_t owner, bool sample, uint64_t grant[2], TdFailure *failure) {
-  uint32_t status = td_admit_job(owner, sample, grant, 2);
+static bool admit(uint64_t owner, bool sample, uint64_t *engine, uint64_t *control, TdFailure *failure) {
+  uint32_t status = td_admit_job(owner, sample, engine, control);
   if (!td_blood_ok(failure)) return false;
   switch (status) {
     case 1: return true;
@@ -320,13 +314,7 @@ static bool admit(uint64_t owner, bool sample, uint64_t grant[2], TdFailure *fai
   }
 }
 
-static bool begin(Job *job) {
-  uint64_t grant[2] = {0};
-  if (!admit(job->owner, false, grant, &job->failure)) return false;
-  job->engine = grant[0];
-  job->control = grant[1];
-  return true;
-}
+static bool begin(Job *job) { return admit(job->owner, false, &job->engine, &job->control, &job->failure); }
 
 static bool commit(Job *job, napi_value value) {
   if (!(value = given(job, value))) return true;
@@ -399,29 +387,16 @@ static bool read_account(Job *job) {
          sources(job, arguments[2], count, NULL, 0);
 }
 
-static bool work(uint64_t context, const engine_JobGrant *grant) {
-  Job *job = (Job *)context;
-  if (job->method->entry(grant, &job->request, &job->answer)) return true;
-  // An entry that trapped could not store why it failed.
-  if (!job->answer) td_blood_ok(&job->failure);
-  return false;
-}
-
 static void run(void *data) {
   Job *job = data;
-  job->status = td_execute(job->engine, job->method->operation, td_available_processors(), (uint64_t)job, (uint64_t)work,
-                           job->control, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte, telemetry);
+  job->status = td_execute(job->engine, job->method->operation, td_available_processors(), (uint64_t)job->method->entry,
+                           &job->request, job->control, telemetry, &job->answer);
   if (!job->status) td_blood_ok(&job->failure);
-  // glibc keeps the pages this job freed for later allocations. A failed build
-  // frees as much as a published one.
-  if (job->method->operation == INDEX) td_memory_trim();
 }
 
 static uint32_t convert(napi_env env, void *data, napi_value *out) {
   Job *job = data;
-  // Cancellation and expiry outrank whatever stopped the entry.
-  bool trapped = job->failure.code && (!job->status || job->status == REFUSED);
-  uint32_t settled = trapped ? 0 : settle(env, job->status, job->answer, out, &job->failure);
+  uint32_t settled = job->failure.code ? 0 : settle(env, job->status, job->answer, out, &job->failure);
   if (settled) return settled;
   *out = td_node_error(env, job->failure.code, job->failure.reason);
   return *out ? 2 : 0;
@@ -431,7 +406,7 @@ static void retire(void *data) {
   Job *job = data;
   td_release_answer(job->answer);
   td_release_inputs(job->request.files);
-  if (job->control) td_retire_job(job->owner, (uint64_t)td_memory_trim);
+  if (job->control) td_retire_job(job->owner);
   while (job->blocks) {
     Block *next = job->blocks->next;
     free(job->blocks);
@@ -480,13 +455,13 @@ static napi_value start(napi_env env, napi_callback_info info) {
 
 static napi_value sample(napi_env env, napi_callback_info info) {
   void *data;
-  uint64_t owner = receiver(env, info, 0, NULL, &data), grant[2] = {0};
+  uint64_t owner = receiver(env, info, 0, NULL, &data), engine = 0, control = 0;
   if (!owner) return NULL;
   bool beginning = data != NULL;
   TdFailure failure = {0};
-  if (!admit(owner, true, grant, &failure)) return td_throw(env, &failure);
-  uint32_t status = td_sample(grant[0], beginning);
-  if (td_blood_ok(&failure) && status != 1)
+  if (!admit(owner, true, &engine, &control, &failure)) return td_throw(env, &failure);
+  bool moved = td_sample(engine, beginning);
+  if (td_blood_ok(&failure) && !moved)
     td_fail(&failure, TD_GENERIC, beginning ? "expected a retained generation" : "no active sample");
   return failure.code ? td_throw(env, &failure) : NULL;
 }
@@ -498,7 +473,7 @@ static napi_value interrupt(napi_env env, napi_callback_info info) {
   uint32_t action = (uint32_t)(uintptr_t)data;
   TdFailure failure = {0};
   napi_value accepted = NULL;
-  uint32_t status = signal_engine(owner, action);
+  uint32_t status = td_signal_job(owner, action);
   if (td_blood_ok(&failure) && status != 1 && status != 2) td_fail(&failure, TD_GENERIC, "invalid Blood job signal");
   if (!failure.code && action == CANCEL)
     td_node_ok(td_node_api.napi_get_boolean(env, status == 1, &accepted), &failure,
@@ -509,7 +484,7 @@ static napi_value interrupt(napi_env env, napi_callback_info info) {
 static void finalize(napi_env env, void *data, void *hint) {
   (void)env;
   (void)hint;
-  signal_engine((uint64_t)data, FINALIZE);
+  td_signal_job((uint64_t)data, FINALIZE);
 }
 
 static bool open_engine(napi_env env, napi_callback_info info, Job *job, napi_value *self) {
@@ -532,7 +507,7 @@ static bool open_engine(napi_env env, napi_callback_info info, Job *job, napi_va
   if (!opened) return td_fail(&job->failure, TD_GENERIC, "cannot allocate Blood engine");
   napi_status status = td_node_api.napi_wrap(env, *self, (void *)owner, finalize, NULL, NULL);
   if (status != napi_ok) {
-    signal_engine(owner, FINALIZE);
+    td_signal_job(owner, FINALIZE);
     return td_node_ok(status, &job->failure, "Failed to initialize class `CodeEngine`");
   }
   return td_node_ok(td_node_api.napi_type_tag_object(env, *self, &engine_tag), &job->failure, "Failed to tag class `CodeEngine`");

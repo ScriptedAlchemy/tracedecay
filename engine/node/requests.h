@@ -29,7 +29,7 @@ typedef struct {
   engine_ReportText project, repository, worktree;
 } engine_EngineScope;
 typedef struct {
-  uint64_t scope, source, destination, control, load, telemetry;
+  uint64_t scope, source, destination, control, telemetry;
   uint32_t workers;
 } engine_JobGrant;
 typedef struct engine_AnswerValues engine_AnswerValues;
@@ -45,24 +45,23 @@ typedef struct {
 _Static_assert(sizeof(engine_RequestSelector) == 40, "selector layout");
 _Static_assert(sizeof(engine_EngineRequest) == 224, "request layout");
 _Static_assert(sizeof(engine_EngineScope) == 48, "scope layout");
-_Static_assert(sizeof(engine_JobGrant) == 56, "grant layout");
+_Static_assert(sizeof(engine_JobGrant) == 48, "grant layout");
 
 extern bool td_scope_repository(const uint8_t *, size_t, uint8_t *, size_t);
 extern bool td_open_engine(const engine_EngineScope *, uint64_t *);
-extern uint32_t td_admit_job(uint64_t, bool, uint64_t *, size_t);
-extern uint32_t td_signal_job(uint64_t, uint32_t, uint64_t, uint64_t, uint64_t);
-extern void td_retire_job(uint64_t, uint64_t);
-extern uint32_t td_sample(uint64_t, bool);
-extern uint32_t td_execute(uint64_t, uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+extern uint32_t td_admit_job(uint64_t, bool, uint64_t *, uint64_t *);
+extern uint32_t td_signal_job(uint64_t, uint32_t);
+extern void td_retire_job(uint64_t);
+extern bool td_sample(uint64_t, bool);
+extern uint32_t td_execute(uint64_t, uint32_t, uint32_t, uint64_t, const engine_EngineRequest *, uint64_t, uint64_t, uint64_t *);
 extern int32_t blood_last_trap_code(void);
-extern uint32_t td_telemetry_open(const uint8_t *, size_t, uint64_t *, size_t);
+extern bool td_telemetry_open(const uint8_t *, size_t, uint64_t *);
 extern int32_t td_settle_job(const engine_AnswerValues *, uint64_t, uint32_t, uint64_t, bool *, uint64_t *);
 extern void td_release_answer(uint64_t);
 extern bool td_admit_query(const engine_EngineRequest *);
 extern bool td_admit_text(uint32_t, const uint8_t *, size_t, uint64_t *);
 
-// One entry per method. It stores a tape in the last argument, its answer when
-// it returns true and its failure otherwise. A stopped entry stores nothing.
+// One entry per method, which `td_execute` runs.
 typedef bool EngineEntry(const engine_JobGrant *, const engine_EngineRequest *, uint64_t *);
 extern EngineEntry td_job_index, td_job_outline, td_job_names, td_job_impact, td_job_facts, td_job_syntax,
     td_job_select, td_job_reached, td_job_account;
