@@ -311,8 +311,8 @@ processes, the clock and asynchronous work.
 ranking, part coverage and exact holders. Blood locks the shared vocabulary
 only while looking up identifiers or scoring the prefix visible to the view.
 It releases the lock before calling [Node-API](result_values.blood) on the JS
-thread. The host resolves the functions at addon load and supplies the C
-property descriptor and typed-array layouts. Each result owns its buffers,
+thread. The host resolves the functions at addon load and supplies the
+typed-array layout. Each result owns its buffers,
 including repeated names in a single request.
 
 The [word index](words.blood) admits up to 33,554,432 packed entries
@@ -355,9 +355,10 @@ A new root is allocated before evicting the oldest one. A failed file
 allocation leaves its prior row intact. Publication is per row, so a later
 failure can leave earlier complete rows cached.
 
-Each live row may hold a strong reference to a shared word block. Blood
-acquires and releases this reference through the Arc provider. Views
-retain independent references. The 33-state age model checks reset and
+Each live row may hold a strong reference to a shared word block. The C host
+counts these references, and Blood asks it to take and release them. Views
+hold references of their own. A file whose content was never read is not known
+by its version or its times, so the next refresh tries it again. The 33-state age model checks reset and
 expiration. It assumes serialized refreshes and distinct file keys. It
 does not prove pointer safety, reference counts or absence of hash
 collisions. Native tests exercise chain growth and replacement. Node tests
@@ -605,8 +606,7 @@ bitmap then names potential tests, which select no route.
   in candidate order. Each vector contributes to a running sum before its
   storage is released. Dividing once before normalization preserves rounding.
   The [C host](../node/ranking.c) reads the properties, queues the batch on
-  Node's worker pool and holds the queue permit through promise settlement. No
-  Rust runs in a ranking call. The addon only registers the function on load.
+  Node's worker pool and holds the queue permit through promise settlement.
   The [input model](rank_inputs_tests.blood) checks byte limits, incomplete
   records and refusals with two candidates and a five-byte batch.
   Recorded coefficient digests and score fixtures check specific examples.
@@ -617,9 +617,9 @@ bitmap then names potential tests, which select no route.
   exposes only the completed prefix. The Blood [ticket directory](tickets.blood)
   routes cancellation to the latest registration for each ticket. Retirement
   checks cell identity so a displaced job cannot remove its successor.
-  Lookup scans outstanding tickets for one word index. The Node bridge
-  serializes access, supplies the clock and withdraws the registration before
-  freeing the worker cell, including when a task drops before execution.
+  Lookup scans outstanding tickets for one word index. Only the JavaScript
+  thread touches the directory. The C host supplies the clock and withdraws the
+  registration before it frees the worker cell.
   The replacement test checks serialized actions, not thread interleavings.
   A budget
   stop returns a partial view, while explicit cancellation rejects the promise

@@ -32,6 +32,8 @@ converted, a string-valued environment map env and numeric before. A failed
 Git read falls back to disk. Supplying hosted, including an empty array,
 excludes disk and Git. Each hosted source has string path, unsigned 32-bit
 size, boolean missing, optional string version and optional Uint8Array bytes.
+Only undefined omits one of these two fields. A source without bytes that is not
+missing is left out of the view, whatever its version, until its bytes come.
 
 ## Diagnostics
 
@@ -43,7 +45,7 @@ size, boolean missing, optional string version and optional Uint8Array bytes.
 | BooleanExpected | Failed to convert napi value into rust type `bool` on CheckoutSource.missing |
 | InvalidArg | Missing field `FIELD` |
 | InvalidArg | Expected Uint8Array, got TYPE on CheckoutSource.bytes |
-| InvalidArg | Failed to create reference from TypedArray on CheckoutSource.bytes |
+| InvalidArg | Failed to create reference from TypedArray or Get TypedArray info failed, on CheckoutSource.bytes |
 | GenericFailure | Blood node queue could not schedule code engine work |
 | GenericFailure | cannot allocate Blood job control, cannot allocate Blood refresh ticket, invalid Blood refresh signal or invalid Blood cancellation state |
 | GenericFailure | cannot allocate word checkout, cannot allocate word pool, cannot allocate word vocabulary, cannot allocate word row or cannot allocate checkout file |

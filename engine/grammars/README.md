@@ -22,7 +22,7 @@ selects JavaScript, TypeScript or TSX by extension.
 ## Source exceptions
 
 - Kotlin and Lean use Arborium 2.18.2. Only the parser and scanner are
-  compiled. Their former Cargo build-script path patch is unnecessary.
+  compiled.
 - The pinned large source archive supplies COBOL (including the sequence-area
   EOF scanner fix), Dockerfile, Protobuf and Quint. Both Markdown parsers come
   from tree-sitter-md 0.5.3, avoiding duplicate symbols.
