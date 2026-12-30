@@ -4,7 +4,8 @@
 //! capture, not this boundary.
 
 use tracedecay_domain::{
-    CodeSnapshotV1, ContentDigest, ManifestDigest, SnapshotFileDispositionV1, canonical_sha256,
+    CodeSnapshotV1, CommitId, ContentDigest, LanguageId, ManifestDigest, SnapshotFileDispositionV1,
+    WorktreeId,
 };
 
 use super::blood::Text;
@@ -16,9 +17,6 @@ pub enum IntakeRejectionV1 {
     InvalidSnapshot,
     MixedSnapshot,
 }
-
-/// Domain separator for the canonical intake digest.
-pub const INTAKE_DIGEST_SEPARATOR: &str = "tracedecay.code-index-intake.v1";
 
 /// Content digest over byte-exact source.
 pub fn content_digest(bytes: &[u8]) -> ContentDigest {
@@ -39,27 +37,51 @@ impl AdmittedSnapshotV1 {
         registry: &StaticLanguageRegistry,
     ) -> Result<Self, IntakeRejectionV1> {
         let _span = tracedecay_domain::telemetry::span("code_index.intake.admission");
-        // No capture omits a source from the rows, so nothing states a rule for one.
-        if !snapshot.omitted_sources.is_empty() {
+        // Blood hashes only what a capture fills in.
+        if !snapshot.omitted_sources.is_empty() || snapshot.reference.is_some() {
             return Err(IntakeRejectionV1::InvalidSnapshot);
         }
+        let scope = SnapshotScope {
+            repository: snapshot.repository.as_str().into(),
+            worktree: snapshot.worktree.as_ref().map(WorktreeId::as_str).into(),
+            commit: (snapshot.source_revision.as_ref())
+                .map(CommitId::as_str)
+                .into(),
+            content: snapshot.content_identity.as_str().into(),
+            captured_at: u64::try_from(snapshot.captured_at.0)
+                .map_err(|_| IntakeRejectionV1::InvalidSnapshot)?,
+        };
         let rows = snapshot
             .files
             .iter()
-            .map(|file| SnapshotRow {
-                path: file.logical_path.as_str().into(),
-                occurrence: file.file_occurrence_id.as_str().into(),
-                language: match &file.language {
-                    _ if file.disposition != SnapshotFileDispositionV1::Present => 0,
-                    None => 1,
-                    Some(language) if registry.descriptor(language).is_none() => 2,
-                    Some(_) => 3,
-                },
+            .map(|file| {
+                let declared = (file.language.as_ref())
+                    .filter(|_| file.disposition == SnapshotFileDispositionV1::Present);
+                SnapshotRow {
+                    path: file.logical_path.as_str().into(),
+                    occurrence: file.file_occurrence_id.as_str().into(),
+                    digest: file.content_digest.as_str().into(),
+                    language: declared.map(LanguageId::as_str).into(),
+                    state: match declared {
+                        Some(language) if registry.descriptor(language).is_some() => 3,
+                        Some(_) => 2,
+                        None if file.disposition == SnapshotFileDispositionV1::Present => 1,
+                        None => 0,
+                    },
+                }
             })
             .collect::<Vec<_>>();
-        // SAFETY: the rows and the texts they name outlive this synchronous call.
+        let mut digest = [0; 71];
+        // SAFETY: every text outlives this synchronous call, and the output is
+        // an exclusive array of a digest's length.
         let (status, trap) = unsafe {
-            let status = td_snapshot_intake(rows.as_ptr(), rows.len());
+            let status = td_snapshot_intake(
+                &scope,
+                rows.as_ptr(),
+                rows.len(),
+                digest.as_mut_ptr(),
+                digest.len(),
+            );
             (status, blood_last_trap_code())
         };
         match (status, trap) {
@@ -67,8 +89,10 @@ impl AdmittedSnapshotV1 {
             (2, 0) => return Err(IntakeRejectionV1::MixedSnapshot),
             _ => return Err(IntakeRejectionV1::InvalidSnapshot),
         }
-        let digest = canonical_sha256(&(INTAKE_DIGEST_SEPARATOR, &snapshot))
-            .map_err(|_| IntakeRejectionV1::InvalidSnapshot)?;
+        let digest = str::from_utf8(&digest)
+            .ok()
+            .and_then(|digest| ManifestDigest::new(digest).ok())
+            .ok_or(IntakeRejectionV1::InvalidSnapshot)?;
         Ok(Self { snapshot, digest })
     }
 
@@ -85,16 +109,33 @@ impl AdmittedSnapshotV1 {
     }
 }
 
-/// One file as Blood's intake reads it. `language` is 0 for a file that is only
+#[repr(C)]
+struct SnapshotScope {
+    repository: Text,
+    worktree: Text,
+    commit: Text,
+    content: Text,
+    captured_at: u64,
+}
+
+/// One file as Blood's intake reads it. `state` is 0 for a file that is only
 /// listed, then 1 undeclared, 2 unknown and 3 registered.
 #[repr(C)]
 struct SnapshotRow {
     path: Text,
     occurrence: Text,
-    language: u32,
+    digest: Text,
+    language: Text,
+    state: u32,
 }
 
 unsafe extern "C" {
-    fn td_snapshot_intake(files: *const SnapshotRow, count: usize) -> u32;
+    fn td_snapshot_intake(
+        scope: &SnapshotScope,
+        files: *const SnapshotRow,
+        count: usize,
+        digest: *mut u8,
+        digest_len: usize,
+    ) -> u32;
     fn blood_last_trap_code() -> i32;
 }

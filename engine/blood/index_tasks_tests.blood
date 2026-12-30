@@ -1,69 +1,78 @@
 namespace engine
 
-test "lane groups add up to the exact width above and below one group" {
-    let widths: Vec<u64> = [1u64, 2, 63, 64, 65, 100, 128, 129, 4096]
-    for lanes in widths {
-        let total = 0u64
-        for group in 0..lane_groups(lanes) {
-            let size = lanes_in_group(lanes, group)
-            assert size >= 1 && size <= LANE_GROUP
-            total += size
-        }
-        assert total == lanes
-    }
-}
-
-test "a stop finishes its own unit and claims nothing after it" {
-    let next = Atomic.new(0u64)
-    let stopped = Atomic.new(false)
-    let ran = 0u64
-    let exit = claim_index_units(next, stopped, 10, { unit =>
-        ran += 1
-        if unit == 3 { 2 } else { 1 }
-    })
-    assert exit == .Stopped && ran == 4 && stopped.load(.Acquire)
-}
-
-test "a refused unit fails its lane and stops the others" {
-    let next = Atomic.new(0u64)
-    let stopped = Atomic.new(false)
-    assert claim_index_units(next, stopped, 10, { _ => 0 }) == .Failed
-    assert claim_index_units(next, stopped, 10, { _ => 1 }) == .Stopped
-    assert next.load(.Relaxed) == 1
-}
-
-test "competing lanes run every unit exactly once" {
-    let next = Atomic.new(0u64)
-    let stopped = Atomic.new(false)
-    let count = Atomic.new(0u64)
-    let total = Atomic.new(0u64)
-    provide { std.tasks.PoolTasks } {
-        let exits = std.tasks.run_workers(4, { _ =>
-            claim_index_units(next, stopped, 1000, { unit =>
-                let _ = count.fetch_add(1, .Relaxed)
-                let _ = total.fetch_add(unit, .Relaxed)
-                1
+test "units come back in input order and never exceed the exact width" {
+    let widths: Vec<u64> = [1u64, 3, 8, 64, 100]
+    for workers in widths {
+        let active = Atomic.new(0u64)
+        let exceeded = Atomic.new(0u64)
+        provide { std.tasks.PoolTasks } {
+            let rows = index_units<u64>(workers, 500, { unit =>
+                if active.fetch_add(1, .SeqCst) >= workers { let _ = exceeded.fetch_add(1, .SeqCst) }
+                let _ = active.fetch_sub(1, .SeqCst)
+                unit
             })
-        })
-        for exit in exits { assert exit == .Complete }
+            assert rows.len() == 500
+            for i in 0..rows.len() { assert rows[i] == i }
+        }
+        assert exceeded.load(.SeqCst) == 0
     }
-    assert count.load(.Relaxed) == 1000 && total.load(.Relaxed) == 499500
 }
 
-test "a refused stack or an empty fan-out never reaches the host" {
-    assert run_index_root(0, 0, 0) == ROOT_NOT_STARTED
-    assert run_index_root(0, 1, 16777216) == ROOT_NOT_STARTED
-    let failed = [0u64]
-    assert run_index_units(1, 1, 0, 0, 1, 0, mut failed) == 0
-    assert run_index_units(0, 1, 0, 0, 0, 0, mut failed) == 0
-    assert run_index_units(1, 0, 0, 0, 0, 0, mut failed) == 0
+test "a failed unit stops no other and the lowest failure comes first" {
+    let ran = Atomic.new(0u64)
+    provide { std.tasks.PoolTasks } {
+        let rows = index_units<Result<u64, u64>>(4, 256, { unit =>
+            let _ = ran.fetch_add(1, .Relaxed)
+            if unit == 2 || unit == 200 { .Err(unit) } else { .Ok(unit) }
+        })
+        let first: Option<u64> = .None
+        for row in rows {
+            if row is .Err(unit) && first.is_none() { first = .Some(unit) }
+        }
+        assert first == .Some(2)
+    }
+    assert ran.load(.Relaxed) == 256
 }
 
-test "a panic wins over admission refusal and the first panicked input wins" {
-    let first = IndexFailure { index: 100, status: 1 }
-    record_index_failure(mut first, 1, 14)
-    record_index_failure(mut first, 9, 3)
-    record_index_failure(mut first, 4, 3)
-    record_index_failure(mut first, 0, 12)
-    assert first.index == 4 && first.status == 3
+test "no units and no spare worker still return" {
+    provide { std.tasks.PoolTasks } {
+        assert index_units<u64>(4, 0, { unit => unit }).is_empty()
+        let rows = index_units<u64>(2, 8, { outer =>
+            index_units<u64>(2, 8, { inner => outer * inner }).len()
+        })
+        assert rows.len() == 8
+        for row in rows { assert row == 8 }
+    }
+}
+
+test "the indexing thread returns the result of what it was given" {
+    provide { std.sys.Threads.Live } {
+        let given: Vec<u64> = [3u64, 4]
+        let total = on_index_thread<Vec<u64>, u64>(move given, { move rows => rows[0] * rows[1] })
+        assert total.ok() == .Some(12)
+    }
+}
+
+test "a thread that cannot start gives its input back" {
+    provide { std.sys.Threads.Denied } {
+        let given: Vec<u64> = [3u64, 4]
+        let refused = on_index_thread<Vec<u64>, u64>(move given, { move rows => rows.len() })
+        assert refused.err().unwrap_or([]).len() == 2
+    }
+}
+
+test "a boxed answer is taken once" {
+    let handle = 0u64
+    let value: Vec<u64> = [7u64]
+    assert answer_unit<Vec<u64>>(move value, mut handle)
+    assert std.hot.try_box_into_inner<Vec<u64>>(handle).unwrap_or([]).len() == 1
+    assert std.hot.try_box_into_inner<Vec<u64>>(handle).is_none()
+}
+
+test "a host without callbacks or workers is refused" {
+    assert !run_index_root(0, 1)
+    assert !run_index_root(1, 0)
+    assert !run_index_units(1, 1, 0, 1)
+    assert !run_index_units(1, 1, 1, 0)
+    assert !run_index_units(1, 0, 1, 1)
 }
