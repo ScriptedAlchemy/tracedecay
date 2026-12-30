@@ -1231,7 +1231,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // A map may warm the engine before the first code query. Its visible
     // paths are not a project code roster to compare against a wider sample.
     // A search that ran out of time chose its files differently, so a different sample does not prove an edit.
-    const incomparable = compare && retained?.relevant?.timedOut && snapshot?.fingerprint !== retained.fingerprint;
+    const incomparable = compare && (retained?.relevant?.timedOut || retained?.relevant?.unfinished) && snapshot?.fingerprint !== retained.fingerprint;
     if (incomparable) return timedOut;
     if (compare) return snapshot && (yield* confirmSample(snapshot.head, snapshot.files))
       ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : checkoutChanged;
@@ -2183,7 +2183,8 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
     'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
   ];
   if (snapshot.note) limitations.push(snapshot.note);
-  if (snapshot.waiting?.count) limitations.push(`${snapshot.waiting.count} files in vendored folders ` + (snapshot.waiting.stuck
+  if (snapshot.waiting?.count) limitations.push((snapshot.waiting.own ? `${snapshot.waiting.count} of ${snapshot.waiting.own} project files ` :
+    `${snapshot.waiting.count} files in vendored folders `) + (snapshot.waiting.stuck
     ? 'were not searched, because T3 limits how many files one question can read.' : 'have not been searched yet. Ask again to include them.'));
   if (snapshot.searched) limitations.push('T3 searched the tracked files for the name. Folders that T3 excludes were not searched.');
   if (stale) limitations.push('The checkout differs from the retained generation.');
@@ -2226,7 +2227,8 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
       pendingReferences: current?.pending ?? 0, resultLimitReached: false, limitations,
     },
     index: {
-      state: !indexed ? 'unindexed' : stale ? 'stale' : 'partial',
+      // Asking again reads on, so a client can show this answer and ask for the rest.
+      state: !indexed ? 'unindexed' : stale ? 'stale' : operation === 'search' && snapshot.waiting?.own && !snapshot.waiting.stuck ? 'indexing' : 'partial',
       indexedCommit: indexed?.headCommit ?? null, headCommit: snapshot.head ?? null,
       generation: current?.generation ?? 0, indexedAt: current?.indexedAt ?? null,
       changedFiles: changed.length, changedPaths: changed.sort().slice(0, 20),
