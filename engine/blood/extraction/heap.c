@@ -2,7 +2,6 @@
 // way out. Tree-sitter allocates through a counter here, which also cancels the
 // job at a chosen allocation and so stops the parser at any point of its work.
 #include <stdbool.h>
-#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +30,8 @@ static void check(bool passed, const char *rule, const char *file, size_t at) {
 
 static void cancel(void) { *(volatile uint8_t *)(uintptr_t)job = 1; }
 
-typedef union { size_t size; max_align_t alignment; } Header;
+// Keeps the block behind it aligned. Not every C library has max_align_t.
+typedef union { size_t size; long double number; void *pointer; } Header;
 
 static void *counted_realloc(void *block, size_t size) {
     Header *old = block ? (Header *)block - 1 : NULL;

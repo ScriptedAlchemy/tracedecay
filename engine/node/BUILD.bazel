@@ -48,7 +48,7 @@ cc_library(
 cc_binary(
     name = "tracedecay_engine_node",
     srcs = ["module.c"],
-    additional_linker_inputs = ["exports.def", "exports.lds", "exports.txt"],
+    additional_linker_inputs = ["exports.lds", "exports.txt"],
     copts = _COPTS,
     # Bazel's Apple toolchain links Foundation and libobjc, which no symbol here uses.
     linkopts = select({
@@ -57,9 +57,11 @@ cc_binary(
             "-Wl,-exported_symbols_list,$(location exports.txt)",
             "-Wl,-dead_strip_dylibs",
         ],
-        "@platforms//os:windows": ["/DEF:$(location exports.def)"],
+        "//conditions:default": [],
     }),
     linkshared = True,
+    # Bazel passes an empty /DEF of its own unless it knows this one.
+    win_def_file = "exports.def",
     deps = [":host"],
 )
 

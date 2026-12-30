@@ -74,6 +74,8 @@ priv struct TypeRow { node: str, kind: u32, name: str, imported: str, flag: bool
 
 @derive(std.Json)
 priv struct ExtractionRows {
+    // The parser that takes the path.
+    language: str
     nodes: Vec<NodeRow>
     edges: Vec<EdgeRow>
     references: Vec<ReferenceRow>
@@ -129,9 +131,10 @@ priv fn printed_method(f: FileFacts, row: FileMethod) -> MethodRow {
     }
 }
 
-priv fn extraction_rows(f: FileFacts, move lost: Option<str>, move refused: Option<str>,
+priv fn extraction_rows(language: str, f: FileFacts, move lost: Option<str>, move refused: Option<str>,
                         heap_bytes: u64) -> ExtractionRows {
     ExtractionRows {
+        language: language.clone(),
         nodes: [printed_node(f, f.declarations[i.to_u64()]) for i in f.order],
         edges: [EdgeRow { kind: fact_kind(row.kind), source: printed_id(f, row.owner),
                           target: printed_owner(f, row.target, row.external), line: row.line } for row in f.edges],
@@ -155,18 +158,18 @@ priv fn extraction_rows(f: FileFacts, move lost: Option<str>, move refused: Opti
 priv fn extraction_text(path: str, source: [u8], declarations: bool, job: u64) -> str
 needs { std.Unsafe, HostTree } {
     let .Some(language) = language_for_path(path) else {
-        return std.json.encode(extraction_rows(file_facts(), .None, .Some("no parser takes $path"), 0))
+        return std.json.encode(extraction_rows("", file_facts(), .None, .Some("no parser takes $path"), 0))
     }
     let dialect = if declarations { declaration_dialect(language) } else { language.dialect }
     let before = std.perf.heap_bytes()
     let read = read_document(language, dialect, path, source, job, 0) catch {
         refusal => {
             let reason = refusal_text(language.id, refusal)
-            return std.json.encode(extraction_rows(file_facts(), .None, .Some(reason), 0))
+            return std.json.encode(extraction_rows(language.name, file_facts(), .None, .Some(reason), 0))
         },
     }
     let heap_bytes = std.perf.heap_bytes() - before
-    std.json.encode(extraction_rows(read.facts, read.lost.clone(), .None, heap_bytes))
+    std.json.encode(extraction_rows(language.name, read.facts, read.lost.clone(), .None, heap_bytes))
 }
 
 // `nodes` holds five numbers for each row. Kinds and fields index `names`.
@@ -189,8 +192,30 @@ priv fn syntax_text(language: str, source: [u8], job: u64) -> str needs { std.Un
     std.json.encode(SyntaxRows { state: read.state.clone(), names, nodes: read.nodes.clone(), refused: .None })
 }
 
+@derive(std.Json)
+priv struct LanguageRow { name: str, extensions: Vec<str> }
+
+priv fn languages_text() -> str {
+    let rows = Vec.new<LanguageRow>()
+    let ordinal = 1u32
+    while parser_language(ordinal) is .Some(row) {
+        rows.push(LanguageRow { name: row.name.clone(), extensions: [spelling.to_str() ?? "" for spelling in row.extensions] })
+        ordinal += 1
+    }
+    std.json.encode(rows)
+}
+
 extern service ExtractionHost {
     @indirect priv fn emit(callback: u64, context: u64, json: [u8]);
+}
+
+// Hands every registered language to `emit` as JSON.
+@export("td_extraction_languages")
+pub fn td_extraction_languages(emit: u64, context: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { ExtractionHost } { ExtractionHost.emit(emit, context, languages_text()) }
+    }
+    true
 }
 
 // Hands the syntax of a source in the named language to `emit` as JSON.
