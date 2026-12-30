@@ -100,8 +100,9 @@ static bool to_json(napi_env env, napi_value value, napi_value *out) {
 }
 
 // Throws what a value that is not a string says about itself. That can be longer
-// than a recorded failure.
-static void throw_string_expected(TdCall *call, napi_value value, const char *field) {
+// than a recorded failure. A function is described by its name, which can be
+// another function or the same one, so only `names` of them are followed.
+static void throw_string_expected(TdCall *call, napi_value value, const char *field, int names) {
   napi_env env = call->env;
   napi_valuetype type;
   napi_value detail = NULL;
@@ -109,7 +110,7 @@ static void throw_string_expected(TdCall *call, napi_value value, const char *fi
   if (td_node_api.napi_typeof(env, value, &type) != napi_ok) type = napi_undefined;
   if (type == napi_function) {
     before = "function ", after = "(..) ", empty = "anonymous";
-    td_node_api.napi_get_named_property(env, value, "name", &detail);
+    if (names > 0) td_node_api.napi_get_named_property(env, value, "name", &detail);
   } else if (type == napi_object) {
     before = "Object ";
     to_json(env, value, &detail);
@@ -122,7 +123,7 @@ static void throw_string_expected(TdCall *call, napi_value value, const char *fi
     engine_ReportText text;
     // An object without a JSON text is described by what it became instead.
     if (td_node_api.napi_get_value_string_utf8(env, detail, NULL, 0, &length) != napi_ok) {
-      throw_string_expected(call, detail, field);
+      throw_string_expected(call, detail, field, names - 1);
       return;
     }
     if (!copy_text(call, detail, length, &text)) return;
@@ -162,7 +163,7 @@ bool td_text(TdCall *call, napi_value value, const char *field, engine_ReportTex
   size_t length;
   if (td_node_api.napi_get_value_string_utf8(call->env, value, NULL, 0, &length) == napi_ok)
     return copy_text(call, value, length, out);
-  throw_string_expected(call, value, field);
+  throw_string_expected(call, value, field, 4);
   return false;
 }
 

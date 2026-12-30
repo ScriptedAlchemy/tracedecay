@@ -176,7 +176,12 @@ test('a value of the wrong type is described the way it was before', async t => 
   const account = (root, others = [], sources = []) => () =>
     engine.account('callers', 1, [file], root, others, 'a.rs', 'b', undefined, sources);
   const text = shown => 'Failed to convert JavaScript value `' + shown + '` into rust type `String`';
+  const named = name => Object.defineProperty(() => {}, 'name', { value: name, configurable: true });
+  // Following such a name without end would overflow the stack and end the process.
+  const itself = named();
+  Object.defineProperty(itself, 'name', { value: itself });
   for (const [value, shown] of [
+    [named(named('inner')), 'function inner(..) '], [named({ a: 1 }), 'Object {"a":1}'], [itself, 'function (..) '],
     [undefined, 'Undefined'], [true, 'Boolean true '], [-1, 'Number -1 '], [3n, 'BigInt 3 '], [Symbol('s'), 'Symbol'],
     [{ deep: ['x'.repeat(300)] }, 'Object {"deep":["' + 'x'.repeat(300) + '"]}'], [new String('boxed'), 'Object "boxed"'],
     [function named() {}, 'function named(..) '], [(() => () => 1)(), 'function anonymous(..) '],
