@@ -1,0 +1,123 @@
+namespace engine
+
+priv fn site_import_role(source: [u8], node: TSNode, parent: TSNode, statement: TSNode,
+                         name: str, group: u64, original: u64, mut aliases: Map<str, u64>) -> SiteRole
+needs { SyntaxWalkTree } {
+    let below = node
+    let above = parent
+    while above.id != 0 && above.id != statement.id {
+        let kind = complexity_child_kind(above)
+        if (kind == "scoped_identifier" || kind == "scoped_use_list") && site_field(above, "path", below) {
+            return site_role(10)
+        }
+        below = above
+        above = cpp_parent(above)
+    }
+
+    let alias = cpp_field(parent, "alias")
+    let renamed = alias
+    if alias.id == 0 || alias.id == node.id || recovery_kind(parent, "use_as_clause") {
+        // In use a::name as other, only the last name in the path acquires the alias.
+        let clause = parent
+        while clause.id != 0 && !recovery_kind(clause, "use_as_clause") {
+            clause = cpp_parent(clause)
+        }
+        let path = cpp_field(clause, "path")
+        renamed = if path.id != 0 && cpp_end(path) == cpp_end(node) {
+            cpp_field(clause, "alias")
+        } else { site_empty() }
+    }
+    let exported = recovery_kind(statement, "export_clause")
+    if renamed.id != 0 && renamed.id != node.id {
+        let spelling = cpp_text(source, renamed)
+        if spelling != name {
+            if exported || (recovery_kind(statement, "use_declaration") &&
+                            site_has(statement, "visibility_modifier")) {
+                return site_role(11)
+            }
+            if original == 0 { aliases.insert(move spelling, group) }
+        }
+        return site_role(7)
+    }
+    if exported {
+        if alias.id == node.id { return site_role(11) }
+        if cpp_field(cpp_parent(statement), "source").id != 0 { return site_role(7) }
+        if original != 0 { return site_role(11) }
+        return site_role(4)
+    }
+    site_role(7)
+}
+
+priv fn site_member_role(node: TSNode, parent: TSNode, kind: str) -> Option<SiteRole>
+needs { SyntaxWalkTree } {
+    if kind == "member_expression" || kind == "field_expression" || kind == "nested_identifier" {
+        let object = cpp_field(parent, "object")
+        let value = cpp_field(parent, "value")
+        if object.id != node.id && value.id != node.id {
+            let root = if object.id != 0 { object } else { value }
+            return .Some(site_member(root))
+        }
+    }
+    if kind == "token_tree" {
+        let before = cpp_prev(node)
+        if recovery_kind(before, ".") { return .Some(site_member(cpp_prev(before))) }
+        if recovery_kind(cpp_next(node), ":") { return .Some(site_member(site_empty())) }
+        return .None
+    }
+    match complexity_child_kind(node) {
+        "property_identifier" | "private_property_identifier" | "field_identifier" => .Some(site_member(site_empty())),
+        _ => .None,
+    }
+}
+
+priv fn site_classify(source: [u8], node: TSNode, name: str, group: u64, original: u64,
+                      mut aliases: Map<str, u64>) -> SiteRole needs { SyntaxWalkTree } {
+    let parent = cpp_parent(node)
+    if parent.id == 0 { return site_role(6) }
+    let kind = complexity_child_kind(parent)
+    let declares = site_declares(kind) && site_field(parent, "name", node)
+    let lifetime = false
+    let type_query = false
+    let top = true
+    let nearest_export = site_empty()
+    let depth = 1u64
+    let above = parent
+    while above.id != 0 {
+        let ancestor = complexity_child_kind(above)
+        match ancestor {
+            "import_statement" | "export_clause" | "use_declaration" | "import_from_statement" |
+            "import_declaration" | "import_spec" => {
+                return site_import_role(source, node, parent, above, name, group, original, mut aliases)
+            },
+            "lifetime" => { lifetime = true },
+            "type_query" => { type_query = true },
+            "export_statement" => {
+                if depth <= 3 && nearest_export.id == 0 { nearest_export = above }
+            },
+            _ => {},
+        }
+        if declares && top && depth > 1 && site_holds(ancestor) { top = false }
+        depth += 1
+        above = cpp_parent(above)
+    }
+
+    if kind == "jsx_closing_element" { return site_role(3) }
+    if kind == "export_statement" {
+        let role = site_role(1)
+        role.default_export = true
+        return role
+    }
+    if lifetime { return site_role(2) }
+    if declares {
+        let role = site_role(1)
+        role.default_export = nearest_export.id != 0 && site_has(nearest_export, "default")
+        role.top = top
+        return role
+    }
+    if site_member_role(node, parent, kind) is .Some(member) { return member }
+    if recovery_kind(node, "type_identifier") || type_query ||
+       (kind == "scoped_identifier" && site_field(parent, "path", node)) {
+        return site_role(5)
+    }
+    site_role(6)
+}

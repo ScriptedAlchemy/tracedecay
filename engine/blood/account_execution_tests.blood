@@ -89,31 +89,3 @@ test "malformed spelling offsets refuse the whole run" {
     }
     assert !ran
 }
-
-test "syntax rows fill in contiguous batches and stop at the first refusal" {
-    for total in [0u64, 1u64, 1024u64, 1025u64, 2049u64] {
-        let batches = (total + 1023) / 1024
-        // Zero never stops. Otherwise this check or fill is the one that fails.
-        for cancel in 0u64..4 {
-            for refuse in 0u64..4 {
-                let checks = 0u64
-                let fills = 0u64
-                let next = 0u64
-                let contiguous = true
-                let filled = fill_batches(total,
-                    { => checks += 1; if checks == cancel { 0 } else { 1 } },
-                    { start, end =>
-                        fills += 1
-                        if start != next || end <= start || end - start > 1024 || end > total { contiguous = false }
-                        next = end
-                        if fills == refuse { 0 } else { 1 }
-                    })
-                let cancelled = cancel != 0 && cancel <= batches && (refuse == 0 || cancel <= refuse)
-                let denied = refuse != 0 && refuse <= batches && !cancelled
-                assert contiguous && filled == (!cancelled && !denied)
-                assert fills == if cancelled { cancel - 1 } else if denied { refuse } else { batches }
-                assert !filled || next == total
-            }
-        }
-    }
-}

@@ -1,0 +1,112 @@
+namespace engine
+
+priv fn site_declares(kind: str) -> bool {
+    kind.contains("declaration") || kind.contains("definition") || kind.contains("_item") ||
+    kind.contains("declarator") || kind.contains("signature") || kind.contains("variant") ||
+    kind == "class" || kind == "function" || kind == "function_expression" || kind == "type_parameter"
+}
+
+priv fn site_function(kind: str) -> bool {
+    kind.contains("function") || kind.contains("method") || kind.ends_with("_signature") ||
+    kind == "closure_expression" || kind == "constructor_type"
+}
+
+priv fn site_block(kind: str) -> bool {
+    match kind {
+        "statement_block" | "block" | "switch_body" | "class_static_block" | "for_statement" => true,
+        _ => false,
+    }
+}
+
+priv fn site_holds(kind: str) -> bool {
+    site_function(kind) || site_block(kind) || kind.contains("class") || kind.contains("module") ||
+    kind.contains("namespace") || match kind {
+        "impl_item" | "trait_item" | "mod_item" | "declaration_list" | "ambient_declaration" => true,
+        _ => false,
+    }
+}
+
+priv fn site_binding_span(node: TSNode) -> ModuleSpan needs { SyntaxWalkTree } {
+    ModuleSpan { start: cpp_start(node), end: cpp_end(node) }
+}
+
+priv fn site_nearest(binder: TSNode, accepts: str -> bool) -> Option<ModuleSpan>
+needs { SyntaxWalkTree } {
+    let above = cpp_parent(binder)
+    while above.id != 0 {
+        if accepts(complexity_child_kind(above)) { return .Some(site_binding_span(above)) }
+        above = cpp_parent(above)
+    }
+    .None
+}
+
+priv fn site_bound(binder: TSNode, kind: str, below: TSNode, object_pattern: bool) -> SiteBinding
+needs { SyntaxWalkTree } {
+    let field = match kind {
+        "let_declaration" | "let_condition" | "for_expression" | "required_parameter" |
+        "optional_parameter" | "parameter" => "pattern",
+        "for_in_statement" => "left",
+        "catch_clause" | "arrow_function" => "parameter",
+        "formal_parameters" | "closure_parameters" => "",
+        _ if site_declares(kind) => "name",
+        _ => return SiteBinding { scope: .None, member: .None },
+    }
+    if !field.is_empty() && !site_field(binder, field, below) {
+        return SiteBinding { scope: .None, member: .None }
+    }
+    let member: Option<SiteRole> = .None
+    let scope: Option<ModuleSpan> = match kind {
+        "let_declaration" => {
+            if site_nearest(binder, { k => site_block(k) }) is .Some(block) {
+                .Some(ModuleSpan { start: cpp_end(binder), end: block.end })
+            } else { .None }
+        },
+        "let_condition" =>
+            site_nearest(binder, { k =>
+                k == "if_expression" || k == "while_expression" || k == "match_arm" || k == "block"
+            }),
+        "for_expression" => .Some(site_binding_span(binder)),
+        "for_in_statement" => .Some(site_binding_span(binder)),
+        "catch_clause" | "arrow_function" => .Some(site_binding_span(binder)),
+        "required_parameter" | "optional_parameter" | "parameter" =>
+            site_nearest(binder, { k => site_function(k) }),
+        "formal_parameters" | "closure_parameters" => site_nearest(binder, { k => site_function(k) }),
+        _ if field == "name" &&
+             !kind.contains("method") && !kind.contains("field") && !kind.contains("property") => {
+            if object_pattern && kind == "variable_declarator" {
+                let value = cpp_field(binder, "value")
+                if value.id != 0 { member = .Some(site_member(value)) }
+            }
+            site_nearest(binder, { k => site_block(k) })
+        },
+        _ => .None,
+    }
+    SiteBinding { scope, member }
+}
+
+priv fn site_binding(node: TSNode) -> SiteBinding needs { SyntaxWalkTree } {
+    let below = node
+    let object_pattern = false
+    loop {
+        let parent = cpp_parent(below)
+        if parent.id == 0 { break }
+        let kind = complexity_child_kind(parent)
+        let through = match kind {
+            "object_pattern" => {
+                object_pattern = true
+                true
+            },
+            "array_pattern" | "rest_pattern" | "tuple_pattern" | "ref_pattern" | "mut_pattern" |
+            "reference_pattern" | "slice_pattern" | "captured_pattern" => true,
+            "pair_pattern" => site_field(parent, "value", below),
+            "object_assignment_pattern" | "assignment_pattern" => site_field(parent, "left", below),
+            "tuple_struct_pattern" | "struct_pattern" => !site_field(parent, "type", below),
+            "field_pattern" => site_field(parent, "pattern", below) ||
+                               complexity_child_kind(below).starts_with("shorthand"),
+            _ => return site_bound(parent, kind, below, object_pattern),
+        }
+        if !through { break }
+        below = parent
+    }
+    SiteBinding { scope: .None, member: .None }
+}

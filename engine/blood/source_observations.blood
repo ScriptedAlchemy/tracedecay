@@ -11,6 +11,10 @@ pub struct SourceSite {
     role: u8
     default_export: bool
     top: bool
+    spelling_start: u64
+    spelling_end: u64
+    root_start: u64
+    root_end: u64
 }
 
 @repr(C) @derive(Copy)

@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 
 use napi::Result;
 use napi_derive::napi;
-use tracedecay_code_index::name_sites::{NameRole, NameSite, NameSites, name_sites};
+use tracedecay_code_index::name_sites::{ModuleSpan, NameSites, SourceSite, name_sites};
 use tracedecay_code_index::{ParserRegistry, is_test_framework_callback};
 use tracedecay_domain::RelationEdgeKindV1;
 
@@ -65,23 +65,6 @@ struct OpenSite {
     name: usize,
     line: u32,
     form: u8,
-}
-
-#[repr(C)]
-struct SourceSite {
-    start: usize,
-    end: usize,
-    group: usize,
-    original: usize,
-    role: u8,
-    default_export: bool,
-    top: bool,
-}
-
-#[repr(C)]
-struct ModuleSpan {
-    start: usize,
-    end: usize,
 }
 
 #[repr(C)]
@@ -149,7 +132,9 @@ unsafe extern "C" {
         count: usize,
         names: *const AccountName,
         name_count: usize,
+        sites: *const SourceSite,
         site_count: usize,
+        modules: *const ModuleSpan,
         module_count: usize,
         mode: *const SourceMode,
         edges: *const std::ffi::c_void,
@@ -157,8 +142,6 @@ unsafe extern "C" {
         imports: *const std::ffi::c_void,
         import_count: usize,
         context: usize,
-        fill_sites: usize,
-        fill_modules: usize,
         same: usize,
         finish: usize,
         control: usize,
@@ -186,7 +169,8 @@ struct AccountInput {
 struct LocalNames<'a> {
     accountant: &'a Accountant<'a>,
     path: &'a str,
-    reading: &'a Reading<'a>,
+    text: &'a str,
+    sites: &'a [SourceSite],
     places: &'a mut Vec<OpenPlace>,
     omitted: u32,
     error: Option<napi::Error>,
@@ -242,7 +226,7 @@ unsafe extern "C" fn same_name(
     slot: usize,
     broken: bool,
 ) -> u32 {
-    // SAFETY: the current observation batch borrows the sealed imports and parsed sites.
+    // SAFETY: the visit borrows the sealed imports, text and parsed sites until return.
     let names = unsafe { &*(context as *const LocalNames<'_>) };
     let Some(row) = binding
         .checked_sub(1)
@@ -253,87 +237,19 @@ unsafe extern "C" fn same_name(
     let local = if broken {
         names.accountant.wanted.get(name).copied()
     } else {
-        slot.checked_sub(1)
-            .and_then(|id| names.reading.sites.as_ref()?.sites.get(id))
-            .map(|site| site.name.as_str())
+        let Some(site) = slot.checked_sub(1).and_then(|id| names.sites.get(id)) else {
+            return 0;
+        };
+        if site.group > 0 {
+            names.accountant.wanted.get(site.group - 1).copied()
+        } else {
+            names.text.get(site.spelling_start..site.spelling_end)
+        }
     };
     match local {
         None => 0,
         Some(word) if row.local_name.as_deref() == Some(word) => 1,
         Some(_) => 2,
-    }
-}
-
-// SAFETY: `out` must be an initialized, exclusively lent batch of `len` rows.
-unsafe fn fill<S, T>(
-    parsed: Option<&[S]>,
-    offset: usize,
-    out: *mut T,
-    len: usize,
-    row: impl Fn(&S) -> T,
-) -> u32 {
-    let Some(parsed) = parsed.and_then(|rows| rows.get(offset..)?.get(..len)) else {
-        return 0;
-    };
-    let out = unsafe { slice::from_raw_parts_mut(out, len) };
-    for (slot, source) in out.iter_mut().zip(parsed) {
-        *slot = row(source);
-    }
-    1
-}
-
-unsafe extern "C" fn fill_sites(
-    context: usize,
-    offset: usize,
-    out: *mut SourceSite,
-    len: usize,
-) -> u32 {
-    // SAFETY: Blood lends the batch and the visit's parsed file until return.
-    let names = unsafe { &*(context as *const LocalNames<'_>) };
-    let parsed = names.reading.sites.as_ref().map(|s| s.sites.as_slice());
-    let site_row = |site: &NameSite| {
-        let (role, default_export, top) = match &site.role {
-            NameRole::Declaration { default, top } => (1, *default, *top),
-            NameRole::Local => (2, false, false),
-            NameRole::Closing => (3, false, false),
-            NameRole::Export => (4, false, false),
-            NameRole::Type => (5, false, false),
-            NameRole::Value => (6, false, false),
-            NameRole::Import => (7, false, false),
-            NameRole::Member { .. } => (8, false, false),
-            NameRole::Path => (10, false, false),
-            NameRole::Renamed => (11, false, false),
-        };
-        SourceSite {
-            start: site.span.start,
-            end: site.span.end,
-            group: names.accountant.group(&site.name),
-            original: site
-                .original
-                .as_deref()
-                .map_or(0, |word| names.accountant.group(word)),
-            role,
-            default_export,
-            top,
-        }
-    };
-    unsafe { fill(parsed, offset, out, len, site_row) }
-}
-
-unsafe extern "C" fn fill_modules(
-    context: usize,
-    offset: usize,
-    out: *mut ModuleSpan,
-    len: usize,
-) -> u32 {
-    // SAFETY: same lifetimes as fill_sites.
-    let names = unsafe { &*(context as *const LocalNames<'_>) };
-    let parsed = names.reading.sites.as_ref().map(|s| s.modules.as_slice());
-    unsafe {
-        fill(parsed, offset, out, len, |span| ModuleSpan {
-            start: span.start,
-            end: span.end,
-        })
     }
 }
 
@@ -547,7 +463,22 @@ fn read_window<'a>(
                 if scan != 1 {
                     let sites = match scan {
                         2 => None,
-                        3 => name_sites(input.parsers, path, &text, &names.wanted),
+                        3 => {
+                            let mut checkpoint = Ok(());
+                            let sites = name_sites(
+                                input.parsers,
+                                path,
+                                &text,
+                                &names.words,
+                                &names.ends,
+                                &mut || {
+                                    checkpoint = control.checkpoint();
+                                    checkpoint.is_ok()
+                                },
+                            );
+                            checkpoint?;
+                            sites.map_err(native_error)?
+                        }
                         _ => return Err(native_error("invalid source scan")),
                     };
                     let broken = sites.as_ref().is_some_and(|sites| sites.broken);
@@ -776,16 +707,22 @@ unsafe extern "C" fn visit_file(
                     parsed: reading.sites.is_some(),
                     open_import: reading.sites.as_ref().is_some_and(|s| s.open_import),
                 };
+                let (sites, modules) = reading
+                    .sites
+                    .as_ref()
+                    .map(|s| (s.sites.as_slice(), s.modules.as_slice()))
+                    .unwrap_or_default();
                 let mut out = LocalNames {
                     accountant,
                     path,
-                    reading,
+                    text: &reading.text,
+                    sites,
                     places: &mut ctx.account.places,
                     omitted: 0,
                     error: None,
                 };
-                // SAFETY: names, edges and imports are passed back unchanged while
-                // the Blood query still owns them. No borrowed slices escape.
+                // SAFETY: the joined window owns the syntax rows and Blood owns
+                // the names, edges and imports for this synchronous visit.
                 let ok = blood::checked(unsafe {
                     td_account_visit(
                         reading.text.as_ptr(),
@@ -798,16 +735,16 @@ unsafe extern "C" fn visit_file(
                         accountant.ends.len(),
                         names,
                         name_count,
-                        reading.sites.as_ref().map_or(0, |s| s.sites.len()),
-                        reading.sites.as_ref().map_or(0, |s| s.modules.len()),
+                        sites.as_ptr(),
+                        sites.len(),
+                        modules.as_ptr(),
+                        modules.len(),
                         &mode,
                         edges,
                         edge_count,
                         imports,
                         import_count,
                         std::ptr::from_mut(&mut out) as usize,
-                        fill_sites as *const () as usize,
-                        fill_modules as *const () as usize,
                         same_name as *const () as usize,
                         finish_places as *const () as usize,
                         std::ptr::from_ref(ctx.control) as usize,
@@ -829,10 +766,6 @@ unsafe extern "C" fn visit_file(
 }
 
 impl Accountant<'_> {
-    fn group(&self, word: &str) -> usize {
-        self.wanted.binary_search(&word).map_or(0, |id| id + 1)
-    }
-
     fn evidence_rows<'b>(
         index: &'b GenerationIndex,
         prepared: &'b Roster,
