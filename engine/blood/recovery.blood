@@ -58,3 +58,41 @@ needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
     defer close_walk(move before)
     unchanged_damaged_suffix(before.cursor, after.cursor, last_edit)
 }
+
+// What the parse of this file lost, or none. `facts` are the ordered facts of
+// the same tree before any budget cuts them, and empty when it had none.
+priv fn incomplete_reason(language: str, parsed: ParsedFile, facts: FileFacts) -> Option<str>
+needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
+    lost_source(language, parsed.tree, parsed.cut, recovery_callables(facts))
+}
+
+priv fn lost_source(language: str, tree: SyntaxTree, cut: ParseCut, move callables: Vec<RecoveryCallable>) -> Option<str>
+needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
+    let damaged = cpp_damaged(TreeSitter.root(tree.address))
+    if !damaged && cut == .None { return .None }
+    let walk = open_walk(tree)
+    defer close_walk(move walk)
+    incomplete_text(language, damaged, cut, recovery_sites(walk.cursor), move callables)
+}
+
+// The same line for a host that still holds the facts of the tree. It lends the
+// spans of the callables. Returns 1 with the length of the line, 2 when nothing
+// was lost and 0 for a line that does not fit.
+@export("td_incomplete_reason")
+pub fn td_incomplete_reason(language: [u8], tree: u64, cut: u64, callables: [RecoveryCallable],
+                            mut line: [u8], mut length: u64) -> u32 {
+    let name = std.text.from_utf8_slice(language) ?? ""
+    let lost = if cut == 1 { ParseCut.Nested } else if cut == 2 { ParseCut.Hidden } else { ParseCut.None }
+    provide { std.Unsafe } {
+        provide { TreeSitter, SyntaxWalkTree } {
+            let lent = SyntaxTree { address: tree }
+            let reason = lost_source(name, lent, lost, callables.to_vec())
+            let _ = give_tree(move lent)
+            let .Some(text) = reason else { return 2 }
+            if text.len() > line.len() { return 0 }
+            for i in 0..text.len() { line[i] = text.byte(i) }
+            length = text.len()
+            1
+        }
+    }
+}

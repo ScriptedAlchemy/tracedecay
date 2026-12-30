@@ -279,24 +279,21 @@ impl Store {
         control: &Control,
     ) -> Result<(Self, Census)> {
         let snapshot = &sealed.snapshot().files;
-        if snapshot.len() != prepared.len() {
+        let listed = prepared.files()?;
+        if snapshot.len() != listed.len() {
             return Err(native_error(
                 "sealed file count differs from the prepared roster",
             ));
         }
         let limited = current.is_none();
         let symbols = &sealed.symbols().symbols;
-        let mut files = snapshot.iter().zip(prepared.rows()).map(|(row, view)| {
+        let mut files = snapshot.iter().zip(&listed).map(|(row, view)| {
             let present = row.disposition == SnapshotFileDispositionV1::Present;
             SealedFile {
                 path: row.logical_path.as_str().into(),
                 occurrence: row.file_occurrence_id.as_str().into(),
                 language: row.language.as_ref().map(|name| name.as_str()).into(),
-                source: view
-                    .captured
-                    .as_ref()
-                    .map(|captured| &captured.source_bytes[..])
-                    .into(),
+                source: present.then_some(view.source).into(),
                 rank: view.rank,
                 matches: view.file == *row,
                 present,

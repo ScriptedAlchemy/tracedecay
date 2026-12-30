@@ -1,0 +1,34 @@
+namespace engine
+
+// The registry of every language that the engine links, which is what the
+// addon ships.
+priv fn shipped_catalog() -> Option<LanguageCatalog> {
+    let ordinals = Vec.new<u32>()
+    let next = 1u32
+    while parser_language(next).is_some() {
+        ordinals.push(next)
+        next += 1
+    }
+    language_catalog(ordinals)
+}
+
+priv fn catalog_tape(catalog: LanguageCatalog) -> Tape {
+    let tape = new_tape()
+    let languages = new_list()
+    for row in catalog.languages {
+        let extensions = new_list()
+        for extension in row.extensions { put_cell(mut extensions, word_cell(mut tape, extension)) }
+        let name = word_cell(mut tape, row.language)
+        put_record(mut languages, SHAPE_LANGUAGE, [name, list_cell(mut tape, move extensions)])
+    }
+    let revision = word_cell(mut tape, catalog.revision)
+    push_record(mut tape.root, SHAPE_CATALOG, [revision, list_cell(mut tape, move languages)])
+    tape
+}
+
+@export("td_catalog")
+pub fn td_catalog(mut answer: u64) -> bool {
+    let .Some(catalog) = shipped_catalog() else { return false }
+    answer = publish_tape(catalog_tape(catalog))
+    answer != 0
+}

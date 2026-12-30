@@ -4,39 +4,14 @@ mod budget;
 
 use budget::{fit_file_budget, parse_outcome};
 
-use tracedecay_code_extraction::{ExtractionArtifactV1, TypeScriptExtractor};
-use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1, LanguageId, SourceSpan};
+use tracedecay_code_extraction::ExtractionArtifactV1;
+use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1, LanguageId};
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use super::{
     languages::canonical_language_id,
     production::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint},
 };
-
-/// Binding spans identify individual imported names. File relationships also
-/// need the whole statement, including multiline clauses and the terminator.
-/// Keep these presentation spans separate from the sealed binding authority.
-pub fn import_statements(source: &str, extension: &str) -> Result<Vec<SourceSpan>, String> {
-    let tree = if extension.eq_ignore_ascii_case("py") {
-        tracedecay_code_extraction::ts_provider::parse_extractor_source("python", "Python", source)?
-    } else {
-        TypeScriptExtractor::parse_source(source, extension)?
-    };
-    let root = tree.root_node();
-    let mut cursor = root.walk();
-    Ok(root
-        .named_children(&mut cursor)
-        .filter(|node| {
-            matches!(node.kind(), "import_statement" | "import_from_statement") && !node.has_error()
-        })
-        .map(|node| SourceSpan {
-            start_byte: node.start_byte() as u64,
-            end_byte: node.end_byte() as u64,
-        })
-        .collect())
-}
-
-pub use tracedecay_code_extraction::syntax::{SyntaxFailure, read_syntax};
 
 /// Parse outcome; bounded traversal or extraction caps propagate as partial.
 /// Extraction never invents successful structure.

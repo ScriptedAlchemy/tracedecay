@@ -1,9 +1,12 @@
 //! Declaration names for discovery. Blood decides how many fit the budget.
 use tracedecay_code_index::production::discover_declarations;
 
-use super::{MAX_SOURCE_BYTES, OVERSIZED, SourceFile};
+use super::Inputs;
 use crate::tape::{Answer, Rows, Shape, Tape, flag, record};
 use crate::{Control, Result, blood, native_error, production_error};
+
+/// Room for the names of one call, as Blood charges them.
+const MAX_NAME_BYTES: u64 = 8 * 1024 * 1024;
 
 unsafe extern "C" {
     fn td_name_prefix(
@@ -15,22 +18,22 @@ unsafe extern "C" {
     ) -> usize;
 }
 
-pub(crate) fn discover(files: Vec<SourceFile>, control: &Control) -> Result<Answer> {
+pub(crate) fn discover(inputs: Inputs, control: &Control) -> Result<Answer> {
+    let files = inputs.rows()?;
     let readable = files
         .iter()
-        .filter(|file| file.kind != OVERSIZED)
+        .filter(|file| !file.oversized)
         .map(|file| Ok((file.path.text()?, file.text.text()?)))
         .collect::<Result<Vec<_>>>()?;
     let mut parsed = discover_declarations(&readable, control)
         .map_err(production_error)?
         .into_iter();
-    let mut remaining = MAX_SOURCE_BYTES as u64;
+    let mut remaining = MAX_NAME_BYTES;
     let mut tape = Tape::default();
     let mut rows = Rows::default();
     for file in &files {
         control.checkpoint()?;
-        let oversized = file.kind == OVERSIZED;
-        let found = if oversized {
+        let found = if file.oversized {
             None
         } else {
             parsed
@@ -41,7 +44,7 @@ pub(crate) fn discover(files: Vec<SourceFile>, control: &Control) -> Result<Answ
         let Some(found) = found else {
             let names = tape.texts::<&str>(&[]);
             let language = tape.optional(None);
-            let cells = [path, names, flag(oversized), language];
+            let cells = [path, names, flag(file.oversized), language];
             rows.push(&record(Shape::Discovery, &cells));
             continue;
         };

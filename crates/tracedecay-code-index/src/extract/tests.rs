@@ -194,21 +194,40 @@ fn an_unfinished_parse_states_its_reason_and_extent() {
 
 #[test]
 fn a_stop_during_a_parse_is_an_interruption_and_not_evidence() {
-    struct StopAt(AtomicUsize);
+    unsafe extern "C" {
+        fn td_telemetry_now() -> u64;
+    }
 
-    impl CodeIndexExecutionControlV1 for StopAt {
+    /// A job that runs out of time while the parser works. Its control cell is
+    /// one millisecond short of the 30 seconds that Blood allows.
+    struct Expiring {
+        checks: AtomicUsize,
+        cell: [u64; 2],
+    }
+
+    impl CodeIndexExecutionControlV1 for Expiring {
         fn is_cancelled(&self) -> bool {
             false
         }
 
         fn is_deadline_exceeded(&self) -> bool {
-            self.0.fetch_add(1, Ordering::Relaxed) >= 2
+            self.checks.fetch_add(1, Ordering::Relaxed) >= 1
+        }
+
+        fn job(&self) -> usize {
+            self.cell.as_ptr() as usize
         }
     }
 
     let source = "pub fn ok() { call(); }\n".repeat(20_000);
+    // SAFETY: the call only reads the clock.
+    let started = unsafe { td_telemetry_now() } - 29_999_000_000;
+    let job = Expiring {
+        checks: AtomicUsize::new(0),
+        cell: [0, started],
+    };
     assert!(matches!(
-        parse(&source, &StopAt(AtomicUsize::new(0))),
+        parse(&source, &job),
         Err(CodeIndexProductionErrorV1::Interrupted(
             CodeIndexInterruptionV1::DeadlineExceeded
         ))

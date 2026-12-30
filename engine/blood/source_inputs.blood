@@ -1,0 +1,188 @@
+namespace engine
+
+// The files one call supplies, in the byte order of their paths. The host hands
+// over one JavaScript value at a time, and each is judged before the next is
+// read. A refused row therefore costs no more than its path.
+priv const SOURCE_FILES: u64 = 512
+priv const SOURCE_BYTES: u64 = 1024 * 1024
+priv const ROSTER_BYTES: u64 = 8 * 1024 * 1024
+priv const SOURCE_PATH_BYTES: u64 = 4096
+priv const SOURCE_DIGEST_BYTES: u64 = 71
+
+// An oversized file is listed without its bytes. A retained one brings the
+// digest of a text that the previous generation captured.
+@derive(Copy, Eq)
+priv enum SourceKind { Fresh, Oversized, Retained }
+
+priv struct SourceInput {
+    path: Vec<u8>
+    text: Vec<u8>
+    kind: SourceKind
+    rank: Option<u32>
+}
+
+priv struct SourceInputs {
+    files: Vec<SourceInput>
+    // What new sources may still bring. Capture counts retained ones too.
+    remaining: u64
+    // The row whose other values the host is reading.
+    row: u64
+}
+
+// `Unread` is a value that the host could not read. It knows why.
+@derive(Copy, Eq)
+priv enum SourceRefusal {
+    Unread
+    TooManyFiles
+    LongText
+    Path { rule: TextRule }
+    AbsolutePath
+    DuplicatePath
+    Digest { rule: TextRule }
+    OverBudget
+}
+
+priv fn source_refusal_text(refusal: SourceRefusal) -> str {
+    match refusal {
+        .Unread => "",
+        .TooManyFiles => "source roster exceeds 512 files",
+        .LongText => "string exceeds its UTF-8 byte limit",
+        .Path { rule } => rule_refusal("snapshot logical path", rule) ?? "",
+        .AbsolutePath => "logical paths must be repository-relative",
+        .DuplicatePath => "source roster contains a duplicate path",
+        .Digest { rule } => rule_refusal("ContentDigest", rule) ?? "",
+        .OverBudget => "source exceeds the 8 MiB roster limit",
+    }
+}
+
+priv fn open_inputs(fresh: u64, retained: u64) -> SourceInputs fails { SourceRefusal } {
+    if fresh > SOURCE_FILES || retained > SOURCE_FILES - fresh { fail .TooManyFiles }
+    SourceInputs { files: [], remaining: ROSTER_BYTES, row: 0 }
+}
+
+// `fill` writes the text and one terminating byte, or answers false.
+priv fn read_input(length: u64, limit: u64, fill: (mut [u8]) -> bool) -> Vec<u8> fails { SourceRefusal } {
+    if length > limit { fail .LongText }
+    let text = Vec.filled(length + 1, 0u8)
+    if !fill(mut text) { fail .Unread }
+    text.truncate(length)
+    text
+}
+
+priv fn drive_path(path: [u8]) -> bool {
+    path.len() > 1 && path[1] == ':' && std.text.is_ascii_lower(std.text.ascii_lower(path[0]))
+}
+
+priv fn list_input(mut inputs: SourceInputs, move path: Vec<u8>) fails { SourceRefusal } {
+    let rule = path_rule(path)
+    if rule != .Canonical { fail .Path { rule } }
+    if drive_path(path) { fail .AbsolutePath }
+    let row = std.slice.partition_point(inputs.files, { file => std.slice.cmp(file.path, path) == .Less })
+    if row < inputs.files.len() && inputs.files[row].path == path { fail .DuplicatePath }
+    let file = SourceInput { path: move path, text: [], kind: .Fresh, rank: .None }
+    inputs.files.insert(row, move file) catch { NotFound => fail .Unread }
+    inputs.row = row
+}
+
+// Decide from its length alone whether a new source is read. An oversized one
+// leaves the budget alone.
+priv fn charge_input(mut inputs: SourceInputs, length: u64) -> bool fails { SourceRefusal } {
+    if length > SOURCE_BYTES {
+        inputs.files[inputs.row].kind = .Oversized
+        return false
+    }
+    if length > inputs.remaining { fail .OverBudget }
+    inputs.remaining -= length
+    true
+}
+
+priv fn retain_input(mut inputs: SourceInputs, move digest: Vec<u8>) fails { SourceRefusal } {
+    let rule = digest_rule(digest)
+    if rule != .Canonical { fail .Digest { rule } }
+    let row = inputs.row
+    inputs.files[row].text = move digest
+    inputs.files[row].kind = .Retained
+}
+
+priv fn supply_path(mut inputs: SourceInputs, length: u64, fill: (mut [u8]) -> bool) fails { SourceRefusal } {
+    list_input(mut inputs, read_input(length, SOURCE_PATH_BYTES, fill)?)?
+}
+
+priv fn supply_source(mut inputs: SourceInputs, length: u64, fill: (mut [u8]) -> bool) fails { SourceRefusal } {
+    if charge_input(mut inputs, length)? { inputs.files[inputs.row].text = read_input(length, SOURCE_BYTES, fill)? }
+}
+
+priv fn supply_digest(mut inputs: SourceInputs, length: u64, fill: (mut [u8]) -> bool) fails { SourceRefusal } {
+    retain_input(mut inputs, read_input(length, SOURCE_DIGEST_BYTES, fill)?)?
+}
+
+extern service InputHost {
+    @indirect priv fn fill(callback: u64, context: u64, mut text: [u8]) -> bool;
+    @indirect priv fn refuse(callback: u64, context: u64, reason: [u8]);
+}
+
+// Whether the host may read the next value. It keeps the text of a refusal.
+priv fn accept_input(step: Result<(), SourceRefusal>, context: u64, refuse: u64) -> bool needs { InputHost } {
+    let .Err(refusal) = step else { return true }
+    if refusal != .Unread { InputHost.refuse(refuse, context, source_refusal_text(refusal)) }
+    false
+}
+
+// A true answer without a handle means that the box could not be allocated.
+@export("td_open_inputs")
+pub fn td_open_inputs(fresh: u64, retained: u64, context: u64, refuse: u64, mut inputs: u64) -> bool {
+    inputs = 0
+    provide { std.Unsafe } {
+        provide { InputHost } {
+            let opened = open_inputs(fresh, retained) catch {
+                refusal => return accept_input(.Err(refusal), context, refuse),
+            }
+            if std.hot.try_box_new_shared<SourceInputs>(move opened) is .Ok(handle) { inputs = handle }
+            true
+        }
+    }
+}
+
+@export("td_input_path")
+pub fn td_input_path(inputs: u64, length: u64, context: u64, fill: u64, refuse: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { InputHost } {
+            accept_input(std.hot.with_box_mut<SourceInputs, Result<(), SourceRefusal>>(inputs, { mut held =>
+                try supply_path(mut held, length, { mut text => InputHost.fill(fill, context, mut text) })
+            }), context, refuse)
+        }
+    }
+}
+
+@export("td_input_source")
+pub fn td_input_source(inputs: u64, length: u64, context: u64, fill: u64, refuse: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { InputHost } {
+            accept_input(std.hot.with_box_mut<SourceInputs, Result<(), SourceRefusal>>(inputs, { mut held =>
+                try supply_source(mut held, length, { mut text => InputHost.fill(fill, context, mut text) })
+            }), context, refuse)
+        }
+    }
+}
+
+@export("td_input_digest")
+pub fn td_input_digest(inputs: u64, length: u64, context: u64, fill: u64, refuse: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { InputHost } {
+            accept_input(std.hot.with_box_mut<SourceInputs, Result<(), SourceRefusal>>(inputs, { mut held =>
+                try supply_digest(mut held, length, { mut text => InputHost.fill(fill, context, mut text) })
+            }), context, refuse)
+        }
+    }
+}
+
+@export("td_input_rank")
+pub fn td_input_rank(inputs: u64, rank: u32) {
+    std.hot.with_box_mut<SourceInputs, ()>(inputs, { mut held => held.files[held.row].rank = .Some(rank) })
+}
+
+// Capture takes the box out, and then this finds nothing to release.
+@export("td_release_inputs")
+pub fn td_release_inputs(inputs: u64) {
+    if inputs != 0 { let _released = std.hot.try_box_drop<SourceInputs>(inputs) }
+}

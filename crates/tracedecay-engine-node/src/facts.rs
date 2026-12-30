@@ -2,66 +2,23 @@
 //! Byte spans refer exclusively to the file digest returned with them.
 
 use tracedecay_code_index::chunks::CodeIndexImportEvidenceV1;
-use tracedecay_code_index::extract::{SyntaxFailure, read_syntax};
-use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_domain::{CodeSnapshotFileV1, SourceSpan, SymbolOccurrenceId};
 
-use crate::capture::{PreparedFile, Roster};
+use crate::capture::Roster;
 use crate::selector::GenerationIndex;
-use crate::tape::{ABSENT, Answer, Rows, Shape, Tape, flag, number, record};
-use crate::{Control, Result, native_error, production_error};
+use crate::tape::{ABSENT, Answer, Shape, Tape, flag, number, record};
+use crate::{Control, Result, blood, native_error, production_error};
 
-pub(crate) fn catalog() -> Result<Answer> {
-    let registry = StaticLanguageRegistry::try_new().map_err(native_error)?;
-    let mut tape = Tape::default();
-    let mut languages = Rows::default();
-    for descriptor in registry.descriptors() {
-        let name = tape.text(descriptor.language.as_str());
-        let extensions = tape.texts(&descriptor.extensions);
-        languages.push(&record(Shape::Language, &[name, extensions]));
-    }
-    let revision = tape.text(registry.registry_revision().as_str());
-    let languages = tape.list(&languages);
-    tape.publish(&record(Shape::Catalog, &[revision, languages]))
+unsafe extern "C" {
+    fn td_catalog(answer: &mut u64) -> bool;
 }
 
-/// The parsed tree of one indexed file. `nodes` holds five numbers per node in
-/// preorder: `kind * 2 + named`, field, start byte, end byte and the row after
-/// the subtree. Kinds and fields index `names`. A state other than `rows`
-/// carries no nodes.
-pub(crate) fn syntax(prepared: Option<&PreparedFile>, control: &Control) -> Result<Answer> {
-    let indexed =
-        prepared.and_then(|row| Some((row, row.captured.as_ref()?, row.file.language.as_ref()?)));
-    let file = match indexed {
-        Some((_, captured, language)) => Some((
-            language.as_str(),
-            std::str::from_utf8(&captured.source_bytes).map_err(native_error)?,
-        )),
-        None => None,
-    };
-    let admitted = || control.checkpoint().is_ok();
-    let read = read_syntax(file, &admitted).map_err(|failure| match failure {
-        SyntaxFailure::Interrupted => control
-            .checkpoint()
-            .err()
-            .unwrap_or_else(|| native_error("syntax read stopped without a refusal")),
-        SyntaxFailure::Parse(error) => native_error(error),
-        SyntaxFailure::Failed(reason) => native_error(reason),
-    })?;
-    let digest = match (&read.rows, indexed) {
-        (Some(_), Some((row, ..))) => Some(row.file.content_digest.as_str()),
-        _ => None,
-    };
-    let rows = read.rows.unwrap_or_default();
-    let mut tape = Tape::default();
-    let cells = [
-        tape.text(&read.state),
-        tape.texts(&rows.names),
-        tape.words(rows.nodes),
-        tape.optional(digest),
-    ];
-    tape.publish(&record(Shape::Syntax, &cells))
+pub(crate) fn catalog() -> Result<Answer> {
+    let mut answer = 0;
+    // SAFETY: Blood writes the one handle, and this value becomes its owner.
+    blood::checked(unsafe { td_catalog(&mut answer) })?;
+    Answer::adopt(answer)
 }
 
 pub(crate) fn file(tape: &mut Tape, row: &CodeSnapshotFileV1) -> Result<Vec<u64>> {
@@ -134,12 +91,17 @@ pub(crate) fn imports<'a>(
             .map_err(production_error)?
             .flatten();
         let checked = target.is_some();
-        let file = checked.then(|| prepared.get(&row.logical_path)).flatten();
+        let file = checked.then(|| index.file(&row.logical_path)).flatten();
+        let enclosing = match file {
+            Some(file) => prepared.import_statement(file, row.span)?,
+            None => None,
+        };
+        let snapshot = &index.sealed.snapshot().files;
         Ok(ImportRow {
             row,
             checked,
-            language: file.and_then(|file| Some(file.file.language.as_ref()?.as_str())),
-            enclosing: file.and_then(|file| file.import_statement(row.span)),
+            language: file.and_then(|file| Some(snapshot[file].language.as_ref()?.as_str())),
+            enclosing,
             target_path: target.as_ref().and_then(|target| target.path),
             target_symbol: target.and_then(|target| target.symbol),
         })

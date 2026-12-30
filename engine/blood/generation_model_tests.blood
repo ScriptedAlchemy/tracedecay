@@ -8,7 +8,7 @@ impl verify.Model<u64, u64> for GenerationRetirements {
         out.push(0)
     }
     fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 { for next in 0..8 { out.push(next) } }
+        if state == 0 { for next in 0..4 { out.push(next) } }
     }
     fn step(_m: Self, _state: u64, next: u64) -> Option<u64> {
         .Some(next)
@@ -21,20 +21,13 @@ impl verify.Model<u64, u64> for GenerationRetirements {
     }
 }
 
-// The low bit records whether an index was sealed. The remaining bits count
-// prepared roster rows from zero through the full capacity of three.
+// The low bit records whether an index was sealed, the next one whether the
+// generation still names a roster.
 priv fn correct_generation_retirement(state: u64) -> bool {
     let sealed = state & 1 != 0
-    let count = state / 2
+    let roster = if state & 2 != 0 { 11u64 } else { 0 }
     let row = Generation {
-        prepared: Roster {
-            address: 11,
-            capacity: 3,
-            count,
-            remaining: 0,
-            readable: 0,
-            retained: 0,
-        },
+        roster,
         sealed: IndexStorage {
             index: if sealed { 22 } else { 0 },
             lease: if sealed { 33 } else { 0 },
@@ -45,28 +38,23 @@ priv fn correct_generation_retirement(state: u64) -> bool {
     let step = Atomic.new(0u64)
     let destroyed = false
     let reported = false
+    let dropped = false
+    let first = if sealed { 1u64 } else { 0 }
     let freed = Vec.new<u64>()
     retire_generation(row,
-        { index, lease, rows, prepared_count =>
-            destroyed = step.fetch_add(1, .Relaxed) == 0 &&
-                index == row.sealed.index && lease == row.sealed.lease &&
-                rows == 11 && prepared_count == count
-        },
-        { report => reported = step.fetch_add(1, .Relaxed) == 1 && report == 44 },
+        { index, lease => destroyed = sealed && step.fetch_add(1, .Relaxed) == 0 && index == 22 && lease == 33 },
+        { report => reported = step.fetch_add(1, .Relaxed) == first && report == 44 },
+        { sources => dropped = step.fetch_add(1, .Relaxed) == first + 1 && sources == roster },
         { address =>
             let order = step.fetch_add(1, .Relaxed)
-            let ordered = order == freed.len() + 2
+            let ordered = order == first + 2 + freed.len()
             freed.push(if ordered { address } else { 0 })
         })
-    if !destroyed || !reported { return false }
-    if sealed {
-        freed.len() == 3 && freed[0] == 33 && freed[1] == 22 && freed[2] == 11
-    } else {
-        freed.len() == 1 && freed[0] == 11
-    }
+    if destroyed != sealed || !reported || !dropped { return false }
+    if sealed { freed.len() == 2 && freed[0] == 33 && freed[1] == 22 } else { freed.is_empty() }
 }
 
 test "retiring a generation calls each initialized destructor and release once" {
     let space = verify.spec<GenerationRetirements, u64, u64>(GenerationRetirements {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 8
+    assert space.is_exhausted() && space.states_len() == 4
 }

@@ -10,15 +10,13 @@ pub struct LentList {
 }
 
 @export("td_lend_tape")
-pub fn lend_tape(text: [u8], lists: [LentList], cells: [u64], words: [u32], root: [u64]) -> u64 {
+pub fn lend_tape(text: [u8], lists: [LentList], cells: [u64], root: [u64]) -> u64 {
     let tape = new_tape()
     tape.text = std.slice.to_vec(text)
     tape.root = std.slice.to_vec(root)
     for list in lists {
         tape.lists.push(TapeList { count: list.count, cells: std.slice.to_vec(cells[list.start..list.end]) })
     }
-    // Even an empty array is a value, so its cell always has one to name.
-    tape.words.push(std.slice.to_vec(words))
     publish_tape(move tape)
 }
 

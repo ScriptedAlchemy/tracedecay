@@ -102,6 +102,12 @@ pub trait CodeIndexExecutionControlV1: Sync {
     fn is_cancelled(&self) -> bool;
     fn is_deadline_exceeded(&self) -> bool;
 
+    /// The address of the job's control cell, for Blood code that checks it
+    /// without asking this host. Zero is a caller whose work nothing stops.
+    fn job(&self) -> usize {
+        0
+    }
+
     /// Reports progress to a caller that tracks it. The default ignores it.
     fn observed_preseal_work(&self, _work: CodeIndexPresealWorkV1) {}
 

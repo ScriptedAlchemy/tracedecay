@@ -3,19 +3,59 @@
 //!
 //! Tree-sitter allocates through C `malloc`, so this binary routes the
 //! library's allocator through a counter before anything parses. The counter
-//! is process-wide, so the binary holds a single test.
+//! also cancels the job at a chosen allocation, which stops the parser at any
+//! point of its work. Both are process-wide, so the binary holds a single test.
 
 use std::alloc::Layout;
-use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use tracedecay_code_extraction::LanguageRegistry;
-use tracedecay_code_extraction::incremental::{ParseError, parse_and_extract};
-use tracedecay_code_extraction::syntax::{SyntaxFailure, read_syntax};
+use tracedecay_code_extraction::incremental::parse_and_extract;
+
+#[path = "main/support/syntax_read.rs"]
+mod syntax_read;
+use syntax_read::{SyntaxRead, read_syntax};
 
 const HEADER: usize = 16;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+static CANCEL_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// A job's control cell: its state, where 1 is cancelled, and its start time.
+static JOB: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+type Allocate = unsafe extern "C" fn(usize) -> *mut c_void;
+type AllocateZeroed = unsafe extern "C" fn(usize, usize) -> *mut c_void;
+type Reallocate = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
+type Free = unsafe extern "C" fn(*mut c_void);
+
+unsafe extern "C" {
+    fn ts_set_allocator(malloc: Allocate, calloc: AllocateZeroed, realloc: Reallocate, free: Free);
+    fn td_telemetry_now() -> u64;
+}
+
+fn grew(size: usize) {
+    let live = LIVE.fetch_add(size, Ordering::SeqCst) + size;
+    PEAK.fetch_max(live, Ordering::SeqCst);
+    if ALLOCATIONS.fetch_add(1, Ordering::SeqCst) + 1 == CANCEL_AT.load(Ordering::SeqCst) {
+        JOB[0].store(1, Ordering::SeqCst);
+    }
+}
+
+/// Runs `work` under a fresh job that is cancelled at the given allocation, or
+/// before the start for zero, and counts the allocations it made.
+fn cancelled_at<T>(allocation: usize, work: impl FnOnce(usize) -> T) -> (T, usize) {
+    JOB[0].store(u64::from(allocation == 0), Ordering::SeqCst);
+    // SAFETY: the call only reads the clock.
+    JOB[1].store(unsafe { td_telemetry_now() }, Ordering::SeqCst);
+    ALLOCATIONS.store(0, Ordering::SeqCst);
+    CANCEL_AT.store(allocation, Ordering::SeqCst);
+    let value = work(JOB.as_ptr() as usize);
+    CANCEL_AT.store(usize::MAX, Ordering::SeqCst);
+    (value, ALLOCATIONS.load(Ordering::SeqCst))
+}
 
 fn layout(size: usize) -> Layout {
     Layout::from_size_align(size + HEADER, HEADER).expect("C allocation layout")
@@ -29,7 +69,7 @@ unsafe extern "C" fn counted_malloc(size: usize) -> *mut c_void {
             return base.cast();
         }
         base.cast::<usize>().write(size);
-        LIVE.fetch_add(size, Ordering::SeqCst);
+        grew(size);
         base.add(HEADER).cast()
     }
 }
@@ -63,7 +103,7 @@ unsafe extern "C" fn counted_realloc(block: *mut c_void, size: usize) -> *mut c_
         }
         moved.cast::<usize>().write(size);
         LIVE.fetch_sub(old, Ordering::SeqCst);
-        LIVE.fetch_add(size, Ordering::SeqCst);
+        grew(size);
         moved.add(HEADER).cast()
     }
 }
@@ -81,18 +121,44 @@ unsafe extern "C" fn counted_free(block: *mut c_void) {
     }
 }
 
+/// Recovering from errors is most of the work in a malformed file, and what is
+/// left after the cut must not repeat it.
+fn cutting_a_deep_part_costs_little_beside_the_first_parse() {
+    let registry = LanguageRegistry::new();
+    let extractor = registry.extractor_for_file("deep.rs").expect("Rust");
+    let shapes = [("{-", " x ", "-}", 1_000), ("(", "1", " + 1)", 3_000)];
+    for (open, inner, close, levels) in shapes {
+        let source = format!(
+            "fn deep() {{ let a = {}{inner}{}; }}\nfn after() {{ b(); }}\n",
+            open.repeat(levels),
+            close.repeat(levels)
+        );
+        // A syntax read makes the same first parse and never cuts it.
+        let (_, first) = cancelled_at(usize::MAX, |job| read_syntax(Some(("rust", &source)), job));
+        let (parsed, whole) = cancelled_at(usize::MAX, |job| {
+            parse_and_extract(extractor, "rust", "deep.rs", &source, job).expect("parse")
+        });
+        let reason = parsed.incomplete.expect("a cut parse is partial");
+        assert!(reason.contains("NestedTooDeeply"), "{reason}");
+        assert!(
+            whole * 2 <= first * 3,
+            "{open}: {first} allocations, then {whole}"
+        );
+    }
+}
+
 #[test]
 fn every_way_out_of_a_parse_releases_what_it_allocated() {
     // SAFETY: installed before this binary's first tree-sitter allocation;
     // every call pairs with the counted functions above.
     unsafe {
-        tree_sitter::set_allocator(Some(tree_sitter::Allocator {
-            malloc: counted_malloc,
-            calloc: counted_calloc,
-            realloc: counted_realloc,
-            free: counted_free,
-        }));
-    }
+        ts_set_allocator(
+            counted_malloc,
+            counted_calloc,
+            counted_realloc,
+            counted_free,
+        )
+    };
     let live = || LIVE.load(Ordering::SeqCst);
     let registry = LanguageRegistry::new();
     let deep = format!(
@@ -100,8 +166,10 @@ fn every_way_out_of_a_parse_releases_what_it_allocated() {
         "(".repeat(1_500),
         ")".repeat(1_500)
     );
+    let items = "fn item() { call(); }\n".repeat(512);
     let cases = [
         ("rust", "plain.rs", "fn a() { b(); }\n"),
+        ("rust", "items.rs", items.as_str()),
         ("rust", "cut.rs", deep.as_str()),
         (
             "rust",
@@ -123,41 +191,66 @@ fn every_way_out_of_a_parse_releases_what_it_allocated() {
     let base = live();
     for (language, path, source) in cases {
         let extractor = registry.extractor_for_file(path).expect(path);
-        let polls = Cell::new(0usize);
-        let peak = Cell::new(0usize);
         let parse = |last: usize| {
-            polls.set(0);
-            let admitted = || {
-                polls.set(polls.get() + 1);
-                peak.set(peak.get().max(live()));
-                polls.get() < last
-            };
-            parse_and_extract(extractor, language, path, source, &admitted).err()
+            cancelled_at(last, |job| {
+                parse_and_extract(extractor, language, path, source, job)
+                    .map(|file| file.artifact.result.nodes)
+                    .map_err(|error| error.to_string())
+            })
         };
-        assert_eq!(parse(usize::MAX), None, "{path}");
+        let (whole, total) = parse(usize::MAX);
+        assert!(whole.is_ok(), "{path}: {whole:?}");
         assert_eq!(live(), base, "{path}");
-        let total = polls.get();
-        for last in 1..=total {
-            assert_eq!(parse(last), Some(ParseError::TimedOut), "{path} at {last}");
+        // Points from before the parse to the end of the extraction. A
+        // cancellation after the last check changes nothing, so the refused
+        // points are a prefix. A small file is checked only at its start.
+        let (mut refused, mut finished) = (0, false);
+        for last in (0..=total).step_by(total / 100 + 1) {
+            match parse(last).0 {
+                Err(reason) => {
+                    assert_eq!(
+                        reason, "Tree-sitter parsing was stopped",
+                        "{path} at {last}"
+                    );
+                    assert!(!finished, "{path} at {last}");
+                    refused += 1;
+                }
+                Ok(nodes) => {
+                    assert_eq!(Ok(&nodes), whole.as_ref(), "{path} at {last}");
+                    finished = true;
+                }
+            }
             assert_eq!(live(), base, "{path} at {last}");
         }
+        let long = matches!(path, "items.rs" | "cut.rs");
+        assert!(refused > usize::from(long), "{path}: {refused} of {total}");
+        assert_eq!(parse(usize::MAX).0, whole, "{path} again");
 
-        let read = |last: usize| {
-            polls.set(0);
-            let admitted = || {
-                polls.set(polls.get() + 1);
-                polls.get() < last
-            };
-            read_syntax(Some((language, source)), &admitted).err()
-        };
-        assert_eq!(read(usize::MAX), None, "{path}");
+        // A read checks its job again in the walk and when that is done. Only
+        // the release of the tree allocates after it.
+        let read = |last| cancelled_at(last, |job| read_syntax(Some((language, source)), job));
+        let (rows, total) = read(usize::MAX);
+        assert!(matches!(rows, SyntaxRead::Answered { .. }), "{path}");
         assert_eq!(live(), base, "{path} syntax");
-        for last in 1..=polls.get() {
-            assert_eq!(read(last), Some(SyntaxFailure::Interrupted), "{path}");
+        let (mut refused, mut finished) = (0, false);
+        for last in (0..=total).step_by(total / 100 + 1) {
+            let answer = read(last).0;
+            if answer == SyntaxRead::Stopped {
+                assert!(!finished, "{path} syntax at {last}");
+                refused += 1;
+            } else {
+                assert_eq!(answer, rows, "{path} syntax at {last}");
+                finished = true;
+            }
             assert_eq!(live(), base, "{path} syntax at {last}");
         }
-        if path == "cut.rs" {
-            assert!(peak.get() > base, "the counter must see the parser's heap");
-        }
+        assert!(refused > 1, "{path} syntax: {refused} of {total}");
+        assert_eq!(read(usize::MAX).0, rows, "{path} again");
     }
+    assert!(
+        PEAK.load(Ordering::SeqCst) > base,
+        "the counter must see the parser's heap"
+    );
+    cutting_a_deep_part_costs_little_beside_the_first_parse();
+    assert_eq!(live(), base);
 }
