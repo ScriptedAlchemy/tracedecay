@@ -24,5 +24,19 @@ test "canonical order preserves ordinals and removes relations to empty names" {
     assert f.order.len() == 2 && f.order[0] == 2 && f.order[1] == 0
     assert f.edges.len() == 1 && f.edges[0].target == 0
     assert f.errors.len() == 1
-    assert std.bytes.cmp(fact_bytes(f.text, f.errors[0]), "stripped 1 node(s) with empty names") == .Equal
+    assert std.bytes.cmp(fact_bytes(f.text, f.errors[0].message), "stripped 1 node(s) with empty names") == .Equal
+}
+
+test "Rust macro failures suppress only later incomplete call warnings" {
+    let first = file_facts()
+    fragment_error(mut first)
+    assert incomplete_rust_call(mut first) == 0
+    assert first.errors.len() == 1 && first.errors[0].fragment
+
+    let last = file_facts()
+    assert incomplete_rust_call(mut last) == 0
+    assert incomplete_rust_call(mut last) == 0
+    fragment_error(mut last)
+    assert last.errors.len() == 2 && !last.errors[0].fragment && last.errors[1].fragment
+    assert std.bytes.cmp(fact_bytes(last.text, last.errors[0].message), "incomplete Rust call target") == .Equal
 }

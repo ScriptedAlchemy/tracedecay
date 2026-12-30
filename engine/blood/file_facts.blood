@@ -83,6 +83,11 @@ priv struct TypeFact {
     end: u32
 }
 
+// The host owns the parser's error strings. Keep their positions in the
+// same stream as visitor diagnostics, including during the Rust macro prepass.
+@repr(C) @derive(Copy)
+priv struct ErrorFact { fragment: bool, message: FactText }
+
 priv struct FileFacts {
     text: Vec<u8>
     declarations: Vec<DeclarationFact>
@@ -94,7 +99,7 @@ priv struct FileFacts {
     methods: Vec<FileMethod>
     tokens: Vec<u32>
     types: Vec<TypeFact>
-    errors: Vec<FactText>
+    errors: Vec<ErrorFact>
 }
 
 priv fn file_facts() -> FileFacts {
@@ -225,8 +230,17 @@ priv fn item_edge(mut g: ItemGraph, kind: u32, from: u32, line: u32, to: ItemEnd
 }
 
 priv fn item_error(mut f: FileFacts, message: str) -> u32 {
-    f.errors.push(fact_text(mut f.text, message))
+    f.errors.push(ErrorFact { fragment: false, message: fact_text(mut f.text, message) })
     0
+}
+
+priv fn fragment_error(mut f: FileFacts) {
+    f.errors.push(ErrorFact { fragment: true, message: FactText { at: 0, len: 0 } })
+}
+
+priv fn incomplete_rust_call(mut f: FileFacts) -> u32 {
+    if !f.errors.is_empty() { return 0 }
+    item_error(mut f, "incomplete Rust call target")
 }
 
 priv fn fact_import(mut f: FileFacts, dialect: u32, e: ItemEvent, module: str,

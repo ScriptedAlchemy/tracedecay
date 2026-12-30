@@ -164,6 +164,13 @@ needs { ItemHost, SyntaxWalkTree } {
     fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32 {
         if result.len() != 1 { return 0 }
         let status = ItemHost.parse(callback, context, sites, mut result)
+        if status == 3 {
+            // A rejected fragment with a diagnostic still falls back to tokens.
+            return state.with_mutex<ItemGraph, u32> { mut g =>
+                fragment_error(mut g.facts)
+                2
+            }
+        }
         if status != 1 { return status }
         let tree = result[0].tree
         state.with_mutex<ItemGraph, u32> { mut g =>

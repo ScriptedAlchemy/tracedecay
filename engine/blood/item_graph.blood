@@ -127,7 +127,7 @@ extern service ItemHost {
     @indirect priv fn publish(callback: u64, context: u64, text: [u8], declarations: [DeclarationFact], order: [u32],
                               edges: [EdgeFact], references: [ReferenceFact], imports: [ItemImportFact],
                               arities: [ArityFact], methods: [FileMethod], tokens: [u32], types: [TypeFact],
-                              errors: [FactText]) -> u32;
+                              errors: [ErrorFact]) -> u32;
     priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";
 }
 

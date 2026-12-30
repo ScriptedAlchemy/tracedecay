@@ -234,7 +234,9 @@ unsafe extern "C" fn parse_fragment(
             Ok(None) => Ok(2),
             Err(error) => {
                 sink.artifact.result.errors.push(error.to_string());
-                Ok(2)
+                // Rust interleaves macro parsing and call diagnostics. Blood
+                // reserves a position for this message before walking on.
+                Ok(if sink.dialect == MARKDOWN { 2 } else { 3 })
             }
         }
     }));

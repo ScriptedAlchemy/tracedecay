@@ -40,7 +40,7 @@ priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: st
             let column = at.column.to_u64() + 1
             item_error(mut g.facts, "TypeScript import literal at $line:$column: $name")
         },
-        IT_RS_INCOMPLETE => if !g.facts.errors.is_empty() { 0 } else { item_error(mut g.facts, "incomplete Rust call target") },
+        IT_RS_INCOMPLETE => incomplete_rust_call(mut g.facts),
         IT_TS_INSTANCE | IT_TS_RETURN | IT_TS_NAMED | IT_TS_FACTORY | IT_TS_MODULE => {
             if g.latest == 0 { return FAULT_CALL_OWNER }
             g.facts.types.push(TypeFact {
