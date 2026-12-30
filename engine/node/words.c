@@ -162,8 +162,7 @@ static const char *compute(Refresh *r) {
   if (!words_checked(r) || r->error) return r->error;
   switch (status) {
   case 1:
-    if (r->view) return NULL;
-    break;
+    return NULL;
   case 2:
     return "cannot allocate word row";
   case 3:

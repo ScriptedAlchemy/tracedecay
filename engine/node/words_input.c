@@ -3,15 +3,10 @@
 #include "words.h"
 #include <stdio.h>
 
-static napi_valuetype type(TdCall *call, napi_value value) {
-  napi_valuetype type = napi_undefined;
-  api.napi_typeof(call->env, value, &type);
-  return type;
-}
-
 // Unlike CodeEngine, this never shows what an object or a function holds.
 static bool text(TdCall *call, napi_value value, const char *field, Text *out) {
-  napi_valuetype kind = type(call, value);
+  napi_valuetype kind = napi_undefined;
+  api.napi_typeof(call->env, value, &kind);
   if (kind != napi_object && kind != napi_function && kind != napi_bigint) return td_text(call, value, field, out);
   return td_fail(&call->failure, "StringExpected",
                  "Failed to convert JavaScript value `%s%s` into rust type `String`%s%s", td_type_name(call->env, value),

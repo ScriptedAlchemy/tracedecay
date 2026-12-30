@@ -408,7 +408,7 @@ static char *join(Text root, Text path) {
 
 uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
   Refresh *r = (Refresh *)ctx;
-  if (r->error || r->trap || lane >= 8 || i >= r->inputs.paths.count) return 0;
+  if (r->error || r->trap) return 0;
   Inputs *in = &r->inputs;
   Text path = in->paths.items[i], content = {0}, version = {0};
   engine_WordSource *plan = &r->reader->plans[i];
@@ -441,8 +441,7 @@ uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
     Stat s = metadata(file);
     uint32_t action =
         td_word_disk(checkout, (uint64_t)r->index, plan, &s, WINDOWS, r->reader->now, in->git.before, &row);
-    bool planned = words_checked(r) && action >= 1 && action <= 5;
-    if (planned && action == 3) readable = false;
+    bool planned = words_checked(r);
     if (planned && action >= 4) {
       readable = (action == 5 && blob_read(r, &r->reader->batches[lane], plan, file, s, &content)) ||
                  disk_read(file, s, &content);
@@ -450,6 +449,7 @@ uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
     }
     free(file);
     if (!planned || action == 1) return planned;
+    if (action == 3) readable = false;
   }
   uint32_t status =
       td_word_read(buffers, &row, BYTES(version), readable, BYTES(path), BYTES(content), !plan->editor);
