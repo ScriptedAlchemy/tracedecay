@@ -17,17 +17,8 @@ use std::cell::Cell;
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
-use tracedecay_code_extraction::ExtractionArtifactV1;
 use tracedecay_code_extraction::{
-    BashExtractor, BatchExtractor, CExtractor, CSharpExtractor, ClojureExtractor, CobolExtractor,
-    CppExtractor, DartExtractor, DockerfileExtractor, ElixirExtractor, ErlangExtractor,
-    FSharpExtractor, FortranExtractor, GlslExtractor, GoExtractor, GwBasicExtractor,
-    HaskellExtractor, HlslExtractor, JavaExtractor, JuliaExtractor, KotlinExtractor,
-    LanguageExtractor, LeanExtractor, LuaExtractor, MarkdownExtractor, MsBasic2Extractor,
-    NixExtractor, ObjcExtractor, OcamlExtractor, PascalExtractor, PerlExtractor, PhpExtractor,
-    PowerShellExtractor, ProtoExtractor, PythonExtractor, QBasicExtractor, QuintExtractor,
-    RExtractor, RubyExtractor, RustExtractor, ScalaExtractor, SqlExtractor, SwiftExtractor,
-    TomlExtractor, TypeScriptExtractor, VbNetExtractor, WgslExtractor, ZigExtractor, ts_provider,
+    ExtractionArtifactV1, LanguageExtractor, LanguageRegistry, ts_provider,
 };
 use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind};
 use tree_sitter::{Parser, Tree};
@@ -257,11 +248,11 @@ fn call_bindings(result: &ExtractionResult) -> Vec<(&str, &str)> {
 /// assert both walks agree on every signature string, and return the parsed
 /// walk plus the bytes it allocated.
 fn extract_both_and_compare(
-    extractor: &dyn LanguageExtractor,
     file_path: &str,
     source: &str,
     grammar_key: &str,
 ) -> (ExtractionArtifactV1, usize) {
+    let extractor = LanguageRegistry.extractor_for_file(file_path).unwrap();
     let full = extractor.extract_artifact(file_path, source).result;
     assert!(full.errors.is_empty(), "extract errors: {:?}", full.errors);
 
@@ -284,7 +275,7 @@ fn extract_both_and_compare(
 #[test]
 fn rust_hot_walk_owns_only_signature_prefixes() {
     let source = rust_fixture();
-    let (parsed, walk_bytes) = extract_both_and_compare(&RustExtractor, "hot.rs", &source, "rust");
+    let (parsed, walk_bytes) = extract_both_and_compare("hot.rs", &source, "rust");
 
     assert_eq!(
         signature_of(&parsed.result, NodeKind::Function, "hot_path"),
@@ -313,8 +304,7 @@ fn rust_hot_walk_owns_only_signature_prefixes() {
 #[test]
 fn typescript_hot_walk_owns_only_signature_prefixes() {
     let source = typescript_fixture();
-    let (parsed, walk_bytes) =
-        extract_both_and_compare(&TypeScriptExtractor, "hot.ts", &source, "typescript");
+    let (parsed, walk_bytes) = extract_both_and_compare("hot.ts", &source, "typescript");
 
     assert_eq!(
         signature_of(&parsed.result, NodeKind::Function, "hotPath"),
@@ -343,8 +333,7 @@ fn typescript_hot_walk_owns_only_signature_prefixes() {
 #[test]
 fn python_hot_walk_owns_only_signature_prefixes() {
     let source = python_fixture();
-    let (parsed, walk_bytes) =
-        extract_both_and_compare(&PythonExtractor, "hot.py", &source, "python");
+    let (parsed, walk_bytes) = extract_both_and_compare("hot.py", &source, "python");
 
     assert_eq!(
         signature_of(&parsed.result, NodeKind::Function, "hot_path"),
@@ -373,10 +362,11 @@ fn python_hot_walk_owns_only_signature_prefixes() {
 #[test]
 fn bash_script_walk_borrows_source_and_binds_top_level_calls() {
     let source = regional_fixture("kept() { echo kept; }\nkept\ntiny() { echo tiny; }\n");
-    let cold = BashExtractor.extract_artifact("region.sh", &source).result;
+    let extractor = LanguageRegistry.extractor_for_file("region.sh").unwrap();
+    let cold = extractor.extract_artifact("region.sh", &source).result;
     let tree = parse_with_grammar("bash", &source);
     let (parsed, walk_bytes) =
-        measure_allocation(|| extract_parsed(&BashExtractor, "region.sh", &source, &tree));
+        measure_allocation(|| extract_parsed(extractor, "region.sh", &source, &tree));
     assert!(
         walk_bytes < source.len(),
         "Bash walk allocated {walk_bytes} bytes for a {} byte source",
@@ -405,7 +395,6 @@ fn bash_script_walk_borrows_source_and_binds_top_level_calls() {
 
 /// Each fixture checks the borrowed walk against an independent reference digest.
 struct MigratedLanguageCase {
-    extractor: &'static dyn LanguageExtractor,
     file_path: &'static str,
     grammar_key: &'static str,
     /// Prefix for every padding line; `" "` is bare blank space.
@@ -416,7 +405,6 @@ struct MigratedLanguageCase {
 
 const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
     MigratedLanguageCase {
-        extractor: &GoExtractor,
         file_path: "region.go",
         grammar_key: "go",
         line_prefix: " ",
@@ -424,7 +412,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "bc609b910ba0cde6a37b21ae9a06bf24dc27ad34b0ba9353ac9f9a2173507e36",
     },
     MigratedLanguageCase {
-        extractor: &HaskellExtractor,
         file_path: "Region.hs",
         grammar_key: "haskell",
         line_prefix: " ",
@@ -432,7 +419,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "c6e1955425fdf61297bcaf3140644dc89caeee766ea00fd877ebb4f42b90a063",
     },
     MigratedLanguageCase {
-        extractor: &SqlExtractor,
         file_path: "region.sql",
         grammar_key: "sql",
         line_prefix: " ",
@@ -440,7 +426,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "a6ac004b1c27269502134a8a0e2d83d1944f9d035a4a8eb2bd71421d04d00951",
     },
     MigratedLanguageCase {
-        extractor: &TomlExtractor,
         file_path: "region.toml",
         grammar_key: "toml",
         line_prefix: " ",
@@ -448,7 +433,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "0622673ed073cf7e28b6180148fc2d8a31f1d1077940f28bafd78b198c5fa941",
     },
     MigratedLanguageCase {
-        extractor: &RExtractor,
         file_path: "region.r",
         grammar_key: "r",
         line_prefix: " ",
@@ -456,7 +440,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "b51cb6b91d1404926ef26710c9d700d2ea9634dd34f052647c1ba1c63f90f302",
     },
     MigratedLanguageCase {
-        extractor: &LeanExtractor,
         file_path: "region.lean",
         grammar_key: "lean",
         line_prefix: " ",
@@ -464,7 +447,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "b2a621872cc7d397f1b629473b337cfd0cd0880fea8ecef78ea1c32ef8b40aa1",
     },
     MigratedLanguageCase {
-        extractor: &QuintExtractor,
         file_path: "region.qnt",
         grammar_key: "quint",
         line_prefix: " ",
@@ -472,7 +454,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "34d70122267a8a59ce8229c69a3051c33c01a96019de3c1d7e9abd823ec4c559",
     },
     MigratedLanguageCase {
-        extractor: &ErlangExtractor,
         file_path: "region.erl",
         grammar_key: "erlang",
         line_prefix: " ",
@@ -480,7 +461,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "31981b209b48b97de8f135a0e6c4cf6d5ad55e8453b77f8432875af3db5d4f61",
     },
     MigratedLanguageCase {
-        extractor: &JuliaExtractor,
         file_path: "region.jl",
         grammar_key: "julia",
         line_prefix: " ",
@@ -488,7 +468,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "5e83e8bd83f98327238078c80c2bdade2c63765bbc26e268233e1c324f3da9a7",
     },
     MigratedLanguageCase {
-        extractor: &BatchExtractor,
         file_path: "region.bat",
         grammar_key: "batch",
         line_prefix: " ",
@@ -496,7 +475,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "5e4d42e331f3ae0b2b9bc58c96efd146bb2c387ac0d342fa68a943bdcc111555",
     },
     MigratedLanguageCase {
-        extractor: &PowerShellExtractor,
         file_path: "region.ps1",
         grammar_key: "powershell",
         line_prefix: " ",
@@ -504,7 +482,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "79086039af921f7368a727607cf5311099fd6dc8e0a41d4d9a32d7f6e4d58433",
     },
     MigratedLanguageCase {
-        extractor: &ClojureExtractor,
         file_path: "region.clj",
         grammar_key: "clojure",
         line_prefix: " ",
@@ -512,7 +489,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "01ca5f4563307cfe02e05b7eacacc9dead3b8ae6aded5363e4f409b010f2d652",
     },
     MigratedLanguageCase {
-        extractor: &MsBasic2Extractor,
         file_path: "region.bas",
         grammar_key: "msbasic2",
         line_prefix: " ",
@@ -520,7 +496,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "8668963fe963e88223ceca25ec1d088a8dc9e6d4c42cdc401437fa3737545ed5",
     },
     MigratedLanguageCase {
-        extractor: &WgslExtractor,
         file_path: "region.wgsl",
         grammar_key: "wgsl",
         line_prefix: "//",
@@ -528,7 +503,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "b6c2e607166671674e7c329051876c6cbb989934ee415388559ffb6541bfb8e7",
     },
     MigratedLanguageCase {
-        extractor: &LuaExtractor,
         file_path: "region.lua",
         grammar_key: "lua",
         line_prefix: " ",
@@ -536,7 +510,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "2ecdb0af52e0ab55d97bbd690dbdc211f91f2198cf894b93502d46df71080d73",
     },
     MigratedLanguageCase {
-        extractor: &FSharpExtractor,
         file_path: "region.fs",
         grammar_key: "fsharp",
         line_prefix: " ",
@@ -544,7 +517,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "dbbf51d2eb889f0e9181757088403997476638fb0b0b1db96ec4841c474b6e72",
     },
     MigratedLanguageCase {
-        extractor: &OcamlExtractor,
         file_path: "region.ml",
         grammar_key: "ocaml",
         line_prefix: " ",
@@ -552,7 +524,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "5a424f5516879c0776a31914845c779de97f64eb5625358cc3562307ce9721d9",
     },
     MigratedLanguageCase {
-        extractor: &ElixirExtractor,
         file_path: "region.ex",
         grammar_key: "elixir",
         line_prefix: " ",
@@ -560,7 +531,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "3109459aa0d15120f2a3d38820d368aefecd898ca33758fcc0445933f7b61611",
     },
     MigratedLanguageCase {
-        extractor: &HlslExtractor,
         file_path: "region.hlsl",
         grammar_key: "hlsl",
         line_prefix: " ",
@@ -568,7 +538,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "36c965e81ab42ca45d0cf3b814a86f35a667dfcd37f04dd1348078c3be0564f2",
     },
     MigratedLanguageCase {
-        extractor: &GwBasicExtractor,
         file_path: "region.gw",
         grammar_key: "gwbasic",
         line_prefix: " ",
@@ -576,7 +545,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "f2a6a9642078d0fc20ca4b37976492cf53381128d7aab67ec42f417c403e1424",
     },
     MigratedLanguageCase {
-        extractor: &DockerfileExtractor,
         file_path: "region.dockerfile",
         grammar_key: "dockerfile",
         line_prefix: " ",
@@ -584,7 +552,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "3bbc25e2ddcaf860528a0738a29cb5b5bc73a1512b437cf6d28fe1c619a15e13",
     },
     MigratedLanguageCase {
-        extractor: &CobolExtractor,
         file_path: "region.cob",
         grammar_key: "cobol",
         line_prefix: " ",
@@ -592,7 +559,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "a361e869185dac838c0b317b5f66a2851ebbd8599abb54979e8d8575d4ff6a17",
     },
     MigratedLanguageCase {
-        extractor: &CppExtractor,
         file_path: "region.cpp",
         grammar_key: "cpp",
         line_prefix: " ",
@@ -600,7 +566,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "a2ebe52003154a9255320875c7e1e7a073791789a5e3f33b6522d61f8ad01f89",
     },
     MigratedLanguageCase {
-        extractor: &QBasicExtractor,
         file_path: "region.qb",
         grammar_key: "qbasic",
         line_prefix: " ",
@@ -608,7 +573,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "121667005e917846f24eb2b923c98db1d26d1a28c0e8fe97e0a02e6376d50df2",
     },
     MigratedLanguageCase {
-        extractor: &GlslExtractor,
         file_path: "region.glsl",
         grammar_key: "glsl",
         line_prefix: " ",
@@ -616,7 +580,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "1d0597c9b43dbc6713413b1806a05b2dc347f7d81e27ca8a2908f61155643e01",
     },
     MigratedLanguageCase {
-        extractor: &RubyExtractor,
         file_path: "region.rb",
         grammar_key: "ruby",
         line_prefix: " ",
@@ -624,7 +587,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "5e9a180f85c588cec27391e9c5dcfb60cb5220c35fccca41d6bd5117c85e6dd2",
     },
     MigratedLanguageCase {
-        extractor: &PerlExtractor,
         file_path: "region.pl",
         grammar_key: "perl",
         line_prefix: " ",
@@ -632,7 +594,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "e11cc67396c751b6c0dd278c68d87028d26a5aafdd76c84d3d1399a040ece40e",
     },
     MigratedLanguageCase {
-        extractor: &ProtoExtractor,
         file_path: "region.proto",
         grammar_key: "protobuf",
         line_prefix: "//",
@@ -640,7 +601,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "4ad26628519c1deb474d8ed6102489b318c966700bd0d5e79c570f1ba71077f4",
     },
     MigratedLanguageCase {
-        extractor: &MarkdownExtractor,
         file_path: "region.md",
         grammar_key: "markdown",
         line_prefix: " ",
@@ -648,7 +608,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "4e6121b937c7a32bf703ac5a3fe128cb9780f932111a975469fe5ccfbcd8cf3e",
     },
     MigratedLanguageCase {
-        extractor: &ZigExtractor,
         file_path: "region.zig",
         grammar_key: "zig",
         line_prefix: " ",
@@ -656,7 +615,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "2b7fa9f7004f824448f83e92cf85725fc1d8922ccadae9771c6436df287d3cdb",
     },
     MigratedLanguageCase {
-        extractor: &FortranExtractor,
         file_path: "region.f90",
         grammar_key: "fortran",
         line_prefix: " ",
@@ -664,7 +622,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "9913ab8410e2290d7932c46290e9ab21a71c609b6007f5377d079c17e491c6f5",
     },
     MigratedLanguageCase {
-        extractor: &NixExtractor,
         file_path: "region.nix",
         grammar_key: "nix",
         line_prefix: " ",
@@ -672,7 +629,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "5631136d43acbb21adf48747f023573ec0070bec775f2066d65ca7c5c072fac3",
     },
     MigratedLanguageCase {
-        extractor: &PhpExtractor,
         file_path: "region.php",
         grammar_key: "php",
         line_prefix: " ",
@@ -680,7 +636,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "4fec1376e640d2cbfc90972221643ceed074481f239568f44973ad82530b28be",
     },
     MigratedLanguageCase {
-        extractor: &ObjcExtractor,
         file_path: "region.m",
         grammar_key: "objc",
         line_prefix: " ",
@@ -688,7 +643,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "55c51ff2c42c98f129376342ced4fc6c8ca27bed807cea9a1f478b17c438cb19",
     },
     MigratedLanguageCase {
-        extractor: &PascalExtractor,
         file_path: "region.pas",
         grammar_key: "pascal",
         line_prefix: " ",
@@ -696,7 +650,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "3a7826c326bf95b459bbff41fff91d224bc638e6fc2a081d0843dd4d3a293832",
     },
     MigratedLanguageCase {
-        extractor: &SwiftExtractor,
         file_path: "region.swift",
         grammar_key: "swift",
         line_prefix: " ",
@@ -704,7 +657,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "60a73a98302c82a9f47d8932e181ee10fe7ff2b6ce9a8a07f190ab499b707711",
     },
     MigratedLanguageCase {
-        extractor: &JavaExtractor,
         file_path: "region.java",
         grammar_key: "java",
         line_prefix: " ",
@@ -712,7 +664,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "8322b536ff78ca1abfd004127af1ddeb7532f807f6510e4bea7c3e5906367ef7",
     },
     MigratedLanguageCase {
-        extractor: &CExtractor,
         file_path: "region.c",
         grammar_key: "c",
         line_prefix: " ",
@@ -720,7 +671,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "c3f4365c804cb93f3212a996cb6ec963539088d560a79e381360cfe053b4cf2e",
     },
     MigratedLanguageCase {
-        extractor: &VbNetExtractor,
         file_path: "region.vb",
         grammar_key: "vbnet",
         line_prefix: " ",
@@ -728,7 +678,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "6ed000e96a823ff94d16457a9329a00c3482511771d8654481ab52b447b8b903",
     },
     MigratedLanguageCase {
-        extractor: &ScalaExtractor,
         file_path: "region.scala",
         grammar_key: "scala",
         line_prefix: " ",
@@ -736,7 +685,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "3f4c5752a3a8dd16f6d8573af10e58daf88e00e03f103873fe55f13255d97e32",
     },
     MigratedLanguageCase {
-        extractor: &KotlinExtractor,
         file_path: "region.kt",
         grammar_key: "kotlin",
         line_prefix: " ",
@@ -744,7 +692,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "527d73458a4cb72635ad82841faca3a4d01bbd75e7a89577d716682e8a37d466",
     },
     MigratedLanguageCase {
-        extractor: &CSharpExtractor,
         file_path: "region.cs",
         grammar_key: "c_sharp",
         line_prefix: " ",
@@ -752,7 +699,6 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         expected_digest: "6159dd5250de972adb71758ce4f8a8e934096a9c4d079f254fcbb851de3afd08",
     },
     MigratedLanguageCase {
-        extractor: &DartExtractor,
         file_path: "region.dart",
         grammar_key: "dart",
         line_prefix: " ",
@@ -774,13 +720,11 @@ fn parsed_walks_preserve_canonical_rows_and_borrow_source() {
             case.file_path,
             source.len()
         );
-        let cold = case
-            .extractor
-            .extract_artifact(case.file_path, &source)
-            .result;
+        let extractor = LanguageRegistry.extractor_for_file(case.file_path).unwrap();
+        let cold = extractor.extract_artifact(case.file_path, &source).result;
         let tree = parse_with_grammar(case.grammar_key, &source);
         let (parsed, walk_bytes) =
-            measure_allocation(|| extract_parsed(case.extractor, case.file_path, &source, &tree));
+            measure_allocation(|| extract_parsed(extractor, case.file_path, &source, &tree));
         let cold_digest = canonical_digest(&cold);
         let parsed_digest = canonical_digest(&parsed.result);
         let budget = (REGIONAL_BASE_BUDGET + case.trailing_item.len() * 32).min(source.len() / 2);

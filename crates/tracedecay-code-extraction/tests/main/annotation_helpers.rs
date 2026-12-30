@@ -1,11 +1,10 @@
 //! Annotation emission behavior, asserted end-to-end through the real
-//! `JavaExtractor` / `KotlinExtractor` production path.
+//! Java and Kotlin production path.
 //!
 //! These tests drive the Java and Kotlin extractors and assert the annotation
 //! node kind, name, signature, `attrs_start_line`, `Annotates` edge, and the
 //! unresolved ref.
 
-use tracedecay_code_extraction::{JavaExtractor, KotlinExtractor, LanguageExtractor};
 use tracedecay_domain::code_intelligence::{Edge, EdgeKind, ExtractionResult, Node, NodeKind};
 
 /// 0-based tree-sitter row of the first source line containing `needle`.
@@ -100,7 +99,7 @@ public class Foo {
     public void oldMethod() {}
 }
 "#;
-    let result = JavaExtractor.extract_artifact("Foo.java", source).result;
+    let result = crate::extract("Foo.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     // Java accepts both `marker_annotation` (`@Deprecated`) and `annotation`
@@ -141,7 +140,7 @@ public class Foo {
 #[test]
 fn kotlin_extractor_emits_annotation_usage() {
     let source = "@Deprecated(\"use other\")\nfun oldFunc() {}";
-    let result = KotlinExtractor.extract_artifact("test.kt", source).result;
+    let result = crate::extract("test.kt", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     // Kotlin accepts only the `annotation` modifier-child kind.

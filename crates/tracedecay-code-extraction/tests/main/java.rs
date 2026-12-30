@@ -1,5 +1,3 @@
-use tracedecay_code_extraction::JavaExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
@@ -18,7 +16,7 @@ class Validate {
     }
 }
 "#;
-    let artifact = JavaExtractor.extract_artifact("Validate.java", source);
+    let artifact = crate::extract("Validate.java", source);
     let name_of = |id: &str| {
         artifact
             .result
@@ -78,10 +76,7 @@ public class PanicReproduction {
     }
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor
-        .extract_artifact("PanicReproduction.java", source)
-        .result;
+    let result = crate::extract("PanicReproduction.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let enums: Vec<_> = result
@@ -101,8 +96,7 @@ public class Main {
     public static void main(String[] args) {}
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("src/Main.java", source).result;
+    let result = crate::extract("src/Main.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let pkgs: Vec<_> = result
         .nodes
@@ -126,8 +120,7 @@ public class Calculator {
     }
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Calculator.java", source).result;
+    let result = crate::extract("Calculator.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let classes: Vec<_> = result
         .nodes
@@ -148,8 +141,7 @@ public class Foo {
     protected String getName() { return "foo"; }
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Foo.java", source).result;
+    let result = crate::extract("Foo.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let methods: Vec<_> = result
         .nodes
@@ -175,8 +167,7 @@ public class Person {
     }
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Person.java", source).result;
+    let result = crate::extract("Person.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let constructors: Vec<_> = result
         .nodes
@@ -195,8 +186,7 @@ public interface Drawable {
     double area();
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Drawable.java", source).result;
+    let result = crate::extract("Drawable.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let ifaces: Vec<_> = result
         .nodes
@@ -222,8 +212,7 @@ public enum Color {
     BLUE
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Color.java", source).result;
+    let result = crate::extract("Color.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let enums: Vec<_> = result
         .nodes
@@ -248,8 +237,7 @@ public class Config {
     protected int port;
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Config.java", source).result;
+    let result = crate::extract("Config.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fields: Vec<_> = result
         .nodes
@@ -270,8 +258,7 @@ import static java.lang.Math.PI;
 
 public class Foo {}
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Foo.java", source).result;
+    let result = crate::extract("Foo.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let uses: Vec<_> = result
         .nodes
@@ -290,8 +277,7 @@ class Worker extends Base implements Runnable {
     public void run() {}
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Worker.java", source).result;
+    let result = crate::extract("Worker.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let has_extends = result.edges.iter().any(|e| e.kind == EdgeKind::Extends)
         || result
@@ -316,8 +302,7 @@ public class Foo {
     public void oldMethod() {}
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Foo.java", source).result;
+    let result = crate::extract("Foo.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let annots: Vec<_> = result
@@ -354,8 +339,7 @@ public class Outer {
     }
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Outer.java", source).result;
+    let result = crate::extract("Outer.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let inners: Vec<_> = result
         .nodes
@@ -376,8 +360,7 @@ public class Registry {
     }
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Registry.java", source).result;
+    let result = crate::extract("Registry.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let init_blocks: Vec<_> = result
         .nodes
@@ -395,8 +378,7 @@ public abstract class Shape {
     public void describe() { System.out.println("shape"); }
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Shape.java", source).result;
+    let result = crate::extract("Shape.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let abstract_methods: Vec<_> = result
         .nodes
@@ -415,8 +397,7 @@ public class Box<T> {
     public T getValue() { return value; }
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Box.java", source).result;
+    let result = crate::extract("Box.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let generics: Vec<_> = result
         .nodes
@@ -439,8 +420,7 @@ public class App {
     private void helper() {}
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("App.java", source).result;
+    let result = crate::extract("App.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let call_refs: Vec<_> = result
         .unresolved_refs
@@ -461,10 +441,7 @@ public @interface MyAnnotation {
     String value();
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor
-        .extract_artifact("MyAnnotation.java", source)
-        .result;
+    let result = crate::extract("MyAnnotation.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let annots: Vec<_> = result
         .nodes
@@ -478,8 +455,7 @@ public @interface MyAnnotation {
 #[test]
 fn test_java_file_node_is_root() {
     let source = "public class Main {}";
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("src/Main.java", source).result;
+    let result = crate::extract("src/Main.java", source).result;
     let files: Vec<_> = result
         .nodes
         .iter()
@@ -497,8 +473,7 @@ public class Foo {
     public void bar() {}
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("Foo.java", source).result;
+    let result = crate::extract("Foo.java", source).result;
     assert_eq!(
         edge_pairs(&result, EdgeKind::Contains),
         [("Foo.java", "Foo"), ("Foo", "x"), ("Foo", "bar")]
@@ -514,8 +489,7 @@ public class App {
     public void run() {}
 }
 "#;
-    let extractor = JavaExtractor;
-    let result = extractor.extract_artifact("src/App.java", source).result;
+    let result = crate::extract("src/App.java", source).result;
     let methods: Vec<_> = result
         .nodes
         .iter()
@@ -550,9 +524,7 @@ class Circle {\n\
         return \"c\";\n\
     }\n\
 }\n";
-    let result = JavaExtractor
-        .extract_artifact("app/Circle.java", source)
-        .result;
+    let result = crate::extract("app/Circle.java", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let lines: Vec<_> = result
         .nodes

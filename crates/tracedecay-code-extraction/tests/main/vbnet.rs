@@ -1,5 +1,3 @@
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::VbNetExtractor;
 use tracedecay_domain::*;
 
 #[test]
@@ -9,8 +7,7 @@ Interface ISerializable
     Function ToJson() As String
 End Interface
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
+    let result = crate::extract("test.vb", source).result;
     let interfaces: Vec<_> = result
         .nodes
         .iter()
@@ -28,8 +25,7 @@ Structure Point
     Public Y As Double
 End Structure
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
+    let result = crate::extract("test.vb", source).result;
     let structs: Vec<_> = result
         .nodes
         .iter()
@@ -48,8 +44,7 @@ Module Helpers
     End Sub
 End Module
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
+    let result = crate::extract("test.vb", source).result;
     let modules: Vec<_> = result
         .nodes
         .iter()
@@ -68,8 +63,7 @@ Enum LogLevel
     Warning
 End Enum
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
+    let result = crate::extract("test.vb", source).result;
 
     let enums: Vec<_> = result
         .nodes
@@ -103,8 +97,7 @@ Class Foo
     End Sub
 End Class
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
+    let result = crate::extract("test.vb", source).result;
 
     let methods: Vec<_> = result
         .nodes
@@ -128,8 +121,7 @@ Class Foo
     End Sub
 End Class
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
+    let result = crate::extract("test.vb", source).result;
 
     let ctors: Vec<_> = result
         .nodes
@@ -148,8 +140,7 @@ Class Foo
     Public ReadOnly Property Id As Integer
 End Class
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
+    let result = crate::extract("test.vb", source).result;
 
     let props: Vec<_> = result
         .nodes
@@ -169,8 +160,7 @@ fn test_vb_const() {
     let source = r#"
 Const MaxConnections As Integer = 100
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
+    let result = crate::extract("test.vb", source).result;
 
     let consts: Vec<_> = result
         .nodes
@@ -192,8 +182,7 @@ Class Foo
     End Sub
 End Class
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
+    let result = crate::extract("test.vb", source).result;
 
     let pub_method = result
         .nodes
@@ -217,8 +206,7 @@ Class Foo
     Private _value As Integer
 End Class
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
+    let result = crate::extract("test.vb", source).result;
 
     let fields: Vec<_> = result
         .nodes
@@ -243,8 +231,7 @@ Class MyClass
     End Sub
 End Class
 "#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("attr.vb", source).result;
+    let result = crate::extract("attr.vb", source).result;
 
     // Should have 3 AnnotationUsage nodes: Serializable, Obsolete, TestMethod
     let annots: Vec<_> = result
@@ -283,7 +270,7 @@ End Class
 fn skipped_vb_field_does_not_hide_the_next_declaration() {
     let source =
         "Class Holder\n    Private erializable As Integer\n    Public kept As Integer\nEnd Class\n";
-    let result = VbNetExtractor.extract_artifact("holder.vb", source).result;
+    let result = crate::extract("holder.vb", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert!(
         result

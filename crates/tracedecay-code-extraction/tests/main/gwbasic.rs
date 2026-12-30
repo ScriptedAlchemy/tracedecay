@@ -1,11 +1,8 @@
-use tracedecay_code_extraction::GwBasicExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 fn extract_fixture() -> ExtractionResult {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.gw").unwrap();
-    let extractor = GwBasicExtractor;
-    let result = extractor.extract_artifact("sample.gw", &source).result;
+    let result = crate::extract("sample.gw", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     result
 }
@@ -52,9 +49,7 @@ fn test_gwbasic_subroutine_signatures() {
 
 #[test]
 fn test_gwbasic_let_name_keeps_underscores() {
-    let result = GwBasicExtractor
-        .extract_artifact("names.gw", "10 LET MAX_RETRIES = 3\n20 LET MR = 1\n")
-        .result;
+    let result = crate::extract("names.gw", "10 LET MAX_RETRIES = 3\n20 LET MR = 1\n").result;
     let consts: Vec<&str> = result
         .nodes
         .iter()

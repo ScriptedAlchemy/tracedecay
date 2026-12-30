@@ -1,5 +1,3 @@
-use tracedecay_code_extraction::CSharpExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
@@ -7,8 +5,7 @@ include!("support/edges.rs");
 #[test]
 fn test_cs_file_node_is_root() {
     let source = "public class Main {}";
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("src/Main.cs", source).result;
+    let result = crate::extract("src/Main.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let files: Vec<_> = result
         .nodes
@@ -27,8 +24,7 @@ namespace MyApp.Models
     public class User {}
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let namespaces: Vec<_> = result
         .nodes
@@ -48,8 +44,7 @@ using System.Linq;
 
 public class Foo {}
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let uses: Vec<_> = result
         .nodes
@@ -75,8 +70,7 @@ namespace TestApp
     }
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("Calculator.cs", source).result;
+    let result = crate::extract("Calculator.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let classes: Vec<_> = result
         .nodes
@@ -97,8 +91,7 @@ public struct Point
     public int Y;
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let structs: Vec<_> = result
         .nodes
@@ -119,8 +112,7 @@ public interface IDrawable
     double Area();
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let ifaces: Vec<_> = result
         .nodes
@@ -141,8 +133,7 @@ public enum Color
     Blue
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let enums: Vec<_> = result
         .nodes
@@ -174,8 +165,7 @@ public class Person
     }
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let constructors: Vec<_> = result
         .nodes
@@ -195,8 +185,7 @@ public class Config
     private int Port { get; set; }
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let props: Vec<_> = result
         .nodes
@@ -220,8 +209,7 @@ public class Config
     internal int _port;
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fields: Vec<_> = result
         .nodes
@@ -247,8 +235,7 @@ fn test_cs_record() {
     let source = r#"
 public record Person(string Name, int Age);
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let records: Vec<_> = result
         .nodes
@@ -265,8 +252,7 @@ fn test_cs_delegate() {
     let source = r#"
 public delegate void EventHandler(object sender, EventArgs e);
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let delegates: Vec<_> = result
         .nodes
@@ -286,8 +272,7 @@ public class Button
     public event EventHandler Click;
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let events: Vec<_> = result
         .nodes
@@ -320,8 +305,7 @@ public class Foo
     public void NewMethod() {}
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let annots: Vec<&str> = result
         .nodes
@@ -351,8 +335,7 @@ public class Foo
     public void Log() {}
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     assert_eq!(
         edge_pairs(&result, EdgeKind::Annotates),
@@ -382,8 +365,7 @@ public class Dog : Animal, IAnimal
     public void Speak() {}
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let has_extends = result.edges.iter().any(|e| e.kind == EdgeKind::Extends)
         || result
@@ -410,8 +392,7 @@ public class Foo
     protected void ProtectedMethod() {}
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let methods: Vec<_> = result
         .nodes
@@ -443,8 +424,7 @@ public class Service
     public void SyncMethod() {}
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let methods: Vec<_> = result
         .nodes
@@ -467,8 +447,7 @@ public class Foo
     public void Bar() {}
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
+    let result = crate::extract("test.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     assert_eq!(
         edge_pairs(&result, EdgeKind::Contains),
@@ -492,8 +471,7 @@ namespace MyApp
     }
 }
 "#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("src/Service.cs", source).result;
+    let result = crate::extract("src/Service.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let methods: Vec<_> = result
         .nodes
@@ -534,7 +512,7 @@ public class Circle {\n\
 #endif\n\
     public string Name() { return \"c\"; }\n\
 }\n";
-    let result = CSharpExtractor.extract_artifact("Circle.cs", source).result;
+    let result = crate::extract("Circle.cs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let lines: Vec<_> = result
         .nodes

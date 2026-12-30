@@ -1,12 +1,9 @@
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::ProtoExtractor;
 use tracedecay_domain::*;
 
 fn extract_sample() -> ExtractionResult {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.proto")
         .expect("failed to read sample.proto");
-    let extractor = ProtoExtractor;
-    extractor.extract_artifact("sample.proto", &source).result
+    crate::extract("sample.proto", &source).result
 }
 
 #[test]

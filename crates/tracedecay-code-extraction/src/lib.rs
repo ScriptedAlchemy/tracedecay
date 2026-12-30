@@ -35,80 +35,104 @@ pub use extraction_artifact::{
 };
 pub use typescript_extractor::is_test_framework_call_signature;
 
-macro_rules! extractors {
-    (
-        always { $($module:ident::$extractor:ident = $ordinal:literal,)* }
-        gated { $($feature:tt => $gated_module:ident::$gated:ident = $optional:literal,)* }
-    ) => {
-        $(pub use $module::$extractor;)*
-        $(#[cfg(feature = $feature)] pub use $gated_module::$gated;)*
+#[cfg(feature = "lang-markdown")]
+pub use markdown_extractor::MarkdownExtractor;
+pub use typescript_extractor::{AstroExtractor, SvelteExtractor, TypeScriptExtractor};
 
-        /// Only feature selection lives here. The ordinals address Blood's table.
-        pub const ENABLED_LANGUAGES: &[u32] = &[
-            $($ordinal,)*
-            $(#[cfg(feature = $feature)] $optional,)*
-        ];
-    };
-}
-
-extractors! {
-    always {
-        item_extraction::RustExtractor = 1,
-        item_extraction::GoExtractor = 2,
-        item_extraction::JavaExtractor = 3,
-        item_extraction::ScalaExtractor = 4,
-        typescript_extractor::TypeScriptExtractor = 5,
-        item_extraction::PythonExtractor = 6,
-        item_extraction::CExtractor = 7,
-        item_extraction::CppExtractor = 8,
-        item_extraction::CSharpExtractor = 9,
-        item_extraction::KotlinExtractor = 10,
-        item_extraction::SwiftExtractor = 11,
-        typescript_extractor::SvelteExtractor = 12,
-        typescript_extractor::AstroExtractor = 13,
-    }
-    gated {
-        "lang-dart" => item_extraction::DartExtractor = 14,
-        "lang-pascal" => item_extraction::PascalExtractor = 15,
-        "lang-php" => item_extraction::PhpExtractor = 16,
-        "lang-ruby" => item_extraction::RubyExtractor = 17,
-        "lang-bash" => item_extraction::BashExtractor = 18,
-        "lang-protobuf" => item_extraction::ProtoExtractor = 19,
-        "lang-powershell" => item_extraction::PowerShellExtractor = 20,
-        "lang-nix" => item_extraction::NixExtractor = 21,
-        "lang-vbnet" => item_extraction::VbNetExtractor = 22,
-        "lang-lua" => item_extraction::LuaExtractor = 23,
-        "lang-zig" => item_extraction::ZigExtractor = 24,
-        "lang-objc" => item_extraction::ObjcExtractor = 25,
-        "lang-perl" => item_extraction::PerlExtractor = 26,
-        "lang-batch" => item_extraction::BatchExtractor = 27,
-        "lang-fortran" => item_extraction::FortranExtractor = 28,
-        "lang-cobol" => item_extraction::CobolExtractor = 29,
-        "lang-msbasic2" => item_extraction::MsBasic2Extractor = 30,
-        "lang-gwbasic" => item_extraction::GwBasicExtractor = 31,
-        "lang-qbasic" => item_extraction::QBasicExtractor = 32,
-        "lang-qbasic" => item_extraction::QuickBasicExtractor = 33,
-        "lang-quint" => item_extraction::QuintExtractor = 34,
-        "lang-dockerfile" => item_extraction::DockerfileExtractor = 35,
-        "lang-glsl" => item_extraction::GlslExtractor = 36,
-        "lang-wgsl" => item_extraction::WgslExtractor = 37,
-        "lang-hlsl" => item_extraction::HlslExtractor = 38,
-        "lang-metal" => item_extraction::MetalExtractor = 39,
-        "lang-markdown" => markdown_extractor::MarkdownExtractor = 40,
-        "lang-json" => item_extraction::JsonExtractor = 41,
-        "lang-r" => item_extraction::RExtractor = 42,
-        "lang-sql" => item_extraction::SqlExtractor = 43,
-        "lang-julia" => item_extraction::JuliaExtractor = 44,
-        "lang-haskell" => item_extraction::HaskellExtractor = 45,
-        "lang-ocaml" => item_extraction::OcamlExtractor = 46,
-        "lang-clojure" => item_extraction::ClojureExtractor = 47,
-        "lang-erlang" => item_extraction::ErlangExtractor = 48,
-        "lang-elixir" => item_extraction::ElixirExtractor = 49,
-        "lang-fsharp" => item_extraction::FSharpExtractor = 50,
-        "lang-lean" => item_extraction::LeanExtractor = 51,
-        "lang-toml" => item_extraction::TomlExtractor = 52,
-    }
-}
+/// Feature selection for the stable ordinals in Blood's parser registry.
+pub const ENABLED_LANGUAGES: &[u32] = &[
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    #[cfg(feature = "lang-dart")]
+    14,
+    #[cfg(feature = "lang-pascal")]
+    15,
+    #[cfg(feature = "lang-php")]
+    16,
+    #[cfg(feature = "lang-ruby")]
+    17,
+    #[cfg(feature = "lang-bash")]
+    18,
+    #[cfg(feature = "lang-protobuf")]
+    19,
+    #[cfg(feature = "lang-powershell")]
+    20,
+    #[cfg(feature = "lang-nix")]
+    21,
+    #[cfg(feature = "lang-vbnet")]
+    22,
+    #[cfg(feature = "lang-lua")]
+    23,
+    #[cfg(feature = "lang-zig")]
+    24,
+    #[cfg(feature = "lang-objc")]
+    25,
+    #[cfg(feature = "lang-perl")]
+    26,
+    #[cfg(feature = "lang-batch")]
+    27,
+    #[cfg(feature = "lang-fortran")]
+    28,
+    #[cfg(feature = "lang-cobol")]
+    29,
+    #[cfg(feature = "lang-msbasic2")]
+    30,
+    #[cfg(feature = "lang-gwbasic")]
+    31,
+    #[cfg(feature = "lang-qbasic")]
+    32,
+    #[cfg(feature = "lang-qbasic")]
+    33,
+    #[cfg(feature = "lang-quint")]
+    34,
+    #[cfg(feature = "lang-dockerfile")]
+    35,
+    #[cfg(feature = "lang-glsl")]
+    36,
+    #[cfg(feature = "lang-wgsl")]
+    37,
+    #[cfg(feature = "lang-hlsl")]
+    38,
+    #[cfg(feature = "lang-metal")]
+    39,
+    #[cfg(feature = "lang-markdown")]
+    40,
+    #[cfg(feature = "lang-json")]
+    41,
+    #[cfg(feature = "lang-r")]
+    42,
+    #[cfg(feature = "lang-sql")]
+    43,
+    #[cfg(feature = "lang-julia")]
+    44,
+    #[cfg(feature = "lang-haskell")]
+    45,
+    #[cfg(feature = "lang-ocaml")]
+    46,
+    #[cfg(feature = "lang-clojure")]
+    47,
+    #[cfg(feature = "lang-erlang")]
+    48,
+    #[cfg(feature = "lang-elixir")]
+    49,
+    #[cfg(feature = "lang-fsharp")]
+    50,
+    #[cfg(feature = "lang-lean")]
+    51,
+    #[cfg(feature = "lang-toml")]
+    52,
+];
 
 use crate::types::ExtractionResult;
 use incremental::ParseError;
@@ -239,12 +263,6 @@ impl LanguageExtractor for Visitor {
 }
 
 unsafe extern "C" {
-    fn td_import_module_kind(
-        language: *const u8,
-        len: usize,
-        specifier: *const u8,
-        size: usize,
-    ) -> u32;
     fn td_register_parsers(
         enabled: *const u32,
         count: usize,
@@ -262,22 +280,6 @@ unsafe extern "C" {
         ) -> u32,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
-}
-
-pub fn import_module_kind(language: &str, specifier: &str) -> Option<ImportModuleKindV1> {
-    // SAFETY: both strings are borrowed only for this classification.
-    match unsafe {
-        td_import_module_kind(
-            language.as_ptr(),
-            language.len(),
-            specifier.as_ptr(),
-            specifier.len(),
-        )
-    } {
-        1 => Some(ImportModuleKindV1::BareModule),
-        2 => Some(ImportModuleKindV1::ProjectRelative),
-        _ => None,
-    }
 }
 
 unsafe extern "C" fn register(

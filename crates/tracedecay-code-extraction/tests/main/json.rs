@@ -1,4 +1,3 @@
-use tracedecay_code_extraction::{JsonExtractor, LanguageExtractor};
 use tracedecay_domain::NodeKind;
 
 const FIXTURE_ROOT: &str = "fixtures/typescript-monorepo";
@@ -14,7 +13,7 @@ fn fixture(relative: &str) -> String {
 #[test]
 fn manifest_pairs_are_const_symbols_with_whole_pair_signatures() {
     let source = fixture("packages/shared/package.json");
-    let artifact = JsonExtractor.extract_artifact("packages/shared/package.json", &source);
+    let artifact = crate::extract("packages/shared/package.json", &source);
     assert!(
         artifact.result.errors.is_empty(),
         "{:?}",
@@ -51,7 +50,7 @@ fn manifest_pairs_are_const_symbols_with_whole_pair_signatures() {
 #[test]
 fn jsonc_comments_do_not_break_pair_extraction() {
     let source = fixture("apps/web/tsconfig.json");
-    let artifact = JsonExtractor.extract_artifact("apps/web/tsconfig.json", &source);
+    let artifact = crate::extract("apps/web/tsconfig.json", &source);
     let names = artifact
         .result
         .nodes
@@ -64,7 +63,7 @@ fn jsonc_comments_do_not_break_pair_extraction() {
 
 #[test]
 fn array_documents_and_oversized_pairs_stay_bounded() {
-    let artifact = JsonExtractor.extract_artifact("data.json", "[1, 2, 3]\n");
+    let artifact = crate::extract("data.json", "[1, 2, 3]\n");
     assert_eq!(artifact.result.nodes.len(), 1, "only the file node");
     assert_eq!(artifact.result.nodes[0].kind, NodeKind::File);
 
@@ -75,7 +74,7 @@ fn array_documents_and_oversized_pairs_stay_bounded() {
             .collect::<Vec<_>>()
             .join(",\n")
     );
-    let artifact = JsonExtractor.extract_artifact("package-lock.json", &huge);
+    let artifact = crate::extract("package-lock.json", &huge);
     let packages = artifact
         .result
         .nodes
@@ -96,9 +95,7 @@ fn package_exports_keep_multiline_signatures_up_to_the_larger_limit() {
             "\"exports\": {{\r\n  \".\": \"{}\"\r\n}}",
             "a".repeat(bytes)
         );
-        let result = JsonExtractor
-            .extract_artifact(path, &format!("{{{pair}}}"))
-            .result;
+        let result = crate::extract(path, &format!("{{{pair}}}")).result;
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         let exports = result
             .nodes

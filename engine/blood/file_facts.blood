@@ -246,13 +246,7 @@ priv fn fact_import(mut f: FileFacts, dialect: u32, e: ItemEvent, module: str,
         _ => false,
     }
     if !valid { return FAULT_KIND }
-    let relative = match dialect {
-        46 => module == "crate" || module == "self" || module == "super" ||
-              module.starts_with("crate::") || module.starts_with("self::") || module.starts_with("super::"),
-        27 => false,
-        34 => module.starts_with("."),
-        _ => module == "." || module == ".." || module.starts_with("./") || module.starts_with("../"),
-    }
+    let relative = relative_import(dialect, module)
     let pos = item_start(e.site)
     let binding = if named { fact_text(mut f.text, imported) } else { fact_text(mut f.text, "*") }
     f.imports.push(ItemImportFact {

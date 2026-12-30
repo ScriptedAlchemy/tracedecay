@@ -1,10 +1,10 @@
 //! Every extractor walks syntax recursively. Generated code can nest deeper
 //! than any stack, so a file has to lose its deepest part, not the process.
 
+use tracedecay_code_extraction::LanguageRegistry;
 use tracedecay_code_extraction::depth::{EXTRACTION_STACK_BYTES, MAX_TREE_DEPTH};
 use tracedecay_code_extraction::incremental::{ParseError, ParsePartialReason, parse_and_extract};
 use tracedecay_code_extraction::syntax::{SyntaxFailure, read_syntax};
-use tracedecay_code_extraction::{LanguageRegistry, RustExtractor};
 
 const LEVELS: usize = 6_000;
 
@@ -23,9 +23,15 @@ fn on_a_quarter_of_a_worker_stack<T: Send + 'static>(
 }
 
 fn incomplete(source: &str) -> Vec<ParsePartialReason> {
-    parse_and_extract(&RustExtractor, "rust", "src/deep.rs", source, &|| true)
-        .expect("parse")
-        .incomplete
+    parse_and_extract(
+        crate::extractor_for("src/deep.rs"),
+        "rust",
+        "src/deep.rs",
+        source,
+        &|| true,
+    )
+    .expect("parse")
+    .incomplete
 }
 
 /// Source around one deep expression, with a declaration after it.

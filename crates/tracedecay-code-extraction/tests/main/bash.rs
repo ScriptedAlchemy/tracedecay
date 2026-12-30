@@ -1,12 +1,9 @@
-use tracedecay_code_extraction::BashExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 #[test]
 fn test_bash_call_sites() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.sh").unwrap();
-    let extractor = BashExtractor;
-    let result = extractor.extract_artifact("sample.sh", &source).result;
+    let result = crate::extract("sample.sh", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let call_refs: Vec<_> = result
@@ -71,7 +68,7 @@ fn test_bash_call_sites() {
 fn test_bash_script_scope_owns_only_its_own_calls() {
     let source =
         "kept() { echo kept; }\noldfn() { echo old; }\nnewfn() { echo new; }\nkept\nnewfn\n";
-    let result = BashExtractor.extract_artifact("usage.sh", source).result;
+    let result = crate::extract("usage.sh", source).result;
     let script = result
         .nodes
         .iter()

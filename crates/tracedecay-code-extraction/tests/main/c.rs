@@ -1,5 +1,3 @@
-use tracedecay_code_extraction::CExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
@@ -11,8 +9,7 @@ int main() {
     return 0;
 }
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("test.c", source).result;
+    let result = crate::extract("test.c", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let files: Vec<_> = result
         .nodes
@@ -30,8 +27,7 @@ int add(int a, int b) {
     return a + b;
 }
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("math.c", source).result;
+    let result = crate::extract("math.c", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -51,8 +47,7 @@ fn test_c_function_declaration_prototype() {
 int add(int a, int b);
 void process(const char *data);
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("math.h", source).result;
+    let result = crate::extract("math.h", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -73,8 +68,7 @@ struct Point {
     float z;
 };
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("point.h", source).result;
+    let result = crate::extract("point.h", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let structs: Vec<_> = result
         .nodes
@@ -103,8 +97,7 @@ union Data {
     float f;
 };
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("data.h", source).result;
+    let result = crate::extract("data.h", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let union_node = result
@@ -143,8 +136,7 @@ enum Color {
     BLUE
 };
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("color.h", source).result;
+    let result = crate::extract("color.h", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let enums: Vec<_> = result
         .nodes
@@ -170,8 +162,7 @@ fn test_c_typedef() {
     let source = r#"
 typedef unsigned long ulong;
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("types.h", source).result;
+    let result = crate::extract("types.h", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let typedefs: Vec<_> = result
         .nodes
@@ -188,8 +179,7 @@ fn test_c_preprocessor_define() {
 #define MAX_SIZE 1024
 #define PI 3.14159
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("defs.h", source).result;
+    let result = crate::extract("defs.h", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let macros: Vec<_> = result
         .nodes
@@ -207,8 +197,7 @@ fn test_c_include() {
 #include <stdio.h>
 #include "myheader.h"
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("main.c", source).result;
+    let result = crate::extract("main.c", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let includes: Vec<_> = result
         .nodes
@@ -225,8 +214,7 @@ static int helper(int x) {
     return x * 2;
 }
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("utils.c", source).result;
+    let result = crate::extract("utils.c", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -245,8 +233,7 @@ int public_func(void) {
     return 42;
 }
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("api.c", source).result;
+    let result = crate::extract("api.c", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -271,8 +258,7 @@ int main() {
     return 0;
 }
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("main.c", source).result;
+    let result = crate::extract("main.c", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let call_refs: Vec<_> = result
         .unresolved_refs
@@ -296,8 +282,7 @@ fn test_c_contains_edges_file_to_function() {
 void foo() {}
 void bar() {}
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("test.c", source).result;
+    let result = crate::extract("test.c", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     assert_eq!(
         edge_pairs(&result, EdgeKind::Contains),
@@ -310,7 +295,7 @@ fn test_c_shared_root_span_and_containment() {
     let source = "int untouched(void) { return 1; }\n\nint edited(void) { return 2; }\n";
     let tree = tracedecay_code_extraction::ts_provider::parse_extractor_source("c", "C", source)
         .expect("parse C source");
-    let full = CExtractor.extract_artifact("root.c", source).result;
+    let full = crate::extract("root.c", source).result;
     let file = full
         .nodes
         .iter()
@@ -327,7 +312,7 @@ fn test_c_shared_root_span_and_containment() {
         [("root.c", "untouched"), ("root.c", "edited")]
     );
 
-    let parsed = CExtractor
+    let parsed = crate::extractor_for("root.c")
         .extract_parsed_artifact_prepared("root.c", source, source, &tree)
         .result;
     assert_eq!(parsed.nodes, full.nodes);
@@ -342,8 +327,7 @@ struct Rect {
     int height;
 };
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("rect.h", source).result;
+    let result = crate::extract("rect.h", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let struct_node = result
@@ -369,8 +353,7 @@ fn test_c_function_pointer_typedef() {
     let source = r#"
 typedef int (*compare_fn)(const void *, const void *);
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("types.h", source).result;
+    let result = crate::extract("types.h", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let typedefs: Vec<_> = result
         .nodes
@@ -389,8 +372,7 @@ typedef struct {
     int y;
 } Point;
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("point.h", source).result;
+    let result = crate::extract("point.h", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     // Should have a Typedef node for Point
@@ -429,8 +411,7 @@ enum LogLevel {
     LOG_ERROR = 3
 };
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("log.h", source).result;
+    let result = crate::extract("log.h", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let variants: Vec<_> = result
         .nodes
@@ -445,8 +426,7 @@ fn test_c_static_global_variable() {
     let source = r#"
 static int counter = 0;
 "#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("state.c", source).result;
+    let result = crate::extract("state.c", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let statics: Vec<_> = result
         .nodes

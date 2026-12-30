@@ -258,19 +258,3 @@ priv fn relative_import(dialect: u32, module: str) -> bool {
         _ => module == "." || module == ".." || module.starts_with("./") || module.starts_with("../"),
     }
 }
-
-@export("td_import_module_kind")
-pub fn td_import_module_kind(language: [u8], specifier: [u8]) -> u32 {
-    let id = std.text.from_utf8_slice(language) catch { std.Malformed { .. } => return 0 }
-    let module = std.text.from_utf8_slice(specifier) catch { std.Malformed { .. } => return 0 }
-    let dialect: u32 = match id {
-        "rust" => 46,
-        "java" => 27,
-        "python" => 34,
-        "typescript" | "tsx" | "javascript" | "astro" | "svelte" => 47,
-        "go" => 45,
-        "ruby" => 28,
-        _ => return 0,
-    }
-    if relative_import(dialect, module) { 2 } else { 1 }
-}

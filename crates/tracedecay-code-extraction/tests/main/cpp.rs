@@ -1,5 +1,3 @@
-use tracedecay_code_extraction::CppExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
@@ -11,8 +9,7 @@ int main() {
     return 0;
 }
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("test.cpp", source).result;
+    let result = crate::extract("test.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let files: Vec<_> = result
         .nodes
@@ -30,8 +27,7 @@ int add(int a, int b) {
     return a + b;
 }
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("math.cpp", source).result;
+    let result = crate::extract("math.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -58,8 +54,7 @@ private:
     int secret;
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("dog.cpp", source).result;
+    let result = crate::extract("dog.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let classes: Vec<_> = result
@@ -106,8 +101,7 @@ public:
     ~Foo() {}
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("foo.cpp", source).result;
+    let result = crate::extract("foo.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let constructors: Vec<_> = result
@@ -140,8 +134,7 @@ namespace mylib {
     int value = 42;
 }
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("lib.cpp", source).result;
+    let result = crate::extract("lib.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let namespaces: Vec<_> = result
@@ -179,8 +172,7 @@ T maximum(T a, T b) {
     return (a > b) ? a : b;
 }
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("tmpl.cpp", source).result;
+    let result = crate::extract("tmpl.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let templates: Vec<_> = result
@@ -201,8 +193,7 @@ public:
     virtual double area() = 0;
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("shape.cpp", source).result;
+    let result = crate::extract("shape.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let methods: Vec<_> = result
@@ -243,8 +234,7 @@ private:
     int priv_field;
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("widget.cpp", source).result;
+    let result = crate::extract("widget.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let fields: Vec<_> = result
@@ -292,8 +282,7 @@ public:
     void bark() {}
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("animals.cpp", source).result;
+    let result = crate::extract("animals.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let classes: Vec<_> = result
@@ -321,8 +310,7 @@ struct Point {
     void print() {}
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("point.cpp", source).result;
+    let result = crate::extract("point.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let structs: Vec<_> = result
@@ -358,8 +346,7 @@ enum Color {
     BLUE
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("color.cpp", source).result;
+    let result = crate::extract("color.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let enums: Vec<_> = result
@@ -390,8 +377,7 @@ union Data {
     char c;
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("data.cpp", source).result;
+    let result = crate::extract("data.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let unions: Vec<_> = result
@@ -408,8 +394,7 @@ fn test_cpp_typedef() {
     let source = r#"
 typedef unsigned long ulong;
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("types.hpp", source).result;
+    let result = crate::extract("types.hpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let typedefs: Vec<_> = result
@@ -428,8 +413,7 @@ fn test_cpp_preprocessor_and_include() {
 #include <iostream>
 #include "myheader.h"
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("main.cpp", source).result;
+    let result = crate::extract("main.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let macros: Vec<_> = result
@@ -453,8 +437,7 @@ fn test_cpp_using_declaration() {
     let source = r#"
 using namespace std;
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("main.cpp", source).result;
+    let result = crate::extract("main.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let uses: Vec<_> = result
@@ -477,8 +460,7 @@ int main() {
     return 0;
 }
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("main.cpp", source).result;
+    let result = crate::extract("main.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let call_refs: Vec<_> = result
@@ -498,8 +480,7 @@ fn test_cpp_contains_edges() {
 void foo() {}
 void bar() {}
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("test.cpp", source).result;
+    let result = crate::extract("test.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     assert_eq!(
@@ -518,8 +499,7 @@ public:
     int area() { return width * height; }
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("rect.cpp", source).result;
+    let result = crate::extract("rect.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let class_node = result
@@ -549,8 +529,7 @@ static int helper(int x) {
     return x * 2;
 }
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("utils.cpp", source).result;
+    let result = crate::extract("utils.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let fns: Vec<_> = result
@@ -570,8 +549,7 @@ int public_func() {
     return 42;
 }
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("api.cpp", source).result;
+    let result = crate::extract("api.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let fns: Vec<_> = result
@@ -594,8 +572,7 @@ public:
     T get() { return value; }
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("container.hpp", source).result;
+    let result = crate::extract("container.hpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let templates: Vec<_> = result
@@ -617,8 +594,7 @@ enum class Direction {
     Right
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("direction.cpp", source).result;
+    let result = crate::extract("direction.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let enums: Vec<_> = result
@@ -644,8 +620,7 @@ class A {};
 class B {};
 class C : public A, public B {};
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("multi.cpp", source).result;
+    let result = crate::extract("multi.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let extends_refs: Vec<_> = result
@@ -676,8 +651,7 @@ void oldFunc() {}
 class [[nodiscard]] Result {
 };
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("attr.cpp", source).result;
+    let result = crate::extract("attr.cpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     // Should have 3 AnnotationUsage nodes: nodiscard, deprecated, nodiscard
@@ -723,8 +697,7 @@ fn test_cpp_function_pointer_typedef() {
     let source = r#"
 typedef int (*compare_fn)(const void *, const void *);
 "#;
-    let extractor = CppExtractor;
-    let result = extractor.extract_artifact("types.hpp", source).result;
+    let result = crate::extract("types.hpp", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let typedefs: Vec<_> = result
@@ -746,7 +719,7 @@ fn pure_specifiers_require_a_direct_zero_token() {
         virtual void j() = 00;
         virtual void k() = 0UL;
     };"#;
-    let result = CppExtractor.extract_artifact("methods.cpp", source).result;
+    let result = crate::extract("methods.cpp", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     for name in ["f", "g", "h", "i", "j", "k"] {
         let method = result.nodes.iter().find(|node| node.name == name).unwrap();

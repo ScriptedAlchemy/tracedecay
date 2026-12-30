@@ -1,12 +1,9 @@
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::NixExtractor;
 use tracedecay_domain::*;
 
 fn extract_sample() -> ExtractionResult {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.nix")
         .expect("failed to read sample.nix");
-    let extractor = NixExtractor;
-    extractor.extract_artifact("sample.nix", &source).result
+    crate::extract("sample.nix", &source).result
 }
 
 #[test]
@@ -102,8 +99,7 @@ fn test_nix_function_signature() {
 fn extract_flake() -> ExtractionResult {
     let source = std::fs::read_to_string("../../tests/fixtures/sample-flake.nix")
         .expect("failed to read sample-flake.nix");
-    let extractor = NixExtractor;
-    extractor.extract_artifact("flake.nix", &source).result
+    crate::extract("flake.nix", &source).result
 }
 
 // -------------------------------------------------------------------

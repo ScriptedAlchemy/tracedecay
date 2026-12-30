@@ -1,16 +1,12 @@
 #[cfg(feature = "lang-qbasic")]
 mod quickbasic_tests {
-
-    use tracedecay_code_extraction::LanguageExtractor;
-    use tracedecay_code_extraction::QuickBasicExtractor;
     use tracedecay_domain::*;
 
     include!("support/edges.rs");
 
     fn extract_fixture() -> ExtractionResult {
         let source = std::fs::read_to_string("../../tests/fixtures/sample.bi").unwrap();
-        let extractor = QuickBasicExtractor;
-        let result = extractor.extract_artifact("sample.bi", &source).result;
+        let result = crate::extract("sample.bi", &source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         result
     }
@@ -118,8 +114,7 @@ SUB Test
     ERASE arr
 END SUB
 "#;
-        let extractor = QuickBasicExtractor;
-        let result = extractor.extract_artifact("test.bi", source).result;
+        let result = crate::extract("test.bi", source).result;
         assert!(
             result.errors.is_empty(),
             "QB4.5 statements should parse without errors: {:?}",

@@ -1,11 +1,8 @@
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::PascalExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
 fn extract(source: &str) -> ExtractionResult {
-    let extractor = PascalExtractor;
-    extractor.extract_artifact("test.pas", source).result
+    crate::extract("test.pas", source).result
 }
 
 // ----------------------------

@@ -1,11 +1,8 @@
-use tracedecay_code_extraction::CobolExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 fn extract_fixture() -> ExtractionResult {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.cob").unwrap();
-    let extractor = CobolExtractor;
-    let result = extractor.extract_artifact("sample.cob", &source).result;
+    let result = crate::extract("sample.cob", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     result
 }

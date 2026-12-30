@@ -2,17 +2,10 @@
 //! that encloses it. A name bound by that symbol, or by a type around it, is
 //! withheld, because the file may declare an unrelated function of that name.
 
-#[cfg(feature = "lang-lua")]
-use tracedecay_code_extraction::LuaExtractor;
-#[cfg(feature = "lang-php")]
-use tracedecay_code_extraction::PhpExtractor;
-use tracedecay_code_extraction::{
-    KotlinExtractor, LanguageExtractor, ScalaExtractor, SwiftExtractor,
-};
 use tracedecay_domain::EdgeKind;
 
-fn calls(extractor: &dyn LanguageExtractor, path: &str, source: &str, owner: &str) -> Vec<String> {
-    let result = extractor.extract_artifact(path, source).result;
+fn calls(path: &str, source: &str, owner: &str) -> Vec<String> {
+    let result = crate::extract(path, source).result;
     assert!(result.errors.is_empty(), "{path}: {:?}", result.errors);
     let mut owners = result.nodes.iter().filter(|node| node.name == owner);
     let id = &owners.next().expect("owner is extracted").id;
@@ -44,7 +37,7 @@ fun run(callback: () -> Unit) {
 }
 "#;
     assert_eq!(
-        calls(&KotlinExtractor, "run.kt", source, "run"),
+        calls("run.kt", source, "run"),
         ["work", "each", "deep", "start"]
     );
 }
@@ -68,7 +61,7 @@ func run(callback: () -> Void, items: Store) {
 "#;
     // `items.append` would keep only `append`, which proves no callee.
     assert_eq!(
-        calls(&SwiftExtractor, "run.swift", source, "run"),
+        calls("run.swift", source, "run"),
         ["work", "lookup", "start"]
     );
 }
@@ -86,10 +79,7 @@ class Page {
     }
 }
 "#;
-    assert_eq!(
-        calls(&SwiftExtractor, "Page.swift", source, "open"),
-        ["refresh", "retry"]
-    );
+    assert_eq!(calls("Page.swift", source, "open"), ["refresh", "retry"]);
 }
 
 #[test]
@@ -115,7 +105,7 @@ object Main {
 }
 "#;
     assert_eq!(
-        calls(&ScalaExtractor, "Main.scala", source, "run"),
+        calls("Main.scala", source, "run"),
         ["work", "lookup", "new Listener", "start"]
     );
 }
@@ -148,10 +138,7 @@ class Page(val onOpen: () -> Unit, private var onClose: () -> Unit, plain: () ->
     }
 }
 "#;
-    assert_eq!(
-        calls(&KotlinExtractor, "Page.kt", source, "show"),
-        ["plain", "refresh"]
-    );
+    assert_eq!(calls("Page.kt", source, "show"), ["plain", "refresh"]);
 }
 
 #[test]
@@ -174,10 +161,7 @@ class Page {
     }
 }
 "#;
-    assert_eq!(
-        calls(&SwiftExtractor, "Page.swift", source, "open"),
-        ["refresh", "refresh"]
-    );
+    assert_eq!(calls("Page.swift", source, "open"), ["refresh", "refresh"]);
 }
 
 #[test]
@@ -204,10 +188,7 @@ class Page(onOpen: () => Unit)(val onClose: () => Unit) {
   }
 }
 "#;
-    assert_eq!(
-        calls(&ScalaExtractor, "Page.scala", source, "show"),
-        ["refresh"]
-    );
+    assert_eq!(calls("Page.scala", source, "show"), ["refresh"]);
 }
 
 #[cfg(feature = "lang-lua")]
@@ -229,7 +210,7 @@ function run(callback)
 end
 "#;
     assert_eq!(
-        calls(&LuaExtractor, "run.lua", source, "run"),
+        calls("run.lua", source, "run"),
         ["work", "ipairs", "conn:close", "start"]
     );
 }
@@ -264,8 +245,8 @@ class Page {
 "#;
     // A variable callee keeps its `$`, so it names no function.
     assert_eq!(
-        calls(&PhpExtractor, "run.php", source, "run"),
+        calls("run.php", source, "run"),
         ["ready", "work", "$callback", "deep", "start"]
     );
-    assert_eq!(calls(&PhpExtractor, "run.php", source, "open"), ["refresh"]);
+    assert_eq!(calls("run.php", source, "open"), ["refresh"]);
 }

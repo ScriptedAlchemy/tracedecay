@@ -1,5 +1,5 @@
 use crate::types::{EdgeKind, ExtractionResult};
-use crate::{LanguageExtractor, RustExtractor, TypeScriptExtractor};
+use crate::{LanguageExtractor, TypeScriptExtractor};
 
 fn call_names_for_owner(result: &ExtractionResult, owner_name: &str) -> Vec<String> {
     let owner = result
@@ -26,7 +26,11 @@ fn f((left, (right, deep), [_, rest @ ..]): (u8, (u8, u8), [u8; 3])) {
     left(); right(); deep(); rest(); live();
 }
 "#;
-    let result = RustExtractor.extract_artifact("bindings.rs", source).result;
+    let result = crate::LanguageRegistry
+        .extractor_for_file("bindings.rs")
+        .unwrap()
+        .extract_artifact("bindings.rs", source)
+        .result;
     assert!(result.errors.is_empty(), "{result:?}");
     assert_eq!(call_names_for_owner(&result, "f"), ["live"]);
 }
@@ -69,7 +73,9 @@ fn retained() {}
 fn helper() {}
 fn nested_call() {}
 "#;
-    let result = RustExtractor
+    let result = crate::LanguageRegistry
+        .extractor_for_file("shadowing.rs")
+        .unwrap()
         .extract_artifact("shadowing.rs", source)
         .result;
     assert!(result.errors.is_empty(), "errors: {result:?}");

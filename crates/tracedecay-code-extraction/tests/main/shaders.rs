@@ -1,8 +1,3 @@
-#[cfg(feature = "lang-hlsl")]
-use tracedecay_code_extraction::HlslExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
-#[cfg(feature = "lang-wgsl")]
-use tracedecay_code_extraction::WgslExtractor;
 use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind};
 
 include!("support/calls.rs");
@@ -27,7 +22,7 @@ float shade(float x) { return saturate(abs(x)); }
 [numthreads(8, 1, 1)]
 void main() { shade(1.0); }
 "#;
-    let result = HlslExtractor.extract_artifact("light.hlsl", source).result;
+    let result = crate::extract("light.hlsl", source).result;
     assert_eq!(
         declarations(&result),
         [
@@ -71,7 +66,7 @@ fn prepare(gain: Scalar) { workgroupBarrier(); }
 @compute
 @workgroup_size(8) fn main() { prepare(abs(params.gain)); }
 "#;
-    let result = WgslExtractor.extract_artifact("work.wgsl", source).result;
+    let result = crate::extract("work.wgsl", source).result;
     assert_eq!(
         declarations(&result),
         [

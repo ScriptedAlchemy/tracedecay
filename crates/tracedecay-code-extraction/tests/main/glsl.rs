@@ -1,7 +1,5 @@
 #![cfg(feature = "lang-glsl")]
 
-use tracedecay_code_extraction::GlslExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
@@ -9,9 +7,7 @@ include!("support/edges.rs");
 #[test]
 fn test_glsl_file_node_is_root() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let files: Vec<_> = result
         .nodes
@@ -25,9 +21,7 @@ fn test_glsl_file_node_is_root() {
 #[test]
 fn test_glsl_extract_functions() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -57,9 +51,7 @@ fn test_glsl_extract_functions() {
 #[test]
 fn test_glsl_extract_structs() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let structs: Vec<_> = result
         .nodes
@@ -80,9 +72,7 @@ fn test_glsl_extract_structs() {
 #[test]
 fn test_glsl_extract_struct_fields() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fields: Vec<_> = result
         .nodes
@@ -108,9 +98,7 @@ fn test_glsl_extract_struct_fields() {
 #[test]
 fn test_glsl_extract_uniforms() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let consts: Vec<_> = result
         .nodes
@@ -137,9 +125,7 @@ fn test_glsl_extract_uniforms() {
 #[test]
 fn test_glsl_extract_in_out_declarations() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fields: Vec<_> = result
         .nodes
@@ -171,9 +157,7 @@ fn test_glsl_extract_in_out_declarations() {
 #[test]
 fn test_glsl_extract_preproc_defines() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let consts: Vec<_> = result
         .nodes
@@ -190,9 +174,7 @@ fn test_glsl_extract_preproc_defines() {
 #[test]
 fn test_glsl_extract_const_globals() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let consts: Vec<_> = result
         .nodes
@@ -206,9 +188,7 @@ fn test_glsl_extract_const_globals() {
 #[test]
 fn test_glsl_function_signatures() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let dist = result
         .nodes
@@ -229,9 +209,7 @@ fn test_glsl_function_signatures() {
 #[test]
 fn test_glsl_contains_edges() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let contains = edge_pairs(&result, EdgeKind::Contains);
     let nested: Vec<_> = contains
@@ -288,9 +266,7 @@ fn test_glsl_contains_edges() {
 #[test]
 fn test_glsl_call_sites() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
+    let result = crate::extract("sample.glsl", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let calls: Vec<_> = result
         .unresolved_refs

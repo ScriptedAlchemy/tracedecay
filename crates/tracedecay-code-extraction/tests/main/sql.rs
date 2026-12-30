@@ -1,12 +1,9 @@
-use tracedecay_code_extraction::{LanguageExtractor, SqlExtractor};
 use tracedecay_domain::NodeKind;
 
 #[test]
 fn ddl_declarations_keep_the_local_name_and_qualified_signature() {
     let source = "CREATE TABLE app.users (id INT);\nDROP TABLE app.users;\n";
-    let result = SqlExtractor
-        .extract_artifact("migration.sql", source)
-        .result;
+    let result = crate::extract("migration.sql", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let objects: Vec<_> = result
         .nodes

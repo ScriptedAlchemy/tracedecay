@@ -1,11 +1,8 @@
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::MsBasic2Extractor;
 use tracedecay_domain::*;
 
 fn extract_fixture() -> ExtractionResult {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.bas").unwrap();
-    let extractor = MsBasic2Extractor;
-    let result = extractor.extract_artifact("sample.bas", &source).result;
+    let result = crate::extract("sample.bas", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     result
 }
@@ -69,9 +66,7 @@ fn test_msbasic2_subroutine_internal_calls() {
 
 #[test]
 fn test_msbasic2_let_name_keeps_underscores() {
-    let result = MsBasic2Extractor
-        .extract_artifact("names.bas", "10 LET MAX_RETRIES = 3\n20 LET MR = 1\n")
-        .result;
+    let result = crate::extract("names.bas", "10 LET MAX_RETRIES = 3\n20 LET MR = 1\n").result;
     let consts: Vec<&str> = result
         .nodes
         .iter()

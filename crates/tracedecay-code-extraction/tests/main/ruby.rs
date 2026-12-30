@@ -1,8 +1,5 @@
 #[cfg(feature = "lang-ruby")]
 mod ruby_tests {
-
-    use tracedecay_code_extraction::LanguageExtractor;
-    use tracedecay_code_extraction::RubyExtractor;
     use tracedecay_domain::*;
 
     #[test]
@@ -12,8 +9,7 @@ def greet(name)
   "Hello #{name}"
 end
 "#;
-        let extractor = RubyExtractor;
-        let result = extractor.extract_artifact("greet.rb", source).result;
+        let result = crate::extract("greet.rb", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let fns: Vec<_> = result
             .nodes
@@ -41,8 +37,7 @@ class Dog
   end
 end
 "#;
-        let extractor = RubyExtractor;
-        let result = extractor.extract_artifact("dog.rb", source).result;
+        let result = crate::extract("dog.rb", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
         let classes: Vec<_> = result
@@ -77,8 +72,7 @@ module Utils
   end
 end
 "#;
-        let extractor = RubyExtractor;
-        let result = extractor.extract_artifact("utils.rb", source).result;
+        let result = crate::extract("utils.rb", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let modules: Vec<_> = result
             .nodes
@@ -102,8 +96,7 @@ class Cat < Animal
   end
 end
 "#;
-        let extractor = RubyExtractor;
-        let result = extractor.extract_artifact("animals.rb", source).result;
+        let result = crate::extract("animals.rb", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let classes: Vec<_> = result
             .nodes
@@ -128,8 +121,7 @@ module Config
   TIMEOUT = 30
 end
 "#;
-        let extractor = RubyExtractor;
-        let result = extractor.extract_artifact("config.rb", source).result;
+        let result = crate::extract("config.rb", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let consts: Vec<_> = result
             .nodes
@@ -155,8 +147,7 @@ class Outer
   end
 end
 "#;
-        let extractor = RubyExtractor;
-        let result = extractor.extract_artifact("nested.rb", source).result;
+        let result = crate::extract("nested.rb", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let classes: Vec<_> = result
             .nodes
@@ -170,8 +161,7 @@ end
 
     #[test]
     fn test_ruby_empty_source() {
-        let extractor = RubyExtractor;
-        let result = extractor.extract_artifact("empty.rb", "").result;
+        let result = crate::extract("empty.rb", "").result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let files: Vec<_> = result
             .nodes

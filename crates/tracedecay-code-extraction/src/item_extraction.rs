@@ -7,7 +7,6 @@ use thiserror::Error;
 use tree_sitter::ffi::{TSNode, TSTree, TSTreeCursor};
 use tree_sitter::{Node as TsNode, Range, Tree, TreeCursor};
 
-use crate::LanguageExtractor;
 use crate::extraction_artifact::ExtractionArtifactV1;
 use crate::incremental::{ParseGrammar, native};
 
@@ -378,171 +377,6 @@ pub(crate) fn walk_items(
     artifact
 }
 
-macro_rules! item_extractor {
-    ($extractor:ident, $dialect:literal, $name:literal, $extensions:expr) => {
-        pub struct $extractor;
-
-        impl LanguageExtractor for $extractor {
-            fn extensions(&self) -> &[&str] {
-                $extensions
-            }
-
-            fn language_name(&self) -> &'static str {
-                $name
-            }
-
-            fn extract_parsed_artifact_prepared(
-                &self,
-                file_path: &str,
-                source: &str,
-                _parsed_source: &str,
-                tree: &Tree,
-            ) -> ExtractionArtifactV1 {
-                extract_items(file_path, source, tree, $dialect)
-            }
-        }
-    };
-}
-
-#[cfg(feature = "lang-glsl")]
-item_extractor!(
-    GlslExtractor,
-    1,
-    "GLSL",
-    &["glsl", "vert", "frag", "geom", "comp", "tesc", "tese"]
-);
-#[cfg(feature = "lang-hlsl")]
-item_extractor!(HlslExtractor, 2, "HLSL", &["hlsl", "fx"]);
-#[cfg(feature = "lang-wgsl")]
-item_extractor!(WgslExtractor, 3, "WGSL", &["wgsl"]);
-
-#[cfg(feature = "lang-fsharp")]
-item_extractor!(FSharpExtractor, 4, "F#", &["fs", "fsi", "fsx"]);
-
-#[cfg(feature = "lang-ocaml")]
-item_extractor!(OcamlExtractor, 5, "OCaml", &["ml", "mli"]);
-
-#[cfg(feature = "lang-haskell")]
-item_extractor!(HaskellExtractor, 6, "Haskell", &["hs", "lhs"]);
-
-#[cfg(feature = "lang-elixir")]
-item_extractor!(ElixirExtractor, 7, "Elixir", &["ex", "exs"]);
-
-#[cfg(feature = "lang-erlang")]
-item_extractor!(ErlangExtractor, 8, "Erlang", &["erl", "hrl"]);
-
-#[cfg(feature = "lang-clojure")]
-item_extractor!(ClojureExtractor, 9, "Clojure", &["clj", "cljs", "cljc"]);
-
-#[cfg(feature = "lang-julia")]
-item_extractor!(JuliaExtractor, 10, "Julia", &["jl"]);
-
-#[cfg(feature = "lang-r")]
-item_extractor!(RExtractor, 11, "R", &["r", "R"]);
-
-#[cfg(feature = "lang-powershell")]
-item_extractor!(PowerShellExtractor, 12, "PowerShell", &["ps1", "psm1"]);
-
-#[cfg(feature = "lang-fortran")]
-item_extractor!(
-    FortranExtractor,
-    13,
-    "Fortran",
-    &["f90", "f95", "f03", "f08", "f18", "f", "for"]
-);
-
-#[cfg(feature = "lang-zig")]
-item_extractor!(ZigExtractor, 14, "Zig", &["zig"]);
-
-#[cfg(feature = "lang-dart")]
-item_extractor!(DartExtractor, 15, "Dart", &["dart"]);
-
-#[cfg(feature = "lang-php")]
-item_extractor!(PhpExtractor, 16, "PHP", &["php"]);
-
-#[cfg(feature = "lang-objc")]
-item_extractor!(ObjcExtractor, 17, "Objective-C", &["m", "mm"]);
-
-#[cfg(feature = "lang-lua")]
-item_extractor!(LuaExtractor, 18, "Lua", &["lua"]);
-
-#[cfg(feature = "lang-nix")]
-item_extractor!(NixExtractor, 19, "Nix", &["nix"]);
-
-item_extractor!(KotlinExtractor, 20, "Kotlin", &["kt", "kts"]);
-
-item_extractor!(ScalaExtractor, 21, "Scala", &["scala", "sc"]);
-
-item_extractor!(SwiftExtractor, 22, "Swift", &["swift"]);
-
-#[cfg(feature = "lang-vbnet")]
-item_extractor!(VbNetExtractor, 23, "VB.NET", &["vb"]);
-
-#[cfg(feature = "lang-pascal")]
-item_extractor!(PascalExtractor, 24, "Pascal", &["pas", "pp", "dpr", "lpr"]);
-
-item_extractor!(CExtractor, 25, "C", &["c", "h"]);
-item_extractor!(CSharpExtractor, 26, "C#", &["cs"]);
-item_extractor!(JavaExtractor, 27, "Java", &["java"]);
-
-#[cfg(feature = "lang-ruby")]
-item_extractor!(RubyExtractor, 28, "Ruby", &["rb"]);
-
-#[cfg(feature = "lang-cobol")]
-item_extractor!(CobolExtractor, 29, "COBOL", &["cob", "cbl", "cpy"]);
-
-item_extractor!(
-    CppExtractor,
-    30,
-    "C++",
-    &["cpp", "cc", "cxx", "hpp", "hxx", "hh"]
-);
-#[cfg(feature = "lang-metal")]
-item_extractor!(MetalExtractor, 30, "Metal", &["metal"]);
-#[cfg(feature = "lang-bash")]
-item_extractor!(BashExtractor, 31, "Bash", &["sh", "bash"]);
-#[cfg(feature = "lang-batch")]
-item_extractor!(BatchExtractor, 32, "Batch", &["bat", "cmd"]);
-#[cfg(feature = "lang-perl")]
-item_extractor!(PerlExtractor, 33, "Perl", &["pl", "pm"]);
-
-item_extractor!(PythonExtractor, 34, "Python", &["py"]);
-
-#[cfg(feature = "lang-json")]
-item_extractor!(JsonExtractor, 35, "JSON", &["json"]);
-
-#[cfg(feature = "lang-toml")]
-item_extractor!(TomlExtractor, 36, "TOML", &["toml"]);
-
-#[cfg(feature = "lang-lean")]
-item_extractor!(LeanExtractor, 37, "Lean", &["lean"]);
-#[cfg(feature = "lang-quint")]
-item_extractor!(QuintExtractor, 38, "Quint", &["qnt"]);
-#[cfg(feature = "lang-dockerfile")]
-item_extractor!(
-    DockerfileExtractor,
-    39,
-    "Dockerfile",
-    &["dockerfile", "Dockerfile"]
-);
-#[cfg(feature = "lang-qbasic")]
-item_extractor!(QBasicExtractor, 40, "QBasic", &["qb"]);
-#[cfg(feature = "lang-qbasic")]
-item_extractor!(QuickBasicExtractor, 40, "QuickBASIC", &["bi", "bm"]);
-
-#[cfg(feature = "lang-gwbasic")]
-item_extractor!(GwBasicExtractor, 41, "GW-BASIC", &["gw"]);
-#[cfg(feature = "lang-msbasic2")]
-item_extractor!(MsBasic2Extractor, 42, "MS BASIC 2.0", &["bas"]);
-#[cfg(feature = "lang-protobuf")]
-item_extractor!(ProtoExtractor, 43, "Protobuf", &["proto"]);
-#[cfg(feature = "lang-sql")]
-item_extractor!(SqlExtractor, 44, "SQL", &["sql"]);
-
-item_extractor!(GoExtractor, 45, "Go", &["go", "mod"]);
-
-item_extractor!(RustExtractor, 46, "Rust", &["rs"]);
-
 #[cfg(test)]
 mod file_root;
 #[cfg(test)]
@@ -591,7 +425,9 @@ mod tests {
     #[test]
     fn closing_a_nested_namespace_restores_the_enclosing_path() {
         let source = "(ns a (ns b (defn f [] 1)) (defn g [] 2))\n(defn h [] 3)\n";
-        let result = super::ClojureExtractor
+        let result = crate::LanguageRegistry
+            .extractor_for_file("x.clj")
+            .unwrap()
             .extract_artifact("x.clj", source)
             .result;
         assert!(result.errors.is_empty(), "{:?}", result.errors);

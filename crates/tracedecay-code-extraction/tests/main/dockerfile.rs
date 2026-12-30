@@ -1,7 +1,5 @@
 #![cfg(feature = "lang-dockerfile")]
 
-use tracedecay_code_extraction::DockerfileExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
@@ -9,9 +7,7 @@ include!("support/edges.rs");
 #[test]
 fn test_dockerfile_file_node_is_root() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = DockerfileExtractor
-        .extract_artifact("sample.dockerfile", &source)
-        .result;
+    let result = crate::extract("sample.dockerfile", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let files: Vec<_> = result
         .nodes
@@ -25,9 +21,7 @@ fn test_dockerfile_file_node_is_root() {
 #[test]
 fn test_dockerfile_extract_from_stages() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = DockerfileExtractor
-        .extract_artifact("sample.dockerfile", &source)
-        .result;
+    let result = crate::extract("sample.dockerfile", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let modules: Vec<_> = result
         .nodes
@@ -47,9 +41,7 @@ fn test_dockerfile_extract_from_stages() {
 #[test]
 fn test_dockerfile_extract_env_vars() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = DockerfileExtractor
-        .extract_artifact("sample.dockerfile", &source)
-        .result;
+    let result = crate::extract("sample.dockerfile", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let consts: Vec<_> = result
         .nodes
@@ -68,9 +60,7 @@ fn test_dockerfile_extract_env_vars() {
 #[test]
 fn test_dockerfile_extract_arg_vars() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = DockerfileExtractor
-        .extract_artifact("sample.dockerfile", &source)
-        .result;
+    let result = crate::extract("sample.dockerfile", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let consts: Vec<_> = result
         .nodes
@@ -86,9 +76,7 @@ fn test_dockerfile_extract_arg_vars() {
 #[test]
 fn test_dockerfile_extract_expose_ports() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = DockerfileExtractor
-        .extract_artifact("sample.dockerfile", &source)
-        .result;
+    let result = crate::extract("sample.dockerfile", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     // EXPOSE -> Field node (port declaration)
     let fields: Vec<_> = result
@@ -105,9 +93,7 @@ fn test_dockerfile_extract_expose_ports() {
 #[test]
 fn test_dockerfile_extract_labels() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = DockerfileExtractor
-        .extract_artifact("sample.dockerfile", &source)
-        .result;
+    let result = crate::extract("sample.dockerfile", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fields: Vec<_> = result
         .nodes
@@ -124,9 +110,7 @@ fn test_dockerfile_extract_labels() {
 #[test]
 fn test_dockerfile_contains_edges() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = DockerfileExtractor
-        .extract_artifact("sample.dockerfile", &source)
-        .result;
+    let result = crate::extract("sample.dockerfile", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     assert_eq!(
         edge_pairs(&result, EdgeKind::Contains),
@@ -147,9 +131,7 @@ fn test_dockerfile_contains_edges() {
 #[test]
 fn test_dockerfile_copy_from_creates_uses_edge() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.dockerfile").unwrap();
-    let result = DockerfileExtractor
-        .extract_artifact("sample.dockerfile", &source)
-        .result;
+    let result = crate::extract("sample.dockerfile", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let builder = result
         .nodes
@@ -173,9 +155,7 @@ RUN apk add --no-cache curl
 FROM scratch
 COPY --from=0 /bin/curl /bin/curl
 "#;
-    let result = DockerfileExtractor
-        .extract_artifact("Dockerfile", source)
-        .result;
+    let result = crate::extract("Dockerfile", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let first_stage = result
@@ -211,9 +191,7 @@ fn test_dockerfile_copy_from_external_image_creates_backed_use_node() {
 FROM alpine AS runtime
 COPY --from=nginx:alpine /etc/nginx/nginx.conf /tmp/nginx.conf
 "#;
-    let result = DockerfileExtractor
-        .extract_artifact("Dockerfile", source)
-        .result;
+    let result = crate::extract("Dockerfile", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let external = result
         .nodes
@@ -236,9 +214,7 @@ COPY --from=nginx:alpine /etc/nginx/nginx.conf /tmp/nginx.conf
 #[test]
 fn copy_resolves_the_latest_alias_and_keeps_earlier_stage_indices() {
     let source = "FROM one AS build\nFROM two AS build\nFROM scratch\nCOPY --from=build /a /b\nCOPY --from=0 /x /y\n";
-    let result = DockerfileExtractor
-        .extract_artifact("Dockerfile", source)
-        .result;
+    let result = crate::extract("Dockerfile", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let stage = |line| {
         result

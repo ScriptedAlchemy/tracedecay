@@ -4,8 +4,6 @@
 //! only `lang-metal` enabled must extract real Metal Shading Language through
 //! both its own parse and the one that indexing makes.
 
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::MetalExtractor;
 use tracedecay_code_extraction::incremental::parse_and_extract;
 use tracedecay_domain::*;
 
@@ -38,9 +36,7 @@ public:
 "#;
 
 fn extract() -> ExtractionResult {
-    let result = MetalExtractor
-        .extract_artifact("shader.metal", SHADER)
-        .result;
+    let result = crate::extract("shader.metal", SHADER).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     result
 }
@@ -106,8 +102,14 @@ fn metal_extracts_cpp_structure_through_the_medium_bundle_grammar() {
 /// as an extraction that parses for itself.
 #[test]
 fn metal_indexes_the_rows_of_its_own_extraction() {
-    let parsed = parse_and_extract(&MetalExtractor, "metal", "shader.metal", SHADER, &|| true)
-        .expect("metal parses through the cpp grammar");
+    let parsed = parse_and_extract(
+        crate::extractor_for("shader.metal"),
+        "metal",
+        "shader.metal",
+        SHADER,
+        &|| true,
+    )
+    .expect("metal parses through the cpp grammar");
     let mut own = extract();
     let mut indexed = parsed.artifact.result;
     for result in [&mut own, &mut indexed] {

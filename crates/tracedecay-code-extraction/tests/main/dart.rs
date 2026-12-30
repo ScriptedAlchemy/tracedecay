@@ -1,10 +1,9 @@
-use tracedecay_code_extraction::{DartExtractor, LanguageExtractor};
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
 
 fn extract(source: &str) -> ExtractionResult {
-    DartExtractor.extract_artifact("test.dart", source).result
+    crate::extract("test.dart", source).result
 }
 
 #[test]

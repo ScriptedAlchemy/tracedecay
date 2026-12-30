@@ -1,5 +1,3 @@
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::PythonExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
@@ -14,8 +12,7 @@ def add(a, b):
 def helper():
     pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("math.py", source).result;
+    let result = crate::extract("math.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -37,8 +34,7 @@ fn test_py_async_function() {
 async def fetch_data(url):
     pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("async_mod.py", source).result;
+    let result = crate::extract("async_mod.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -59,8 +55,7 @@ fn test_py_class_extraction() {
 class MyClass:
     pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("classes.py", source).result;
+    let result = crate::extract("classes.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let classes: Vec<_> = result
         .nodes
@@ -82,8 +77,7 @@ class Dog:
     def fetch(self, item):
         return item
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("dog.py", source).result;
+    let result = crate::extract("dog.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let methods: Vec<_> = result
         .nodes
@@ -104,8 +98,7 @@ fn test_py_decorator_extraction() {
 def my_func():
     pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("decorators.py", source).result;
+    let result = crate::extract("decorators.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let decorators: Vec<_> = result
         .nodes
@@ -135,8 +128,7 @@ class MyClass:
     def name(self, value):
         self._name = value
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("props.py", source).result;
+    let result = crate::extract("props.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let decorators: Vec<_> = result
         .nodes
@@ -162,8 +154,7 @@ fn test_py_import_statement() {
 import os
 import sys
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("imports.py", source).result;
+    let result = crate::extract("imports.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let uses: Vec<_> = result
         .nodes
@@ -181,8 +172,7 @@ fn test_py_from_import_statement() {
 from os.path import join, exists
 from collections import defaultdict
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("imports.py", source).result;
+    let result = crate::extract("imports.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let uses: Vec<_> = result
         .nodes
@@ -208,8 +198,7 @@ def _private_func():
 def public_func():
     pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("vis.py", source).result;
+    let result = crate::extract("vis.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -235,8 +224,7 @@ class MyClass:
     def normal(self):
         pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("vis2.py", source).result;
+    let result = crate::extract("vis2.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let methods: Vec<_> = result
         .nodes
@@ -266,8 +254,7 @@ MAX_SIZE = 1024
 MIN_VALUE = 0
 some_var = "hello"
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("consts.py", source).result;
+    let result = crate::extract("consts.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let consts: Vec<_> = result
         .nodes
@@ -291,8 +278,7 @@ def main():
     print("hello")
     some_func(42)
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("main.py", source).result;
+    let result = crate::extract("main.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let call_refs: Vec<_> = result
         .unresolved_refs
@@ -316,8 +302,7 @@ class Outer:
         def method(self):
             pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("nested.py", source).result;
+    let result = crate::extract("nested.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let classes: Vec<_> = result
         .nodes
@@ -339,8 +324,7 @@ class Dog:
 def standalone():
     pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("edges.py", source).result;
+    let result = crate::extract("edges.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     assert_eq!(
         edge_pairs(&result, EdgeKind::Contains),
@@ -361,8 +345,7 @@ class Animal:
 class Dog(Animal):
     pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("inherit.py", source).result;
+    let result = crate::extract("inherit.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let has_extends = result.edges.iter().any(|e| e.kind == EdgeKind::Extends)
         || result
@@ -392,8 +375,7 @@ class Base:
 class Child(Base, Mixin):
     pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("multi.py", source).result;
+    let result = crate::extract("multi.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let extends_refs: Vec<_> = result
         .unresolved_refs
@@ -416,8 +398,7 @@ class MyClass:
     def method(self):
         pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("pkg/module.py", source).result;
+    let result = crate::extract("pkg/module.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let methods: Vec<_> = result
         .nodes
@@ -449,8 +430,7 @@ class Server:
     async def handle_request(self, request):
         pass
 "#;
-    let extractor = PythonExtractor;
-    let result = extractor.extract_artifact("server.py", source).result;
+    let result = crate::extract("server.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let methods: Vec<_> = result
         .nodes
@@ -473,7 +453,7 @@ def traced(fn):
         return fn(*args)
     return sorted([wrapper], key=lambda item: rank(item))
 "#;
-    let result = PythonExtractor.extract_artifact("traced.py", source).result;
+    let result = crate::extract("traced.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let traced = result
         .nodes
@@ -511,7 +491,7 @@ class Config(Base, metaclass=registry()):
 if __name__ == "__main__":
     main()
 "#;
-    let result = PythonExtractor.extract_artifact("app.py", source).result;
+    let result = crate::extract("app.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     assert_eq!(
@@ -535,9 +515,7 @@ if __name__ == "__main__":
 #[test]
 fn imported_calls_respect_callable_bindings_and_default_scope() {
     let source = "from dep import callback\nimport dep as ns\ndef direct():\n    return callback()\ndef param(callback):\n    return callback()\ndef local():\n    callback = lambda: 1\n    return callback()\ndef namespace(ns):\n    return ns.callback()\ndef defaults(callback=callback()):\n    return callback()\ndef decorated():\n    @wrap\n    def callback():\n        pass\n    return callback()\n";
-    let result = PythonExtractor
-        .extract_artifact("bindings.py", source)
-        .result;
+    let result = crate::extract("bindings.py", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     for (name, expected) in [
         ("direct", 1),

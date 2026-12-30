@@ -1,19 +1,24 @@
 use std::borrow::Cow;
 
-#[cfg(feature = "lang-clojure")]
-use tracedecay_code_extraction::ClojureExtractor;
 use tracedecay_code_extraction::incremental::{
     ParseError, ParsePartialReason, ParsePoint, ParsedFile, parse_and_extract,
 };
 use tracedecay_code_extraction::{
-    ExtractionArtifactV1, ImportNamespaceV1, LanguageExtractor, PythonExtractor, RustExtractor,
-    TypeScriptExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1, ts_provider,
+    ExtractionArtifactV1, ImportNamespaceV1, LanguageExtractor, TypeScriptExtractor,
+    TypeScriptReceiverV1, TypeScriptTypeRowV1, ts_provider,
 };
 use tracedecay_domain::NodeKind;
 use tree_sitter::Tree;
 
 fn parse(source: &str) -> ParsedFile {
-    parse_and_extract(&RustExtractor, "rust", "src/lib.rs", source, &|| true).expect("parse")
+    parse_and_extract(
+        crate::extractor_for("src/lib.rs"),
+        "rust",
+        "src/lib.rs",
+        source,
+        &|| true,
+    )
+    .expect("parse")
 }
 
 /// An extractor whose grammar key or mask is wrong. Nothing reaches its rows.
@@ -225,9 +230,7 @@ fn inserted_terminator_outside_any_callable_stays_unaccounted() {
 #[test]
 fn clojure_sibling_declarations_own_their_calls() {
     let source = "(defn hello [] 1)\n(defn greet \"Greeting\" [] (hello))\n";
-    let result = ClojureExtractor
-        .extract_artifact("example.clj", source)
-        .result;
+    let result = crate::extract("example.clj", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let greet = result
         .nodes
@@ -246,7 +249,7 @@ fn clojure_sibling_declarations_own_their_calls() {
 #[test]
 fn python_parameters_shadow_module_imports_in_calls() {
     let source = "import dep as ns\nfrom utils import helper as h\nif enabled: import plugin as p\ndef changed(ns, h, p): return ns.new(), h.get(), p.run(), visible()\n";
-    let result = PythonExtractor.extract_artifact("sample.py", source).result;
+    let result = crate::extract("sample.py", source).result;
     assert!(result.errors.is_empty());
     let owner = result.nodes.iter().find(|n| n.name == "changed").unwrap();
     let calls = result
@@ -261,7 +264,7 @@ fn python_parameters_shadow_module_imports_in_calls() {
 #[test]
 fn local_python_imports_do_not_hide_calls_in_sibling_functions() {
     let source = "def helper(): import dep as p\nclass C: import pkg as q\ndef f(p, q): return p.run(), q.get()\n";
-    let full = PythonExtractor.extract_artifact("example.py", source);
+    let full = crate::extract("example.py", source);
     assert_eq!(full.imports.len(), 2);
     assert!(full.result.errors.is_empty());
     let owner = full.result.nodes.iter().find(|n| n.name == "f").unwrap();
@@ -282,7 +285,7 @@ fn stale_protobuf_identifier_cannot_publish_rows() {
     let after = "syntax = \"proto3\"; /*12345é*/message B {}";
     let tree = ts_provider::parse_extractor_source("protobuf", "Protobuf", before).unwrap();
     assert_eq!(before.len(), after.len());
-    let parsed = tracedecay_code_extraction::ProtoExtractor.extract_parsed_artifact_prepared(
+    let parsed = crate::extractor_for("api.proto").extract_parsed_artifact_prepared(
         "api.proto",
         after,
         after,

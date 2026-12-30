@@ -1,10 +1,7 @@
-use tracedecay_code_extraction::KotlinExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 fn extract(source: &str) -> ExtractionResult {
-    let extractor = KotlinExtractor;
-    extractor.extract_artifact("test.kt", source).result
+    crate::extract("test.kt", source).result
 }
 
 // -----------------------------------------------------------------------

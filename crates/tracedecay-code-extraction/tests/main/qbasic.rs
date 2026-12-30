@@ -1,11 +1,8 @@
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::QBasicExtractor;
 use tracedecay_domain::*;
 
 fn extract_fixture() -> ExtractionResult {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.qb").unwrap();
-    let extractor = QBasicExtractor;
-    let result = extractor.extract_artifact("sample.qb", &source).result;
+    let result = crate::extract("sample.qb", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     result
 }
@@ -96,7 +93,7 @@ fn test_qbasic_dim_shared_fields() {
 #[test]
 fn test_qbasic_names_keep_underscores() {
     let source = "CONST MAX_RETRIES = 3\nCONST DEFAULT_PORT = 8080\n";
-    let result = QBasicExtractor.extract_artifact("names.qb", source).result;
+    let result = crate::extract("names.qb", source).result;
     let named: Vec<(&NodeKind, &str)> = result
         .nodes
         .iter()
@@ -115,7 +112,7 @@ fn test_qbasic_names_keep_underscores() {
 #[test]
 fn calls_keep_their_enclosing_routine_and_coordinates() {
     let source = "CALL Outer\nEND\nSUB Outer\n    CALL Inner\nEND SUB\n";
-    let result = QBasicExtractor.extract_artifact("app.qb", source).result;
+    let result = crate::extract("app.qb", source).result;
     assert!(result.errors.is_empty());
     let owners = result
         .unresolved_refs

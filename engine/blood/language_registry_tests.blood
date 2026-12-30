@@ -52,11 +52,13 @@ test "a grammar key that does not fit is refused without a partial write" {
 }
 
 test "import roots obey the importing language's segment boundaries" {
-    assert td_import_module_kind("rust", "crate::target") == 2
-    assert td_import_module_kind("rust", "crate_name") == 1
-    assert td_import_module_kind("python", "...name") == 2
-    assert td_import_module_kind("java", "../name") == 1
-    assert td_import_module_kind("tsx", "../name") == 2
-    assert td_import_module_kind("ruby", "..name") == 1
-    assert td_import_module_kind("other", "name") == 0
+    for root in ["crate", "crate::target", "self", "self::target", "super", "super::target"] {
+        assert relative_import(46, root)
+    }
+    assert !relative_import(46, "crate_name")
+    assert relative_import(34, "...name")
+    assert !relative_import(27, "../name")
+    assert !relative_import(47, "crate")
+    assert relative_import(47, "../name")
+    assert !relative_import(28, "..name")
 }

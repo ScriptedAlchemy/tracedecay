@@ -258,33 +258,3 @@ impl ExtractionArtifactV1 {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::{ImportModuleKindV1, import_module_kind};
-
-    #[test]
-    fn module_kind_uses_the_importing_language_syntax() {
-        for specifier in [
-            "crate",
-            "crate::target",
-            "self",
-            "self::target",
-            "super",
-            "super::target",
-        ] {
-            assert_eq!(
-                import_module_kind("rust", specifier),
-                Some(ImportModuleKindV1::ProjectRelative)
-            );
-        }
-        assert_eq!(
-            import_module_kind("typescript", "crate"),
-            Some(ImportModuleKindV1::BareModule)
-        );
-        assert_eq!(
-            import_module_kind("typescript", "../target"),
-            Some(ImportModuleKindV1::ProjectRelative)
-        );
-    }
-}

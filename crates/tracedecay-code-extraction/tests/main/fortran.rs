@@ -1,11 +1,8 @@
-use tracedecay_code_extraction::FortranExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 fn extract_fixture() -> ExtractionResult {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.f90").unwrap();
-    let extractor = FortranExtractor;
-    let result = extractor.extract_artifact("sample.f90", &source).result;
+    let result = crate::extract("sample.f90", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     result
 }
@@ -111,9 +108,7 @@ call nested()
 end subroutine inner
 end program entry
 ";
-    let result = FortranExtractor
-        .extract_artifact("owner.f90", source)
-        .result;
+    let result = crate::extract("owner.f90", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let mut pairs = result
         .unresolved_refs
@@ -156,7 +151,7 @@ fn a_malformed_expression_keeps_the_rest_of_the_file() {
             "program p\nx = int{}\nend program p\nsubroutine after()\ncall b()\nend subroutine after\n",
             "[]".repeat(levels)
         );
-        let result = FortranExtractor.extract_artifact("deep.f", &source).result;
+        let result = crate::extract("deep.f", &source).result;
         assert!(
             result.nodes.iter().any(|node| node.name == "after"),
             "{levels}: {:?}",

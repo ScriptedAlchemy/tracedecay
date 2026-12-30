@@ -1,4 +1,4 @@
-use tracedecay_code_extraction::{LanguageExtractor, LanguageRegistry, RustExtractor};
+use tracedecay_code_extraction::LanguageRegistry;
 use tracedecay_domain::*;
 
 #[test]
@@ -7,9 +7,7 @@ fn test_extract_derive_macros() {
 #[derive(Debug, Clone, Serialize)]
 pub struct Config { pub name: String }
 "#;
-    let result = RustExtractor
-        .extract_artifact("src/config.rs", source)
-        .result;
+    let result = crate::extract("src/config.rs", source).result;
     let derives: Vec<_> = result
         .unresolved_refs
         .iter()
@@ -26,7 +24,7 @@ mod server {
     pub fn handle_request() {}
 }
 "#;
-    let result = RustExtractor.extract_artifact("src/lib.rs", source).result;
+    let result = crate::extract("src/lib.rs", source).result;
     let fns: Vec<_> = result
         .nodes
         .iter()
@@ -51,9 +49,7 @@ fn test_language_registry_dispatches_by_extension() {
 #[test]
 fn haskell_unicode_constructors_and_qualified_imports() {
     let source = "module Demo where\nimport qualified Δ.Tools as T\ndata Ωmega = Done\n";
-    let result = tracedecay_code_extraction::HaskellExtractor
-        .extract_artifact("Demo.hs", source)
-        .result;
+    let result = crate::extract("Demo.hs", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let names: Vec<_> = result
         .nodes

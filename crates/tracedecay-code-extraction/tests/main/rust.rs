@@ -1,6 +1,4 @@
-use tracedecay_code_extraction::{
-    ImportModuleKindV1, ImportReexportScopeV1, LanguageExtractor, RustExtractor,
-};
+use tracedecay_code_extraction::{ImportModuleKindV1, ImportReexportScopeV1};
 use tracedecay_domain::*;
 use tree_sitter::Parser;
 
@@ -41,8 +39,7 @@ fn destructure(context: Context) {
 #[test]
 fn test_rust_file_node_is_root() {
     let source = r#"fn main() {}"#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("test.rs", source).result;
+    let result = crate::extract("test.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let files: Vec<_> = result
         .nodes
@@ -63,8 +60,7 @@ pub fn add(a: i32, b: i32) -> i32 {
 
 fn helper() {}
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("math.rs", source).result;
+    let result = crate::extract("math.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -94,8 +90,7 @@ pub async fn fetch_data() -> String {
     String::new()
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("async.rs", source).result;
+    let result = crate::extract("async.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -115,8 +110,7 @@ pub struct Point {
     label: String,
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("types.rs", source).result;
+    let result = crate::extract("types.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let structs: Vec<_> = result
         .nodes
@@ -159,8 +153,7 @@ pub enum Color {
     Blue(u8, u8, u8),
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("color.rs", source).result;
+    let result = crate::extract("color.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let enums: Vec<_> = result
         .nodes
@@ -192,8 +185,7 @@ pub trait Drawable {
     fn area(&self) -> f64;
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("draw.rs", source).result;
+    let result = crate::extract("draw.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let traits: Vec<_> = result
         .nodes
@@ -231,8 +223,7 @@ impl Rect {
     }
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("rect.rs", source).result;
+    let result = crate::extract("rect.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let impls: Vec<_> = result
         .nodes
@@ -266,8 +257,7 @@ pub use read::{self, Item, nested::{Detail as PublicDetail}};
 use std::collections::HashMap;
 use std::io::{self, Read};
 "#;
-    let extractor = RustExtractor;
-    let artifact = extractor.extract_artifact("imports.rs", source);
+    let artifact = crate::extract("imports.rs", source);
     let result = artifact.result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let uses: Vec<_> = result
@@ -328,7 +318,7 @@ pub(self) use read::SelfOnly;
 pub(in crate::read) use read::InOnly;
 use read::Private;
 "#;
-    let artifact = RustExtractor.extract_artifact("reexports.rs", source);
+    let artifact = crate::extract("reexports.rs", source);
     assert!(
         artifact.result.errors.is_empty(),
         "errors: {:?}",
@@ -360,8 +350,7 @@ fn test_rust_const_and_static() {
 pub const MAX_SIZE: usize = 1024;
 static COUNTER: u32 = 0;
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("consts.rs", source).result;
+    let result = crate::extract("consts.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let consts: Vec<_> = result
         .nodes
@@ -384,8 +373,7 @@ fn test_rust_type_alias() {
     let source = r#"
 pub type Result<T> = std::result::Result<T, Error>;
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("types.rs", source).result;
+    let result = crate::extract("types.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let aliases: Vec<_> = result
         .nodes
@@ -403,8 +391,7 @@ pub mod inner {
     pub fn foo() {}
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("lib.rs", source).result;
+    let result = crate::extract("lib.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let modules: Vec<_> = result
         .nodes
@@ -437,8 +424,7 @@ mod tests {
     }
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("src/lib.rs", source).result;
+    let result = crate::extract("src/lib.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let modules: Vec<_> = result
@@ -501,8 +487,7 @@ fn caller() {
 }
 fn helper() {}
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("calls.rs", source).result;
+    let result = crate::extract("calls.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     assert!(
         result
@@ -552,7 +537,7 @@ fn assemble(args: &HiArgs, raw: Vec<u8>) -> Widget {
     types.clone().matched();
 }
 "#;
-    let result = RustExtractor.extract_artifact("typed.rs", source).result;
+    let result = crate::extract("typed.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let names = call_names(&result, "assemble");
     // `Vec::len` is stated too: which owners never bind cross-file is the
@@ -601,7 +586,7 @@ fn assemble() {
     r.run();
 }
 "#;
-    let result = RustExtractor.extract_artifact("factory.rs", source).result;
+    let result = crate::extract("factory.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let names = call_names(&result, "assemble");
     assert!(
@@ -641,7 +626,7 @@ fn assemble() {
     let _ = p;
 }
 "#;
-    let result = RustExtractor.extract_artifact("factory.rs", source).result;
+    let result = crate::extract("factory.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     assert_eq!(call_names(&result, "assemble"), ["Factory::new"]);
     let owner = result
@@ -662,7 +647,7 @@ fn rust_tuple_constructor_arity_uses_field_types_past_const_generic_operators() 
         "struct Named { value: u8 }\n",
         "struct Unit;\n",
     );
-    let artifact = RustExtractor.extract_artifact("tuple.rs", source);
+    let artifact = crate::extract("tuple.rs", source);
     assert!(
         artifact.result.errors.is_empty(),
         "{:?}",
@@ -705,7 +690,7 @@ fn assemble() {
     café();
 }
 "#;
-    let result = RustExtractor.extract_artifact("factory.rs", source).result;
+    let result = crate::extract("factory.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let caller = result
         .nodes
@@ -762,9 +747,7 @@ fn assemble() -> Questioned {
     Questioned {}
 }
 "#;
-    let result = RustExtractor
-        .extract_artifact("initializers.rs", source)
-        .result;
+    let result = crate::extract("initializers.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let names = call_names(&result, "assemble");
     assert!(
@@ -798,7 +781,7 @@ fn rebound(builders: Vec<Builder>, pair: (Builder, Builder), maybe: Option<Build
     let typed = |arg: Builder| arg.build();
 }
 "#;
-    let result = RustExtractor.extract_artifact("rebound.rs", source).result;
+    let result = crate::extract("rebound.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let names = call_names(&result, "rebound");
     assert_eq!(
@@ -828,7 +811,7 @@ fn run() {
     each();
 }
 "#;
-    let result = RustExtractor.extract_artifact("shadow.rs", source).result;
+    let result = crate::extract("shadow.rs", source).result;
     let mut names = call_names(&result, "run");
     names.sort();
     assert_eq!(names, ["inner", "job", "lane", "pool"]);
@@ -849,8 +832,7 @@ impl Greet for Bot {
     }
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("greet.rs", source).result;
+    let result = crate::extract("greet.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let impls: Vec<_> = result
         .nodes
@@ -872,8 +854,7 @@ impl Greet for Bot {
 
 #[test]
 fn test_rust_empty_source() {
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("empty.rs", "").result;
+    let result = crate::extract("empty.rs", "").result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let files: Vec<_> = result
         .nodes
@@ -902,8 +883,7 @@ pub struct Config {
     pub name: String,
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("attrs.rs", source).result;
+    let result = crate::extract("attrs.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let annots: Vec<_> = result
@@ -1000,7 +980,7 @@ pub fn no_attrs(y: i32) -> i32 {
     y
 }
 "#;
-    let result = RustExtractor.extract_artifact("doc.rs", source).result;
+    let result = crate::extract("doc.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let double = result
         .nodes
@@ -1042,7 +1022,7 @@ pub struct Container {
     count: usize,
 }
 "#;
-    let result = RustExtractor.extract_artifact("c.rs", source).result;
+    let result = crate::extract("c.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let type_of_refs: Vec<_> = result
         .unresolved_refs
@@ -1071,7 +1051,7 @@ pub fn make(name: String, count: usize) -> Result<MyType, MyError> {
     todo!()
 }
 "#;
-    let result = RustExtractor.extract_artifact("f.rs", source).result;
+    let result = crate::extract("f.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let type_of: Vec<_> = result
         .unresolved_refs
@@ -1114,8 +1094,7 @@ fn test_check() {
     println!("{}", check_count(3));
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("src/lib.rs", source).result;
+    let result = crate::extract("src/lib.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let test_fn = result
@@ -1153,8 +1132,7 @@ fn use_foo() {
     let _ = f.bar();
 }
 "#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("src/lib.rs", source).result;
+    let result = crate::extract("src/lib.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let use_fn = result
@@ -1221,7 +1199,7 @@ fn caller(items: Vec<i32>, rows: Rows) {
 }
 fn make() -> Vec<i32> { Vec::new() }
 "#;
-    let result = RustExtractor.extract_artifact("src/lib.rs", source).result;
+    let result = crate::extract("src/lib.rs", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
 
     let from = |name: &str| {
@@ -1326,7 +1304,7 @@ fn ambiguous<T: Processor + Other>(processor: &T, input: u32) -> u32 {
     processor.process(input)
 }
 "#;
-    let result = RustExtractor.extract_artifact("src/lib.rs", source).result;
+    let result = crate::extract("src/lib.rs", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let from = |name: &str| {
         let function = result
@@ -1392,7 +1370,7 @@ impl Local for <Foo as Assoc>::Item {
     fn span(&self) -> usize { self.len() }
 }
 "#;
-    let result = RustExtractor.extract_artifact("src/lib.rs", source).result;
+    let result = crate::extract("src/lib.rs", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
 
     let from = |qualified: &str| {
@@ -1433,12 +1411,11 @@ impl Local for <Foo as Assoc>::Item {
 
 #[test]
 fn wildcard_imports_retain_unresolved_dependencies_alongside_named_bindings() {
-    let result = RustExtractor
-        .extract_artifact(
-            "src/lib.rs",
-            "use crate::one::*;\nuse crate::two::{Item, *};",
-        )
-        .result;
+    let result = crate::extract(
+        "src/lib.rs",
+        "use crate::one::*;\nuse crate::two::{Item, *};",
+    )
+    .result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let uses: Vec<_> = result
         .unresolved_refs
@@ -1465,7 +1442,7 @@ cfg_rt! {
     pub use self::builder::Builder;
 }
 ";
-    let result = RustExtractor.extract_artifact("src/lib.rs", source);
+    let result = crate::extract("src/lib.rs", source);
     assert!(
         result.result.errors.is_empty(),
         "{:?}",
@@ -1516,7 +1493,7 @@ fn non_item_macro_bodies_become_invocation_nodes_that_own_their_calls() {
 route! { \"/\" => handler() }
 cfg_rt! { pub fn plain() {} }
 ";
-    let result = RustExtractor.extract_artifact("src/lib.rs", source).result;
+    let result = crate::extract("src/lib.rs", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let nodes = result
         .nodes
@@ -1548,7 +1525,7 @@ cfg_rt! { pub fn plain() {} }
 /// name each call carries to the resolver and the unmodeled-import shape it
 /// is marked with.
 fn scoped_calls(source: &str, function: &str) -> Vec<(String, Option<UnmodeledImportShapeV1>)> {
-    let result = RustExtractor.extract_artifact("src/lib.rs", source).result;
+    let result = crate::extract("src/lib.rs", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let caller = result
         .nodes
@@ -1663,7 +1640,7 @@ fn run() {
     work();
 }
 "#;
-    let result = RustExtractor.extract_artifact("lib.rs", source).result;
+    let result = crate::extract("lib.rs", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     assert_eq!(
@@ -1695,7 +1672,7 @@ impl Receiver {
     fn associated(value: u8) {}
 }
 "#;
-    let artifact = RustExtractor.extract_artifact("arity.rs", source);
+    let artifact = crate::extract("arity.rs", source);
     let mut arities = artifact
         .callable_arities
         .iter()
@@ -1724,7 +1701,7 @@ fn rust_call_argument_counts_follow_nested_expression_boundaries() {
     target(/* empty */);
 }
 "#;
-    let result = RustExtractor.extract_artifact("calls.rs", source).result;
+    let result = crate::extract("calls.rs", source).result;
     let calls = result
         .unresolved_refs
         .iter()
@@ -1752,7 +1729,7 @@ fn rust_call_argument_counts_follow_nested_expression_boundaries() {
 #[test]
 fn rust_call_argument_evidence_retains_each_caller_and_site() {
     let source = "fn first() { target((1, 2)); }\nfn second() { target(1, 2); }\n";
-    let result = RustExtractor.extract_artifact("owners.rs", source).result;
+    let result = crate::extract("owners.rs", source).result;
     let calls = result
         .unresolved_refs
         .iter()
@@ -1787,7 +1764,7 @@ fn cfg_file_module_still_qualifies_direct_and_aliased_calls() {
     let source = r#"#[cfg(unix)] mod backend;
 #[cfg(windows)] mod backend { pub fn run() {} }
 fn entry() { use self::backend::run as go; self::backend::run(); go(); }"#;
-    let result = RustExtractor.extract_artifact("lib.rs", source).result;
+    let result = crate::extract("lib.rs", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert_eq!(
         calls_by_owner(&result),
@@ -1803,7 +1780,7 @@ fn entry() { use self::backend::run as go; self::backend::run(); go(); }"#;
 #[test]
 fn shorthand_struct_pattern_shadows_the_parameter_receiver() {
     let source = "fn f(x: A, b: B) { let B { x } = b; x.run(); }";
-    let result = RustExtractor.extract_artifact("lib.rs", source).result;
+    let result = crate::extract("lib.rs", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert_eq!(
         calls_by_owner(&result),

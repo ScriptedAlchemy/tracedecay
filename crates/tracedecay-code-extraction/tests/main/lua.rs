@@ -1,12 +1,9 @@
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::LuaExtractor;
 use tracedecay_domain::*;
 
 #[test]
 fn test_lua_call_sites() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
-    let extractor = LuaExtractor;
-    let result = extractor.extract_artifact("sample.lua", &source).result;
+    let result = crate::extract("sample.lua", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let call_refs: Vec<_> = result
@@ -64,7 +61,7 @@ fn a_deep_receiver_never_becomes_a_bare_call() {
         let source = format!(
             "function m() end\nfunction run()\n  x{chain}\n  -- Done.\n  done()\n  -- Next:\n  next()\n  ::label:: after()\n  return 'a'..last()\nend\n"
         );
-        let result = LuaExtractor.extract_artifact("chain.lua", &source).result;
+        let result = crate::extract("chain.lua", &source).result;
         let calls = result
             .unresolved_refs
             .iter()
@@ -82,8 +79,7 @@ fn a_deep_receiver_never_becomes_a_bare_call() {
 #[test]
 fn test_lua_local_function_is_private() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
-    let extractor = LuaExtractor;
-    let result = extractor.extract_artifact("sample.lua", &source).result;
+    let result = crate::extract("sample.lua", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let log_fn = result
@@ -101,8 +97,7 @@ fn test_lua_local_function_is_private() {
 #[test]
 fn test_lua_dot_function_qualified_name() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
-    let extractor = LuaExtractor;
-    let result = extractor.extract_artifact("sample.lua", &source).result;
+    let result = crate::extract("sample.lua", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let conn_new_fns: Vec<_> = result
@@ -125,8 +120,7 @@ fn test_lua_dot_function_qualified_name() {
 #[test]
 fn test_lua_signatures() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
-    let extractor = LuaExtractor;
-    let result = extractor.extract_artifact("sample.lua", &source).result;
+    let result = crate::extract("sample.lua", &source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let log_fn = result

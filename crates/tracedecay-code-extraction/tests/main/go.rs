@@ -1,5 +1,3 @@
-use tracedecay_code_extraction::GoExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
@@ -15,8 +13,7 @@ func main() {
     fmt.Println("hello")
 }
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("main.go", source).result;
+    let result = crate::extract("main.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let pkgs: Vec<_> = result
         .nodes
@@ -38,8 +35,7 @@ func Add(a, b int) int {
 
 func helper() {}
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("math.go", source).result;
+    let result = crate::extract("math.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -64,8 +60,7 @@ type Point struct {
     label string
 }
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("model/point.go", source).result;
+    let result = crate::extract("model/point.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let structs: Vec<_> = result
         .nodes
@@ -97,8 +92,7 @@ type Config struct {
     Port int    `json:"port"`
 }
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("model/config.go", source).result;
+    let result = crate::extract("model/config.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let tags: Vec<_> = result
         .nodes
@@ -124,8 +118,7 @@ type Reader interface {
     Read(p []byte) (n int, err error)
 }
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("io/reader.go", source).result;
+    let result = crate::extract("io/reader.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let ifaces: Vec<_> = result
         .nodes
@@ -154,8 +147,7 @@ func (c Circle) String() string {
     return "circle"
 }
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("model/circle.go", source).result;
+    let result = crate::extract("model/circle.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let methods: Vec<_> = result
         .nodes
@@ -180,8 +172,7 @@ import (
     "github.com/pkg/errors"
 )
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("main.go", source).result;
+    let result = crate::extract("main.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let uses: Vec<_> = result
         .nodes
@@ -199,8 +190,7 @@ const MaxSize = 1024
 
 var counter int
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("main.go", source).result;
+    let result = crate::extract("main.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let consts: Vec<_> = result
         .nodes
@@ -232,8 +222,7 @@ func main() {
     greet("world")
 }
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("main.go", source).result;
+    let result = crate::extract("main.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let call_refs: Vec<_> = result
         .unresolved_refs
@@ -250,8 +239,7 @@ fn test_go_extract_type_alias() {
 
 type StringSlice = []string
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("main.go", source).result;
+    let result = crate::extract("main.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let aliases: Vec<_> = result
         .nodes
@@ -275,8 +263,7 @@ type ReadWriter interface {
     Write(p []byte) (int, error)
 }
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("io/io.go", source).result;
+    let result = crate::extract("io/io.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     // Should have an Extends edge or unresolved ref for Reader embedded in ReadWriter
     let has_extends = result.edges.iter().any(|e| e.kind == EdgeKind::Extends)
@@ -299,8 +286,7 @@ func Map[T any, U any](s []T, f func(T) U) []U {
     return r
 }
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("main.go", source).result;
+    let result = crate::extract("main.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let fns: Vec<_> = result
         .nodes
@@ -326,8 +312,7 @@ fn test_go_file_node_is_root() {
 
 func main() {}
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("main.go", source).result;
+    let result = crate::extract("main.go", source).result;
     let files: Vec<_> = result
         .nodes
         .iter()
@@ -347,8 +332,7 @@ type Foo struct {
 
 func (f Foo) Baz() {}
 "#;
-    let extractor = GoExtractor;
-    let result = extractor.extract_artifact("main.go", source).result;
+    let result = crate::extract("main.go", source).result;
     assert_eq!(
         edge_pairs(&result, EdgeKind::Contains),
         [
@@ -366,10 +350,7 @@ fn test_go_qualified_names() {
 
 func HandleRequest() {}
 "#;
-    let extractor = GoExtractor;
-    let result = extractor
-        .extract_artifact("pkg/server/handler.go", source)
-        .result;
+    let result = crate::extract("pkg/server/handler.go", source).result;
     let fns: Vec<_> = result
         .nodes
         .iter()
@@ -393,7 +374,7 @@ func run(items []string) {
 	})
 }
 "#;
-    let result = GoExtractor.extract_artifact("main.go", source).result;
+    let result = crate::extract("main.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let run = result.nodes.iter().find(|n| n.name == "run").expect("run");
     let calls: Vec<_> = result
@@ -419,7 +400,7 @@ func run() {
 	work()
 }
 "#;
-    let result = GoExtractor.extract_artifact("main.go", source).result;
+    let result = crate::extract("main.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     assert_eq!(
@@ -445,9 +426,7 @@ type Shape interface {\n\
 type Circle struct{ R float64 }\n\
 \n\
 func (c Circle) Area() float64 { return c.R }\n";
-    let result = GoExtractor
-        .extract_artifact("shapes/shapes.go", source)
-        .result;
+    let result = crate::extract("shapes/shapes.go", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let methods: Vec<_> = result
         .nodes
@@ -491,7 +470,7 @@ func (c Circle) Area() float64 { return c.R }\n";
 }
 
 fn go_method_set_rows(source: &str) -> Vec<(String, tracedecay_code_extraction::GoMethodSetRowV1)> {
-    let artifact = GoExtractor.extract_artifact("pkg/file.go", source);
+    let artifact = crate::extract("pkg/file.go", source);
     assert!(
         artifact.result.errors.is_empty(),
         "errors: {:?}",
@@ -628,7 +607,7 @@ func (l *List[T]) Len() int { return len(l.items) }
             && matches!(row, GoMethodSetRowV1::Receiver { type_name, .. } if type_name == "List")),
         "generic receiver row: {rows:?}"
     );
-    let result = GoExtractor.extract_artifact("gen/list.go", source).result;
+    let result = crate::extract("gen/list.go", source).result;
     assert_eq!(edge_pairs(&result, EdgeKind::Receives), [("Len", "List")]);
 }
 
@@ -791,8 +770,7 @@ fn a_variable_hides_the_package_of_its_name_to_the_end_of_its_block() {
         \tshort.After()\n\
         }\n\n\
         func param(short int) { short.Parameter(); rows.Free() }\n";
-    let calls = GoExtractor
-        .extract_artifact("b/b.go", source)
+    let calls = crate::extract("b/b.go", source)
         .result
         .unresolved_refs
         .into_iter()
@@ -812,7 +790,7 @@ fn nested_grouped_function_parameters_refuse_excessive_expansion() {
         ty = format!("func(a, b {ty})");
     }
     let source = format!("package p\ntype T interface {{ Accept({ty}) }}\n");
-    let artifact = GoExtractor.extract_artifact("nested.go", &source);
+    let artifact = crate::extract("nested.go", &source);
     assert!(
         artifact
             .result
@@ -833,7 +811,7 @@ func F(v any) {
     fmt.Println()
 }
 "#;
-    let result = GoExtractor.extract_artifact("types.go", source).result;
+    let result = crate::extract("types.go", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     let lines: Vec<_> = result
         .unresolved_refs

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use tree_sitter::{Parser, Tree};
 
-use crate::{CppExtractor, LanguageExtractor, LanguageRegistry, RustExtractor, ts_provider};
+use crate::{LanguageExtractor, LanguageRegistry, ts_provider};
 use tracedecay_domain::{NodeKind, Visibility, generate_node_id};
 
 /// Sources on which a raw newline count and `str::lines` disagree: empty,
@@ -61,8 +61,10 @@ fn parse(grammar_key: &str, source: &str) -> Tree {
 fn stale_tree_cannot_publish_partial_calls() {
     let source = "void a() { keep(); } void b() { discard(); ";
     let tree = parse("cpp", &format!("{source}missing(); }}"));
-    let extracted =
-        CppExtractor.extract_parsed_artifact_prepared("calls.cpp", source, source, &tree);
+    let extracted = LanguageRegistry
+        .extractor_for_file("calls.cpp")
+        .unwrap()
+        .extract_parsed_artifact_prepared("calls.cpp", source, source, &tree);
     let result = extracted.result;
     assert_eq!(result.errors.len(), 1);
     assert!(result.nodes.is_empty());
@@ -73,7 +75,11 @@ fn stale_tree_cannot_publish_partial_calls() {
 #[test]
 fn file_node_preserves_identity_span_and_defaults() {
     let source = "fn first() {}\r\nfn second() {}\r\n";
-    let result = RustExtractor.extract_artifact("root.rs", source).result;
+    let result = LanguageRegistry
+        .extractor_for_file("root.rs")
+        .unwrap()
+        .extract_artifact("root.rs", source)
+        .result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert_eq!(result.nodes.len(), 3);
     let node = &result.nodes[0];
@@ -98,7 +104,10 @@ fn document_walk_preserves_file_ownership_and_containment() {
     let source = "void first() {}\n\nvoid second() {}\n";
     let tree = parse("cpp", source);
     let expected = ["first", "second"];
-    let parsed = CppExtractor.extract_parsed_artifact_prepared("root.cpp", source, source, &tree);
+    let parsed = LanguageRegistry
+        .extractor_for_file("root.cpp")
+        .unwrap()
+        .extract_parsed_artifact_prepared("root.cpp", source, source, &tree);
     let result = parsed.result;
     assert!(result.errors.is_empty());
     let file = &result.nodes[0];
@@ -123,7 +132,10 @@ fn document_walk_preserves_file_ownership_and_containment() {
 fn blank_document_has_only_the_file_root() {
     let source = "\n";
     let tree = parse("cpp", source);
-    let parsed = CppExtractor.extract_parsed_artifact_prepared("root.cpp", source, source, &tree);
+    let parsed = LanguageRegistry
+        .extractor_for_file("root.cpp")
+        .unwrap()
+        .extract_parsed_artifact_prepared("root.cpp", source, source, &tree);
     let result = parsed.result;
     assert!(result.errors.is_empty());
     assert_eq!(result.nodes.len(), 1);
@@ -135,10 +147,11 @@ fn blank_document_has_only_the_file_root() {
 fn file_end_line_includes_uncovered_trailing_trivia() {
     let source = "fn f() {}";
     let tree = parse("rust", source);
+    let extractor = LanguageRegistry.extractor_for_file("root.rs").unwrap();
     for tail in ["\n", "\r\n\n", "\n  \n ", "\n\n\n"] {
         let full = format!("{source}{tail}");
         assert_eq!(
-            file_end_line(&RustExtractor, "root.rs", &full, &full, &tree),
+            file_end_line(extractor, "root.rs", &full, &full, &tree),
             full.lines().count().saturating_sub(1) as u32
         );
     }

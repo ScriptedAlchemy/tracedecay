@@ -1,5 +1,3 @@
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::ZigExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
@@ -9,8 +7,7 @@ fn test_zig_extract_imports() {
     let source = r#"const std = @import("std");
 const mem = @import("std").mem;
 "#;
-    let extractor = ZigExtractor;
-    let result = extractor.extract_artifact("sample.zig", source).result;
+    let result = crate::extract("sample.zig", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     let uses: Vec<_> = result
         .nodes
@@ -31,8 +28,7 @@ const LogLevel = enum {
     err,
 };
 "#;
-    let extractor = ZigExtractor;
-    let result = extractor.extract_artifact("log.zig", source).result;
+    let result = crate::extract("log.zig", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let enums: Vec<_> = result
@@ -63,8 +59,7 @@ const Foo = struct {
     pub fn method(self: Foo) void {}
 };
 "#;
-    let extractor = ZigExtractor;
-    let result = extractor.extract_artifact("funcs.zig", source).result;
+    let result = crate::extract("funcs.zig", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let fns: Vec<_> = result
@@ -89,8 +84,7 @@ fn test_zig_const_extraction() {
     let source = r#"/// Maximum number of connections allowed.
 const max_connections: u32 = 100;
 "#;
-    let extractor = ZigExtractor;
-    let result = extractor.extract_artifact("const.zig", source).result;
+    let result = crate::extract("const.zig", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let consts: Vec<_> = result
@@ -112,8 +106,7 @@ fn test_zig_visibility() {
 pub fn publicFn() void {}
 fn privateFn() void {}
 "#;
-    let extractor = ZigExtractor;
-    let result = extractor.extract_artifact("vis.zig", source).result;
+    let result = crate::extract("vis.zig", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let public_method = result
@@ -154,8 +147,7 @@ test "point distance" {
     try std.testing.expectEqual(@as(u32, 3), x);
 }
 "#;
-    let extractor = ZigExtractor;
-    let result = extractor.extract_artifact("test.zig", source).result;
+    let result = crate::extract("test.zig", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     // test declarations are mapped as Function nodes
@@ -183,8 +175,7 @@ pub fn main() void {
     greet();
 }
 "#;
-    let extractor = ZigExtractor;
-    let result = extractor.extract_artifact("main.zig", source).result;
+    let result = crate::extract("main.zig", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let call_refs: Vec<_> = result
@@ -214,8 +205,7 @@ fn test_zig_contains_edges() {
     pub fn bar(self: Foo) void {}
 };
 "#;
-    let extractor = ZigExtractor;
-    let result = extractor.extract_artifact("foo.zig", source).result;
+    let result = crate::extract("foo.zig", source).result;
     assert_eq!(
         edge_pairs(&result, EdgeKind::Contains),
         [("foo.zig", "Foo"), ("Foo", "x"), ("Foo", "bar")]
@@ -252,8 +242,7 @@ fn test_zig_struct_with_multiple_methods() {
     }
 };
 "#;
-    let extractor = ZigExtractor;
-    let result = extractor.extract_artifact("conn.zig", source).result;
+    let result = crate::extract("conn.zig", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
     let structs: Vec<_> = result

@@ -1,30 +1,25 @@
-//! Times a single-file extraction. Usage: `cargo run --release --example bench_extract <file>`.
+//! Times a single-file extraction. Usage: `bazel run //crates/tracedecay-code-extraction:bench_extract -- <file>`.
 
+use std::error::Error;
 use std::time::Instant;
-use tracedecay_code_extraction::{CExtractor, CppExtractor, LanguageExtractor};
+use tracedecay_code_extraction::LanguageRegistry;
 
-fn main() {
+fn main() -> Result<(), Box<dyn Error>> {
     let path = std::env::args()
         .nth(1)
-        .expect("usage: bench_extract <file>");
-    let source = std::fs::read_to_string(&path).expect("read file");
+        .ok_or("usage: bench_extract <file>")?;
+    let source = std::fs::read_to_string(&path)?;
     eprintln!(
         "file: {} ({} bytes, {} lines)",
         path,
         source.len(),
         source.lines().count()
     );
+    let extractor = LanguageRegistry
+        .extractor_for_file(&path)
+        .ok_or("no registered extractor for this file type")?;
     let t0 = Instant::now();
-    let result = if path.ends_with(".cpp")
-        || path.ends_with(".cc")
-        || path.ends_with(".cxx")
-        || path.ends_with(".hpp")
-        || path.ends_with(".hh")
-    {
-        CppExtractor.extract_artifact(&path, &source).result
-    } else {
-        CExtractor.extract_artifact(&path, &source).result
-    };
+    let result = extractor.extract_artifact(&path, &source).result;
     let elapsed = t0.elapsed();
     eprintln!(
         "nodes={} edges={} time={:.3?}",
@@ -32,4 +27,5 @@ fn main() {
         result.edges.len(),
         elapsed
     );
+    Ok(())
 }

@@ -1,8 +1,5 @@
 #[cfg(feature = "lang-php")]
 mod php_tests {
-
-    use tracedecay_code_extraction::LanguageExtractor;
-    use tracedecay_code_extraction::PhpExtractor;
     use tracedecay_domain::*;
 
     #[test]
@@ -12,8 +9,7 @@ function add(int $a, int $b): int {
     return $a + $b;
 }
 "#;
-        let extractor = PhpExtractor;
-        let result = extractor.extract_artifact("math.php", source).result;
+        let result = crate::extract("math.php", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let fns: Vec<_> = result
             .nodes
@@ -43,8 +39,7 @@ class User {
     }
 }
 "#;
-        let extractor = PhpExtractor;
-        let result = extractor.extract_artifact("user.php", source).result;
+        let result = crate::extract("user.php", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
         let classes: Vec<_> = result
@@ -101,8 +96,7 @@ interface Loggable {
     public function log(string $message): void;
 }
 "#;
-        let extractor = PhpExtractor;
-        let result = extractor.extract_artifact("loggable.php", source).result;
+        let result = crate::extract("loggable.php", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let traits: Vec<_> = result
             .nodes
@@ -122,8 +116,7 @@ trait Timestamps {
     }
 }
 "#;
-        let extractor = PhpExtractor;
-        let result = extractor.extract_artifact("timestamps.php", source).result;
+        let result = crate::extract("timestamps.php", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let traits: Vec<_> = result
             .nodes
@@ -141,8 +134,7 @@ namespace App\Models;
 
 class Item {}
 "#;
-        let extractor = PhpExtractor;
-        let result = extractor.extract_artifact("item.php", source).result;
+        let result = crate::extract("item.php", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         assert!(
             result.nodes.iter().any(|n| n.kind == NodeKind::Module),
@@ -159,8 +151,7 @@ enum Status {
     case Pending;
 }
 "#;
-        let extractor = PhpExtractor;
-        let result = extractor.extract_artifact("status.php", source).result;
+        let result = crate::extract("status.php", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let enums: Vec<_> = result
             .nodes
@@ -188,8 +179,7 @@ class Service {
     public function run(): void {}
 }
 "#;
-        let extractor = PhpExtractor;
-        let result = extractor.extract_artifact("service.php", source).result;
+        let result = crate::extract("service.php", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let uses: Vec<_> = result
             .nodes
@@ -209,8 +199,7 @@ class Widget {
     public function __construct(private string $name) {}
 }
 "#;
-        let extractor = PhpExtractor;
-        let result = extractor.extract_artifact("widget.php", source).result;
+        let result = crate::extract("widget.php", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         // PHP extractor maps __construct as a regular Method
         let methods: Vec<_> = result
@@ -237,8 +226,7 @@ class MyController {
     public function handle() { dispatch(); }
 }
 "#;
-        let extractor = PhpExtractor;
-        let result = extractor.extract_artifact("attr.php", source).result;
+        let result = crate::extract("attr.php", source).result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 
         // Should have 4 AnnotationUsage nodes: Route, Deprecated, Override, AllowDynamicProperties
@@ -296,8 +284,7 @@ class MyController {
 
     #[test]
     fn test_php_empty_source() {
-        let extractor = PhpExtractor;
-        let result = extractor.extract_artifact("empty.php", "<?php\n").result;
+        let result = crate::extract("empty.php", "<?php\n").result;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         let files: Vec<_> = result
             .nodes

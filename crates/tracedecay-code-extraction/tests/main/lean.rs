@@ -1,9 +1,7 @@
-use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::LeanExtractor;
 use tracedecay_domain::*;
 
 fn extract(source: &str) -> ExtractionResult {
-    LeanExtractor.extract_artifact("Demo.lean", source).result
+    crate::extract("Demo.lean", source).result
 }
 
 fn names_of(result: &ExtractionResult, kind: NodeKind) -> Vec<String> {
