@@ -6,7 +6,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use tracedecay_domain::{CodeSourceOmissionReasonV1, SnapshotFileDispositionV1};
+use tracedecay_domain::SnapshotFileDispositionV1;
 
 use super::{
     CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error,
@@ -110,15 +110,10 @@ impl CodeIndexPublishedGenerationV1 {
             return "indexing";
         }
         let snapshot = &self.snapshot;
-        let unread = snapshot.files.iter().any(|file| {
-            matches!(
-                file.disposition,
-                SnapshotFileDispositionV1::Binary | SnapshotFileDispositionV1::UnsupportedLanguage
-            )
-        }) || snapshot
-            .omitted_sources
+        let unread = snapshot
+            .files
             .iter()
-            .any(|source| source.reason == CodeSourceOmissionReasonV1::UnrepresentablePath);
+            .any(|file| file.disposition == SnapshotFileDispositionV1::UnsupportedLanguage);
         // SAFETY: this generation keeps its handle live for the call.
         if unread || unsafe { td_incomplete_generation(self.stored()) } {
             "partial"

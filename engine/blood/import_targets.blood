@@ -22,26 +22,17 @@ priv fn import_targets(files: [Shared<StoredFile>], symbols: [FileRow], imports:
     if !admit(0) || !admit(held) { return .None }
     let ordinals = symbol_ordinals(files.len(), symbols)
     let targets = Vec.with_capacity<ImportTarget>(imports.len())
-    let .Some(typescript) = typescript_bindings(files, true, { bytes => admit_above(held, bytes, admit) }) else { return .None }
-    held = add_charge(held, binding_table_bytes(files.len(), typescript.rows.len()))
-    let .Some(modules) = module_bindings(files, true, { bytes => admit_above(held, bytes, admit) }) else { return .None }
-    held = add_charge(held, binding_table_bytes(files.len(), modules.rows.len()))
-    let .Some(languages) = cross_languages(files, true, admit) else { return .None }
-    if !admit(add_charge(held, cross_index_bytes(files, languages, admit)?)) { return .None }
-    let .Some(index) = cross_index(files, languages, admit) else { return .None }
+    let .Some(binders) = open_binders(files, true, mut held, admit) else { return .None }
     for row in imports {
         if !admit(0) { return .None }
         let id = row.file.to_u64()
         let slot = row.row.to_u64()
         let target = ImportTarget { checked: false, file: .None, symbol: .None }
-        let script = table_rows(typescript, id)
-        let python = table_rows(modules, id)
-        if script.len() > 0 {
-            target = answer_import(script[slot], ordinals)
-        } else if python.len() > 0 {
-            target = answer_import(python[slot], ordinals)
-        } else if index.files[id].language == CROSS_RUST {
-            let .Some(found) = cross_dependency(index, files, id, slot, admit) else { return .None }
+        let answers = file_answers(binders, id)
+        if answers.len() > 0 {
+            target = answer_import(answers[slot], ordinals)
+        } else if binders.index.files[id].language == CROSS_RUST {
+            let .Some(found) = cross_dependency(binders.index, files, id, slot, admit) else { return .None }
             if found.get_cloned(0) is .Some(hit) {
                 target = ImportTarget { checked: true, file: .Some(hit.file.to_u32()),
                                         symbol: .Some(symbol_ordinal(ordinals, hit.file, hit.symbol)) }

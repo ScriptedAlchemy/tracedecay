@@ -53,6 +53,29 @@ priv struct Binders {
     index: CrossIndex
 }
 
+// Answer for every reference, or for every import. `held` grows by what the
+// binders keep.
+priv fn open_binders(files: [Shared<StoredFile>], imports: bool, mut held: u64, admit: u64 -> bool) -> Option<Binders> {
+    let before = held
+    let .Some(typescript) = typescript_bindings(files, imports, { bytes => admit_above(before, bytes, admit) }) else {
+        return .None
+    }
+    let beside = add_charge(before, binding_table_bytes(files.len(), typescript.rows.len()))
+    let .Some(modules) = module_bindings(files, imports, { bytes => admit_above(beside, bytes, admit) }) else { return .None }
+    let .Some(languages) = cross_languages(files, imports, admit) else { return .None }
+    let .Some(bytes) = cross_index_bytes(files, languages, admit) else { return .None }
+    held = add_charge(add_charge(beside, binding_table_bytes(files.len(), modules.rows.len())), bytes)
+    if !admit(held) { return .None }
+    let .Some(index) = cross_index(files, languages, admit) else { return .None }
+    .Some(Binders { typescript: move typescript, modules: move modules, index: move index })
+}
+
+// The module answers of one file, or none where no module lookup covers it.
+priv fn file_answers(binders: Binders, file: u64) -> [BindingAnswer] {
+    let typescript = table_rows(binders.typescript, file)
+    if typescript.len() > 0 { typescript } else { table_rows(binders.modules, file) }
+}
+
 priv fn table_rows(table: BindingTable, file: u64) -> [BindingAnswer] {
     table.rows[table.first[file]..table.first[file + 1]]
 }
@@ -64,8 +87,7 @@ priv fn bind_file(binders: Binders, ordinals: SymbolOrdinals, files: [Shared<Sto
 
 priv fn bind_references(binders: Binders, ordinals: SymbolOrdinals, files: [Shared<StoredFile>], file: StoredFile, id: u64,
                         mut edges: Vec<StoredEdge>, held: u64, admit: u64 -> bool) -> bool {
-    let typescript = table_rows(binders.typescript, id)
-    let answers = if typescript.len() > 0 { typescript } else { table_rows(binders.modules, id) }
+    let answers = file_answers(binders, id)
     let open = binders.index.files[id].language != CROSS_NONE
     let known = Map.new<str, Option<CrossTarget>>()
     for i in 0..file.references.len() {
@@ -105,15 +127,7 @@ priv fn bind_interfaces(files: [Shared<StoredFile>], ordinals: SymbolOrdinals, m
 priv fn bind_files(files: [Shared<StoredFile>], ordinals: SymbolOrdinals, base: u64, admit: u64 -> bool,
                    observe: () -> bool) -> Option<Vec<StoredEdge>> {
     let held = base
-    let .Some(typescript) = typescript_bindings(files, false, { bytes => admit_above(held, bytes, admit) }) else { return .None }
-    held = add_charge(held, binding_table_bytes(files.len(), typescript.rows.len()))
-    let .Some(modules) = module_bindings(files, false, { bytes => admit_above(held, bytes, admit) }) else { return .None }
-    held = add_charge(held, binding_table_bytes(files.len(), modules.rows.len()))
-    let .Some(languages) = cross_languages(files, false, admit) else { return .None }
-    held = add_charge(held, cross_index_bytes(files, languages, admit)?)
-    if !admit(held) { return .None }
-    let .Some(index) = cross_index(files, languages, admit) else { return .None }
-    let binders = Binders { typescript: move typescript, modules: move modules, index: move index }
+    let .Some(binders) = open_binders(files, false, mut held, admit) else { return .None }
     let edges = Vec.new<StoredEdge>()
     for id in 0..files.len() {
         if !bind_file(binders, ordinals, files, id, mut edges, held, admit) || !observe() { return .None }

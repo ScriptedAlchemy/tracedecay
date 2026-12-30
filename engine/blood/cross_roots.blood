@@ -114,14 +114,14 @@ priv fn cross_file_module(relative: str) -> Option<str> {
 
 priv fn cross_roots(mut index: CrossIndex, files: [Shared<StoredFile>], admit: u64 -> bool) -> bool {
     let .Some(layout) = cross_layout(index, files, admit) else { return false }
-    let roots = Map.new<str, u64>()
+    let roots = Map.new<str, bool>()
     for i in 0..files.len() {
         if i % 64 == 0 && !admit(0) { return false }
         if index.files[i].language != CROSS_RUST { continue }
         let path = stored_path(files, i)
         let .Some(dir) = cross_source_root(layout, path) else { continue }
         let relative: view str = path[dir.len() + 1..path.len()]
-        let root = occurrence_rank(mut roots, dir)
+        let root = roots.ensure(dir.clone(), true)
         let module = cross_file_module(relative.to_owned())
         index.files[i].root = .Some(root)
         index.files[i].binary = relative.starts_with("bin/")

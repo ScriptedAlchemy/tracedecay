@@ -32,15 +32,14 @@ priv fn site_record(mut scopes: SiteScopes, name: str, scope: Option<ModuleSpan>
 
 // A later declaration can hide earlier uses. Mark the first use at or after
 // each scope's start, then carry its end forward in source order.
-priv fn site_apply_scopes(mut scopes: SiteScopes, mut sites: Vec<SourceSite>,
-                          control: u64, check: u64) -> bool needs { Graph } {
+priv fn site_apply_scopes(mut scopes: SiteScopes, mut sites: Vec<SourceSite>, check: () -> bool) -> bool {
     let steps = 0u64
     for local in mut scopes.locals {
-        if steps % 1024 == 0 && Graph.check(check, control) != 1 { return false }
+        if steps % 1024 == 0 && !check() { return false }
         steps += 1
         if local.scopes.is_empty() || local.uses.is_empty() { continue }
         for span in local.scopes {
-            if steps % 1024 == 0 && Graph.check(check, control) != 1 { return false }
+            if steps % 1024 == 0 && !check() { return false }
             steps += 1
             let first = std.slice.partition_point(local.uses, { entry => entry.start < span.start })
             if first < local.uses.len() && local.uses[first].hidden_until < span.end {
@@ -49,7 +48,7 @@ priv fn site_apply_scopes(mut scopes: SiteScopes, mut sites: Vec<SourceSite>,
         }
         let until = 0u64
         for entry in local.uses {
-            if steps % 1024 == 0 && Graph.check(check, control) != 1 { return false }
+            if steps % 1024 == 0 && !check() { return false }
             steps += 1
             until = std.num.max(until, entry.hidden_until)
             if entry.start < until {
@@ -114,23 +113,23 @@ needs { SyntaxWalkTree } {
         if above.id == 0 { return }
     } else {
         let binding = site_binding(node)
-        if binding.scope.is_some() && binding.member.is_none() {
+        if binding.scope.is_some() && !binding.member {
             role = site_role(2)
         } else {
             role = site_classify(source, node, name, group, original, mut aliases)
-            if binding.member is .Some(member) { role = member }
+            if binding.member { role = site_role(8) }
         }
         site_record(mut scopes, name, binding.scope, role.tag, output.sites.len(), start)
     }
     output.sites.push(SourceSite {
         start, end, group, original, role: role.tag, default_export: role.default_export, top: role.top,
         spelling_start: spelling.start, spelling_end: spelling.end,
-        root_start: role.root_start, root_end: role.root_end,
     })
 }
 
+// Only a complete walk returns true. Its rows are in source order for each pass.
 priv fn site_walk(cursor: u64, source: [u8], wanted: Map<str, u64>, mut output: SiteOutput,
-                  control: u64, check: u64) -> bool needs { SyntaxWalkTree, Graph } {
+                  check: () -> bool) -> bool needs { SyntaxWalkTree } {
     let aliases = Map.new<str, u64>()
     for alias in [false, true] {
         if alias && aliases.len() == 0 { break }
@@ -144,7 +143,7 @@ priv fn site_walk(cursor: u64, source: [u8], wanted: Map<str, u64>, mut output: 
         let visited = 0u64
         let walking = true
         while walking {
-            if visited % 1024 == 0 && Graph.check(check, control) != 1 { return false }
+            if visited % 1024 == 0 && !check() { return false }
             visited += 1
             let node = SyntaxWalkTree.current_node(cursor)
             if SyntaxWalkTree.first_child(cursor) {
@@ -165,7 +164,7 @@ priv fn site_walk(cursor: u64, source: [u8], wanted: Map<str, u64>, mut output: 
                 if !SyntaxWalkTree.parent(cursor) { walking = false; break }
             }
         }
-        if !site_apply_scopes(mut scopes, mut output.sites, control, check) { return false }
+        if !site_apply_scopes(mut scopes, mut output.sites, check) { return false }
     }
     true
 }

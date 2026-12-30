@@ -20,7 +20,7 @@ priv fn scala_access(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree }
 }
 
 priv fn scala_visibility(s: ItemSink, source: [u8], children: Vec<TSNode>) -> u32
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..children.len() {
         let child = children[i]
         if recovery_kind(child, "access_modifier") {
@@ -58,7 +58,7 @@ priv fn scala_case(source: [u8], children: Vec<TSNode>) -> bool needs { SyntaxWa
 }
 
 priv fn scala_annotations(s: ItemSink, source: [u8], children: Vec<TSNode>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..children.len() {
         let child = children[i]
         if !recovery_kind(child, "annotation") { continue }
@@ -75,7 +75,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn scala_extends(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let bases = cpp_field(node, "extend")
     let children = item_children(s, bases)
     for i in 0..children.len() {
@@ -92,7 +92,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn scala_generics(s: ItemSink, source: [u8], node: TSNode, header: Vec<TSNode>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let params = cpp_field(node, "type_parameters")
     if params.id == 0 {
         for i in 0..header.len() {
@@ -119,7 +119,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn scala_fields(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let params = cpp_field(node, "class_parameters")
     let children = item_children(s, params)
     for i in 0..children.len() {
@@ -137,7 +137,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn scala_members(s: ItemSink, source: [u8], children: Vec<TSNode>, tag: str, mut names: Set<str>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let class_params = tag == "class_definition" || tag == "trait_definition" || tag == "enum_definition"
     let params = tag == "extension_definition" || tag == "given_definition"
     let body = tag == "template_body" || tag == "enum_body" || tag == "with_template_body"
@@ -160,7 +160,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             "val_declaration" | "var_declaration" if body => "name",
             _ => continue,
         }
-        ItemOutput.reset(s.cursor, move child)
+        SyntaxWalkTree.reset(s.cursor, move child)
         if !item_record_field(s.cursor, source, field, mut names) { return false }
     }
     true
@@ -181,9 +181,9 @@ priv struct ScalaOwnerFrame {
 
 priv fn scala_walk_owner(s: ItemSink, root: TSNode, collecting: bool,
                          visit: (TSNode, str, bool) -> bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let anchor = root
-    ItemOutput.reset(s.cursor, move anchor)
+    SyntaxWalkTree.reset(s.cursor, move anchor)
     if !SyntaxWalkTree.first_child(s.cursor) { return true }
     let stack = Vec.new<ScalaOwnerFrame>()
     let frame = ScalaOwnerFrame { local: scala_local(complexity_child_kind(root)), nested: false }
@@ -258,7 +258,7 @@ priv fn scala_callee(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree }
 }
 
 priv fn scala_instance(s: ItemSink, source: [u8], site: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = "<unknown>"
     if SyntaxWalkTree.first_child(s.cursor) {
         loop {
@@ -281,7 +281,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn scala_calls(s: ItemSink, source: [u8], node: TSNode, body: TSNode, members: Vec<Set<str>>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if body.id == 0 { return true }
     let bindings = item_bindings()
     let collected = scala_walk_owner(s, node, true, { site, kind, _nested =>
@@ -301,7 +301,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn scala_package(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let ident = cpp_field(node, "name")
     let name = if ident.id == 0 { "<unknown>" } else { cpp_text(source, ident) }
     let start = cpp_start(node)
@@ -312,7 +312,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn scala_import(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let signature = item_trim(cpp_text(source, node))
     let path = if signature.starts_with("import ") { item_trim(signature[7..signature.len()]) }
                else { signature.clone() }
@@ -321,7 +321,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn scala_variant(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let ident = cpp_field(node, "name")
     if ident.id == 0 { ident = item_find_child(s, node, ["identifier"]) }
     let signature = item_trim(cpp_text(source, node))
@@ -331,7 +331,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn scala_declaration(s: ItemSink, source: [u8], node: TSNode, children: Vec<TSNode>,
                           kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let field = kind == IT_VAL_FIELD || kind == IT_VAR_FIELD
     let ident = cpp_field(node, "name")
     if field && ident.id == 0 { ident = cpp_field(node, "pattern") }
@@ -356,7 +356,7 @@ priv enum ScalaStep {
 
 priv fn scala_enter_members(s: ItemSink, source: [u8], children: Vec<TSNode>, tag: str,
                             mut members: Vec<Set<str>>, mut pending: Vec<ScalaStep>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let names = Set.new<str>()
     if !scala_members(s, source, children, tag, mut names) { return false }
     if names.len() != 0 {
@@ -368,7 +368,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn scala_children(s: ItemSink, source: [u8], node: TSNode, scope: ScalaScope, cases: bool,
                        mut members: Vec<Set<str>>, mut pending: Vec<ScalaStep>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if cpp_count(node) == 0 { return true }
     let children = item_children(s, node)
     if !scala_enter_members(s, source, children, complexity_child_kind(node), mut members, mut pending) {
@@ -384,7 +384,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn scala_type(s: ItemSink, source: [u8], node: TSNode, tag: str, scope: ScalaScope,
                    mut members: Vec<Set<str>>, mut pending: Vec<ScalaStep>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let children = item_children(s, node)
     let kind = match tag {
         "trait_definition" => IT_TRAIT,
@@ -408,7 +408,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn scala_visit(s: ItemSink, source: [u8], node: TSNode, scope: ScalaScope, cases: bool,
                     mut members: Vec<Set<str>>, mut pending: Vec<ScalaStep>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let tag = complexity_child_kind(node)
     match tag {
         "package_clause" => scala_package(s, source, node) &&
@@ -438,7 +438,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_scala(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let members = Vec.new<Set<str>>()
     let pending = Vec.new<ScalaStep>()
     pending.push(.Visit(node, .File, false))

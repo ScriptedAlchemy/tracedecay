@@ -194,15 +194,6 @@ impl ConstructionMemoryV1 {
     }
 }
 
-/// Hashing a snapshot leaves scratch as large as its rows on this thread.
-struct CanonicalScratch;
-
-impl Drop for CanonicalScratch {
-    fn drop(&mut self) {
-        tracedecay_domain::research::release_thread_canonical_scratch();
-    }
-}
-
 pub(super) fn checkpoint(
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<(), CodeIndexProductionErrorV1> {
@@ -555,14 +546,12 @@ impl CodeIndexProductionOwnerV1 {
         control: &'a dyn CodeIndexExecutionControlV1,
     ) -> Result<CodeIndexBuildPlanV1<'a>, CodeIndexProductionErrorV1> {
         let _span = tracedecay_domain::telemetry::span("code_index.build");
-        let _scratch = CanonicalScratch;
         let operation = request.resident_memory.begin_operation();
         checkpoint(control)?;
         let parent = previous.filter(|prior| {
             let (old, new) = (&prior.snapshot, &request.snapshot);
             prior.project_id == self.config.project_id
                 && old.repository == new.repository
-                && old.reference == new.reference
                 && old.worktree == new.worktree
         });
         let state = if parent.is_some() {
@@ -601,7 +590,6 @@ impl CodeIndexProductionOwnerV1 {
         request: CodeIndexBuildRequestV1,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Vec<CodeIndexFileOutlineV1>, CodeIndexProductionErrorV1> {
-        let _scratch = CanonicalScratch;
         checkpoint(control)?;
         let (registry, snapshot) = admit(request.snapshot, control)?;
         let snapshot = snapshot.snapshot();

@@ -1,0 +1,64 @@
+namespace engine
+
+// One file as text, whoever read its bytes. `data` marks bytes that held a
+// NUL: data, or source with a stray one. Its lines cannot be counted.
+priv struct CheckoutText {
+    text: str
+    data: bool
+}
+
+// A byte order mark settles the encoding before a NUL can mean data. An old
+// encoding spoils a comment, not the names around it.
+priv fn checkout_text(move bytes: std.bytes.Bytes) -> CheckoutText {
+    if wide_source(bytes) is .Some(text) { return CheckoutText { text, data: false } }
+    if std.bytes.find_byte_opt(bytes, 0).is_none() {
+        return CheckoutText { text: std.bytes.Bytes.into_str_lossy(move bytes), data: false }
+    }
+    // UTF-16 without a mark, or source with a stray NUL.
+    let kept = std.bytes.Bytes.with_capacity(bytes.len())
+    for byte in bytes.view_of() {
+        if byte != 0 { kept.push_byte(byte) }
+    }
+    CheckoutText { text: std.bytes.Bytes.into_str_lossy(move kept), data: true }
+}
+
+// Windows refuses these names instead of not finding them, and std reports
+// both as missing.
+priv fn windows_refuses(path: str) -> bool {
+    for byte in std.bytes.of_str(path) {
+        if byte < 32 || byte == '"' || byte == '*' || byte == '<' || byte == '>' || byte == '?' || byte == '|' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn checkout_path(flavor: std.path.PathFlavor, root: str, path: str) -> str {
+    match flavor {
+        .Posix => std.path.join_in(flavor, root, path),
+        // A verbatim root takes no other separator.
+        .Windows => std.path.join_in(flavor, root, path.replace("/", "\\")),
+    }
+}
+
+priv fn read_open_file(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while std.sys.Fs.read_some(fd, mut bytes)? != 0 {}
+    bytes
+}
+
+// The listing names files, so this never follows a link or waits on a pipe.
+// A file that is gone is empty. `.None` is one that is there and cannot be read.
+priv fn read_checkout_file(root: str, path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let windows = flavor == .Windows
+    let how: std.sys.OpenHow = if windows { .Read } else { .ReadNonBlockNoFollow }
+    let fd = std.sys.Fs.open(checkout_path(flavor, root, path), how) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound || (windows && windows_refuses(path)) { return .None }
+            return .Some(std.bytes.Bytes.new())
+        },
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    (try read_open_file(fd)).ok()
+}

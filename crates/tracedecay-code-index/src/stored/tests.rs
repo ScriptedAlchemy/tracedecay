@@ -404,7 +404,11 @@ fn a_generation_keeps_its_files_after_their_owner_releases_them() {
 
 #[test]
 fn a_refusal_ends_sealing_and_is_the_error() {
-    let files = [Arc::new(index_source("src/lib.rs", "rust", "fn a() { b(); }\nfn b() {}\n"))];
+    let files = [Arc::new(index_source(
+        "src/lib.rs",
+        "rust",
+        "fn a() { b(); }\nfn b() {}\n",
+    ))];
     let order = order_symbols(&files, 2).unwrap();
     let seal = |limit: u64, asks: &mut Vec<u64>| {
         StoredGeneration::seal("generation.a", &files, &order, &mut |step| {
@@ -433,5 +437,8 @@ fn a_refusal_ends_sealing_and_is_the_error() {
     // Nothing is asked again after the refusal.
     assert_eq!(asks.len(), refused + 1);
     let panic = StoredGeneration::seal("generation.a", &files, &order, &mut |_| panic!("stop"));
-    assert!(matches!(panic, Err(CodeIndexProductionErrorV1::Contract(_))));
+    assert!(matches!(
+        panic,
+        Err(CodeIndexProductionErrorV1::Contract(_))
+    ));
 }

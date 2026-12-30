@@ -12,7 +12,7 @@ priv struct TsExportVisit { file: u64, name: u64 }
 
 priv struct TsExportWalk {
     visited: Set<TsExportVisit>
-    names: Map<str, u64>
+    names: Map<str, ()>
     steps: u64
     kind: u64
     result: TsExportMatch
@@ -98,7 +98,7 @@ priv fn ts_forward_export(world: TsWorld, file: u64, target: Option<u64>, name: 
 priv fn ts_walk_exports(world: TsWorld, file: u64, name: str, depth: u64, mut walk: TsExportWalk,
                         admit: u64 -> bool) fails { BindingStop } {
     if depth > TS_REEXPORT_DEPTH { return }
-    let rank = occurrence_rank(mut walk.names, name)
+    let rank = walk.names.ensure_str(name, ())
     if !walk.visited.insert(TsExportVisit { file, name: rank }) { return }
     let explicit = false
     for clause in world.scopes[file].exports {

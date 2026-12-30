@@ -61,7 +61,7 @@ priv fn interleaved(files: [Shared<StoredFile>]) -> Vec<FileRow> {
     symbols
 }
 
-priv fn spelled(files: [Shared<StoredFile>], symbols: [FileRow], id: u32) -> str {
+priv fn qualified_at(files: [Shared<StoredFile>], symbols: [FileRow], id: u32) -> str {
     let row = symbols[id.to_u64()]
     Shared.with(files[row.file.to_u64()], { file => stored_word(file, file.symbols[row.row.to_u64()].qualified) })
 }
@@ -70,7 +70,8 @@ priv fn resolved_calls(files: [Shared<StoredFile>], symbols: [FileRow], edges: [
     let rows = Vec.new<str>()
     for edge in edges {
         if edge.authority == NAME_RESOLVED {
-            rows.push("${edge.start}:${edge.kind}:${spelled(files, symbols, edge.from)}>${spelled(files, symbols, edge.to)}")
+            let from = qualified_at(files, symbols, edge.from)
+            rows.push("${edge.start}:${edge.kind}:$from>${qualified_at(files, symbols, edge.to)}")
         }
     }
     rows.sort()
@@ -158,8 +159,8 @@ test "import targets follow the order of the import table" {
     let .Some(targets) = import_targets(table, symbols, imports, { _ => true }) else { assert false; return }
     assert targets.len() == 3 && !targets[0].checked && targets[0].file.is_none() && targets[0].symbol.is_none()
     for i in 1..3 { assert targets[i].checked && targets[i].file == .Some(0) }
-    assert spelled(table, symbols, targets[1].symbol ?? 0) == "src/util.rs::helper"
-    assert spelled(table, symbols, targets[2].symbol ?? 0) == "src/util.rs::other"
+    assert qualified_at(table, symbols, targets[1].symbol ?? 0) == "src/util.rs::helper"
+    assert qualified_at(table, symbols, targets[2].symbol ?? 0) == "src/util.rs::other"
     assert import_targets(table, symbols, imports, { _ => false }).is_none()
     release_files(move files)
 }
