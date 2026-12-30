@@ -1,7 +1,5 @@
 namespace engine
 
-priv fn map_entry(size: u64, group: u64) -> TableEntry { TableEntry { size, align: 8, group } }
-
 test "owned blocks extend the running total and saturate" {
     let max = std.u64.MAX
     assert owned_bytes(5, []) == 5
@@ -9,24 +7,4 @@ test "owned blocks extend the running total and saturate" {
                            OwnedBlock { count: 7, stride: 1 }]) == 36
     assert owned_bytes(max - 1, [OwnedBlock { count: 2, stride: 1 }]) == max
     assert owned_bytes(0, [OwnedBlock { count: max, stride: 2 }, OwnedBlock { count: 1, stride: 1 }]) == max
-}
-
-test "a table charges padded entries, control bytes and one trailing group" {
-    assert table_bytes(0, map_entry(32, 16)) == 0
-    assert table_bytes(3, map_entry(32, 16)) == 148 && table_bytes(3, map_entry(32, 8)) == 140
-    assert table_bytes(7, map_entry(32, 16)) == 280 && table_bytes(14, map_entry(32, 16)) == 544
-    // Four five-byte entries pad to the control group.
-    assert table_bytes(3, TableEntry { size: 5, align: 1, group: 8 }) == 36
-    assert table_bytes(3, TableEntry { size: 5, align: 1, group: 16 }) == 52
-    assert table_bytes(std.u64.MAX, map_entry(32, 16)) == std.u64.MAX
-}
-
-test "capacity classes follow entry size and refuse impossible layouts" {
-    assert table_capacity(1, map_entry(1, 16)) == 14 && table_capacity(1, map_entry(3, 16)) == 7
-    assert table_capacity(1, map_entry(1, 8)) == 7 && table_capacity(1, map_entry(2, 8)) == 3
-    let entry = map_entry(32, 16)
-    assert table_capacity(3, entry) == 3 && table_capacity(4, entry) == 7
-    assert table_capacity(8, entry) == 14 && table_capacity(14, entry) == 14
-    assert table_capacity(15, entry) == 28 && table_capacity(29, entry) == 56
-    assert table_capacity(LOOKUP_LIMIT, entry) == 0 && table_capacity(std.u64.MAX, entry) == 0
 }

@@ -3,9 +3,7 @@
 //! they share records, so dropping either one leaves the other fully covered.
 //!
 //! Rust reads lengths, capacities and type layouts from its typed records.
-//! Blood totals them in batches and owns the hash table and tree policies.
-
-use std::sync::Arc;
+//! Blood totals them in batches.
 
 use tracedecay_code_extraction::{
     GoMethodSetRowV1, GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1, ImportReexportScopeV1,
@@ -15,30 +13,17 @@ use tracedecay_domain::{
     CanonicalRelationEdgeV1, CodeSnapshotFileV1, CodeSnapshotV1, SymbolOccurrenceId, telemetry,
 };
 
-use super::{CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1, Records};
+use super::{CodeIndexPublishedGenerationV1, Records};
 use crate::chunks::{
     CodeIndexEdgeAbstentionV1, CodeIndexGoMethodSetRowV1, CodeIndexImportEvidenceV1,
     CodeIndexTypeScriptTypeRowV1, CodeIndexUnresolvedReferenceV1, IndexedFileV1,
 };
 use crate::extract::ParseOutcomeV1;
 use crate::lineage::{GenerationSymbolV1, LineageSymbolRecordV1};
-use crate::stored::{CrossEdge, FileRow, StoredEdge, StoredFile, StoredGeneration};
+use crate::stored::{FileRow, StoredFile, StoredGeneration};
 
 /// An `Arc` allocation: two reference counts before the value.
 const ARC_HEADER_BYTES: usize = 2 * size_of::<usize>();
-
-/// Control bytes a SwissTable probes per group: SSE2 groups on x86, NEON
-/// groups on aarch64, one machine word otherwise.
-const SWISS_GROUP_WIDTH: usize = if cfg!(all(
-    any(target_arch = "x86", target_arch = "x86_64"),
-    target_feature = "sse2"
-)) {
-    16
-} else if cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
-    8
-} else {
-    size_of::<usize>()
-};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -47,28 +32,8 @@ struct OwnedBlock {
     stride: usize,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct TableEntry {
-    size: usize,
-    align: usize,
-    group: usize,
-}
-
-impl TableEntry {
-    const fn of<T>() -> Self {
-        Self {
-            size: size_of::<T>(),
-            align: align_of::<T>(),
-            group: SWISS_GROUP_WIDTH,
-        }
-    }
-}
-
 // Blood targets 64-bit hosts and borrows struct parameters through pointers.
 unsafe extern "C" {
-    fn td_hash_table_bytes(capacity: usize, entry: &TableEntry) -> usize;
-    fn td_hash_table_capacity(requested: usize, entry: &TableEntry) -> usize;
     fn td_owned_bytes(total: usize, blocks: *const OwnedBlock, blocks_len: usize) -> usize;
     fn blood_last_trap_code() -> i32;
 }
@@ -159,15 +124,6 @@ impl Footprint {
     }
 }
 
-pub(crate) fn vec_bytes<T>(values: &[T], capacity: usize, heap: impl Fn(&T) -> usize) -> usize {
-    measure(|footprint| {
-        footprint.block(capacity, size_of::<T>());
-        for value in values {
-            footprint.bytes([heap(value)]);
-        }
-    })
-}
-
 pub(super) fn record_bytes<T>(rows: &Records<T>, heap: impl Fn(&T) -> usize) -> usize {
     measure(|footprint| footprint.records(rows, |footprint, row| footprint.bytes([heap(row)])))
 }
@@ -178,40 +134,6 @@ pub(super) fn record_storage<T>(count: usize) -> usize {
 
 fn opt(value: Option<&str>) -> usize {
     value.map_or(0, str::len)
-}
-
-/// The pinned SwissTable capacity class, including its entry-size-dependent
-/// minimum allocation. Callers reserve this class before asking std to grow.
-pub(crate) fn hash_table_capacity<T>(
-    requested: usize,
-) -> Result<usize, CodeIndexProductionErrorV1> {
-    if requested == 0 {
-        return Ok(0);
-    }
-    // SAFETY: Blood borrows the entry layout for this call only. The trap
-    // status is read for the export that just returned.
-    let (capacity, trap) = unsafe {
-        let capacity = td_hash_table_capacity(requested, &TableEntry::of::<T>());
-        (capacity, blood_last_trap_code())
-    };
-    match (capacity, trap) {
-        (0, 0) => Err(CodeIndexProductionErrorV1::Contract(
-            "resolution hash table exceeds the address space".to_owned(),
-        )),
-        (capacity, 0) => Ok(capacity),
-        (_, trap) => Err(CodeIndexProductionErrorV1::Contract(format!(
-            "resolution hash capacity failed (trap {trap})"
-        ))),
-    }
-}
-
-/// The table a std `HashMap<K, V>` or `HashSet<T>` (with `T = (K, V)` or the
-/// element) of the given `capacity()` allocates.
-pub(crate) fn hash_table_bytes<T>(capacity: usize) -> usize {
-    charged("hash table footprint", || {
-        // SAFETY: Blood borrows the entry layout for this call only.
-        unsafe { td_hash_table_bytes(capacity, &TableEntry::of::<T>()) }
-    })
 }
 
 fn symbol(footprint: &mut Footprint, symbol: &LineageSymbolRecordV1) {
@@ -227,17 +149,8 @@ fn symbol(footprint: &mut Footprint, symbol: &LineageSymbolRecordV1) {
     ]);
 }
 
-// Resolution charges these records one at a time. Two live strings cannot
-// overflow an address space, so their sum stays in Rust.
 pub(super) fn edge_heap_bytes(edge: &CanonicalRelationEdgeV1) -> usize {
-    edge_endpoint_heap_bytes(&edge.from_occurrence, &edge.to_occurrence)
-}
-
-pub(super) fn edge_endpoint_heap_bytes(
-    from: &SymbolOccurrenceId,
-    to: &SymbolOccurrenceId,
-) -> usize {
-    from.as_str().len() + to.as_str().len()
+    edge.from_occurrence.as_str().len() + edge.to_occurrence.as_str().len()
 }
 
 pub(super) fn abstention_heap_bytes(abstention: &CodeIndexEdgeAbstentionV1) -> usize {
@@ -350,34 +263,6 @@ pub(super) fn order_bytes(symbols: usize) -> usize {
 pub(super) fn ordering_bytes(symbols: usize) -> usize {
     const KEY_BYTES: usize = size_of::<u64>() + size_of::<FileRow>();
     measure(|footprint| footprint.block(symbols, KEY_BYTES + 2 * size_of::<FileRow>()))
-}
-
-/// What sealing holds beside the files and the symbol order: the resolved
-/// relations, a table that finds their ends, and the sealed tables with the
-/// ordinals Blood sorts and translates them by.
-pub(super) fn sealing_bytes(
-    files: &[Arc<IndexedFileV1>],
-    resolved: &Vec<CanonicalRelationEdgeV1>,
-) -> Result<usize, CodeIndexProductionErrorV1> {
-    let count = |rows: fn(&IndexedFileV1) -> usize| files.iter().map(|file| rows(file)).sum();
-    let symbols = count(|file| file.symbols.len());
-    let edges = count(|file| file.edges.len()) + resolved.len();
-    let ends = if resolved.is_empty() { 0 } else { symbols };
-    let ends = hash_table_bytes::<(&SymbolOccurrenceId, FileRow)>(hash_table_capacity::<(
-        &SymbolOccurrenceId,
-        FileRow,
-    )>(ends)?);
-    Ok(measure(|footprint| {
-        footprint.list(resolved, |footprint, edge| {
-            footprint.bytes([edge_heap_bytes(edge)]);
-        });
-        footprint.bytes([ends]);
-        footprint.block(resolved.len(), size_of::<CrossEdge>());
-        footprint.block(symbols, size_of::<FileRow>() + size_of::<u32>());
-        footprint.block(edges, size_of::<StoredEdge>() + size_of::<u32>());
-        footprint.block(count(|file| file.imports.len()), 2 * size_of::<FileRow>());
-        footprint.block(3 * files.len(), size_of::<u64>());
-    }))
 }
 
 /// One file page, excluding the symbol records it shares with the

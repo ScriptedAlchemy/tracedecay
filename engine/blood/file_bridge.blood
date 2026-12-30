@@ -307,24 +307,40 @@ pub fn td_order_symbols(files: [u64], mut rows: [FileRow]) -> u32 {
 
 // `stored` receives the handle and what the generation retains beside its
 // files.
-@export("td_store_generation")
-pub fn td_store_generation(id: [u8], files: [u64], symbols: [FileRow], cross: [CrossEdge],
-                           mut stored: [u64]) -> bool {
-    if stored.len() != 2 { return false }
-    with_files(files, { shared =>
-        let generation = store_generation(id, shared, symbols, cross)
-        stored[1] = stored_generation_bytes(generation)
-        match std.hot.try_box_new_shared<Shared<StoredGeneration>>(Shared.new<StoredGeneration>(move generation)) {
-            .Ok(handle) => {
-                stored[0] = handle
-                true
-            },
-            .Err(refused) => {
-                Shared.release_with<StoredGeneration>(move refused, { move last => release_generation(move last) })
-                false
-            },
+// `admit` learns every byte that sealing holds, or zero to ask whether to go
+// on. `observe` runs after each file's references are decided. False means that
+// one of them stopped the work, or that a handle is not live.
+@export("td_relate_generation")
+pub fn td_relate_generation(id: [u8], files: [u64], symbols: [FileRow], context: u64, admit: u64, observe: u64,
+                          mut stored: [u64]) -> bool {
+    if stored.len() != 2 || context == 0 || admit == 0 || observe == 0 { return false }
+    provide { std.Unsafe } {
+        provide { Materializer } {
+            with_files(files, { shared =>
+                let sealed = relate_generation(id, shared, symbols,
+                                             { bytes => Materializer.charge(admit, context, bytes) == 1 },
+                                             { => Materializer.check(observe, context) == 1 })
+                match move sealed {
+                    .Some(generation) => box_generation(move generation, mut stored),
+                    .None => false,
+                }
+            }) ?? false
         }
-    }) ?? false
+    }
+}
+
+priv fn box_generation(move generation: StoredGeneration, mut stored: [u64]) -> bool {
+    stored[1] = stored_generation_bytes(generation)
+    match std.hot.try_box_new_shared<Shared<StoredGeneration>>(Shared.new<StoredGeneration>(move generation)) {
+        .Ok(handle) => {
+            stored[0] = handle
+            true
+        },
+        .Err(refused) => {
+            Shared.release_with<StoredGeneration>(move refused, { move last => release_generation(move last) })
+            false
+        },
+    }
 }
 
 @export("td_release_generation")

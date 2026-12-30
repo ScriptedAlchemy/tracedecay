@@ -49,17 +49,25 @@ unsafe extern "C" {
         rows: *mut FileRow,
         rows_len: usize,
     ) -> u32;
-    fn td_store_generation(
+    fn td_relate_generation(
         id: *const u8,
         id_len: usize,
         files: *const u64,
         files_len: usize,
         symbols: *const FileRow,
         symbols_len: usize,
-        cross: *const CrossEdge,
-        cross_len: usize,
+        context: usize,
+        admit: usize,
+        observe: usize,
         stored: *mut u64,
         stored_len: usize,
+    ) -> bool;
+    fn td_import_targets(
+        generation: u64,
+        context: usize,
+        admit: usize,
+        answers: *mut ImportTarget,
+        answers_len: usize,
     ) -> bool;
     fn td_release_generation(handle: u64);
     fn td_read_generation(handle: u64, context: usize, read: usize) -> u32;
@@ -75,49 +83,12 @@ pub(crate) struct FileRow {
 }
 
 impl FileRow {
-    pub(crate) fn new(file: usize, row: usize) -> Self {
-        Self {
-            file: ordinal(file),
-            row: ordinal(row),
-        }
-    }
-
     pub(crate) fn file(self) -> usize {
         self.file as usize
     }
 
     pub(crate) fn row(self) -> usize {
         self.row as usize
-    }
-}
-
-/// A relation between symbols of two files.
-#[repr(C)]
-pub(crate) struct CrossEdge {
-    from: FileRow,
-    to: FileRow,
-    kind: u64,
-    authority: u32,
-    start: u64,
-    end: u64,
-}
-
-impl CrossEdge {
-    pub(crate) fn new(
-        from: FileRow,
-        to: FileRow,
-        kind: RelationEdgeKindV1,
-        authority: EdgeAuthorityV1,
-        span: SourceSpan,
-    ) -> Self {
-        Self {
-            from,
-            to,
-            kind: relation_bit(kind),
-            authority: authority_code(authority),
-            start: span.start_byte,
-            end: span.end_byte,
-        }
     }
 }
 
@@ -174,14 +145,6 @@ impl StoredEdge {
     }
 }
 
-fn relation_bit(kind: RelationEdgeKindV1) -> u64 {
-    1 << kind as u32
-}
-
-fn authority_code(authority: EdgeAuthorityV1) -> u32 {
-    authority as u32 + 1
-}
-
 /// An observed relation from its extraction tag.
 fn observed_relation(tag: u64) -> Option<EdgeKind> {
     Some(match tag {
@@ -197,11 +160,6 @@ fn observed_relation(tag: u64) -> Option<EdgeKind> {
         116 => EdgeKind::Annotates,
         _ => return None,
     })
-}
-
-/// Tables of one file hold fewer rows than its text has bytes.
-fn ordinal(row: usize) -> u32 {
-    u32::try_from(row).unwrap_or(u32::MAX)
 }
 
 /// The columns of one file in the order `file_words` writes them. `None` means
@@ -683,6 +641,99 @@ pub(crate) fn order_symbols(
     }
 }
 
+/// What Blood asks while it resolves references.
+pub(crate) enum SealStep {
+    /// Whether to go on.
+    Check,
+    /// Whether it may hold this many bytes in total.
+    Hold(u64),
+    /// Whether to go on after the references of one more file are decided.
+    File,
+}
+
+type Ask<'a> = dyn FnMut(SealStep) -> Result<(), CodeIndexProductionErrorV1> + 'a;
+
+/// Keeps the first refusal, because Blood only learns that it has to stop.
+struct Asking<'a, 'b> {
+    ask: &'a mut Ask<'b>,
+    failure: Option<CodeIndexProductionErrorV1>,
+}
+
+/// # Safety
+/// `context` is the live `Asking` of the running call, which Blood uses from one
+/// thread at a time.
+unsafe fn answer(context: usize, step: SealStep) -> u32 {
+    // SAFETY: guaranteed by the caller.
+    let asking = unsafe { &mut *(context as *mut Asking<'_, '_>) };
+    if asking.failure.is_none() {
+        asking.failure = catch_unwind(AssertUnwindSafe(|| (asking.ask)(step)))
+            .unwrap_or_else(|_| {
+                Err(CodeIndexProductionErrorV1::Contract(
+                    "resolution callback panicked".to_owned(),
+                ))
+            })
+            .err();
+    }
+    u32::from(asking.failure.is_none())
+}
+
+unsafe extern "C" fn admit(context: usize, bytes: u64) -> u32 {
+    let step = match bytes {
+        0 => SealStep::Check,
+        bytes => SealStep::Hold(bytes),
+    };
+    // SAFETY: Blood passes on the context that `asked` lent.
+    unsafe { answer(context, step) }
+}
+
+unsafe extern "C" fn observe(context: usize) -> u32 {
+    // SAFETY: as in `admit`.
+    unsafe { answer(context, SealStep::File) }
+}
+
+/// Run one export that may ask. Its caller's refusal is the error.
+fn asked(
+    operation: &str,
+    ask: &mut Ask<'_>,
+    export: impl FnOnce(usize) -> bool,
+) -> Result<(), CodeIndexProductionErrorV1> {
+    let mut asking = Asking { ask, failure: None };
+    let done = export(std::ptr::from_mut(&mut asking) as usize);
+    // SAFETY: reads the trap of the export that just returned on this thread.
+    let trap = unsafe { blood_last_trap_code() };
+    match asking.failure {
+        Some(error) => Err(error),
+        None if done && trap == 0 => Ok(()),
+        None => Err(CodeIndexProductionErrorV1::Contract(format!(
+            "Blood could not {operation} (trap {trap})"
+        ))),
+    }
+}
+
+/// Where one import leads. `u32::MAX` stands for an absent file or symbol.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ImportTarget {
+    checked: u32,
+    file: u32,
+    symbol: u32,
+}
+
+impl ImportTarget {
+    /// Whether a lookup covers the import.
+    pub(crate) fn checked(&self) -> bool {
+        self.checked != 0
+    }
+
+    pub(crate) fn file(&self) -> Option<usize> {
+        (self.file != u32::MAX).then_some(self.file as usize)
+    }
+
+    pub(crate) fn symbol(&self) -> Option<usize> {
+        (self.symbol != u32::MAX).then_some(self.symbol as usize)
+    }
+}
+
 /// Blood's form of one generation.
 #[derive(Debug)]
 pub(crate) struct StoredGeneration {
@@ -691,42 +742,62 @@ pub(crate) struct StoredGeneration {
 }
 
 impl StoredGeneration {
-    /// Seal `files`, which are in occurrence order, with their ordered symbols
-    /// and the relations that bind symbols of different files.
+    /// Resolve what `files` left open and seal them with their relations. The
+    /// files and `symbols` are in occurrence order.
     pub(crate) fn seal(
         id: &str,
         files: &[Arc<IndexedFileV1>],
         symbols: &[FileRow],
-        cross: &[CrossEdge],
+        ask: &mut Ask<'_>,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
         let handles = stored_handles(files);
         let mut stored = [0; 2];
-        // SAFETY: Blood copies the borrowed rows and takes its own reference
-        // to each file during this call.
-        let (sealed, trap) = unsafe {
-            let sealed = td_store_generation(
-                id.as_ptr(),
-                id.len(),
-                handles.as_ptr(),
-                handles.len(),
-                symbols.as_ptr(),
-                symbols.len(),
-                cross.as_ptr(),
-                cross.len(),
-                stored.as_mut_ptr(),
-                stored.len(),
-            );
-            (sealed, blood_last_trap_code())
-        };
-        if !sealed || trap != 0 {
-            return Err(CodeIndexProductionErrorV1::Contract(format!(
-                "Blood could not seal a generation (trap {trap})"
-            )));
-        }
+        asked("seal a generation", ask, |context| {
+            // SAFETY: Blood copies the borrowed rows, takes its own reference to
+            // each file and uses the context only during this call.
+            unsafe {
+                td_relate_generation(
+                    id.as_ptr(),
+                    id.len(),
+                    handles.as_ptr(),
+                    handles.len(),
+                    symbols.as_ptr(),
+                    symbols.len(),
+                    context,
+                    admit as *const () as usize,
+                    observe as *const () as usize,
+                    stored.as_mut_ptr(),
+                    stored.len(),
+                )
+            }
+        })?;
         Ok(Self {
             handle: stored[0],
             bytes: usize::try_from(stored[1]).unwrap_or(usize::MAX),
         })
+    }
+
+    /// Where each of the `count` imports leads, in the order of the import table.
+    pub(crate) fn import_targets(
+        &self,
+        count: usize,
+        control: &dyn CodeIndexExecutionControlV1,
+    ) -> Result<Vec<ImportTarget>, CodeIndexProductionErrorV1> {
+        let mut targets = vec![ImportTarget::default(); count];
+        asked("resolve imports", &mut |_| checkpoint(control), |context| {
+            // SAFETY: Blood fills the rows and uses the context only during
+            // this call, and this value keeps the handle live.
+            unsafe {
+                td_import_targets(
+                    self.handle,
+                    context,
+                    admit as *const () as usize,
+                    targets.as_mut_ptr(),
+                    targets.len(),
+                )
+            }
+        })?;
+        Ok(targets)
     }
 
     /// Blood reads this generation through its handle, which stays valid while

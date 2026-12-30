@@ -15,9 +15,7 @@ use tracedecay_domain::{
 };
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
-use super::helpers::{
-    RelationTables, cross_edges, edge_evidence, resolve_cross_file_references_charged,
-};
+use super::helpers::{RelationTables, edge_evidence};
 use super::records::{Records, destroy};
 use super::{
     CodeIndexCapturedFileV1, CodeIndexExecutionControlV1, CodeIndexPresealWorkPhaseV1,
@@ -31,7 +29,7 @@ use crate::extract::TreeSitterExtractor;
 use crate::languages::StaticLanguageRegistry;
 use crate::lineage::{GenerationSymbolIndexV1, GenerationSymbolV1};
 use crate::parallelism::CodeIndexParallelismErrorV1;
-use crate::stored::{FileRow, StoredGeneration, order_symbols};
+use crate::stored::{FileRow, SealStep, StoredGeneration, order_symbols};
 
 type FileHandle = Arc<IndexedFileV1>;
 
@@ -239,11 +237,12 @@ impl Builder<'_> {
         let held = ledger.retained.saturating_add(held as u64);
         let (memory, control) = (&mut self.memory, self.input.control);
         let mut completed = 0;
-        let resolved = resolve_cross_file_references_charged(
-            files,
-            control,
-            &mut |bytes| memory.resize(held.saturating_add(bytes)),
-            &mut || {
+        let order = std::mem::take(&mut self.order);
+        let id = self.input.generation_id.as_str();
+        let stored = StoredGeneration::seal(id, files, &order, &mut |step| match step {
+            SealStep::Check => checkpoint(control),
+            SealStep::Hold(bytes) => memory.resize(held.saturating_add(bytes)),
+            SealStep::File => {
                 checkpoint(control)?;
                 completed += 1;
                 control.observed_preseal_work(CodeIndexPresealWorkV1 {
@@ -252,17 +251,9 @@ impl Builder<'_> {
                     total_items: Some(ledger.count as u64),
                 });
                 Ok(())
-            },
-        )?;
+            }
+        })?;
         checkpoint(control)?;
-        let sealing = resident_bytes::sealing_bytes(files, &resolved)?;
-        self.memory.resize(held.saturating_add(sealing as u64))?;
-        let cross = cross_edges(files, &resolved)?;
-        drop(resolved);
-        let order = std::mem::take(&mut self.order);
-        let id = self.input.generation_id.as_str();
-        let stored = StoredGeneration::seal(id, files, &order, &cross)?;
-        drop(cross);
         let tables = stored.read(|sealed| edge_evidence(files, &order, sealed.edges))??;
         let retained = resident_bytes::record_bytes(&tables.edges, resident_bytes::edge_heap_bytes)
             .saturating_add(resident_bytes::record_bytes(

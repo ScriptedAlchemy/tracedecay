@@ -64,38 +64,23 @@ priv fn go_satisfy(world: GoWorld, expansions: [Vec<u64>], held: u64, admit: u64
     .Some(move edges)
 }
 
-// A file import and one file of the project directory that it names.
-@repr(C) @derive(Copy)
-pub struct GoProjectImport { import: FileRow, source: u32 }
-
-extern service GoEdges {
-    @indirect priv fn admit(callback: u64, context: u64, bytes: u64) -> u32;
-    @indirect priv fn publish(callback: u64, context: u64, edges: [StoredEdge]) -> u32;
+// The Go interfaces that types of the generation satisfy, over the ordinals of
+// its symbols and in any order.
+priv fn go_implements(files: [Shared<StoredFile>], ordinals: SymbolOrdinals, admit: u64 -> bool) -> Option<Vec<StoredEdge>> {
+    let held = go_package_bytes(files)
+    if !admit(held) { return .None }
+    let .Some(packages) = go_package_index(files, admit) else { return .None }
+    go_satisfaction(files, { file, row => symbol_ordinal(ordinals, file, row.to_u64()) },
+                    { path => go_import_dir(packages, path) }, { bytes => admit_above(held, bytes, admit) })
 }
 
-// `first` holds the number that the first symbol of each file gets.
-@export("td_go_satisfaction")
-pub fn td_go_satisfaction(files: [u64], first: [u32], imports: [GoProjectImport],
-                          context: u64, admit: u64, publish: u64) -> u32 {
-    if context == 0 || admit == 0 || publish == 0 || first.len() != files.len() { return 0 }
-    provide { std.Unsafe } {
-        provide { GoEdges } {
-            with_files(files, { shared =>
-                let dirs = Map.new<str, str>()
-                for row in imports {
-                    let specifier = Shared.with(shared[row.import.file.to_u64()], { file =>
-                        std.text.from_utf8_lossy(fact_bytes(file.text, file.imports[row.import.row.to_u64()].specifier))
-                    })
-                    let path = Shared.with(shared[row.source.to_u64()], { file => std.text.from_utf8_lossy(fact_bytes(file.text, file.path)) })
-                    dirs.insert(move specifier, module_parent(path))
-                }
-                let edges = go_satisfaction(shared, { file, row => first[file] + row }, { path => dirs.get_cloned_str(path) },
-                                            { bytes => GoEdges.admit(admit, context, bytes) == 1 })
-                match edges {
-                    .Some(rows) => GoEdges.publish(publish, context, rows),
-                    .None => 0,
-                }
-            }) ?? 0
-        }
+// Each Go file adds its number to the entry of its directory.
+priv fn go_package_bytes(files: [Shared<StoredFile>]) -> u64 {
+    let bytes = 0u64
+    for i in 0..files.len() {
+        bytes += Shared.with(files[i], { file =>
+            if stored_is(file, .Some(file.language), "go") { 192 + 2 * file.path.len } else { 0 }
+        })
     }
+    bytes
 }

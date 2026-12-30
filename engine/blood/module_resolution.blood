@@ -26,11 +26,6 @@ priv fn module_join(base: str, relative: str) -> str {
     std.text.join(parts, "/")
 }
 
-// Each header starts a file. Four exclusive UTF-8 ends precede each
-// variant's numeric fields.
-@repr(C) @derive(Copy)
-pub struct BindingFact { tag: u64, a: u64, b: u64, c: u64, d: u64, x: u64, y: u64, z: u64 }
-
 priv fn binding_bytes(count: u64, width: u64) -> u64 {
     if count != 0 && width > std.u64.MAX / count { return std.u64.MAX }
     count * width

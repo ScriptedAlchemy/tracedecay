@@ -7,14 +7,6 @@ pub struct OwnedBlock {
     stride: u64
 }
 
-// The std SwissTable probes `group` control bytes at a time.
-@repr(C) @derive(Copy)
-pub struct TableEntry {
-    size: u64
-    align: u64
-    group: u64
-}
-
 priv fn owned_bytes(total: u64, blocks: [OwnedBlock]) -> u64
 ensures { bytes => bytes >= total }
 {
@@ -25,54 +17,3 @@ ensures { bytes => bytes >= total }
 
 @export("td_owned_bytes")
 pub fn td_owned_bytes(total: u64, blocks: [OwnedBlock]) -> u64 { owned_bytes(total, blocks) }
-
-// Entries are padded to the control alignment. A control byte per bucket and
-// one trailing group follow them in the same allocation.
-priv fn bucket_bytes(buckets: u64, entry: TableEntry) -> u64
-requires entry.group > 0
-{
-    let unit = std.num.max(entry.align, entry.group)
-    let entries = binding_bytes(buckets, entry.size)
-    let padding = (unit - entries % unit) % unit
-    add_charge(add_charge(entries, padding), add_charge(buckets, entry.group))
-}
-
-// Capacity is all but one bucket below eight buckets and seven eighths above.
-priv fn table_bytes(capacity: u64, entry: TableEntry) -> u64 {
-    if capacity == 0 { return 0 }
-    let buckets = if capacity < 8 { capacity + 1 } else { binding_bytes(capacity / 7, 8) }
-    bucket_bytes(buckets, entry)
-}
-
-@export("td_hash_table_bytes")
-pub fn td_hash_table_bytes(capacity: u64, entry: TableEntry) -> u64 { table_bytes(capacity, entry) }
-
-// Two to the sixtieth. Larger counts exceed any address space.
-priv const LOOKUP_LIMIT: u64 = 1024 * 1024 * 1024 * 1024 * 1024 * 1024
-
-priv fn bucket_power(count: u64) -> u64
-requires count <= LOOKUP_LIMIT * 2
-{
-    let buckets = 4u64
-    while buckets < count { buckets = buckets * 2 }
-    buckets
-}
-
-// Zero refuses a table the allocator could not lay out. Small entries raise
-// the minimum allocation so that the control bytes fill a whole group.
-priv fn table_capacity(requested: u64, entry: TableEntry) -> u64 {
-    if requested > LOOKUP_LIMIT { return 0 }
-    let minimum = if entry.group == 16 && entry.size <= 1 { 14u64 }
-        else if (entry.group == 16 && entry.size <= 3) || (entry.group == 8 && entry.size <= 1) { 7u64 }
-        else { 3u64 }
-    let wanted = std.num.max(requested, minimum)
-    let buckets = if wanted < 4 { 4u64 }
-        else if wanted < 8 { 8u64 }
-        else { bucket_power(wanted * 8 / 7) }
-    let limit = std.i64.MAX.to_u64() - (std.num.max(entry.align, entry.group) - 1)
-    if bucket_bytes(buckets, entry) > limit { return 0 }
-    if buckets < 8 { buckets - 1 } else { buckets / 8 * 7 }
-}
-
-@export("td_hash_table_capacity")
-pub fn td_hash_table_capacity(requested: u64, entry: TableEntry) -> u64 { table_capacity(requested, entry) }

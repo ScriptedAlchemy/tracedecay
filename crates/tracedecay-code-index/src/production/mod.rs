@@ -19,7 +19,7 @@ use tracedecay_process_resources::resident_memory::{
 use super::{
     chunks::{
         ChunkingFailureV1, CodeIndexEdgeAbstentionV1, CodeIndexImportEvidenceV1,
-        CodeIndexUnresolvedReferenceV1, IndexedFileV1, index_file, is_typescript_family,
+        CodeIndexUnresolvedReferenceV1, IndexedFileV1, index_file,
     },
     extract::{DeclarationNames, ExtractionFailureV1, ParseOutcomeV1, TreeSitterExtractor},
     generations::{GenerationPlanningErrorV1, plan_generation, registry_for_snapshot},
@@ -29,22 +29,15 @@ use super::{
     stored::StoredGeneration,
 };
 
-mod binding_facts;
-mod cross_bindings;
-mod go_satisfaction;
 mod helpers;
 mod materialization;
-mod module_resolution;
 mod parser_artifacts;
 mod records;
 pub(crate) mod resident_bytes;
-mod resolution_view;
 mod test_roots;
 
-use cross_bindings::CrossBindings;
 use helpers::captured_files;
 use materialization::Materialization;
-use module_resolution::{BindingIndex, Group};
 pub(crate) use parser_artifacts::parse_for_indexing;
 pub(crate) use records::Records;
 pub use test_roots::PublishedTestRootsV1;
@@ -337,15 +330,6 @@ pub struct ResolvedImport<'a> {
     pub symbol: Option<SymbolOccurrenceId>,
 }
 
-/// The file and row of every import, by file path.
-fn ordered_imports(files: &[Arc<IndexedFileV1>]) -> impl Iterator<Item = (usize, usize)> {
-    let mut files = files.iter().enumerate().collect::<Vec<_>>();
-    files.sort_by_key(|(_, file)| &file.logical_path);
-    files
-        .into_iter()
-        .flat_map(|(index, file)| (0..file.imports.len()).map(move |ordinal| (index, ordinal)))
-}
-
 impl CodeIndexPublishedGenerationV1 {
     pub fn generation_id(&self) -> &CodeGenerationId {
         &self.generation_id
@@ -377,8 +361,8 @@ impl CodeIndexPublishedGenerationV1 {
         &self.imports
     }
 
-    /// Resolve TypeScript-family, Rust and Python imports using the same module authority
-    /// as call resolution. Match order is the order of the sealed import rows.
+    /// Where TypeScript-family, Rust and Python imports lead, by the lookups that
+    /// bind calls. The order is that of the sealed import rows.
     pub fn import_targets<'a>(
         &'a self,
         control: &'a dyn CodeIndexExecutionControlV1,
@@ -387,33 +371,17 @@ impl CodeIndexPublishedGenerationV1 {
         CodeIndexProductionErrorV1,
     > {
         checkpoint(control)?;
-        let imports = |group| BindingIndex::resolve(&self.files, group, &mut |_| Ok(()), control);
-        let typescript = imports(Group::TypeScriptImports)?;
-        let rust = CrossBindings::resolve(&self.files, true, &mut |_| Ok(()), control)?;
-        let python = imports(Group::PythonImports)?;
-        Ok(ordered_imports(&self.files).map(move |(index, ordinal)| {
+        let targets = self.stored.import_targets(self.imports.len(), control)?;
+        Ok(targets.into_iter().map(move |target| {
             checkpoint(control)?;
-            let language = self.files[index].language.as_str();
-            if language == "rust" {
-                let Some((target, symbol)) = rust.targets(index, ordinal).next() else {
-                    return Ok(None);
-                };
-                let file = &self.files[target];
-                return Ok(Some(ResolvedImport {
-                    path: Some(&file.logical_path),
-                    symbol: Some(file.symbols[symbol].occurrence.clone()),
-                }));
-            }
-            let answer = match language {
-                "python" => python.row(index, ordinal)?,
-                language if is_typescript_family(language) => typescript.row(index, ordinal)?,
-                _ => return Ok(None),
-            };
-            let path = answer
-                .module(&self.files)
-                .map(|file| file.logical_path.as_str());
-            let symbol = answer.occurrence(&self.files);
-            Ok(Some(ResolvedImport { path, symbol }))
+            Ok(target.checked().then(|| ResolvedImport {
+                path: target
+                    .file()
+                    .map(|file| self.files[file].logical_path.as_str()),
+                symbol: target
+                    .symbol()
+                    .map(|symbol| self.symbols.symbols[symbol].occurrence.clone()),
+            }))
         }))
     }
 

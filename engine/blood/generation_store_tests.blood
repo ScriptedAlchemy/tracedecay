@@ -20,17 +20,15 @@ test "relations of all files are ordered by their sealed symbols" {
     files.push_linear(Shared.new(calling_file("z.rs", ["2", "3"])))
     files.push_linear(Shared.new(calling_file("a.rs", ["1"])))
     let symbols = [FileRow { file: 1, row: 0 }, FileRow { file: 0, row: 0 }, FileRow { file: 0, row: 1 }]
-    // The second relation repeats the key of a file's own call.
-    let cross = [
-        CrossEdge { from: symbols[2], to: symbols[0], kind: RELATION_USES, authority: 2, start: 7, end: 8 },
-        CrossEdge { from: symbols[1], to: symbols[2], kind: RELATION_CALLS, authority: 2, start: 5, end: 6 },
-    ]
-    let generation = store_generation("g", files.view_linear(), symbols, cross)
+    let .Some(generation) = relate_generation("g", files.view_linear(), symbols, { _ => true }, { => true }) else {
+        assert false
+        return
+    }
     let relations = ""
     for edge in generation.edges {
         relations.push("${edge.from}-${edge.to} ${kind_name(edge.kind)} ${edge.authority} ${edge.start}..${edge.end}, ")
     }
-    assert relations == "0-0 calls 1 5..6, 1-2 calls 1 5..6, 1-2 calls 2 5..6, 2-0 uses 2 7..8, "
+    assert relations == "0-0 calls 1 5..6, 1-2 calls 1 5..6, "
     assert generation.abstentions == 2 && generation.symbols.len() == 3
     let kept = generation.files.view_linear()[0].strong_count()
     release_generation(move generation)

@@ -1,9 +1,5 @@
 namespace engine
 
-// A relation that binds a symbol of one file to a symbol of another.
-@repr(C) @derive(Copy)
-pub struct CrossEdge { from: FileRow, to: FileRow, kind: u64, authority: u32, start: u64, end: u64 }
-
 // A shared value sits behind its reference count, and its handle in a box.
 priv const SHARED_OVERHEAD: u64 = 16
 
@@ -45,51 +41,28 @@ priv fn edge_row_order(a: StoredEdge, b: StoredEdge) -> Ordering {
     a.end.cmp(b.end)
 }
 
-// Seal `files` with their ordered `symbols`. Relations name symbols by ordinal
-// in that order.
-priv fn store_generation(id: [u8], files: [Shared<StoredFile>], symbols: [FileRow],
-                         cross: [CrossEdge]) -> StoredGeneration {
-    // The number of symbols in the files before each one.
-    let first = Vec.with_capacity<u64>(files.len())
-    let before = 0u64
-    let relations = cross.len()
-    let abstentions = 0u64
-    for i in 0..files.len() {
-        first.push(before)
-        Shared.with(files[i], { file =>
-            before += file.symbols.len()
-            relations += file.edges.len()
-            abstentions += file.abstentions.len()
-        })
-    }
-    let ordinals = Vec.filled<u32>(symbols.len(), 0)
-    for i in 0..symbols.len() { ordinals[first[symbols[i].file.to_u64()] + symbols[i].row.to_u64()] = i.to_u32() }
+// What sealing holds beside the files and the lent symbol order: the finished
+// tables, and the numbers that order the imports by path.
+priv fn sealing_bytes(id: u64, files: u64, symbols: u64, edges: u64, imports: u64) -> u64 {
+    let bytes = add_charge(SHARED_OVERHEAD + std.mem.size_of<StoredGeneration>() + id, edge_bytes(edges))
+    bytes = add_rows<Shared<StoredFile>>(bytes, files)
+    bytes = add_rows<u64>(bytes, files)
+    add_rows<FileRow>(bytes, add_charge(symbols, 2 * imports))
+}
 
-    let edges = Vec.with_capacity<StoredEdge>(relations)
-    for i in 0..files.len() {
-        Shared.with(files[i], { file =>
-            for edge in file.edges {
-                edges.push(StoredEdge {
-                    from: ordinals[first[i] + edge.from.to_u64()], to: ordinals[first[i] + edge.to.to_u64()],
-                    kind: edge.kind, authority: edge.authority, start: edge.start, end: edge.end,
-                })
-            }
-        })
-    }
-    for edge in cross {
-        edges.push(StoredEdge {
-            from: ordinals[first[edge.from.file.to_u64()] + edge.from.row.to_u64()],
-            to: ordinals[first[edge.to.file.to_u64()] + edge.to.row.to_u64()],
-            kind: edge.kind, authority: edge.authority, start: edge.start, end: edge.end,
-        })
-    }
-    // Equal keys keep a file's own relation before a cross-file one.
-    edges.sort_by { a, b => edge_row_order(a, b) }
-
+// Resolve what the files left open and seal them with their ordered `symbols`.
+// None means that `admit` or `observe` stopped the work.
+priv fn relate_generation(id: [u8], files: [Shared<StoredFile>], symbols: [FileRow], admit: u64 -> bool,
+                        observe: () -> bool) -> Option<StoredGeneration> {
+    let .Some(relations) = relate_files(files, symbols, admit, observe) else { return .None }
+    let imports = 0u64
+    for i in 0..files.len() { imports += Shared.with(files[i], { file => file.imports.len() }) }
+    if !admit(sealing_bytes(id.len(), files.len(), symbols.len(), relations.edges.len(), imports)) { return .None }
+    let Relations { edges, abstentions } = move relations
     let kept = Vec.with_capacity<Shared<StoredFile>>(files.len())
     for i in 0..files.len() { kept.push_linear(files[i].share()) }
-    StoredGeneration {
+    .Some(StoredGeneration {
         id: std.slice.to_vec(id), files: move kept, symbols: std.slice.to_vec(symbols),
         edges: move edges, imports: order_imports(files), abstentions,
-    }
+    })
 }

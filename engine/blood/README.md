@@ -174,6 +174,13 @@ imports, references and names in the stored files. Its [index](cross_index.blood
 adds one fixed-size row per symbol, the files that declare each name and the
 [source roots](cross_roots.blood) that Cargo manifests and entry points imply.
 Blood admits the size of the index before building it.
+
+[Relations](relations.blood) asks the TypeScript answers, the other module
+answers and then this selection about each file, and reports the file once its
+relations are admitted. Go interfaces follow. The result joins the relations
+of each file, ordered by symbol ordinals. [Import targets](import_targets.blood)
+come from the same lookups when a query asks for them.
+
 [Module resolution](module_resolution.blood) uses project paths and package
 evidence for Python, Java, Go and Ruby. It reads the stored files directly
 and keeps only ordinals and package tables beside them. A

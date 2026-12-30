@@ -57,13 +57,6 @@ priv fn cross_reference(file: StoredFile, typescript: bool, row: StoredReference
     std.bytes.find(name, 0, name.len(), "::") < name.len()
 }
 
-priv fn typescript_family(language: str) -> bool {
-    match language {
-        "typescript" | "tsx" | "javascript" | "astro" | "svelte" => true,
-        _ => false,
-    }
-}
-
 // Module resolution covers Python, Go, Java and Ruby completely.
 priv fn cross_language(file: StoredFile, language: str, imports: bool) -> bool {
     match language {
@@ -71,7 +64,7 @@ priv fn cross_language(file: StoredFile, language: str, imports: bool) -> bool {
         "python" | "go" | "java" | "ruby" => return false,
         _ => if imports { return false },
     }
-    let typescript = typescript_family(language)
+    let typescript = ts_language(language)
     file.references.any({ row => cross_reference(file, typescript, row) })
 }
 

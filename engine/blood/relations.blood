@@ -1,0 +1,181 @@
+namespace engine
+
+// The relations of a generation over its symbol table, and the number of
+// relations that the files observed but the graph cannot hold.
+priv struct Relations { edges: Vec<StoredEdge>, abstentions: u64 }
+
+// Generation ordinals of the rows of each file: `ordinals[first[file] + row]`.
+// Both tables follow the order of occurrences, so comparing two ordinals
+// compares two occurrences.
+priv struct SymbolOrdinals { first: Vec<u64>, ordinals: Vec<u32> }
+
+priv const NAME_RESOLVED: u32 = 2
+
+priv fn symbol_ordinals(files: u64, symbols: [FileRow]) -> SymbolOrdinals {
+    let first = Vec.filled(files + 1, 0u64)
+    for row in symbols { first[row.file.to_u64() + 1] += 1 }
+    for i in 0..files { first[i + 1] += first[i] }
+    let ordinals = Vec.filled(symbols.len(), 0u32)
+    for i in 0..symbols.len() { ordinals[first[symbols[i].file.to_u64()] + symbols[i].row.to_u64()] = i.to_u32() }
+    SymbolOrdinals { first: move first, ordinals: move ordinals }
+}
+
+priv fn symbol_ordinal(table: SymbolOrdinals, file: u64, row: u64) -> u32 { table.ordinals[table.first[file] + row] }
+
+priv fn ordinal_bytes(files: u64, symbols: u64) -> u64 {
+    add_charge(binding_bytes(files + 1, 8), binding_bytes(symbols, 4))
+}
+
+priv fn edge_bytes(rows: u64) -> u64 { binding_bytes(rows, std.mem.size_of<StoredEdge>()) }
+
+// State what a step holds on top of what its caller already holds.
+priv fn admit_above(held: u64, bytes: u64, admit: u64 -> bool) -> bool {
+    admit(if bytes == 0 { 0 } else { add_charge(held, bytes) })
+}
+
+// The larger table is admitted beside the one it replaces.
+priv fn push_edge(mut edges: Vec<StoredEdge>, edge: StoredEdge, held: u64, admit: u64 -> bool) -> bool {
+    if edges.len() == edges.cap() {
+        let grown = std.num.max(4, 2 * edges.cap())
+        if !admit(add_charge(held, edge_bytes(edges.cap() + grown))) { return false }
+        edges.reserve(grown - edges.len())
+        if !admit(add_charge(held, edge_bytes(edges.cap()))) { return false }
+    }
+    edges.push(edge)
+    true
+}
+
+// Module answers cover whole files. Names that they leave open go through the
+// index of qualified names.
+priv struct Binders {
+    typescript: BindingTable
+    modules: BindingTable
+    index: CrossIndex
+}
+
+priv fn table_rows(table: BindingTable, file: u64) -> [BindingAnswer] {
+    table.rows[table.first[file]..table.first[file + 1]]
+}
+
+priv fn bind_file(binders: Binders, ordinals: SymbolOrdinals, files: [Shared<StoredFile>], id: u64,
+                  mut edges: Vec<StoredEdge>, held: u64, admit: u64 -> bool) -> bool {
+    Shared.with(files[id], { file => bind_references(binders, ordinals, files, file, id, mut edges, held, admit) })
+}
+
+priv fn bind_references(binders: Binders, ordinals: SymbolOrdinals, files: [Shared<StoredFile>], file: StoredFile, id: u64,
+                        mut edges: Vec<StoredEdge>, held: u64, admit: u64 -> bool) -> bool {
+    let typescript = table_rows(binders.typescript, id)
+    let answers = if typescript.len() > 0 { typescript } else { table_rows(binders.modules, id) }
+    let open = binders.index.files[id].language != CROSS_NONE
+    let known = Map.new<str, Option<CrossTarget>>()
+    for i in 0..file.references.len() {
+        if i % 64 == 0 && !admit(0) { return false }
+        let row = file.references[i]
+        let targets = Vec.new<CrossTarget>()
+        if answers.len() > 0 && answers[i].symbol is .Some(bound) {
+            targets.push(CrossTarget { file: bound.file.to_u64(), symbol: bound.row.to_u64() })
+        } else if open && !row.ambiguous && (answers.len() == 0 || !answers[i].settled) {
+            let .Some(found) = cross_targets(binders.index, files, file, id, row, mut known, admit) else { return false }
+            targets = move found
+        }
+        for target in targets {
+            let edge = StoredEdge {
+                from: symbol_ordinal(ordinals, id, row.from.to_u64()),
+                to: symbol_ordinal(ordinals, target.file, target.symbol),
+                kind: row.kind, authority: NAME_RESOLVED, start: row.start, end: row.end,
+            }
+            if !push_edge(mut edges, edge, held, admit) { return false }
+        }
+    }
+    true
+}
+
+priv fn bind_interfaces(files: [Shared<StoredFile>], ordinals: SymbolOrdinals, mut edges: Vec<StoredEdge>, held: u64,
+                        admit: u64 -> bool) -> bool {
+    if !files.any({ file => Shared.with(file, { row => !row.methods.is_empty() }) }) { return true }
+    let live = add_charge(held, edge_bytes(edges.cap()))
+    let .Some(rows) = go_implements(files, ordinals, { bytes => admit_above(live, bytes, admit) }) else { return false }
+    let beside = add_charge(held, edge_bytes(rows.cap()))
+    for edge in rows { if !push_edge(mut edges, edge, beside, admit) { return false } }
+    true
+}
+
+// The relations between files, in canonical order and without repeats. The
+// indexes die here, before the final table is built.
+priv fn bind_files(files: [Shared<StoredFile>], ordinals: SymbolOrdinals, base: u64, admit: u64 -> bool,
+                   observe: () -> bool) -> Option<Vec<StoredEdge>> {
+    let held = base
+    let .Some(typescript) = typescript_bindings(files, false, { bytes => admit_above(held, bytes, admit) }) else { return .None }
+    held = add_charge(held, binding_table_bytes(files.len(), typescript.rows.len()))
+    let .Some(modules) = module_bindings(files, false, { bytes => admit_above(held, bytes, admit) }) else { return .None }
+    held = add_charge(held, binding_table_bytes(files.len(), modules.rows.len()))
+    let .Some(languages) = cross_languages(files, false, admit) else { return .None }
+    held = add_charge(held, cross_index_bytes(files, languages, admit)?)
+    if !admit(held) { return .None }
+    let .Some(index) = cross_index(files, languages, admit) else { return .None }
+    let binders = Binders { typescript: move typescript, modules: move modules, index: move index }
+    let edges = Vec.new<StoredEdge>()
+    for id in 0..files.len() {
+        if !bind_file(binders, ordinals, files, id, mut edges, held, admit) || !observe() { return .None }
+    }
+    if !bind_interfaces(files, ordinals, mut edges, held, admit) { return .None }
+    if !admit(add_charge(held, edge_bytes(edges.cap() + edges.len()))) { return .None }
+    edges.sort_by(edge_row_order)
+    edges.dedup_by({ a, b => edge_row_order(a, b) == .Equal && a.authority == b.authority })
+    .Some(move edges)
+}
+
+// Group the edges by source with one pass over each table, then order each
+// group. Where keys are equal, a file's own relation comes first.
+priv fn merge_edges(files: [Shared<StoredFile>], ordinals: SymbolOrdinals, bound: [StoredEdge], count: u64) -> Vec<StoredEdge> {
+    let ends = Vec.filled(ordinals.ordinals.len() + 1, 0u64)
+    for id in 0..files.len() {
+        Shared.with(files[id], { file =>
+            for edge in file.edges { ends[symbol_ordinal(ordinals, id, edge.from.to_u64()).to_u64() + 1] += 1 }
+        })
+    }
+    for edge in bound { ends[edge.from.to_u64() + 1] += 1 }
+    for i in 1..ends.len() { ends[i] += ends[i - 1] }
+    let edges = Vec.filled(count, StoredEdge { from: 0, to: 0, kind: 0, authority: 0, start: 0, end: 0 })
+    for id in 0..files.len() {
+        Shared.with(files[id], { file =>
+            for edge in file.edges {
+                let from = symbol_ordinal(ordinals, id, edge.from.to_u64())
+                edges[ends[from.to_u64()]] = StoredEdge { from, to: symbol_ordinal(ordinals, id, edge.to.to_u64()), ..edge }
+                ends[from.to_u64()] += 1
+            }
+        })
+    }
+    for edge in bound {
+        edges[ends[edge.from.to_u64()]] = edge
+        ends[edge.from.to_u64()] += 1
+    }
+    let start = 0u64
+    for i in 0..ordinals.ordinals.len() {
+        if ends[i] - start > 1 { std.slice.sort_by(mut edges.slice_mut(start, ends[i]), edge_row_order) }
+        start = ends[i]
+    }
+    edges
+}
+
+// Resolve every reference that a file left open and seal all relations.
+// `observe` runs after each file's relations are decided and admitted.
+priv fn relate_files(files: [Shared<StoredFile>], symbols: [FileRow], admit: u64 -> bool,
+                     observe: () -> bool) -> Option<Relations> {
+    let held = ordinal_bytes(files.len(), symbols.len())
+    if !admit(held) { return .None }
+    let ordinals = symbol_ordinals(files.len(), symbols)
+    let .Some(bound) = bind_files(files, ordinals, held, admit, observe) else { return .None }
+    let count = bound.len()
+    let abstentions = 0u64
+    for id in 0..files.len() {
+        Shared.with(files[id], { file =>
+            count += file.edges.len()
+            abstentions += file.abstentions.len()
+        })
+    }
+    held = add_charge(held, binding_bytes(symbols.len() + 1, 8))
+    if !admit(add_charge(held, edge_bytes(bound.cap() + count))) { return .None }
+    let edges = merge_edges(files, ordinals, bound, count)
+    .Some(Relations { edges: move edges, abstentions })
+}
