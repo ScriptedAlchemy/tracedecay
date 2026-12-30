@@ -2,7 +2,8 @@ use std::fmt::Display;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
-use napi::{Env, Error, JsString, JsValue, Result, Status, sys};
+use napi::{Env, JsString, JsValue, Status, sys};
+pub(crate) use napi::{Error, Result};
 use napi_derive::napi;
 use tracedecay_code_index::parallelism::{index_width, install};
 use tracedecay_code_index::production::{
@@ -22,14 +23,14 @@ mod facts;
 mod generation;
 mod pending;
 mod selector;
+mod tape;
 
-use accounts::Account;
 use blood::Job;
-use capture::{DiscoveryFile, MAX_PATH_BYTES, owned_string, source_files, validate_path};
-use facts::Syntax;
-use generation::{Generation, Impact, Indexed, Outline, build_generation, outline};
+use capture::{MAX_PATH_BYTES, owned_string, source_files, validate_path};
+use generation::{Generation, build_generation, outline};
 use pending::Pending;
-use selector::{Answer, Operation, Query, Selector};
+use selector::{Operation, Query, Selector};
+use tape::Answer;
 
 static RESIDENT_MEMORY: OnceLock<Arc<ProcessResidentMemoryV1>> = OnceLock::new();
 
@@ -211,6 +212,11 @@ pub fn register_node_host(exports: Object<'_>, env: Env) -> Result<()> {
 pub const CHECKOUT_SOURCE_INPUTS: u32 = 2;
 
 #[napi]
+pub fn catalog() -> Result<Answer> {
+    facts::catalog()
+}
+
+#[napi]
 pub struct CodeEngine {
     lifecycle: blood::EngineHandle,
 }
@@ -242,7 +248,7 @@ impl CodeEngine {
         &self,
         files: Array<'_>,
         head_commit: Option<JsString<'_>>,
-    ) -> Result<Pending<Indexed>> {
+    ) -> Result<Pending<Answer>> {
         self.start_index(files, None, head_commit)
     }
 
@@ -254,7 +260,7 @@ impl CodeEngine {
         files: Array<'_>,
         retained: Array<'_>,
         head_commit: Option<JsString<'_>>,
-    ) -> Result<Pending<Indexed>> {
+    ) -> Result<Pending<Answer>> {
         self.start_index(files, Some(retained), head_commit)
     }
 
@@ -264,7 +270,7 @@ impl CodeEngine {
         &self,
         files: Array<'_>,
         head_commit: Option<JsString<'_>>,
-    ) -> Result<Pending<Outline>> {
+    ) -> Result<Pending<Answer>> {
         let job = self.start()?;
         let files = source_files(files, None)?;
         let commit = head_commit
@@ -278,7 +284,7 @@ impl CodeEngine {
     }
 
     #[napi(ts_args_type = "files: Array<{ path: string; source: string }>")]
-    pub fn declaration_names(&self, files: Array<'_>) -> Result<Pending<Vec<DiscoveryFile>>> {
+    pub fn declaration_names(&self, files: Array<'_>) -> Result<Pending<Answer>> {
         let job = self.start()?;
         let files = source_files(files, None)?;
         Ok(Pending::new(job, move |job| {
@@ -291,7 +297,7 @@ impl CodeEngine {
         &self,
         path: JsString<'_>,
         symbol: Option<JsString<'_>>,
-    ) -> Result<Pending<Impact>> {
+    ) -> Result<Pending<Answer>> {
         let job = self.start()?;
         let path = owned_string(path, MAX_PATH_BYTES)?;
         validate_path(&path)?;
@@ -316,7 +322,7 @@ impl CodeEngine {
 
     /// One indexed file's syntax tree, bounded in nodes and time.
     #[napi]
-    pub fn syntax(&self, path: JsString<'_>) -> Result<Pending<Syntax>> {
+    pub fn syntax(&self, path: JsString<'_>) -> Result<Pending<Answer>> {
         let path = owned_string(path, MAX_PATH_BYTES)?;
         validate_path(&path)?;
         let job = self.start()?;
@@ -384,7 +390,7 @@ impl CodeEngine {
         name: Option<JsString<'_>>,
         filter: Option<Object<'_>>,
         hosted: Option<Vec<accounts::CheckoutSource>>,
-    ) -> Result<Pending<Account>> {
+    ) -> Result<Pending<Answer>> {
         let query = project_query(operation, 1, depth, path, name, filter)?;
         let job = self.start()?;
         let sources = source_files(sources, None)?.into_texts()?;
@@ -422,7 +428,7 @@ impl CodeEngine {
         files: Array<'_>,
         retained: Option<Array<'_>>,
         head_commit: Option<JsString<'_>>,
-    ) -> Result<Pending<Indexed>> {
+    ) -> Result<Pending<Answer>> {
         let job = self.start()?;
         let commit = head_commit
             .map(|id| CommitId::new(owned_string(id, MAX_PATH_BYTES)?).map_err(invalid_input))

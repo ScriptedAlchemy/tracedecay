@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::production::{
     CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1,
@@ -11,11 +10,9 @@ use tracedecay_domain::{SourceSpan, SymbolOccurrenceId};
 
 use crate::capture::Roster;
 use crate::declarations::{Anchor, Census, Declaration, QueryWindow, Store, SymbolLabel};
-use crate::{Control, blood, native_error, production_error};
+use crate::{Control, Result, blood, native_error, production_error};
 
 mod answer;
-
-pub use answer::Answer;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -55,8 +52,7 @@ pub(crate) struct Query {
     pub depth: u32,
 }
 
-#[derive(Default)]
-pub struct Summary {
+pub(crate) struct Summary {
     pub nodes: u32,
     pub edges: u32,
     pub files: u32,

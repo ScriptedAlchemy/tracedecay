@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::{ptr, slice, str};
 
 use napi::bindgen_prelude::Array;
-use napi::{Error, JsString, JsValue, Result, Status, sys};
+use napi::{Error, JsString, JsValue, Status, sys};
 use tracedecay_code_index::languages::ENABLED_LANGUAGES;
 use tracedecay_domain::{
     CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest, FileOccurrenceId, LanguageId,
@@ -14,10 +14,10 @@ use tracedecay_domain::{
 };
 
 use crate::generation::NotRead;
-use crate::{Control, blood, invalid_input, native_error};
+use crate::{Control, Result, blood, invalid_input, native_error};
 
 mod discovery;
-pub(crate) use discovery::{DiscoveryFile, discover};
+pub(crate) use discovery::discover;
 
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
 

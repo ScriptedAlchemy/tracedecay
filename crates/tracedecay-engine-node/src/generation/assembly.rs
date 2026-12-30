@@ -5,8 +5,7 @@ use std::ptr;
 
 use crate::capture::Roster;
 use crate::selector::GenerationIndex;
-use crate::{Control, Scope, blood, native_error, production_error};
-use napi::Result;
+use crate::{Control, Result, Scope, blood, native_error, production_error};
 use std::sync::Arc;
 use tracedecay_code_index::production::{
     CodeIndexBuildPlanV1, CodeIndexCapturedFileV1, CodeIndexPublishedGenerationV1,
@@ -78,7 +77,7 @@ struct Provider<'a> {
     memory: &'a Arc<ProcessResidentMemoryV1>,
     control: &'a Control,
     extracted: Option<CodeIndexPublishedGenerationV1>,
-    error: Option<napi::Error>,
+    error: Option<crate::Error>,
 }
 
 /// Copies for the extractor, whose files outlive this borrow.
