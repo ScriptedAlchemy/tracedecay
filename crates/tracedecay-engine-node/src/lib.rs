@@ -356,14 +356,6 @@ entry!(td_job_syntax, |job| job
     .generation()?
     .syntax(job.request.path.required()?, &job.control));
 
-/// The processors this process may use, with Linux affinity and CPU quota,
-/// or 0 when they cannot be counted.
-#[unsafe(no_mangle)]
-extern "C" fn td_available_processors() -> u32 {
-    std::thread::available_parallelism()
-        .map_or(0, |count| u32::try_from(count.get()).unwrap_or(u32::MAX))
-}
-
 /// The handle that Rust spans use, so that Blood spans add to the same totals.
 #[unsafe(no_mangle)]
 extern "C" fn td_telemetry() -> u64 {

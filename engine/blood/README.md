@@ -233,6 +233,11 @@ rows come back in input order. An engine runs one job at a time, so the pool
 is the only CPU budget of the process. It has one runnable token per CPU and
 hands a joining thread's token on. A job at width 1 never starts the pool.
 
+A job may use the [processors](processors.blood) that the scheduler gives the
+process, within the CPU quota of its cgroup and of every group above it. The
+C host counts processors and Blood reads the quota, for cgroup v1 and v2. The
+count follows the rules of Rust's `available_parallelism`.
+
 A trap in a plain Blood closure ends the job that started it. Each unit
 therefore calls one exported function through `contain`, which logs the trap
 and returns its code as that unit's failure. The other units still finish.

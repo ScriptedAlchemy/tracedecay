@@ -1,13 +1,18 @@
+#ifdef __linux__
+#define _GNU_SOURCE // sched_getaffinity
+#endif
 #include <stdatomic.h>
 #include <stdint.h>
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <sys/sysctl.h>
+#include <unistd.h>
 #elif defined(_WIN32)
 #include <windows.h>
 #include <intrin.h>
 #include <psapi.h>
 #elif defined(__linux__)
+#include <sched.h>
 #include <unistd.h>
 #endif
 
@@ -18,6 +23,24 @@ uint32_t td_load_byte(uint64_t address) {
     return (uint8_t)_InterlockedCompareExchange8((volatile char *)address, 0, 0);
 #else
     return __atomic_load_n((const uint8_t *)address, __ATOMIC_ACQUIRE);
+#endif
+}
+
+// The processors the scheduler may run this process on, without any CPU quota.
+// Zero means that they cannot be counted.
+uint32_t td_processor_count(void) {
+#if defined(_WIN32)
+    SYSTEM_INFO system;
+    GetSystemInfo(&system);
+    return system.dwNumberOfProcessors;
+#else
+#if defined(__linux__)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof set, &set) == 0 && CPU_COUNT(&set) > 0) return CPU_COUNT(&set);
+#endif
+    long online = sysconf(_SC_NPROCESSORS_ONLN);
+    return online > 0 ? (uint32_t)online : 0;
 #endif
 }
 
