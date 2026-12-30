@@ -17,9 +17,7 @@ use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexFileOutlineV1,
     CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1,
 };
-use tracedecay_domain::{
-    ChunkerRevision, CodeSnapshotV1, CommitId, SymbolOccurrenceId, canonical_sha256,
-};
+use tracedecay_domain::{ChunkerRevision, CodeSnapshotV1, CommitId, SymbolOccurrenceId};
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use crate::accounts::account;
@@ -117,24 +115,13 @@ fn unread_generation(
     prepared: Roster,
     not_read: &[NotRead],
 ) -> Result<(Generation, Indexed)> {
-    let omissions = not_read
-        .iter()
-        .map(|row| (&row.path, &row.reason))
-        .collect::<Vec<_>>();
-    let id = canonical_sha256(&(
-        "node.unread-generation.v1",
-        &snapshot.content_identity,
-        omissions,
-    ))
-    .map_err(native_error)?
-    .to_string();
     // Only unsupported files can be captured when nothing was readable.
     let rows = not_read
         .iter()
         .map(Row::omitted)
         .chain(snapshot.files.iter().filter_map(Row::unsupported))
         .collect::<Vec<_>>();
-    let report = Report::new(&id, "unavailable", 0, false, &rows)?;
+    let report = Report::unread(snapshot.content_identity.as_str(), &rows)?;
     let head_commit = snapshot.source_revision.as_ref().map(ToString::to_string);
     publish(prepared, Sealed::empty(), report, head_commit)
 }

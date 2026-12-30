@@ -65,7 +65,6 @@ priv struct ItemModule {
 
 priv struct ItemGraph {
     facts: FileFacts
-    properties: u64
     dialect: u32
     // The document's tree, then the macro bodies parsed and not yet discarded.
     tree: u64
@@ -122,8 +121,6 @@ priv struct ItemEndpoint {
 
 extern service ItemHost {
     @indirect priv fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32;
-    @indirect priv fn properties(callback: u64, codepoint: u32) -> u32;
-    @indirect priv fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64;
     @indirect priv fn publish(callback: u64, context: u64, text: [u8], declarations: [DeclarationFact], order: [u32],
                               edges: [EdgeFact], references: [ReferenceFact], imports: [ItemImportFact],
                               arities: [ArityFact], methods: [FileMethod], tokens: [u32], types: [TypeFact],
@@ -136,7 +133,7 @@ priv fn item_graph(path: str, dialect: u32, tree: u64) -> ItemGraph {
     scopes.push(ItemScope { owner: 0, outer: 0 })
     let prefix = Vec.new<u8>()
     item_append(mut prefix, path)
-    ItemGraph { facts: file_facts(), properties: 0, dialect, tree, embedded: Set.new<u64>(), path: path.clone(), scopes, prefix, latest: 0, module: .None, fault: 0 }
+    ItemGraph { facts: file_facts(), dialect, tree, embedded: Set.new<u64>(), path: path.clone(), scopes, prefix, latest: 0, module: .None, fault: 0 }
 }
 
 // Tree-sitter dereferences both pointers of a node, so its tree must be alive.

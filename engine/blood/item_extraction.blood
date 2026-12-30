@@ -152,7 +152,6 @@ priv struct ItemSink {
 priv service ItemOutput {
     priv fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32;
     priv fn discard(callback: u64, context: u64, site: TSNode) -> u32;
-    priv fn properties(callback: u64, codepoint: u32) -> u32;
     priv fn send(kind: u32, flags: u32, detail: u32, sites: [TSNode],
                  name: [u8], signature: str, extra: str, suffix: str, tokens: [u32]) -> u32;
     priv fn reset(cursor: u64, move node: TSNode);
@@ -184,10 +183,6 @@ needs { ItemHost, SyntaxWalkTree } {
         ItemHost.parse(callback, context, [site], mut unused)
     }
 
-    fn properties(callback: u64, codepoint: u32) -> u32 {
-        ItemHost.properties(callback, codepoint)
-    }
-
     fn reset(cursor: u64, move node: TSNode) {
         ItemHost.reset(cursor, move node)
     }
@@ -216,7 +211,7 @@ needs { ItemHost, SyntaxWalkTree } {
     }
 }
 
-priv fn visit_item(s: ItemSink, source: [u8], node: TSNode, properties: u64) -> bool
+priv fn visit_item(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     match s.dialect {
         1 => shader_glsl(s, source, node),
@@ -224,7 +219,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         3 => shader_wgsl(s, source, node),
         4 => item_fsharp(s, source, node),
         5 => item_ocaml(s, source, node),
-        6 => item_haskell(s, source, node, properties),
+        6 => item_haskell(s, source, node),
         7 => item_elixir(s, source, node),
         8 => item_erlang(s, source, node),
         9 => item_clojure(s, source, node),
@@ -255,7 +250,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 // Visitors reset the scratch cursor freely. The document cursor always stays
 // on the current root child, including across nested declarations.
-priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], path: [u8], properties: u64,
+priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], path: [u8],
                       mut metrics: [u64]) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     if s.dialect == 45 && std.bytes.ends_with(path, ".mod") {
@@ -312,13 +307,13 @@ needs { SyntaxWalkTree, ItemOutput } {
                 41 | 42 => basic_line(s, source, node, mut lines),
                 43 => item_proto(s, source, node),
                 44 => item_sql(s, source, node),
-                45 => item_go(s, source, node, properties, packages, mut structs),
+                45 => item_go(s, source, node, packages, mut structs),
                 46 => rs_visit(s, source, node, mut rust, RsFrame {
                     path: "", self_ty: "", method: false, trait_visibility: .None,
                 }),
                 47 | 48 => ts_visit(s, source, node, mut ts) &&
                            (!ts_unowned(s, source, node) || ts_module_calls(s, source, node, mut ts)),
-                _ => visit_item(s, source, node, properties),
+                _ => visit_item(s, source, node),
             }
             if !ok { return false }
             index += 1
@@ -329,7 +324,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         metrics[0] = ts.receivers.visits
         return ts.depth == 0 && ts_finish(s, source, mut ts)
     }
-    if s.dialect == 41 || s.dialect == 42 { return basic_finish(s, source, lines, properties) }
+    if s.dialect == 41 || s.dialect == 42 { return basic_finish(s, source, lines) }
     if s.dialect == 38 { return quint_finish(s, root, mut quint) }
     if s.dialect == 39 { return docker_finish(s, root, stages) }
     if (script || member) && !item_close(s, root) { return false }
@@ -342,24 +337,23 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 @export("td_extract_document")
 pub fn td_extract_document(document: u64, cursor: u64, dialect: u32, source: [u8], path: [u8],
-                           budget: u64, context: u64, properties: u64, parse: u64, emit: u64,
+                           budget: u64, context: u64, parse: u64, emit: u64,
                            mut metrics: [u64]) -> u32 {
     if document == 0 || cursor == 0 || document == cursor || context == 0 ||
-       properties == 0 || parse == 0 || emit == 0 || metrics.len() != 2 { return 0 }
+       parse == 0 || emit == 0 || metrics.len() != 2 { return 0 }
     for i in 0..metrics.len() { metrics[i] = 0 }
     let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
     provide { std.Unsafe } {
         provide { SyntaxWalkTree } {
             let root = SyntaxWalkTree.current_node(document)
             let g = item_graph(file, dialect, root.tree)
-            g.properties = properties
             let valid = provide { ItemHost } { item_file(mut g, root, source, file) }
             let graph = Shared.new_mutex<ItemGraph>(move g)
             provide { ItemHost, ItemOutput.Graph(source, move graph) } {
                 let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
                 let package_json = dialect == 35 && std.bytes.ends_with(path, "package.json")
                 let s = ItemSink { cursor, context, parse, budget, dialect, flake, package_json }
-                let ok = valid && item_document(s, document, root, source, path, properties, mut metrics)
+                let ok = valid && item_document(s, document, root, source, path, mut metrics)
                 metrics[1] = ItemOutput.finish(ok, emit, context).to_u64()
                 if ok { 1 } else { 0 }
             }

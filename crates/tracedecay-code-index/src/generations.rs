@@ -1,12 +1,9 @@
-//! Generation identity. Blood advances the parent's sequence, selects the
-//! languages a snapshot needs and mints the identity. Rust hashes its inputs.
+//! Generation identity. Blood hashes the inputs, advances the parent's sequence,
+//! mints the identity and selects the languages a snapshot needs.
 
-use serde::Serialize;
 use thiserror::Error;
 use tracedecay_domain::{
-    ChunkerRevision, CodeGenerationId, CodeSnapshotV1, ExtractorRevision, GrammarRevision,
-    LanguageDescriptorV1, LanguageId, LanguageRegistryRevision, ManifestDigest, ProjectId,
-    RepositoryId, SnapshotFileDispositionV1, canonical_sha256,
+    CodeGenerationId, CodeSnapshotV1, LanguageDescriptorV1, SnapshotFileDispositionV1,
 };
 
 use super::intake::AdmittedSnapshotV1;
@@ -16,10 +13,6 @@ use super::production::{
     CodeIndexProductionErrorV1, checkpoint,
 };
 use crate::blood::Text;
-
-const GENERATION_PLANNER_ID: &str = "code-index-generation-planner.v1";
-const GENERATION_ID_SEPARATOR: &str = "tracedecay.code-generation-id.v1";
-const GENERATION_INVALIDATION_SEPARATOR: &str = "tracedecay.code-generation-invalidation.v1";
 
 /// Generation-planning failures.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -32,21 +25,21 @@ pub enum GenerationPlanningErrorV1 {
 
 /// Everything a generation identity commits to. A parent's own identity
 /// already commits to its snapshot and revisions.
-#[derive(Serialize)]
-struct GenerationInvalidationDigestInput<'a> {
-    domain: &'static str,
-    project_id: &'a ProjectId,
-    repository: &'a RepositoryId,
-    parent_generation: Option<&'a CodeGenerationId>,
-    // The hashed bytes of a first build contain these two empty fields.
-    parent_publication_fence: (),
-    snapshot_digest: &'a ManifestDigest,
-    registry_revision: &'a LanguageRegistryRevision,
-    grammar_revisions: &'a [(&'a LanguageId, &'a GrammarRevision)],
-    extractor_revisions: &'a [(&'a LanguageId, &'a ExtractorRevision)],
-    chunker_revision: &'a ChunkerRevision,
-    planner: &'static str,
-    rebuild_triggers: [(); 0],
+#[repr(C)]
+struct Scope {
+    project: Text,
+    repository: Text,
+    parent: Text,
+    snapshot: Text,
+    registry: Text,
+    chunker: Text,
+}
+
+#[repr(C)]
+struct Language {
+    language: Text,
+    grammar: Text,
+    extractor: Text,
 }
 
 /// The identity of the generation built from `snapshot` after `parent`.
@@ -59,35 +52,45 @@ pub(crate) fn plan_generation(
 ) -> Result<CodeGenerationId, CodeIndexProductionErrorV1> {
     let _span = tracedecay_domain::telemetry::span("code_index.build.plan_generation");
     checkpoint(control)?;
-    let repository = canonical_sha256(&(GENERATION_ID_SEPARATOR, config.repository.as_str()))
-        .map_err(contract)?;
-    let sequence = generation_sequence(parent, &repository)?;
-    let descriptors = registry.descriptors();
-    let grammar_revisions = descriptors
+    let revision = registry.registry_revision();
+    let scope = Scope {
+        project: config.project_id.as_str().into(),
+        repository: config.repository.as_str().into(),
+        parent: parent.map(CodeGenerationId::as_str).into(),
+        snapshot: snapshot.digest().as_str().into(),
+        registry: revision.as_str().into(),
+        chunker: config.chunker_revision.as_str().into(),
+    };
+    let languages = registry
+        .descriptors()
         .iter()
-        .map(|d| (&d.language, &d.grammar_revision))
+        .map(|descriptor| Language {
+            language: descriptor.language.as_str().into(),
+            grammar: descriptor.grammar_revision.as_str().into(),
+            extractor: descriptor.extractor_revision.as_str().into(),
+        })
         .collect::<Vec<_>>();
-    let extractor_revisions = descriptors
-        .iter()
-        .map(|d| (&d.language, &d.extractor_revision))
-        .collect::<Vec<_>>();
-    let invalidation = canonical_sha256(&GenerationInvalidationDigestInput {
-        domain: GENERATION_INVALIDATION_SEPARATOR,
-        project_id: &config.project_id,
-        repository: &config.repository,
-        parent_generation: parent,
-        parent_publication_fence: (),
-        snapshot_digest: snapshot.digest(),
-        registry_revision: &registry.registry_revision(),
-        grammar_revisions: &grammar_revisions,
-        extractor_revisions: &extractor_revisions,
-        chunker_revision: &config.chunker_revision,
-        planner: GENERATION_PLANNER_ID,
-        rebuild_triggers: [],
-    })
-    .map_err(contract)?;
+    let mut identity = [0_u8; 96];
+    // SAFETY: every text outlives this synchronous call, and the output is an
+    // exclusive array of the length Blood checks.
+    let status = unsafe {
+        td_plan_generation(
+            &scope,
+            languages.as_ptr(),
+            languages.len(),
+            identity.as_mut_ptr(),
+            identity.len(),
+        )
+    };
+    check_export(status, 3)?;
+    match status {
+        2 => return Err(GenerationPlanningErrorV1::ForeignParentIdentity.into()),
+        3 => return Err(contract("generation sequence overflow").into()),
+        _ => {}
+    }
     checkpoint(control)?;
-    Ok(mint(&repository, sequence, &invalidation)?)
+    let identity = std::str::from_utf8(&identity).map_err(contract)?;
+    Ok(CodeGenerationId::new(identity).map_err(contract)?)
 }
 
 const LANGUAGE_BATCH_SIZE: usize = 64;
@@ -153,44 +156,11 @@ fn contract(error: impl std::fmt::Display) -> GenerationPlanningErrorV1 {
     GenerationPlanningErrorV1::Contract(error.to_string())
 }
 
-fn mint(
-    repository: &ManifestDigest,
-    sequence: u64,
-    invalidation: &ManifestDigest,
-) -> Result<CodeGenerationId, GenerationPlanningErrorV1> {
-    let (repository, invalidation) = (repository.as_str(), invalidation.as_str());
-    let mut identity = [0_u8; 96];
-    // SAFETY: both immutable strings and the output array live through this call.
-    let status = unsafe {
-        td_generation_identity(
-            repository.as_ptr(),
-            repository.len(),
-            sequence,
-            invalidation.as_ptr(),
-            invalidation.len(),
-            identity.as_mut_ptr(),
-            identity.len(),
-        )
-    };
-    check_export(status, 1)?;
-    CodeGenerationId::new(std::str::from_utf8(&identity).map_err(contract)?).map_err(contract)
-}
-
 unsafe extern "C" {
-    fn td_generation_sequence(
-        parent: *const u8,
-        parent_len: usize,
-        repository: *const u8,
-        repository_len: usize,
-        sequence: *mut u64,
-        sequence_len: usize,
-    ) -> u32;
-    fn td_generation_identity(
-        repository: *const u8,
-        repository_len: usize,
-        sequence: u64,
-        invalidation: *const u8,
-        invalidation_len: usize,
+    fn td_plan_generation(
+        scope: &Scope,
+        languages: *const Language,
+        count: usize,
         identity: *mut u8,
         identity_len: usize,
     ) -> u32;
@@ -215,32 +185,6 @@ fn check_export(status: u32, last: u32) -> Result<(), GenerationPlanningErrorV1>
         )));
     }
     Ok(())
-}
-
-fn generation_sequence(
-    parent: Option<&CodeGenerationId>,
-    repository: &ManifestDigest,
-) -> Result<u64, GenerationPlanningErrorV1> {
-    let parent = parent.map_or("", CodeGenerationId::as_str);
-    let repository = repository.as_str();
-    let mut sequence = 0;
-    // SAFETY: both immutable strings and the output word live through this call.
-    let status = unsafe {
-        td_generation_sequence(
-            parent.as_ptr(),
-            parent.len(),
-            repository.as_ptr(),
-            repository.len(),
-            &mut sequence,
-            1,
-        )
-    };
-    check_export(status, 3)?;
-    match status {
-        1 => Ok(sequence),
-        2 => Err(GenerationPlanningErrorV1::ForeignParentIdentity),
-        _ => Err(contract("generation sequence overflow")),
-    }
 }
 
 #[cfg(test)]

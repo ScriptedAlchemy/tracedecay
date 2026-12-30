@@ -251,9 +251,11 @@ const void *td_answer_values(void) {
     __typeof__(answer_element) *element;
     __typeof__(answer_open) *open;
     __typeof__(answer_close) *close;
+    __typeof__(td_node_typed_array) *words;
   } answer_values = {
       answer_text, answer_number,  answer_flag, answer_record,
       answer_list, answer_element, answer_open, answer_close,
+      td_node_typed_array,
   };
   return &answer_values;
 }

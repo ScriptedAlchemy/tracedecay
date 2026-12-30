@@ -1,36 +1,47 @@
 namespace engine
 
+priv const MIB: u64 = 1024 * 1024
+
+priv fn width_refusal(exact: Option<u64>, cpus: u64, bytes: u64) -> str {
+    index_width(exact, cpus, bytes).err().unwrap_or("")
+}
+
 test "automatic width keeps small hosts intact and rounds half cores down" {
-    let plan = WorkerAllocation { effective_workers: 0, available_logical_cpus: 0, memory_safe_workers: 0 }
-    assert allocate_index_workers(false, 0, 0, 640 * 1024 * 1024, mut plan) == 1
-    assert plan.available_logical_cpus == 1 && plan.effective_workers == 1
-    assert allocate_index_workers(false, 0, 8, 1536 * 1024 * 1024, mut plan) == 1
-    assert plan.effective_workers == 8 && plan.memory_safe_workers == 8
-    assert allocate_index_workers(false, 0, 9, 1024 * 1024 * 1024, mut plan) == 2
-    assert plan.effective_workers == 4 && plan.memory_safe_workers == 4
+    assert automatic_width(0) == 1 && automatic_width(1) == 1
+    assert automatic_width(4) == 4 && automatic_width(8) == 8
+    assert automatic_width(9) == 4 && automatic_width(20) == 10 && automatic_width(128) == 64
+    assert index_width(.None, 0, 640 * MIB).ok() == .Some(1)
+    assert index_width(.None, 2, 65536 * MIB).ok() == .Some(2)
+    assert index_width(.None, 8, 1536 * MIB).ok() == .Some(8)
+    assert index_width(.None, 9, 1024 * MIB).ok() == .Some(4)
 }
 
 test "quarter headroom limits automatic work and refuses an unsafe exact width" {
-    let plan = WorkerAllocation { effective_workers: 0, available_logical_cpus: 0, memory_safe_workers: 0 }
-    let bytes: u64 = 4 * 1024 * 1024 * 1024
-    assert allocate_index_workers(false, 0, 64, bytes, mut plan) == 3
-    assert plan.effective_workers == 24 && plan.memory_safe_workers == 24
-    assert allocate_index_workers(true, 24, 64, bytes, mut plan) == 4
-    assert plan.effective_workers == 24
-    assert allocate_index_workers(true, 25, 64, bytes, mut plan) == 8
-    assert plan.effective_workers == 0 && plan.memory_safe_workers == 24
+    assert index_width(.None, 9, 768 * MIB).ok() == .Some(2)
+    assert index_width(.None, 64, 4096 * MIB).ok() == .Some(24)
+    assert index_width(.Some(24), 64, 4096 * MIB).ok() == .Some(24)
+    assert index_width(.Some(9), 16, std.u64.MAX).ok() == .Some(9)
+    assert width_refusal(.Some(25), 64, 4096 * MIB) == "explicit code-index width 25 exceeds the memory-safe width 24"
+    assert width_refusal(.Some(9), 128, 1536 * MIB) == "explicit code-index width 9 exceeds the memory-safe width 8"
 }
 
 test "exact admission refuses zero before memory and CPU before width limits" {
-    let plan = WorkerAllocation { effective_workers: 0, available_logical_cpus: 0, memory_safe_workers: 0 }
-    assert allocate_index_workers(true, 0, 0, 0, mut plan) == 5
-    assert allocate_index_workers(true, 3, 2, 0, mut plan) == 6
-    assert allocate_index_workers(true, 3, 2, 640 * 1024 * 1024, mut plan) == 7
-    assert plan.effective_workers == 0 && plan.available_logical_cpus == 2
+    assert width_refusal(.Some(0), 0, 0) == "exact code-index worker count must be positive, got 0"
+    assert width_refusal(.Some(0), 8, 1024 * MIB) == "exact code-index worker count must be positive, got 0"
+    assert width_refusal(.Some(3), 2, 0) == "code-index worker admission needs 134217728 scratch bytes after non-worker headroom, but only 0 total bytes are available"
+    assert width_refusal(.Some(2), 1, 640 * MIB - 1) == "code-index worker admission needs 134217728 scratch bytes after non-worker headroom, but only 671088639 total bytes are available"
+    assert width_refusal(.None, 4, 512 * MIB) == "code-index worker admission needs 134217728 scratch bytes after non-worker headroom, but only 536870912 total bytes are available"
+    assert width_refusal(.Some(3), 2, 640 * MIB) == "explicit code-index width 3 exceeds the 2 available logical CPUs"
+    assert width_refusal(.Some(17), 8, 4096 * MIB) == "explicit code-index width 17 exceeds the 8 available logical CPUs"
 }
 
-test "scratch reservations saturate without overflowing at maximum host size" {
+test "scratch capacity stays exact at the maximum host size" {
     assert memory_safe_worker_count(std.u64.MAX) == 103079215104
-    assert worker_reservation_bytes(2) == 268435456
-    assert worker_reservation_bytes(std.u64.MAX) == std.u64.MAX
+}
+
+test "a host receives the width or the length of its refusal" {
+    let text = [0u8; 256]
+    assert host_index_width(0, 4, 1024 * MIB, mut text) == 4
+    assert host_index_width(3, 2, 1024 * MIB, mut text) == -64
+    assert std.text.from_utf8_slice(text[0..64])? == "explicit code-index width 3 exceeds the 2 available logical CPUs"
 }

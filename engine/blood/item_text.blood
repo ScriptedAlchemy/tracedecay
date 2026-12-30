@@ -49,8 +49,6 @@ test "import words and declaration whitespace follow Unicode boundaries" {
     assert item_word("using  ", 1) is .None
 }
 
-priv fn item_uppercase(text: str, properties: u64) -> bool needs { ItemOutput } {
-    if text.is_empty() { return false }
-    if text.byte(0) < 128 { return std.text.is_ascii_upper(text.byte(0)) }
-    (ItemOutput.properties(properties, std.text.decode_char(text, 0).c) & 1) != 0
+priv fn item_uppercase(text: str) -> bool {
+    !text.is_empty() && scalar_uppercase(std.text.decode_char(text, 0).c)
 }

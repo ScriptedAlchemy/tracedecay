@@ -78,9 +78,8 @@ priv enum AccountEnd { Complete, Stopped, Trapped(i32) }
 
 // Files are read in parallel and explained in order, one window at a time.
 priv fn explain_files(files: [AccountFile], root: [u8], calls: bool, available: u64, mut table: AccountNames,
-                      evidence: AccountEvidence, grammars: [GrammarEntry], watch: SiteWatch,
-                      mut rows: AccountRows) -> AccountEnd
-needs { std.Unsafe, std.tasks.Tasks, ParseHost, AccountUnits, TrapCode } {
+                      evidence: AccountEvidence, watch: SiteWatch, mut rows: AccountRows) -> AccountEnd
+needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, ParseHost, AccountUnits, TrapCode } {
     let lanes = width(files.len(), available, 1)
     let start = 0u64
     while start < files.len() {
@@ -88,10 +87,10 @@ needs { std.Unsafe, std.tasks.Tasks, ParseHost, AccountUnits, TrapCode } {
         let window = files[start..end]
         let words = table.words.view_of()
         let ends = table.ends.view_of()
-        let readings = std.tasks.for_n_bounded<Result<FileReading, i32>>(window.len(), lanes, { at =>
+        let readings = index_units<Result<FileReading, i32>>(lanes, window.len(), { at =>
             let file = window[at]
             contain<FileReading>({ mut answer =>
-                AccountUnits.read(file.origin, root, file.path, words, ends, grammars, watch, mut answer)
+                AccountUnits.read(file.origin, root, file.path, words, ends, watch, mut answer)
             })
         })
         let at = 0u64
@@ -144,11 +143,10 @@ needs { std.Unsafe, AccountProvider, ParseHost } {
 @export("td_account")
 pub fn account(truncated: bool, calls: bool, mut reached: [u64], anchors: [Anchor], labels: [SymbolLabel],
                pairs: [u64], classes: [u8], sources: [AccountSource], others: [ReportText], hosted: [HostedSource],
-               supplied: bool, root: [u8], available: u64, grammars: [GrammarEntry], host: AccountHost,
-               mut answer: u64) -> i32 {
+               supplied: bool, root: [u8], available: u64, host: AccountHost, mut answer: u64) -> i32 {
     if available == 0 { return 0 }
     let watch = SiteWatch { admit: host.check, context: host.control }
-    provide { std.Unsafe, std.tasks.PoolTasks } {
+    provide { std.Unsafe, std.sys.Host, std.tasks.PoolTasks } {
         provide { AccountProvider, AccountUnits, ParseHost, TrapCode } {
             let rows = account_rows()
             let ended: AccountEnd = .Stopped
@@ -157,7 +155,7 @@ pub fn account(truncated: bool, calls: bool, mut reached: [u64], anchors: [Ancho
                 { mut table =>
                     let .Some(evidence) = account_evidence(table, anchors, labels, pairs, classes, host, watch) else { return false }
                     let files = account_files(sources, others, hosted, supplied)
-                    ended = explain_files(files, root, calls, available, mut table, evidence, grammars, watch, mut rows)
+                    ended = explain_files(files, root, calls, available, mut table, evidence, watch, mut rows)
                     ended == .Complete
                 })
             if ended is .Trapped(code) { return -code }

@@ -1,0 +1,72 @@
+namespace engine
+
+// Only the containment test links this file. A zero row traps its unit, which
+// is how a defect in an extractor reaches the lanes.
+
+shareable extern service ProbeUnits {
+    priv fn read(rows: [u64], ordinal: u64, mut answer: u64) -> bool = "td_probe_unit";
+}
+
+@export("td_probe_unit")
+pub fn probe_unit(rows: [u64], ordinal: u64, mut answer: u64) -> bool {
+    let scratch = Vec.filled<u64>(4096, rows[ordinal])
+    assert scratch[ordinal] != 0
+    answer_unit<Vec<u64>>(move scratch, mut answer)
+}
+
+@derive(Copy)
+pub struct ProbeResult {
+    finished: u64
+    ordinal: u64
+    trap: i32
+}
+
+@derive(Copy)
+priv struct ProbeJob {
+    count: u64
+    workers: u64
+    period: u64
+}
+
+// Every `period`th row is zero, counted from the last one of each period.
+priv fn probe_rows(job: ProbeJob) -> ProbeResult
+needs { ProbeUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio }
+{
+    let rows = Vec.with_capacity<u64>(job.count)
+    for i in 0..job.count { rows.push((i + 1) % job.period) }
+    let answers = index_units<Result<Vec<u64>, i32>>(job.workers, job.count, { ordinal =>
+        contain<Vec<u64>>({ mut answer => ProbeUnits.read(rows, ordinal, mut answer) })
+    })
+    let result = ProbeResult { finished: 0, ordinal: job.count, trap: 0 }
+    for i in 0..answers.len() {
+        match answers[i] {
+            .Ok(answer) => if answer.len() == 4096 && answer[0] == rows[i] { result.finished += 1 },
+            .Err(trap) => if result.ordinal == job.count {
+                result.ordinal = i
+                result.trap = trap
+            },
+        }
+    }
+    result
+}
+
+// Two jobs at once stand for two engines. Each has an indexing thread of its
+// own and shares the pool with the other. Returns whether both jobs saw
+// `ordinal` as their lowest trapped unit and finished every other one.
+@export("td_probe_jobs")
+pub fn probe_jobs(count: u64, workers: u64, period: u64, ordinal: u64, finished: u64, trap: i32) -> bool {
+    if count == 0 || workers == 0 || period == 0 { return false }
+    let job = ProbeJob { count, workers, period }
+    let results = provide {
+        ProbeUnits, TrapCode, std.tasks.PoolTasks, std.sys.Threads.Live, std.sys.SystemStdio
+    } {
+        std.tasks.run_workers(2, { _ =>
+            on_index_thread<ProbeJob, ProbeResult>(job, { move given => probe_rows(given) }).ok()
+        })
+    }
+    for result in results {
+        let .Some(seen) = result else { return false }
+        if seen.ordinal != ordinal || seen.finished != finished || seen.trap != trap { return false }
+    }
+    true
+}

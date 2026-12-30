@@ -2,7 +2,6 @@
 //! explains each place (engine/blood/account_answer.blood). This side lends the
 //! sealed relations and imports that Rust still owns.
 
-use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
@@ -65,8 +64,6 @@ struct AccountImport {
 }
 
 unsafe extern "C" {
-    static td_grammars: c_void;
-    static td_grammar_count: usize;
     fn td_account(
         truncated: bool,
         calls: bool,
@@ -90,8 +87,6 @@ unsafe extern "C" {
         root: *const u8,
         root_len: usize,
         available: usize,
-        grammars: *const c_void,
-        grammars_len: usize,
         host: *const AccountHost,
         answer: *mut usize,
     ) -> i32;
@@ -146,7 +141,7 @@ pub(crate) fn account(
     };
     let mut tape = 0;
     // SAFETY: the provider and all its inputs outlive this synchronous query,
-    // which joins its readers. The linker supplies the grammar table and count.
+    // which joins its readers.
     let status = blood::checked(unsafe {
         td_account(
             truncated,
@@ -171,8 +166,6 @@ pub(crate) fn account(
             root.as_ptr(),
             root.len(),
             available.get(),
-            &raw const td_grammars,
-            td_grammar_count,
             &host,
             &mut tape,
         )

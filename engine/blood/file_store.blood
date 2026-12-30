@@ -24,7 +24,7 @@ priv struct StoredSymbol {
 
 // A relation between two rows of the symbol table that comes with it. `kind`
 // is one RELATION_* bit and `authority` a code of `authority_word`.
-@derive(Copy)
+@repr(C) @derive(Copy)
 priv struct StoredEdge { from: u32, to: u32, kind: u64, authority: u32, start: u64, end: u64 }
 
 // An observed relation the graph cannot hold. Both ends are declaration IDs
@@ -49,8 +49,9 @@ priv struct StoredImport {
     end: u64
 }
 
-// A reference the file could not bind. `unmodeled` is 0, or 1 for a glob in a
-// block and 2 for one in an inline module.
+// A reference the file could not bind. `kind` is one RELATION_* bit, like
+// `StoredEdge.kind`. `unmodeled` is 0, or 1 for a glob in a block and 2 for one
+// in an inline module.
 @derive(Copy)
 priv struct StoredReference {
     from: u32
@@ -63,11 +64,14 @@ priv struct StoredReference {
     ambiguous: bool
 }
 
+// Ascending by symbol, with one row for each symbol that has one.
 @derive(Copy)
 priv struct StoredArity { symbol: u32, parameters: u32, variadic: bool }
 
 // One Go method-set row with the declaration span of its symbol. The other
-// columns keep the meaning they have in `FileMethod`.
+// columns keep the meaning they have in `FileMethod`. `first..limit` are its
+// entries in `tokens`, three for each token. Their ends count from the start
+// of `signature`.
 @derive(Copy)
 priv struct StoredMethod {
     symbol: u32
@@ -95,7 +99,8 @@ priv struct StoredType {
     end: u64
 }
 
-// `outcome` is a FILE_* tag. A partial or unread file also has a reason.
+// `outcome` is a FILE_* tag, FILE_OMITTED for a file the parser could not read.
+// That file and a partial one also have a reason.
 priv struct StoredFile {
     text: Vec<u8>
     path: FactText
@@ -127,30 +132,34 @@ priv fn empty_file() -> StoredFile {
 }
 
 // One row of one file's table.
-@derive(Copy)
-priv struct FileRow { file: u32, row: u32 }
+@repr(C) @derive(Copy)
+pub struct FileRow { file: u32, row: u32 }
 
 // One complete immutable generation. `files` are ordered by occurrence and
 // `symbols` too. Edges name their ends by ordinal in `symbols` and are ordered
 // by both ends, kind and span. `imports` follow the order of file paths and
-// then of each file's rows.
-priv linear struct StoredGeneration {
+// then of each file's rows. `abstentions` counts the relations that the files
+// observed and the graph cannot hold.
+//
+// Its files make a generation linear. It does not say so itself, because
+// Blood 0.0.25 never lets a declared linear struct be shared.
+priv struct StoredGeneration {
     id: Vec<u8>
     files: Vec<Shared<StoredFile>>
     symbols: Vec<FileRow>
     edges: Vec<StoredEdge>
     imports: Vec<FileRow>
-    abstentions: Vec<FileRow>
+    abstentions: u64
 }
 
 priv fn empty_generation(id: [u8]) -> StoredGeneration {
     StoredGeneration {
         id: std.slice.to_vec(id), files: Vec.new_linear<Shared<StoredFile>>(),
-        symbols: [], edges: [], imports: [], abstentions: [],
+        symbols: [], edges: [], imports: [], abstentions: 0,
     }
 }
 
 priv fn release_generation(move generation: StoredGeneration) {
     let StoredGeneration { files, .. } = move generation
-    std.Vec.drain_with(move files, { move file => Shared.release(move file) })
+    release_files(move files)
 }

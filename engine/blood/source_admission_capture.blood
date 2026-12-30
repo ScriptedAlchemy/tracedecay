@@ -95,19 +95,7 @@ priv fn roster_identity(files: [u64]) -> [u8; 71] {
     canonical_array(mut c)
     for file in files {
         std.hot.with_box<SourceFile, ()>(file, { row =>
-            canonical_object(mut c)
-            canonical_key(mut c, "content_digest")
-            canonical_text(mut c, row.digest)
-            canonical_key(mut c, "disposition")
-            if row.kind == SOURCE_PRESENT { canonical_text(mut c, b"present") }
-            else { canonical_text(mut c, b"unsupported_language") }
-            canonical_key(mut c, "file_occurrence_id")
-            canonical_text(mut c, row.occurrence)
-            canonical_key(mut c, "language")
-            if row.language.is_empty() { canonical_null(mut c) } else { canonical_text(mut c, row.language) }
-            canonical_key(mut c, "logical_path")
-            canonical_text(mut c, row.path)
-            canonical_object_end(mut c)
+            snapshot_file(mut c, row.path, row.occurrence, row.digest, row.language)
         })
     }
     canonical_array_end(mut c)

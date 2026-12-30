@@ -1,0 +1,39 @@
+namespace engine
+
+// The first symbol calls the last, and one more relation has no row here.
+priv fn calling_file(path: str, digits: [str]) -> StoredFile {
+    let file = named_file(path)
+    let none = FactText { at: 0, len: 0 }
+    for text in digits {
+        file.symbols.push(StoredSymbol {
+            occurrence: fact_text(mut file.text, ordered_occurrence(text)), identity: none, qualified: none, name: none,
+            kind: none, visibility: none, signature: .None, line_span: 1, start_line: 0, async_fn: false, start: 0, end: 1,
+        })
+    }
+    file.edges.push(StoredEdge { from: 0, to: digits.len().to_u32() - 1, kind: RELATION_CALLS, authority: 1, start: 5, end: 6 })
+    file.abstentions.push(StoredAbstention { source: none, target: none, kind: 8, unsupported: false })
+    file
+}
+
+test "relations of all files are ordered by their sealed symbols" {
+    let files = Vec.new_linear<Shared<StoredFile>>()
+    files.push_linear(Shared.new(calling_file("z.rs", ["2", "3"])))
+    files.push_linear(Shared.new(calling_file("a.rs", ["1"])))
+    let symbols = [FileRow { file: 1, row: 0 }, FileRow { file: 0, row: 0 }, FileRow { file: 0, row: 1 }]
+    // The second relation repeats the key of a file's own call.
+    let cross = [
+        CrossEdge { from: symbols[2], to: symbols[0], kind: RELATION_USES, authority: 2, start: 7, end: 8 },
+        CrossEdge { from: symbols[1], to: symbols[2], kind: RELATION_CALLS, authority: 2, start: 5, end: 6 },
+    ]
+    let generation = store_generation("g", files.view_linear(), symbols, cross)
+    let relations = ""
+    for edge in generation.edges {
+        relations.push("${edge.from}-${edge.to} ${kind_name(edge.kind)} ${edge.authority} ${edge.start}..${edge.end}, ")
+    }
+    assert relations == "0-0 calls 1 5..6, 1-2 calls 1 5..6, 1-2 calls 2 5..6, 2-0 uses 2 7..8, "
+    assert generation.abstentions == 2 && generation.symbols.len() == 3
+    let kept = generation.files.view_linear()[0].strong_count()
+    release_generation(move generation)
+    assert kept == 2 && files.view_linear()[0].strong_count() == 1
+    release_files(move files)
+}

@@ -4,15 +4,11 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
 use napi::{Env, Error, JsString, JsValue, Result, Status, sys};
 use napi_derive::napi;
-use tracedecay_code_index::parallelism::{
-    CodeIndexWorkerRuntimeV1, EnteredCodeIndexWorkerRuntimeV1, install,
-};
+use tracedecay_code_index::parallelism::{index_width, install};
 use tracedecay_code_index::production::{
     CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
 };
-use tracedecay_domain::{
-    CodeIndexWorkerSelectionV1, CommitId, ProjectId, RepositoryId, WorktreeId, canonical_sha256,
-};
+use tracedecay_domain::{CommitId, ProjectId, RepositoryId, WorktreeId};
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
     release_process_allocator_memory_v1,
@@ -117,37 +113,26 @@ struct Scope {
     worktree: WorktreeId,
 }
 
-struct Providers {
-    scope: Scope,
-    runtime: Option<CodeIndexWorkerRuntimeV1>,
+/// The repository that Blood indexes a hosted project as.
+fn scope_repository(project: &ProjectId) -> Result<RepositoryId> {
+    let mut digest = [0; 71];
+    let project = project.as_str();
+    // SAFETY: Blood reads the project and fills the digest during the call.
+    if !blood::checked(unsafe {
+        td_scope_repository(
+            project.as_ptr(),
+            project.len(),
+            digest.as_mut_ptr(),
+            digest.len(),
+        )
+    })? {
+        return Err(native_error("invalid repository identity"));
+    }
+    RepositoryId::new(std::str::from_utf8(&digest).map_err(native_error)?).map_err(native_error)
 }
 
-impl Providers {
-    fn enter_workers(
-        &mut self,
-        selection: CodeIndexWorkerSelectionV1,
-        workers: u32,
-    ) -> Result<EnteredCodeIndexWorkerRuntimeV1> {
-        if self
-            .runtime
-            .as_ref()
-            .is_some_and(|runtime| runtime.status().configured != selection)
-        {
-            self.runtime = None;
-        }
-        let runtime = match &mut self.runtime {
-            Some(runtime) => runtime,
-            slot @ None => slot.insert(
-                CodeIndexWorkerRuntimeV1::build(
-                    selection,
-                    workers as usize,
-                    resident_memory().limit_bytes(),
-                )
-                .map_err(native_error)?,
-            ),
-        };
-        Ok(runtime.enter())
-    }
+struct Providers {
+    scope: Scope,
 }
 
 fn resident_memory() -> &'static Arc<ProcessResidentMemoryV1> {
@@ -162,9 +147,7 @@ impl Drop for Providers {
     // The last owner runs this: `close()`, or the job it interrupted. An idle
     // host would otherwise hold its largest build until exit.
     fn drop(&mut self) {
-        if self.runtime.take().is_some() {
-            let _ = release_process_allocator_memory_v1();
-        }
+        let _ = release_process_allocator_memory_v1();
     }
 }
 
@@ -176,13 +159,18 @@ impl Job {
         })
     }
 
-    fn discover<T>(&mut self, work: impl FnOnce(&Scope, &Control) -> Result<T>) -> Result<T> {
+    fn discover<T: Send>(
+        &mut self,
+        work: impl FnOnce(&Scope, &Control) -> Result<T> + Send,
+    ) -> Result<T> {
         self.execute(
             blood::Operation::Discover,
             |providers, _, workers, control| {
-                let _entered =
-                    providers.enter_workers(CodeIndexWorkerSelectionV1::Automatic {}, workers)?;
-                Ok((work(&providers.scope, control)?, None))
+                let limit = resident_memory().limit_bytes();
+                let width = index_width(None, workers as usize, limit).map_err(native_error)?;
+                let scope = &providers.scope;
+                let answer = install(width, || work(scope, control)).map_err(native_error)??;
+                Ok((answer, None))
             },
         )
     }
@@ -192,6 +180,12 @@ unsafe extern "C" {
     fn td_node_load() -> bool;
     fn words_host_register(env: sys::napi_env, exports: sys::napi_value) -> bool;
     fn rank_host_register(env: sys::napi_env, exports: sys::napi_value) -> bool;
+    fn td_scope_repository(
+        project: *const u8,
+        project_len: usize,
+        digest: *mut u8,
+        digest_len: usize,
+    ) -> bool;
 }
 
 // SAFETY: LazyLock serializes initialization of the shared Node-API function table.
@@ -230,14 +224,12 @@ impl CodeEngine {
             ProjectId::new(owned_string(project_id, MAX_PATH_BYTES)?).map_err(invalid_input)?;
         let worktree =
             WorktreeId::new(owned_string(worktree_id, MAX_PATH_BYTES)?).map_err(invalid_input)?;
-        let repository = canonical_sha256(&("node.project.v1", &project)).map_err(native_error)?;
         let providers = Providers {
             scope: Scope {
-                repository: RepositoryId::new(repository.as_str()).map_err(native_error)?,
+                repository: scope_repository(&project)?,
                 project,
                 worktree,
             },
-            runtime: None,
         };
         Ok(Self {
             lifecycle: blood::EngineHandle::open(providers)?,
@@ -444,13 +436,11 @@ impl CodeEngine {
             let indexed = job.execute(
                 blood::Operation::Index,
                 move |engine, previous, workers, control| {
-                    let width = u16::try_from(workers).map_err(native_error)?;
-                    let _entered = engine.enter_workers(
-                        CodeIndexWorkerSelectionV1::Exact { workers: width },
-                        workers,
-                    )?;
+                    let workers = workers as usize;
+                    let limit = resident_memory().limit_bytes();
+                    let width = index_width(Some(workers), workers, limit).map_err(native_error)?;
                     let scope = &engine.scope;
-                    let (next, indexed) = install(|| {
+                    let (next, indexed) = install(width, || {
                         build_generation(scope, files, commit, previous, resident_memory(), control)
                     })
                     .map_err(native_error)??;

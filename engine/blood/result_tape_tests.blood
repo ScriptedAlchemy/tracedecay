@@ -20,6 +20,7 @@ priv fn cell_sound(tape: Tape, cells: [u64], mut at: u64) -> bool {
         3 => (body >> TEXT_BITS) + (body & ((1u64 << TEXT_BITS) - 1)) <= tape.text.len(),
         4 => body <= std.u32.MAX.to_u64(),
         5 => body < 2,
+        6 => body < tape.words.len(),
         _ => false,
     }
 }
@@ -63,15 +64,21 @@ test "cells keep the bounds of numbers and texts" {
         let tape = new_tape()
         let row = new_list()
         let word = word_cell(mut tape, "path")
-        let empty = text_cell(mut tape, absent_text())
-        let copied = text_cell(mut tape, literal(c"reason", 6))
+        let empty = lent_cell(mut tape, absent_text())
+        let copied = lent_cell(mut tape, literal(c"reason", 6))
+        let owned = text_cell(mut tape, "text")
         put_record(mut row, SHAPE_NOT_READ, [word, copied])
         put_record(mut row, SHAPE_NOT_READ, [word, empty])
         put_cell(mut row, number_cell(std.u32.MAX))
         put_cell(mut row, flag_cell(true))
         let cell = list_cell(mut tape, move row)
         tape.root.push(cell)
-        assert tape_sound(tape) && tape.text.view_of() == b"pathreason"
+        assert tape_sound(tape) && tape.text.view_of() == b"pathreasontext" && owned == text_span(10, 4)
+        tape.root.clear()
+        let numbers = words_cell(mut tape, [7, std.u32.MAX])
+        tape.root.push(numbers)
+        assert tape_sound(tape) && tape.words[numbers >> 3].len() == 2
+        tape.root[0] = cell
         assert number_cell(std.u32.MAX) >> 3 == std.u32.MAX.to_u64()
         assert optional_text(mut tape, absent_text()) == CELL_ABSENT && empty != CELL_ABSENT
         // A record that lost a property is not a value.
