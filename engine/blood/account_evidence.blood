@@ -15,7 +15,7 @@ pub struct AccountEdge {
 }
 
 // Accounting needs the kind even when the authority excludes a public walk.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct AccountSpan {
     start: u64
     end: u64
@@ -24,7 +24,7 @@ pub struct AccountSpan {
 
 // A zero target is an unresolved import. Other targets are one-based. A zero
 // address is an import that binds no local name.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct AccountImport {
     file: u64
     start: u64
@@ -33,49 +33,19 @@ pub struct AccountImport {
     local: ReportText
 }
 
-// Everything the host lends for one query. Stride is the size of a reading cell.
+// The host's side of one query. It lends relations and imports in batches.
 @repr(C) @derive(Copy)
 pub struct AccountHost {
     context: u64
     control: u64
     check: u64
-    stride: u64
     spans: u64
     imports: u64
-    load: u64
-    discard: u64
-    reading: u64
-    transfer: u64
-    place: u64
-}
-
-// The lengths a transfer fills, and what the reader learned about the text.
-// A zero slot is text outside the index, which has no evidence and declares
-// nothing.
-@repr(C) @derive(Copy)
-pub struct AccountReading {
-    slot: u64
-    path: u64
-    text: u64
-    sites: u64
-    modules: u64
-    data: bool
-    broken: bool
-    parsed: bool
-    open_import: bool
 }
 
 extern service AccountProvider {
     @indirect priv fn spans(callback: u64, context: u64, first: u64, mut rows: [AccountSpan]) -> u32;
     @indirect priv fn imports(callback: u64, context: u64, mut rows: [AccountImport]) -> u64;
-    @indirect priv fn load(callback: u64, context: u64, address: u64, start: u64, count: u64, words: [u8], ends: [u64]) -> u32;
-    @indirect priv fn discard(callback: u64, address: u64, count: u64);
-    // One is a file without observations, two a reading ready for transfer.
-    @indirect priv fn reading(callback: u64, context: u64, cell: u64, file: u64, mut row: [AccountReading]) -> u32;
-    // Fill every buffer and release the host's copy of the reading.
-    @indirect priv fn transfer(callback: u64, context: u64, cell: u64, file: u64, mut path: [u8], mut text: [u8],
-                               mut sites: [SourceSite], mut modules: [ModuleSpan]) -> u32;
-    @indirect priv fn place(callback: u64, context: u64, file: u64, line: u32, name: [u8], form: [u8]) -> u32;
 }
 
 // Relations for an end offset are contiguous. Imports follow all relations
@@ -86,7 +56,7 @@ priv fn index_accounts(mut rows: Vec<AccountEdge>, mut locals: Vec<ReportText>, 
                        spans: (u64, mut [AccountSpan]) -> u32, imports: (mut [AccountImport]) -> u64) -> bool
 requires rows.len() == 0 && locals.len() == 0
 {
-    let batch = [AccountSpan { start: 0, end: 0, kind: 0 }; 128]
+    let batch = [AccountSpan.default(); 128]
     let first = 0u64
     while first < pairs.len() {
         if spans(first, mut batch) != 1 { return false }
@@ -108,8 +78,7 @@ requires rows.len() == 0 && locals.len() == 0
         }
         first += count
     }
-    let bound = [AccountImport { file: 0, start: 0, end: 0, target: 0,
-        local: ReportText { address: 0, length: 0 } }; 128]
+    let bound = [AccountImport.default(); 128]
     loop {
         let count = imports(mut bound)
         if count > bound.len() { return false }
@@ -155,16 +124,20 @@ priv fn same_local(binding: u64, name: u64, slot: u64, broken: bool, locals: [Re
         group = site.group
     }
     if group > ends.len() { return 0 }
-    let start = if group == 1 { 0u64 } else { ends[group - 2] }
-    match_local(local, words[start..ends[group - 1]])
+    match_local(local, group_word(words, ends, group - 1))
 }
 
-priv fn account_file(rows: [AccountEdge], file: u64,
-                     visit: ([AccountEdge], [AccountEdge]) -> u32) -> bool {
+// The relations of one file, then its imports.
+priv struct FileEdges {
+    edges: [AccountEdge]
+    imports: [AccountEdge]
+}
+
+priv fn account_file(rows: [AccountEdge], file: u64) -> FileEdges {
     let start = std.slice.partition_point(rows, { row => row.file < file })
     let end = std.slice.partition_point(rows, { row => row.file <= file })
     let split = start + std.slice.partition_point(rows[start..end], { row => row.binding == 0 })
-    visit(rows[start..split], rows[split..end]) == 1
+    FileEdges { edges: rows[start..split], imports: rows[split..end] }
 }
 
 priv fn account_targets(symbols: u64, pairs: [u64], classes: [u8],
@@ -178,113 +151,6 @@ priv fn account_targets(symbols: u64, pairs: [u64], classes: [u8],
     }, check) else { return false }
     for id in ids { inherited.insert(id) }
     true
-}
-
-// Keep at most 64 file readings live across the ordered render.
-// Each successful load joins all workers and transfers the initialized
-// prefix to this scope, including when rendering stops on cancellation.
-priv fn reading_count(remaining: u64) -> u64
-requires remaining > 0
-ensures { n => n > 0 && n <= remaining && n <= 64 }
-{
-    std.num.min(remaining, 64u64)
-}
-
-priv fn publish_places(places: [OpenSite], file: u64, words: [u8], ends: [u64], host: AccountHost) -> u32
-needs { AccountProvider } {
-    for row in places {
-        if row.name >= ends.len() { return 0 }
-        let start = if row.name == 0 { 0u64 } else { ends[row.name - 1] }
-        let .Some(form) = place_form(row.form) else { return 0 }
-        if AccountProvider.place(host.place, host.context, file, row.line, words[start..ends[row.name]],
-                                 std.bytes.of_str(form)) != 1 { return 0 }
-    }
-    1
-}
-
-// Blood holds one reading at a time and releases it on return. The result
-// counts the places left out of a crowded file.
-priv fn observe_account(reading: AccountReading, cell: u64, file: u64, calls: bool, words: [u8], ends: [u64],
-                        names: [AccountName], edges: [AccountEdge], imports: [AccountEdge],
-                        locals: [ReportText], host: AccountHost) -> Option<u32>
-needs { AccountProvider, Graph, std.Unsafe } {
-    let path = Vec.filled(reading.path, 0u8)
-    let text = Vec.filled(reading.text, 0u8)
-    let sites = Vec.filled(reading.sites, SourceSite { start: 0, end: 0, group: 0, original: 0, role: 0,
-        default_export: false, top: false, spelling_start: 0, spelling_end: 0, root_start: 0, root_end: 0 })
-    let modules = Vec.filled(reading.modules, ModuleSpan { start: 0, end: 0 })
-    if AccountProvider.transfer(host.transfer, host.context, cell, file, mut path, mut text,
-                                mut sites, mut modules) != 1 { return .None }
-    let name = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return .None }
-    let mode = SourceMode { calls: calls, data: reading.data, broken: reading.broken, indexed: reading.slot != 0,
-        open_import: reading.open_import, parsed: reading.parsed }
-    let more = 0u32
-    if !scan_source(text, name, words, ends, names, sites, modules, mode, edges, imports,
-        { => Graph.check(host.check, host.control) },
-        { binding, group, slot, broken =>
-            same_local(binding, group, slot, broken, locals, words, ends, text, sites)
-        },
-        { selected, omitted =>
-            more = omitted
-            publish_places(selected, file, words, ends, host)
-        }) { return .None }
-    .Some(more)
-}
-
-priv fn visit_accounts(files: u64, calls: bool, words: [u8], ends: [u64], mut names: Vec<AccountName>,
-                       homes: [AccountHome], rows: [AccountEdge], locals: [ReportText],
-                       host: AccountHost) -> Option<u32>
-needs { AccountProvider, Graph, IndexMemory, std.Unsafe } {
-    let omitted = 0u32
-    if files == 0 { return .Some(omitted) }
-    let stride = host.stride
-    if stride == 0 || stride > std.i64.MAX.to_u64() / 64 { return .None }
-    let address = IndexMemory.zeroed(reading_count(files), stride)
-    if address == 0 { return .None }
-    defer IndexMemory.release(address)
-    let row = [AccountReading { slot: 0, path: 0, text: 0, sites: 0, modules: 0,
-        data: false, broken: false, parsed: false, open_import: false }; 1]
-    let start = 0u64
-    while start < files {
-        let count = reading_count(files - start)
-        if AccountProvider.load(host.load, host.context, address, start, count, words, ends) != 1 { return .None }
-        defer AccountProvider.discard(host.discard, address, count)
-        for offset in 0..count {
-            let file = start + offset
-            let cell = address + offset * stride
-            let state = AccountProvider.reading(host.reading, host.context, cell, file, mut row)
-            if state == 1 { continue }
-            if state != 2 { return .None }
-            let reading = row[0]
-            set_account_homes(mut names, homes, reading.slot, true)
-            if !account_file(rows, reading.slot, { edges, imports =>
-                let .Some(more) = observe_account(reading, cell, file, calls, words, ends, names, edges,
-                                                  imports, locals, host) else { return 0 }
-                omitted += std.num.min(more, std.u32.MAX - omitted)
-                1
-            }) { return .None }
-            set_account_homes(mut names, homes, reading.slot, false)
-        }
-        start += count
-    }
-    .Some(omitted)
-}
-
-priv fn account_evidence(files: u64, calls: bool, mut table: AccountNames, anchors: [Anchor], labels: [SymbolLabel],
-                         pairs: [u64], classes: [u8], host: AccountHost) -> Option<u32>
-needs { std.Unsafe, AccountProvider, Graph, IndexMemory } {
-    let inherited = Set.new<u64>()
-    if !account_targets(labels.len(), pairs, classes, { id =>
-        let name = labels[id].simple
-        if !valid_report_span(name) { return std.u64.MAX }
-        account_group(table.words, table.ends, name)
-    }, { => Graph.check(host.check, host.control) }, table.groups, mut inherited) { return .None }
-    let rows = Vec.new<AccountEdge>()
-    let locals = Vec.new<ReportText>()
-    if !index_accounts(mut rows, mut locals, pairs, anchors, table.groups, inherited,
-        { first, mut batch => AccountProvider.spans(host.spans, host.context, first, mut batch) },
-        { mut batch => AccountProvider.imports(host.imports, host.context, mut batch) }) { return .None }
-    visit_accounts(files, calls, table.words, table.ends, mut table.names, table.homes, rows, locals, host)
 }
 
 priv fn join_account(mut m: Mention, edges: [AccountEdge], imports: [AccountEdge],

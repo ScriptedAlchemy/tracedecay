@@ -2,7 +2,7 @@ namespace engine
 
 // The repaired tree has not passed the depth check. Use only cursor
 // navigation, never recursive parent lookups, even in the final scan.
-priv fn unchanged_damaged_suffix(original: u64, repaired: u64, last_edit: u64) -> u32
+priv fn unchanged_damaged_suffix(original: u64, repaired: u64, last_edit: u64) -> bool
 needs { SyntaxWalkTree } {
     let has_old = SyntaxWalkTree.first_child(original)
     let had_children = SyntaxWalkTree.first_child(repaired)
@@ -11,34 +11,27 @@ needs { SyntaxWalkTree } {
         // Only the original may have damaged items in the edited prefix.
         while has_old {
             let node = SyntaxWalkTree.current_node(original)
-            if node.id == 0 { return 0 }
             if cpp_damaged(node) && cpp_start(node) > last_edit { break }
             has_old = SyntaxWalkTree.next_sibling(original)
         }
-        while has_new {
-            let node = SyntaxWalkTree.current_node(repaired)
-            if node.id == 0 { return 0 }
-            if cpp_damaged(node) { break }
+        while has_new && !cpp_damaged(SyntaxWalkTree.current_node(repaired)) {
             has_new = SyntaxWalkTree.next_sibling(repaired)
         }
-        if has_old != has_new { return 1 }
+        if has_old != has_new { return false }
         if !has_old {
             // A suffix with only inserted semicolons can become fully
             // accounted for. Retain the prefix only for definite damage.
-            if had_children && !SyntaxWalkTree.parent(repaired) { return 0 }
+            if had_children { let _ = SyntaxWalkTree.parent(repaired) }
             let summary = [0u64; 6]
             let terminators = Vec.new<u32>()
-            if !collect_recovery_sites(repaired, .FirstError, mut summary, mut terminators) {
-                return 0
-            }
-            return if summary[0] == 0 { 1 } else { 2 }
+            return collect_recovery_sites(repaired, mut summary, mut terminators) && summary[0] != 0
         }
 
         let before = SyntaxWalkTree.current_node(original)
         let after = SyntaxWalkTree.current_node(repaired)
         if cpp_start(before) != cpp_start(after) || cpp_end(before) != cpp_end(after) ||
-           SyntaxWalkTree.node_symbol(move before) != SyntaxWalkTree.node_symbol(move after) {
-            return 1
+           SyntaxWalkTree.node_symbol(before) != SyntaxWalkTree.node_symbol(after) {
+            return false
         }
         has_old = SyntaxWalkTree.next_sibling(original)
         has_new = SyntaxWalkTree.next_sibling(repaired)

@@ -3,23 +3,15 @@
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
+include!("support/names.rs");
 
 fn read_fixture(name: &str) -> String {
     let path = format!("../../tests/fixtures/{}", name);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("Failed to read {}: {}", path, e))
 }
 
-fn names<'a>(nodes: &[&'a Node]) -> Vec<&'a str> {
+fn node_names<'a>(nodes: &[&'a Node]) -> Vec<&'a str> {
     nodes.iter().map(|n| n.name.as_str()).collect()
-}
-
-fn kind_names(result: &ExtractionResult, kind: NodeKind) -> Vec<&str> {
-    result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == kind)
-        .map(|n| n.name.as_str())
-        .collect()
 }
 
 fn ref_names(result: &ExtractionResult, kind: EdgeKind) -> Vec<&str> {
@@ -58,7 +50,7 @@ fn test_fixture_typescript() {
         .iter()
         .filter(|n| n.kind == NodeKind::Use)
         .collect();
-    assert_eq!(names(&imports), ["events", "path"]);
+    assert_eq!(node_names(&imports), ["events", "path"]);
 
     // Const
     let consts: Vec<_> = result
@@ -128,7 +120,7 @@ fn test_fixture_typescript() {
         .filter(|n| n.kind == NodeKind::Method)
         .collect();
     assert_eq!(
-        names(&methods),
+        node_names(&methods),
         [
             "getDisplayName",
             "getDisplayName",
@@ -227,7 +219,7 @@ fn test_fixture_python() {
         .filter(|n| n.kind == NodeKind::Use)
         .collect();
     assert_eq!(
-        names(&imports),
+        node_names(&imports),
         ["os", "pathlib.Path", "typing.List", "typing.Optional"]
     );
 
@@ -264,7 +256,7 @@ fn test_fixture_python() {
         .iter()
         .filter(|n| n.kind == NodeKind::Decorator)
         .collect();
-    assert_eq!(names(&decorators), ["retry", "property"]);
+    assert_eq!(node_names(&decorators), ["retry", "property"]);
 
     // Classes
     assert!(
@@ -366,20 +358,20 @@ fn test_fixture_c() {
     assert!(result.errors.is_empty(), "C errors: {:?}", result.errors);
 
     assert_eq!(
-        kind_names(&result, NodeKind::Include),
+        names(&result, NodeKind::Include),
         ["stdio.h", "stdlib.h", "string.h"]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::PreprocessorDef),
+        names(&result, NodeKind::PreprocessorDef),
         ["MAX_BUFFER_SIZE"]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::Typedef),
+        names(&result, NodeKind::Typedef),
         ["Point", "Variant", "Status", "Callback"]
     );
-    assert_eq!(kind_names(&result, NodeKind::Struct), ["Point", "Color"]);
+    assert_eq!(names(&result, NodeKind::Struct), ["Point", "Color"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Field),
+        names(&result, NodeKind::Field),
         [
             "x",
             "y",
@@ -392,10 +384,10 @@ fn test_fixture_c() {
             "str_val",
         ]
     );
-    assert_eq!(kind_names(&result, NodeKind::Union), ["Variant"]);
-    assert_eq!(kind_names(&result, NodeKind::Enum), ["Status"]);
+    assert_eq!(names(&result, NodeKind::Union), ["Variant"]);
+    assert_eq!(names(&result, NodeKind::Enum), ["Status"]);
     assert_eq!(
-        kind_names(&result, NodeKind::EnumVariant),
+        names(&result, NodeKind::EnumVariant),
         [
             "STATUS_OK",
             "STATUS_ERROR",
@@ -404,7 +396,7 @@ fn test_fixture_c() {
         ]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::Function),
+        names(&result, NodeKind::Function),
         [
             "point_distance",
             "point_new",
@@ -470,9 +462,9 @@ fn test_fixture_c_header() {
             .any(|n| n.kind == NodeKind::Typedef && n.name == "Rect")
     );
 
-    assert_eq!(kind_names(&result, NodeKind::Enum), ["LogLevel"]);
+    assert_eq!(names(&result, NodeKind::Enum), ["LogLevel"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Function),
+        names(&result, NodeKind::Function),
         ["rect_new", "rect_area", "rect_contains", "log_init"]
     );
 }
@@ -523,9 +515,9 @@ fn test_fixture_cpp() {
             .any(|n| n.kind == NodeKind::Class && n.name == "Rectangle")
     );
 
-    assert_eq!(kind_names(&result, NodeKind::Template), ["FixedBuffer"]);
+    assert_eq!(names(&result, NodeKind::Template), ["FixedBuffer"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Method),
+        names(&result, NodeKind::Method),
         [
             "length",
             "~Shape",
@@ -542,14 +534,14 @@ fn test_fixture_cpp() {
         ]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::AbstractMethod),
+        names(&result, NodeKind::AbstractMethod),
         ["area", "perimeter"]
     );
-    assert_eq!(kind_names(&result, NodeKind::Enum), ["Color"]);
-    assert_eq!(kind_names(&result, NodeKind::Union), ["Number"]);
-    assert_eq!(kind_names(&result, NodeKind::Typedef), ["EntityId"]);
+    assert_eq!(names(&result, NodeKind::Enum), ["Color"]);
+    assert_eq!(names(&result, NodeKind::Union), ["Number"]);
+    assert_eq!(names(&result, NodeKind::Typedef), ["EntityId"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Include),
+        names(&result, NodeKind::Include),
         ["iostream", "string", "vector", "memory"]
     );
 
@@ -604,43 +596,37 @@ fn test_fixture_kotlin() {
         result.errors
     );
 
+    assert_eq!(names(&result, NodeKind::KotlinPackage), ["com.example.app"]);
     assert_eq!(
-        kind_names(&result, NodeKind::KotlinPackage),
-        ["com.example.app"]
-    );
-    assert_eq!(
-        kind_names(&result, NodeKind::Use),
+        names(&result, NodeKind::Use),
         ["kotlin.math.sqrt", "java.time.Instant"]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::DataClass),
+        names(&result, NodeKind::DataClass),
         ["Point", "Success", "Failure"]
     );
-    assert_eq!(kind_names(&result, NodeKind::SealedClass), ["Result"]);
-    assert_eq!(kind_names(&result, NodeKind::Trait), ["Repository"]);
+    assert_eq!(names(&result, NodeKind::SealedClass), ["Result"]);
+    assert_eq!(names(&result, NodeKind::Trait), ["Repository"]);
     assert_eq!(
-        kind_names(&result, NodeKind::AnnotationUsage),
+        names(&result, NodeKind::AnnotationUsage),
         ["Target", "Retention", "Cacheable"]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::Class),
+        names(&result, NodeKind::Class),
         ["Cacheable", "Entity", "User"]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::Property),
+        names(&result, NodeKind::Property),
         ["MAX_RETRIES", "APP_NAME", "createdAt", "lastLogin"]
     );
+    assert_eq!(names(&result, NodeKind::CompanionObject), ["Companion"]);
+    assert_eq!(names(&result, NodeKind::Enum), ["Role"]);
     assert_eq!(
-        kind_names(&result, NodeKind::CompanionObject),
-        ["Companion"]
-    );
-    assert_eq!(kind_names(&result, NodeKind::Enum), ["Role"]);
-    assert_eq!(
-        kind_names(&result, NodeKind::KotlinObject),
+        names(&result, NodeKind::KotlinObject),
         ["Loading", "Logger"]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::Function),
+        names(&result, NodeKind::Function),
         ["toSlug", "processUser", "helperFunction"]
     );
 
@@ -687,14 +673,14 @@ fn test_fixture_dart() {
     let result = crate::extract("sample.dart", &source).result;
     assert!(result.errors.is_empty(), "Dart errors: {:?}", result.errors);
 
-    assert_eq!(kind_names(&result, NodeKind::Library), ["sample"]);
+    assert_eq!(names(&result, NodeKind::Library), ["sample"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Use),
+        names(&result, NodeKind::Use),
         ["dart:async", "dart:convert"]
     );
-    assert_eq!(kind_names(&result, NodeKind::Enum), ["LogLevel"]);
+    assert_eq!(names(&result, NodeKind::Enum), ["LogLevel"]);
     // The abstract class is modelled as an interface
-    assert_eq!(kind_names(&result, NodeKind::Interface), ["Serializable"]);
+    assert_eq!(names(&result, NodeKind::Interface), ["Serializable"]);
 
     // Mixin
     assert!(
@@ -721,7 +707,7 @@ fn test_fixture_dart() {
     );
 
     assert_eq!(
-        kind_names(&result, NodeKind::Method),
+        names(&result, NodeKind::Method),
         [
             "toJson",
             "toJsonString",
@@ -737,7 +723,7 @@ fn test_fixture_dart() {
         ]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::Constructor),
+        names(&result, NodeKind::Constructor),
         ["User", "User.guest"]
     );
 
@@ -747,7 +733,7 @@ fn test_fixture_dart() {
         .iter()
         .filter(|n| n.visibility == Visibility::Private && n.name.starts_with('_'))
         .collect();
-    assert_eq!(names(&privates), ["_email", "_isValid", "_logAction"]);
+    assert_eq!(node_names(&privates), ["_email", "_isValid", "_logAction"]);
 
     // Async function
     let process = result
@@ -757,10 +743,7 @@ fn test_fixture_dart() {
         .expect("processUsers function");
     assert!(process.is_async, "processUsers should be async");
 
-    assert_eq!(
-        kind_names(&result, NodeKind::TypeAlias),
-        ["JsonMap", "Callback"]
-    );
+    assert_eq!(names(&result, NodeKind::TypeAlias), ["JsonMap", "Callback"]);
     assert_eq!(
         contained_children(&result, "StringUtils"),
         ["toSlug", "isBlank"]
@@ -775,38 +758,32 @@ fn test_fixture_csharp() {
     let result = crate::extract("sample.cs", &source).result;
     assert!(result.errors.is_empty(), "C# errors: {:?}", result.errors);
 
+    assert_eq!(names(&result, NodeKind::Namespace), ["SampleApp.Models"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Namespace),
-        ["SampleApp.Models"]
-    );
-    assert_eq!(
-        kind_names(&result, NodeKind::Use),
+        names(&result, NodeKind::Use),
         [
             "System",
             "System.Collections.Generic",
             "System.Threading.Tasks",
         ]
     );
-    assert_eq!(kind_names(&result, NodeKind::Enum), ["LogLevel"]);
-    assert_eq!(kind_names(&result, NodeKind::Record), ["AppConfig"]);
+    assert_eq!(names(&result, NodeKind::Enum), ["LogLevel"]);
+    assert_eq!(names(&result, NodeKind::Record), ["AppConfig"]);
+    assert_eq!(names(&result, NodeKind::Delegate), ["StatusChangedHandler"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Delegate),
-        ["StatusChangedHandler"]
-    );
-    assert_eq!(
-        kind_names(&result, NodeKind::Interface),
+        names(&result, NodeKind::Interface),
         ["IEntity", "IRepository"]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::AnnotationUsage),
+        names(&result, NodeKind::AnnotationUsage),
         ["AttributeUsage", "Cacheable"]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::Class),
+        names(&result, NodeKind::Class),
         ["CacheableAttribute", "Entity", "User"]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::Method),
+        names(&result, NodeKind::Method),
         [
             "Validate",
             "FindByIdAsync",
@@ -819,11 +796,11 @@ fn test_fixture_csharp() {
         ]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::Constructor),
+        names(&result, NodeKind::Constructor),
         ["CacheableAttribute", "Entity", "User", "Point"]
     );
     assert_eq!(
-        kind_names(&result, NodeKind::CSharpProperty),
+        names(&result, NodeKind::CSharpProperty),
         [
             "Id",
             "Count",
@@ -838,12 +815,12 @@ fn test_fixture_csharp() {
             "Y",
         ]
     );
-    assert_eq!(kind_names(&result, NodeKind::Event), ["StatusChanged"]);
+    assert_eq!(names(&result, NodeKind::Event), ["StatusChanged"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Field),
+        names(&result, NodeKind::Field),
         ["_email", "_instanceCount"]
     );
-    assert_eq!(kind_names(&result, NodeKind::Struct), ["Point"]);
+    assert_eq!(names(&result, NodeKind::Struct), ["Point"]);
 
     // Visibility: private fields, internal property
     for field in ["_email", "_instanceCount"] {
@@ -859,7 +836,7 @@ fn test_fixture_csharp() {
         .iter()
         .filter(|n| n.visibility == Visibility::PubCrate)
         .collect();
-    assert_eq!(names(&internal), ["Level"]);
+    assert_eq!(node_names(&internal), ["Level"]);
 
     // Async method
     let fetch = result
@@ -902,21 +879,18 @@ fn test_fixture_php() {
     assert!(result.nodes.iter().any(|n| n.kind == NodeKind::File));
 
     // Namespace (mapped to NodeKind::Module in PHP extractor)
-    assert_eq!(kind_names(&result, NodeKind::Module), [r"App\Http"]);
+    assert_eq!(names(&result, NodeKind::Module), [r"App\Http"]);
 
     // Use nodes are the trait `use` declarations inside class bodies:
     // Connection uses Timestamps and Pool uses Loggable.
-    assert_eq!(
-        kind_names(&result, NodeKind::Use),
-        ["Timestamps", "Loggable"]
-    );
+    assert_eq!(names(&result, NodeKind::Use), ["Timestamps", "Loggable"]);
 
     // Interface and Trait (both mapped to NodeKind::Trait)
     assert_eq!(
-        kind_names(&result, NodeKind::Trait),
+        names(&result, NodeKind::Trait),
         ["ConnectionInterface", "Timestamps", "Loggable"]
     );
-    assert_eq!(kind_names(&result, NodeKind::Class), ["Connection", "Pool"]);
+    assert_eq!(names(&result, NodeKind::Class), ["Connection", "Pool"]);
     assert_eq!(
         contained_children(&result, "Connection"),
         [
@@ -930,9 +904,9 @@ fn test_fixture_php() {
             "validatePort",
         ]
     );
-    assert_eq!(kind_names(&result, NodeKind::Enum), ["ConnectionState"]);
+    assert_eq!(names(&result, NodeKind::Enum), ["ConnectionState"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Field),
+        names(&result, NodeKind::Field),
         ["connectedAt", "host", "port", "connected", "size"]
     );
 
@@ -943,7 +917,7 @@ fn test_fixture_php() {
         .filter(|n| n.visibility == Visibility::Private && n.kind != NodeKind::Use)
         .collect();
     assert_eq!(
-        names(&privates),
+        node_names(&privates),
         ["connectedAt", "port", "connected", "validatePort", "size"]
     );
 
@@ -968,8 +942,8 @@ fn test_fixture_pascal() {
         result.errors
     );
 
-    assert_eq!(kind_names(&result, NodeKind::PascalUnit), ["SampleUnit"]);
-    assert_eq!(kind_names(&result, NodeKind::Use), ["SysUtils", "Classes"]);
+    assert_eq!(names(&result, NodeKind::PascalUnit), ["SampleUnit"]);
+    assert_eq!(names(&result, NodeKind::Use), ["SysUtils", "Classes"]);
 
     // Constants
     assert!(
@@ -987,8 +961,8 @@ fn test_fixture_pascal() {
             .any(|n| n.kind == NodeKind::PascalRecord && n.name == "TPoint")
     );
 
-    assert_eq!(kind_names(&result, NodeKind::Interface), ["ISerializable"]);
-    assert_eq!(kind_names(&result, NodeKind::Class), ["TEntity", "TUser"]);
+    assert_eq!(names(&result, NodeKind::Interface), ["ISerializable"]);
+    assert_eq!(names(&result, NodeKind::Class), ["TEntity", "TUser"]);
     assert_eq!(
         contained_children(&result, "TEntity"),
         [
@@ -1018,7 +992,7 @@ fn test_fixture_pascal() {
     );
 
     assert_eq!(
-        kind_names(&result, NodeKind::Property),
+        names(&result, NodeKind::Property),
         ["Id", "CreatedAt", "Name", "Level"]
     );
     assert_eq!(contained_children(&result, "TPoint"), ["X", "Y"]);
@@ -1030,7 +1004,7 @@ fn test_fixture_pascal() {
         .filter(|n| n.kind == NodeKind::Field && n.visibility == Visibility::Private)
         .collect();
     assert_eq!(
-        names(&private_fields),
+        node_names(&private_fields),
         ["FId", "FCreatedAt", "FName", "FEmail", "FLevel"]
     );
 }
@@ -1176,7 +1150,7 @@ fn test_fixture_swift() {
         .iter()
         .filter(|n| n.kind == NodeKind::Use)
         .collect();
-    assert_eq!(names(&imports), ["Foundation", "UIKit"]);
+    assert_eq!(node_names(&imports), ["Foundation", "UIKit"]);
 
     // Top-level constant
     assert!(
@@ -1211,7 +1185,7 @@ fn test_fixture_swift() {
         .iter()
         .filter(|n| n.kind == NodeKind::EnumVariant)
         .collect();
-    assert_eq!(names(&variants), ["debug", "info", "warning", "error"]);
+    assert_eq!(node_names(&variants), ["debug", "info", "warning", "error"]);
 
     // Protocol as Interface
     assert!(
@@ -1256,9 +1230,9 @@ fn test_fixture_swift() {
         "String extension not found"
     );
 
-    assert_eq!(kind_names(&result, NodeKind::Constructor), ["init", "init"]);
+    assert_eq!(names(&result, NodeKind::Constructor), ["init", "init"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Method),
+        names(&result, NodeKind::Method),
         [
             "toJson",
             "toJsonString",
@@ -1287,7 +1261,7 @@ fn test_fixture_swift() {
         .filter(|n| n.kind == NodeKind::Property)
         .collect();
     assert_eq!(
-        names(&props),
+        node_names(&props),
         ["name", "port", "connected", "isConnected", "x", "y"]
     );
 
@@ -1332,7 +1306,7 @@ fn test_fixture_swift() {
         .iter()
         .filter(|n| n.visibility == Visibility::Private && n.kind != NodeKind::Use)
         .collect();
-    assert_eq!(names(&privates), ["validate", "connected"]);
+    assert_eq!(node_names(&privates), ["validate", "connected"]);
 }
 
 // ── Bash ────────────────────────────────────────────────────────────────────
@@ -1708,7 +1682,7 @@ fn test_fixture_proto() {
         .filter(|n| n.kind == NodeKind::ProtoMessage)
         .collect();
     assert_eq!(
-        names(&msgs),
+        node_names(&msgs),
         [
             "Endpoint",
             "ConnectionConfig",
@@ -1939,7 +1913,10 @@ fn test_fixture_vbnet() {
         .iter()
         .filter(|n| n.kind == NodeKind::EnumVariant)
         .collect();
-    assert_eq!(names(&variants), ["Debug", "Info", "Warning", "[Error]"]);
+    assert_eq!(
+        node_names(&variants),
+        ["Debug", "Info", "Warning", "[Error]"]
+    );
 
     // Interface
     assert!(
@@ -2080,7 +2057,7 @@ fn test_fixture_powershell() {
         .filter(|n| n.kind == NodeKind::Use)
         .collect();
     assert_eq!(uses.len(), 2, "expected 2 Use nodes, got {}", uses.len());
-    assert_eq!(names(&uses), ["ActiveDirectory", r".\Utils.ps1"]);
+    assert_eq!(node_names(&uses), ["ActiveDirectory", r".\Utils.ps1"]);
 
     assert_eq!(
         ref_names(&result, EdgeKind::Calls),
@@ -2357,9 +2334,9 @@ fn test_fixture_objc() {
             .any(|n| n.kind == NodeKind::Class && n.name == "Connection")
     );
 
-    assert_eq!(kind_names(&result, NodeKind::Impl), ["Base", "Connection"]);
+    assert_eq!(names(&result, NodeKind::Impl), ["Base", "Connection"]);
     assert_eq!(
-        kind_names(&result, NodeKind::Property),
+        names(&result, NodeKind::Property),
         ["name", "port", "connected"]
     );
 
@@ -2795,7 +2772,7 @@ fn test_fixture_gwbasic() {
         .filter(|n| n.kind == NodeKind::Function)
         .collect();
     assert_eq!(
-        names(&fns),
+        node_names(&fns),
         [
             "FNLOG",
             "VALIDATE_CONFIGURATION",
@@ -2858,7 +2835,7 @@ fn test_fixture_qbasic() {
         .iter()
         .filter(|n| n.kind == NodeKind::Field && n.qualified_name.contains("Endpoint"))
         .collect();
-    assert_eq!(names(&struct_fields), ["host", "port", "connected"]);
+    assert_eq!(node_names(&struct_fields), ["host", "port", "connected"]);
     assert_eq!(
         contained_children(&result, "Endpoint"),
         ["host", "port", "connected"]
@@ -2871,7 +2848,7 @@ fn test_fixture_qbasic() {
         .filter(|n| n.kind == NodeKind::Function)
         .collect();
     assert_eq!(
-        names(&fns),
+        node_names(&fns),
         [
             "LogMessage",
             "ValidateConfig",
@@ -2882,7 +2859,7 @@ fn test_fixture_qbasic() {
     );
 
     assert_eq!(
-        kind_names(&result, NodeKind::Const),
+        names(&result, NodeKind::Const),
         ["MAX_RETRIES", "DEFAULT_PORT"]
     );
 

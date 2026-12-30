@@ -14,20 +14,16 @@ priv fn cpp_blank(node: TSNode, mut edits: Vec<CppEdit>) needs { SyntaxWalkTree 
 priv fn cpp_orphan_branch(text: [u8]) -> bool {
     if text.len() == 0 || text[0] != '#' { return false }
     let start = token_trim_start(text, 1, text.len())
-    let name = token_word(text, TokenSpan { start, end: text.len() })
-    name == "if" || name == "elif"
+    token_word(text, TokenSpan { start, end: text.len() }) is "if" | "elif"
 }
 
-priv fn cpp_collect(source: [u8], node: TSNode, kind: str, mut edits: Vec<CppEdit>)
+priv fn cpp_collect(source: [u8], node: TSNode, mut edits: Vec<CppEdit>)
 needs { SyntaxWalkTree } {
-    match kind {
+    match complexity_child_kind(node) {
         "#if" | "#elif" => cpp_headers(source, node, mut edits),
         "preproc_call" => {
             let directive = cpp_child(node, 0)
-            if !recovery_kind(directive, "preproc_directive") { return }
-            let start = cpp_start(directive)
-            let end = cpp_end(directive)
-            if start <= end && end <= source.len() && cpp_orphan_branch(source[start..end]) {
+            if recovery_kind(directive, "preproc_directive") && cpp_orphan_branch(cpp_text(source, directive)) {
                 cpp_headers(source, directive, mut edits)
             }
         },
@@ -53,26 +49,14 @@ priv fn cpp_apply(source: [u8], mut output: [u8], edits: [CppEdit]) -> bool {
     true
 }
 
-priv fn repair_cpp(cursor: u64, source: [u8], mut output: [u8]) -> u32
-needs { SyntaxWalkTree } {
-    let root = SyntaxWalkTree.current_node(cursor)
-    if root.id == 0 || cpp_end(root) > source.len() { return 0 }
+priv fn repair_cpp(cursor: u64, source: [u8], mut output: [u8]) -> bool needs { SyntaxWalkTree } {
     let changed = cpp_wrappers(source, mut output, cursor)
     let edits = Vec.new<CppEdit>()
     loop {
         let node = SyntaxWalkTree.current_node(cursor)
-        if node.id == 0 { return 0 }
-        let kind_node = node
-        let .Some(kind) = SyntaxWalkTree.node_type(move kind_node) else { return 0 }
-        let spelling = kind.to_str() catch {
-            std.Malformed { .. } => return 0,
-        }
         edits.clear()
-        cpp_collect(source, node, spelling, mut edits)
+        cpp_collect(source, node, mut edits)
         if cpp_apply(source, mut output, edits) { changed = true }
-        if cpp_damaged(node) && SyntaxWalkTree.first_child(cursor) { continue }
-        while !SyntaxWalkTree.next_sibling(cursor) {
-            if !SyntaxWalkTree.parent(cursor) { return if changed { 2 } else { 1 } }
-        }
+        if !recovery_step(cursor, cpp_damaged(node)) { return changed }
     }
 }

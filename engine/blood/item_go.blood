@@ -9,8 +9,7 @@ needs { SyntaxWalkTree } {
     let type_params = Vec.new<str>()
     if recovery_kind(ty, "generic_type") {
         for argument in item_children(s, cpp_field(ty, "type_arguments")) {
-            let named = argument
-            if SyntaxWalkTree.node_named(move named) { type_params.push(cpp_text(source, argument)) }
+            if SyntaxWalkTree.node_named(argument) { type_params.push(cpp_text(source, argument)) }
         }
         ty = cpp_field(ty, "type")
     }
@@ -29,10 +28,9 @@ needs { SyntaxWalkTree } {
     for param in item_children(s, list) {
         if !recovery_kind(param, "type_parameter_declaration") { continue }
         let ident = item_find_child(s, param, ["identifier"])
-        if ident.id == 0 { continue }
         let flags = IT_AUX | IT_PRIVATE | IT_SIGNATURE
         if !item_emit(s, param, IT_GENERIC_PARAM, flags, cpp_text(source, ident),
-                      item_trim_bytes(source[cpp_start(param)..cpp_end(param)]), "") { return false }
+                      item_text(source, param), "") { return false }
     }
     true
 }
@@ -41,7 +39,7 @@ priv fn go_value(s: ItemSink, source: [u8], spec: TSNode,
                  packages: Set<str>, kind: u32) -> bool needs { SyntaxWalkTree } {
     let name = item_name(source, item_find_child(s, spec, ["identifier"]))
     let flags = IT_SIGNATURE | go_visibility(name)
-    let signature = item_trim_bytes(source[cpp_start(spec)..cpp_end(spec)])
+    let signature = item_text(source, spec)
     item_emit(s, spec, kind, flags, name, signature, "") &&
         (kind == IT_CONST || go_calls(s, source, spec, packages))
 }
@@ -49,12 +47,10 @@ priv fn go_value(s: ItemSink, source: [u8], spec: TSNode,
 priv fn item_go(s: ItemSink, source: [u8], node: TSNode, packages: Set<str>,
              mut structs: Map<str, TSNode>) -> bool
 needs { SyntaxWalkTree } {
-    if node.id == 0 { return false }
     let tag = complexity_child_kind(node)
     match tag {
         "package_clause" => {
-            let ident = item_find_child(s, node, ["package_identifier"])
-            let name = if ident.id == 0 { "<unknown>" } else { cpp_text(source, ident) }
+            let name = cpp_text(source, item_find_child(s, node, ["package_identifier"]))
             item_emit(s, node, IT_GO_PACKAGE, IT_SIGNATURE, name, cpp_text(source, node), "")
         },
         "import_declaration" => go_imports(s, source, node),
@@ -65,12 +61,8 @@ needs { SyntaxWalkTree } {
             let identifier = if method { "field_identifier" } else { "identifier" }
             let name = item_name(source, item_find_child(s, node, [identifier]))
             let flags = IT_SIGNATURE | go_visibility(name)
-            let start = cpp_start(node)
-            let stop = std.bytes.find_byte(source, start, cpp_end(node), '{')
-            let signature = item_trim_bytes(source[start..stop])
-            if !item_emit(s, node, kind, flags, name, signature, "") {
-                return false
-            }
+            let signature = item_before(source, node, '{')
+            if !item_emit(s, node, kind, flags, name, signature, "") { return false }
             if method {
                 if !go_receiver(s, source, node, structs) { return false }
             } else if !go_type_params(s, source, node) { return false }
@@ -79,16 +71,8 @@ needs { SyntaxWalkTree } {
         "const_declaration" | "var_declaration" => {
             let variable = tag == "var_declaration"
             let kind = if variable { IT_STATIC } else { IT_CONST }
-            let expected = if variable { "var_spec" } else { "const_spec" }
-            for child in item_children(s, node) {
-                if recovery_kind(child, expected) {
-                    if !go_value(s, source, child, packages, kind) { return false }
-                } else if variable && recovery_kind(child, "var_spec_list") {
-                    for spec in item_children(s, child) {
-                        if recovery_kind(spec, "var_spec") &&
-                           !go_value(s, source, spec, packages, IT_STATIC) { return false }
-                    }
-                }
+            for spec in go_specs(s, node, if variable { "var_spec" } else { "const_spec" }) {
+                if !go_value(s, source, spec, packages, kind) { return false }
             }
             true
         },

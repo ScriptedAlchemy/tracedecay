@@ -2,33 +2,18 @@
 // and scoring. This file converts JavaScript values, runs the batch on Node's
 // worker pool and settles the promise.
 
-#ifndef _WIN32
-#define _GNU_SOURCE
-#endif
-
 #include "node_api_internal.h"
-#include <stdbool.h>
-#include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <intrin.h>
-#else
-#include <time.h>
-#endif
 
 // Blood's Windows IR mode emits no header. Compile the same declarations
 // alongside the generated header on Unix so signature drift fails the build.
 #ifndef _WIN32
 #include "engine/blood/engine.h"
 #endif
-extern uint64_t td_rank_open(void);
-extern void td_rank_close(uint64_t admission);
-extern uint32_t td_rank_acquire(uint64_t admission, uint32_t candidates, uint64_t load, uint64_t cas);
-extern uint32_t td_rank_release(uint64_t admission, uint64_t load, uint64_t cas);
+extern bool td_rank_acquire(uint64_t outstanding, uint64_t load, uint64_t cas);
+extern bool td_rank_release(uint64_t outstanding, uint64_t load, uint64_t cas);
 extern uint32_t td_rank_inputs_open(uint32_t candidates, double now, uint64_t *inputs);
 extern uint32_t td_rank_inputs_entities(uint64_t inputs, uint64_t count);
 extern uint32_t td_rank_inputs_fits(uint64_t inputs, uint64_t length);
@@ -41,68 +26,15 @@ extern bool td_rank_inputs_close(uint64_t inputs);
 extern uint64_t td_control_open(void);
 extern void td_control_close(uint64_t control);
 extern uint32_t td_control_cancel(uint64_t control, uint64_t load, uint64_t cas);
-extern uint32_t td_control_checkpoint(uint64_t control, uint64_t elapsed, uint64_t load);
-extern uint32_t td_finish_ranking(uint64_t control, uint64_t load, uint64_t cas, uint64_t clock, uint64_t context);
-
-static uint32_t load_byte(uint64_t address) {
-#ifdef _WIN32
-  return (uint8_t)_InterlockedCompareExchange8((volatile char *)address, 0, 0);
-#else
-  return __atomic_load_n((uint8_t *)address, __ATOMIC_ACQUIRE);
-#endif
-}
-
-static uint32_t exchange_byte(uint64_t address, uint32_t expected, uint32_t desired) {
-#ifdef _WIN32
-  return (uint8_t)_InterlockedCompareExchange8((volatile char *)address, (char)desired, (char)expected) == expected;
-#else
-  uint8_t before = (uint8_t)expected;
-  return __atomic_compare_exchange_n((uint8_t *)address, &before, (uint8_t)desired, false,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-#endif
-}
-
-static uint64_t load_word(uint64_t address) {
-#ifdef _WIN32
-  return (uint64_t)_InterlockedCompareExchange64((volatile long long *)address, 0, 0);
-#else
-  return __atomic_load_n((uint64_t *)address, __ATOMIC_ACQUIRE);
-#endif
-}
-
-static uint32_t exchange_word(uint64_t address, uint64_t expected, uint64_t desired) {
-#ifdef _WIN32
-  return (uint64_t)_InterlockedCompareExchange64((volatile long long *)address, (long long)desired,
-                                                 (long long)expected) == expected;
-#else
-  return __atomic_compare_exchange_n((uint64_t *)address, &expected, desired, false,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-#endif
-}
-
-static uint64_t monotonic_ns(void) {
-#if defined(_WIN32)
-  LARGE_INTEGER ticks, frequency;
-  QueryPerformanceCounter(&ticks);
-  QueryPerformanceFrequency(&frequency);
-  uint64_t count = (uint64_t)ticks.QuadPart, hertz = (uint64_t)frequency.QuadPart;
-  return count / hertz * 1000000000 + count % hertz * 1000000000 / hertz;
-#elif defined(__APPLE__)
-  return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-#else
-  struct timespec time;
-  clock_gettime(CLOCK_MONOTONIC, &time);
-  return (uint64_t)time.tv_sec * 1000000000 + (uint64_t)time.tv_nsec;
-#endif
-}
+extern uint32_t td_job_checkpoint(uint64_t control, uint64_t load);
+extern uint32_t td_finish_ranking(uint64_t control, uint64_t load, uint64_t cas);
 
 static const char CANCELLED[] = "Cancelled";
 
 typedef struct {
   uint64_t inputs;
   uint64_t control;
-  uint64_t started;
-  uint64_t admission;
+  bool admitted;
   uint32_t count;
   double *scores;
   uint32_t *millionths;
@@ -111,7 +43,7 @@ typedef struct {
   // An abort listener cannot throw into the batch. It publishes its failure
   // by setting faulted last.
   TdFailure fault;
-  uint8_t faulted;
+  atomic_bool faulted;
   napi_deferred deferred;
   napi_async_work work;
   napi_ref signal;
@@ -132,12 +64,8 @@ static bool accepted(uint32_t status, TdFailure *failure) {
   }
 }
 
-static uint64_t elapsed_ms(const Job *job) {
-  return (monotonic_ns() - job->started) / 1000000;
-}
-
 static bool check_fault(Job *job, TdFailure *failure) {
-  if (!load_byte((uint64_t)&job->faulted)) return true;
+  if (!atomic_load(&job->faulted)) return true;
   *failure = job->fault;
   return false;
 }
@@ -153,7 +81,7 @@ static bool stopped(uint32_t status, TdFailure *failure, const char *invalid) {
 
 static bool checkpoint(Job *job, TdFailure *failure) {
   if (!check_fault(job, failure)) return false;
-  uint32_t status = td_control_checkpoint(job->control, elapsed_ms(job), (uint64_t)load_byte);
+  uint32_t status = td_job_checkpoint(job->control, (uint64_t)td_node_load_byte);
   return td_blood_ok(failure) && stopped(status, failure, "invalid Blood job state");
 }
 
@@ -162,45 +90,25 @@ static uint32_t keep_ranking(uint64_t context) {
   return checkpoint(job, &job->failure);
 }
 
-// MAX tells Blood that the abort listener failed, which forbids publication.
-static uint64_t settlement_clock(uint64_t context) {
-  Job *job = (Job *)context;
-  return load_byte((uint64_t)&job->faulted) ? UINT64_MAX : elapsed_ms(job);
-}
-
 static bool claim(Job *job, TdFailure *failure) {
-  uint32_t status = td_finish_ranking(job->control, (uint64_t)load_byte, (uint64_t)exchange_byte,
-                                      (uint64_t)settlement_clock, (uint64_t)job);
+  uint32_t status = td_finish_ranking(job->control, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte);
   return td_blood_ok(failure) && check_fault(job, failure) &&
          stopped(status, failure, "invalid Blood ranking settlement");
 }
 
 static bool cancel(Job *job, TdFailure *failure) {
-  uint32_t status = td_control_cancel(job->control, (uint64_t)load_byte, (uint64_t)exchange_byte);
+  uint32_t status = td_control_cancel(job->control, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte);
   if (!td_blood_ok(failure)) return false;
   return status == 1 || status == 2 || td_fail(failure, TD_GENERIC, "invalid Blood job transition");
 }
 
-// All environments share one counter until the process exits. The first call
-// to publish its allocation wins.
+// Blood counts the outstanding batches of all environments in this byte.
+static _Atomic uint8_t outstanding;
+
 static bool acquire(Job *job, TdFailure *failure) {
-  static uint64_t shared;
-  uint64_t admission = load_word((uint64_t)&shared);
-  if (!admission) {
-    uint64_t opened = td_rank_open();
-    if (!td_blood_ok(failure)) return false;
-    if (!opened) return td_fail(failure, TD_GENERIC, "cannot allocate Blood ranking admission");
-    if (!exchange_word((uint64_t)&shared, 0, opened)) td_rank_close(opened);
-    admission = load_word((uint64_t)&shared);
-  }
-  uint32_t status = td_rank_acquire(admission, job->count, (uint64_t)load_word, (uint64_t)exchange_word);
-  if (!td_blood_ok(failure)) return false;
-  switch (status) {
-    case 1: job->admission = admission; return true;
-    case 2: return td_fail(failure, "QueueFull", "memory ranking capacity reached");
-    case 3: return td_fail(failure, TD_INVALID, "invalid memory ranking batch");
-    default: return td_fail(failure, TD_GENERIC, "invalid Blood ranking admission");
-  }
+  job->admitted = td_rank_acquire((uint64_t)&outstanding, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte);
+  return td_blood_ok(failure) &&
+         (job->admitted || td_fail(failure, "QueueFull", "memory ranking capacity reached"));
 }
 
 static napi_value take_error(napi_env env, const TdFailure *failure) {
@@ -245,7 +153,9 @@ static void release(napi_env env, Job *job) {
   if (job->work) td_node_api.napi_delete_async_work(env, job->work);
   close_inputs(job);
   td_control_close(job->control);
-  if (job->admission) td_rank_release(job->admission, (uint64_t)load_word, (uint64_t)exchange_word);
+  if (job->admitted) {
+    td_rank_release((uint64_t)&outstanding, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte);
+  }
   free(job->scores);
   free(job->millionths);
   // A listener that could not be removed may still run against this job.
@@ -259,9 +169,7 @@ static napi_value on_abort(napi_env env, napi_callback_info info) {
   if (td_node_api.napi_get_cb_info(env, info, NULL, NULL, NULL, &data) != napi_ok) return NULL;
   Job *job = data;
   if (!job->control) return NULL;
-  if (!load_byte((uint64_t)&job->faulted) && !cancel(job, &job->fault)) {
-    exchange_byte((uint64_t)&job->faulted, 0, 1);
-  }
+  if (!atomic_load(&job->faulted) && !cancel(job, &job->fault)) atomic_store(&job->faulted, true);
   // Refused once the worker has started. The next checkpoint stops it.
   if (job->work) td_node_api.napi_cancel_async_work(env, job->work);
   return NULL;
@@ -450,7 +358,6 @@ static bool start(napi_env env, napi_callback_info info, Job *job, napi_value *p
   job->control = td_control_open();
   if (!td_blood_ok(failure)) return false;
   if (!job->control) return td_fail(failure, TD_GENERIC, "cannot allocate Blood job control");
-  job->started = monotonic_ns();
   if (signal != napi_undefined && signal != napi_null && !listen(env, job, arguments[4], failure)) return false;
   return td_node_ok(td_node_api.napi_create_string_utf8(env, "rankBatch", NAPI_AUTO_LENGTH, &name), failure, "") &&
          td_node_ok(td_node_api.napi_create_promise(env, &job->deferred, promise), failure, "") &&

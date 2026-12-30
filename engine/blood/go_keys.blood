@@ -6,22 +6,15 @@ priv struct GoSelectorKey { name: str, scope: Option<str> }
 @derive(Eq, Hash)
 priv struct GoMethodKey { selector: u64, params: u64, types: Vec<str> }
 
+// Each key's position is its ID.
 priv struct GoKeys {
-    selectors: Map<GoSelectorKey, u64>
-    methods: Map<GoMethodKey, u64>
-}
-
-priv fn go_keys() -> GoKeys {
-    GoKeys { selectors: Map.new(), methods: Map.new() }
+    selectors: Map<GoSelectorKey, ()>
+    methods: Map<GoMethodKey, ()>
 }
 
 priv fn go_selector(mut keys: GoKeys, scope: str, name: str, exported: bool) -> u64 {
     let package: Option<str> = if exported { .None } else { .Some(scope.clone()) }
-    let key = GoSelectorKey { name: name.clone(), scope: move package }
-    if keys.selectors.lookup(key) is .Some(id) { return id }
-    let id = keys.selectors.len()
-    keys.selectors.insert(move key, id)
-    id
+    keys.selectors.ensure(GoSelectorKey { name: name.clone(), scope: move package }, ())
 }
 
 priv const GO_PROJECT_TYPE: str = "\u{1f}d:"
@@ -58,11 +51,8 @@ priv fn go_method(mut keys: GoKeys, mut selectors: Vec<u64>, scope: str, aliases
     let selector = go_selector(mut keys, scope, name, exported)
     let qualified = Vec.with_capacity<str>(types.len())
     for i in 0..types.len() { qualified.push(go_qualify(scope, aliases, types[i])) }
-    let key = GoMethodKey { selector, params, types: move qualified }
-    if keys.methods.lookup(key) is .Some(id) { return id }
-    let id = selectors.len()
-    keys.methods.insert(move key, id)
-    selectors.push(selector)
+    let id = keys.methods.ensure(GoMethodKey { selector, params, types: move qualified }, ())
+    if id == selectors.len() { selectors.push(selector) }
     id
 }
 

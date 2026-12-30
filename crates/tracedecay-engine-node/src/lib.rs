@@ -396,10 +396,10 @@ impl CodeEngine {
         let sources = source_files(sources, None)?
             .into_iter()
             .filter_map(SourceFile::into_text)
-            .collect();
+            .collect::<Vec<_>>();
         Ok(Pending::new(job, move |job| {
             job.read(move |generation, control| {
-                generation.account(&query, sources, &root, &others, hosted.as_deref(), control)
+                generation.account(&query, &sources, &root, &others, hosted.as_deref(), control)
             })
         }))
     }

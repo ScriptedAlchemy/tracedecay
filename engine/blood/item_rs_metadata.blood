@@ -21,18 +21,14 @@ priv fn rs_previous_metadata(node: TSNode) -> Option<TSNode> needs { SyntaxWalkT
 
 priv fn rs_attrs(node: TSNode) -> u32 needs { SyntaxWalkTree } {
     let first = node
-    loop {
-        let .Some(prev) = rs_previous_metadata(first) else { break }
-        first = prev
-    }
-    SyntaxWalkTree.node_start_point(move first).row
+    while rs_previous_metadata(first) is .Some(prev) { first = prev }
+    item_start(first).row
 }
 
 priv fn rs_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let current = node
-    loop {
-        let .Some(prev) = rs_previous_metadata(current) else { return true }
+    while rs_previous_metadata(current) is .Some(prev) {
         current = prev
         if !recovery_kind(prev, "attribute_item") { continue }
         let signature = item_trim_bytes(source[cpp_start(prev)..cpp_end(prev)])
@@ -42,15 +38,15 @@ needs { SyntaxWalkTree } {
         let end = if closed { signature.len() - 1 } else { signature.len() }
         let stop = std.bytes.find_byte(signature, start, end, '(')
         let name = item_trim(signature[start..stop])
-        if !rs_annotation(s, source, prev, name, signature) { return false }
+        if !rs_declare(s, prev, IT_RS_ANNOTATION, 0, name, signature) { return false }
     }
+    true
 }
 
 priv fn rs_derives(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let current = node
-    loop {
-        let .Some(prev) = rs_previous_metadata(current) else { return true }
+    while rs_previous_metadata(current) is .Some(prev) {
         current = prev
         if !recovery_kind(prev, "attribute_item") { continue }
         let text = cpp_text(source, prev)
@@ -66,13 +62,13 @@ needs { SyntaxWalkTree } {
             start = stop + 1
         }
     }
+    true
 }
 
 priv fn rs_type_refs(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
 needs { SyntaxWalkTree } {
     if node.id == 0 { return true }
-    let root = node
-    SyntaxWalkTree.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, node)
     loop {
         let site = SyntaxWalkTree.current_node(s.cursor)
         let tag = complexity_child_kind(site)
@@ -82,10 +78,6 @@ needs { SyntaxWalkTree } {
             if !rs_ref(s, site, kind, name, .None, 0) { return false }
         }
         if !scoped && SyntaxWalkTree.first_child(s.cursor) { continue }
-        if site.id == node.id { return true }
-        while !SyntaxWalkTree.next_sibling(s.cursor) {
-            if !SyntaxWalkTree.parent(s.cursor) { return false }
-            if SyntaxWalkTree.current_node(s.cursor).id == node.id { return true }
-        }
+        if site.id == node.id || !item_advance(s.cursor, node) { return true }
     }
 }

@@ -2,7 +2,7 @@ namespace engine
 
 priv fn declared(mut f: FileFacts, kind: u32, name: str) {
     let node = ItemNode {
-        kind, id_line: 0, id_column: ITEM_ABSENT, by_signature: false, line: 0, attrs: 0, end: 0, column: 0,
+        kind, id_line: 0, id_column: ITEM_ABSENT, line: 0, attrs: 0, end: 0, column: 0,
         end_column: 0, visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
     }
     item_record_node(mut f, "a.ts", node, name, name, "")

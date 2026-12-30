@@ -1,23 +1,11 @@
 namespace engine
 
 @derive(Copy)
-priv struct WalkRequest {
-    depth: u32
-    budget: u64
-    total: u64
-    stop: u64
-    incoming: bool
-    follow_imports: bool
-}
+priv struct WalkVisit { id: u64, hops: u32 }
 
-@derive(Copy)
-priv struct WalkVisit { key: u64, hops: u64 }
-
-@derive(Copy)
-priv struct WalkRoute { key: u64, start: u64, end: u64 }
-
+// The edges a walk collects while it runs. A dependency report orders them.
 @derive(Copy, Eq)
-priv enum Report { Edges, Reach, Names, Tests, Path, Dependencies }
+priv enum Report { Nothing, Edges, Dependencies }
 
 priv fn evidence_link(id: u64, pairs: [u64], selected: [u32], imports: [ImportLink]) -> Option<Dependency> {
     if id < selected.len() {
@@ -34,111 +22,89 @@ priv fn evidence_link(id: u64, pairs: [u64], selected: [u32], imports: [ImportLi
     .Some(Dependency { source: link.source, target: link.target, module: link.target & 1 != 0, forwards: link.forwards })
 }
 
-// Route descriptors share one packed step array. An empty path is still a
-// successful route to the seed. No partial result reaches the consumer.
-priv fn report_walk(kind: Report, q: WalkRequest, seen: Map<u64, Discovery>, truncated: bool,
-                    tests: [u64], edges: [u64], direct: [u64], check: () -> u32,
-                    finish: (bool, u64, [WalkVisit], [u64], [WalkRoute], [u64], [u64]) -> u32) -> u32 {
-    let visits = Vec.new<WalkVisit>()
-    let paths = Vec.new<WalkRoute>()
-    let steps = Vec.new<u64>()
-    let withheld = kind == .Names && truncated
-    if !withheld && kind != .Edges && kind != .Dependencies {
-        let count = 0u64
-        for node in seen.keys_view() {
-            if count % 256 == 0 && check() == 0 { return 0 }
-            count += 1
-            let .Some(step) = seen.lookup(node) else { return 0 }
-            let include = match kind {
-                .Reach => emit_node(.Reached, node, step.hops, q.depth),
-                .Names => emit_node(.Account, node, step.hops, q.depth),
-                _ => false,
-            }
-            if include { visits.push(WalkVisit { key: node, hops: step.hops.to_u64() }) }
-            if (kind == .Path && node == q.stop) || (kind == .Tests && test_route(tests, node, step.hops)) {
-                let start = steps.len()
-                for _ in 0..step.hops.to_u64() { steps.push(0) }
-                let end = steps.len()
-                if !route(seen, node, mut steps[start..end]) { return 0 }
-                paths.push(WalkRoute { key: node, start: start, end: end })
-            }
-        }
-    }
-    if check() == 0 { return 0 }
-    finish(truncated, seen.len(), visits, edges, paths, steps, direct)
+// The evidence from the seed to a node, in order. The seed's own route is empty.
+priv fn route_to(seen: Map<u64, Discovery>, node: u64) -> Vec<u64> fails { Stop } {
+    let .Some(step) = seen.lookup(node) else { fail .Refused }
+    let steps = Vec.filled(step.hops.to_u64(), 0u64)
+    if !route(seen, node, mut steps) { fail .Refused }
+    steps
 }
 
 priv struct WalkResult {
     seen: Map<u64, Discovery>
     edges: Vec<u64>
-    kept: u64
-    direct: RowSpan
     cut: bool
-}
-
-// Rows are ordered as the walk first reaches them, so walks that share a graph
-// share the order too.
-priv fn run_walk(kind: Report, q: WalkRequest, seeds: [u64], view: SealedView, graph: QueryGraph,
-                 mut rows: Adjacency) -> Option<WalkResult> needs { RecordCalls, std.Unsafe }
-{
-    let edges = Vec.new<u64>()
-    let links = Vec.new<Dependency>()
-    let seen = Map.new<u64, Discovery>()
-    let state = traverse(seeds, q.depth, q.budget, q.stop, rows.base, rows.offsets, mut rows.ids,
-        { mut row =>
-            order_row(mut row, q.incoming, view.pairs, graph.selected, graph.imports, view.anchors,
-                { mut batch => describe_edges(view, graph, mut batch) catch { Stop.Refused => 0 } },
-                { left, right =>
-                    let a = view.labels[left]
-                    let b = view.labels[right]
-                    declaration_order([a.qualified, a.kind, b.qualified, b.kind])
-                },
-                { => alive(view.records) })
-        },
-        { id, mut evidence =>
-            if alive(view.records) == 0 { return 0 }
-            if id >= graph.selected.len() && !q.follow_imports { return 2 }
-            let .Some(link) = evidence_link(id, view.pairs, graph.selected, graph.imports) else { return 0 }
-            if kind == .Edges || kind == .Dependencies { edges.push(id) }
-            if kind == .Dependencies { links.push(link) }
-            evidence[0] = if q.incoming { link.source } else { link.target }
-            evidence[1] = id
-            3
-        },
-        { => alive(view.records) }, mut seen)
-    if state == 0 { return .None }
-    let kept = edges.len()
-    if kind == .Dependencies {
-        kept = dependency_order(seeds[0], links, view.anchors, mut edges, { => alive(view.records) })
-        if kept > edges.len() { return .None }
-    }
-    // The first row of a test walk doubles as the direct callers.
-    let direct = RowSpan { start: 0, end: 0 }
-    if kind == .Tests { direct = row_span(seeds[0], rows.base, rows.offsets) ?? direct }
-    .Some(WalkResult { seen: move seen, edges: move edges, kept, direct, cut: state == 2 || q.total > q.budget })
 }
 
 // Every walk may visit this many nodes, its seeds included.
 priv const VISIT_LIMIT: u64 = 2000
 
+// Rows are ordered as the walk first reaches them, so walks that share a graph
+// share the order too. A `stop` ends the walk early, and MAX is no node.
+priv fn run_walk(report: Report, seeds: [u64], stop: u64, depth: u32, view: SealedView, graph: QueryGraph,
+                 mut rows: Adjacency) -> WalkResult needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let edges = Vec.new<u64>()
+    let links = Vec.new<Dependency>()
+    let seen = Map.new<u64, Discovery>()
+    let state = traverse(seeds, depth, VISIT_LIMIT, stop, rows.base, rows.offsets, mut rows.ids,
+        { mut row =>
+            order_row(mut row, graph.incoming, view.pairs, graph.selected, graph.imports, view.anchors,
+                { mut batch => describe_edges(view, graph, mut batch)? },
+                { left, right => label_order(view.labels[left], view.labels[right]) },
+                { => alive(view.records) }) catch { Stop.Refused => return 0 }
+            1
+        },
+        { id, mut evidence =>
+            if id >= graph.selected.len() && !graph.dependencies { return 2 }
+            let .Some(link) = evidence_link(id, view.pairs, graph.selected, graph.imports) else { return 0 }
+            if report != .Nothing { edges.push(id) }
+            if report == .Dependencies { links.push(link) }
+            evidence[0] = if graph.incoming { link.source } else { link.target }
+            evidence[1] = id
+            3
+        },
+        { => alive(view.records) }, mut seen)
+    if state == 0 { fail .Refused }
+    if report == .Dependencies {
+        let kept = dependency_order(seeds[0], links, view.anchors, mut edges, { => alive(view.records) })
+        if kept > edges.len() { fail .Refused }
+        edges.truncate(kept)
+    }
+    WalkResult { seen: move seen, edges: move edges, cut: state == 2 }
+}
+
+priv struct Reached {
+    symbols: Vec<WalkVisit>
+    cut: bool
+}
+
 // The declarations that lead to the selected ones. A route is searched from its
-// end, where few declarations lead. Only impact follows dependencies.
-priv fn reach(kind: Report, plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], view: SealedView,
-              finish: (bool, [WalkVisit]) -> u32) needs { RecordCalls, std.Unsafe } fails { Stop, ProjectionError } {
-    let window = windows[windows.len() - 1]
+// end, where few declarations lead. Only impact follows dependencies. Uses are
+// explained by names that had another hop left, so those omit the `boundary`.
+priv fn reach(boundary: bool, plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], view: SealedView) -> Reached
+needs { RecordCalls, std.Unsafe } fails { Stop, GraphFault } {
     let impact = operation(plan.operation) == .Some(.Impact)
     let graph = open_graph(view, GraphPlan {
         follow: if impact { FOLLOW_DEPENDENCIES } else { FOLLOW_CALLS },
         incoming: true, near: false, imports: false, modules: false,
     }, 0)?
-    let .Some(rows) = graph_rows(view, graph) else { fail Stop.Refused }
-    let .Some(found) = select_declarations(view.declarations, view.labels, window, ranges, VISIT_LIMIT,
-        { => alive(view.records) }) else { fail Stop.Refused }
+    let rows = graph_rows(view, graph)?
+    let found = find_declarations(windows[windows.len() - 1], ranges, VISIT_LIMIT, view)?
     let .Some(seeds) = seed_keys(found.ids, { => alive(view.records) }) else { fail Stop.Refused }
-    let q = WalkRequest { depth: plan.depth, budget: VISIT_LIMIT, total: found.total, stop: std.u64.MAX,
-        incoming: true, follow_imports: graph.dependencies }
-    let .Some(result) = run_walk(kind, q, seeds, view, graph, mut rows) else { fail Stop.Refused }
-    let status = report_walk(kind, q, result.seen, result.cut, [], [], [], { => alive(view.records) },
-        { cut, _count, visits, _edges, _routes, _steps, _direct => finish(cut, visits) })
-    if status != 1 { fail Stop.Refused }
+    let walk = run_walk(.Nothing, seeds, std.u64.MAX, plan.depth, view, graph, mut rows)?
+    let end = if boundary { std.u32.MAX } else { std.num.max(plan.depth, 1u32) }
+    let symbols = Vec.new<WalkVisit>()
+    let nodes = walk.seen.keys_view()
+    for i in 0..nodes.len() {
+        let hops = walk.seen.values_view()[i].hops
+        if anchored_symbol(nodes[i], view.anchors) && hops < end { symbols.push(WalkVisit { id: nodes[i] >> 1, hops }) }
+    }
+    Reached { symbols: move symbols, cut: walk.cut || found.total > VISIT_LIMIT }
+}
+
+priv fn find_declarations(window: QueryWindow, ranges: [Lines], limit: u64, view: SealedView) -> Matches
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let .Some(found) = select_declarations(view.declarations, view.labels, window, ranges, limit,
+        { => alive(view.records) }) else { fail .Refused }
+    found
 }

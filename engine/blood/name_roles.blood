@@ -7,8 +7,8 @@ needs { SyntaxWalkTree } {
     let above = parent
     while above.id != 0 && above.id != statement.id {
         let kind = complexity_child_kind(above)
-        if (kind == "scoped_identifier" || kind == "scoped_use_list") && site_field(above, "path", below) {
-            return site_role(10)
+        if (kind is "scoped_identifier" | "scoped_use_list") && site_field(above, "path", below) {
+            return SiteRole { tag: 10 }
         }
         below = above
         above = cpp_parent(above)
@@ -33,47 +33,41 @@ needs { SyntaxWalkTree } {
         if spelling != name {
             if exported || (recovery_kind(statement, "use_declaration") &&
                             site_has(statement, "visibility_modifier")) {
-                return site_role(11)
+                return SiteRole { tag: 11 }
             }
             if original == 0 { aliases.insert(move spelling, group) }
         }
-        return site_role(7)
+        return SiteRole { tag: 7 }
     }
     if exported {
-        if alias.id == node.id { return site_role(11) }
-        if cpp_field(cpp_parent(statement), "source").id != 0 { return site_role(7) }
-        if original != 0 { return site_role(11) }
-        return site_role(4)
+        if alias.id == node.id { return SiteRole { tag: 11 } }
+        if cpp_field(cpp_parent(statement), "source").id != 0 { return SiteRole { tag: 7 } }
+        if original != 0 { return SiteRole { tag: 11 } }
+        return SiteRole { tag: 4 }
     }
-    site_role(7)
+    SiteRole { tag: 7 }
 }
 
-priv fn site_member_role(node: TSNode, parent: TSNode, kind: str) -> Option<SiteRole>
+priv fn site_is_member(node: TSNode, parent: TSNode, kind: str) -> bool
 needs { SyntaxWalkTree } {
-    if kind == "member_expression" || kind == "field_expression" || kind == "nested_identifier" {
+    if kind is "member_expression" | "field_expression" | "nested_identifier" {
         let object = cpp_field(parent, "object")
         let value = cpp_field(parent, "value")
-        if object.id != node.id && value.id != node.id {
-            let root = if object.id != 0 { object } else { value }
-            return .Some(site_member(root))
-        }
+        if object.id != node.id && value.id != node.id { return true }
     }
     if kind == "token_tree" {
-        let before = cpp_prev(node)
-        if recovery_kind(before, ".") { return .Some(site_member(cpp_prev(before))) }
-        if recovery_kind(cpp_next(node), ":") { return .Some(site_member(site_empty())) }
-        return .None
+        return recovery_kind(cpp_prev(node), ".") || recovery_kind(cpp_next(node), ":")
     }
     match complexity_child_kind(node) {
-        "property_identifier" | "private_property_identifier" | "field_identifier" => .Some(site_member(site_empty())),
-        _ => .None,
+        "property_identifier" | "private_property_identifier" | "field_identifier" => true,
+        _ => false,
     }
 }
 
 priv fn site_classify(source: [u8], node: TSNode, name: str, group: u64, original: u64,
                       mut aliases: Map<str, u64>) -> SiteRole needs { SyntaxWalkTree } {
     let parent = cpp_parent(node)
-    if parent.id == 0 { return site_role(6) }
+    if parent.id == 0 { return SiteRole { tag: 6 } }
     let kind = complexity_child_kind(parent)
     let declares = site_declares(kind) && site_field(parent, "name", node)
     let lifetime = false
@@ -101,23 +95,14 @@ priv fn site_classify(source: [u8], node: TSNode, name: str, group: u64, origina
         above = cpp_parent(above)
     }
 
-    if kind == "jsx_closing_element" { return site_role(3) }
-    if kind == "export_statement" {
-        let role = site_role(1)
-        role.default_export = true
-        return role
-    }
-    if lifetime { return site_role(2) }
-    if declares {
-        let role = site_role(1)
-        role.default_export = nearest_export.id != 0 && site_has(nearest_export, "default")
-        role.top = top
-        return role
-    }
-    if site_member_role(node, parent, kind) is .Some(member) { return member }
+    if kind == "jsx_closing_element" { return SiteRole { tag: 3 } }
+    if kind == "export_statement" { return SiteRole { tag: 1, default_export: true } }
+    if lifetime { return SiteRole { tag: 2 } }
+    if declares { return SiteRole { tag: 1, default_export: site_has(nearest_export, "default"), top } }
+    if site_is_member(node, parent, kind) { return SiteRole { tag: 8 } }
     if recovery_kind(node, "type_identifier") || type_query ||
        (kind == "scoped_identifier" && site_field(parent, "path", node)) {
-        return site_role(5)
+        return SiteRole { tag: 5 }
     }
-    site_role(6)
+    SiteRole { tag: 6 }
 }

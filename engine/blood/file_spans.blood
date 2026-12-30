@@ -20,15 +20,9 @@ priv fn file_direct_span(source: [u8], start: u64, path: u32, reference: FileRef
 requires start <= source.len()
 {
     let name = reference.name
-    if path == PATH_PYTHON && reference.kind == RELATION_CALLS {
-        let member = name.len()
-        while member >= 2 && (name.byte(member - 2) != ':' || name.byte(member - 1) != ':') {
-            member -= 1
-        }
-        if member >= 2 && member < name.len() &&
-           file_token(source, start, name[member..name.len()]) is .Some(span) {
-            return .Some(span)
-        }
+    if path == PATH_PYTHON && reference.kind == RELATION_CALLS && std.bytes.rfind(name, "::") is .Some(at) &&
+       at + 2 < name.len() && file_token(source, start, name[at + 2..name.len()]) is .Some(span) {
+        return .Some(span)
     }
     if file_token(source, start, name) is .Some(span) { return .Some(span) }
     if path != PATH_RUST || reference.kind & (RELATION_CALLS | RELATION_TYPE_OF) == 0 { return .None }
@@ -39,9 +33,7 @@ requires start <= source.len()
         }
     }
     let member = name.len()
-    while member > 0 && name.byte(member - 1) != '.' && name.byte(member - 1) != ':' {
-        member -= 1
-    }
+    while member > 0 && !(name.byte(member - 1) is '.' | ':') { member -= 1 }
     if member == 0 { return .None }
     file_token(source, start, name[member..name.len()])
 }

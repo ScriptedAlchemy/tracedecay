@@ -10,8 +10,7 @@ priv fn item_lean(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let steps = Vec.new<LeanStep>()
     steps.push(.Visit(node))
-    while !steps.is_empty() {
-        let step = steps.pop() catch { std.NotFound { .. } => return false, }
+    while steps.try_pop() is .Some(step) {
         let current = match step {
             .Close(owner) => {
                 if !item_close(s, owner) { return false }
@@ -19,8 +18,7 @@ needs { SyntaxWalkTree } {
             },
             .Visit(site) => site,
         }
-        let named = current
-        if !SyntaxWalkTree.node_named(move named) { continue }
+        if !SyntaxWalkTree.node_named(current) { continue }
         let tag = complexity_child_kind(current)
         if tag == "import" {
             let target = cpp_field(current, "module")
@@ -45,8 +43,8 @@ needs { SyntaxWalkTree } {
             if name_id == 0 && tag == "instance" { continue }
             if name_id != 0 || kind != IT_MODULE {
                 let name = if name_id == 0 { "<anonymous_${tag}>" } else { lean_name(source, field) }
-                let flags = if kind == IT_MODULE { IT_SCOPE } else { 0u32 }
-                if cpp_start(current) != cpp_end(current) { flags |= IT_SIGNATURE }
+                let flags = item_spelled(current)
+                if kind == IT_MODULE { flags |= IT_SCOPE }
                 if !item_emit(s, current, kind, flags, name, item_first_line(source, current), "") {
                     return false
                 }
@@ -54,11 +52,7 @@ needs { SyntaxWalkTree } {
                 steps.push(.Close(current))
             }
         }
-        let children = item_children(s, current)
-        let index = children.len()
-        while index > 0 {
-            index -= 1
-            let child = children[index]
+        for child in item_stacked(s, current) {
             if child.id != name_id { steps.push(.Visit(child)) }
         }
     }

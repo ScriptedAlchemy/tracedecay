@@ -6,11 +6,10 @@ needs { SyntaxWalkTree } {
     if recovery_kind(ty, "generic_type") { ty = cpp_field(ty, "type") }
     if !recovery_kind(ty, "type_identifier") && !recovery_kind(ty, "qualified_type") { return true }
     let .Some(tokens) = go_tokens(s, source, ty, Vec.new<str>()) else { return go_type_limit(s, node) }
-    if field && !tokens.is_empty() {
-        let ok = match tokens[tokens.len() - 1] {
+    if field {
+        let ok = match tokens[0] {
             .Text(_) => true,
-            .Local(name) => item_emit(s, node, IT_GO_FIELD, 0, name, "", ""),
-            .Qualified(_, name) => item_emit(s, node, IT_GO_FIELD, 0, name, "", ""),
+            .Local(name) | .Qualified(_, name) => item_emit(s, node, IT_GO_FIELD, 0, name, "", ""),
         }
         if !ok { return false }
     }
@@ -19,38 +18,20 @@ needs { SyntaxWalkTree } {
 
 priv fn go_struct_field(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let first: Option<TSNode> = .None
-    let tag: Option<TSNode> = .None
-    let root = node
-    SyntaxWalkTree.reset(s.cursor, move root)
-    if SyntaxWalkTree.first_child(s.cursor) {
-        loop {
-            let child = SyntaxWalkTree.current_node(s.cursor)
-            match complexity_child_kind(child) {
-                "field_identifier" if first.is_none() => { first = .Some(child) },
-                "raw_string_literal" if tag.is_none() => { tag = .Some(child) },
-                _ => {},
-            }
-            if SyntaxWalkTree.current_field_name(s.cursor) is .Some(field) {
-                let key = field.to_str() catch { std.Malformed { .. } => return false, }
-                if key == "name" && !item_emit(s, child, IT_GO_FIELD, 0, cpp_text(source, child), "", "") {
-                    return false
-                }
-            }
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-        }
+    for child in item_children(s, node) {
+        if recovery_kind(child, "field_identifier") &&
+           !item_emit(s, child, IT_GO_FIELD, 0, cpp_text(source, child), "", "") { return false }
     }
-    if first.is_none() && !go_promote(s, source, node, true) { return false }
-    let name = if first is .Some(id) { cpp_text(source, id) } else { "<anonymous>" }
+    let first = cpp_field(node, "name")
+    if first.id == 0 && !go_promote(s, source, node, true) { return false }
+    let name = item_name(source, first)
     let flags = IT_SIGNATURE | go_visibility(name)
-    if !item_emit(s, node, IT_FIELD, flags, name, item_trim_bytes(source[cpp_start(node)..cpp_end(node)]), "") {
+    if !item_emit(s, node, IT_FIELD, flags, name, item_text(source, node), "") {
         return false
     }
-    if tag is .Some(literal) {
-        return item_emit(s, literal, IT_STRUCT_TAG, IT_AUX | IT_SIGNATURE | IT_PRIVATE,
-                         "${name}:tag", cpp_text(source, literal), "")
-    }
-    true
+    let tag = item_find_child(s, node, ["raw_string_literal"])
+    tag.id == 0 || item_emit(s, tag, IT_STRUCT_TAG, IT_AUX | IT_SIGNATURE | IT_PRIVATE,
+                             "${name}:tag", cpp_text(source, tag), "")
 }
 
 priv fn go_interface(s: ItemSink, source: [u8], spec: TSNode, body: TSNode) -> bool
@@ -74,11 +55,9 @@ needs { SyntaxWalkTree } {
             "method_elem" => {
                 empty = false
                 if !generic && !go_signature(s, source, child, "", Vec.new<str>()) { return false }
-                let id = cpp_field(child, "name")
-                if id.id == 0 { continue }
-                let name = cpp_text(source, id)
+                let name = cpp_text(source, cpp_field(child, "name"))
                 let flags = IT_SIGNATURE | go_visibility(name)
-                let signature = item_trim_bytes(source[cpp_start(child)..cpp_end(child)])
+                let signature = item_text(source, child)
                 if !item_emit(s, child, IT_ABSTRACT_METHOD, flags, name, signature, "") { return false }
             },
             _ => {},
@@ -97,11 +76,11 @@ needs { SyntaxWalkTree } {
         let alias = recovery_kind(spec, "type_alias")
         if !alias && !recovery_kind(spec, "type_spec") { continue }
         let name = item_name(source, item_find_child(s, spec, ["type_identifier"]))
-        let body = item_find_child(s, spec, ["struct_type"])
-        if body.id == 0 { body = item_find_child(s, spec, ["interface_type"]) }
-        let kind = if alias || body.id == 0 { IT_ALIAS }
+        let body = cpp_field(spec, "type")
+        let kind = if alias { IT_ALIAS }
                    else if recovery_kind(body, "struct_type") { IT_STRUCT }
-                   else { IT_INTERFACE_TYPE }
+                   else if recovery_kind(body, "interface_type") { IT_INTERFACE_TYPE }
+                   else { IT_ALIAS }
         let flags = IT_SCOPE | go_visibility(name)
         let signature = ""
         if kind == IT_ALIAS || brace < end {

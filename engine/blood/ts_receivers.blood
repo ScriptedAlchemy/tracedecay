@@ -26,8 +26,7 @@ priv fn ts_receiver_declaration(world: [TsScope], file: u64, name: str, kind: u6
                                 admit: u64 -> bool) -> TsOutcome {
     let dot = std.bytes.find(name, 0, name.len(), ".")
     if ts_local(world[file], name[0..dot], kind) is .Some(slot) {
-        let members: Option<str> = .None
-        if dot < name.len() { members = .Some(name[dot + 1..name.len()].clone()) }
+        let members: Option<str> = if dot < name.len() { .Some(name[dot + 1..name.len()].clone()) } else { .None }
         let result = ts_resolve_import(world, world[file].imports[slot], members, kind, admit)
         let .Bound(home, ordinal) = result else { return result }
         let symbol = world[home].symbols[ordinal]
@@ -53,14 +52,11 @@ priv fn ts_resolve_receiver(world: [TsScope], file: u64, receiver: TsReceiver, r
            (declared.promise && ts_receiver_shadowed(world[home], "Promise")) { return .Missing }
         owner = ts_receiver_declaration(world, home, declared.name, TS_RECEIVER_TYPE_OF, admit)
     }
-    if owner is .Interrupted { return .Interrupted }
-    let start = reference.len()
-    while start > 0 && reference.byte(start - 1) != '.' { start -= 1 }
-    if start == 0 { return .Missing }
     let .Bound(home, ordinal) = owner else { return owner }
+    let dot = std.text.rfind(reference, ".") catch { std.NotFound { .. } => return .Missing, }
     let declaration = world[home].symbols[ordinal]
     if declaration.kind != "class" && declaration.kind != "interface" { return .Missing }
-    ts_receiver_candidate(world[home], home, declaration.qualified, reference[start..reference.len()], {
+    ts_receiver_candidate(world[home], home, declaration.qualified, reference[dot + 1..reference.len()], {
         symbol => world[home].methods.contains(symbol.occurrence)
     })
 }

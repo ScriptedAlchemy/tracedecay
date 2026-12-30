@@ -143,7 +143,6 @@ priv linear struct ItemSink {
     cursor: u64
     dialect: u32
     flake: bool
-    package_json: bool
 }
 
 // Returns 1, or a TypeScript declaration's ordinal. Zero stops the walk.
@@ -157,6 +156,21 @@ priv fn item_send(s: ItemSink, kind: u32, flags: u32, detail: u32, sites: [TSNod
         let span = if sites.len() > 1 { sites[1] } else { sites[0] }
         let event = ItemEvent { kind, flags, detail, count: sites.len(), site: sites[0], span }
         item_accept(mut g, event, s.source, name, signature, extra, suffix, tokens)
+    }
+}
+
+// Offers each root child to its visitor. Visitors reset the scratch cursor
+// freely, while the document cursor stays on the current child, including
+// across nested declarations.
+priv fn item_roots(s: ItemSink, document: u64, visit: (TSNode) -> bool) -> bool
+needs { SyntaxWalkTree } {
+    if !SyntaxWalkTree.first_child(document) { return true }
+    loop {
+        let node = SyntaxWalkTree.current_node(document)
+        // Each visitor starts at its declaration, regardless of where the last walk stopped.
+        SyntaxWalkTree.reset(s.cursor, node)
+        if !visit(node) { return false }
+        if !SyntaxWalkTree.next_sibling(document) { return true }
     }
 }
 
@@ -192,96 +206,90 @@ needs { SyntaxWalkTree } {
         27 => item_java(s, source, node),
         28 => item_ruby(s, source, node),
         30 => item_cpp(s, source, node),
-        31 => item_bash(s, source, node),
+        36 => item_toml(s, source, node),
+        37 => item_lean(s, source, node),
+        40 => item_qbasic(s, source, node),
+        43 => item_proto(s, source, node),
+        44 => item_sql(s, source, node),
         _ => false,
     }
 }
 
-// Visitors reset the scratch cursor freely. The document cursor always stays
-// on the current root child, including across nested declarations.
-priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], path: [u8],
+priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], path: str,
                       mut visits: u64) -> bool
 needs { std.Unsafe, HostTree } {
-    if s.dialect == 45 && std.bytes.ends_with(path, ".mod") {
-        let manifest = (path.len() == 6 && std.bytes.ends_with(path, "go.mod")) ||
-                       std.bytes.ends_with(path, "/go.mod")
-        return !manifest || go_manifest(s, source, root)
-    }
-    let crate_root = s.dialect == 46 && ((path.len() == 6 && std.bytes.ends_with(path, "lib.rs")) ||
-        (path.len() == 7 && std.bytes.ends_with(path, "main.rs")) ||
-        std.bytes.ends_with(path, "/lib.rs") || std.bytes.ends_with(path, "/main.rs"))
-    let rust = RsContext { roots: Map.new<str, TSNode>(), crate_root,
-                           files: Map.new<u64, Set<str>>(), bodies: Map.new<u64, RsBody>() }
-    if s.dialect == 46 && !rs_roots(s, source, root, mut rust, true) { return false }
-    let typescript = s.dialect == 47 || s.dialect == 48
-    let start = path.len()
-    if typescript {
-        while start > 0 && path[start - 1] != '/' { start -= 1 }
-    }
-    let ts = TsState {
-        calls: s.dialect == 47, exported: false, depth: 0,
-        basename: std.text.from_utf8_slice(path[start..path.len()]) ?? "",
-        receivers: ts_lookup(root), imported: Set.new<str>(), effects: Set.new<str>(),
-        values: Set.new<str>(), scan: ts_scan(),
-    }
-    let packages = if s.dialect == 45 { go_packages(s, source, document, root) } else { Set.new<str>() }
-    let structs = Map.new<str, TSNode>()
-    let script = s.dialect == 31
-    if script && !item_emit(s, root, IT_SCRIPT, IT_SCOPE | IT_PARENT_ID, "", "", "") { return false }
-    let batch = if s.dialect == 32 { item_children(s, root) } else { Vec.new<TSNode>() }
-    let index: u64 = 0
-    let modules: u64 = 0
-    let member = false
-    let imports = Set.new<str>()
-    let lines = Vec.new<BasicLine>()
-    let quint = quint_state()
-    let stages = docker_stages()
-    if SyntaxWalkTree.first_child(document) {
-        loop {
-            let node = SyntaxWalkTree.current_node(document)
-            // Each visitor starts at its declaration, regardless of where the last walk stopped.
-            let selected = node
-            SyntaxWalkTree.reset(s.cursor, move selected)
-            let ok = match s.dialect {
-                29 => item_cobol(s, source, node, mut modules),
-                32 => item_batch(s, source, batch, index),
-                33 => item_perl(s, source, node, mut member),
-                34 => item_python(s, source, node, mut imports),
-                35 => item_json(s, source, node, s.package_json),
-                36 => item_toml(s, source, node),
-                37 => item_lean(s, source, node),
-                38 => item_quint(s, source, node, mut quint),
-                39 => item_dockerfile(s, source, node, mut stages),
-                40 => item_qbasic(s, source, node),
-                41 | 42 => basic_line(s, source, node, mut lines),
-                43 => item_proto(s, source, node),
-                44 => item_sql(s, source, node),
-                45 => item_go(s, source, node, packages, mut structs),
-                46 => rs_visit(s, source, node, mut rust, RsFrame {
-                    path: "", self_ty: "", method: false, trait_visibility: .None,
-                }),
-                47 | 48 => ts_visit(s, source, node, mut ts) &&
-                           (!ts_unowned(s, source, node) || ts_module_calls(s, source, node, mut ts)),
-                _ => visit_item(s, source, node),
+    let slash = std.bytes.rfind_byte(path, '/')
+    let file: view str = if slash is .Some(at) { path[at + 1..path.len()] } else { path }
+    match s.dialect {
+        29 => {
+            let modules: u64 = 0
+            if !item_roots(s, document, { node => item_cobol(s, source, node, mut modules) }) { return false }
+            for _ in 0..modules {
+                if !item_close(s, root) { return false }
             }
-            if !ok { return false }
-            index += 1
-            if !SyntaxWalkTree.next_sibling(document) { break }
-        }
+            true
+        },
+        31 => item_emit(s, root, IT_SCRIPT, IT_SCOPE | IT_PARENT_ID, "", "", "") &&
+            item_roots(s, document, { node => item_bash(s, source, node) }) && item_close(s, root),
+        32 => {
+            let children = item_children(s, root)
+            for index in 0..children.len() {
+                if !item_batch(s, source, children, index) { return false }
+            }
+            true
+        },
+        33 => {
+            let member = false
+            item_roots(s, document, { node => item_perl(s, source, node, mut member) }) &&
+                (!member || item_close(s, root))
+        },
+        34 => {
+            let imports = Set.new<str>()
+            item_roots(s, document, { node => item_python(s, source, node, mut imports) })
+        },
+        35 => {
+            let package = path.ends_with("package.json")
+            item_roots(s, document, { node => item_json(s, source, node, package) })
+        },
+        38 => {
+            let quint = quint_state()
+            item_roots(s, document, { node => item_quint(s, source, node, mut quint) }) &&
+                quint_finish(s, root, mut quint)
+        },
+        39 => {
+            let stages = docker_stages()
+            item_roots(s, document, { node => item_dockerfile(s, source, node, mut stages) }) &&
+                docker_finish(s, root, stages)
+        },
+        41 | 42 => {
+            let lines = Vec.new<BasicLine>()
+            item_roots(s, document, { node => basic_line(s, source, node, mut lines) }) &&
+                basic_finish(s, source, lines)
+        },
+        45 => {
+            if path.ends_with(".mod") { return file != "go.mod" || go_manifest(s, source, root) }
+            let packages = go_packages(s, source, document, root)
+            let structs = Map.new<str, TSNode>()
+            item_roots(s, document, { node => item_go(s, source, node, packages, mut structs) })
+        },
+        46 => {
+            let rust = RsContext { roots: Map.new<str, TSNode>(), crate_root: file == "lib.rs" || file == "main.rs",
+                                   files: Map.new<u64, Set<str>>(), bodies: Map.new<u64, RsBody>() }
+            let frame = RsFrame { path: "", self_ty: "", method: false, trait_visibility: .None }
+            rs_roots(s, source, root, mut rust, true) &&
+                item_roots(s, document, { node => rs_visit(s, source, node, mut rust, frame) })
+        },
+        47 | 48 => {
+            let ts = ts_state(root, file.to_owned(), s.dialect == 47)
+            let visited = item_roots(s, document, { node =>
+                ts_visit(s, source, node, mut ts) &&
+                    (!ts_unowned(s, source, node) || ts_module_calls(s, source, node, mut ts))
+            })
+            visits = ts.receivers.visits
+            visited && ts_finish(s, source, ts)
+        },
+        _ => item_roots(s, document, { node => visit_item(s, source, node) }),
     }
-    if typescript {
-        visits = ts.receivers.visits
-        return ts.depth == 0 && ts_finish(s, source, mut ts)
-    }
-    if s.dialect == 41 || s.dialect == 42 { return basic_finish(s, source, lines) }
-    if s.dialect == 38 { return quint_finish(s, root, mut quint) }
-    if s.dialect == 39 { return docker_finish(s, root, stages) }
-    if (script || member) && !item_close(s, root) { return false }
-    while modules > 0 {
-        if !item_close(s, root) { return false }
-        modules -= 1
-    }
-    true
 }
 
 // The facts of a finished walk. A document that broke a rule has no rows.
@@ -309,7 +317,6 @@ needs { std.Unsafe, HostTree } {
     let s = ItemSink {
         source: text, graph: Shared.new_mutex<ItemGraph>(move g), cursor: scratch.cursor, dialect,
         flake: dialect == 19 && path.ends_with("flake.nix"),
-        package_json: dialect == 35 && path.ends_with("package.json"),
     }
     let visits: u64 = 0
     let complete = item_document(s, document.cursor, TreeSitter.root(tree.address), text, path, mut visits)
@@ -349,8 +356,7 @@ priv fn item_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
 priv fn item_children(s: ItemSink, node: TSNode) -> Vec<TSNode> needs { SyntaxWalkTree } {
     let children = Vec.with_capacity<TSNode>(cpp_count(node).to_u64())
     if node.id == 0 { return children }
-    let root = node
-    SyntaxWalkTree.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, node)
     if SyntaxWalkTree.first_child(s.cursor) {
         loop {
             children.push(SyntaxWalkTree.current_node(s.cursor))
@@ -363,21 +369,25 @@ priv fn item_children(s: ItemSink, node: TSNode) -> Vec<TSNode> needs { SyntaxWa
 priv fn item_find_child(s: ItemSink, node: TSNode, kinds: [str]) -> TSNode
 needs { SyntaxWalkTree } {
     if node.id == 0 { return node }
-    let root = node
-    SyntaxWalkTree.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, node)
     if SyntaxWalkTree.first_child(s.cursor) {
         loop {
             let child = SyntaxWalkTree.current_node(s.cursor)
             let tag = complexity_child_kind(child)
-            for kind in kinds {
-                if tag == kind { return child }
-            }
+            if kinds.any({ kind => tag == kind }) { return child }
             if !SyntaxWalkTree.next_sibling(s.cursor) { break }
         }
     }
-    let absent = node
-    absent.id = 0
-    absent
+    TSNode { id: 0, ..node }
+}
+
+// Moves to the next node after the current subtree, within `root`. False once
+// none is left.
+priv fn item_advance(cursor: u64, root: TSNode) -> bool needs { SyntaxWalkTree } {
+    while !SyntaxWalkTree.next_sibling(cursor) {
+        if !SyntaxWalkTree.parent(cursor) || SyntaxWalkTree.current_node(cursor).id == root.id { return false }
+    }
+    true
 }
 
 priv fn item_child(node: TSNode, kind: str) -> TSNode needs { SyntaxWalkTree } {
@@ -392,25 +402,18 @@ priv fn item_child(node: TSNode, kind: str) -> TSNode needs { SyntaxWalkTree } {
 priv fn item_descendant(cursor: u64, node: TSNode, kind: str) -> TSNode
 needs { SyntaxWalkTree } {
     if node.id == 0 { return node }
-    let root = node
-    SyntaxWalkTree.reset(cursor, move root)
-    let absent = node
-    absent.id = 0
-    if !SyntaxWalkTree.first_child(cursor) { return absent }
-    loop {
+    SyntaxWalkTree.reset(cursor, node)
+    let found = SyntaxWalkTree.first_child(cursor)
+    while found {
         let child = SyntaxWalkTree.current_node(cursor)
         if recovery_kind(child, kind) { return child }
-        if SyntaxWalkTree.first_child(cursor) { continue }
-        while !SyntaxWalkTree.next_sibling(cursor) {
-            if !SyntaxWalkTree.parent(cursor) { return absent }
-            if SyntaxWalkTree.current_node(cursor).id == node.id { return absent }
-        }
+        found = SyntaxWalkTree.first_child(cursor) || item_advance(cursor, node)
     }
+    TSNode { id: 0, ..node }
 }
 
 priv fn item_annotation_prefix(dialect: u32, node: TSNode) -> bool needs { SyntaxWalkTree } {
-    let child = node
-    if SyntaxWalkTree.node_extra(move child) { return true }
+    if SyntaxWalkTree.node_extra(node) { return true }
     match dialect {
         47 | 48 => recovery_kind(node, "decorator"),
         26 => recovery_kind(node, "attribute_list") || recovery_kind(node, "preproc_if_in_attribute_list"),
@@ -420,8 +423,7 @@ priv fn item_annotation_prefix(dialect: u32, node: TSNode) -> bool needs { Synta
 }
 
 priv fn item_after_annotations(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
-    let root = node
-    SyntaxWalkTree.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, node)
     if !SyntaxWalkTree.first_child(s.cursor) { return node }
     loop {
         let child = SyntaxWalkTree.current_node(s.cursor)
@@ -504,25 +506,16 @@ priv fn item_call(s: ItemSink, site: TSNode, name: str) -> bool needs { SyntaxWa
 priv fn item_walk(s: ItemSink, root: TSNode, boundaries: [str], visit: (TSNode, str) -> bool) -> bool
 needs { SyntaxWalkTree } {
     if root.id == 0 { return true }
-    let anchor = root
-    SyntaxWalkTree.reset(s.cursor, move anchor)
-    if !SyntaxWalkTree.first_child(s.cursor) { return true }
-    loop {
+    SyntaxWalkTree.reset(s.cursor, root)
+    let found = SyntaxWalkTree.first_child(s.cursor)
+    while found {
         let node = SyntaxWalkTree.current_node(s.cursor)
         let kind = complexity_child_kind(node)
-        let nested = false
-        for boundary in boundaries {
-            if kind == boundary { nested = true; break }
-        }
-        if !nested {
-            if !visit(node, kind) { return false }
-            if SyntaxWalkTree.first_child(s.cursor) { continue }
-        }
-        while !SyntaxWalkTree.next_sibling(s.cursor) {
-            if !SyntaxWalkTree.parent(s.cursor) { return false }
-            if SyntaxWalkTree.current_node(s.cursor).id == root.id { return true }
-        }
+        let nested = std.slice.any(boundaries, { boundary => boundary == kind })
+        if !nested && !visit(node, kind) { return false }
+        found = (!nested && SyntaxWalkTree.first_child(s.cursor)) || item_advance(s.cursor, root)
     }
+    true
 }
 
 priv fn item_binding_pattern(cursor: u64, source: [u8], mut names: Set<str>) -> bool

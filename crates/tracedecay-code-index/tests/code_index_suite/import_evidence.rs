@@ -1,17 +1,12 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
 use tracedecay_code_extraction::{ImportModuleKindV1, ImportNamespaceV1};
 use tracedecay_code_index::{
     chunks::CodeIndexImportEvidenceV1, production::CodeIndexPublishedGenerationV1,
 };
-use tracedecay_domain::{
-    EdgeAuthorityV1, RelationEdgeKindV1, SourceSpan, SymbolOccurrenceId, UnmodeledImportShapeV1,
-};
+use tracedecay_domain::{EdgeAuthorityV1, RelationEdgeKindV1, SourceSpan, UnmodeledImportShapeV1};
 
-use crate::{
-    production_orchestration::{ActiveControl, applying_owner},
-    support::{request, unbound_calls_naming},
-};
+use crate::support::{callers_of, endpoint, publish, symbol, unbound_calls_naming};
 
 const FIRST_SOURCE: &str = concat!(
     "import type { Foo, Bar as Baz } from \"../models\";\n",
@@ -22,87 +17,61 @@ const SECOND_SOURCE: &str = concat!(
     "execute();\n",
 );
 
-fn published_import_generation() -> Arc<CodeIndexPublishedGenerationV1> {
-    published_workspace(
-        "typescript",
-        &[
-            ("file.import.a", "src/a.ts", FIRST_SOURCE),
-            ("file.import.b", "src/b.ts", SECOND_SOURCE),
-        ],
-    )
+fn published_import_generation() -> CodeIndexPublishedGenerationV1 {
+    publish(&[("src/a.ts", FIRST_SOURCE), ("src/b.ts", SECOND_SOURCE)])
 }
 
-fn published_rust_workspace(sources: &[(&str, &str, &str)]) -> Arc<CodeIndexPublishedGenerationV1> {
-    published_workspace("rust", sources)
-}
-
-fn published_workspace(
-    language: &str,
-    sources: &[(&str, &str, &str)],
-) -> Arc<CodeIndexPublishedGenerationV1> {
-    let rows = sources
-        .iter()
-        .map(|&(occurrence, path, source)| (occurrence, path, language, source))
-        .collect::<Vec<_>>();
-    Arc::new(
-        applying_owner()
-            .build(request(&rows), None, &ActiveControl)
-            .expect("workspace generation publishes"),
-    )
-}
-
-fn symbol_occurrence(
+/// The authority of the first edge of `kind` that joins two named symbols.
+fn joined(
     generation: &CodeIndexPublishedGenerationV1,
-    qualified_name: &str,
-) -> SymbolOccurrenceId {
+    from: &str,
+    to: &str,
+    kind: RelationEdgeKindV1,
+) -> Option<EdgeAuthorityV1> {
+    // A misspelled name must fail rather than report a missing edge.
+    for name in [from, to] {
+        symbol(generation, name);
+    }
+    let named = |occurrence, name| endpoint(generation, occurrence).qualified_name == name;
     generation
-        .symbols()
-        .symbols
+        .edges()
         .iter()
-        .find(|symbol| symbol.qualified_name == qualified_name)
-        .unwrap_or_else(|| panic!("missing symbol {qualified_name}"))
-        .occurrence
-        .clone()
+        .find(|edge| {
+            edge.kind == kind
+                && named(&edge.from_occurrence, from)
+                && named(&edge.to_occurrence, to)
+        })
+        .map(|edge| edge.authority)
 }
 
 fn assert_resolved_edge(
     generation: &CodeIndexPublishedGenerationV1,
-    from: &SymbolOccurrenceId,
-    to: &SymbolOccurrenceId,
+    from: &str,
+    to: &str,
     kind: RelationEdgeKindV1,
 ) {
-    assert!(
-        generation.edges().iter().any(|edge| {
-            edge.from_occurrence == *from
-                && edge.to_occurrence == *to
-                && edge.kind == kind
-                && edge.authority == EdgeAuthorityV1::NameResolved
-        }),
-        "missing {kind:?} edge from {from} to {to}"
+    assert_eq!(
+        joined(generation, from, to, kind),
+        Some(EdgeAuthorityV1::NameResolved),
+        "{kind:?} edge from {from} to {to}"
     );
 }
 
 #[test]
 fn rust_child_glob_imports_parent_use_bindings_for_calls() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.glob.parent",
             "crates/service/src/parent.rs",
             "mod child;\nuse child::f;\nmod dispatch;\n",
         ),
+        ("crates/service/src/parent/child.rs", "pub fn f() {}\n"),
         (
-            "file.glob.target",
-            "crates/service/src/parent/child.rs",
-            "pub fn f() {}\n",
-        ),
-        (
-            "file.glob.dispatch",
             "crates/service/src/parent/dispatch.rs",
             "use super::*;\npub fn g() { f(); f(); }\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/service/src/parent/dispatch.rs::g");
-    let target = symbol_occurrence(&generation, "crates/service/src/parent/child.rs::f");
+    let caller = "crates/service/src/parent/dispatch.rs::g";
+    let target = "crates/service/src/parent/child.rs::f";
     assert!(
         generation.imports().iter().any(|binding| {
             binding.logical_path == "crates/service/src/parent/dispatch.rs"
@@ -113,32 +82,17 @@ fn rust_child_glob_imports_parent_use_bindings_for_calls() {
         generation.imports()
     );
 
-    assert_resolved_edge(&generation, &caller, &target, RelationEdgeKindV1::Calls);
+    assert_resolved_edge(&generation, caller, target, RelationEdgeKindV1::Calls);
     assert_eq!(
-        generation
-            .edges()
-            .iter()
-            .filter(|edge| {
-                edge.from_occurrence == caller
-                    && edge.to_occurrence == target
-                    && edge.kind == RelationEdgeKindV1::Calls
-            })
-            .count(),
-        2,
+        resolved_callers(&generation, target),
+        [caller, caller],
         "resolution caching must preserve each call site's evidence edge"
     );
 }
 
 /// Every bound call as `caller -> target`, sorted.
 fn bound_calls(generation: &CodeIndexPublishedGenerationV1) -> Vec<String> {
-    let symbols = &generation.symbols().symbols;
-    let name = |id: &SymbolOccurrenceId| {
-        let symbol = symbols
-            .iter()
-            .find(|symbol| symbol.occurrence == *id)
-            .expect("an edge joins indexed symbols");
-        symbol.qualified_name.clone()
-    };
+    let name = |occurrence| endpoint(generation, occurrence).qualified_name.as_str();
     let mut calls = generation
         .edges()
         .iter()
@@ -157,38 +111,33 @@ fn bound_calls(generation: &CodeIndexPublishedGenerationV1) -> Vec<String> {
 
 #[test]
 fn rust_nested_module_calls_what_its_enclosing_modules_declare_and_import() {
-    let generation = published_rust_workspace(&[
-        ("file.nested.root", "src/lib.rs", "mod a;\nmod far;\n"),
+    let generation = publish(&[
+        ("src/lib.rs", "mod a;\nmod far;\n"),
         (
-            "file.nested.far",
             "src/far.rs",
             "pub struct Far;\nimpl Far { pub fn new() -> Self { Far } }\n",
         ),
         (
-            "file.nested.a",
             "src/a.rs",
             "use crate::far::Far;\nuse std::fs;\nstruct Near;\n\
              impl Near { fn new() -> Self { Near } }\nfn helper() {}\nmod tests;\n",
         ),
         (
-            "file.nested.tests",
             "src/a/tests.rs",
             "use super::*;\nmod deep;\nfn near() { helper(); Near::new(); }\n\
              fn far() { Far::new(); fs::read(\"x\"); }\n",
         ),
         (
-            "file.nested.deep",
             "src/a/tests/deep.rs",
             "use super::*;\nstruct Near;\nimpl Near { fn new() -> Self { Near } }\n\
              fn own() { Near::new(); helper(); }\n",
         ),
         // Without the glob import the names are not in scope.
         (
-            "file.nested.other",
             "src/a/other.rs",
             "fn outside() { helper(); Near::new(); }\n",
         ),
-        ("file.nested.fs", "src/a/fs.rs", "pub fn read(_: &str) {}\n"),
+        ("src/a/fs.rs", "pub fn read(_: &str) {}\n"),
     ]);
     assert_eq!(
         bound_calls(&generation),
@@ -204,24 +153,17 @@ fn rust_nested_module_calls_what_its_enclosing_modules_declare_and_import() {
 
 #[test]
 fn rust_crate_path_import_follows_the_module_that_reexports_the_item() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
+        ("src/lib.rs", "mod build;\nmod user;\n"),
         (
-            "file.reexport.root",
-            "src/lib.rs",
-            "mod build;\nmod user;\n",
-        ),
-        (
-            "file.reexport.build",
             "src/build/mod.rs",
             "mod bound;\npub(crate) use bound::limit;\nuse bound::hidden;\n",
         ),
         (
-            "file.reexport.bound",
             "src/build/bound.rs",
             "pub(crate) fn limit() {}\npub(crate) fn hidden() {}\n",
         ),
         (
-            "file.reexport.user",
             "src/user.rs",
             "use crate::build::{hidden, limit};\nfn caller() { limit(); hidden(); }\n",
         ),
@@ -235,29 +177,21 @@ fn rust_crate_path_import_follows_the_module_that_reexports_the_item() {
 
 #[test]
 fn rust_glob_reexports_forward_names_the_module_does_not_declare() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.globs.core",
             "crates/core/src/lib.rs",
             "mod text;\nmod own;\npub use text::*;\npub use own::*;\npub fn own_name() {}\n",
         ),
         (
-            "file.globs.text",
             "crates/core/src/text.rs",
             "mod deep;\npub use self::deep::*;\nuse self::deep::secret;\npub fn digest() {}\n",
         ),
         (
-            "file.globs.deep",
             "crates/core/src/text/deep.rs",
             "pub fn sink() {}\npub(crate) fn secret() {}\n",
         ),
+        ("crates/core/src/own.rs", "pub fn own_name() {}\n"),
         (
-            "file.globs.own",
-            "crates/core/src/own.rs",
-            "pub fn own_name() {}\n",
-        ),
-        (
-            "file.globs.user",
             "crates/user/src/lib.rs",
             "use core::{digest, own_name, secret, sink};\n\
              pub fn caller() { digest(); sink(); own_name(); secret(); }\n",
@@ -275,23 +209,18 @@ fn rust_glob_reexports_forward_names_the_module_does_not_declare() {
 
 #[test]
 fn typescript_calls_bind_to_module_constants_and_not_past_a_hiding_local() {
-    let generation = published_workspace(
-        "typescript",
-        &[
-            (
-                "file.constant.a",
-                "src/a.ts",
-                "const make = (f: any) => f;\nexport function plain() {}\n\
+    let generation = publish(&[
+        (
+            "src/a.ts",
+            "const make = (f: any) => f;\nexport function plain() {}\n\
                  export const built = make(plain);\nexport function same() { built(); }\n",
-            ),
-            (
-                "file.constant.b",
-                "src/b.test.ts",
-                "import { built, plain } from './a';\nexport function uses() { built(); }\n\
+        ),
+        (
+            "src/b.test.ts",
+            "import { built, plain } from './a';\nexport function uses() { built(); }\n\
                  test('hides', () => wrap(() => { const plain = () => 1; plain(); }));\n",
-            ),
-        ],
-    );
+        ),
+    ]);
     let calls = bound_calls(&generation);
     let into = |target: &str| {
         calls
@@ -308,35 +237,22 @@ fn typescript_calls_bind_to_module_constants_and_not_past_a_hiding_local() {
 
 #[test]
 fn rust_cross_crate_impl_binds_through_public_reexport_chain() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
+        ("crates/a/src/lib.rs", "mod api;\npub use api::T;\n"),
+        ("crates/a/src/api.rs", "mod traits;\npub use traits::T;\n"),
+        ("crates/a/src/api/traits.rs", "pub trait T {}\n"),
         (
-            "file.reexport.a-lib",
-            "crates/a/src/lib.rs",
-            "mod api;\npub use api::T;\n",
-        ),
-        (
-            "file.reexport.a-api",
-            "crates/a/src/api.rs",
-            "mod traits;\npub use traits::T;\n",
-        ),
-        (
-            "file.reexport.a-trait",
-            "crates/a/src/api/traits.rs",
-            "pub trait T {}\n",
-        ),
-        (
-            "file.reexport.b-lib",
             "crates/b/src/lib.rs",
             "use a::T;\npub struct S;\nimpl T for S {}\n",
         ),
     ]);
-    let implementor = symbol_occurrence(&generation, "crates/b/src/lib.rs::S");
-    let target = symbol_occurrence(&generation, "crates/a/src/api/traits.rs::T");
+    let implementor = "crates/b/src/lib.rs::S";
+    let target = "crates/a/src/api/traits.rs::T";
 
     assert_resolved_edge(
         &generation,
-        &implementor,
-        &target,
+        implementor,
+        target,
         RelationEdgeKindV1::Implements,
     );
 }
@@ -381,16 +297,14 @@ async fn crate_path_test() {
 
 #[test]
 fn rust_extern_prelude_absolute_use_paths_index_like_their_relative_form() {
-    let generation = published_rust_workspace(&[
-        ("file.absolute.a", "crates/a/src/lib.rs", "pub trait T {}\n"),
+    let generation = publish(&[
+        ("crates/a/src/lib.rs", "pub trait T {}\n"),
         (
-            "file.absolute.b",
             "crates/b/src/lib.rs",
             // The local `mod a` must not capture the extern-prelude path `::a`.
             "mod a {}\nuse ::a::T;\npub struct S;\nimpl T for S {}\n",
         ),
         (
-            "file.absolute.tokio",
             "tokio/tests/macros_rename_test.rs",
             TOKIO_MACROS_RENAME_TEST,
         ),
@@ -422,68 +336,48 @@ fn rust_extern_prelude_absolute_use_paths_index_like_their_relative_form() {
 
     assert_resolved_edge(
         &generation,
-        &symbol_occurrence(&generation, "crates/b/src/lib.rs::S"),
-        &symbol_occurrence(&generation, "crates/a/src/lib.rs::T"),
+        "crates/b/src/lib.rs::S",
+        "crates/a/src/lib.rs::T",
         RelationEdgeKindV1::Implements,
     );
-    let compute_main = symbol_occurrence(
-        &generation,
-        "tokio/tests/macros_rename_test.rs::compute_main",
-    );
-    let compute = symbol_occurrence(&generation, "tokio/tests/macros_rename_test.rs::compute");
+    let compute_main = "tokio/tests/macros_rename_test.rs::compute_main";
+    let compute = "tokio/tests/macros_rename_test.rs::compute";
     assert!(
-        generation
-            .edges()
-            .iter()
-            .any(|edge| edge.from_occurrence == compute_main
-                && edge.to_occurrence == compute
-                && edge.kind == RelationEdgeKindV1::Calls),
+        joined(
+            &generation,
+            compute_main,
+            compute,
+            RelationEdgeKindV1::Calls
+        )
+        .is_some(),
         "the file behind `use ::tokio as tokio1;` must be indexed with its calls"
     );
 }
 
 #[test]
 fn rust_constructor_and_typed_receiver_calls_bind_through_the_crate_path() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.builder.lib",
             "crates/widgets/src/lib.rs",
             "mod builder;\npub use crate::builder::{Builder, Widget};\n",
         ),
         (
-            "file.builder.impl",
             "crates/widgets/src/builder.rs",
             "pub struct Widget;\npub struct Builder;\nimpl Builder {\n    pub fn new() -> Builder { Builder }\n    pub fn build(&self) -> Widget { Widget }\n}\n",
         ),
         (
-            "file.builder.app",
             "crates/app/src/main.rs",
             "fn assemble() -> widgets::Widget {\n    let mut builder: widgets::Builder = widgets::Builder::new();\n    builder.build()\n}\nfn main() { assemble(); }\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::assemble");
-    let constructor = symbol_occurrence(&generation, "crates/widgets/src/builder.rs::Builder::new");
-    let build = symbol_occurrence(&generation, "crates/widgets/src/builder.rs::Builder::build");
+    let caller = "crates/app/src/main.rs::assemble";
+    let constructor = "crates/widgets/src/builder.rs::Builder::new";
+    let build = "crates/widgets/src/builder.rs::Builder::build";
 
-    assert_resolved_edge(
-        &generation,
-        &caller,
-        &constructor,
-        RelationEdgeKindV1::Calls,
-    );
-    assert_resolved_edge(&generation, &caller, &build, RelationEdgeKindV1::Calls);
-    let builder = generation
-        .symbols()
-        .symbols
-        .iter()
-        .find(|symbol| {
-            symbol.qualified_name == "crates/widgets/src/builder.rs::Builder"
-                && symbol.kind == "struct"
-        })
-        .expect("Builder struct definition")
-        .occurrence
-        .clone();
-    assert_resolved_edge(&generation, &caller, &builder, RelationEdgeKindV1::TypeOf);
+    assert_resolved_edge(&generation, caller, constructor, RelationEdgeKindV1::Calls);
+    assert_resolved_edge(&generation, caller, build, RelationEdgeKindV1::Calls);
+    let builder = "crates/widgets/src/builder.rs::Builder";
+    assert_resolved_edge(&generation, caller, builder, RelationEdgeKindV1::TypeOf);
 }
 
 /// `GrafeoDB::open` in grafeo-cli must be a caller of the struct, not only of
@@ -491,23 +385,21 @@ fn rust_constructor_and_typed_receiver_calls_bind_through_the_crate_path() {
 /// while rg still finds the construction sites.
 #[test]
 fn rust_associated_open_is_a_caller_of_the_struct() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.grafeo.lib",
             "crates/engine/src/lib.rs",
             "pub struct GrafeoDB;\nimpl GrafeoDB {\n    pub fn open(_path: &str) -> GrafeoDB { GrafeoDB }\n}\n",
         ),
         (
-            "file.grafeo.cli",
             "crates/cli/src/data.rs",
             "pub fn load(path: &str) -> engine::GrafeoDB {\n    engine::GrafeoDB::open(path)\n}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/cli/src/data.rs::load");
-    let database = symbol_occurrence(&generation, "crates/engine/src/lib.rs::GrafeoDB");
-    let open = symbol_occurrence(&generation, "crates/engine/src/lib.rs::GrafeoDB::open");
-    assert_resolved_edge(&generation, &caller, &open, RelationEdgeKindV1::Calls);
-    assert_resolved_edge(&generation, &caller, &database, RelationEdgeKindV1::TypeOf);
+    let caller = "crates/cli/src/data.rs::load";
+    let database = "crates/engine/src/lib.rs::GrafeoDB";
+    let open = "crates/engine/src/lib.rs::GrafeoDB::open";
+    assert_resolved_edge(&generation, caller, open, RelationEdgeKindV1::Calls);
+    assert_resolved_edge(&generation, caller, database, RelationEdgeKindV1::TypeOf);
 }
 
 #[test]
@@ -524,9 +416,8 @@ fn rust_generic_associated_calls_seal_exact_owner_and_member_tokens() {
         "    café();\n",
         "}\n",
     );
-    let generation =
-        published_rust_workspace(&[("file.generic.calls", "crates/app/src/lib.rs", source)]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/lib.rs::assemble");
+    let generation = publish(&[("crates/app/src/lib.rs", source)]);
+    let caller = symbol(&generation, "crates/app/src/lib.rs::assemble");
     let observed = generation
         .edges()
         .iter()
@@ -539,12 +430,7 @@ fn rust_generic_associated_calls_seal_exact_owner_and_member_tokens() {
                 && edge.authority == EdgeAuthorityV1::SyntaxExact
         })
         .map(|edge| {
-            let target = generation
-                .symbols()
-                .symbols
-                .iter()
-                .find(|symbol| symbol.occurrence == edge.to_occurrence)
-                .expect("edge target");
+            let target = endpoint(&generation, &edge.to_occurrence);
             let token = &source
                 [edge.evidence_span.start_byte as usize..edge.evidence_span.end_byte as usize];
             (target.qualified_name.as_str(), token)
@@ -564,199 +450,155 @@ fn rust_generic_associated_calls_seal_exact_owner_and_member_tokens() {
 
 #[test]
 fn rust_factory_new_style_receivers_do_not_fabricate_calls_edges() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.factory.lib",
             "crates/widgets/src/lib.rs",
             "pub struct Factory;\npub struct Product;\nimpl Factory {\n    pub fn new() -> Product { Product }\n    pub fn run(&self) {}\n}\nimpl Product {\n    pub fn run(&self) {}\n}\n",
         ),
         (
-            "file.factory.app",
             "crates/app/src/main.rs",
             "fn assemble() {\n    let p = widgets::Factory::new();\n    p.run();\n}\nfn main() { assemble(); }\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::assemble");
-    let factory_run = symbol_occurrence(&generation, "crates/widgets/src/lib.rs::Factory::run");
-    let product_run = symbol_occurrence(&generation, "crates/widgets/src/lib.rs::Product::run");
-    let factory_new = symbol_occurrence(&generation, "crates/widgets/src/lib.rs::Factory::new");
+    let caller = "crates/app/src/main.rs::assemble";
+    let factory_run = "crates/widgets/src/lib.rs::Factory::run";
+    let product_run = "crates/widgets/src/lib.rs::Product::run";
+    let factory_new = "crates/widgets/src/lib.rs::Factory::new";
 
-    assert_resolved_edge(
-        &generation,
-        &caller,
-        &factory_new,
-        RelationEdgeKindV1::Calls,
-    );
-    assert!(
-        !generation.edges().iter().any(|edge| {
-            edge.from_occurrence == caller
-                && edge.to_occurrence == factory_run
-                && edge.kind == RelationEdgeKindV1::Calls
-        }),
+    assert_resolved_edge(&generation, caller, factory_new, RelationEdgeKindV1::Calls);
+    assert_eq!(
+        joined(&generation, caller, factory_run, RelationEdgeKindV1::Calls),
+        None,
         "Factory::new() must not invent a Factory::run caller edge"
     );
-    assert!(
-        !generation.edges().iter().any(|edge| {
-            edge.from_occurrence == caller
-                && edge.to_occurrence == product_run
-                && edge.kind == RelationEdgeKindV1::Calls
-        }),
+    assert_eq!(
+        joined(&generation, caller, product_run, RelationEdgeKindV1::Calls),
+        None,
         "without an explicit type, abstain from a Product::run caller edge"
     );
 }
 
 #[test]
 fn rust_inherent_impl_methods_resolve_when_type_and_impl_are_in_different_files() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.split.lib",
             "crates/widgets/src/lib.rs",
             "mod methods;\npub struct Builder;\n",
         ),
         (
-            "file.split.methods",
             "crates/widgets/src/methods.rs",
             "use super::Builder;\nimpl Builder {\n    pub fn build(&self) {}\n}\n",
         ),
         (
-            "file.split.app",
             "crates/app/src/main.rs",
             "fn assemble(builder: &widgets::Builder) {\n    builder.build();\n}\nfn main() {}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::assemble");
-    let build = symbol_occurrence(&generation, "crates/widgets/src/methods.rs::Builder::build");
+    let caller = "crates/app/src/main.rs::assemble";
+    let build = "crates/widgets/src/methods.rs::Builder::build";
 
-    assert_resolved_edge(&generation, &caller, &build, RelationEdgeKindV1::Calls);
+    assert_resolved_edge(&generation, caller, build, RelationEdgeKindV1::Calls);
 }
 
 #[test]
 fn rust_generic_inherent_impl_matches_a_nominal_typed_receiver() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.generic.lib",
             "crates/widgets/src/lib.rs",
             "mod methods;\npub struct Builder<T>(pub T);\n",
         ),
         (
-            "file.generic.methods",
             "crates/widgets/src/methods.rs",
             "use super::Builder;\nimpl<T> Builder<T> {\n    pub fn build(&self) {}\n}\n",
         ),
         (
-            "file.generic.app",
             "crates/app/src/main.rs",
             "fn assemble(builder: &widgets::Builder<u8>) {\n    builder.build();\n}\nfn main() {}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::assemble");
-    let build = symbol_occurrence(
-        &generation,
-        "crates/widgets/src/methods.rs::Builder<T>::build",
-    );
+    let caller = "crates/app/src/main.rs::assemble";
+    let build = "crates/widgets/src/methods.rs::Builder<T>::build";
 
-    assert_resolved_edge(&generation, &caller, &build, RelationEdgeKindV1::Calls);
+    assert_resolved_edge(&generation, caller, build, RelationEdgeKindV1::Calls);
 }
 
 #[test]
 fn rust_qualified_inherent_impl_owner_resolves_to_its_type() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.qualified-owner.lib",
             "crates/widgets/src/lib.rs",
             "pub mod builder;\nmod methods;\npub use builder::Builder;\n",
         ),
+        ("crates/widgets/src/builder.rs", "pub struct Builder;\n"),
         (
-            "file.qualified-owner.builder",
-            "crates/widgets/src/builder.rs",
-            "pub struct Builder;\n",
-        ),
-        (
-            "file.qualified-owner.methods",
             "crates/widgets/src/methods.rs",
             "impl crate::builder::Builder {\n    pub fn build(&self) {}\n}\n",
         ),
         (
-            "file.qualified-owner.app",
             "crates/app/src/main.rs",
             "fn assemble(builder: &widgets::Builder) {\n    builder.build();\n}\nfn main() {}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::assemble");
-    let build = symbol_occurrence(
-        &generation,
-        "crates/widgets/src/methods.rs::crate::builder::Builder::build",
-    );
+    let caller = "crates/app/src/main.rs::assemble";
+    let build = "crates/widgets/src/methods.rs::crate::builder::Builder::build";
 
-    assert_resolved_edge(&generation, &caller, &build, RelationEdgeKindV1::Calls);
+    assert_resolved_edge(&generation, caller, build, RelationEdgeKindV1::Calls);
 }
 
 #[test]
 fn rust_public_trait_methods_are_callable_across_crates() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.public-trait.lib",
             "crates/dep/src/lib.rs",
             "pub trait PublicTrait {\n    fn work(&self);\n}\n",
         ),
         (
-            "file.public-trait.app",
             "crates/app/src/main.rs",
             "fn run(value: &dyn dep::PublicTrait) {\n    value.work();\n}\nfn main() {}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::run");
-    let work = symbol_occurrence(&generation, "crates/dep/src/lib.rs::PublicTrait::work");
+    let caller = "crates/app/src/main.rs::run";
+    let work = "crates/dep/src/lib.rs::PublicTrait::work";
 
-    assert_resolved_edge(&generation, &caller, &work, RelationEdgeKindV1::Calls);
+    assert_resolved_edge(&generation, caller, work, RelationEdgeKindV1::Calls);
 }
 
 #[test]
 fn rust_trait_impl_methods_do_not_masquerade_as_inherent_methods() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.trait-impl.lib",
             "crates/widgets/src/lib.rs",
             "mod first;\nmod second;\npub struct Builder;\npub trait First { fn build(&self); }\npub trait Second { fn build(&self); }\n",
         ),
         (
-            "file.trait-impl.first",
             "crates/widgets/src/first.rs",
             "impl crate::First for crate::Builder { fn build(&self) {} }\n",
         ),
         (
-            "file.trait-impl.second",
             "crates/widgets/src/second.rs",
             "impl crate::Second for crate::Builder { fn build(&self) {} }\n",
         ),
         (
-            "file.trait-impl.app",
             "crates/app/src/main.rs",
             "use widgets::First;\nfn assemble(builder: &widgets::Builder) {\n    builder.build();\n}\nfn main() {}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::assemble");
-    let first = symbol_occurrence(
-        &generation,
-        "crates/widgets/src/first.rs::<crate::Builder as crate::First>::build",
-    );
-    let second = symbol_occurrence(
-        &generation,
-        "crates/widgets/src/second.rs::<crate::Builder as crate::Second>::build",
-    );
+    let caller = "crates/app/src/main.rs::assemble";
+    let first = "crates/widgets/src/first.rs::<crate::Builder as crate::First>::build";
+    let second = "crates/widgets/src/second.rs::<crate::Builder as crate::Second>::build";
 
-    assert!(generation.edges().iter().all(|edge| {
-        edge.from_occurrence != caller
-            || (edge.to_occurrence != first && edge.to_occurrence != second)
-            || edge.kind != RelationEdgeKindV1::Calls
-    }));
+    for target in [first, second] {
+        assert_eq!(
+            joined(&generation, caller, target, RelationEdgeKindV1::Calls),
+            None
+        );
+    }
 }
 
 #[test]
 fn rust_type_path_call_binds_unique_trait_impl_method() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.ufcs-from.lib",
             "crates/walk/src/lib.rs",
             concat!(
                 "mod build;\n",
@@ -768,7 +610,6 @@ fn rust_type_path_call_binds_unique_trait_impl_method() {
             ),
         ),
         (
-            "file.ufcs-from.build",
             "crates/walk/src/build.rs",
             concat!(
                 "use crate::{WalkDir, WalkEventIter};\n",
@@ -778,7 +619,6 @@ fn rust_type_path_call_binds_unique_trait_impl_method() {
             ),
         ),
         (
-            "file.ufcs-from.same",
             "crates/app/src/main.rs",
             concat!(
                 "struct Local;\n",
@@ -791,369 +631,269 @@ fn rust_type_path_call_binds_unique_trait_impl_method() {
             ),
         ),
     ]);
-    let same_file_caller = symbol_occurrence(&generation, "crates/app/src/main.rs::main");
-    let same_crate_caller = symbol_occurrence(&generation, "crates/walk/src/build.rs::build");
-    let local_from = symbol_occurrence(
-        &generation,
-        "crates/app/src/main.rs::<Local as From<u8>>::from",
-    );
-    let walk_from = symbol_occurrence(
-        &generation,
-        "crates/walk/src/lib.rs::<WalkEventIter as From<WalkDir>>::from",
-    );
+    let same_file_caller = "crates/app/src/main.rs::main";
+    let same_crate_caller = "crates/walk/src/build.rs::build";
+    let local_from = "crates/app/src/main.rs::<Local as From<u8>>::from";
+    let walk_from = "crates/walk/src/lib.rs::<WalkEventIter as From<WalkDir>>::from";
 
-    assert!(
-        generation.edges().iter().any(|edge| {
-            edge.from_occurrence == same_file_caller
-                && edge.to_occurrence == local_from
-                && edge.kind == RelationEdgeKindV1::Calls
-                && edge.authority == EdgeAuthorityV1::SyntaxExact
-        }),
+    assert_eq!(
+        joined(
+            &generation,
+            same_file_caller,
+            local_from,
+            RelationEdgeKindV1::Calls
+        ),
+        Some(EdgeAuthorityV1::SyntaxExact),
         "same-file Local::from must bind the UFCS From impl"
     );
     assert_resolved_edge(
         &generation,
-        &same_crate_caller,
-        &walk_from,
+        same_crate_caller,
+        walk_from,
         RelationEdgeKindV1::Calls,
     );
 }
 
 #[test]
 fn rust_inherent_method_does_not_bind_to_a_same_named_type_in_another_module() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.homonym.lib",
             "crates/widgets/src/lib.rs",
             "mod inner;\npub struct Builder;\nimpl Builder {\n    pub fn finish(&self) {}\n}\n",
         ),
         (
-            "file.homonym.inner",
             "crates/widgets/src/inner.rs",
             "pub struct Builder;\nimpl Builder {\n    pub fn build(&self) {}\n}\n",
         ),
         (
-            "file.homonym.app",
             "crates/app/src/main.rs",
             "fn assemble(builder: &widgets::Builder) {\n    builder.build();\n    builder.finish();\n}\nfn main() {}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::assemble");
-    let finish = symbol_occurrence(&generation, "crates/widgets/src/lib.rs::Builder::finish");
-    let inner_build = symbol_occurrence(&generation, "crates/widgets/src/inner.rs::Builder::build");
+    let caller = "crates/app/src/main.rs::assemble";
+    let finish = "crates/widgets/src/lib.rs::Builder::finish";
+    let inner_build = "crates/widgets/src/inner.rs::Builder::build";
 
-    assert_resolved_edge(&generation, &caller, &finish, RelationEdgeKindV1::Calls);
-    assert!(
-        generation.edges().iter().all(|edge| {
-            edge.from_occurrence != caller
-                || edge.to_occurrence != inner_build
-                || edge.kind != RelationEdgeKindV1::Calls
-        }),
+    assert_resolved_edge(&generation, caller, finish, RelationEdgeKindV1::Calls);
+    assert_eq!(
+        joined(&generation, caller, inner_build, RelationEdgeKindV1::Calls),
+        None,
         "`inner::Builder::build` belongs to a different type than `widgets::Builder`"
     );
 }
 
 #[test]
 fn rust_inherent_impl_resolves_when_type_is_reexported_from_a_submodule() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.reexported-type.lib",
             "crates/widgets/src/lib.rs",
             "mod builder;\nmod methods;\nmod finish;\npub use crate::builder::Builder;\n",
         ),
+        ("crates/widgets/src/builder.rs", "pub struct Builder;\n"),
         (
-            "file.reexported-type.builder",
-            "crates/widgets/src/builder.rs",
-            "pub struct Builder;\n",
-        ),
-        (
-            "file.reexported-type.methods",
             "crates/widgets/src/methods.rs",
             "use crate::builder::Builder;\nimpl Builder {\n    pub fn build(&self) {}\n}\n",
         ),
         (
-            "file.reexported-type.finish",
             "crates/widgets/src/finish.rs",
             "use crate::Builder;\nimpl Builder {\n    pub fn finish(&self) {}\n}\n",
         ),
         (
-            "file.reexported-type.app",
             "crates/app/src/main.rs",
             "fn assemble(builder: &widgets::Builder) {\n    builder.build();\n    builder.finish();\n}\nfn main() {}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::assemble");
-    let build = symbol_occurrence(&generation, "crates/widgets/src/methods.rs::Builder::build");
-    let finish = symbol_occurrence(&generation, "crates/widgets/src/finish.rs::Builder::finish");
+    let caller = "crates/app/src/main.rs::assemble";
+    let build = "crates/widgets/src/methods.rs::Builder::build";
+    let finish = "crates/widgets/src/finish.rs::Builder::finish";
 
-    assert_resolved_edge(&generation, &caller, &build, RelationEdgeKindV1::Calls);
-    assert_resolved_edge(&generation, &caller, &finish, RelationEdgeKindV1::Calls);
+    assert_resolved_edge(&generation, caller, build, RelationEdgeKindV1::Calls);
+    assert_resolved_edge(&generation, caller, finish, RelationEdgeKindV1::Calls);
 }
 
 #[test]
 fn rust_std_module_paths_do_not_bind_to_same_stem_project_files() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
+        ("crates/widgets/src/lib.rs", "pub mod fs;\n"),
         (
-            "file.std-stem.widgets-lib",
-            "crates/widgets/src/lib.rs",
-            "pub mod fs;\n",
-        ),
-        (
-            "file.std-stem.widgets-fs",
             "crates/widgets/src/fs.rs",
             "pub fn read(path: &str) -> Vec<u8> { path.as_bytes().to_vec() }\n",
         ),
         (
-            "file.std-stem.ignore-lib",
             "crates/ignore/src/lib.rs",
             "mod walk;\npub use walk::WalkBuilder;\n",
         ),
         (
-            "file.std-stem.ignore-walk",
             "crates/ignore/src/walk.rs",
             "pub struct WalkBuilder;\nimpl WalkBuilder {\n    pub fn new() -> WalkBuilder { WalkBuilder }\n}\n",
         ),
         (
-            "file.std-stem.app",
             "crates/app/src/main.rs",
             "use std::fs;\nfn load() {\n    fs::read(\"x\");\n}\nfn walk() {\n    ignore::WalkBuilder::new();\n}\nfn main() { load(); walk(); }\n",
         ),
     ]);
-    let load = symbol_occurrence(&generation, "crates/app/src/main.rs::load");
-    let project_read = symbol_occurrence(&generation, "crates/widgets/src/fs.rs::read");
-    let walk = symbol_occurrence(&generation, "crates/app/src/main.rs::walk");
-    let walk_builder_new =
-        symbol_occurrence(&generation, "crates/ignore/src/walk.rs::WalkBuilder::new");
+    let load = "crates/app/src/main.rs::load";
+    let project_read = "crates/widgets/src/fs.rs::read";
+    let walk = "crates/app/src/main.rs::walk";
+    let walk_builder_new = "crates/ignore/src/walk.rs::WalkBuilder::new";
 
-    assert!(
-        generation.edges().iter().all(|edge| {
-            edge.from_occurrence != load
-                || edge.to_occurrence != project_read
-                || edge.kind != RelationEdgeKindV1::Calls
-        }),
+    assert_eq!(
+        joined(&generation, load, project_read, RelationEdgeKindV1::Calls),
+        None,
         "`fs::read` through `use std::fs` must not bind to a project `fs.rs::read`"
     );
     assert_resolved_edge(
         &generation,
-        &walk,
-        &walk_builder_new,
+        walk,
+        walk_builder_new,
         RelationEdgeKindV1::Calls,
     );
 }
 
 #[test]
 fn rust_typed_parameter_method_call_binds_through_import_and_crate_reexport() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.hiargs.main",
             "crates/core/src/main.rs",
             "mod flags;\nuse crate::flags::HiArgs;\nfn search(args: &HiArgs) -> bool {\n    args.walk_builder();\n    true\n}\nfn main() {}\n",
         ),
         (
-            "file.hiargs.flags",
             "crates/core/src/flags/mod.rs",
             "mod hiargs;\npub(crate) use crate::flags::hiargs::HiArgs;\n",
         ),
         (
-            "file.hiargs.impl",
             "crates/core/src/flags/hiargs.rs",
             "pub(crate) struct HiArgs;\nimpl HiArgs {\n    pub(crate) fn walk_builder(&self) {}\n}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/core/src/main.rs::search");
-    let target = symbol_occurrence(
-        &generation,
-        "crates/core/src/flags/hiargs.rs::HiArgs::walk_builder",
-    );
+    let caller = "crates/core/src/main.rs::search";
+    let target = "crates/core/src/flags/hiargs.rs::HiArgs::walk_builder";
 
-    assert_resolved_edge(&generation, &caller, &target, RelationEdgeKindV1::Calls);
+    assert_resolved_edge(&generation, caller, target, RelationEdgeKindV1::Calls);
 }
 
 #[test]
 fn rust_restricted_reexport_does_not_escape_its_crate() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.restricted.lib",
             "crates/widgets/src/lib.rs",
             "mod hidden;\npub(crate) use hidden::Builder;\n",
         ),
         (
-            "file.restricted.hidden",
             "crates/widgets/src/hidden.rs",
             "pub struct Builder;\nimpl Builder { pub fn build(&self) {} }\n",
         ),
         (
-            "file.restricted.app",
             "crates/app/src/main.rs",
             "fn assemble(builder: &widgets::Builder) {\n    builder.build();\n}\nfn main() {}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::assemble");
-    let build = symbol_occurrence(&generation, "crates/widgets/src/hidden.rs::Builder::build");
+    let caller = "crates/app/src/main.rs::assemble";
+    let build = "crates/widgets/src/hidden.rs::Builder::build";
 
-    assert!(generation.edges().iter().all(|edge| {
-        edge.from_occurrence != caller
-            || edge.to_occurrence != build
-            || edge.kind != RelationEdgeKindV1::Calls
-    }));
+    assert_eq!(
+        joined(&generation, caller, build, RelationEdgeKindV1::Calls),
+        None
+    );
 }
 
 #[test]
 fn rust_dotted_call_on_untyped_receiver_stays_unresolved() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.untyped.lib",
             "crates/widgets/src/lib.rs",
             "pub struct Builder;\nimpl Builder {\n    pub fn build(&self) {}\n}\n",
         ),
         (
-            "file.untyped.app",
             "crates/app/src/main.rs",
             "fn assemble(builders: Vec<widgets::Builder>) {\n    for builder in builders {\n        builder.build();\n    }\n}\nfn main() {}\n",
         ),
     ]);
-    let caller = symbol_occurrence(&generation, "crates/app/src/main.rs::assemble");
-    let build = symbol_occurrence(&generation, "crates/widgets/src/lib.rs::Builder::build");
+    let caller = "crates/app/src/main.rs::assemble";
+    let build = "crates/widgets/src/lib.rs::Builder::build";
 
-    assert!(
-        generation.edges().iter().all(|edge| {
-            edge.from_occurrence != caller
-                || edge.to_occurrence != build
-                || edge.kind != RelationEdgeKindV1::Calls
-        }),
+    assert_eq!(
+        joined(&generation, caller, build, RelationEdgeKindV1::Calls),
+        None,
         "a receiver bound by a `for` pattern has no stated type and must not bind"
     );
 }
 
 #[test]
 fn ruby_receiver_call_of_the_same_name_is_not_recursion() {
-    let generation = published_workspace(
-        "ruby",
-        &[(
-            "file.ruby.util",
-            "lib/util.rb",
-            "module Util\n  def self.clamp(x, lo, hi)\n    x.clamp(lo, hi)\n  end\n\n  def self.fact(n)\n    n <= 1 ? 1 : n * fact(n - 1)\n  end\nend\n",
-        )],
-    );
-    let method = |name: &str| {
-        generation
-            .symbols()
-            .symbols
-            .iter()
-            .find(|symbol| symbol.simple_name == name)
-            .unwrap_or_else(|| panic!("missing Ruby method {name}"))
-            .occurrence
-            .clone()
-    };
-    let self_calls = |occurrence: &SymbolOccurrenceId| {
-        generation
-            .edges()
-            .iter()
-            .filter(|edge| {
-                edge.from_occurrence == *occurrence
-                    && edge.to_occurrence == *occurrence
-                    && edge.kind == RelationEdgeKindV1::Calls
-            })
-            .count()
-    };
-
-    assert_eq!(self_calls(&method("fact")), 1, "`fact(n - 1)` recurses");
+    let generation = publish(&[(
+        "lib/util.rb",
+        "module Util\n  def self.clamp(x, lo, hi)\n    x.clamp(lo, hi)\n  end\n\n  def self.fact(n)\n    n <= 1 ? 1 : n * fact(n - 1)\n  end\nend\n",
+    )]);
+    // `fact(n - 1)` recurses. `x.clamp(lo, hi)` calls the receiver's method,
+    // not the enclosing one.
     assert_eq!(
-        self_calls(&method("clamp")),
-        0,
-        "`x.clamp(lo, hi)` calls the receiver's method, not the enclosing one"
+        bound_calls(&generation),
+        ["lib/util.rb::Util::fact -> lib/util.rb::Util::fact"]
     );
 }
 
 #[test]
 fn rust_calls_inside_macro_arguments_bind_like_calls_outside_them() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.macro.main",
             "crates/app/src/main.rs",
             "mod legacy;\nmod math;\nmod util;\n\nfn total() -> i64 { 0 }\n\nfn main() {\n    let store = util::Store;\n    println!(\"{} {}\", math::fact(5), util::normalize(\"x\"));\n    assert_eq!(store.total(), 0);\n}\n",
         ),
         (
-            "file.macro.math",
             "crates/app/src/math.rs",
             "pub fn fact(n: u64) -> u64 { n }\n",
         ),
         (
-            "file.macro.util",
             "crates/app/src/util.rs",
             "pub struct Store;\nimpl Store {\n    pub fn total(&self) -> i64 { 0 }\n}\npub fn normalize(s: &str) -> String { s.to_owned() }\n",
         ),
         (
-            "file.macro.legacy",
             "crates/app/src/legacy.rs",
             "pub fn normalize(s: &str) -> String { s.to_owned() }\n",
         ),
     ]);
-    let main = symbol_occurrence(&generation, "crates/app/src/main.rs::main");
-    let calls_from_main = |qualified_name: &str| {
-        let target = symbol_occurrence(&generation, qualified_name);
-        generation.edges().iter().any(|edge| {
-            edge.from_occurrence == main
-                && edge.to_occurrence == target
-                && edge.kind == RelationEdgeKindV1::Calls
-        })
-    };
-
-    assert_resolved_edge(
-        &generation,
-        &main,
-        &symbol_occurrence(&generation, "crates/app/src/math.rs::fact"),
-        RelationEdgeKindV1::Calls,
-    );
-    assert_resolved_edge(
-        &generation,
-        &main,
-        &symbol_occurrence(&generation, "crates/app/src/util.rs::normalize"),
-        RelationEdgeKindV1::Calls,
-    );
-    assert!(
-        !calls_from_main("crates/app/src/legacy.rs::normalize"),
+    let main = "crates/app/src/main.rs::main";
+    let calls = RelationEdgeKindV1::Calls;
+    for target in ["math.rs::fact", "util.rs::normalize"] {
+        assert_resolved_edge(
+            &generation,
+            main,
+            &format!("crates/app/src/{target}"),
+            calls,
+        );
+    }
+    assert_eq!(
+        joined(
+            &generation,
+            main,
+            "crates/app/src/legacy.rs::normalize",
+            calls
+        ),
+        None,
         "`util::normalize` names its module, not the same-named legacy function"
     );
-    assert!(
-        !calls_from_main("crates/app/src/main.rs::total"),
+    assert_eq!(
+        joined(&generation, main, "crates/app/src/main.rs::total", calls),
+        None,
         "`store.total()` is a receiver call, not the same-file `total`"
     );
 }
 
 #[test]
 fn rust_in_file_relative_calls_bind_the_same_file_item() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.relative.lib",
             "crates/app/src/lib.rs",
             "mod other;\n\npub fn helper() -> u32 { 0 }\n\npub fn via_self() -> u32 { self::helper() }\n\npub fn via_crate() -> u32 { crate::helper() }\n\nmod tests {\n    fn via_super() -> u32 { super::helper() }\n    fn via_super_in_macro() { assert_eq!(super::helper(), 0); }\n}\n",
         ),
         (
-            "file.relative.other",
             "crates/app/src/other.rs",
             "fn helper() -> u32 { 1 }\n\npub fn via_parent() -> u32 { super::helper() }\n",
         ),
     ]);
-    let callers_of = |qualified_name: &str| {
-        let target = symbol_occurrence(&generation, qualified_name);
-        let callers = generation
-            .edges()
-            .iter()
-            .filter(|edge| edge.to_occurrence == target && edge.kind == RelationEdgeKindV1::Calls)
-            .map(|edge| edge.from_occurrence.clone())
-            .collect::<Vec<_>>();
-        generation
-            .symbols()
-            .symbols
-            .iter()
-            .filter(|symbol| callers.contains(&symbol.occurrence))
-            .map(|symbol| symbol.qualified_name.as_str())
-            .collect::<BTreeSet<_>>()
-    };
-
     assert_eq!(
-        callers_of("crates/app/src/lib.rs::helper"),
+        resolved_callers(&generation, "crates/app/src/lib.rs::helper"),
         [
             "crates/app/src/lib.rs::tests::via_super",
             "crates/app/src/lib.rs::tests::via_super_in_macro",
@@ -1161,43 +901,37 @@ fn rust_in_file_relative_calls_bind_the_same_file_item() {
             "crates/app/src/lib.rs::via_self",
             "crates/app/src/other.rs::via_parent",
         ]
-        .into()
     );
-    assert_eq!(
-        callers_of("crates/app/src/other.rs::helper"),
-        [].into(),
+    assert!(
+        resolved_callers(&generation, "crates/app/src/other.rs::helper").is_empty(),
         "`super::helper` in other.rs names the crate root's helper"
     );
 }
 
 #[test]
 fn rust_parent_glob_does_not_override_a_local_type_binding() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.shadow.parent",
             "crates/service/src/parent.rs",
             "mod target;\nuse target::T;\nmod dispatch;\n",
         ),
+        ("crates/service/src/parent/target.rs", "pub trait T {}\n"),
         (
-            "file.shadow.target",
-            "crates/service/src/parent/target.rs",
-            "pub trait T {}\n",
-        ),
-        (
-            "file.shadow.dispatch",
             "crates/service/src/parent/dispatch.rs",
             "use super::*;\ntrait T {}\npub struct S;\nimpl T for S {}\n",
         ),
     ]);
-    let implementor = symbol_occurrence(&generation, "crates/service/src/parent/dispatch.rs::S");
-    let glob_target = symbol_occurrence(&generation, "crates/service/src/parent/target.rs::T");
+    let implementor = "crates/service/src/parent/dispatch.rs::S";
+    let glob_target = "crates/service/src/parent/target.rs::T";
 
-    assert!(
-        generation.edges().iter().all(|edge| {
-            edge.from_occurrence != implementor
-                || edge.to_occurrence != glob_target
-                || edge.kind != RelationEdgeKindV1::Implements
-        }),
+    assert_eq!(
+        joined(
+            &generation,
+            implementor,
+            glob_target,
+            RelationEdgeKindV1::Implements
+        ),
+        None,
         "a local binding must suppress the parent-glob candidate"
     );
 }
@@ -1292,58 +1026,30 @@ fn raw_use_and_imported_bindings_never_become_canonical_symbols() {
 
 #[test]
 fn rust_calls_bind_every_cfg_variant_and_declared_modules_named_like_std() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
+        ("src/main.rs", "mod configs;\nmod modules;\n"),
+        ("src/configs/mod.rs", "pub mod status;\n"),
+        ("src/configs/status.rs", "pub struct StatusConfig;\n"),
         (
-            "file.starship.main",
-            "src/main.rs",
-            "mod configs;\nmod modules;\n",
-        ),
-        (
-            "file.starship.configs",
-            "src/configs/mod.rs",
-            "pub mod status;\n",
-        ),
-        (
-            "file.starship.configs-status",
-            "src/configs/status.rs",
-            "pub struct StatusConfig;\n",
-        ),
-        (
-            "file.starship.modules",
             "src/modules/mod.rs",
             "mod aws;\nmod container;\nmod status;\n\npub fn handle() -> u32 {\n    \
              aws::module() + container::module() + status::module()\n}\n",
         ),
+        ("src/modules/aws.rs", "pub fn module() -> u32 { 1 }\n"),
         (
-            "file.starship.aws",
-            "src/modules/aws.rs",
-            "pub fn module() -> u32 { 1 }\n",
-        ),
-        (
-            "file.starship.container",
             "src/modules/container.rs",
             "#[cfg(not(target_os = \"linux\"))]\npub fn module() -> u32 { 0 }\n\n\
              #[cfg(target_os = \"linux\")]\npub fn module() -> u32 { 2 }\n",
         ),
-        (
-            "file.starship.status",
-            "src/modules/status.rs",
-            "pub fn module() -> u32 { 3 }\n",
-        ),
+        ("src/modules/status.rs", "pub fn module() -> u32 { 3 }\n"),
     ]);
-    let handle = symbol_occurrence(&generation, "src/modules/mod.rs::handle");
-    let by_occurrence = generation
-        .symbols()
-        .symbols
-        .iter()
-        .map(|symbol| (&symbol.occurrence, symbol))
-        .collect::<std::collections::BTreeMap<_, _>>();
+    let handle = symbol(&generation, "src/modules/mod.rs::handle");
     let mut callees = generation
         .edges()
         .iter()
         .filter(|edge| edge.from_occurrence == handle && edge.kind == RelationEdgeKindV1::Calls)
         .map(|edge| {
-            let symbol = by_occurrence[&edge.to_occurrence];
+            let symbol = endpoint(&generation, &edge.to_occurrence);
             (symbol.qualified_name.as_str(), symbol.start_line)
         })
         .collect::<Vec<_>>();
@@ -1364,80 +1070,67 @@ fn rust_calls_bind_every_cfg_variant_and_declared_modules_named_like_std() {
 /// such a module is a symbol whose same-file and cross-file callers resolve.
 #[test]
 fn rust_items_inside_item_list_macros_are_symbols_with_resolved_callers() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.cfg-rt.lib",
             "src/lib.rs",
             "cfg_rt! { pub mod foo { pub fn bar() {} } }\n\
              mod user;\n\
              pub fn local() { foo::bar(); }\n",
         ),
-        (
-            "file.cfg-rt.user",
-            "src/user.rs",
-            "pub fn remote() { crate::foo::bar(); }\n",
-        ),
+        ("src/user.rs", "pub fn remote() { crate::foo::bar(); }\n"),
     ]);
-    let bar = symbol_occurrence(&generation, "src/lib.rs::foo::bar");
+    let bar = symbol(&generation, "src/lib.rs::foo::bar");
     let mut callers = generation
         .edges()
         .iter()
         .filter(|edge| edge.to_occurrence == bar && edge.kind == RelationEdgeKindV1::Calls)
         .map(|edge| {
-            generation
-                .symbols()
-                .symbols
-                .iter()
-                .find(|symbol| symbol.occurrence == edge.from_occurrence)
-                .map(|symbol| (symbol.qualified_name.as_str(), edge.authority))
+            let caller = endpoint(&generation, &edge.from_occurrence);
+            (caller.qualified_name.as_str(), edge.authority)
         })
         .collect::<Vec<_>>();
-    callers.sort_by_key(|caller| caller.as_ref().map(|(name, _)| *name));
+    callers.sort_by_key(|(name, _)| *name);
     assert_eq!(
         callers,
-        vec![
-            Some(("src/lib.rs::local", EdgeAuthorityV1::SyntaxExact)),
-            Some(("src/user.rs::remote", EdgeAuthorityV1::NameResolved)),
+        [
+            ("src/lib.rs::local", EdgeAuthorityV1::SyntaxExact),
+            ("src/user.rs::remote", EdgeAuthorityV1::NameResolved),
         ]
     );
 }
 
-fn resolved_callers<'a>(
-    generation: &'a CodeIndexPublishedGenerationV1,
-    target: &SymbolOccurrenceId,
-) -> Vec<&'a str> {
-    let mut callers = generation
-        .edges()
+fn resolved_callers<'g>(
+    generation: &'g CodeIndexPublishedGenerationV1,
+    target: &str,
+) -> Vec<&'g str> {
+    callers_of(generation, &symbol(generation, target))
+}
+
+/// The callers of the function `helper`, which shares its name with a struct.
+fn helper_function_callers(generation: &CodeIndexPublishedGenerationV1) -> Vec<&str> {
+    let function = generation
+        .symbols()
+        .symbols
         .iter()
-        .filter(|edge| edge.to_occurrence == *target && edge.kind == RelationEdgeKindV1::Calls)
-        .filter_map(|edge| {
-            generation
-                .symbols()
-                .symbols
-                .iter()
-                .find(|symbol| symbol.occurrence == edge.from_occurrence)
-                .map(|symbol| symbol.qualified_name.as_str())
+        .find(|symbol| {
+            symbol.qualified_name == "crates/app/src/lib.rs::helper" && symbol.kind == "function"
         })
-        .collect::<Vec<_>>();
-    callers.sort_unstable();
-    callers
+        .expect("missing fn helper");
+    callers_of(generation, &function.occurrence)
 }
 
 #[test]
 fn rust_struct_calls_require_tuple_constructor_evidence() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.struct-kind.lib",
             "crates/app/src/lib.rs",
             "mod types;\nmod caller;\npub struct LocalUnit;\npub struct LocalNamed { pub value: u8 }\npub struct LocalTuple(pub u8);\nfn local() { LocalUnit(); LocalNamed(); LocalTuple(0); }\n",
         ),
         (
-            "file.struct-kind.types",
             "crates/app/src/types.rs",
             "pub struct Unit;\npub struct Named { pub value: u8 }\npub struct Tuple(pub u8);\n",
         ),
         (
-            "file.struct-kind.caller",
             "crates/app/src/caller.rs",
             "use crate::types::{Unit, Named, Tuple};\nfn imported() { Unit(); Named(); Tuple(0); }\nfn qualified() { crate::types::Unit(); crate::types::Named(); crate::types::Tuple(0); }\n",
         ),
@@ -1449,22 +1142,16 @@ fn rust_struct_calls_require_tuple_constructor_evidence() {
         "crates/app/src/types.rs::Named",
     ] {
         assert!(
-            resolved_callers(&generation, &symbol_occurrence(&generation, name)).is_empty(),
+            resolved_callers(&generation, name).is_empty(),
             "a unit or named-field struct has no callable constructor: {name}"
         );
     }
     assert_eq!(
-        resolved_callers(
-            &generation,
-            &symbol_occurrence(&generation, "crates/app/src/lib.rs::LocalTuple")
-        ),
+        resolved_callers(&generation, "crates/app/src/lib.rs::LocalTuple"),
         ["crates/app/src/lib.rs::local"]
     );
     assert_eq!(
-        resolved_callers(
-            &generation,
-            &symbol_occurrence(&generation, "crates/app/src/types.rs::Tuple")
-        ),
+        resolved_callers(&generation, "crates/app/src/types.rs::Tuple"),
         [
             "crates/app/src/caller.rs::imported",
             "crates/app/src/caller.rs::qualified"
@@ -1474,30 +1161,15 @@ fn rust_struct_calls_require_tuple_constructor_evidence() {
 
 #[test]
 fn rust_value_call_binds_the_function_not_the_same_named_struct() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.namespaces.lib",
             "crates/app/src/lib.rs",
             "pub struct helper;\n\nfn helper() {}\n\nfn caller() { helper(); }\n",
         ),
-        (
-            "file.namespaces.other",
-            "crates/app/src/other.rs",
-            "pub fn unrelated() {}\n",
-        ),
+        ("crates/app/src/other.rs", "pub fn unrelated() {}\n"),
     ]);
-    let function = generation
-        .symbols()
-        .symbols
-        .iter()
-        .find(|symbol| {
-            symbol.qualified_name == "crates/app/src/lib.rs::helper" && symbol.kind == "function"
-        })
-        .expect("missing fn helper")
-        .occurrence
-        .clone();
     assert_eq!(
-        resolved_callers(&generation, &function),
+        helper_function_callers(&generation),
         ["crates/app/src/lib.rs::caller"],
         "a `helper()` site invokes the function namespace; the same-named \
          unit struct must not render the call ambiguous"
@@ -1506,23 +1178,12 @@ fn rust_value_call_binds_the_function_not_the_same_named_struct() {
 
 #[test]
 fn rust_generic_call_binds_the_function_past_a_named_field_struct() {
-    let generation = published_rust_workspace(&[(
-        "file.generic.lib",
+    let generation = publish(&[(
         "crates/app/src/lib.rs",
         "pub struct helper<T: Fn(u8)> /* note /* ( */ still braced */ { pub value: T }\n\nfn helper<T>() {}\n\nfn caller() { helper::<u32>(); }\n",
     )]);
-    let function = generation
-        .symbols()
-        .symbols
-        .iter()
-        .find(|symbol| {
-            symbol.qualified_name == "crates/app/src/lib.rs::helper" && symbol.kind == "function"
-        })
-        .expect("missing fn helper")
-        .occurrence
-        .clone();
     assert_eq!(
-        resolved_callers(&generation, &function),
+        helper_function_callers(&generation),
         ["crates/app/src/lib.rs::caller"],
         "a named-field struct cannot be constructed by a call, so \
          `helper::<u32>()` names the generic function"
@@ -1531,23 +1192,12 @@ fn rust_generic_call_binds_the_function_past_a_named_field_struct() {
 
 #[test]
 fn rust_tuple_struct_constructor_keeps_the_generic_call_ambiguous() {
-    let generation = published_rust_workspace(&[(
-        "file.tuple.lib",
+    let generation = publish(&[(
         "crates/app/src/lib.rs",
         "pub struct helper<T> /* documented inline */ (pub T);\n\nfn helper<T>() {}\n\nfn caller() { helper::<u8>(0); }\n",
     )]);
-    let function = generation
-        .symbols()
-        .symbols
-        .iter()
-        .find(|symbol| {
-            symbol.qualified_name == "crates/app/src/lib.rs::helper" && symbol.kind == "function"
-        })
-        .expect("missing fn helper")
-        .occurrence
-        .clone();
     assert_eq!(
-        resolved_callers(&generation, &function),
+        helper_function_callers(&generation),
         Vec::<&str>::new(),
         "`helper::<u8>(0)` spells tuple-struct construction and generic \
          invocation identically; it must stay ambiguous, never guess"
@@ -1556,9 +1206,8 @@ fn rust_tuple_struct_constructor_keeps_the_generic_call_ambiguous() {
 
 #[test]
 fn rust_calls_bind_through_a_use_declared_in_the_calling_block() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.block-use.lib",
             "crates/app/src/lib.rs",
             "mod m;\nmod n;\nmod runtime;\nuse crate::n::g;\n\
              pub fn f() { use crate::m::g; g(); }\n\
@@ -1568,70 +1217,59 @@ fn rust_calls_bind_through_a_use_declared_in_the_calling_block() {
              mod inner { pub fn x() {} }\n\
              pub fn same_file() { use self::inner::x; x(); }\n",
         ),
-        ("file.block-use.m", "crates/app/src/m.rs", "pub fn g() {}\n"),
-        ("file.block-use.n", "crates/app/src/n.rs", "pub fn g() {}\n"),
+        ("crates/app/src/m.rs", "pub fn g() {}\n"),
+        ("crates/app/src/n.rs", "pub fn g() {}\n"),
         (
-            "file.block-use.runtime",
             "crates/app/src/runtime/mod.rs",
             "pub mod context;\npub mod task;\n",
         ),
         (
-            "file.block-use.context",
             "crates/app/src/runtime/context.rs",
             "mod current;\npub(crate) use current::with_current;\n",
         ),
         (
-            "file.block-use.current",
             "crates/app/src/runtime/context/current.rs",
             "pub(crate) fn with_current() {}\n",
         ),
-        (
-            "file.block-use.task",
-            "crates/app/src/runtime/task.rs",
-            "pub fn schedule() {}\n",
-        ),
+        ("crates/app/src/runtime/task.rs", "pub fn schedule() {}\n"),
     ]);
-    let block_g = symbol_occurrence(&generation, "crates/app/src/m.rs::g");
-    let module_g = symbol_occurrence(&generation, "crates/app/src/n.rs::g");
-    let with_current = symbol_occurrence(
-        &generation,
-        "crates/app/src/runtime/context/current.rs::with_current",
-    );
-    let schedule = symbol_occurrence(&generation, "crates/app/src/runtime/task.rs::schedule");
-    let inner_x = symbol_occurrence(&generation, "crates/app/src/lib.rs::inner::x");
+    let block_g = "crates/app/src/m.rs::g";
+    let module_g = "crates/app/src/n.rs::g";
+    let with_current = "crates/app/src/runtime/context/current.rs::with_current";
+    let schedule = "crates/app/src/runtime/task.rs::schedule";
+    let inner_x = "crates/app/src/lib.rs::inner::x";
 
     // The block's `use` shadows the module-scope import only inside `f`.
     assert_eq!(
-        resolved_callers(&generation, &block_g),
+        resolved_callers(&generation, block_g),
         ["crates/app/src/lib.rs::f"]
     );
     assert_eq!(
-        resolved_callers(&generation, &module_g),
+        resolved_callers(&generation, module_g),
         ["crates/app/src/lib.rs::module_scope"]
     );
     assert_eq!(
-        resolved_callers(&generation, &with_current),
+        resolved_callers(&generation, with_current),
         [
             "crates/app/src/lib.rs::spawn_inner",
             "crates/app/src/lib.rs::timer"
         ]
     );
     assert_eq!(
-        resolved_callers(&generation, &schedule),
+        resolved_callers(&generation, schedule),
         ["crates/app/src/lib.rs::spawn_inner"]
     );
     // A block `use` of this file's own item keeps binding it in-file.
     assert_eq!(
-        resolved_callers(&generation, &inner_x),
+        resolved_callers(&generation, inner_x),
         ["crates/app/src/lib.rs::same_file"]
     );
 }
 
 #[test]
 fn rust_calls_bind_through_block_globs_and_inline_module_uses() {
-    let generation = published_rust_workspace(&[
+    let generation = publish(&[
         (
-            "file.glob-use.lib",
             "crates/app/src/lib.rs",
             "mod m;\nmod n;\nuse crate::n::only_in_n;\n\
              pub fn glob_caller() {\n    use crate::m::*;\n    g();\n}\n\
@@ -1639,46 +1277,35 @@ fn rust_calls_bind_through_block_globs_and_inline_module_uses() {
              mod inner {\n    use crate::m::h;\n    pub fn inline_caller() {\n        h();\n    }\n}\n\
              mod globbed {\n    use crate::m::*;\n    pub fn inline_glob_caller() {\n        g();\n    }\n}\n",
         ),
-        (
-            "file.glob-use.m",
-            "crates/app/src/m.rs",
-            "pub fn g() {}\npub fn h() {}\n",
-        ),
-        (
-            "file.glob-use.n",
-            "crates/app/src/n.rs",
-            "pub fn only_in_n() {}\n",
-        ),
+        ("crates/app/src/m.rs", "pub fn g() {}\npub fn h() {}\n"),
+        ("crates/app/src/n.rs", "pub fn only_in_n() {}\n"),
     ]);
-    let g = symbol_occurrence(&generation, "crates/app/src/m.rs::g");
-    let h = symbol_occurrence(&generation, "crates/app/src/m.rs::h");
-    let only_in_n = symbol_occurrence(&generation, "crates/app/src/n.rs::only_in_n");
+    let g = "crates/app/src/m.rs::g";
+    let h = "crates/app/src/m.rs::h";
+    let only_in_n = "crates/app/src/n.rs::only_in_n";
 
     assert_eq!(
-        resolved_callers(&generation, &g),
+        resolved_callers(&generation, g),
         [
             "crates/app/src/lib.rs::glob_caller",
             "crates/app/src/lib.rs::globbed::inline_glob_caller"
         ]
     );
     assert_eq!(
-        resolved_callers(&generation, &h),
+        resolved_callers(&generation, h),
         ["crates/app/src/lib.rs::inner::inline_caller"]
     );
 
     // The block glob's module does not define `only_in_n`, and whether Rust
     // then reaches the module-scope import is not modeled: the unbound call
     // names the glob, never a silently complete answer.
-    assert_eq!(
-        resolved_callers(&generation, &only_in_n),
-        Vec::<&str>::new()
-    );
-    let unbound_shapes = |target: &SymbolOccurrenceId| {
-        unbound_calls_naming(&generation, std::slice::from_ref(target))
+    assert_eq!(resolved_callers(&generation, only_in_n), Vec::<&str>::new());
+    let unbound_shapes = |target| {
+        unbound_calls_naming(&generation, &[symbol(&generation, target)])
             .into_iter()
             .map(|call| call.unmodeled_import)
             .collect::<Vec<_>>()
     };
-    assert!(unbound_shapes(&only_in_n).contains(&Some(UnmodeledImportShapeV1::BlockGlob)));
-    assert!(unbound_shapes(&g).is_empty());
+    assert!(unbound_shapes(only_in_n).contains(&Some(UnmodeledImportShapeV1::BlockGlob)));
+    assert!(unbound_shapes(g).is_empty());
 }

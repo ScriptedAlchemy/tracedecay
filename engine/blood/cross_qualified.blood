@@ -3,21 +3,16 @@ namespace engine
 @derive(Copy)
 priv enum CrossNamedImport { Absent, Unique(u64), Ambiguous }
 
-priv fn cross_named_import(file: CrossFile, name: str) -> CrossNamedImport {
+priv fn cross_named_import(file: StoredFile, name: str) -> CrossNamedImport {
     let found: CrossNamedImport = .Absent
     for i in 0..file.imports.len() {
         let row = file.imports[i]
-        if !row.glob && row.local is .Some(local) && local == name {
+        if !row.glob && stored_is(file, row.local, name) {
             if found is .Unique(_) { return .Ambiguous }
             found = .Unique(i)
         }
     }
     found
-}
-
-priv fn cross_named(file: CrossFile, name: str) -> Option<u64> {
-    if cross_named_import(file, name) is .Unique(row) { return .Some(row) }
-    .None
 }
 
 priv fn cross_relative_head(head: str) -> bool {
@@ -33,47 +28,48 @@ priv enum CrossQualifiedHead {
     Shadowed(u64),
 }
 
-priv fn cross_qualified_head(index: CrossIndex, files: [CrossFile], scope: u64,
+priv fn cross_qualified_head(index: CrossIndex, files: [Shared<StoredFile>], scope: u64,
                              head: str) -> Option<CrossQualifiedHead> {
     if cross_relative_head(head) { return .Some(.Relative) }
-    let file = files[scope]
+    Shared.with(files[scope], { file => cross_scope_head(index, files, file, scope, head) })
+}
+
+priv fn cross_scope_head(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, scope: u64,
+                         head: str) -> Option<CrossQualifiedHead> {
     let binding = cross_named_import(file, head)
     if binding is .Unique(row) { return .Some(.Imported(scope, row)) }
     if cross_crate(index, head) is .Some(root) { return .Some(.Workspace(root)) }
-    if cross_relative_module(index, "self::$head", file.path) is .Some(module) &&
-       cross_module(index, file.path, module).is_some() {
+    if cross_relative_module(index, "self::$head", scope) is .Some(module) &&
+       cross_module(index, scope, module).is_some() {
         return .Some(.Local(scope))
     }
-    for symbol in file.symbols {
-        if symbol.name == head && symbol.mask & 4 != 0 { return .Some(.Local(scope)) }
-    }
+    if cross_declares_type(index, file, scope, head) { return .Some(.Local(scope)) }
     if binding is .Ambiguous { return .Some(.Shadowed(scope)) }
-    for parent in cross_enclosing(index, file) {
-        if cross_qualified_head(index, files, parent, head) is .Some(found) {
-            return .Some(found)
-        }
+    for parent in index.files[scope].parents {
+        if cross_qualified_head(index, files, parent, head) is .Some(found) { return .Some(found) }
     }
     .None
 }
 
-priv fn cross_attested(index: CrossIndex, files: [CrossFile], access: u64, name: str) -> bool {
+// A blocked name may still be looked up when its first segment is certain.
+priv fn cross_attested(index: CrossIndex, files: [Shared<StoredFile>], access: u64, name: str) -> bool {
     let end = std.bytes.find(name, 0, name.len(), "::")
     if end == name.len() { return false }
-    let .Some(head) = cross_qualified_head(index, files, access, name[0..end]) else { return false }
+    let .Some(head) = cross_qualified_head(index, files, access, name[0..end].clone()) else { return false }
     if head is .Imported(scope, row) {
-        let specifier = files[scope].imports[row].specifier
-        let first = specifier[0..std.bytes.find(specifier, 0, specifier.len(), "::")]
+        let specifier = Shared.with(files[scope], { file => stored_word(file, file.imports[row].specifier) })
+        let first = specifier[0..std.bytes.find(specifier, 0, specifier.len(), "::")].clone()
         return cross_relative_head(first) || cross_crate(index, first).is_some()
     }
     !(head is .Shadowed(_))
 }
 
-priv fn cross_walk_segments(index: CrossIndex, files: [CrossFile], access: u64, origin: u64,
+priv fn cross_walk_segments(index: CrossIndex, files: [Shared<StoredFile>], access: u64, origin: u64,
                             path: [str], public_target: bool) -> Vec<Vec<CrossHop>> {
     let chains = Vec.new<Vec<CrossHop>>()
     let module = ""
     for k in 0..path.len() {
-        if cross_module(index, files[origin].path, module) is .Some(scope) {
+        if cross_module(index, origin, module) is .Some(scope) {
             let member = ""
             for i in (k + 1)..path.len() {
                 member.push("::")
@@ -87,7 +83,7 @@ priv fn cross_walk_segments(index: CrossIndex, files: [CrossFile], access: u64, 
     chains
 }
 
-priv fn cross_walk_relative(index: CrossIndex, files: [CrossFile], access: u64,
+priv fn cross_walk_relative(index: CrossIndex, files: [Shared<StoredFile>], access: u64,
                             scope: u64, segments: [str]) -> Vec<Vec<CrossHop>> {
     let prefix = ""
     let count = 0u64
@@ -97,16 +93,24 @@ priv fn cross_walk_relative(index: CrossIndex, files: [CrossFile], access: u64,
         count += 1
     }
     if count == 0 { prefix = "self" }
-    let .Some(module) = cross_relative_module(index, prefix, files[scope].path) else { return [] }
+    let .Some(module) = cross_relative_module(index, prefix, scope) else { return [] }
     let path = Vec.new<str>()
     for part in module.split("/") {
-        if !part.is_empty() { cross_push_segment(mut path, part) }
+        if !part.is_empty() { path.push(part.clone()) }
     }
-    for i in count..segments.len() { cross_push_segment(mut path, segments[i]) }
+    for i in count..segments.len() { path.push(segments[i].clone()) }
     cross_walk_segments(index, files, access, access, path, false)
 }
 
-priv fn cross_walk(index: CrossIndex, files: [CrossFile], access: u64, name: str) -> Vec<Vec<CrossHop>> {
+// The path of an import with the name it binds, or nothing without a name.
+priv fn cross_import_segments(file: StoredFile, row: StoredImport) -> Vec<str> {
+    let .Some(imported) = row.imported else { return [] }
+    let segments = stored_word(file, row.specifier).split("::")
+    segments.push(stored_word(file, imported))
+    segments
+}
+
+priv fn cross_walk(index: CrossIndex, files: [Shared<StoredFile>], access: u64, name: str) -> Vec<Vec<CrossHop>> {
     let segments = name.split("::")
     if segments.len() < 2 { return [] }
     for segment in segments {
@@ -118,11 +122,9 @@ priv fn cross_walk(index: CrossIndex, files: [CrossFile], access: u64, name: str
         .Local(scope) | .Shadowed(scope) => cross_walk_relative(index, files, access, scope, segments),
         .Workspace(root) => cross_walk_segments(index, files, access, root, segments[1..segments.len()], true),
         .Imported(scope, ordinal) => {
-            let row = files[scope].imports[ordinal]
-            let .Some(imported) = row.imported else { return [] }
-            let expanded = row.specifier.split("::")
-            cross_push_segment(mut expanded, imported)
-            for i in 1..segments.len() { cross_push_segment(mut expanded, segments[i]) }
+            let expanded = Shared.with(files[scope], { file => cross_import_segments(file, file.imports[ordinal]) })
+            if expanded.is_empty() { return [] }
+            for i in 1..segments.len() { expanded.push(segments[i].clone()) }
             if cross_relative_head(expanded[0]) {
                 return cross_walk_relative(index, files, access, scope, expanded)
             }
@@ -132,7 +134,7 @@ priv fn cross_walk(index: CrossIndex, files: [CrossFile], access: u64, name: str
     }
 }
 
-priv fn cross_walk_matches(index: CrossIndex, files: [CrossFile], chains: [Vec<CrossHop>],
+priv fn cross_walk_matches(index: CrossIndex, files: [Shared<StoredFile>], chains: [Vec<CrossHop>],
                            target: CrossTarget) -> bool {
     for chain in chains {
         if cross_chain_matches(index, files, chain, target) { return true }

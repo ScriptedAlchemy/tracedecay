@@ -1,0 +1,195 @@
+namespace engine
+
+// What the Cargo manifests and entry points of a project say about its source
+// roots. A binary directory that two entries claim is no root.
+priv struct CrossLayout {
+    packages: Map<str, str>
+    entries: Vec<str>
+    mains: Set<str>
+    binaries: Map<str, bool>
+}
+
+priv fn cross_src(path: str) -> Option<str> {
+    if path.starts_with("src/") { return .Some("src") }
+    let marker = std.text.rfind(path, "/src/") catch { std.NotFound { .. } => return .None, }
+    .Some(path[0..marker + 4].clone())
+}
+
+priv fn cross_source_root(layout: CrossLayout, path: str) -> Option<str> {
+    let conventional = cross_src(path)
+    if conventional.is_some() || layout.binaries.is_empty() { return conventional }
+    let dir = module_parent(path)
+    while !dir.is_empty() {
+        if layout.binaries.lookup_str(dir) is .Some(unique) { return if unique { .Some(move dir) } else { .None } }
+        dir = module_parent(dir)
+    }
+    .None
+}
+
+priv fn cross_crate_name(layout: CrossLayout, root: str) -> Option<str> {
+    let dir = module_parent(root)
+    if layout.packages.lookup_str(dir) is .Some(name) { return .Some(name.replace("-", "_")) }
+    if dir.is_empty() { return .None }
+    let name = std.path.file_name(dir) catch { std.NotFound { .. } => return .None, }
+    .Some(name.replace("-", "_"))
+}
+
+// module_join clamps excess parent components. Project paths must reject them.
+priv fn cross_project_path(source: str, specifier: str) -> Option<str> {
+    if source.is_empty() || source.starts_with("/") || specifier.starts_with("/") { return .None }
+    if specifier.starts_with("\\") { return .None }
+    if specifier.len() >= 2 && specifier.byte(1) == ':' {
+        let drive = specifier.byte(0)
+        if (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z') { return .None }
+    }
+    let dir = module_parent(source)
+    if specifier.contains("..") {
+        let depth = if dir.is_empty() { 0u64 } else { dir.split("/").len() }
+        for part in specifier.split("/") {
+            if part.is_empty() || part == "." { continue }
+            if part == ".." {
+                if depth == 0 { return .None }
+                depth -= 1
+            } else {
+                depth += 1
+            }
+        }
+    }
+    .Some(module_join(dir, specifier))
+}
+
+// Whether the row is the pair `key` of the table that `path` ends with.
+priv fn cross_pair_is(file: StoredFile, row: StoredSymbol, key: str, path: str) -> bool {
+    stored_is(file, .Some(row.name), key) && std.bytes.ends_with(fact_bytes(file.text, row.qualified), path)
+}
+
+priv fn cross_pair_value(file: StoredFile, row: StoredSymbol, key: str) -> Option<str> {
+    let .Some(line) = row.signature else { return .None }
+    toml_string(stored_word(file, line), key)
+}
+
+// The first package name decides, even when its value is no string.
+priv fn cross_manifest(mut layout: CrossLayout, file: StoredFile, path: str) {
+    let named = false
+    for row in file.symbols {
+        if !named && cross_pair_is(file, row, "name", "::package::name") {
+            named = true
+            if cross_pair_value(file, row, "name") is .Some(name) {
+                layout.packages.insert(module_parent(path), move name)
+            }
+        }
+        if !cross_pair_is(file, row, "path", "::bin::path") { continue }
+        let .Some(target) = cross_pair_value(file, row, "path") else { continue }
+        let .Some(entry) = cross_project_path(path, target) else { continue }
+        if entry.ends_with("/main.rs") && cross_src(entry).is_none() { layout.entries.push(move entry) }
+    }
+}
+
+priv fn cross_layout(index: CrossIndex, files: [Shared<StoredFile>], admit: u64 -> bool) -> Option<CrossLayout> {
+    let layout = CrossLayout { packages: Map.new(), entries: Vec.new(), mains: Set.new(), binaries: Map.new() }
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        let path = stored_path(files, i)
+        if path == "Cargo.toml" || path.ends_with("/Cargo.toml") {
+            Shared.with(files[i], { file => cross_manifest(mut layout, file, path) })
+        } else if index.files[i].language == CROSS_RUST && path.ends_with("/main.rs") {
+            layout.mains.insert(move path)
+        }
+    }
+    for entry in layout.entries {
+        if !layout.mains.contains(entry) { continue }
+        let dir = module_parent(entry)
+        let unique = !layout.binaries.contains(dir)
+        layout.binaries.insert(move dir, unique)
+    }
+    .Some(move layout)
+}
+
+priv fn cross_file_module(relative: str) -> Option<str> {
+    if relative == "lib.rs" || relative == "main.rs" { return .Some("") }
+    if relative.ends_with("/mod.rs") { return .Some(relative[0..relative.len() - 7].clone()) }
+    if relative.ends_with(".rs") { return .Some(relative[0..relative.len() - 3].clone()) }
+    .None
+}
+
+priv fn cross_roots(mut index: CrossIndex, files: [Shared<StoredFile>], admit: u64 -> bool) -> bool {
+    let .Some(layout) = cross_layout(index, files, admit) else { return false }
+    let roots = Map.new<str, u64>()
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return false }
+        if index.files[i].language != CROSS_RUST { continue }
+        let path = stored_path(files, i)
+        let .Some(dir) = cross_source_root(layout, path) else { continue }
+        let relative: view str = path[dir.len() + 1..path.len()]
+        let root = occurrence_rank(mut roots, dir)
+        let module = cross_file_module(relative.to_owned())
+        index.files[i].root = .Some(root)
+        index.files[i].binary = relative.starts_with("bin/")
+        index.files[i].module = module.clone()
+        if module is .Some(name) && !name.is_empty() { index.files[i].prefix = "${name.replace("/", "::")}::" }
+        if relative == "lib.rs" {
+            if layout.binaries.contains(dir) { continue }
+            if cross_crate_name(layout, dir) is .Some(name) { cross_insert_unique(mut index.crates, move name, i) }
+        }
+        if module is .Some(name) {
+            cross_insert_unique(mut index.modules, CrossModuleKey { root, module: name.clone() }, i)
+        }
+    }
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return false }
+        if index.files[i].root.is_none() { continue }
+        let parents = Shared.with(files[i], { file => cross_parents(index, file, i) })
+        index.files[i].parents = move parents
+    }
+    true
+}
+
+priv fn cross_module(index: CrossIndex, file: u64, module: str) -> Option<u64> {
+    let .Some(root) = index.files[file].root else { return .None }
+    index.modules.lookup(CrossModuleKey { root, module: module.clone() }) ?? .None
+}
+
+priv fn cross_crate(index: CrossIndex, name: str) -> Option<u64> {
+    index.crates.lookup_str(name) ?? .None
+}
+
+// The module that `specifier` names in a Rust file, as a path with slashes.
+priv fn cross_relative_module(index: CrossIndex, specifier: str, file: u64) -> Option<str> {
+    if specifier == "crate" { return .Some("") }
+    if specifier.starts_with("crate::") { return .Some(specifier[7..specifier.len()].clone().replace("::", "/")) }
+    let parts = specifier.split("::")
+    if parts[0] != "self" && parts[0] != "super" { return .None }
+    let .Some(source) = index.files[file].module else { return .None }
+    let segments = source.split("/").filter { part => !part.is_empty() }
+    let ascend = parts[0] == "super"
+    for i in 0..parts.len() {
+        if i == 0 && !ascend { continue }
+        let part = parts[i]
+        if part == "super" && ascend {
+            let _ = segments.pop() catch { std.NotFound { .. } => return .None, }
+        } else if part == "self" || part == "super" {
+            return .None
+        } else if !part.is_empty() {
+            ascend = false
+            segments.push(part.clone())
+        }
+    }
+    .Some(std.text.join(segments, "/"))
+}
+
+priv fn cross_import_path(index: CrossIndex, specifier: str, imported: str, file: u64) -> Option<str> {
+    let .Some(module) = cross_relative_module(index, specifier, file) else { return .None }
+    .Some(cross_scope_name(module, imported))
+}
+
+priv fn cross_parents(index: CrossIndex, file: StoredFile, id: u64) -> Vec<u64> {
+    let ids = Vec.new<u64>()
+    let .Some(own) = index.files[id].module else { return ids }
+    for row in file.imports {
+        if !row.glob { continue }
+        let .Some(module) = cross_relative_module(index, stored_word(file, row.specifier), id) else { continue }
+        if module == own || (!module.is_empty() && !own.starts_with("$module/")) { continue }
+        if cross_module(index, id, module) is .Some(parent) { ids.push(parent) }
+    }
+    ids
+}

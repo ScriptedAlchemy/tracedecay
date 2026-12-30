@@ -41,13 +41,13 @@ pub struct TSParseState {
 // Tree-sitter's callbacks read and charge it while a parse runs.
 @repr(C) @derive(Copy)
 pub struct ParseFeed {
-    text: u64
-    length: u64
-    fuel: u64
-    deadline: u64
-    admit: u64
-    context: u64
-    refused: bool
+    text: u64 = 0
+    length: u64 = 0
+    fuel: u64 = 0
+    deadline: u64 = std.u64.MAX
+    admit: u64 = 0
+    context: u64 = 0
+    refused: bool = false
 }
 
 // Tree-sitter passes both records by value.
@@ -104,7 +104,6 @@ priv const PARSE_NOT_INSTALLED: u32 = 4
 priv const PARSE_FAILED: u32 = 5
 priv const PARSE_TIMED_OUT: u32 = 6
 priv const PARSE_WORK_LIMIT: u32 = 7
-priv const PARSE_REPAIR_FAILED: u32 = 8
 priv const PARSE_DEPTH_FAILED: u32 = 9
 priv const PARSE_UNSUPPORTED: u32 = 11
 
@@ -125,7 +124,6 @@ priv fn refusal_text(label: str, refusal: ParseRefusal) -> str {
         PARSE_FAILED => return "Tree-sitter did not produce a syntax tree",
         PARSE_TIMED_OUT => return "Tree-sitter parsing was stopped",
         PARSE_WORK_LIMIT => return "parser work limit exceeded",
-        PARSE_REPAIR_FAILED => return "Blood syntax recovery failed (status $status, trap 0)",
         PARSE_DEPTH_FAILED => return "Blood syntax depth walk failed (status $status, trap 0)",
         PARSE_UNSUPPORTED => return "no bundled Tree-sitter grammar is available for language $label",
         _ => "invalid Blood parser status ($status)",
@@ -133,17 +131,15 @@ priv fn refusal_text(label: str, refusal: ParseRefusal) -> str {
     "Tree-sitter rejected the bundled grammar for $label: $detail"
 }
 
-@derive(Copy, Eq)
-priv enum ParseDecision { Accept, Exhausted, Refused, Failed }
-
-// A scanner may have seen synthetic EOF and returned a partial tree. Fuel
-// therefore outranks even a non-null result, and so does a refusal.
-priv fn decide_parse(tree: bool, exhausted: bool, refused: bool) -> ParseDecision
-ensures { d => (d == .Accept) == (tree && !exhausted && !refused) }
+// Why a parse that ran has no usable tree. A scanner may have seen synthetic
+// EOF and returned a partial tree. Fuel therefore outranks even a non-null
+// result, and so does a refusal.
+priv fn refuse_parse(tree: bool, exhausted: bool, refused: bool) -> Option<u32>
+ensures { status => status.is_none() == (tree && !exhausted && !refused) }
 {
-    if exhausted { return .Exhausted }
-    if refused { return .Refused }
-    if tree { .Accept } else { .Failed }
+    if exhausted { return .Some(PARSE_WORK_LIMIT) }
+    if refused { return .Some(PARSE_TIMED_OUT) }
+    if tree { .None } else { .Some(PARSE_FAILED) }
 }
 
 priv fn spend_fuel(mut feed: ParseFeed) -> bool {
@@ -250,12 +246,9 @@ needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost } fails { ParseRefusal
     let options = Options { payload: payload.raw(), progress: ParseCallbacks.progress().raw() }
     let tree = TreeSitter.parse(parser.handle, 0, move input, move options)
     feed = payload.read()
-    let decision = decide_parse(tree != 0, feed.fuel == 0, feed.refused)
-    if decision == .Accept { return SyntaxTree { address: tree } }
-    if tree != 0 { TreeSitter.discard(tree) }
-    match decision {
-        .Exhausted => fail ParseRefusal { status: PARSE_WORK_LIMIT },
-        .Refused => fail ParseRefusal { status: PARSE_TIMED_OUT },
-        _ => fail ParseRefusal { status: PARSE_FAILED },
+    let .Some(status) = refuse_parse(tree != 0, feed.fuel == 0, feed.refused) else {
+        return SyntaxTree { address: tree }
     }
+    if tree != 0 { TreeSitter.discard(tree) }
+    fail ParseRefusal { status }
 }
