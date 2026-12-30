@@ -6,6 +6,7 @@ cc_library(
     srcs = [
         "node_api.c",
         "node_api_internal.h",
+        "node_input.c",
         "ranking.c",
         "words.c",
         "words.h",
