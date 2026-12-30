@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
 import { DeadlineExceeded } from '../../src/core/deadline.ts';
 import { makeMcpSurface, serveMcpStdio } from '../../src/core/mcpSurface.ts';
 
@@ -121,6 +122,65 @@ test('lists four read-only tools and dispatches their distinct operations', { ti
   });
   assert.equal(mcp.seen.length, requests.length);
   assert.equal(mcp.frames.length, requests.length + 2);
+});
+
+test('tools/list publishes the path, recall, range and survey rules used by tool calls', async t => {
+  const decisions = 'tracedecay_decisions';
+  const history = 'tracedecay_history';
+  const mcp = session(t, await fixture(t), { history: Effect.succeed, decisions: Effect.succeed });
+  const recall = { operation: 'recall', query: '決定' };
+  const conversation = { provider: 'local', sessionId: 'review', operation: 'recall' };
+  mcp.send(initialize, initialized, request('catalog', 'tools/list'),
+    call(2, decisions, recall), call(3, decisions, recall),
+    call(4, decisions, { ...recall, query: '?!' }),
+    call(5, history, { ...conversation, query: '  ' }),
+    call(6, history, { ...conversation, query: '?!' }));
+  await mcp.end();
+  const { tools } = result(mcp.frames, 'catalog');
+  const object = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
+  function input(name: string, operation?: string) {
+    const schema = tools.find(tool => tool.name === name)?.inputSchema;
+    assert.ok(schema, name);
+    return object(operation ? schema.anyOf.find(row => row.properties.operation.enum.includes(operation)) : schema);
+  }
+  const property = (schema: unknown, key: string) => object(object(object(schema).properties)[key]);
+  const pattern = (schema: unknown) => new RegExp(Schema.decodeUnknownSync(Schema.String)(object(schema).pattern), 'u');
+  const affected = input(projectCode, 'affected');
+  for (const field of [
+    property(property(input(source), 'symbol'), 'filePath'), property(affected, 'filePath'),
+    property(input(fileImpact), 'path'), property(input(decisions, 'context'), 'path'), property(input(survey), 'locate'),
+  ]) {
+    const valid = pattern(field);
+    for (const path of ['.', 'src/..', 'src//a', 'src/.GiT/config', 'src\\a', '/src', 'src/', 'C:/src']) assert.doesNotMatch(path, valid);
+    assert.match('src/.github/日本語.ts', valid);
+  }
+  const range = object(property(affected, 'lineRanges').items);
+  assert.match(String(range.description), /start line must be less than or equal to the end line/);
+  const page = input(survey);
+  const cursor = pattern(property(page, 'continuation'));
+  assert.match('a'.repeat(64), cursor);
+  for (const invalid of ['', 'a', 'G'.repeat(64)]) assert.doesNotMatch(invalid, cursor);
+  assert.partialDeepStrictEqual(page, {
+    required: ['directory', 'offset', 'branches'],
+    allOf: [{
+      if: { required: ['continuation'] }, then: { properties: { offset: { minimum: 1 } } },
+      else: { properties: { offset: { const: 0 } } },
+      dependentSchemas: { locate: { properties: {
+        offset: { const: 0 }, branches: { const: false }, filesOnly: { const: false }, search: { const: '' },
+      } } },
+    }],
+  });
+  const decisionText = property(input(decisions, 'recall'), 'query');
+  const historyText = property(input(history, 'recall'), 'query');
+  for (const field of [decisionText, historyText]) {
+    assert.equal(field.minLength, 1);
+    assert.doesNotMatch('  ', pattern(field));
+    assert.match(recall.query, pattern(field));
+  }
+  assert.doesNotMatch('?!', pattern(decisionText));
+  assert.match('?!', pattern(historyText));
+  for (const id of [2, 3, 6]) assert.equal(result(mcp.frames, id).isError, false);
+  for (const id of [4, 5]) assert.equal(result(mcp.frames, id).structuredContent.reason, 'invalid-input');
 });
 
 test('each MCP history read checks checkout ownership with one Git process', async t => {

@@ -12,9 +12,10 @@ const surveyFields = Schema.Struct({
   filesOnly: Schema.optionalKey(Schema.Boolean),
   locate: Schema.optionalKey(codePath),
 });
-const locateMode = Schema.makeFilter<typeof surveyFields.Type>(({ locate, search, branches, filesOnly, offset }) =>
+const validLocate = ({ locate, search, branches, filesOnly, offset }: typeof surveyFields.Type) =>
   locate === undefined || (!search && !branches && !filesOnly && offset === 0) ||
-  'Locating a file requires an ordinary directory census with offset zero.');
+  'Locating a file requires an ordinary directory census with offset zero.';
+const locateMode = Schema.makeFilter(validLocate);
 export const surveyInput = surveyFields.check(locateMode);
 export const maxSurveyPage = 200;
 const pageLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxSurveyPage }));
@@ -24,9 +25,19 @@ export const standaloneSurveyInput = surveyFields.mapFields(fields => ({
     description: 'The most files and folders on this page. A page of long paths can hold fewer. A page of branches always has up to 12.',
   })),
   continuation: Schema.optionalKey(checkoutId.annotate({
-    description: 'Required with a positive offset. Copy offset and continuation from the previous page’s next field.',
+    description: 'Omit at offset zero. For later pages copy offset and continuation from the previous page’s next field.',
   })),
-})).check(locateMode);
+})).check(Schema.makeFilter(validLocate, {
+  // The reader checks the offset pair after decoding so a refusal can include the checkout and restart instructions.
+  toJsonSchema: () => ({
+    if: { required: ['continuation'] },
+    then: { properties: { offset: { type: 'integer', minimum: 1 } } },
+    else: { properties: { offset: { const: 0 } } },
+    dependentSchemas: { locate: { properties: {
+      offset: { const: 0 }, branches: { const: false }, filesOnly: { const: false }, search: { const: '' },
+    } } },
+  }),
+}));
 /** Why a checkout inside a project cannot be entered. */
 export const closedMember = Schema.Literals(['missing', 'outside', 'not-initialised', 'unproven', 'worktree', 'unreadable', 'limit', 'bare', 'not-listed']);
 /** The row of lanes where a neighbourhood is entered, and the innermost folder entered there. A `post` marks a street that no gate leads to. */
