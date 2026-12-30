@@ -10,8 +10,8 @@
 // Provided by code that Rust still owns.
 extern void td_drop_generation(uint64_t index, uint64_t lease);
 extern uint64_t td_telemetry(void);
-extern uint32_t td_available_processors(void);
 
+extern uint32_t td_available_processors(void);
 extern void td_memory_trim(void);
 
 enum { MAX_PATH_BYTES = 4096, MAX_NAME_BYTES = 1536, DIGEST_BYTES = 71 };
