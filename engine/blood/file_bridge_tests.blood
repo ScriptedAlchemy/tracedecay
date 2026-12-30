@@ -172,3 +172,17 @@ test "a file stays stored until its last generation releases it" {
     td_release_generation(stored[0])
     assert with_generation(stored[0], { generation => generation.symbols.len() }).is_none()
 }
+
+test "a broken rule and a stop answer without a handle" {
+    let answer = [0u64; 2]
+    let message = [0u8; 64]
+    let from = sample_file_source("src/lib.rs", "rust", sound_source())
+    let damaged = sound_facts()
+    damaged.imports[0].module = FactText { at: 0, len: 0 }
+    assert answer_file(move damaged, from, { => true }, mut answer, mut message) == INDEX_NOT_CANONICAL
+    assert std.bytes.eq(message[0..answer[0]], "import_empty_path_or_specifier")
+    assert answer_file(sound_facts(), from, { => false }, mut answer, mut message) == INDEX_STOPPED
+    assert answer_file(sound_facts(), from, { => true }, mut answer, mut message) == INDEX_STORED
+    assert answer[0] != 0 && answer[1] > 0
+    td_release_file(answer[0])
+}
