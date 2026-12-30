@@ -1,0 +1,193 @@
+namespace engine
+
+// The languages whose bodies are drawn from the syntax tree, and what each
+// grammar calls the parts that all of them have. JavaScript and TypeScript
+// bind names across files and have a reader of their own.
+@derive(Copy, Eq)
+priv enum FlowLanguage { Rust, Python, Go }
+
+priv fn flow_language(id: [u8]) -> Option<FlowLanguage> {
+    match std.text.from_utf8_lossy(id) {
+        "rust" => .Some(.Rust),
+        "python" => .Some(.Python),
+        "go" => .Some(.Go),
+        _ => .None,
+    }
+}
+
+// A block of its own can bind a name after an earlier use of the outer one.
+priv fn language_blocks(language: FlowLanguage) -> bool { language != .Python }
+
+// Nodes that only stand around a value.
+priv fn language_transparent(language: FlowLanguage, kind: str) -> bool {
+    match language {
+        .Rust => kind == "parenthesized_expression" || kind == "reference_expression",
+        .Python => kind == "parenthesized_expression",
+        .Go => kind == "parenthesized_expression" || kind == "expression_list" || kind == "literal_element",
+    }
+}
+
+priv fn language_arguments(language: FlowLanguage, kind: str) -> bool {
+    kind == if language == .Rust { "arguments" } else { "argument_list" }
+}
+
+priv fn language_names(language: FlowLanguage, kind: str) -> bool {
+    kind == "identifier" || (language == .Rust && kind == "self")
+}
+
+priv fn language_members(language: FlowLanguage, kind: str) -> bool {
+    match language {
+        .Rust => kind == "field_expression" || kind == "index_expression",
+        .Python => kind == "attribute" || kind == "subscript",
+        .Go => kind == "selector_expression" || kind == "index_expression",
+    }
+}
+
+// These live beside functions of the same name, and no bare call can mean them.
+priv fn language_uncallable(language: FlowLanguage, kind: str) -> bool {
+    language == .Rust && match kind {
+        "mod_item" | "type_item" | "trait_item" | "enum_item" | "union_item" => true,
+        _ => false,
+    }
+}
+
+priv fn language_targets(language: FlowLanguage, t: FlowSyntax, node: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    match language {
+        .Rust => flow_rs_pattern(t, .Some(node), mut names),
+        .Python => flow_py_targets(t, .Some(node), mut names),
+        .Go => flow_go_names(t, .Some(node), mut names),
+    }
+    names
+}
+
+priv fn language_room(language: FlowLanguage, t: FlowSyntax, node: u64) -> Option<RoomSpec> {
+    match language {
+        .Rust => flow_rs_room(t, node),
+        .Python => flow_py_room(t, node),
+        .Go => flow_go_room(t, node),
+    }
+}
+
+priv fn language_binds(language: FlowLanguage, t: FlowSyntax, node: u64) -> Vec<str> {
+    match language {
+        .Rust => flow_rs_binds(t, node),
+        .Python => flow_py_binds(t, node),
+        .Go => flow_go_binds(t, node),
+    }
+}
+
+priv fn language_unbinds(language: FlowLanguage, t: FlowSyntax, node: u64) -> Vec<str> {
+    if language != .Python { return [] }
+    match flow_kind(t, node) {
+        "global_statement" | "nonlocal_statement" => [flow_word(t, child) for child in flow_children(t, node)],
+        _ => [],
+    }
+}
+
+// Whether a declaration binds its name in the scope around its body.
+priv fn language_binds_outside(language: FlowLanguage, kind: str) -> bool {
+    match language {
+        .Rust => kind.ends_with("_item"),
+        .Python => kind == "function_definition" || kind == "class_definition",
+        .Go => kind == "function_declaration" || kind == "var_spec" || kind == "const_spec",
+    }
+}
+
+priv fn language_imports(language: FlowLanguage, t: FlowSyntax) -> Map<str, FlowImport> {
+    match language {
+        .Rust => flow_rs_imports(t),
+        .Python => flow_py_imports(t),
+        .Go => flow_go_imports(t),
+    }
+}
+
+// The module, or nothing for one inside the project.
+priv fn language_external(language: FlowLanguage, module: str) -> str {
+    let inside = match language {
+        .Rust => flow_rs_inside(module),
+        .Python => module.starts_with("."),
+        .Go => false,
+    }
+    if inside { "" } else { module.clone() }
+}
+
+priv fn language_joint(language: FlowLanguage) -> str { if language == .Rust { "::" } else { "." } }
+
+// The node that spells the last name of a callee.
+priv fn language_callee(language: FlowLanguage, t: FlowSyntax, callee: Option<u64>) -> Option<u64> {
+    let node = callee?
+    match language {
+        .Rust => {
+            let inner = if flow_kind(t, node) == "generic_function" { flow_child(t, node, "function")? } else { node }
+            .Some(either(flow_child(t, inner, "name"), flow_child(t, inner, "field")) ?? inner)
+        },
+        .Python => .Some(flow_child(t, node, "attribute") ?? node),
+        .Go => .Some(flow_child(t, node, "field") ?? node),
+    }
+}
+
+// The names of a callee that is only a path.
+priv fn language_path(language: FlowLanguage, t: FlowSyntax, callee: u64) -> Option<Vec<str>> {
+    match language {
+        .Rust => flow_rs_path(t, callee),
+        .Python => flow_py_path(t, callee),
+        .Go => flow_go_path(t, callee),
+    }
+}
+
+// Where a path starts that needs no import.
+priv fn language_root(language: FlowLanguage, path: [str]) -> Option<FlowImport> {
+    if language == .Rust { flow_rs_root(path) } else { .None }
+}
+
+priv fn language_holder(language: FlowLanguage, path: str) -> Option<FlowRole> {
+    match language {
+        .Rust => flow_rs_holder(path),
+        .Python => flow_py_holder(path),
+        .Go => flow_go_holder(path),
+    }
+}
+
+priv fn language_enter(f: FlowFile, mut d: FlowDraw, at: u64) -> Option<u64> fails { RoomLimit } {
+    match f.language {
+        .Rust => flow_rs_enter(f, mut d, at)?,
+        .Python => flow_py_enter(f, mut d, at)?,
+        .Go => flow_go_enter(f, mut d, at)?,
+    }
+}
+
+// Draws one node in the order of evaluation. A node that no rule names is an
+// explicit unknown, so a new grammar cannot drop code.
+priv fn language_step(f: FlowFile, mut d: FlowDraw, node: u64, kind: str, at: u64, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    match f.language {
+        .Rust => flow_rs_step(f, mut d, node, kind, at, context)?,
+        .Python => flow_py_step(f, mut d, node, kind, at, context)?,
+        .Go => flow_go_step(f, mut d, node, kind, at, context)?,
+    }
+}
+
+priv fn draw_boundary(f: FlowFile, mut d: FlowDraw, node: u64, kind: str, at: u64) -> Option<u64> fails { RoomLimit } {
+    draw_unknown(f, mut d, at, node, "'$kind' is an unresolved boundary.")?
+}
+
+priv fn language_limits(language: FlowLanguage) -> Vec<str> {
+    match language {
+        .Rust => [
+            "Method calls whose receiver type is unknown stay unresolved. Trait dispatch is not enumerated.",
+            "Drops at the end of a scope, panics inside called functions and cancellation of a pending await are not drawn.",
+            "Conditional compilation is not evaluated. Both sides of a cfg attribute are shown.",
+        ],
+        .Python => [
+            "Python binds names at run time. A call resolves only where the graph has a static edge; overrides and monkey patches are unknown.",
+            "Exceptions are drawn from calls inside try and with. Operators, attributes and imports can raise too.",
+            "A generator or coroutine body runs when it is resumed, not where it is called.",
+        ],
+        .Go => [
+            "Calls through interfaces, methods and function values stay unresolved unless the graph has a static edge.",
+            "Panics raised by called functions, run-time checks and recovery are not drawn.",
+            "Build constraints are not evaluated.",
+        ],
+    }
+}

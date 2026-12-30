@@ -339,4 +339,10 @@ const FIXTURES = resolve('tests/fixtures');
 /** Extracts `tests/fixtures/<name>`, as if it were at `path`. */
 const fixture = (name, path = name) => extract(path, readFileSync(join(FIXTURES, name), 'utf8'));
 
-module.exports = { FIXTURES, extract, fileId, fixture, languages, nodeId, padded, parsesOf, read, readsInPlace, syntax };
+/**
+ * The rooms of one file. `offer` says which declarations every call is linked to: `rooms` each with its name,
+ * `rooms-first` only the first of them, and `rooms-guess` that one without static proof.
+ */
+const drawn = (path, source, offer = 'rooms') => ask(offer, path, source);
+
+module.exports = { FIXTURES, drawn, extract, fileId, fixture, languages, nodeId, padded, parsesOf, read, readsInPlace, syntax };

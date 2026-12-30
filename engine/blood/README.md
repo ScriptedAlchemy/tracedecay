@@ -509,6 +509,19 @@ bitmap then names potential tests, which select no route.
   The [item graph](item_graph.blood) tracks declaration ordinals and scope.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.
 
+- [Rooms](flow_rooms.blood) show what each body of an opened file runs. The
+  [syntax rows](flow_syntax.blood) of the walk get a parent each, and the
+  parser's tree is gone before anything reads them. Each grammar states what its
+  nodes do in evaluation order: [Rust](flow_rust.blood),
+  [Python](flow_python.blood) and [Go](flow_go.blood). A node without a rule is
+  drawn as an explicit unknown. All of them draw through one
+  [graph](flow_graph.blood) of blocks, steps and exits. People keep notes under
+  the addresses of steps and bodies, so these are digests of the text and its
+  binding, never of a position. A body is drawn whole or not at all. The nesting
+  of a visit is counted, because a tree can be deeper than any stack.
+- [Places](native_places.blood) join those rooms with the declarations and call
+  edges of the index. An edge resolves a bare call only when the caller leaves
+  the name alone and the file binds it once.
 - [Inheritance](inheritance.blood) selects owners, base links and same-name
   candidates from sealed endpoint pairs. Structural flags share the class
   byte with the public traversal mask but never authorize a public edge.
@@ -739,6 +752,10 @@ has to fail for a wrong variant of itself. Its file says what the space is.
   after every two edits, for TypeScript, Rust, Go, Python, Java and Ruby.
 - **Resolution:** exports, imports, method sets, visibility and walks over all
   small projects of a given shape.
+- **Rooms:** every body of up to two levels of nesting in Python, Rust and Go is
+  drawn, and all its runs of up to six steps are compared with an interpreter of
+  the same program. Further models cover what a call may claim and the budget
+  that bodies share.
 - **Text:** byte positions, repairs, queries, budgets and the transfer of an
   answer to JavaScript.
 

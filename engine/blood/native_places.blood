@@ -1,0 +1,252 @@
+namespace engine
+
+// The rooms of one indexed file that is not a script: a sign for each
+// declaration that the index names and, in the file that a reader opened, what
+// every body runs.
+
+// What the index knows of one file. Rooms and sites share rows, and an edge is
+// a call between two of them.
+priv struct NativeFile {
+    path: str
+    digest: str
+    language: str
+    rooms: Vec<FlowRoom>
+    sites: Vec<NativeSite>
+    edges: Vec<NativeEdge>
+}
+
+// `placed` says that the call stands inside the declaration it belongs to.
+@derive(Copy)
+priv struct NativeEdge { source: u64, target: u64, authority: u32, start: u64, end: u64, placed: bool }
+
+// The engine names a Go method without its receiver and calls every package
+// variable static.
+priv fn go_place_kind(kind: str) -> str {
+    match kind {
+        "static" => "var",
+        "struct_method" => "method",
+        _ => kind.clone(),
+    }
+}
+
+priv fn skip_spaces(text: [u8], from: u64) -> u64 { token_trim_start(text, from, text.len()) }
+
+priv fn skip_name(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() && (text[at] >= 128 || ascii_word(text[at])) { at += 1 }
+    at
+}
+
+// The type of the receiver in the signature of a Go method.
+priv fn receiver_type(signature: [u8]) -> str {
+    if !std.bytes.starts_with(signature, "func") { return "" }
+    let at = skip_spaces(signature, 4)
+    if at == signature.len() || signature[at] != '(' { return "" }
+    let first = skip_spaces(signature, at + 1)
+    let end = skip_name(signature, first)
+    let rest = skip_spaces(signature, end)
+    if rest > end || end == first {
+        if rest < signature.len() && signature[rest] == '*' { rest = skip_spaces(signature, rest + 1) }
+        let last = skip_name(signature, rest)
+        if last > rest { return std.text.from_utf8_lossy(signature[rest..last]) }
+    }
+    std.text.from_utf8_lossy(signature[first..end])
+}
+
+// What a declaration is nested in, from the name that the index gives it.
+priv fn enclosing_name(path: str, qualified: str, name: str) -> str {
+    let prefix = "$path::"
+    let suffix = "::$name"
+    if !qualified.starts_with(prefix) || !qualified.ends_with(suffix) || qualified.len() < prefix.len() + suffix.len() { return "" }
+    qualified[prefix.len()..qualified.len() - suffix.len()].clone()
+}
+
+priv fn native_room(file: StoredFile, row: StoredSymbol, go: bool) -> FlowRoom {
+    let name = stored_word(file, row.name)
+    let spelled = stored_word(file, row.kind)
+    let kind = if go { go_place_kind(spelled) } else { move spelled }
+    let owner = enclosing_name(stored_word(file, file.path), stored_word(file, row.qualified), name)
+    if owner.is_empty() && go && kind == "method" && row.signature is .Some(signature) {
+        owner = receiver_type(fact_bytes(file.text, signature))
+    }
+    FlowRoom { id: stored_word(file, row.occurrence), name: move name, kind: move kind, owner: move owner,
+        line: row.start_line.to_u64() + 1, end_line: (row.start_line + row.line_span).to_u64() }
+}
+
+priv fn native_edges(view: SealedView, rows: Map<u32, u64>) -> Vec<NativeEdge> {
+    let edges: Vec<NativeEdge> = []
+    for edge in view.edges {
+        if edge.kind != RELATION_CALLS { continue }
+        let .Some(source) = rows.lookup(edge.from) else { continue }
+        let .Some(target) = rows.lookup(edge.to) else { continue }
+        edges.push(NativeEdge { source, target, authority: edge.authority, start: edge.start, end: edge.end,
+            placed: holds_site(view.anchors[edge.from.to_u64()], edge.start, edge.end) })
+    }
+    edges
+}
+
+priv fn native_file(view: SealedView, file: u64, calls: bool) -> NativeFile {
+    let record = view.records[file_record(view, file)]
+    let found = Shared.with(record, { held => NativeFile { path: stored_word(held, held.path), digest: stored_word(held, held.digest),
+        language: stored_word(held, held.language), rooms: [], sites: [], edges: [] } })
+    let rows = Map.new<u32, u64>()
+    let go = found.language == "go"
+    for id in 0..view.symbols.len() {
+        let anchor = view.anchors[id]
+        if anchor.file.to_u64() != file || !renderable(id, view.anchors) { continue }
+        let room = Shared.with(record, { held => native_room(held, held.symbols[view.symbols[id].row.to_u64()], go) })
+        rows.insert(id.to_u32(), found.rooms.len())
+        found.sites.push(NativeSite { name: room.name.clone(), id: room.id.clone(), start: anchor.start.to_u64(), end: anchor.end.to_u64() })
+        found.rooms.push(move room)
+    }
+    if calls { found.edges = native_edges(view, rows) }
+    found
+}
+
+// Any other evidence of a relation is a guess.
+priv fn static_authority(authority: u32) -> bool { authority >= 1 && authority <= 3 }
+
+// The edges by the span of the name that they call.
+priv fn native_calls(edges: [NativeEdge]) -> Map<u64, Vec<NativeCall>> {
+    let calls = Map.new<u64, Vec<NativeCall>>()
+    for i in 0..edges.len() {
+        calls.push_entry(span_key(edges[i].start, edges[i].end),
+            NativeCall { edge: i, target: edges[i].target, proven: static_authority(edges[i].authority) })
+    }
+    calls
+}
+
+// Whether a call site spells one name that a reader can be shown.
+priv fn called_name(text: [u8]) -> bool {
+    if text.is_empty() || !units_fit(text, NAME_UNITS) || std.text.is_ascii_digit(text[0]) { return false }
+    for byte in text { if byte < 128 && !ascii_word(byte) && byte != '$' { return false } }
+    true
+}
+
+// A relation of the file that no station shows. A line of zero is unknown.
+@derive(Copy, Eq, Hash)
+priv struct NativeLink { source: u64, target: u64, authority: u32, line: u64 }
+
+priv const NATIVE_LINKS: u64 = 200
+
+// The calls within the file whose site no station settles.
+priv fn native_links(edges: [NativeEdge], settled: Set<u64>, sites: [NativeSite], source: [u8], lines: [u32],
+                     mut limitations: Vec<str>) -> Vec<NativeLink> {
+    let links: Vec<NativeLink> = []
+    let seen = Set.new<NativeLink>()
+    for i in 0..edges.len() {
+        let edge = edges[i]
+        let from = sites[edge.source]
+        if !static_authority(edge.authority) || settled.contains(i) { continue }
+        if edge.start >= edge.end || edge.start < from.start || edge.end > from.end { continue }
+        let named = edge.placed && called_name(source[edge.start..edge.end])
+        let link = NativeLink { source: edge.source, target: edge.target, authority: edge.authority,
+            line: if named { flow_line(lines, edge.start) } else { 0 } }
+        if seen.contains(link) { continue }
+        if links.len() == NATIVE_LINKS {
+            limitations.push("Only the first 200 distinct same-file call links are shown.")
+            break
+        }
+        let _ = seen.insert(link)
+        links.push(link)
+    }
+    links
+}
+
+priv fn json_links(mut out: std.bytes.Bytes, links: [NativeLink], sites: [NativeSite]) {
+    if links.is_empty() { return }
+    json_key(mut out, "nativeCalls")
+    out.push_byte('[')
+    for link in links {
+        json_next(mut out)
+        out.push_byte('{')
+        json_field(mut out, "source", sites[link.source].id)
+        json_field(mut out, "target", sites[link.target].id)
+        json_field(mut out, "authority", authority_word(link.authority))
+        if link.line > 0 { json_count(mut out, "line", link.line) }
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+// Names in the order of their lines. An added body follows the declarations of the index.
+priv fn json_rooms(mut out: std.bytes.Bytes, mut rooms: Vec<FlowRoom>, source: [u8]) {
+    rooms.sort_by { a, b => if a.line != b.line { a.line.cmp(b.line) } else { a.end_line.cmp(b.end_line) } }
+    json_key(mut out, "definitions")
+    out.push_byte('[')
+    for room in rooms { json_room(mut out, room, source) }
+    out.push_byte(']')
+    json_key(mut out, "diagnostics")
+    out.push_str("[]")
+}
+
+priv fn native_limit(language: str) -> str {
+    "TraceDecay $language symbols only. Statements, control flow and export status are unavailable."
+}
+
+priv fn name_only(mut rooms: [FlowRoom], limitation: str) {
+    for i in 0..rooms.len() { rooms[i].limitations = [limitation.clone()] }
+}
+
+// The names of one file's declarations, for a search.
+priv fn json_named_file(move file: NativeFile) -> str {
+    let limitation = native_limit(file.language)
+    name_only(mut file.rooms, limitation)
+    let out = std.bytes.Bytes.new()
+    json_file(mut out, file.path, file.digest, "partial")
+    json_rooms(mut out, mut file.rooms, [])
+    json_texts(mut out, "limitations", [limitation])
+    out.push_byte('}')
+    std.text.from_utf8_lossy(out)
+}
+
+// Why a file's tree has no rows. A refused tree leaves the signs in place.
+priv fn unread_limit(state: str) -> str {
+    if state == "too-large" { "This file is too large to analyze. Its declarations are named without their operations." }
+    else { "This file could not be analyzed in time. Its declarations are named without their operations." }
+}
+
+// Draws every body of an opened file. The result says which edges some step
+// settles and what the reader should know.
+priv fn draw_native(mut file: NativeFile, grammar: FlowLanguage, source: SourceFile, lines: [u32], move read: SyntaxRead,
+                    late: () -> bool) -> (Set<u64>, Vec<str>) {
+    let t = flow_syntax(source.text.clone(), move read)
+    let imports = language_imports(grammar, t)
+    let f = FlowFile { language: grammar, syntax: move t, lines: lines.to_vec(), sites: file.sites.clone(),
+        calls: native_calls(file.edges), imports: move imports, rooms: std.mem.take(mut file.rooms), frames: [file_frame()],
+        opened: Map.new(), scopes: [FlowScope { binds: Map.new() }] }
+    find_rooms(mut f, file.path)
+    let drawn = draw_rooms(mut f, FLOW_BUDGET, late)
+    file.rooms = std.mem.take(mut f.rooms)
+    drawn
+}
+
+// One opened file. Without a tree, or one with no rows, it only names its declarations.
+priv fn json_opened_file(move file: NativeFile, source: SourceFile, move read: Option<SyntaxRead>, late: () -> bool) -> str {
+    let lines = line_starts(source.text)
+    let settled = Set.new<u64>()
+    let limitations: Vec<str> = [native_limit(file.language)]
+    let named = true
+    if flow_language(source.language) is .Some(grammar) && move read is .Some(syntax) {
+        limitations = [unread_limit(syntax.state)]
+        if syntax.state == "rows" {
+            let (shown, notes) = draw_native(mut file, grammar, source, lines, move syntax, late)
+            settled = move shown
+            limitations = move notes
+            named = false
+        }
+    }
+    if named { name_only(mut file.rooms, limitations[0].clone()) }
+    let links = native_links(file.edges, settled, file.sites, source.text, lines, mut limitations)
+    let out = std.bytes.Bytes.new()
+    json_file(mut out, file.path, file.digest, "partial")
+    json_rooms(mut out, mut file.rooms, source.text)
+    json_texts(mut out, "limitations", limitations)
+    json_links(mut out, links, file.sites)
+    out.push_byte('}')
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn file_frame() -> FlowFrame {
+    FlowFrame { node: 0, room: 0, spec: RoomSpec { kind: "file", body: 0 }, scope: 0, outer: 0, unbound: Set.new() }
+}

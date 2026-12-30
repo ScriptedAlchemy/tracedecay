@@ -205,14 +205,65 @@ priv fn languages_text() -> str {
     std.json.encode(rows)
 }
 
+priv fn printed_offset(lines: [u32], line: u32, column: u32) -> u64 { (lines[line.to_u64()] + column).to_u64() }
+
+// The file as if the index had linked every call to each declaration with its
+// name, or only to the first one. The index offers far less than that, so this
+// shows what a room refuses. A guess comes without static proof.
+priv fn offered_file(path: str, source: [u8], first: bool, guess: bool, job: u64) -> Result<NativeFile, str>
+needs { std.Unsafe, HostTree } {
+    let .Some(language) = language_for_path(path) else { return .Err("no parser takes $path") }
+    let read = read_document(language, language.dialect, path, source, job, 0) catch {
+        refusal => return .Err(refusal_text(language.id, refusal)),
+    }
+    let rows = read_syntax(language.id, source, job) catch { refusal => return .Err(refusal_text(language.id, refusal)) }
+    let .Some(grammar) = flow_language(language.id) else { return .Err("no rooms for $path") }
+    let lines = line_starts(source)
+    let file = NativeFile { path: path.clone(), digest: "", language: language.id.clone(), rooms: [], sites: [], edges: [] }
+    for i in read.facts.order {
+        let row = read.facts.declarations[i.to_u64()]
+        if !symbol_kind(row.kind) { continue }
+        let name = printed(read.facts, row.name)
+        file.rooms.push(FlowRoom { id: printed(read.facts, row.id), name: name.clone(), kind: fact_kind(row.kind), owner: "",
+            line: row.line.to_u64() + 1, end_line: row.end.to_u64() + 1 })
+        file.sites.push(NativeSite { id: printed(read.facts, row.id), name: move name,
+            start: printed_offset(lines, row.line, row.column), end: printed_offset(lines, row.end, row.end_column) })
+    }
+    let t = flow_syntax(source.to_vec(), move rows)
+    for node in 0..t.parents.len() {
+        if !flow_named(t, node) || !flow_kind(t, node).starts_with("call") { continue }
+        let .Some(name) = language_callee(grammar, t, flow_child(t, node, "function")) else { continue }
+        for target in 0..file.sites.len() {
+            if file.sites[target].name != flow_word(t, name) { continue }
+            file.edges.push(NativeEdge { source: 0, target, authority: if guess { 5 } else { 1 }, start: flow_start(t, name),
+                end: flow_end(t, name), placed: false })
+            if first { break }
+        }
+    }
+    .Ok(move file)
+}
+
+priv fn rooms_text(path: str, source: [u8], first: bool, guess: bool, job: u64) -> str needs { std.Unsafe, HostTree } {
+    match move offered_file(path, source, first, guess, job) {
+        .Err(reason) => refused_text(reason),
+        .Ok(file) => {
+            let held = SourceFile { path: std.bytes.of_str(path), text: source.to_vec(), digest: [], occurrence: [],
+                language: std.bytes.of_str(file.language), statements: [] }
+            let read = read_syntax(file.language, source, job) catch { refusal => return refused_text(refusal_text(file.language, refusal)) }
+            json_opened_file(move file, held, .Some(move read), { => false })
+        },
+    }
+}
+
 extern service ExtractionHost {
     @indirect priv fn emit(callback: u64, context: u64, json: [u8]);
 }
 
 // Hands one answer to `emit` as JSON. `name` is the path of the source, or its
 // language for `syntax`. `declarations` leaves out the calls of TypeScript, and
-// `languages` lists the registry and reads nothing. `job` is a control cell that
-// can stop the parse, or zero.
+// `languages` lists the registry and reads nothing. `rooms` draws the bodies of
+// the file, see `offered_file`. `job` is a control cell that can stop the parse,
+// or zero.
 @export("td_extraction")
 pub fn td_extraction(mode: [u8], name: [u8], source: [u8], job: u64, emit: u64, context: u64) -> bool {
     let word = std.text.from_utf8_slice(mode) catch { std.Malformed { .. } => return false }
@@ -222,6 +273,9 @@ pub fn td_extraction(mode: [u8], name: [u8], source: [u8], job: u64, emit: u64, 
             let json = match word {
                 "syntax" => syntax_text(text, source, job),
                 "languages" => languages_text(),
+                "rooms" => rooms_text(text, source, false, false, job),
+                "rooms-first" => rooms_text(text, source, true, false, job),
+                "rooms-guess" => rooms_text(text, source, true, true, job),
                 _ => extraction_text(text, source, word == "declarations", job),
             }
             ExtractionHost.emit(emit, context, json)

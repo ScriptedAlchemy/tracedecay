@@ -1586,12 +1586,10 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const suffixes = new Set(catalog().languages.flatMap(row => row.extensions));
     if (!suffixes.has(placeSuffix(file.path))) return null;
     return yield* engines.temporary(root, native => Effect.gen(function* () {
-      const { path } = file;
       yield* native(engine => engine.index([
-        { path, source: file.source.toString('utf8'), pathRank: 0 }], head ?? undefined));
-      const facts = yield* native(engine => engine.facts(false));
-      const view = sourceEvidence(facts.files, { files: [file] }).get(path);
-      return view ? nativePlaces(file, view, facts.symbols).definitions : null;
+        { path: file.path, source: file.source.toString('utf8'), pathRank: 0 }], head ?? undefined));
+      const [named] = yield* native(engine => engine.places());
+      return named ? JSON.parse(named).definitions : null;
     }));
   });
 
@@ -1942,87 +1940,6 @@ const placeDirty = Effect.fn('TraceDecay.placeDirty')(function* (root, head, fil
     .update(`blob ${file.size}\0`).update(file.source).digest('hex'));
 });
 
-// The engine names a Go method without its receiver and calls every package variable static.
-const goReceiver = /^func\s*\(\s*(?:[\p{L}\p{N}_]+\s+)?\*?\s*([\p{L}\p{N}_]+)/u;
-const goKinds = { static: 'var', struct_method: 'method' };
-
-function nativePlaces(file, view, symbols, relations, interiors) {
-  const limitation = `TraceDecay ${view.language} symbols only. Statements, control flow and export status are unavailable.`;
-  const definitions = [], limitations = [limitation];
-  const admitted = new Map();
-  const ids = new Set(), duplicates = new Set();
-  for (const row of symbols) {
-    if (ids.has(row.id)) duplicates.add(row.id);
-    ids.add(row.id);
-  }
-  if (duplicates.size) limitations.push('Ambiguous declaration identities and their calls are omitted.');
-  for (const row of symbols) {
-    if (duplicates.has(row.id) || row.path !== file.path || !Number.isSafeInteger(row.startByte) ||
-        !Number.isSafeInteger(row.endByte) || row.startByte < 0 || row.endByte > file.size) continue;
-    const node = displaySymbol(row, view);
-    if (!node) continue;
-    const { id, name, qualifiedName, startLine, endLine } = row;
-    const go = view.language === 'go', kind = go ? goKinds[row.kind] ?? row.kind : row.kind;
-    const prefix = file.path + '::', suffix = '::' + name;
-    const enclosing = qualifiedName.startsWith(prefix) && qualifiedName.endsWith(suffix)
-      ? qualifiedName.slice(prefix.length, -suffix.length) : '';
-    const owner = enclosing || (go && kind === 'method' && goReceiver.exec(row.signature)?.[1]) || '';
-    definitions.push({ id, name, kind, owner, line: startLine, endLine, exported: false,
-      blocks: [], limitations: interiors ? [] : [limitation] });
-    admitted.set(id, { row, node });
-  }
-  let edges = relations ?? [];
-  if (interiors) {
-    const { added, settled, limitations: gaps } = interiors({ path: file.path, source: file.source, relations: edges
-      .filter(edge => admitted.has(edge.source) && admitted.has(edge.target)),
-    declarations: definitions.map(definition => ({ definition, row: admitted.get(definition.id).row })) });
-    limitations.splice(0, 1, ...gaps);
-    definitions.push(...added);
-    // A drawn call carries its own target, and a refused link has none. List only what no station settles.
-    edges = edges.filter(edge => !settled.has(edge));
-  }
-  definitions.sort((a, b) => a.line - b.line || a.endLine - b.endLine);
-  // These are native relationships within this one verified file. Preserve
-  // them without fabricating statement order or using a separate map sample.
-  const links = new Map();
-  for (const edge of edges) {
-    const { source, target, authority, startByte, endByte } = edge;
-    const from = admitted.get(source);
-    if (edge.kind !== 'calls' || !staticAuthorities.has(authority) || !from || !admitted.has(target) ||
-        !Number.isSafeInteger(startByte) || !Number.isSafeInteger(endByte) || startByte >= endByte ||
-        startByte < from.row.startByte || endByte > from.row.endByte) continue;
-    const site = referenceSite(edge, from.row, view, from.node);
-    const line = site && view.callName(edge) ? site.line : undefined;
-    const key = JSON.stringify([source, target, authority, line]);
-    if (links.has(key)) continue;
-    if (links.size >= 200) {
-      limitations.push('Only the first 200 distinct same-file call links are shown.');
-      break;
-    }
-    links.set(key, { source, target, authority, ...(line && { line }) });
-  }
-  return { path: file.path, digest: file.sha, status: 'partial', definitions, diagnostics: [], limitations,
-    ...(links.size && { nativeCalls: [...links.values()] }) };
-}
-
-// The engine's own tree supplies statement order. Its digest must name the
-// bytes the spans are read from, and a refused tree leaves the signs in place.
-const readInteriors = Effect.fn('TraceDecay.readInteriors')(function* (runNative, file, view) {
-  const { interiorLanguages, syntaxInteriors } = yield* Effect.tryPromise(() =>
-    import('../../dashboard/scripts/bramblewick-index/syntaxFlow.mjs'));
-  if (!interiorLanguages.includes(view.language)) return;
-  const syntax = yield* runNative(engine => engine.syntax(file.path));
-  if (syntax.state !== 'rows') return ({ declarations }) => {
-    const limitations = [syntax.state === 'too-large' ?
-      'This file is too large to analyze. Its declarations are named without their operations.' :
-      'This file could not be analyzed in time. Its declarations are named without their operations.'];
-    for (const { definition } of declarations) definition.limitations = limitations;
-    return { added: [], settled: new Set(), limitations };
-  };
-  if (syntax.digest !== 'sha256:' + file.sha) return;
-  return input => syntaxInteriors({ ...input, syntax, language: view.language });
-});
-
 const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, snapshot, runNative, { revision, scripts, suffixes }, request) {
   const { files, head } = snapshot;
   const inputs = rankedSources(files).filter(file => suffixes.has(placeSuffix(file.path)) &&
@@ -2035,24 +1952,15 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
   } else if (inputs.length) {
     const { coverage } = yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
       ({ path, source: source.toString('utf8'), pathRank })), head));
-    const facts = yield* runNative(engine => engine.facts(false));
-    const indexed = sourceEvidence(facts.files, snapshot);
-    const unread = new Map(factsCoverage(coverage, facts).notRead?.map(({ path, reason }) => [path, reason]));
-    const symbols = Map.groupBy(facts.symbols, row => row.path);
+    const unread = new Map(coverage.notRead?.map(({ path, reason }) => [path, reason]));
+    const script = file => scripts.has(placeSuffix(file.path));
+    const described = inputs.every(script) ? [] : yield* runNative(engine => engine.places(request.search ? undefined : request.path));
+    const places = new Map(described.map(text => JSON.parse(text)).map(file => [file.path, file]));
     for (const file of inputs) {
-      const view = indexed.get(file.path);
-      if (unread.has(file.path)) {
-        native.push({ path: file.path, digest: file.sha, read: false, status: 'failed', definitions: [], diagnostics: [],
-          limitations: [unread.get(file.path)] });
-        continue;
-      }
-      if (!view) continue;
-      if (scripts.has(placeSuffix(file.path))) entries.push({ path: file.path, text: file.source.toString('utf8') });
-      else {
-        const opened = !request.search && file.path === request.path;
-        native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations,
-          opened ? yield* readInteriors(runNative, file, view) : undefined));
-      }
+      if (unread.has(file.path)) native.push({ path: file.path, digest: file.sha, read: false, status: 'failed', definitions: [], diagnostics: [],
+        limitations: [unread.get(file.path)] });
+      else if (script(file)) entries.push({ path: file.path, text: file.source.toString('utf8') });
+      else if (places.has(file.path)) native.push(places.get(file.path));
     }
   }
   if (entries.length + native.length < files.length || snapshot.failed) {

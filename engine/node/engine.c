@@ -240,6 +240,11 @@ static bool read_syntax(Job *job) {
   return ruled_text(&job->call, job->arguments[0], LOGICAL_PATH, &job->request.source.path) && begin(job);
 }
 
+static bool read_places(Job *job) {
+  napi_value path = td_given(&job->call, job->arguments[0]);
+  return (!path || ruled_text(&job->call, path, LOGICAL_PATH, &job->request.source.path)) && begin(job);
+}
+
 static bool read_query(Job *job) {
   napi_value *arguments = job->arguments;
   return td_number(&job->call, arguments[1], NULL, &job->request.limit) &&
@@ -394,6 +399,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
                       index = {"index", read_index, td_job_index, INDEX},
                       index_retained = {"indexRetained", read_index_retained, td_job_index, INDEX},
                       outline = {"outline", read_outline, td_job_outline, DISCOVER},
+                      places = {"places", read_places, td_job_places, READ},
                       reached = {"reached", read_query, td_job_reached, READ},
                       select = {"selectProjectCodeV1", read_query, td_job_select, READ},
                       syntax = {"syntax", read_syntax, td_job_syntax, READ};
@@ -403,7 +409,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
   napi_property_descriptor methods[] = {
       JOB(account), PROPERTY("beginSample", sample, 1), PROPERTY("cancel", interrupt, CANCEL),
       PROPERTY("close", interrupt, CLOSE), JOB(names), PROPERTY("endSample", sample, 0),
-      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(outline), JOB(reached), JOB(select), JOB(syntax),
+      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(outline), JOB(places), JOB(reached), JOB(select), JOB(syntax),
   };
 #undef JOB
 #undef PROPERTY
