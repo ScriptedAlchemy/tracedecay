@@ -1,17 +1,7 @@
-//! Parser selection and the per-file fact budget.
+//! What a parse says about its file, and the small reads that need a parser
+//! but no index.
 
-mod budget;
-
-use budget::{fit_file_budget, parse_outcome};
-
-use tracedecay_code_extraction::{ExtractionArtifactV1, Language};
-use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1, LanguageId};
-use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
-
-use super::{
-    languages::canonical_language_id,
-    production::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint},
-};
+use tracedecay_code_extraction::{LanguageRegistry, canonical_language_id};
 
 /// Parse outcome; bounded traversal or extraction caps propagate as partial.
 /// Extraction never invents successful structure.
@@ -22,46 +12,8 @@ pub enum ParseOutcomeV1 {
     NotRead { reason: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ExtractionFailureV1 {
-    GrammarUnavailable { language: LanguageId },
-    ParseFailed { detail: String },
-    IncompatibleDescriptor { detail: String },
-}
-
-/// The parser rows of one file, within its fact budget.
-#[derive(Debug)]
-pub struct ExtractedCodeFileV1 {
-    pub(crate) artifact: ExtractionArtifactV1,
-    pub(crate) parse_outcome: ParseOutcomeV1,
-    /// How much of the source the parser read.
-    pub(crate) parsed_len: usize,
-}
-
 /// The largest source that is parsed whole. Blood cuts a longer one.
 pub const MAX_EXTRACTION_SOURCE_BYTES: usize = 1024 * 1024;
-
-unsafe extern "C" {
-    fn td_source_prefix(source: *const u8, len: usize) -> usize;
-    fn blood_last_trap_code() -> i32;
-}
-
-/// The part of `source` that is parsed.
-pub(crate) fn source_prefix(source: &str) -> Result<&str, CodeIndexProductionErrorV1> {
-    // SAFETY: Blood borrows the source for this call.
-    let (end, trap) = unsafe {
-        let end = td_source_prefix(source.as_ptr(), source.len());
-        (end, blood_last_trap_code())
-    };
-    source.get(..end).filter(|_| trap == 0).ok_or_else(|| {
-        CodeIndexProductionErrorV1::Contract(format!("invalid source prefix {end} (trap {trap})"))
-    })
-}
-
-/// Parser registry shared by declaration discovery and indexed extraction.
-pub struct TreeSitterExtractor {
-    parsers: tracedecay_code_extraction::LanguageRegistry,
-}
 
 /// Hints for choosing which files to seal. They carry no occurrence IDs,
 /// source positions or relation evidence.
@@ -78,100 +30,23 @@ pub fn is_declaration_kind(kind: &str) -> bool {
     )
 }
 
-impl TreeSitterExtractor {
-    /// Create the adapter over a freshly built extraction registry.
-    pub fn new() -> Self {
-        Self {
-            parsers: tracedecay_code_extraction::LanguageRegistry::new(),
-        }
-    }
-
-    /// Use the same language dispatch and declaration kinds as symbol lookup.
-    /// Names can prioritize a file, but only a sealed selection can cite it.
-    pub(crate) fn declaration_names(&self, path: &str, source: &str) -> Option<DeclarationNames> {
-        let parser = self.parsers.extractor_for_file(path)?;
-        let result = parser.extract_declarations(path, source).result;
-        let mut names = result
-            .nodes
-            .into_iter()
-            .filter(|node| is_declaration_kind(node.kind.as_str()) && !node.name.is_empty())
-            .map(|node| node.name)
-            .collect::<Vec<_>>();
-        names.sort_unstable();
-        names.dedup();
-        Some(DeclarationNames {
-            language: canonical_language_id(parser.language_name()),
-            names,
-            partial: !result.errors.is_empty(),
-        })
-    }
-
-    /// Resolve the parser for one file, falling back to the descriptor's
-    /// declared extensions when the logical path carries no (recognized)
-    /// extension.
-    pub(crate) fn resolve_parser(
-        &self,
-        file: &CodeSnapshotFileV1,
-        descriptor: &LanguageDescriptorV1,
-    ) -> Result<&Language, ExtractionFailureV1> {
-        if let Some(declared) = &file.language
-            && declared != &descriptor.language
-        {
-            return Err(ExtractionFailureV1::IncompatibleDescriptor {
-                detail: format!(
-                    "file declares language {} but descriptor is {}",
-                    declared, descriptor.language
-                ),
-            });
-        }
-        let parser = self
-            .parsers
-            .extractor_for_file(&file.logical_path)
-            .or_else(|| {
-                descriptor.extensions.iter().find_map(|extension| {
-                    self.parsers
-                        .extractor_for_file(&format!("probe.{extension}"))
-                })
-            })
-            .ok_or_else(|| ExtractionFailureV1::GrammarUnavailable {
-                language: descriptor.language.clone(),
-            })?;
-        if canonical_language_id(parser.language_name()) != descriptor.language.as_str() {
-            return Err(ExtractionFailureV1::IncompatibleDescriptor {
-                detail: format!(
-                    "descriptor {} resolved to a {} parser",
-                    descriptor.language,
-                    parser.language_name()
-                ),
-            });
-        }
-        Ok(parser)
-    }
-}
-
-impl Default for TreeSitterExtractor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Cut the parser's rows to the file budget and state what they cover.
-pub(crate) fn fit_extraction(
-    mut artifact: ExtractionArtifactV1,
-    parsed_len: usize,
-    source_len: usize,
-    operation: &ResidentMemoryOperationV1,
-    control: &dyn CodeIndexExecutionControlV1,
-) -> Result<ExtractedCodeFileV1, CodeIndexProductionErrorV1> {
-    let _span = tracedecay_domain::telemetry::span("code_index.extract.fit");
-    checkpoint(control)?;
-    let cut = fit_file_budget(&mut artifact, operation, control)?;
-    checkpoint(control)?;
-    let parse_outcome = parse_outcome(cut, &artifact.result.errors, parsed_len, source_len)?;
-    Ok(ExtractedCodeFileV1 {
-        artifact,
-        parse_outcome,
-        parsed_len,
+/// Use the same language dispatch and declaration kinds as symbol lookup.
+/// Names can prioritize a file, but only a sealed selection can cite it.
+pub(crate) fn declaration_names(path: &str, source: &str) -> Option<DeclarationNames> {
+    let parser = LanguageRegistry.extractor_for_file(path)?;
+    let result = parser.extract_declarations(path, source).result;
+    let mut names = result
+        .nodes
+        .into_iter()
+        .filter(|node| is_declaration_kind(node.kind.as_str()) && !node.name.is_empty())
+        .map(|node| node.name)
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names.dedup();
+    Some(DeclarationNames {
+        language: canonical_language_id(parser.language_name()),
+        names,
+        partial: !result.errors.is_empty(),
     })
 }
 
