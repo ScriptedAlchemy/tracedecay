@@ -5,15 +5,15 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
-use napi::Result;
 use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
 use tracedecay_code_index::blood::Text;
 
 use crate::capture::Roster;
 use crate::declarations::{Anchor, SymbolLabel, kind_bit};
-use crate::selector::{Answer, GenerationIndex, Operation, Query};
-use crate::{Control, blood, facts, native_error};
+use crate::selector::{GenerationIndex, Operation, Query};
+use crate::tape::Answer;
+use crate::{Control, Result, blood, facts, native_error};
 
 /// An invocation-scoped host read, including paths whose bytes were withheld.
 #[napi(object)]
@@ -88,7 +88,7 @@ unsafe extern "C" {
         root_len: usize,
         available: usize,
         host: *const AccountHost,
-        answer: *mut usize,
+        answer: *mut u64,
     ) -> i32;
 }
 
@@ -174,7 +174,7 @@ pub(crate) fn account(
         return Err(error);
     }
     match status {
-        1 => Ok(Answer::sealed(tape)),
+        1 => Answer::adopt(tape),
         0 => {
             control.checkpoint()?;
             Err(native_error("invalid accounting directory"))
@@ -189,7 +189,7 @@ struct AccountContext<'a> {
     /// Imports are resolved on the first read, which a refused run never makes.
     imports: Option<Box<dyn Iterator<Item = Result<AccountImport>> + 'a>>,
     control: &'a Control,
-    error: Option<napi::Error>,
+    error: Option<crate::Error>,
 }
 
 /// Lend one batch. Neither an error nor a panic may unwind through Blood.

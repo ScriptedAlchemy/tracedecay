@@ -1,0 +1,29 @@
+namespace engine
+
+// Answers of entries that Rust still writes. It fills the cells of
+// result_tape.blood itself and hands them over in one call.
+@repr(C) @derive(Copy)
+pub struct LentList {
+    count: u64
+    start: u64
+    end: u64
+}
+
+@export("td_lend_tape")
+pub fn lend_tape(text: [u8], lists: [LentList], cells: [u64], words: [u32], root: [u64]) -> u64 {
+    let tape = new_tape()
+    tape.text = std.slice.to_vec(text)
+    tape.root = std.slice.to_vec(root)
+    for list in lists {
+        tape.lists.push(TapeList { count: list.count, cells: std.slice.to_vec(cells[list.start..list.end]) })
+    }
+    // Even an empty array is a value, so its cell always has one to name.
+    tape.words.push(std.slice.to_vec(words))
+    publish_tape(move tape)
+}
+
+// `what` is a VACANT_* tag.
+@export("td_vacant_answer")
+pub fn vacant_answer(what: u32) -> u64 {
+    provide { std.Unsafe } { publish_tape(vacant_tape(what)) }
+}

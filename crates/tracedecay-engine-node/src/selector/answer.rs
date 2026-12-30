@@ -5,19 +5,18 @@ use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{ptr, slice};
 
-use napi::bindgen_prelude::ToNapiValue;
-use napi::{Error, Result, Status, sys};
 use tracedecay_code_index::ImportNamespaceV1;
 use tracedecay_code_index::blood::Text;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
 
-use super::{GenerationIndex, LineRange, Operation, Query, Summary};
+use super::{GenerationIndex, LineRange, Query};
 use crate::capture::Roster;
 use crate::declarations::{
     Anchor, Declaration, FileEntry, QueryWindow, SymbolLabel, authority_code, kind_bit,
 };
 use crate::facts::{self, ImportRow};
-use crate::{Control, blood, native_error};
+use crate::tape::Answer;
+use crate::{Control, Error, Result, blood, native_error};
 
 #[repr(C)]
 struct FileRecord {
@@ -289,18 +288,9 @@ struct Plan<'a> {
 #[repr(C)]
 #[derive(Default)]
 struct Outcome {
-    tape: usize,
+    tape: u64,
     visited: usize,
     truncated: bool,
-}
-
-impl Outcome {
-    fn into_answer(self) -> Answer {
-        Answer {
-            tape: self.tape,
-            vacant: Vacant::default(),
-        }
-    }
 }
 
 /// The most nodes that Blood lets one walk visit.
@@ -336,106 +326,6 @@ unsafe extern "C" {
         visited_len: usize,
         outcome: &mut Outcome,
     ) -> u32;
-    fn td_answer_values() -> *const std::ffi::c_void;
-    fn td_answer_value(
-        api: *const std::ffi::c_void,
-        env: sys::napi_env,
-        tape: usize,
-        vacant: Vacant,
-        out: *mut sys::napi_value,
-    ) -> i32;
-    fn td_release_answer(tape: usize);
-}
-
-/// What a generation without an indexed file answers.
-#[derive(Clone, Copy, Default)]
-#[repr(u32)]
-enum Vacant {
-    #[default]
-    Facts = 1,
-    Census,
-    Selection,
-    Reached,
-    Account,
-}
-
-/// A finished answer that Blood owns. It borrows nothing from the generation,
-/// so it can become JavaScript values after the job ends. Dropping it is the
-/// only release.
-#[derive(Default)]
-pub struct Answer {
-    /// Zero for an answer without a generation index.
-    tape: usize,
-    vacant: Vacant,
-}
-
-impl Answer {
-    /// The answer before any declaration is admitted. Only a census is
-    /// complete without one.
-    pub(crate) fn empty(_: Summary, operation: Operation) -> Self {
-        let vacant = if operation == Operation::Status {
-            Vacant::Census
-        } else {
-            Vacant::Selection
-        };
-        Self { tape: 0, vacant }
-    }
-
-    /// No declaration was reached.
-    pub(crate) fn unreached() -> Self {
-        Self {
-            tape: 0,
-            vacant: Vacant::Reached,
-        }
-    }
-
-    /// Without an index no walk is complete.
-    pub(crate) fn unaccounted() -> Self {
-        Self {
-            tape: 0,
-            vacant: Vacant::Account,
-        }
-    }
-
-    /// Takes over a finished tape.
-    pub(crate) fn sealed(tape: usize) -> Self {
-        Self {
-            tape,
-            vacant: Vacant::default(),
-        }
-    }
-}
-
-impl Drop for Answer {
-    fn drop(&mut self) {
-        // SAFETY: this handle is the tape's only owner. Zero releases nothing.
-        unsafe { td_release_answer(self.tape) }
-    }
-}
-
-impl ToNapiValue for Answer {
-    unsafe fn to_napi_value(env: sys::napi_env, answer: Self) -> Result<sys::napi_value> {
-        let mut out = ptr::null_mut();
-        // SAFETY: the bridge converts on the JavaScript thread that owns
-        // `env`. Blood borrows the tape and the handles for this call.
-        let status = unsafe {
-            td_answer_value(
-                td_answer_values(),
-                env,
-                answer.tape,
-                answer.vacant,
-                &mut out,
-            )
-        };
-        match blood::checked(status)? {
-            0 if !out.is_null() => Ok(out),
-            code if code > 0 => Err(Error::new(
-                Status::from(code),
-                "cannot construct code engine answer",
-            )),
-            _ => Err(native_error("invalid code engine answer")),
-        }
-    }
 }
 
 impl GenerationIndex {
@@ -558,8 +448,10 @@ impl GenerationIndex {
         resolve: bool,
         control: &Control,
     ) -> Result<Answer> {
-        self.answer(Ask::Facts, None, Some(prepared), resolve, control, &mut [])
-            .map(Outcome::into_answer)
+        Answer::adopt(
+            self.answer(Ask::Facts, None, Some(prepared), resolve, control, &mut [])?
+                .tape,
+        )
     }
 
     pub(crate) fn select(
@@ -569,13 +461,17 @@ impl GenerationIndex {
         control: &Control,
     ) -> Result<Answer> {
         let (ask, prepared) = (Ask::Selection, Some(prepared));
-        self.answer(ask, Some(query), prepared, true, control, &mut [])
-            .map(Outcome::into_answer)
+        Answer::adopt(
+            self.answer(ask, Some(query), prepared, true, control, &mut [])?
+                .tape,
+        )
     }
 
     pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Answer> {
-        self.answer(Ask::Reached, Some(query), None, false, control, &mut [])
-            .map(Outcome::into_answer)
+        Answer::adopt(
+            self.answer(Ask::Reached, Some(query), None, false, control, &mut [])?
+                .tape,
+        )
     }
 
     /// The declarations whose uses an answer about `query` has to explain, and
