@@ -1,6 +1,6 @@
 #[cfg(feature = "lang-php")]
 mod php_tests {
-    use tracedecay_domain::*;
+    use tracedecay_code_extraction::graph::*;
 
     #[test]
     fn test_php_function() {

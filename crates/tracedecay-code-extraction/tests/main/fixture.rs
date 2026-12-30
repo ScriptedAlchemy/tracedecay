@@ -1,6 +1,6 @@
 //! Integration tests that run each language extractor against realistic sample files.
 
-use tracedecay_domain::*;
+use tracedecay_code_extraction::graph::*;
 
 include!("support/edges.rs");
 include!("support/names.rs");

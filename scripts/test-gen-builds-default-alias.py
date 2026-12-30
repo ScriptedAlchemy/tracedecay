@@ -36,7 +36,7 @@ def member_row(name, features="", root="/workspace"):
 
 def production_rows(root="/workspace"):
     """The engine's resolved production closure."""
-    return [member_row(ENGINE, root=root), member_row("tracedecay-domain", root=root)]
+    return [member_row(ENGINE, root=root)]
 
 
 def write_workspace(root):

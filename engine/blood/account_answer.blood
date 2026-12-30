@@ -75,7 +75,7 @@ priv enum AccountEnd { Complete, Stopped, Trapped(i32) }
 
 // Files are read in parallel and explained in order, one window at a time.
 priv fn explain_files(files: [AccountFile], sources: [SourceInput], root: [u8], calls: bool, available: u64,
-                      mut table: AccountNames, evidence: AccountEvidence, job: u64, mut rows: AccountRows) -> AccountEnd
+                      mut table: AccountNames, evidence: AccountEvidence, job: u64, telemetry: u64, mut rows: AccountRows) -> AccountEnd
 needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapCode } {
     let lanes = width(files.len(), available, 1)
     let start = 0u64
@@ -88,7 +88,7 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapC
             let file = window[at]
             let source: [u8] = if file.origin.kind == ORIGIN_SOURCE { sources[file.origin.source].text } else { [] }
             contain<FileReading>({ mut answer =>
-                AccountUnits.read(file.origin, source, root, file.path, words, ends, job, mut answer)
+                AccountUnits.read(file.origin, source, root, file.path, words, ends, job, telemetry, mut answer)
             })
         })
         let at = 0u64
@@ -137,6 +137,7 @@ priv struct AccountInputs {
     root: [u8]
     // The processors that readers may use.
     available: u64
+    telemetry: u64
 }
 
 // Without a tape the job was stopped, or `fault` says what went wrong.
@@ -153,7 +154,8 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapC
     let ended: AccountEnd = .Stopped
     let status = run_account(followed, view, { => job_running(job) }, { mut table =>
         let .Some(evidence) = account_evidence(table, view, job) else { return false }
-        ended = explain_files(inputs.files, inputs.sources, inputs.root, calls, inputs.available, mut table, evidence, job, mut rows)
+        ended = explain_files(inputs.files, inputs.sources, inputs.root, calls, inputs.available, mut table, evidence, job,
+                              inputs.telemetry, mut rows)
         ended == .Complete
     })
     if status != ACCOUNT_FAILED {

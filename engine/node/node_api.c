@@ -143,17 +143,19 @@ static bool load_functions(void) {
   return true;
 }
 
-// Every environment that loads the addon shares the tables above, and worker
-// threads can load it at the same time.
+// Every environment that loads the addon shares the tables above and one
+// telemetry handle. Worker threads can load it at the same time.
 static bool loaded_functions;
+static void load(void) {
+  loaded_functions = load_functions();
+  td_open_telemetry();
+}
 #ifdef _WIN32
 static BOOL CALLBACK load_once(PINIT_ONCE once, PVOID parameter, PVOID *context) {
   (void)once, (void)parameter, (void)context;
-  loaded_functions = load_functions();
+  load();
   return TRUE;
 }
-#else
-static void load_once(void) { loaded_functions = load_functions(); }
 #endif
 
 napi_value td_node_register(napi_env env, napi_value exports) {
@@ -162,7 +164,7 @@ napi_value td_node_register(napi_env env, napi_value exports) {
   InitOnceExecuteOnce(&once, load_once, NULL, NULL);
 #else
   static pthread_once_t once = PTHREAD_ONCE_INIT;
-  pthread_once(&once, load_once);
+  pthread_once(&once, load);
 #endif
   // Without the functions there is no way to report why.
   if (!loaded_functions) return NULL;

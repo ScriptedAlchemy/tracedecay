@@ -73,6 +73,8 @@ typedef struct {
 extern TdNodeApi td_node_api;
 // Fills the exports of one environment. The addon's only entry point.
 napi_value td_node_register(napi_env env, napi_value exports);
+// Reads TRACEDECAY_SPAN_TIMINGS for the whole process. Runs once, before any job.
+void td_open_telemetry(void);
 bool engine_host_register(napi_env env, napi_value exports);
 bool words_host_register(napi_env env, napi_value exports);
 bool rank_host_register(napi_env env, napi_value exports);

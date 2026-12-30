@@ -1,4 +1,4 @@
-use tracedecay_domain::*;
+use tracedecay_code_extraction::graph::*;
 
 include!("support/fixtures.rs");
 

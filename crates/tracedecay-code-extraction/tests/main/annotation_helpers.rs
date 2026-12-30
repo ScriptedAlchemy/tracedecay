@@ -5,7 +5,7 @@
 //! node kind, name, signature, `attrs_start_line`, `Annotates` edge, and the
 //! unresolved ref.
 
-use tracedecay_domain::code_intelligence::{Edge, EdgeKind, ExtractionResult, Node, NodeKind};
+use tracedecay_code_extraction::graph::{Edge, EdgeKind, ExtractionResult, Node, NodeKind};
 
 /// 0-based tree-sitter row of the first source line containing `needle`.
 fn row_of(source: &str, needle: &str) -> u32 {

@@ -1,5 +1,5 @@
 use tracedecay_code_extraction::LanguageRegistry;
-use tracedecay_domain::*;
+use tracedecay_code_extraction::graph::*;
 
 #[test]
 fn test_extract_derive_macros() {

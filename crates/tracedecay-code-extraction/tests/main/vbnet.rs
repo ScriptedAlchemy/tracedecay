@@ -1,4 +1,4 @@
-use tracedecay_domain::*;
+use tracedecay_code_extraction::graph::*;
 
 #[test]
 fn test_vb_interface() {

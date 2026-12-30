@@ -2,10 +2,8 @@ namespace engine
 
 // Process telemetry. Blood decides whether timings are on and which hot-loop
 // passes to measure. It reads the clock, totals each span and writes the
-// operator log. The host reads the setting once and holds the span guard.
-//
-// A span opens and closes in separate exports, so its state cannot live in a
-// std.log.Span, which must end inside the call that opened it.
+// operator log. The C host reads the setting once and opens the one handle of
+// the process, which every job passes to its steps.
 
 priv const HOT_LOOP_PERIOD: u64 = 32
 
@@ -99,9 +97,6 @@ pub fn telemetry_open(setting: [u8], mut handle: [u64]) -> u32 {
 }
 
 // 1 measures this pass, 2 skips it, 0 is a fault.
-@export("td_telemetry_sample")
-pub fn telemetry_sample(handle: u64) -> u32 { sample_telemetry(handle) }
-
 priv fn sample_telemetry(handle: u64) -> u32 {
     let .Ok(state) = share_handle<Mutex<Telemetry>>(handle) else { return 0 }
     defer Shared.release_mutex<Telemetry>(move state)
@@ -109,9 +104,6 @@ priv fn sample_telemetry(handle: u64) -> u32 {
         if sample_pass(mut telemetry) { 1 } else { 2 }
     }
 }
-
-@export("td_telemetry_now")
-pub fn telemetry_now() -> u64 { std.perf.now_ns() }
 
 priv fn record_span(handle: u64, name: str, nanos: u64) -> Option<SpanTotals> {
     if name.is_empty() { return .None }
@@ -128,14 +120,6 @@ priv fn log_close(handle: u64, name: str, started: u64, sampled: bool) -> bool n
     let .Some(totals) = record_span(handle, name, nanos) else { return false }
     std.sys.Stdio.eprintln(close_text(name, nanos, totals, sampled))
     true
-}
-
-@export("td_telemetry_close")
-pub fn telemetry_close(handle: u64, name: [u8], started: u64, sampled: bool) -> u32 {
-    let label = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return 0 }
-    provide { std.sys.SystemStdio } {
-        if log_close(handle, label, started, sampled) { 1 } else { 0 }
-    }
 }
 
 // Nothing is locked while `work` runs, so a trap in it costs one close line
@@ -172,14 +156,4 @@ priv fn log_state(handle: u64, name: str, message: str) needs { std.sys.Stdio } 
 // Errors are logged with timings on or off.
 priv fn log_error(name: str, message: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(event_text(true, name, message))
-}
-
-// Events need no handle, so an error reaches the log with timings off.
-@export("td_telemetry_event")
-pub fn telemetry_event(failed: bool, name: [u8], message: [u8]) -> u32 {
-    let label = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return 0 }
-    let text = std.text.from_utf8_slice(message) catch { std.Malformed { .. } => return 0 }
-    if label.is_empty() { return 0 }
-    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln(event_text(failed, label, text)) }
-    1
 }

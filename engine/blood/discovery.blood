@@ -45,17 +45,17 @@ priv fn discovery_tape(files: [SourceInput], found: [Option<DeclaredNames>]) -> 
 // A trap ends only the export it happens in, so each file is read behind one,
 // and so is the whole job, which runs on a thread of its own.
 shareable extern service NameUnits {
-    priv fn declare(path: [u8], source: [u8], job: u64, mut answer: u64) -> bool = "td_declare_names";
-    priv fn answer(inputs: u64, workers: u64, job: u64, mut answer: u64) -> bool = "td_answer_names";
+    priv fn declare(path: [u8], source: [u8], job: u64, telemetry: u64, mut answer: u64) -> bool = "td_declare_names";
+    priv fn answer(inputs: u64, workers: u64, job: u64, telemetry: u64, mut answer: u64) -> bool = "td_answer_names";
 }
 
 // A stopped job reads nothing more.
 @export("td_declare_names")
-pub fn td_declare_names(path: [u8], source: [u8], job: u64, mut answer: u64) -> bool {
+pub fn td_declare_names(path: [u8], source: [u8], job: u64, telemetry: u64, mut answer: u64) -> bool {
     let name = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return false }
     provide { std.Unsafe } {
         provide { HostTree } {
-            answer_unit<Option<DeclaredNames>>(if job_running(job) { declared_names(name, source) } else { .None }, mut answer)
+            answer_unit<Option<DeclaredNames>>(if job_running(job) { declared_names(name, source, telemetry) } else { .None }, mut answer)
         }
     }
 }
@@ -66,11 +66,11 @@ priv fn trapped_names(path: [u8]) -> Option<DeclaredNames> {
     .Some(DeclaredNames { language: language.id.clone(), names: [], partial: true })
 }
 
-priv fn read_names(files: [SourceInput], workers: u64, job: u64) -> Vec<Option<DeclaredNames>>
+priv fn read_names(files: [SourceInput], workers: u64, job: u64, telemetry: u64) -> Vec<Option<DeclaredNames>>
 needs { NameUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio } {
     index_units<Option<DeclaredNames>>(workers, files.len(), { i =>
         if files[i].kind == .Oversized { return .None }
-        match move contain<Option<DeclaredNames>>({ mut answer => NameUnits.declare(files[i].path, files[i].text, job, mut answer) }) {
+        match move contain<Option<DeclaredNames>>({ mut answer => NameUnits.declare(files[i].path, files[i].text, job, telemetry, mut answer) }) {
             .Ok(names) => move names,
             .Err(_) => trapped_names(files[i].path),
         }
@@ -79,11 +79,11 @@ needs { NameUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio } {
 
 // False without an answer means that the job stopped.
 @export("td_answer_names")
-pub fn td_answer_names(inputs: u64, workers: u64, job: u64, mut answer: u64) -> bool {
+pub fn td_answer_names(inputs: u64, workers: u64, job: u64, telemetry: u64, mut answer: u64) -> bool {
     provide { std.Unsafe } {
         provide { NameUnits, TrapCode, JobCell, std.tasks.PoolTasks, std.sys.SystemStdio } {
             std.hot.with_box<SourceInputs, ()>(inputs, { held =>
-                let found = read_names(held.files, workers, job)
+                let found = read_names(held.files, workers, job, telemetry)
                 if job_running(job) { answer = publish_tape(discovery_tape(held.files, found)) }
             })
         }
@@ -92,25 +92,28 @@ pub fn td_answer_names(inputs: u64, workers: u64, job: u64, mut answer: u64) -> 
 }
 
 @derive(Copy)
-priv struct NamesJob { inputs: u64, workers: u64, job: u64 }
+priv struct NamesJob { inputs: u64, workers: u64, job: u64, telemetry: u64 }
 
 @derive(Copy)
 priv struct NamesDone { answer: u64, trap: i32 }
 
 priv fn run_names(work: NamesJob) -> NamesDone needs { NameUnits, TrapCode } {
     let answer = 0u64
-    let read = NameUnits.answer(work.inputs, work.workers, work.job, mut answer)
+    let read = NameUnits.answer(work.inputs, work.workers, work.job, work.telemetry, mut answer)
     NamesDone { answer, trap: if read { 0 } else { TrapCode.last() } }
 }
 
 // The answer, zero for a stopped job, or why the names could not be read.
-priv fn start_names(inputs: u64, granted: u64, job: u64) -> Result<u64, str>
-needs { NameUnits, TrapCode, MemoryHost, std.sys.Fs, std.sys.Env, std.sys.Threads } {
+priv fn start_names(inputs: u64, granted: u64, job: u64, telemetry: u64) -> Result<u64, str>
+needs { NameUnits, TrapCode, MemoryHost, std.sys.Fs, std.sys.Env, std.sys.Threads, std.sys.Stdio } {
     let workers = match index_width(granted, ledger_limit(process_ledger())) {
         .Ok(width) => width,
         .Err(refusal) => return .Err(refusal.clone()),
     }
-    match move on_index_thread<NamesJob, NamesDone>(NamesJob { inputs, workers, job }, { move work => run_names(work) }) {
+    let done = timed(telemetry, "code_index.workers.install", { =>
+        on_index_thread<NamesJob, NamesDone>(NamesJob { inputs, workers, job, telemetry }, { move work => run_names(work) })
+    })
+    match move done {
         .Ok(done) => if done.trap == 0 { .Ok(done.answer) } else { .Err("Blood engine trapped (${done.trap})") },
         .Err(_) => .Err("code-index worker pool is unavailable: the indexing thread could not start"),
     }
@@ -119,7 +122,7 @@ needs { NameUnits, TrapCode, MemoryHost, std.sys.Fs, std.sys.Env, std.sys.Thread
 @export("td_job_names")
 pub fn job_names(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
     let started = provide { std.sys.Host, MemoryHost, NameUnits, TrapCode, std.sys.Threads.Live } {
-        start_names(request.files, grant.workers.to_u64(), grant.control)
+        start_names(request.files, grant.workers.to_u64(), grant.control, grant.telemetry)
     }
     match started {
         .Ok(tape) => answer = tape,

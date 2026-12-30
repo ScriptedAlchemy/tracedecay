@@ -7,9 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Provided by code that Rust still owns.
-extern uint64_t td_telemetry(void);
-
 extern uint32_t td_available_processors(void);
 extern void td_memory_trim(void);
 
@@ -44,6 +41,16 @@ struct Job {
   uint64_t answer;
   TdFailure failure;
 };
+
+// The process handle that spans log to, or 0 with timings off.
+static uint64_t telemetry;
+
+void td_open_telemetry(void) {
+  const char *setting = getenv("TRACEDECAY_SPAN_TIMINGS");
+  uint32_t status = td_telemetry_open((const uint8_t *)setting, setting ? strlen(setting) : 0, &telemetry, 1);
+  int32_t trap = blood_last_trap_code();
+  if (!status || trap) fprintf(stderr, "ERROR telemetry: span timings stay off (telemetry refused, trap %d)\n", trap);
+}
 
 static uint32_t signal_engine(uint64_t owner, uint32_t action) {
   return td_signal_job(owner, action, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte,
@@ -403,7 +410,7 @@ static bool work(uint64_t context, const engine_JobGrant *grant) {
 static void run(void *data) {
   Job *job = data;
   job->status = td_execute(job->engine, job->method->operation, td_available_processors(), (uint64_t)job, (uint64_t)work,
-                           job->control, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte, td_telemetry());
+                           job->control, (uint64_t)td_node_load_byte, (uint64_t)td_node_exchange_byte, telemetry);
   if (!job->status) td_blood_ok(&job->failure);
   // glibc keeps the pages this job freed for later allocations. A failed build
   // frees as much as a published one.

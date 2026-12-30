@@ -1,5 +1,5 @@
 use tracedecay_code_extraction::SvelteExtractor;
-use tracedecay_domain::*;
+use tracedecay_code_extraction::graph::*;
 
 #[test]
 fn test_svelte_file_node() {

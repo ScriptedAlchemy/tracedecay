@@ -1,7 +1,6 @@
 [workspace]
 members = [
     "crates/tracedecay-code-extraction",
-    "crates/tracedecay-domain",
     "crates/tracedecay-engine-node",
 ]
 exclude = [
@@ -66,9 +65,6 @@ debug-assertions = true
 overflow-checks = true
 
 [profile.perf.package.tracedecay-code-extraction]
-opt-level = 2
-
-[profile.perf.package.tracedecay-domain]
 opt-level = 2
 
 [profile.perf.package.tracedecay-engine-node]

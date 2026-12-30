@@ -1,4 +1,4 @@
-use tracedecay_domain::NodeKind;
+use tracedecay_code_extraction::graph::NodeKind;
 
 #[test]
 fn ddl_declarations_keep_the_local_name_and_qualified_signature() {

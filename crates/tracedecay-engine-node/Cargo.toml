@@ -11,6 +11,3 @@ repository = "https://github.com/ScriptedAlchemy/tracedecay"
 crate-type = ["cdylib"]
 test = false
 doctest = false
-
-[dependencies]
-tracedecay-domain = { path = "../tracedecay-domain" }

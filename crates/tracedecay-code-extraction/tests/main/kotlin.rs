@@ -1,4 +1,4 @@
-use tracedecay_domain::*;
+use tracedecay_code_extraction::graph::*;
 
 fn extract(source: &str) -> ExtractionResult {
     crate::extract("test.kt", source).result

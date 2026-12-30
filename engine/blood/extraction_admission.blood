@@ -189,24 +189,32 @@ priv fn unread_facts(move reason: str) -> AdmittedFacts {
 
 // Reads one file on its worker. `job` can stop the parse, and `admit` states
 // the workspace of a selection. None means that one of them stopped the file.
-priv fn read_admitted(language: ParserLanguage, path: str, source: [u8], job: u64, admit: u64 -> bool) -> Option<AdmittedFacts>
+priv fn read_admitted(language: ParserLanguage, path: str, source: [u8], job: u64, telemetry: u64,
+                      admit: u64 -> bool) -> Option<AdmittedFacts>
 needs { std.Unsafe, HostTree } fails { ParseRefusal } {
     if !admit(0) { return .None }
+    timed(telemetry, "code_index.extract.parser_artifact", { =>
+        read_parsed(language, path, source, job, telemetry, admit)?
+    })?
+}
+
+priv fn read_parsed(language: ParserLanguage, path: str, source: [u8], job: u64, telemetry: u64,
+                    admit: u64 -> bool) -> Option<AdmittedFacts>
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
     let parsed = source_prefix(source)
     let text = source[0..parsed]
-    let document = parse_file(language.name, path, text, job) catch {
+    let document = parse_file(language.name, path, text, job, telemetry) catch {
         refusal => {
             if refusal.status == PARSE_TIMED_OUT { return .None }
             if !refusal_unread(refusal) { fail refusal }
             return .Some(unread_facts(refusal_text(language.id, refusal)))
         },
     }
-    let facts = if document.script.is_empty() {
-        extract_facts(document.tree, language.dialect, path, text)
-    } else {
-        extract_facts(document.tree, language.dialect, path, document.script)
-    }
+    let written = if document.script.is_empty() { text } else { document.script.view_of() }
+    let facts = extract_facts(document.tree, language.dialect, path, written, telemetry)
     let incomplete = incomplete_reason(language.id, document, facts)
     close_file(move document)
-    admit_facts(move facts, path.len(), parsed, source.len(), move incomplete, admit)
+    timed(telemetry, "code_index.extract.fit", { =>
+        admit_facts(std.mem.replace(mut facts, file_facts()), path.len(), parsed, source.len(), std.mem.take(mut incomplete), admit)
+    })
 }

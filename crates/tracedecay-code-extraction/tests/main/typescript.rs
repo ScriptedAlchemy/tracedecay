@@ -1,6 +1,6 @@
 use tracedecay_code_extraction::TypeScriptExtractor;
+use tracedecay_code_extraction::graph::*;
 use tracedecay_code_extraction::{TypeScriptReceiverV1, TypeScriptTypeRowV1};
-use tracedecay_domain::*;
 
 include!("support/calls.rs");
 include!("support/edges.rs");

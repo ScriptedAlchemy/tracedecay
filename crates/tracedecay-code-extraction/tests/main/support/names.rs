@@ -2,8 +2,8 @@
 
 /// Names of the nodes of `kind`, in emission order.
 pub fn names(
-    result: &tracedecay_domain::ExtractionResult,
-    kind: tracedecay_domain::NodeKind,
+    result: &tracedecay_code_extraction::graph::ExtractionResult,
+    kind: tracedecay_code_extraction::graph::NodeKind,
 ) -> Vec<&str> {
     result
         .nodes

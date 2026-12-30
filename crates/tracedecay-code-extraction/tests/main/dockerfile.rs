@@ -1,6 +1,6 @@
 #![cfg(feature = "lang-dockerfile")]
 
-use tracedecay_domain::*;
+use tracedecay_code_extraction::graph::*;
 
 include!("support/edges.rs");
 include!("support/fixtures.rs");

@@ -17,7 +17,7 @@ shareable extern service GrammarTable {
 }
 
 // Everything that parses text with a linked grammar and walks the tree.
-priv bundle HostTree = { TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, GrammarTable }
+priv bundle HostTree = { TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, GrammarTable, std.sys.SystemStdio }
 
 priv fn compare_text(text: ReportText, word: [u8]) -> Ordering needs { std.Unsafe } {
     let bytes = std.ffi.Ptr.from_raw<u8>(text.address)

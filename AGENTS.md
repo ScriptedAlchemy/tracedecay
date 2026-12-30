@@ -187,7 +187,8 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
   such as N+1 queries, unbatched writes, or accidental serialization. Change a
   budget only when measurement shows the cost is irreducible, in its own
   commit with the evidence. Remove investigative overrides before merge.
-  Use `tracedecay_domain::telemetry` for native spans and operator events.
+  Native steps run inside `timed`, and `log_state` and `log_error` write
+  operator events (`engine/blood/telemetry.blood`).
   Errors are always logged. Remove temporary logging before merging.
 - Reuse canonical TraceDecay authorities and maintained libraries first.
   Custom parsers, cursors, caches, retries, transports, registries, schedulers,

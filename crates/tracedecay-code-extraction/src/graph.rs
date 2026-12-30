@@ -1,12 +1,10 @@
-//! Graph node, edge, and extraction contracts of the extraction tests.
+//! The graph rows that the extraction tests compare.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 /// Byte range inside one source file.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(deny_unknown_fields)]
-#[repr(C)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceSpan {
     pub start_byte: u64,
     pub end_byte: u64,
@@ -55,7 +53,7 @@ wire_enum! {
     /// The persistence spelling is a contract, not a display detail: node IDs
     /// are `"{wire}:{hash}"` (see [`generate_node_id`]), so a renamed spelling
     /// invalidates every stored ID for that kind.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
     pub enum NodeKind {
         File => "file",
         Module => "module",
@@ -138,25 +136,8 @@ wire_enum! {
     }
 }
 
-impl NodeKind {
-    /// Returns `true` if this node kind represents a callable definition that
-    /// should participate in test-coverage / attribution accounting.
-    ///
-    /// This includes free functions and methods across all languages, plus
-    /// TypeScript/JavaScript arrow functions (`const f = () => {}`), which are
-    /// the dominant way tests and helpers are written in TS test suites. Without
-    /// arrow functions the TS coverage denominators silently exclude most of the
-    /// callable universe.
-    pub fn is_callable_kind(&self) -> bool {
-        matches!(
-            self,
-            NodeKind::Function | NodeKind::Method | NodeKind::ArrowFunction
-        )
-    }
-}
-
 wire_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
     pub enum EdgeKind {
         Contains => "contains",
         Calls => "calls",
@@ -172,7 +153,7 @@ wire_enum! {
 }
 
 wire_enum! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize)]
     pub enum Visibility {
         Pub => "public",
         PubCrate => "pub_crate",
@@ -182,7 +163,7 @@ wire_enum! {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Node {
     pub id: String,
     pub kind: NodeKind,
@@ -207,7 +188,7 @@ pub struct Node {
     pub parent_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Edge {
     pub source: String,
     pub target: String,
@@ -215,7 +196,7 @@ pub struct Edge {
     pub line: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UnresolvedRef {
     pub from_node_id: String,
     pub reference_name: String,
@@ -226,17 +207,17 @@ pub struct UnresolvedRef {
     /// The import shape this call site sits under when the extractor could
     /// not model its binding exactly; the resolver keeps such a site as a
     /// disclosed gap while it stays unbound.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unmodeled_import: Option<UnmodeledImportShapeV1>,
     /// Arguments the call site passes, where the extractor counts them;
     /// overload resolution binds only a declaration that accepts them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub argument_count: Option<u32>,
 }
 
 /// A `use` whose binding the extractor cannot decide from one file: a glob
 /// names every public item of a module the file cannot see.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnmodeledImportShapeV1 {
     /// A glob `use` declared in a block.
@@ -245,7 +226,7 @@ pub enum UnmodeledImportShapeV1 {
     InlineModuleGlob,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ExtractionResult {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
@@ -265,42 +246,6 @@ pub fn generate_node_id(file_path: &str, kind: &NodeKind, name: &str, line: u32)
     let hash = Sha256::digest(format!("{file_path}:{kind}:{name}:{line}"));
     let hex = hash[..16].iter().map(|byte| format!("{byte:02x}"));
     format!("{kind}:{}", hex.collect::<String>())
-}
-
-#[cfg(test)]
-mod empty_name_node_id_tests {
-    use super::{NodeKind, generate_node_id};
-
-    #[test]
-    fn empty_name_yields_a_deterministic_id_in_every_profile() {
-        let first = generate_node_id(
-            "integration/fs-routes-test.ts",
-            &NodeKind::Function,
-            "",
-            286,
-        );
-        let second = generate_node_id(
-            "integration/fs-routes-test.ts",
-            &NodeKind::Function,
-            "",
-            286,
-        );
-
-        assert_eq!(first, second, "empty-name ids must be deterministic");
-        assert!(
-            first.starts_with("function:"),
-            "unexpected id shape: {first}"
-        );
-    }
-
-    #[test]
-    fn empty_name_ids_stay_distinct_per_file_kind_and_line() {
-        let base = generate_node_id("a.ts", &NodeKind::Function, "", 286);
-
-        assert_ne!(base, generate_node_id("b.ts", &NodeKind::Function, "", 286));
-        assert_ne!(base, generate_node_id("a.ts", &NodeKind::Class, "", 286));
-        assert_ne!(base, generate_node_id("a.ts", &NodeKind::Function, "", 287));
-    }
 }
 
 #[cfg(test)]

@@ -308,7 +308,7 @@ priv fn finish_items(mut g: ItemGraph, complete: bool) -> FileFacts {
     refused
 }
 
-priv fn walk_items(move g: ItemGraph, tree: SyntaxTree, document: TreeWalk, path: str, text: [u8]) -> FileFacts
+priv fn walk_items(move g: ItemGraph, tree: SyntaxTree, document: TreeWalk, path: str, text: [u8], telemetry: u64) -> FileFacts
 needs { std.Unsafe, HostTree } {
     let scratch = open_walk(tree)
     defer close_walk(move scratch)
@@ -318,7 +318,9 @@ needs { std.Unsafe, HostTree } {
         flake: dialect == 19 && path.ends_with("flake.nix"),
     }
     let visits: u64 = 0
-    let complete = item_document(s, document.cursor, TreeSitter.root(tree.address), text, path, mut visits)
+    let complete = timed(telemetry, "code_extraction.query", { =>
+        item_document(s, document.cursor, TreeSitter.root(tree.address), text, path, mut visits)
+    })
     let ItemSink { graph, .. } = move s
     let facts = graph.with_mutex<ItemGraph, FileFacts> { mut done =>
         for body in done.embedded.items_view() { TreeSitter.discard(body) }
@@ -332,14 +334,21 @@ needs { std.Unsafe, HostTree } {
 // Everything `dialect` finds in one parsed document. `text` is what `tree` was
 // parsed from. A document that cannot be walked has no rows, and its last
 // error says why.
-priv fn extract_facts(tree: SyntaxTree, dialect: u32, path: str, text: [u8]) -> FileFacts
+priv fn extract_facts(tree: SyntaxTree, dialect: u32, path: str, text: [u8], telemetry: u64) -> FileFacts
+needs { std.Unsafe, HostTree } {
+    // Discovery of TypeScript names has only ever logged its walk.
+    if dialect == DIALECT_TS_DECLARATIONS { return tree_facts(tree, dialect, path, text, telemetry) }
+    timed(telemetry, "code_extraction.traverse_file", { => tree_facts(tree, dialect, path, text, telemetry) })
+}
+
+priv fn tree_facts(tree: SyntaxTree, dialect: u32, path: str, text: [u8], telemetry: u64) -> FileFacts
 needs { std.Unsafe, HostTree } {
     let document = open_walk(tree)
     defer close_walk(move document)
     let g = item_graph(path, dialect, tree.address)
     if !item_file(mut g, TreeSitter.root(tree.address), text, path) { return finish_items(mut g, false) }
-    if dialect != DIALECT_MARKDOWN { return walk_items(move g, tree, document, path, text) }
-    let complete = md_document(mut g, document.cursor, text)
+    if dialect != DIALECT_MARKDOWN { return walk_items(move g, tree, document, path, text, telemetry) }
+    let complete = timed(telemetry, "code_extraction.query", { => md_document(mut g, document.cursor, text) })
     finish_items(mut g, complete)
 }
 

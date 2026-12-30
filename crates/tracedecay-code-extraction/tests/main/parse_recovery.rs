@@ -1,7 +1,7 @@
 //! Exercise the same source, diagnostics and graph that an indexer receives.
 use crate::syntax_read::{SyntaxRead, read_syntax};
 use tracedecay_code_extraction::ExtractionArtifactV1;
-use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind};
+use tracedecay_code_extraction::graph::{EdgeKind, ExtractionResult, NodeKind};
 
 const TS: &str = "example.ts";
 const C: &str = "example.c";
@@ -188,10 +188,8 @@ fn closing_namespace_marker_leaves_static_function_at_its_own_location() {
     );
     declaration(&result, "local", 3);
     call(&result, "local", "step", 3, 22);
-    assert!(
-        result.nodes.iter().any(|node| node.name == "local"
-            && node.visibility == tracedecay_domain::Visibility::Private)
-    );
+    assert!(result.nodes.iter().any(|node| node.name == "local"
+        && node.visibility == tracedecay_code_extraction::graph::Visibility::Private));
 }
 
 #[test]

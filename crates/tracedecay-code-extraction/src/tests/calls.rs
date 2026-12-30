@@ -25,7 +25,7 @@ fn an_oversized_callee_keeps_only_its_member() {
         let calls = result
             .unresolved_refs
             .iter()
-            .filter(|reference| reference.reference_kind == tracedecay_domain::EdgeKind::Calls)
+            .filter(|reference| reference.reference_kind == crate::graph::EdgeKind::Calls)
             .map(|reference| reference.reference_name.as_str())
             .filter(|name| *name != "a.run")
             .collect::<Vec<_>>();
@@ -47,7 +47,7 @@ fn every_link_of_a_call_chain_keeps_its_own_callee() {
     let mut names = result
         .unresolved_refs
         .iter()
-        .filter(|reference| reference.reference_kind == tracedecay_domain::EdgeKind::Calls)
+        .filter(|reference| reference.reference_kind == crate::graph::EdgeKind::Calls)
         .map(|reference| reference.reference_name.as_str())
         .collect::<Vec<_>>();
     names.sort_unstable();
