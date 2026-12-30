@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,9 +12,7 @@ use tracedecay_domain::{
     CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, RelationEdgeKindV1,
     SnapshotFileDispositionV1, SymbolOccurrenceId,
 };
-use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
-};
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use crate::production_orchestration::{ActiveControl, applying_owner};
 
@@ -47,9 +46,7 @@ pub fn request(sources: &[(&str, &str, &str, &str)]) -> CodeIndexBuildRequestV1 
             .collect(),
     };
     CodeIndexBuildRequestV1 {
-        resident_memory: Arc::new(ProcessResidentMemoryV1::new(
-            detected_process_resident_memory_limit_v1(),
-        )),
+        resident_memory: Arc::new(ProcessResidentMemoryV1::new(NonZeroU64::MAX)),
         snapshot,
         captured_files: sources
             .iter()

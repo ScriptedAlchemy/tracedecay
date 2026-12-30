@@ -44,7 +44,7 @@ fn an_oversized_file_is_admitted_before_its_facts_are_selected() {
     let index = |limit: u64, control: &dyn CodeIndexExecutionControlV1| {
         let memory = ledger(limit);
         let result = index_with(&memory, "a.ts", "typescript", &source, control);
-        assert_eq!(memory.snapshot().used_bytes, 0);
+        assert_eq!(memory.used_bytes(), 0);
         result
     };
     assert!(matches!(

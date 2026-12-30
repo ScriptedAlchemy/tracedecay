@@ -1,5 +1,5 @@
 use std::fmt::Display;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{LazyLock, OnceLock};
 
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
 use napi::{Env, JsString, JsValue, Status, sys};
@@ -11,8 +11,7 @@ use tracedecay_code_index::production::{
 };
 use tracedecay_domain::{CommitId, ProjectId, RepositoryId, WorktreeId};
 use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
-    release_process_allocator_memory_v1,
+    ProcessResidentMemoryV1, release_process_allocator_memory_v1,
 };
 
 mod accounts;
@@ -31,8 +30,6 @@ use generation::{Generation, build_generation, outline};
 use pending::Pending;
 use selector::{Operation, Query, Selector};
 use tape::Answer;
-
-static RESIDENT_MEMORY: OnceLock<Arc<ProcessResidentMemoryV1>> = OnceLock::new();
 
 pub(crate) struct Control {
     cell: blood::JobCell,
@@ -137,21 +134,17 @@ fn scope_repository(project: &ProjectId) -> Result<RepositoryId> {
 
 struct Providers {
     scope: Scope,
-}
-
-fn resident_memory() -> &'static Arc<ProcessResidentMemoryV1> {
-    RESIDENT_MEMORY.get_or_init(|| {
-        Arc::new(ProcessResidentMemoryV1::new(
-            detected_process_resident_memory_limit_v1(),
-        ))
-    })
+    /// Whether a job was admitted to read files.
+    worked: bool,
 }
 
 impl Drop for Providers {
     // The last owner runs this: `close()`, or the job it interrupted. An idle
     // host would otherwise hold its largest build until exit.
     fn drop(&mut self) {
-        let _ = release_process_allocator_memory_v1();
+        if self.worked {
+            release_process_allocator_memory_v1();
+        }
     }
 }
 
@@ -170,8 +163,9 @@ impl Job {
         self.execute(
             blood::Operation::Discover,
             |providers, _, workers, control| {
-                let limit = resident_memory().limit_bytes();
+                let limit = ProcessResidentMemoryV1::process().limit_bytes();
                 let width = index_width(None, workers as usize, limit).map_err(native_error)?;
+                providers.worked = true;
                 let scope = &providers.scope;
                 let answer = install(width, || work(scope, control)).map_err(native_error)??;
                 Ok((answer, None))
@@ -239,6 +233,7 @@ impl CodeEngine {
                 project,
                 worktree,
             },
+            worked: false,
         };
         Ok(Self {
             lifecycle: blood::EngineHandle::open(providers)?,
@@ -282,7 +277,8 @@ impl CodeEngine {
             .transpose()?;
         Ok(Pending::new(job, move |job| {
             job.discover(move |scope, control| {
-                outline(scope, files, commit, resident_memory(), control)
+                let memory = ProcessResidentMemoryV1::process();
+                outline(scope, files, commit, memory, control)
             })
         }))
     }
@@ -443,11 +439,13 @@ impl CodeEngine {
                 blood::Operation::Index,
                 move |engine, previous, workers, control| {
                     let workers = workers as usize;
-                    let limit = resident_memory().limit_bytes();
-                    let width = index_width(Some(workers), workers, limit).map_err(native_error)?;
+                    let memory = ProcessResidentMemoryV1::process();
+                    let width = index_width(Some(workers), workers, memory.limit_bytes())
+                        .map_err(native_error)?;
+                    engine.worked = true;
                     let scope = &engine.scope;
                     let (next, indexed) = install(width, || {
-                        build_generation(scope, files, commit, previous, resident_memory(), control)
+                        build_generation(scope, files, commit, previous, memory, control)
                     })
                     .map_err(native_error)??;
                     Ok((indexed, Some(next)))
@@ -455,7 +453,7 @@ impl CodeEngine {
             );
             // glibc keeps the pages this job freed for later allocations. A
             // failed build frees as much as a published one.
-            let _ = release_process_allocator_memory_v1();
+            release_process_allocator_memory_v1();
             indexed
         }))
     }

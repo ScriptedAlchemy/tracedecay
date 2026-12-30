@@ -45,10 +45,6 @@ pub fn host_index_width(workers: u64, logical_cpus: u64, available_bytes: u64, m
     let exact: Option<u64> = if workers == 0 { .None } else { .Some(workers) }
     match index_width(exact, logical_cpus, available_bytes) {
         .Ok(width) => width.to_i64(),
-        .Err(refusal) => {
-            let length = std.num.min(refusal.len(), text.len())
-            for i in 0..length { text[i] = refusal.byte(i) }
-            -length.to_i64()
-        },
+        .Err(refusal) => -host_refusal(refusal, mut text).to_i64(),
     }
 }

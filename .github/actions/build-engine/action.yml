@@ -114,8 +114,9 @@ runs:
       if: steps.cache.outputs.cache-matched-key == '' && inputs.test != ''
       shell: bash
       env:
+        CONFIG: ${{ inputs.profile == 'ci-windows' && 'ci-windows' || 'ci' }}
         TEST: ${{ inputs.test }}
-      run: bazel test --config=ci --test_output=errors "$TEST"
+      run: bazel test --config="$CONFIG" --test_output=errors "$TEST"
 
     - name: Save the engine for later runs
       if: steps.cache.outputs.cache-matched-key == ''

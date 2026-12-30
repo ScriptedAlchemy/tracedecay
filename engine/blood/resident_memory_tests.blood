@@ -4,6 +4,8 @@ priv fn resident_budget(limit: u64) -> ResidentPressure {
     resident_cell(ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: limit })
 }
 
+priv fn charged(charge: u64) -> MemoryReading { MemoryReading { charge, room: std.u64.MAX } }
+
 test "resident limits take the tighter of the host reserve and the service ceiling" {
     let host = ResidentHost { physical: 1600, hard: 3000, reclaim: 0, configured: 0 }
     let reserve = resident_cell(host)
@@ -29,85 +31,18 @@ test "resident watermarks stay exact at the 64-bit limit" {
 
 test "resident pressure holds its verdict between the watermarks" {
     let cell = resident_budget(1000)
-    resident_publish(mut cell, 800, std.u64.MAX)
-    assert cell.status == 1
-    resident_publish(mut cell, 900, std.u64.MAX)
-    assert cell.status == 2 && cell.observed == 900
-    resident_publish(mut cell, 800, std.u64.MAX)
-    assert cell.status == 2
-    resident_publish(mut cell, 750, std.u64.MAX)
-    assert cell.status == 1
-    resident_publish(mut cell, 1, 20)
-    assert cell.status == 2 && cell.observed == 980
-    resident_publish(mut cell, std.u64.MAX, std.u64.MAX)
+    resident_publish(mut cell, charged(800))
+    assert cell.state == .Nominal
+    resident_publish(mut cell, charged(900))
+    assert cell.state == .OverBudget && cell.observed == 900
+    resident_publish(mut cell, charged(800))
+    assert cell.state == .OverBudget
+    resident_publish(mut cell, charged(750))
+    assert cell.state == .Nominal
+    resident_publish(mut cell, MemoryReading { charge: 1, room: 20 })
+    assert cell.state == .OverBudget && cell.observed == 980
+    resident_publish(mut cell, charged(std.u64.MAX))
     assert cell.observed == std.u64.MAX
-}
-
-test "pressure weighs the whole operation and leaves independent small work alone" {
-    let unit = 8u64 * 1024 * 1024
-    let cell = resident_budget(100 * unit)
-    resident_publish(mut cell, 95 * unit, std.u64.MAX)
-    let ledger = ResidentLedger { used: 10 * unit, limit: 100 * unit }
-    let whole = 10 * unit
-    assert resident_admit(mut ledger, mut whole, 10 * unit, 1, cell) == 3
-    assert ledger.used == 10 * unit && whole == 10 * unit
-    let small = 0u64
-    assert resident_admit(mut ledger, mut small, 0, unit, cell) == 1
-    assert small == unit && ledger.used == 11 * unit
-    let keyed = 0u64
-    assert resident_admit(mut ledger, mut keyed, 0, unit + 1, cell) == 3
-    assert keyed == 0 && ledger.used == 11 * unit
-}
-
-test "nominal pressure admits exactly the measured headroom" {
-    let unit = 8u64 * 1024 * 1024
-    let cell = resident_budget(100 * unit)
-    resident_publish(mut cell, 80 * unit, std.u64.MAX)
-    let ledger = ResidentLedger { used: 0, limit: 100 * unit }
-    let charge = 0u64
-    assert resident_admit(mut ledger, mut charge, 0, 20 * unit + 1, cell) == 3
-    assert resident_admit(mut ledger, mut charge, 0, 20 * unit, cell) == 1
-}
-
-test "a full 64-bit ledger refuses one more byte at the ceiling" {
-    let ledger = ResidentLedger { used: std.u64.MAX, limit: std.u64.MAX }
-    let charge = std.u64.MAX
-    assert resident_admit(mut ledger, mut charge, std.u64.MAX, 1, resident_budget(std.u64.MAX)) == 2
-    assert ledger.used == std.u64.MAX && charge == std.u64.MAX
-    assert resident_settle(mut ledger, mut charge, std.u64.MAX, 0) == 1
-    assert ledger.used == 0 && charge == 0
-}
-
-test "every short admission and release history conserves the used total" {
-    for limit in 1u64..5 {
-        for first in 1u64..5 {
-            for second in 1u64..5 {
-                for kept in 0u64..5 {
-                    let ledger = ResidentLedger { used: 0, limit: limit }
-                    let a = 0u64
-                    let b = 0u64
-                    let cell = resident_budget(limit)
-                    let admitted = resident_admit(mut ledger, mut a, 0, first, cell)
-                    assert (admitted == 1) == (first <= limit)
-                    let held = if admitted == 1 { first } else { 0 }
-                    let other = if resident_admit(mut ledger, mut b, 0, second, cell) == 1 { second } else { 0 }
-                    assert (other == second) == (second <= limit - held)
-                    assert a == held && b == other && ledger.used == a + b && ledger.used <= limit
-                    let settled = resident_settle(mut ledger, mut a, held, kept)
-                    assert settled == (if kept > held { 2u32 } else { 1 })
-                    assert a == std.num.min(held, kept) && b == other && ledger.used == a + b
-                }
-            }
-        }
-    }
-}
-
-test "an empty request or an inconsistent row changes nothing" {
-    let ledger = ResidentLedger { used: 4, limit: 10 }
-    let charge = 4u64
-    assert resident_admit(mut ledger, mut charge, 4, 0, resident_budget(10)) == 0
-    assert resident_settle(mut ledger, mut charge, 5, 0) == 0
-    assert ledger.used == 4 && charge == 4
 }
 
 test "kernel charges exclude clean file pages and include swapped anonymous pages" {
@@ -127,75 +62,9 @@ test "unified membership stays under the mount and finite ancestors tighten inde
     assert tighter_limit(100, memory_control("0")) == 1
 }
 
-priv fn blank_decision() -> MemoryDecision {
-    MemoryDecision { lease: 0, used: 0, requested: 0, limit: 0, high: 0, floor: 0 }
-}
-
-test "generation and operation leases compete, shrink independently and release exactly once" {
-    let handle = open_ledger(20, resident_budget(20))
-    let op = memory_begin(handle)
-    let a = blank_decision()
-    let b = blank_decision()
-    let c = blank_decision()
-    assert reserve_region(handle, .Construction { id: op }, 8, .None, mut a) == 1
-    assert reserve_region(handle, .Construction { id: op }, 6, .None, mut b) == 1
-    assert memory_retain(handle, std.bytes.of_str("p"), std.bytes.of_str("w"), std.bytes.of_str("g"), 7, mut c) == 2
-    assert c.used == 14 && c.requested == 7 && c.limit == 20
-    let prior = [0u64]
-    assert memory_shrink(a.lease, 9, mut prior) == 2 && prior[0] == 8
-    assert memory_shrink(a.lease, 5, mut prior) == 1
-    assert memory_retain(handle, std.bytes.of_str("p"), std.bytes.of_str("w"), std.bytes.of_str("g"), 9, mut c) == 1
-    assert memory_used(handle) == 20
-    assert memory_release(a.lease) == 1 && memory_release(a.lease) == 0
-    assert memory_used(handle) == 15
-    assert memory_release(c.lease) == 1 && memory_used(handle) == 6
-    assert memory_close(handle) == 1
-    assert memory_release(b.lease) == 1
-}
-
-test "every live operation region counts toward pressure, including after a missing sample" {
-    let handle = open_ledger(100000000, resident_budget(100000000))
-    let op = memory_begin(handle)
-    let a = blank_decision()
-    let b = blank_decision()
-    let nominal = [1u64, 0, std.u64.MAX]
-    let pressure = [85000000u64, 5000000, std.u64.MAX]
-    let missing = Vec.new<u64>()
-    assert memory_grow(handle, op, 0, RESIDENT_FLOOR_BYTES - 1, 0, nominal, mut a) == 1
-    assert memory_grow(handle, op, 0, 1, 0, pressure, mut b) == 1
-    let result = blank_decision()
-    assert memory_grow(handle, op, b.lease, 1, 0, missing, mut result) == 3
-    assert result.requested == RESIDENT_FLOOR_BYTES + 1 && result.used == 90000000
-    assert result.floor == RESIDENT_FLOOR_BYTES && memory_used(handle) == RESIDENT_FLOOR_BYTES
-    assert memory_grow(handle, op, b.lease, 1, 0, nominal, mut result) == 1
-    assert memory_release(a.lease) == 1 && memory_used(handle) == 2
-    assert memory_release(b.lease) == 1 && memory_used(handle) == 0
-    assert memory_close(handle) == 1
-}
-
 test "procfs supplies live anonymous memory even with a zero stat size" {
     provide { std.sys.Host } {
         let reading = proc_charge(kernel_text("/proc/self/status"))
         assert (reading.unwrap_or(0) > 0) == std.os.linux()
     }
-}
-
-test "concurrent operations cannot overcommit the last available byte" {
-    let handle = open_ledger(1, resident_budget(1))
-    provide { std.tasks.PoolTasks } {
-        let leases = std.tasks.run_workers(8, { index =>
-            let decision = blank_decision()
-            let status = reserve_region(handle, .Construction { id: index + 1 }, 1, .None, mut decision)
-            if status == 1 { decision.lease } else { 0 }
-        })
-        let admitted = 0u64
-        for lease in leases {
-            if lease != 0 {
-                admitted += 1
-                assert memory_release(lease) == 1
-            }
-        }
-        assert admitted == 1
-    }
-    assert memory_used(handle) == 0 && memory_close(handle) == 1
 }

@@ -57,7 +57,7 @@ fn cancelled_fill_drops_its_prefix_and_charge_and_can_retry() {
         error,
         Error::Interrupted(CodeIndexInterruptionV1::Cancelled)
     ));
-    assert_eq!(memory.snapshot().used_bytes, 0);
+    assert_eq!(memory.used_bytes(), 0);
 
     let generation = owner
         .build(request, None, &UninterruptibleCodeIndexControlV1)
@@ -99,7 +99,7 @@ fn mixed_window_panic_preserves_source_position_and_releases_the_shared_handle()
         Error::Parallelism(CodeIndexParallelismErrorV1::WorkerPanic { index: 1, .. })
     ));
     assert_eq!(Arc::strong_count(&parent.files[0]), refs);
-    assert_eq!(memory.snapshot().used_bytes, 0);
+    assert_eq!(memory.used_bytes(), 0);
 }
 
 #[test]
@@ -126,5 +126,5 @@ fn a_step_panic_reaches_the_caller_after_the_table_is_released() {
     }))
     .expect_err("the panic is not swallowed");
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"observer stopped"));
-    assert_eq!(memory.snapshot().used_bytes, 0);
+    assert_eq!(memory.used_bytes(), 0);
 }

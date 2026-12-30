@@ -22,21 +22,22 @@ priv struct ResidentHost {
     configured: u64
 }
 
-// Status zero is unobserved, one is nominal and two is over budget.
+@derive(Copy, Eq)
+priv enum ResidentState { Unobserved, Nominal, OverBudget }
+
 @derive(Copy)
 priv struct ResidentPressure {
     limit: u64
     high: u64
     low: u64
     observed: u64
-    status: u64
+    state: ResidentState
 }
 
+// What one kernel reading charges to the process, and the room left below its
+// tightest cgroup ceiling. Unlimited room is the maximum 64-bit word.
 @derive(Copy)
-priv struct ResidentLedger {
-    used: u64
-    limit: u64
-}
+priv struct MemoryReading { charge: u64, room: u64 }
 
 // Dividing first keeps the product within 64 bits without losing precision.
 priv fn resident_share(bytes: u64, parts: u64, whole: u64) -> u64 {
@@ -57,47 +58,25 @@ priv fn resident_cell(host: ResidentHost) -> ResidentPressure {
         high = host.reclaim
         low = resident_share(host.reclaim, RESIDENT_LOW_PERMILLE, RESIDENT_HIGH_PERMILLE)
     }
-    ResidentPressure { limit: limit, high: high, low: low, observed: 0, status: 0 }
+    ResidentPressure { limit, high, low, observed: 0, state: .Unobserved }
 }
 
-// Peers consume shared cgroup room without spending this process's own
-// budget. Unlimited room is the maximum 64-bit word.
-priv fn resident_publish(mut pressure: ResidentPressure, charge: u64, room: u64) {
-    let observed = std.num.max(charge, pressure.limit.saturating_sub(room))
-    pressure.observed = observed
-    if observed >= pressure.high { pressure.status = 2 }
-    else if observed <= pressure.low || pressure.status == 0 { pressure.status = 1 }
+// Peers consume shared cgroup room without spending this process's own budget.
+priv fn resident_publish(mut pressure: ResidentPressure, reading: MemoryReading) {
+    let spent = pressure.limit.saturating_sub(reading.room)
+    pressure.observed = std.num.max(reading.charge, spent)
+    if pressure.observed >= pressure.high {
+        pressure.state = .OverBudget
+    } else if pressure.observed <= pressure.low || pressure.state == .Unobserved {
+        pressure.state = .Nominal
+    }
 }
 
 // The whole operation decides floor eligibility, so growing it a byte at a
 // time cannot stay below the floor. Only the additional bytes need headroom:
 // the live ones are already in the measurement.
 priv fn resident_pressure_refuses(pressure: ResidentPressure, total: u64, additional: u64) -> bool {
-    if pressure.status == 0 || total <= RESIDENT_FLOOR_BYTES { return false }
-    pressure.status == 2 || additional > pressure.limit.saturating_sub(pressure.observed)
-}
-
-// One admits, two refuses at the reservation ceiling and three refuses under
-// measured pressure. A refusal changes no charge. `live` is what the request's
-// operation already holds, or zero for a charge that is admitted on its own.
-priv fn resident_admit(mut ledger: ResidentLedger, mut charge: u64, live: u64, bytes: u64,
-                      pressure: ResidentPressure) -> u32 {
-    if bytes == 0 || ledger.used > ledger.limit { return 0 }
-    // A total past 64 bits also exceeds the reservation ceiling below.
-    if bytes <= std.u64.MAX - live && resident_pressure_refuses(pressure, live + bytes, bytes) { return 3 }
-    if bytes > ledger.limit - ledger.used { return 2 }
-    ledger.used += bytes
-    charge += bytes
-    1
-}
-
-// One settles a reservation at its measured size, which is zero on release.
-// Two refuses growth, because growth must be admitted before allocation.
-priv fn resident_settle(mut ledger: ResidentLedger, mut charge: u64, reserved: u64, measured: u64) -> u32 {
-    if measured > reserved { return 2 }
-    let released = reserved - measured
-    if released > charge || released > ledger.used { return 0 }
-    ledger.used -= released
-    charge -= released
-    1
+    if pressure.state == .Unobserved || total <= RESIDENT_FLOOR_BYTES { return false }
+    pressure.state == .OverBudget ||
+        additional > pressure.limit.saturating_sub(pressure.observed)
 }

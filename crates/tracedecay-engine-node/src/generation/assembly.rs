@@ -5,14 +5,13 @@ use std::ptr;
 
 use crate::capture::Roster;
 use crate::selector::GenerationIndex;
-use crate::{Control, Result, Scope, blood, native_error, production_error};
+use crate::{Control, Result, blood, native_error, production_error};
 use std::sync::Arc;
 use tracedecay_code_index::production::{
     CodeIndexBuildPlanV1, CodeIndexCapturedFileV1, CodeIndexPublishedGenerationV1,
 };
 use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
-    ResidentMemoryReservationV1,
+    ProcessResidentMemoryV1, ResidentMemoryReservationV1,
 };
 
 const _: fn() = || {
@@ -73,7 +72,6 @@ impl Sealed {
 struct Provider<'a> {
     plan: Option<CodeIndexBuildPlanV1<'a>>,
     prepared: &'a Roster,
-    scope: &'a Scope,
     memory: &'a Arc<ProcessResidentMemoryV1>,
     control: &'a Control,
     extracted: Option<CodeIndexPublishedGenerationV1>,
@@ -130,22 +128,9 @@ impl Provider<'_> {
                 Ok(bytes.get())
             }
             4 if index != 0 && lease != 0 => {
-                // SAFETY: reservation follows successful preparation of this exact slot.
-                let value = unsafe { &*(index as *const GenerationIndex) };
-                let reservation = self
-                    .memory
-                    .reserve(
-                        ResidentMemoryKeyV1 {
-                            project_id: self.scope.project.clone(),
-                            worktree_id: self.scope.worktree.clone(),
-                            generation_id: value.sealed.generation_id().clone(),
-                            component: ResidentMemoryComponentIdV1::new("node-index-generation")
-                                .map_err(native_error)?,
-                        },
-                        NonZeroU64::new(charge)
-                            .ok_or_else(|| native_error("missing resident charge"))?,
-                    )
-                    .map_err(native_error)?;
+                let charge = NonZeroU64::new(charge)
+                    .ok_or_else(|| native_error("missing resident charge"))?;
+                let reservation = self.memory.retain(charge).map_err(native_error)?;
                 unsafe { (lease as *mut ResidentMemoryReservationV1).write(reservation) };
                 Ok(1)
             }
@@ -185,7 +170,6 @@ unsafe extern "C" fn provide(
 pub(super) fn build(
     plan: CodeIndexBuildPlanV1<'_>,
     prepared: &Roster,
-    scope: &Scope,
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
 ) -> Result<Sealed> {
@@ -194,7 +178,6 @@ pub(super) fn build(
     let mut provider = Provider {
         plan: Some(plan),
         prepared,
-        scope,
         memory,
         control,
         extracted: None,

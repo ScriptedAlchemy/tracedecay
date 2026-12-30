@@ -1,10 +1,9 @@
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tracedecay_domain::test_fixtures::{id, repeated_sha256_text as digest};
 use tracedecay_domain::{CodeSnapshotFileV1, SnapshotFileDispositionV1};
-use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
-};
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use super::*;
 use crate::intake::content_digest;
@@ -38,9 +37,7 @@ fn index_rust(
     source: &str,
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
-    let memory = Arc::new(ProcessResidentMemoryV1::new(
-        detected_process_resident_memory_limit_v1(),
-    ));
+    let memory = Arc::new(ProcessResidentMemoryV1::new(NonZeroU64::MAX));
     index_with(&memory, path, "rust", source, control)
 }
 
