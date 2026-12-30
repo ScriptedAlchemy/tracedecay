@@ -154,7 +154,6 @@ priv fn read_ledger(handle: u64, read: ProcessLedger -> u64 from { read }) -> u6
 }
 
 priv fn ledger_limit(handle: u64) -> u64 { read_ledger(handle, { ledger => ledger.pressure.limit }) }
-priv fn ledger_used(handle: u64) -> u64 { read_ledger(handle, { ledger => ledger.used }) }
 
 priv fn begin_operation(handle: u64) -> Result<MemoryScope, MemoryRefusal> {
     let .Ok(state) = share_handle<Mutex<ProcessLedger>>(handle) else { return .Err(.Closed) }

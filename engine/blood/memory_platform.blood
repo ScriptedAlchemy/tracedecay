@@ -79,17 +79,15 @@ priv fn memory_bounds(sampling: bool) -> MemoryBounds needs { std.sys.Fs } {
     bounds
 }
 
-// `configured` is an explicit limit, or zero. The host's own bounds always
-// apply, because free cgroup room is measured against the limit: one above the
-// ceiling would read as spent.
-priv fn host_pressure(physical: u64, configured: u64) -> ResidentPressure needs { std.sys.Fs } {
-    let bounds = memory_bounds(false)
-    resident_cell(ResidentHost { physical, hard: bounds.hard, reclaim: bounds.reclaim, configured })
-}
-
+// The cgroup bounds also apply to a configured limit, because free cgroup room
+// is measured against the limit: one above the ceiling would read as spent.
 priv fn process_pressure(physical: u64) -> ResidentPressure needs { std.sys.Fs, std.sys.Env } {
+    let bounds = memory_bounds(false)
     let setting = std.os.env("TRACEDECAY_RESIDENT_MEMORY_LIMIT_BYTES") ?? ""
-    host_pressure(physical, std.num.parse_u64(setting.trim()) ?? 0)
+    resident_cell(ResidentHost {
+        physical, hard: bounds.hard, reclaim: bounds.reclaim,
+        configured: std.num.parse_u64(setting.trim()) ?? 0,
+    })
 }
 
 // Swapped anonymous pages are still live allocations.
