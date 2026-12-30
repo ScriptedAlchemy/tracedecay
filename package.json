@@ -10,7 +10,7 @@
     "@commitlint/cli": "^21.2.1",
     "@playwright/test": "1.66.1",
     "@rstest/core": "1.0.1",
-    "effect": "4.2.2",
+    "effect": "4.2.3",
     "tla": "0.0.37"
   }
 }
