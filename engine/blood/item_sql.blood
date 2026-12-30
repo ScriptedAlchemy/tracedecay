@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn sql_change(s: ItemSink, source: [u8], node: TSNode, tag: str, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let reference = item_child(node, "object_reference")
     let qualified = if reference.id == 0 { "" }
         else { item_trim_bytes(source[cpp_start(reference)..cpp_end(reference)]) }
@@ -17,9 +17,9 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_sql(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let root = node
-    ItemOutput.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, move root)
     loop {
         let current = SyntaxWalkTree.current_node(s.cursor)
         let tag = complexity_child_kind(current)

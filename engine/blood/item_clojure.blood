@@ -8,7 +8,7 @@ priv fn clojure_is_call(head: str) -> bool {
 }
 
 priv fn clojure_calls(s: ItemSink, source: [u8], skip: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !SyntaxWalkTree.first_child(s.cursor) { return true }
     for _ in 0..skip.to_u64() {
         if !SyntaxWalkTree.next_sibling(s.cursor) { return SyntaxWalkTree.parent(s.cursor) }
@@ -29,7 +29,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn clojure_children(s: ItemSink, source: [u8]) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !SyntaxWalkTree.first_child(s.cursor) { return true }
     loop {
         if !item_clojure(s, source, SyntaxWalkTree.current_node(s.cursor)) { return false }
@@ -39,7 +39,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_clojure(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !recovery_kind(node, "list_lit") { return clojure_children(s, source) }
     let first = item_child(node, "sym_lit")
     let kind = match cpp_text(source, first) {

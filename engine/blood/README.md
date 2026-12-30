@@ -125,7 +125,10 @@ cancellation while scanning and sorting. Rust applies the selections to the
 typed records and marks incomplete evidence partial.
 
 [File facts](file_facts.blood) collects declarations, calls, edges, imports,
-arities, Go method sets and TypeScript evidence in one record. Blood
+arities, Go method sets and TypeScript evidence in one record. The
+[document walk](item_extraction.blood) sends every visitor's findings to one
+graph. It parses Rust macro bodies and the inline text of Markdown blocks
+itself, and a refused parse keeps its place among the document's errors. Blood
 [orders and deduplicates the rows](file_facts_order.blood) before Rust reads them.
 The [declaration planner](symbol_plan.blood) orders symbols by source span,
 qualified name and kind. Equal spans share the earliest enclosing row.

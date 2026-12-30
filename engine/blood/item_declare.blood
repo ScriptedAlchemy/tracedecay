@@ -11,7 +11,8 @@ priv fn item_script_name(path: str) -> str {
     if from == path.len() { path.clone() } else { path[from..end].clone() }
 }
 
-priv fn item_declare(mut g: ItemGraph, e: ItemEvent, source: [u8], given: str, signature: str, suffix: str) -> u32 needs { ItemHost, SyntaxWalkTree } {
+priv fn item_declare(mut g: ItemGraph, e: ItemEvent, source: [u8], given: str, signature: str, suffix: str) -> str
+needs { SyntaxWalkTree } {
     let flags = e.flags
     let allowed = IT_PRIVATE | IT_PUB_CRATE | IT_PUB_SUPER | IT_AUX | IT_ANNOTATED | IT_PARENT_ID | IT_END_LINE |
         IT_RS_ATTRS | IT_SCOPE | IT_SIGNATURE | IT_FILE | IT_ZERO_COLUMNS | IT_SELF_PARENT |
@@ -50,17 +51,16 @@ priv fn item_declare(mut g: ItemGraph, e: ItemEvent, source: [u8], given: str, s
     let parent = if auxiliary { g.latest }
         else if outer { if depth < 2 { ITEM_ABSENT } else { g.scopes[depth - 2].owner } }
         else { item_parent(g) }
-    let .Some(ordinal) = item_add(mut g, node, name, qualified, signature) else { return FAULT_HOST }
+    let ordinal = item_add(mut g, node, name, qualified, signature)
     if own && !auxiliary && !outer { parent = ordinal }
     if parent != ITEM_ABSENT {
         let line = if script { 0 } else { node.line }
-        let fault = item_edge(mut g, IT_CONTAINS, parent, line, item_known(ordinal), "")
-        if fault != 0 { return fault }
+        item_edge(mut g, IT_CONTAINS, parent, line, item_known(ordinal), "")
     }
-    if auxiliary { return 0 }
+    if auxiliary { return "" }
     g.latest = ordinal
     if flags & IT_SCOPE != 0 && !outer && !own { item_enter(mut g, ordinal, name) }
-    0
+    ""
 }
 
 // A second node replaces the span, or only its end for IT_END_BODY. An

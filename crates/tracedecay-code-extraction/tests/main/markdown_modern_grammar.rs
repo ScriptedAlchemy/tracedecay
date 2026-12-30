@@ -95,8 +95,8 @@ fn unicode_reference_keeps_its_nested_owner_when_defined_in_another_section() {
     assert_eq!(
         uses,
         [
-            ("doc.md > Second > Details", Some(5), &lib),
             ("doc.md > First > Details", Some(2), &main),
+            ("doc.md > Second > Details", Some(5), &lib),
         ]
     );
 }

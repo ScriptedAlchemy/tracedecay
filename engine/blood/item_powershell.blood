@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn item_powershell(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "statement_list" => {
             for i in 0..cpp_count(node).to_u64() {
@@ -25,7 +25,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn powershell_pipeline(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let assignment = item_child(node, "assignment_expression")
     if assignment.id != 0 {
         let left = item_child(assignment, "left_assignment_expression")
@@ -56,7 +56,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn powershell_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     item_walk(s, node, ["function_statement"], { site, kind =>
         if kind == "command" {
             let callee = cpp_field(site, "command_name")
