@@ -1,0 +1,191 @@
+namespace engine
+
+priv fn empty_ledger(limit: u64) -> ProcessLedger {
+    ProcessLedger {
+        used: 0, pressure: resident_budget(limit), next: 0,
+        operations: Vec.filled<OperationCharge>(4, OperationCharge { id: 0, bytes: 0 }),
+    }
+}
+
+priv fn operation_bytes(ledger: ProcessLedger, id: u64) -> u64 {
+    let .Some(slot) = operation_slot(ledger, id) else { return std.u64.MAX }
+    ledger.operations[slot].bytes
+}
+
+priv fn boxed_charge(handle: u64, bytes: u64) -> Result<u64, MemoryRefusal> {
+    match move retain_memory(handle, bytes) {
+        .Ok(reservation) => match move std.hot.try_box_new_shared<Reservation>(move reservation) {
+            .Ok(lease) => .Ok(lease),
+            .Err(refused) => {
+                release_reservation(move refused)
+                .Err(.Closed)
+            },
+        },
+        .Err(refusal) => .Err(refusal),
+    }
+}
+
+test "pressure weighs the whole operation and leaves independent small work alone" {
+    let unit = RESIDENT_FLOOR_BYTES
+    let ledger = empty_ledger(100 * unit)
+    let large = open_operation(mut ledger)
+    let small = open_operation(mut ledger)
+    assert admit_bytes(mut ledger, large, 10 * unit, .Some(charged(0))).is_ok()
+    let refused = admit_bytes(mut ledger, large, 1, .Some(charged(95 * unit)))
+    assert refused.err() == .Some(.Pressure {
+        observed: 95 * unit, limit: 100 * unit, high: 90 * unit, requested: 10 * unit + 1,
+    })
+    assert ledger.used == 10 * unit && operation_bytes(ledger, large) == 10 * unit
+    assert admit_bytes(mut ledger, small, unit, .None).is_ok()
+    assert operation_bytes(ledger, small) == unit && ledger.used == 11 * unit
+    assert admit_bytes(mut ledger, 0, unit + 1, .None).err() == .Some(.Pressure {
+        observed: 95 * unit, limit: 100 * unit, high: 90 * unit, requested: unit + 1,
+    })
+    assert admit_bytes(mut ledger, 0, unit, .None).is_ok() && ledger.used == 12 * unit
+}
+
+test "nominal pressure admits exactly the measured headroom" {
+    let unit = RESIDENT_FLOOR_BYTES
+    let ledger = empty_ledger(100 * unit)
+    let id = open_operation(mut ledger)
+    assert admit_bytes(mut ledger, id, 20 * unit + 1, .Some(charged(80 * unit))).err() is .Some(.Pressure { .. })
+    assert admit_bytes(mut ledger, id, 20 * unit, .None).is_ok()
+}
+
+test "a full 64-bit ledger refuses one more byte at the ceiling" {
+    let ledger = empty_ledger(std.u64.MAX)
+    let id = open_operation(mut ledger)
+    assert admit_bytes(mut ledger, id, std.u64.MAX, .None).is_ok()
+    assert admit_bytes(mut ledger, id, 1, .Some(charged(std.u64.MAX))).err() ==
+        .Some(.Ceiling { used: std.u64.MAX, requested: 1, limit: std.u64.MAX })
+    return_bytes(mut ledger, id, std.u64.MAX)
+    assert ledger.used == 0 && operation_bytes(ledger, id) == 0
+}
+
+test "every short admission and release history conserves the used total" {
+    for limit in 1u64..5 {
+        for first in 1u64..5 {
+            for second in 1u64..5 {
+                for kept in 0u64..5 {
+                    let ledger = empty_ledger(limit)
+                    let id = open_operation(mut ledger)
+                    assert admit_bytes(mut ledger, id, first, .None).is_ok() == (first <= limit)
+                    let held = if first <= limit { first } else { 0 }
+                    assert admit_bytes(mut ledger, 0, second, .None).is_ok() == (second <= limit - held)
+                    let beside = if second <= limit - held { second } else { 0 }
+                    assert ledger.used == held + beside && ledger.used <= limit
+                    let left = std.num.min(held, kept)
+                    return_bytes(mut ledger, id, held - left)
+                    assert ledger.used == beside + left && operation_bytes(ledger, id) == left
+                }
+            }
+        }
+    }
+}
+
+test "an unopened limit or an unknown operation changes nothing" {
+    let closed = empty_ledger(1)
+    closed.pressure.limit = 0
+    assert admit_bytes(mut closed, 0, 1, .None).err() == .Some(.Ceiling { used: 0, requested: 1, limit: 0 })
+    let ledger = empty_ledger(10)
+    assert admit_bytes(mut ledger, 9, 1, .None).err() == .Some(.Closed)
+    assert admit_bytes(mut ledger, 0, 4, .None).is_ok()
+    return_bytes(mut ledger, 9, 4)
+    close_operation(mut ledger, 9)
+    assert ledger.used == 4
+}
+
+test "operation slots run out, come back and never share a name" {
+    let ledger = empty_ledger(10)
+    for id in 1u64..5 { assert open_operation(mut ledger) == id }
+    assert open_operation(mut ledger) == 0
+    close_operation(mut ledger, 2)
+    assert open_operation(mut ledger) == 5
+    assert admit_bytes(mut ledger, 2, 1, .None).err() == .Some(.Closed)
+}
+
+test "a closed operation returns what a trapped unit still held" {
+    let ledger = empty_ledger(100)
+    let trapped = open_operation(mut ledger)
+    let other = open_operation(mut ledger)
+    assert admit_bytes(mut ledger, trapped, 60, .None).is_ok()
+    assert admit_bytes(mut ledger, other, 30, .None).is_ok()
+    close_operation(mut ledger, trapped)
+    assert ledger.used == 30
+    return_bytes(mut ledger, trapped, 60)
+    assert ledger.used == 30 && operation_bytes(ledger, other) == 30
+}
+
+test "generation and operation charges compete, shrink independently and release once" {
+    let handle = open_ledger(resident_budget(20))
+    assert ledger_limit(handle) == 20
+    let .Ok(scope) = begin_operation(handle) else { assert false; return }
+    let .Ok(a) = open_reservation(scope.operation) else { assert false; return }
+    let .Ok(b) = open_reservation(scope.operation) else { assert false; return }
+    assert charge_reservation(mut a, 8, .None).is_ok() && charge_reservation(mut b, 6, .None).is_ok()
+    let .Err(denied) = boxed_charge(handle, 7) else { assert false; return }
+    assert memory_refusal_text(denied) == "resident-memory admission denied: used=14 requested=7 limit=20"
+    assert charge_reservation(mut a, 5, .None).is_ok()
+    let .Ok(retained) = retain_memory(handle, 9) else { assert false; return }
+    assert ledger_used(handle) == 20
+    release_reservation(move a)
+    assert ledger_used(handle) == 15
+    release_reservation(move retained)
+    assert ledger_used(handle) == 6
+    assert close_ledger(handle) && !close_ledger(handle)
+    release_reservation(move b)
+    end_operation(move scope)
+    assert boxed_charge(handle, 1).err() == .Some(.Closed)
+    let unopened = MemoryOperation { ledger: 0, id: 0 }
+    assert host_begin_operation(handle, mut unopened) == 0 && unopened.id == 0
+}
+
+test "every reservation of an operation counts toward pressure, including after a missing reading" {
+    let handle = open_ledger(resident_budget(100000000))
+    let .Ok(scope) = begin_operation(handle) else { assert false; return }
+    let .Ok(a) = open_reservation(scope.operation) else { assert false; return }
+    let .Ok(b) = open_reservation(scope.operation) else { assert false; return }
+    assert charge_reservation(mut a, RESIDENT_FLOOR_BYTES - 1, .Some(charged(1))).is_ok()
+    assert charge_reservation(mut b, 1, .Some(charged(90000000))).is_ok()
+    let refused = charge_reservation(mut b, 2, .None)
+    assert refused.is_err() && b.held == 1 && ledger_used(handle) == RESIDENT_FLOOR_BYTES
+    if refused is .Err(refusal) {
+        assert memory_refusal_text(refusal) == "resident-memory admission over budget: observed_admission=90000000 configured_limit=100000000 high_watermark=90000000 requested=8388609 floor=8388608"
+    }
+    assert charge_reservation(mut b, 2, .Some(charged(1))).is_ok()
+    release_reservation(move a)
+    assert ledger_used(handle) == 2
+    release_reservation(move b)
+    end_operation(move scope)
+    assert ledger_used(handle) == 0 && close_ledger(handle)
+}
+
+test "a refused growth keeps the live charge until its release" {
+    let handle = open_ledger(resident_budget(16))
+    let .Ok(scope) = begin_operation(handle) else { assert false; return }
+    let .Ok(lease) = open_reservation(scope.operation) else { assert false; return }
+    assert charge_reservation(mut lease, 16, .None).is_ok()
+    let refused = charge_reservation(mut lease, 17, .None)
+    assert refused.err() == .Some(.Ceiling { used: 16, requested: 1, limit: 16 })
+    assert ledger_used(handle) == 16
+    release_reservation(move lease)
+    assert ledger_used(handle) == 0
+    end_operation(move scope)
+    assert close_ledger(handle)
+}
+
+test "concurrent operations cannot overcommit the last available byte" {
+    let handle = open_ledger(resident_budget(1))
+    provide { std.tasks.PoolTasks } {
+        let leases = std.tasks.run_workers(8, { _ => boxed_charge(handle, 1).ok().unwrap_or(0) })
+        let admitted = 0u64
+        for lease in leases {
+            if lease != 0 {
+                admitted += 1
+                assert host_release_reservation(lease)
+            }
+        }
+        assert admitted == 1
+    }
+    assert ledger_used(handle) == 0 && close_ledger(handle)
+}

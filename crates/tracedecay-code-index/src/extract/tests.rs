@@ -28,7 +28,7 @@ fn fit_unbounded(artifact: &mut ExtractionArtifactV1) -> bool {
         &UninterruptibleCodeIndexControlV1,
     )
     .unwrap();
-    assert_eq!(ledger.snapshot().used_bytes, 0);
+    assert_eq!(ledger.used_bytes(), 0);
     cut
 }
 
@@ -70,7 +70,7 @@ fn an_oversized_file_is_admitted_before_its_facts_are_selected() {
         ),
         Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(_))
     ));
-    assert_eq!(small.snapshot().used_bytes, 0);
+    assert_eq!(small.used_bytes(), 0);
 
     // The first poll precedes Blood. Later ones land in its scans and sorts.
     let ledger = ledger(1 << 30);
@@ -85,7 +85,7 @@ fn an_oversized_file_is_admitted_before_its_facts_are_selected() {
                 CodeIndexInterruptionV1::Cancelled
             ))
         ));
-        assert_eq!(ledger.snapshot().used_bytes, 0);
+        assert_eq!(ledger.used_bytes(), 0);
         assert_eq!(artifact.result.nodes.len(), nodes);
         assert_eq!(artifact.result.unresolved_refs.len(), calls);
     }

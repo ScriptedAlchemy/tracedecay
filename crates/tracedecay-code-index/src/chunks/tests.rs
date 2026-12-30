@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -8,9 +9,7 @@ use tracedecay_code_extraction::{
 };
 use tracedecay_domain::test_fixtures::{id, repeated_sha256_text as digest};
 use tracedecay_domain::{EdgeAuthorityV1, LanguageId, SnapshotFileDispositionV1, UnresolvedRef};
-use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
-};
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use super::file_resolution::FileInputs;
 use super::spans::line_offsets;
@@ -38,9 +37,7 @@ fn index_with(
         content_digest: content_digest(source.as_bytes()),
         disposition: SnapshotFileDispositionV1::Present,
     };
-    let memory = Arc::new(ProcessResidentMemoryV1::new(
-        detected_process_resident_memory_limit_v1(),
-    ));
+    let memory = Arc::new(ProcessResidentMemoryV1::new(NonZeroU64::MAX));
     let extraction = parse_for_indexing(
         &TreeSitterExtractor::new(),
         &file,

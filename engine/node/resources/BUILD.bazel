@@ -3,5 +3,9 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 cc_library(
     name = "resources",
     srcs = ["resources.c"],
+    copts = select({
+        "@platforms//os:windows": ["/std:c11", "/experimental:c11atomics"],
+        "//conditions:default": ["-std=gnu11"],
+    }),
     visibility = ["//engine/blood:__pkg__"],
 )

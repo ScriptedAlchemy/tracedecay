@@ -1,11 +1,10 @@
 //! `CodeIndexPublishedGenerationV1::retained_bytes` is what admission charges
 //! for a built index. Count live allocations to check the charge.
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
-};
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use sha2::{Digest, Sha256};
 use tracedecay_code_index::chunks::content_digest;
@@ -114,9 +113,7 @@ fn request(files: usize) -> CodeIndexBuildRequestV1 {
         });
     }
     CodeIndexBuildRequestV1 {
-        resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
-            detected_process_resident_memory_limit_v1(),
-        )),
+        resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(NonZeroU64::MAX)),
         snapshot: CodeSnapshotV1 {
             repository: id::<RepositoryId>("repository.accounting"),
             worktree: None,

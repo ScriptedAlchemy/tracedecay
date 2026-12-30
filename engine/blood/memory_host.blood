@@ -1,0 +1,100 @@
+namespace engine
+
+// The ledger for callers that are not written in Blood. A refusal leaves its
+// text in `text` and returns the length. Zero means success.
+priv fn host_refusal(refusal: str, mut text: [u8]) -> u64 {
+    let length = std.num.min(refusal.len(), text.len())
+    for i in 0..length { text[i] = refusal.byte(i) }
+    length
+}
+
+@export("td_memory_process")
+pub fn host_process_ledger() -> u64 {
+    provide { std.sys.Host, MemoryHost } { process_ledger() }
+}
+
+// A ledger of its own for a caller that must not share the process's.
+@export("td_memory_open")
+pub fn host_open_ledger(limit: u64) -> u64 {
+    open_ledger(resident_cell(ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: limit, fallback: 0 }))
+}
+
+@export("td_memory_close")
+pub fn host_close_ledger(ledger: u64) -> bool { close_ledger(ledger) }
+
+@export("td_memory_limit")
+pub fn host_ledger_limit(ledger: u64) -> u64 { ledger_limit(ledger) }
+
+@export("td_memory_used")
+pub fn host_ledger_used(ledger: u64) -> u64 { ledger_used(ledger) }
+
+// Returns the handle that `td_memory_end` takes, or zero.
+@export("td_memory_begin")
+pub fn host_begin_operation(ledger: u64, mut operation: MemoryOperation) -> u64 {
+    let .Ok(scope) = begin_operation(ledger) else { return 0 }
+    operation = scope.operation
+    match move std.hot.try_box_new_shared<MemoryScope>(move scope) {
+        .Ok(handle) => handle,
+        .Err(refused) => {
+            end_operation(move refused)
+            0
+        },
+    }
+}
+
+@export("td_memory_end")
+pub fn host_end_operation(handle: u64) -> bool {
+    let .Some(scope) = std.hot.try_box_into_inner<MemoryScope>(handle) else { return false }
+    end_operation(move scope)
+    true
+}
+
+priv fn box_reservation(move opened: Result<Reservation, MemoryRefusal>, mut lease: u64, mut text: [u8]) -> u64 {
+    let refusal: MemoryRefusal = match move opened {
+        .Ok(reservation) => match move std.hot.try_box_new_shared<Reservation>(move reservation) {
+            .Ok(handle) => {
+                lease = handle
+                return 0
+            },
+            .Err(refused) => {
+                release_reservation(move refused)
+                .Closed
+            },
+        },
+        .Err(refusal) => refusal,
+    }
+    host_refusal(memory_refusal_text(refusal), mut text)
+}
+
+@export("td_memory_reserve")
+pub fn host_open_reservation(operation: MemoryOperation, mut lease: u64, mut text: [u8]) -> u64 {
+    box_reservation(open_reservation(operation), mut lease, mut text)
+}
+
+@export("td_memory_retain")
+pub fn host_retain_memory(ledger: u64, bytes: u64, mut lease: u64, mut text: [u8]) -> u64 {
+    box_reservation(retain_memory(ledger, bytes), mut lease, mut text)
+}
+
+@export("td_memory_resize")
+pub fn host_resize_reservation(lease: u64, bytes: u64, mut text: [u8]) -> u64 {
+    let resized = provide { std.sys.Host, MemoryHost } {
+        std.hot.try_with_box_mut<Reservation, Result<(), MemoryRefusal>>(lease, { mut reservation =>
+            resize_reservation(mut reservation, bytes)
+        })
+    }
+    match resized.unwrap_or(.Err(.Closed)) {
+        .Ok(_) => 0,
+        .Err(refusal) => host_refusal(memory_refusal_text(refusal), mut text),
+    }
+}
+
+@export("td_memory_release")
+pub fn host_release_reservation(lease: u64) -> bool {
+    let .Some(reservation) = std.hot.try_box_into_inner<Reservation>(lease) else { return false }
+    release_reservation(move reservation)
+    true
+}
+
+@export("td_memory_trim")
+pub fn host_trim_memory() { trim_memory() }

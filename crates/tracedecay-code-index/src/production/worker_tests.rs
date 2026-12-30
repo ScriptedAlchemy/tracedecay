@@ -2,10 +2,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use tracedecay_domain::{ChunkerRevision, LanguageId, UtcMicros};
-use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, ProcessResidentSampleV1, ResidentMemoryPressureV1,
-    detected_process_resident_memory_limit_v1,
-};
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use super::*;
 
@@ -34,9 +31,7 @@ pub(super) fn worker_request(file_occurrence: &str, source: &[u8]) -> CodeIndexB
         disposition: SnapshotFileDispositionV1::Present,
     };
     CodeIndexBuildRequestV1 {
-        resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
-            detected_process_resident_memory_limit_v1(),
-        )),
+        resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(NonZeroU64::MAX)),
         snapshot: CodeSnapshotV1 {
             repository: worker_id("repository.worker"),
             worktree: None,
@@ -124,18 +119,7 @@ fn cold_file_panic_identifies_the_source_and_does_not_publish() {
 
 fn construction_ledger(limit: u64) -> Arc<ProcessResidentMemoryV1> {
     let limit = NonZeroU64::new(limit).expect("nonzero test budget");
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        limit,
-        Arc::new(|| {
-            Some(ProcessResidentSampleV1 {
-                resident_bytes: 0,
-                unreclaimable_bytes: 0,
-                swapped_bytes: 0,
-                cgroup_headroom_bytes: None,
-            })
-        }),
-    ));
-    Arc::new(ProcessResidentMemoryV1::with_pressure(limit, pressure))
+    Arc::new(ProcessResidentMemoryV1::new(limit))
 }
 
 #[test]
@@ -339,7 +323,7 @@ fn candidate_refusal_preserves_parent_and_releases_construction_memory() {
         owner.build(request.clone(), Some(&parent), control),
         Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(_))
     ));
-    assert_eq!(ledger.snapshot().used_bytes, 0);
+    assert_eq!(ledger.used_bytes(), 0);
     assert_eq!(parent.symbols.symbols[0].simple_name, "first");
     request.resident_memory = construction_ledger(64 * 1024 * 1024);
     let next = owner.build(request, Some(&parent), control).unwrap();

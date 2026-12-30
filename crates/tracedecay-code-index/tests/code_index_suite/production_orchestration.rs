@@ -350,7 +350,7 @@ fn a_build_stopped_inside_a_file_publishes_nothing_and_can_retry() {
                 ),
                 "stop at {limit} of {polls}"
             );
-            assert_eq!(memory.snapshot().used_bytes, 0);
+            assert_eq!(memory.used_bytes(), 0);
         }
         let retried = owner
             .build(request.clone(), None, &ActiveControl)

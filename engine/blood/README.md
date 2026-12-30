@@ -197,10 +197,14 @@ A trap in a plain Blood closure ends the job that started it. Each unit
 therefore calls one exported function through `contain`, which logs the trap
 and returns its code as that unit's failure. The other units still finish.
 A trapped call runs no cleanup. It loses the buffers of its own file but
-nothing that its caller owns.
+nothing that its caller owns. `//engine/blood:containment_test` links these
+lanes and the ledger with an export that traps.
 
 [Resident memory](resident_memory.blood) sets the pressure thresholds.
-The [ledger](memory_ledger.blood) tracks reservations and keyed generation charges.
+The process has one [ledger](memory_ledger.blood), whose handle the C host
+keeps. Each reservation is a linear value that is released once. A job's
+reservations share an operation, and ending the operation returns whatever a
+trapped unit still held. A published generation has a charge of its own.
 [Platform sampling](memory_platform.blood) reads process and container limits
 through the C host. [Footprint](footprint.blood) totals retained allocations
 using element layouts from the host.

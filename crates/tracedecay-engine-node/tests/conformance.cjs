@@ -30,6 +30,29 @@ function indexWorkers() {
   });
 }
 
+test('a memory limit below one worker refuses indexing work with its reason', () => {
+  const script = `
+    const { CodeEngine } = require(process.argv[1]);
+    const files = [{ path: 'lib.rs', source: 'pub fn target() {}' }];
+    (async () => {
+      const engine = new CodeEngine('fixture.memory', 'checkout');
+      const answers = [];
+      for (const call of ['index', 'outline', 'declarationNames']) {
+        answers.push(await engine[call](files).then(() => 'done', error => error.message));
+      }
+      engine.close();
+      process.stdout.write(JSON.stringify(answers));
+    })();
+  `;
+  const answers = limit => JSON.parse(execFileSync(process.execPath, ['-e', script, resolve(addon)], {
+    encoding: 'utf8', env: { ...process.env, TRACEDECAY_RESIDENT_MEMORY_LIMIT_BYTES: String(limit) },
+  }));
+  const worker = 640 * 1024 * 1024;
+  assert.deepEqual(answers(worker), ['done', 'done', 'done']);
+  const refusal = 'code-index worker admission needs 134217728 scratch bytes after non-worker headroom, but only 671088639 total bytes are available';
+  assert.deepEqual(answers(worker - 1), [refusal, refusal, refusal]);
+});
+
 if (process.platform === 'linux') {
   test('supplied sources release the indexing thread before the engine becomes idle', async t => {
     const before = indexWorkers();

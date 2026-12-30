@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include <stdint.h>
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -7,9 +8,6 @@
 #include <psapi.h>
 #elif defined(__linux__)
 #include <unistd.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 #endif
 
 uint64_t td_physical_memory(void) {
@@ -53,8 +51,10 @@ uint32_t td_process_counters(uint64_t *values, uint64_t count) {
 #endif
 }
 
-void td_trim_allocator(void) {
-#ifdef __GLIBC__
-    malloc_trim(0);
-#endif
+// Blood has no static storage. The first ledger installed serves the process,
+// and every call returns that one. Zero only asks.
+uint64_t td_install_ledger(uint64_t ledger) {
+    static _Atomic uint64_t installed;
+    uint64_t current = 0;
+    return atomic_compare_exchange_strong(&installed, &current, ledger) ? ledger : current;
 }

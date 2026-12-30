@@ -1,11 +1,10 @@
 use super::worker_tests::{worker_config, worker_id};
 use super::*;
 use sha2::Digest as _;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use tracedecay_domain::{LanguageId, UtcMicros};
-use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
-};
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 const RUST: &str = "rust";
 
@@ -53,9 +52,7 @@ pub(super) fn request(files: &[(&str, &str, &str)]) -> CodeIndexBuildRequestV1 {
         .collect::<Vec<_>>()
         .concat();
     CodeIndexBuildRequestV1 {
-        resident_memory: Arc::new(ProcessResidentMemoryV1::new(
-            detected_process_resident_memory_limit_v1(),
-        )),
+        resident_memory: Arc::new(ProcessResidentMemoryV1::new(NonZeroU64::MAX)),
         snapshot: CodeSnapshotV1 {
             repository: worker_id("repository.worker"),
             worktree: None,

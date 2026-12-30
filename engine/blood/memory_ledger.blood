@@ -1,43 +1,126 @@
 namespace engine
 
-// Construction regions share an operation. Retained generations instead
-// share the exact project/worktree/generation tuple, including repeat opens.
-@derive(Eq)
-priv enum MemoryOwner {
-    Construction { id: u64 }
-    Generation { project: str, worktree: str, generation: str }
-}
+// Reservations of one operation are weighed together under pressure. libuv
+// runs at most 1024 jobs at once and a job has one operation.
+priv const MEMORY_OPERATIONS: u64 = 1024
 
+// Identity zero marks a free slot.
+@derive(Copy)
+priv struct OperationCharge { id: u64, bytes: u64 }
+
+// One lock guards the only ledger of the process, and a trap under it would
+// poison every later job. The functions that take a ledger therefore never
+// allocate, saturate their arithmetic, and index only below a checked length.
 priv struct ProcessLedger {
-    totals: ResidentLedger
+    used: u64
     pressure: ResidentPressure
     next: u64
-    owners: Vec<MemoryOwner>
-    charges: Vec<ResidentCharge>
+    operations: Vec<OperationCharge>
 }
 
+// The flat name of an operation. It may cross an export and serve any lane.
+@repr(C) @derive(Copy)
+pub struct MemoryOperation { ledger: u64, id: u64 }
+
+priv linear struct MemoryScope {
+    state: Shared<Mutex<ProcessLedger>>
+    operation: MemoryOperation
+}
+
+// Identity zero is the charge of a published generation, which belongs to no
+// operation.
 priv linear struct Reservation {
     state: Shared<Mutex<ProcessLedger>>
-    owner: MemoryOwner
+    id: u64
     held: u64
 }
 
-@repr(C) @derive(Copy)
-pub struct MemoryDecision {
-    lease: u64
-    used: u64
-    requested: u64
-    limit: u64
-    high: u64
-    floor: u64
+@derive(Copy, Eq)
+priv enum MemoryRefusal {
+    Ceiling { used: u64, requested: u64, limit: u64 }
+    Pressure { observed: u64, limit: u64, high: u64, requested: u64 }
+    // The ledger is gone, busy past its wait, or out of operation slots.
+    Closed
 }
 
-priv fn open_ledger(limit: u64, pressure: ResidentPressure) -> u64 {
+// `requested` is the whole operation under pressure and the additional bytes
+// at the ceiling.
+priv fn memory_refusal_text(refusal: MemoryRefusal) -> str {
+    match refusal {
+        .Ceiling { used, requested, limit } =>
+            "resident-memory admission denied: used=$used requested=$requested limit=$limit",
+        .Pressure { observed, limit, high, requested } =>
+            "resident-memory admission over budget: observed_admission=$observed configured_limit=$limit high_watermark=$high requested=$requested floor=$RESIDENT_FLOOR_BYTES",
+        .Closed => "resident-memory ledger failed: status=0 trap=0",
+    }
+}
+
+priv fn operation_slot(ledger: ProcessLedger, id: u64) -> Option<u64> {
+    for i in 0..ledger.operations.len() {
+        if ledger.operations[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn open_operation(mut ledger: ProcessLedger) -> u64 {
+    if ledger.next == std.u64.MAX { return 0 }
+    let .Some(slot) = operation_slot(ledger, 0) else { return 0 }
+    ledger.next = std.u64.saturating_add(ledger.next, 1)
+    ledger.operations[slot] = OperationCharge { id: ledger.next, bytes: 0 }
+    ledger.next
+}
+
+// A trapped unit never releases its reservations, so the operation returns
+// what is left of them.
+priv fn close_operation(mut ledger: ProcessLedger, id: u64) {
+    let .Some(slot) = operation_slot(ledger, id) else { return }
+    ledger.used = std.u64.saturating_sub(ledger.used, ledger.operations[slot].bytes)
+    ledger.operations[slot] = OperationCharge { id: 0, bytes: 0 }
+}
+
+// A refusal changes no charge.
+priv fn admit_bytes(mut ledger: ProcessLedger, id: u64, bytes: u64,
+                    reading: Option<MemoryReading>) -> Result<(), MemoryRefusal> {
+    if reading is .Some(sample) { resident_publish(mut ledger.pressure, sample) }
+    let pressure = ledger.pressure
+    let live = 0u64
+    let slot: Option<u64> = .None
+    if id != 0 {
+        slot = operation_slot(ledger, id)
+        let .Some(at) = slot else { return .Err(.Closed) }
+        live = ledger.operations[at].bytes
+    }
+    let total = std.u64.saturating_add(live, bytes)
+    // A total past 64 bits also exceeds the ceiling below.
+    if bytes <= std.u64.MAX - live && resident_pressure_refuses(pressure, total, bytes) {
+        return .Err(.Pressure {
+            observed: pressure.observed, limit: pressure.limit, high: pressure.high, requested: total,
+        })
+    }
+    if bytes > std.u64.saturating_sub(pressure.limit, ledger.used) {
+        return .Err(.Ceiling { used: ledger.used, requested: bytes, limit: pressure.limit })
+    }
+    ledger.used = std.u64.saturating_add(ledger.used, bytes)
+    if slot is .Some(at) { ledger.operations[at].bytes = total }
+    .Ok(())
+}
+
+// A closed operation has already returned its charge.
+priv fn return_bytes(mut ledger: ProcessLedger, id: u64, bytes: u64) {
+    if id != 0 {
+        let .Some(slot) = operation_slot(ledger, id) else { return }
+        let live = ledger.operations[slot].bytes
+        ledger.operations[slot].bytes = std.u64.saturating_sub(live, bytes)
+    }
+    ledger.used = std.u64.saturating_sub(ledger.used, bytes)
+}
+
+priv fn open_ledger(pressure: ResidentPressure) -> u64 {
     let state = Shared.new_mutex<ProcessLedger>(ProcessLedger {
-        totals: ResidentLedger { used: 0, limit: limit }, pressure: pressure,
-        next: 0, owners: Vec.new(), charges: Vec.new(),
+        used: 0, pressure, next: 0,
+        operations: Vec.filled<OperationCharge>(MEMORY_OPERATIONS, OperationCharge { id: 0, bytes: 0 }),
     })
-    match std.hot.try_box_new_shared<Shared<Mutex<ProcessLedger>>>(move state) {
+    match move std.hot.try_box_new_shared<Shared<Mutex<ProcessLedger>>>(move state) {
         .Ok(id) => id,
         .Err(refused) => {
             Shared.release_mutex<ProcessLedger>(move refused)
@@ -46,163 +129,97 @@ priv fn open_ledger(limit: u64, pressure: ResidentPressure) -> u64 {
     }
 }
 
-@export("td_memory_open")
-pub fn memory_open(limit: u64, physical: u64, isolated: u64) -> u64 {
-    if isolated != 0 {
-        return open_ledger(limit, resident_cell(ResidentHost {
-            physical: 0, hard: 0, reclaim: 0, configured: isolated, fallback: 0,
-        }))
-    }
-    provide { std.sys.Host } { open_ledger(limit, process_pressure(physical)) }
-}
-
-@export("td_memory_close")
-pub fn memory_close(handle: u64) -> u32 {
-    let .Some(state) = std.hot.try_box_into_inner<Shared<Mutex<ProcessLedger>>>(handle) else { return 0 }
+// Open reservations keep the ledger's storage until they are released.
+priv fn close_ledger(handle: u64) -> bool {
+    let .Some(state) = std.hot.try_box_into_inner<Shared<Mutex<ProcessLedger>>>(handle) else { return false }
     Shared.release_mutex<ProcessLedger>(move state)
-    1
+    true
 }
 
-@export("td_memory_used")
-pub fn memory_used(handle: u64) -> u64 {
-    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(handle) else { return std.u64.MAX }
-    defer Shared.release_mutex<ProcessLedger>(move state)
-    state.with_mutex<ProcessLedger, u64> { mut ledger => ledger.totals.used }
+// The one ledger of the process. It opens with the first job and never closes.
+priv fn process_ledger() -> u64 needs { MemoryHost, std.sys.Fs, std.sys.Env } {
+    let installed = MemoryHost.install(0)
+    if installed != 0 { return installed }
+    let opened = open_ledger(process_pressure(MemoryHost.physical()))
+    if opened == 0 { return 0 }
+    let kept = MemoryHost.install(opened)
+    if kept != opened { let _ = close_ledger(opened) }
+    kept
 }
 
-@export("td_memory_begin")
-pub fn memory_begin(handle: u64) -> u64 {
+priv fn read_ledger(handle: u64, read: ProcessLedger -> u64 from { read }) -> u64 {
     let .Ok(state) = share_handle<Mutex<ProcessLedger>>(handle) else { return 0 }
     defer Shared.release_mutex<ProcessLedger>(move state)
-    state.with_mutex<ProcessLedger, u64> { mut ledger =>
-        if ledger.next == std.u64.MAX { return 0 }
-        ledger.next += 1
-        ledger.next
-    }
+    state.with_mutex<ProcessLedger, u64> { mut ledger => read(ledger) }
 }
 
-priv fn memory_slot(ledger: ProcessLedger, owner: MemoryOwner) -> u64 {
-    for i in 0..ledger.owners.len() {
-        if ledger.owners[i] == owner { return i }
+priv fn ledger_limit(handle: u64) -> u64 { read_ledger(handle, { ledger => ledger.pressure.limit }) }
+priv fn ledger_used(handle: u64) -> u64 { read_ledger(handle, { ledger => ledger.used }) }
+
+priv fn begin_operation(handle: u64) -> Result<MemoryScope, MemoryRefusal> {
+    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(handle) else { return .Err(.Closed) }
+    let id = state.with_mutex<ProcessLedger, u64> { mut ledger => open_operation(mut ledger) }
+    if id == 0 {
+        Shared.release_mutex<ProcessLedger>(move state)
+        return .Err(.Closed)
     }
-    ledger.owners.len()
+    .Ok(MemoryScope { state: move state, operation: MemoryOperation { ledger: handle, id } })
 }
 
-priv fn retire_charge(mut ledger: ProcessLedger, slot: u64) {
-    if slot < ledger.charges.len() && ledger.charges[slot].bytes == 0 {
-        let _ = ledger.owners.try_remove(slot)
-        let _ = ledger.charges.try_remove(slot)
-    }
-}
-
-priv fn admit_region(mut ledger: ProcessLedger, owner: MemoryOwner, held: u64, bytes: u64,
-                     reading: Option<MemoryReading>, mut out: MemoryDecision) -> u32 {
-    if reading is .Some(sample) {
-        resident_publish(mut ledger.pressure, sample.charge, 0, sample.room)
-    }
-    let slot = memory_slot(ledger, owner)
-    if slot == ledger.owners.len() {
-        let operation = match owner { .Construction { id } => id, .Generation { .. } => 0, }
-        ledger.owners.push(owner.clone())
-        ledger.charges.push(ResidentCharge { operation: operation, bytes: 0 })
-    }
-    let request = ResidentRequest { held: held, bytes: bytes, floor: 0 }
-    let status = resident_admit(mut ledger.totals, mut ledger.charges, slot, ledger.pressure, mut request)
-    retire_charge(mut ledger, slot)
-    out.used = if status == 3 { ledger.pressure.observed } else { ledger.totals.used }
-    out.limit = if status == 3 { ledger.pressure.limit } else { ledger.totals.limit }
-    out.high = ledger.pressure.high
-    out.floor = request.floor
-    out.requested = request.bytes
-    status
-}
-
-priv fn grow_region(mut lease: Reservation, bytes: u64, sample: Option<MemoryReading>,
-                    mut out: MemoryDecision) -> u32 {
-    let status = lease.state.with_mutex<ProcessLedger, u32> { mut ledger =>
-        admit_region(mut ledger, lease.owner, lease.held, bytes, sample, mut out)
-    }
-    if status == 1 { lease.held += bytes }
-    status
-}
-
-priv fn shrink_region(mut lease: Reservation, measured: u64) -> u32 {
-    let status = lease.state.with_mutex<ProcessLedger, u32> { mut ledger =>
-        let slot = memory_slot(ledger, lease.owner)
-        let result = resident_settle(mut ledger.totals, mut ledger.charges, slot, lease.held, measured)
-        retire_charge(mut ledger, slot)
-        result
-    }
-    if status == 1 { lease.held = measured }
-    status
-}
-
-priv fn release_region(move lease: Reservation) -> u32 {
-    let status = shrink_region(mut lease, 0)
-    let Reservation { state, owner: _, held: _ } = move lease
+priv fn end_operation(move scope: MemoryScope) {
+    let MemoryScope { state, operation } = move scope
+    state.with_mutex<ProcessLedger, ()> { mut ledger => close_operation(mut ledger, operation.id) }
     Shared.release_mutex<ProcessLedger>(move state)
-    status
 }
 
-priv fn reserve_region(handle: u64, move owner: MemoryOwner, bytes: u64,
-                       sample: Option<MemoryReading>, mut out: MemoryDecision) -> u32 {
-    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(handle) else { return 0 }
-    let lease = Reservation { state: move state, owner: move owner, held: 0 }
-    let status = grow_region(mut lease, bytes, sample, mut out)
-    if status != 1 {
-        let _ = release_region(move lease)
-        return status
+// Holds nothing until it is resized.
+priv fn open_reservation(operation: MemoryOperation) -> Result<Reservation, MemoryRefusal> {
+    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(operation.ledger) else { return .Err(.Closed) }
+    .Ok(Reservation { state: move state, id: operation.id, held: 0 })
+}
+
+priv fn charge_reservation(mut reservation: Reservation, bytes: u64,
+                           reading: Option<MemoryReading>) -> Result<(), MemoryRefusal> {
+    let held = reservation.held
+    if bytes <= held {
+        reservation.state.with_mutex<ProcessLedger, ()> { mut ledger =>
+            return_bytes(mut ledger, reservation.id, held - bytes)
+        }
+    } else {
+        let admitted = reservation.state.with_mutex<ProcessLedger, Result<(), MemoryRefusal>> { mut ledger =>
+            admit_bytes(mut ledger, reservation.id, bytes - held, reading)
+        }
+        if admitted.is_err() { return admitted }
     }
-    match std.hot.try_box_new_shared<Reservation>(move lease) {
-        .Ok(id) => {
-            out.lease = id
-            1
+    reservation.held = bytes
+    .Ok(())
+}
+
+// `bytes` is the complete size. Growth measures the process first. Shrinking
+// always succeeds, and a refusal changes nothing.
+priv fn resize_reservation(mut reservation: Reservation, bytes: u64) -> Result<(), MemoryRefusal>
+needs { MemoryHost, std.sys.Fs }
+{
+    let reading: Option<MemoryReading> = if bytes > reservation.held { process_reading() } else { .None }
+    charge_reservation(mut reservation, bytes, reading)
+}
+
+priv fn release_reservation(move reservation: Reservation) {
+    let Reservation { state, id, held } = move reservation
+    state.with_mutex<ProcessLedger, ()> { mut ledger => return_bytes(mut ledger, id, held) }
+    Shared.release_mutex<ProcessLedger>(move state)
+}
+
+// The charge of one published generation. It is weighed against the last
+// reading, because the build that made it has just measured the process.
+priv fn retain_memory(handle: u64, bytes: u64) -> Result<Reservation, MemoryRefusal> {
+    let opened = open_reservation(MemoryOperation { ledger: handle, id: 0 })
+    let .Ok(reservation) = move opened else { return .Err(.Closed) }
+    match charge_reservation(mut reservation, bytes, .None) {
+        .Ok(_) => .Ok(move reservation),
+        .Err(refusal) => {
+            release_reservation(move reservation)
+            .Err(refusal)
         },
-        .Err(refused) => {
-            let _ = release_region(move refused)
-            0
-        },
     }
-}
-
-@export("td_memory_retain")
-pub fn memory_retain(handle: u64, project: [u8], worktree: [u8], generation: [u8],
-                     bytes: u64, mut out: MemoryDecision) -> u32 {
-    let owner = MemoryOwner.Generation {
-        project: std.text.from_utf8_slice(project) catch { std.Malformed { .. } => return 0 },
-        worktree: std.text.from_utf8_slice(worktree) catch { std.Malformed { .. } => return 0 },
-        generation: std.text.from_utf8_slice(generation) catch { std.Malformed { .. } => return 0 },
-    }
-    reserve_region(handle, move owner, bytes, .None, mut out)
-}
-
-@export("td_memory_grow")
-pub fn memory_grow(handle: u64, operation: u64, lease: u64, bytes: u64, callback: u64, supplied: [u64],
-                   mut out: MemoryDecision) -> u32 {
-    if operation == 0 { return 0 }
-    let sample = provide { std.Unsafe } {
-        provide { std.sys.Host, MemoryKernel } { process_reading(callback) }
-    }
-    if supplied.len() == 3 { sample = .Some(MemoryReading { charge: add_charge(supplied[0], supplied[1]), room: supplied[2] }) }
-    if lease == 0 {
-        return reserve_region(handle, .Construction { id: operation }, bytes, sample, mut out)
-    }
-    std.hot.try_with_box_mut<Reservation, u32>(lease, { mut reservation =>
-        grow_region(mut reservation, bytes, sample, mut out)
-    }).unwrap_or(0)
-}
-
-@export("td_memory_shrink")
-pub fn memory_shrink(lease: u64, measured: u64, mut prior: [u64]) -> u32 {
-    if prior.len() != 1 { return 0 }
-    std.hot.try_with_box_mut<Reservation, u32>(lease, { mut reservation =>
-        prior[0] = reservation.held
-        shrink_region(mut reservation, measured)
-    }).unwrap_or(0)
-}
-
-@export("td_memory_release")
-pub fn memory_release(lease: u64) -> u32 {
-    let .Some(reservation) = std.hot.try_box_into_inner<Reservation>(lease) else { return 0 }
-    release_region(move reservation)
 }

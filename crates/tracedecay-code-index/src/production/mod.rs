@@ -1,7 +1,6 @@
 //! Production composition for immutable code-index generation publication.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU64;
 use std::sync::{Arc, OnceLock};
 
 use thiserror::Error;
@@ -12,8 +11,8 @@ use tracedecay_domain::{
     SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId,
 };
 use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1, ResidentMemoryAdmissionFailureV1,
-    ResidentMemoryComponentIdV1, ResidentMemoryOperationV1,
+    ProcessResidentMemoryV1, ResidentMemoryOperationV1, ResidentMemoryRefusedV1,
+    ResidentMemoryReservationV1,
 };
 
 use super::{
@@ -140,64 +139,28 @@ pub enum CodeIndexInterruptionV1 {
 #[derive(Debug)]
 pub(super) struct ConstructionMemoryV1 {
     operation: ResidentMemoryOperationV1,
-    component: ResidentMemoryComponentIdV1,
-    charge: Option<ProcessSharedMemoryReservationV1>,
-    charged_bytes: u64,
+    reservation: ResidentMemoryReservationV1,
 }
 
 impl ConstructionMemoryV1 {
     pub(super) fn new(
         operation: ResidentMemoryOperationV1,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let component = ResidentMemoryComponentIdV1::new("code_index.construction.v1")
-            .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
+        let reservation = operation.reserve()?;
         Ok(Self {
             operation,
-            component,
-            charge: None,
-            charged_bytes: 0,
+            reservation,
         })
     }
 
     pub(super) fn resize(&mut self, bytes: u64) -> Result<(), CodeIndexProductionErrorV1> {
-        if bytes > self.charged_bytes {
-            let additional = NonZeroU64::new(bytes - self.charged_bytes).ok_or_else(|| {
-                CodeIndexProductionErrorV1::Contract("construction charge overflowed".to_owned())
-            })?;
-            let retained_bytes = self.charged_bytes;
-            let refused = |error: ResidentMemoryAdmissionFailureV1| {
-                tracedecay_domain::telemetry::trace(
-                    "code_index.construction_refused",
-                    format_args!(
-                        "prior_charged_bytes={retained_bytes} attempted_bytes={bytes} additional_bytes={} error={error}",
-                        additional.get()
-                    ),
-                );
-                CodeIndexProductionErrorV1::ResidentMemoryRefused(error.to_string())
-            };
-            match self.charge.as_mut() {
-                Some(charge) => charge.try_grow(additional).map_err(refused)?,
-                None => {
-                    self.charge = Some(
-                        self.operation
-                            .reserve_process_shared(self.component, additional)
-                            .map_err(refused)?,
-                    )
-                }
-            }
-        } else if bytes == 0 {
-            drop(self.charge.take());
-        } else if let Some(charge) = self.charge.as_mut() {
-            charge
-                .shrink_to(bytes)
-                .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-        } else {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "construction charge ownership is inconsistent".to_owned(),
-            ));
-        }
-        self.charged_bytes = bytes;
-        Ok(())
+        self.reservation.resize(bytes).map_err(|error| {
+            tracedecay_domain::telemetry::trace(
+                "code_index.construction_refused",
+                format_args!("attempted_bytes={bytes} error={error}"),
+            );
+            error.into()
+        })
     }
 }
 
@@ -517,6 +480,12 @@ pub enum CodeIndexProductionErrorV1 {
         content_digest: ContentDigest,
         source: Box<CodeIndexProductionErrorV1>,
     },
+}
+
+impl From<ResidentMemoryRefusedV1> for CodeIndexProductionErrorV1 {
+    fn from(refused: ResidentMemoryRefusedV1) -> Self {
+        Self::ResidentMemoryRefused(refused.to_string())
+    }
 }
 
 pub struct CodeIndexProductionOwnerV1 {

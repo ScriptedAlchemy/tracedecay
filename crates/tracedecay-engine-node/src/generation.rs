@@ -332,7 +332,7 @@ pub(crate) fn build_generation(
             control,
         )
         .map_err(production_error)?;
-    let assembled = assembly::build(plan, &mut prepared, scope, memory, control)?;
+    let assembled = assembly::build(plan, &mut prepared, memory, control)?;
     let index = assembled
         .as_index()
         .ok_or_else(|| native_error("missing sealed index"))?;

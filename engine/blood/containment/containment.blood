@@ -1,41 +1,46 @@
 namespace engine
 
-// Only the containment test links this file. A zero row traps its unit, which
-// is how a defect in an extractor reaches the lanes.
+// Only the containment test links this file. A zero row traps its unit while
+// it holds memory, which is how a defect in an extractor reaches the lanes.
 
 shareable extern service ProbeUnits {
-    priv fn read(rows: [u64], ordinal: u64, mut answer: u64) -> bool = "td_probe_unit";
+    priv fn read(rows: [u64], ordinal: u64, operation: MemoryOperation, mut answer: u64) -> bool = "td_probe_unit";
 }
 
+priv const PROBE_BYTES: u64 = 1000
+
 @export("td_probe_unit")
-pub fn probe_unit(rows: [u64], ordinal: u64, mut answer: u64) -> bool {
+pub fn probe_unit(rows: [u64], ordinal: u64, operation: MemoryOperation, mut answer: u64) -> bool {
+    let .Ok(reservation) = open_reservation(operation) else { return false }
+    provide { MemoryHost, std.sys.Host } { assert resize_reservation(mut reservation, PROBE_BYTES).is_ok() }
     let scratch = Vec.filled<u64>(4096, rows[ordinal])
     assert scratch[ordinal] != 0
+    release_reservation(move reservation)
     answer_unit<Vec<u64>>(move scratch, mut answer)
 }
 
 @derive(Copy)
-pub struct ProbeResult {
-    finished: u64
-    ordinal: u64
-    trap: i32
-}
-
-@derive(Copy)
 priv struct ProbeJob {
+    ledger: u64
     count: u64
     workers: u64
     period: u64
 }
 
-// Every `period`th row is zero, counted from the last one of each period.
-priv fn probe_rows(job: ProbeJob) -> ProbeResult
+@derive(Copy)
+priv struct ProbeResult {
+    finished: u64
+    ordinal: u64
+    trap: i32
+}
+
+priv fn probe_units(job: ProbeJob, operation: MemoryOperation) -> ProbeResult
 needs { ProbeUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio }
 {
     let rows = Vec.with_capacity<u64>(job.count)
     for i in 0..job.count { rows.push((i + 1) % job.period) }
     let answers = index_units<Result<Vec<u64>, i32>>(job.workers, job.count, { ordinal =>
-        contain<Vec<u64>>({ mut answer => ProbeUnits.read(rows, ordinal, mut answer) })
+        contain<Vec<u64>>({ mut answer => ProbeUnits.read(rows, ordinal, operation, mut answer) })
     })
     let result = ProbeResult { finished: 0, ordinal: job.count, trap: 0 }
     for i in 0..answers.len() {
@@ -50,23 +55,35 @@ needs { ProbeUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio }
     result
 }
 
+priv fn probe_job(job: ProbeJob) -> Option<ProbeResult>
+needs { ProbeUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio }
+{
+    let .Ok(scope) = begin_operation(job.ledger) else { return .None }
+    let result = probe_units(job, scope.operation)
+    end_operation(move scope)
+    .Some(result)
+}
+
 // Two jobs at once stand for two engines. Each has an indexing thread of its
-// own and shares the pool with the other. Returns whether both jobs saw
-// `ordinal` as their lowest trapped unit and finished every other one.
+// own and shares the pool and the ledger with the other. Every row whose
+// one-based ordinal is a multiple of `period` traps. True when both jobs saw
+// `ordinal` as their lowest trapped unit, finished every other one, and left
+// no charge behind.
 @export("td_probe_jobs")
 pub fn probe_jobs(count: u64, workers: u64, period: u64, ordinal: u64, finished: u64, trap: i32) -> bool {
     if count == 0 || workers == 0 || period == 0 { return false }
-    let job = ProbeJob { count, workers, period }
+    let ledger = provide { MemoryHost, std.sys.Host } { process_ledger() }
+    let job = ProbeJob { ledger, count, workers, period }
     let results = provide {
         ProbeUnits, TrapCode, std.tasks.PoolTasks, std.sys.Threads.Live, std.sys.SystemStdio
     } {
         std.tasks.run_workers(2, { _ =>
-            on_index_thread<ProbeJob, ProbeResult>(job, { move given => probe_rows(given) }).ok()
+            on_index_thread<ProbeJob, Option<ProbeResult>>(job, { move given => probe_job(given) }).ok()
         })
     }
     for result in results {
-        let .Some(seen) = result else { return false }
+        let .Some(.Some(seen)) = result else { return false }
         if seen.ordinal != ordinal || seen.finished != finished || seen.trap != trap { return false }
     }
-    true
+    ledger != 0 && ledger_used(ledger) == 0
 }

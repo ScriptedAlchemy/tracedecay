@@ -75,6 +75,35 @@ _RELEASE = _STAGE + """
     cd "$$HOME/src/pkg/engine"
 """
 
+# Blood 0.0.25 emits library IR for MSVC but has no COFF archive writer.
+# Keep the runtime in the addon by archiving the same shards as its DLL build.
+_WINDOWS_ARCHIVE = """
+    "$$compiler" build engine --release --emit-ir --cdylib --target x86_64-pc-windows-msvc -o "$$HOME/ir"
+    cd "$$HOME/ir"
+    cc=$${BLOOD_CC:-clang}
+    librarian=$$(command -v llvm-lib || command -v llvm-lib-18)
+    read -ra flags <<< "$$(sed -n 's/^cflags: //p' MANIFEST.txt | tr -d '\r')"
+    for shard in ./*.ll; do
+        "$$cc" "$${flags[@]}" -c "$$shard" -o "$${shard%.ll}.obj"
+    done
+    "$$librarian" -out:engine.lib ./*.obj
+    mv engine.lib "$$root/$@"
+"""
+
+_WINDOWS_LIBRARIES = select({
+    "@platforms//os:windows": [
+        "kernel32.lib",
+        "synchronization.lib",
+        "bcrypt.lib",
+        "ws2_32.lib",
+        "legacy_stdio_definitions.lib",
+        "msvcrt.lib",
+        "ucrt.lib",
+        "vcruntime.lib",
+    ],
+    "//conditions:default": [],
+})
+
 alias(
     name = "archive",
     actual = select({
@@ -94,26 +123,13 @@ genrule(
     """,
 )
 
-# Blood 0.0.25 emits library IR for MSVC but has no COFF archive writer.
-# Keep the runtime in the addon by archiving the same shards as its DLL build.
 genrule(
     name = "windows_archive",
     tags = ["manual"],
     srcs = _SOURCES,
     tools = [":toolchain"],
     outs = ["engine.lib"],
-    cmd = _RELEASE + """
-    "$$compiler" build engine --release --emit-ir --cdylib --target x86_64-pc-windows-msvc -o "$$HOME/ir"
-    cd "$$HOME/ir"
-    cc=$${BLOOD_CC:-clang}
-    librarian=$$(command -v llvm-lib || command -v llvm-lib-18)
-    read -ra flags <<< "$$(sed -n 's/^cflags: //p' MANIFEST.txt | tr -d '\r')"
-    for shard in ./*.ll; do
-        "$$cc" "$${flags[@]}" -c "$$shard" -o "$${shard%.ll}.obj"
-    done
-    "$$librarian" -out:engine.lib ./*.obj
-    mv engine.lib "$$root/$@"
-    """,
+    cmd = _RELEASE + _WINDOWS_ARCHIVE,
 )
 
 cc_import(
@@ -131,19 +147,7 @@ cc_library(
         "//conditions:default": ["engine.h"],
     }),
     deps = [":native", "//engine/node/resources"],
-    linkopts = select({
-        "@platforms//os:windows": [
-            "kernel32.lib",
-            "synchronization.lib",
-            "bcrypt.lib",
-            "ws2_32.lib",
-            "legacy_stdio_definitions.lib",
-            "msvcrt.lib",
-            "ucrt.lib",
-            "vcruntime.lib",
-        ],
-        "//conditions:default": [],
-    }),
+    linkopts = _WINDOWS_LIBRARIES,
     visibility = [
         "//crates/tracedecay-domain:__pkg__",
         "//engine/node:__pkg__",
@@ -152,42 +156,63 @@ cc_library(
 
 # A Blood test ends at its first trap, so this links the indexing lanes with an
 # export that traps. The addon must not contain one.
-genrule(
-    name = "containment_archive",
-    testonly = True,
-    tags = ["manual"],
-    srcs = [
-        "containment/containment.blood",
-        "index_tasks.blood",
-        "package.blood",
-        "shared_handle.blood",
-        "telemetry.blood",
-    ],
-    tools = [":toolchain"],
-    outs = ["containment/libcontainment.a"],
-    cmd = _HOME + """
+_CONTAINMENT_SOURCES = [
+    "containment/containment.blood",
+    "index_tasks.blood",
+    "memory_ledger.blood",
+    "memory_platform.blood",
+    "package.blood",
+    "resident_memory.blood",
+    "shared_handle.blood",
+    "telemetry.blood",
+]
+
+_CONTAINMENT = _HOME + """
     mkdir -p "$$HOME/engine"
     cp $(SRCS) "$$HOME/engine/"
     cd "$$HOME/engine"
     sed '/^[[:space:]]*test_deps:/d' package.blood > release.blood
     mv -f release.blood package.blood
+"""
+
+genrule(
+    name = "unix_containment",
+    testonly = True,
+    tags = ["manual"],
+    srcs = _CONTAINMENT_SOURCES,
+    tools = [":toolchain"],
+    outs = ["containment/libengine.a"],
+    cmd = _CONTAINMENT + """
     "$$compiler" build engine --release --emit staticlib -o "$$root/$@"
     """,
+)
+
+genrule(
+    name = "windows_containment",
+    testonly = True,
+    tags = ["manual"],
+    srcs = _CONTAINMENT_SOURCES,
+    tools = [":toolchain"],
+    outs = ["containment/engine.lib"],
+    cmd = _CONTAINMENT + _WINDOWS_ARCHIVE,
 )
 
 cc_import(
     name = "containment_native",
     testonly = True,
-    static_library = "containment/libcontainment.a",
+    static_library = select({
+        "@platforms//os:windows": "containment/engine.lib",
+        "//conditions:default": "containment/libengine.a",
+    }),
     tags = ["manual"],
 )
 
 cc_test(
     name = "containment_test",
     srcs = ["containment/main.c"],
-    target_compatible_with = select({
-        "@platforms//os:windows": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
-    deps = [":containment_native"],
+    linkopts = _WINDOWS_LIBRARIES,
+    deps = [
+        ":containment_native",
+        "//engine/node/resources",
+    ],
 )

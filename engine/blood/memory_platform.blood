@@ -1,8 +1,11 @@
 namespace engine
 
-extern service MemoryKernel {
-    @indirect priv fn counters(callback: u64, mut values: [u64]) -> u32;
-    @indirect priv fn trim(callback: u64);
+shareable extern service MemoryHost {
+    priv fn physical() -> u64 = "td_physical_memory";
+    priv fn counters(mut values: [u64]) -> u32 = "td_process_counters";
+    // Installs a ledger unless the process already has one, and returns the
+    // installed one. Zero only asks.
+    priv fn install(ledger: u64) -> u64 = "td_install_ledger";
 }
 
 priv const CGROUP_ROOT: str = "/sys/fs/cgroup"
@@ -39,7 +42,7 @@ priv fn memory_field(text: str, field: str) -> Option<u64> {
 }
 
 priv fn memory_room(limit: u64, current: u64, inactive: u64, swap: u64) -> u64 {
-    std.u64.saturating_sub(limit, add_charge(std.u64.saturating_sub(current, inactive), swap))
+    std.u64.saturating_sub(limit, std.u64.saturating_add(std.u64.saturating_sub(current, inactive), swap))
 }
 
 priv fn tighter_limit(bound: u64, value: u64) -> u64 {
@@ -85,27 +88,18 @@ priv fn process_pressure(physical: u64) -> ResidentPressure needs { std.sys.Fs, 
     })
 }
 
-@export("td_memory_limit")
-pub fn memory_limit(physical: u64) -> u64 {
-    provide { std.sys.Host } { process_pressure(physical).limit }
-}
-
-@derive(Copy)
-priv struct MemoryReading { charge: u64, room: u64 }
-
 priv fn proc_charge(status: str) -> Option<u64> {
     let .Some(anon) = memory_field(status, "RssAnon:") else { return .None }
     let .Some(shared) = memory_field(status, "RssShmem:") else { return .None }
     let .Some(swap) = memory_field(status, "VmSwap:") else { return .None }
-    let kib = add_charge(add_charge(anon, shared), swap)
+    let kib = std.u64.saturating_add(std.u64.saturating_add(anon, shared), swap)
     if kib > std.u64.MAX / 1024 { return .None }
     .Some(kib * 1024)
 }
 
-priv fn process_reading(callback: u64) -> Option<MemoryReading> needs { MemoryKernel, std.sys.Fs } {
-    if callback == 0 { return .None }
+priv fn process_reading() -> Option<MemoryReading> needs { MemoryHost, std.sys.Fs } {
     let values = [0u64, 0, 0]
-    let kind = MemoryKernel.counters(callback, mut values)
+    let kind = MemoryHost.counters(mut values)
     if kind == 1 {
         let .Some(charge) = proc_charge(kernel_text("/proc/self/status")) else { return .None }
         return .Some(MemoryReading { charge: charge, room: memory_bounds(true).room })
@@ -119,7 +113,8 @@ priv fn process_reading(callback: u64) -> Option<MemoryReading> needs { MemoryKe
     .None
 }
 
-@export("td_memory_trim")
-pub fn memory_trim(callback: u64) {
-    if callback != 0 { provide { std.Unsafe } { provide { MemoryKernel } { MemoryKernel.trim(callback) } } }
+// glibc keeps the pages that a job freed for later allocations, so an idle
+// host would hold its largest build until exit.
+priv fn trim_memory() {
+    if std.os.linux() { let _ = std.mem.trim_heap() }
 }

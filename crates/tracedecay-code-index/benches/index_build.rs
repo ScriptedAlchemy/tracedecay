@@ -1,5 +1,6 @@
 use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
+use std::num::NonZeroU64;
 use std::{error::Error, fmt::Debug, path::PathBuf, sync::Arc, time::Instant};
 use tracedecay_code_index::{
     intake::content_digest,
@@ -12,9 +13,7 @@ use tracedecay_domain::{
     ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId, ProjectId,
     RepositoryId, SnapshotFileDispositionV1, UtcMicros,
 };
-use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
-};
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 const CORPUS_ROOT: &str = "../../benchmark_data/index-bench/corpus";
 const CORPUS_ENV: &str = "INDEX_BUILD_BENCH_CORPUS";
@@ -147,9 +146,7 @@ fn request(sources: &[SourceFile]) -> Result<CodeIndexBuildRequestV1, Box<dyn Er
     }
     let content_identity = content_digest(&identity.finalize());
     let request = CodeIndexBuildRequestV1 {
-        resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
-            detected_process_resident_memory_limit_v1(),
-        )),
+        resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(NonZeroU64::MAX)),
         snapshot: CodeSnapshotV1 {
             repository: id("repository.index-build")?,
             worktree: None,

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use tracedecay_code_index::chunks::{CodeIndexUnresolvedReferenceV1, content_digest};
@@ -10,9 +11,7 @@ use tracedecay_domain::{
     CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, RelationEdgeKindV1,
     SnapshotFileDispositionV1, SymbolOccurrenceId, UtcMicros,
 };
-use tracedecay_process_resources::resident_memory::{
-    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
-};
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 pub const RUST_SOURCE: &str = "//! Module documentation.\n\nuse std::collections::HashMap;\n\n/// Increment a value.\npub fn alpha(value: u32) -> u32 {\n    value + 1\n}\n\npub struct Holder {\n    map: HashMap<u32, u32>,\n}\n\nimpl Holder {\n    pub fn get(&self, key: u32) -> Option<u32> {\n        self.map.get(&key).copied()\n    }\n}\n\n// trailing window text\n";
 
@@ -47,9 +46,7 @@ pub fn request(sources: &[(&str, &str, &str, &str)]) -> CodeIndexBuildRequestV1 
     };
     snapshot.validate().expect("fixture snapshot is canonical");
     CodeIndexBuildRequestV1 {
-        resident_memory: Arc::new(ProcessResidentMemoryV1::new(
-            detected_process_resident_memory_limit_v1(),
-        )),
+        resident_memory: Arc::new(ProcessResidentMemoryV1::new(NonZeroU64::MAX)),
         snapshot,
         captured_files: sources
             .iter()

@@ -20,36 +20,22 @@ priv struct ResidentHost {
     fallback: u64
 }
 
-// Status zero is unobserved, one is nominal and two is over budget. A zero
-// limit means the cell never opened, and every admission against it fails.
+@derive(Copy, Eq)
+priv enum ResidentState { Unobserved, Nominal, OverBudget }
+
 @derive(Copy)
 priv struct ResidentPressure {
     limit: u64
     high: u64
     low: u64
     observed: u64
-    status: u64
+    state: ResidentState
 }
 
+// What one kernel reading charges to the process, and the room left below its
+// tightest cgroup ceiling. Unlimited room is the maximum 64-bit word.
 @derive(Copy)
-priv struct ResidentLedger {
-    used: u64
-    limit: u64
-}
-
-// Operation zero marks a charge that is admitted on its own.
-@derive(Copy)
-priv struct ResidentCharge {
-    operation: u64
-    bytes: u64
-}
-
-@derive(Copy)
-priv struct ResidentRequest {
-    held: u64
-    bytes: u64
-    floor: u64
-}
+priv struct MemoryReading { charge: u64, room: u64 }
 
 // Dividing first keeps the product within 64 bits without losing precision.
 priv fn resident_share(bytes: u64, parts: u64, whole: u64) -> u64 {
@@ -59,7 +45,6 @@ priv fn resident_share(bytes: u64, parts: u64, whole: u64) -> u64 {
 // The host reserve and the cgroup ceiling are alternative protections, never
 // stacked discounts. A lone reclaim line is the ceiling because the operator
 // left no band above it. Below the ceiling it replaces the percentage line.
-
 priv fn resident_cell(host: ResidentHost) -> ResidentPressure {
     let ceiling = if host.hard != 0 { host.hard } else { host.reclaim }
     let preferred = if host.configured != 0 { host.configured } else { host.physical - host.physical / 4 }
@@ -73,71 +58,25 @@ priv fn resident_cell(host: ResidentHost) -> ResidentPressure {
         high = host.reclaim
         low = resident_share(host.reclaim, RESIDENT_LOW_PERMILLE, RESIDENT_HIGH_PERMILLE)
     }
-    ResidentPressure { limit: limit, high: high, low: low, observed: 0, status: 0 }
+    ResidentPressure { limit, high, low, observed: 0, state: .Unobserved }
 }
 
-// Swapped anonymous pages are still live allocations. Peers consume shared
-// cgroup room without spending this process's own budget. Unlimited room is
-// the maximum 64-bit word.
-priv fn resident_publish(mut pressure: ResidentPressure, unreclaimable: u64, swapped: u64, room: u64) {
-    if pressure.limit == 0 { return }
-    let spent = pressure.limit - std.num.min(room, pressure.limit)
-    let observed = std.num.max(add_charge(unreclaimable, swapped), spent)
-    pressure.observed = observed
-    if observed >= pressure.high { pressure.status = 2 }
-    else if observed <= pressure.low || pressure.status == 0 { pressure.status = 1 }
-}
-
-// Every live charge is part of the used total, so this sum cannot overflow.
-priv fn resident_operation_bytes(charges: [ResidentCharge], operation: u64) -> u64 {
-    let total = 0u64
-    if operation == 0 { return total }
-    for i in 0..charges.len() {
-        if charges[i].operation == operation { total += charges[i].bytes }
+// Peers consume shared cgroup room without spending this process's own budget.
+priv fn resident_publish(mut pressure: ResidentPressure, reading: MemoryReading) {
+    let spent = std.u64.saturating_sub(pressure.limit, reading.room)
+    pressure.observed = std.num.max(reading.charge, spent)
+    if pressure.observed >= pressure.high {
+        pressure.state = .OverBudget
+    } else if pressure.observed <= pressure.low || pressure.state == .Unobserved {
+        pressure.state = .Nominal
     }
-    total
 }
 
 // The whole operation decides floor eligibility, so growing it a byte at a
 // time cannot stay below the floor. Only the additional bytes need headroom:
 // the live ones are already in the measurement.
 priv fn resident_pressure_refuses(pressure: ResidentPressure, total: u64, additional: u64) -> bool {
-    if pressure.status == 0 || total <= RESIDENT_FLOOR_BYTES { return false }
-    pressure.status == 2 ||
-        additional > pressure.limit - std.num.min(pressure.observed, pressure.limit)
-}
-
-// One admits, two refuses at the reservation ceiling and three refuses under
-// measured pressure. A refusal changes no charge. Under pressure the request
-// reports the whole operation and the floor it exceeded.
-priv fn resident_admit(mut ledger: ResidentLedger, mut charges: [ResidentCharge], slot: u64,
-                      pressure: ResidentPressure, mut request: ResidentRequest) -> u32 {
-    if slot >= charges.len() || request.bytes == 0 || pressure.limit == 0 { return 0 }
-    if request.held > charges[slot].bytes || ledger.used > ledger.limit { return 0 }
-    let live = resident_operation_bytes(charges, charges[slot].operation)
-    // A total past 64 bits also exceeds the reservation ceiling below.
-    if request.bytes <= std.u64.MAX - live &&
-       resident_pressure_refuses(pressure, live + request.bytes, request.bytes) {
-        request.bytes += live
-        request.floor = RESIDENT_FLOOR_BYTES
-        return 3
-    }
-    if request.bytes > ledger.limit - ledger.used { return 2 }
-    ledger.used += request.bytes
-    charges[slot].bytes += request.bytes
-    request.held += request.bytes
-    1
-}
-
-// One settles a reservation at its measured size, which is zero on release.
-// Two refuses growth, because growth must be admitted before allocation.
-priv fn resident_settle(mut ledger: ResidentLedger, mut charges: [ResidentCharge], slot: u64,
-                       reserved: u64, measured: u64) -> u32 {
-    if measured > reserved { return 2 }
-    let released = reserved - measured
-    if released == 0 { return 1 }
-    if slot >= charges.len() || released > charges[slot].bytes || released > ledger.used { return 0 }
-    ledger.used -= released
-    charges[slot].bytes -= released
-    1
+    if pressure.state == .Unobserved || total <= RESIDENT_FLOOR_BYTES { return false }
+    pressure.state == .OverBudget ||
+        additional > std.u64.saturating_sub(pressure.limit, pressure.observed)
 }
