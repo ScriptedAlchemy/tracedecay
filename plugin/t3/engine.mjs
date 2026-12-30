@@ -2656,7 +2656,9 @@ function fitMatches(result) {
     result.nodes = [...nodes.values()];
     result.matches = result.matches.map(match => ({ ...match, symbol: nodes.get(match.symbol.id) }));
   };
-  const sign = length => node => ({ ...node, signature: node.signature?.length > length ? node.signature.slice(0, length) + '…' : node.signature });
+  // A pair of surrogates is one character, so the cut leaves both out.
+  const sign = length => node => ({ ...node, signature: node.signature?.length > length ?
+    node.signature.slice(0, length).replace(/[\ud800-\udbff]$/, '') + '…' : node.signature });
   const steps = [sign(160), sign(80), ({ identity: _, ...node }) => node, sign(40), node => ({ ...node, signature: null })];
   let bytes = size();
   while (bytes > resultBytes && steps.length) {
