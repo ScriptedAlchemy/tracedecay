@@ -2,12 +2,12 @@ namespace engine
 
 priv enum LeanStep { Visit(TSNode), Close(TSNode) }
 
-priv fn lean_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree, ItemOutput } {
+priv fn lean_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
     std.text.from_utf8_slice(source[cpp_start(node)..cpp_end(node)]) ?? "<invalid utf8>"
 }
 
 priv fn item_lean(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let steps = Vec.new<LeanStep>()
     steps.push(.Visit(node))
     while !steps.is_empty() {

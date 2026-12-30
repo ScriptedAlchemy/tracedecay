@@ -208,32 +208,3 @@ needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree } fail
     if depth == 2 { return .None }
     fail ParseRefusal { status: PARSE_DEPTH_FAILED }
 }
-
-// Returns 1 with a tree, 10 for a fragment past the limit, or a refusal.
-@export("td_parse_fragment")
-pub fn td_parse_fragment(entry: u64, source: [u8], start: u32, start_row: u32, start_column: u32,
-                         end: u32, end_row: u32, end_column: u32, mut answer: ParseAnswer) -> u32 {
-    if entry == 0 || start > end || end.to_u64() > source.len() { return 0 }
-    let range = TSRange {
-        start_point: TSPoint { row: start_row, column: start_column },
-        end_point: TSPoint { row: end_row, column: end_column },
-        start_byte: start, end_byte: end,
-    }
-    provide { std.Unsafe } {
-        provide { TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree } {
-            let parsed = parse_fragment(entry, source, range) catch {
-                refusal => {
-                    answer.detail = refusal.detail
-                    return refusal.status
-                },
-            }
-            match move parsed {
-                .Some(tree) => {
-                    answer.tree = give_tree(move tree)
-                    1
-                },
-                .None => PARSE_TOO_DEEP,
-            }
-        }
-    }
-}

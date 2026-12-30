@@ -50,7 +50,7 @@ test "every shape fits one record and names its properties once" {
 
 test "every vacant answer is one whole value" {
     provide { std.Unsafe } {
-        for what in 1..5u32 {
+        for what in 1..6u32 {
             let tape = vacant_tape(what)
             assert tape_sound(tape)
             let record = tape.root[0] & 7 == CELL_RECORD

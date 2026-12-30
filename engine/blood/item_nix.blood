@@ -26,7 +26,7 @@ priv fn nix_callee(site: TSNode) -> TSNode needs { SyntaxWalkTree } {
 }
 
 priv fn nix_application(s: ItemSink, source: [u8], site: TSNode, calls: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let callee = nix_callee(site)
     if callee.id == 0 { return true }
     let name = cpp_text(source, callee)
@@ -41,7 +41,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn nix_references(s: ItemSink, source: [u8], expr: TSNode, calls: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if recovery_kind(expr, "apply_expression") && !nix_application(s, source, expr, calls) {
         return false
     }
@@ -51,7 +51,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn nix_inherit(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..cpp_count(node).to_u64() {
         let attrs = cpp_child(node, i.to_u32())
         if !recovery_kind(attrs, "inherited_attrs") { continue }
@@ -84,7 +84,7 @@ priv fn nix_binding_kind(flake: bool, name: str, expr: TSNode) -> u32 needs { Sy
 priv enum NixMembers { Bindings, Fields, OuterFields }
 
 priv fn nix_attrset(s: ItemSink, source: [u8], node: TSNode, members: NixMembers) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..cpp_count(node).to_u64() {
         let bindings = cpp_child(node, i.to_u32())
         if !recovery_kind(bindings, "binding_set") { continue }
@@ -105,7 +105,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn nix_binding(s: ItemSink, source: [u8], node: TSNode, members: NixMembers) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let ident = item_child(cpp_field(node, "attrpath"), "identifier")
     if ident.id == 0 { return true }
     let name = cpp_text(source, ident)
@@ -142,7 +142,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn nix_visit(s: ItemSink, source: [u8], node: TSNode, body: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "let_expression" => {
             for i in 0..cpp_count(node).to_u64() {
@@ -169,7 +169,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_nix(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     nix_visit(s, source, node, false)
 }
 

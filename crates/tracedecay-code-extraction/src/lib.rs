@@ -16,7 +16,6 @@ pub mod depth;
 mod extraction_artifact;
 mod grammar_limits;
 pub mod incremental;
-pub mod name_sites;
 pub(crate) mod observe;
 pub mod parsed_extraction;
 pub mod syntax;
@@ -224,7 +223,6 @@ struct Visitor {
     id: String,
     ordinal: u32,
     dialect: u32,
-    sites: bool,
     extensions: Vec<&'static str>,
 }
 
@@ -275,7 +273,6 @@ unsafe extern "C" {
             usize,
             u32,
             u32,
-            bool,
             *const c_char,
         ) -> u32,
     ) -> u32;
@@ -290,7 +287,6 @@ unsafe extern "C" fn register(
     id_len: usize,
     ordinal: u32,
     dialect: u32,
-    sites: bool,
     extension: *const c_char,
 ) -> u32 {
     if context == 0 || name.is_null() || id.is_null() || extension.is_null() {
@@ -323,7 +319,6 @@ unsafe extern "C" fn register(
             id: id.to_owned(),
             ordinal,
             dialect,
-            sites,
             extensions: Vec::new(),
         });
     }

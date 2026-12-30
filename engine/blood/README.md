@@ -130,7 +130,10 @@ so a registry is only refused for an unknown or repeated ordinal.
 noncanonical files, then present files without a registered language.
 
 [File facts](file_facts.blood) collects declarations, calls, edges, imports,
-arities, Go method sets and TypeScript evidence in one record. Blood
+arities, Go method sets and TypeScript evidence in one record. The
+[document walk](item_extraction.blood) sends every visitor's findings to one
+graph. It parses Rust macro bodies and the inline text of Markdown blocks
+itself, and a refused parse keeps its place among the document's errors. Blood
 [orders and deduplicates the rows](file_facts_order.blood) before Rust reads them.
 [Storing a file](file_store_facts.blood) turns the facts of one file into the
 [record](file_store.blood) that generations share, or refuses them with the
@@ -245,9 +248,9 @@ while a step runs, so a trap in it only loses its own close line.
 
 [Generation planning](generation_planning.blood) identifies the languages
 present in a snapshot, checks the repository prefix and sequence number of
-its parent and hashes the inputs of the next identity. Rust supplies the
-snapshot digest and the revision texts. The selector receives a generation
-identifier only after assembly succeeds.
+its parent and hashes the inputs of the next identity. [Intake](snapshot_intake.blood)
+checks and hashes the snapshot rows that Rust lends. The selector receives a
+generation identifier only after assembly succeeds.
 
 [Generation assembly](assembly.blood) selects reuse or fresh extraction,
 allocates the prepared index and reservation slots, and charges the index
@@ -556,8 +559,7 @@ bitmap. Exceeding the limit leaves coverage unknown.
   when every declaration in its group is callable. Blood sorts home slots
   by file and sets and clears the corresponding flags around each visit.
   It orders and packs the spellings, and finds the group of an override by
-  binary search. Rust copies the reached names and kinds, lends sealed
-  strings by address and passes the packed spellings to the extractor.
+  binary search. Rust lends the reached ordinals and the sealed strings.
   A 64-state model checks all presence and callable combinations for three
   symbols with two spellings across two files. It checks a visit to
   unindexed text as well as both files.
@@ -570,11 +572,8 @@ bitmap. Exceeding the limit leaves coverage unknown.
   and anchors. It asks for spans, roles and resolved imports 128 rows at a
   time, partitions by file and joins relations by end offset. Sealed import
   order determines the first enclosing binding, including unresolved ones.
-  Blood lends storage for up to 64 readings, joins the readers and visits
-  the initialized cells in file order before reusing the allocation. Blood
-  compares the local name of an import with the spelling in use. Rust
-  resolves import targets and supplies file slots and syntax observations.
-  It initializes the cells and drops their nested values on release.
+  It compares the local name of an import with the spelling in use. Rust
+  still resolves import targets and lends the relation spans.
   A 64-state model checks one relation against a parsed or broken mention,
   varying group, inheritance, call kind and span boundaries. It assumes valid
   ordinals and does not cover import resolution or cancellation. Blood decides
@@ -585,22 +584,26 @@ bitmap. Exceeding the limit leaves coverage unknown.
   imports and aliases. Literal matches precede aliases. Equal offsets retain
   input order. Blood keeps the earliest 20 unexplained positions and counts
   displaced results. It computes lines and classifies the retained positions
-  before calling the renderer once. Rust supplies decoded source text, typed
-  syntax facts and the public display strings.
+  before writing them to the [answer](account_answer.blood).
   A 128-state model checks evidence combinations at one use. A separate
   interruption test checks that cancellation suppresses the entire prefix.
   The model assumes valid parser spans and excludes simultaneous readers.
   A bounded model
   compares the selection with independent ordinal ranks for up to three
   positions and two output slots. Node exercises the production cap and CRLF.
+- [Accounted files](account_files.blood) come from the query, from a host that
+  read the checkout, or from [disk](checkout_text.blood). At most 64 readings
+  are held at a time, and they are explained in file order. A reading decodes
+  the text and, when a followed name occurs in it, walks the
+  [syntax of its names](name_sites.blood). Each reading is an export of its
+  own because a trap in a pool closure ends the whole query. The parse inside
+  it is contained again: a grammar that fails costs its file the syntax only.
 - [Word boundaries](source_matches.blood) are shared by source accounting
   and whole-module search. The [token scanner](token_scan.blood) recognizes
   declarations, member bindings, test titles and star exports. It keeps
   dollar signs and non-ASCII bytes in code identifiers. The independent
   [text pass](text_words.blood) splits Unicode punctuation and emits escape
   suffixes. Both passes intern names directly in the reader's vocabulary.
-  Rust retains filesystem decoding and grammar-specific
-  extraction.
 - [Ranking inputs](rank_inputs.blood) belong to one Blood box per call.
   Node reads JavaScript properties on the calling thread. Blood checks each
   UTF-8 length before Node copies the string, limits each record to 16 KiB
@@ -618,7 +621,7 @@ bitmap. Exceeding the limit leaves coverage unknown.
   records and refusals with two candidates and a five-byte batch.
   Recorded coefficient digests and score fixtures check specific examples.
   They do not prove equivalence across all Unicode strings or platforms.
-- [Source readers](readers.blood) schedule checkout reads and name accounting.
+- [Source readers](readers.blood) schedule the checkout reads of a word refresh.
   A Blood atomic assigns disjoint ranges after admission. Each admitted
   range finishes before the join, so a soft stop
   exposes only the completed prefix. The Blood [ticket directory](tickets.blood)

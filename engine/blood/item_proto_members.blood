@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn proto_field(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["fieldName"]), "ident")) else { return false }
     let value = item_find_child(s, node, ["type"])
     let type_name = if value.id == 0 { "unknown" } else { cpp_text(source, value) }
@@ -11,7 +11,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn proto_rpc(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["rpcName"]), "ident")) else { return false }
     let signature = dart_strip_semicolons(item_first_line(source, node))
     let flags = if signature.is_empty() { 0u32 } else { IT_SIGNATURE }

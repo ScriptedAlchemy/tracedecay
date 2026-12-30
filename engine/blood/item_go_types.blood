@@ -8,7 +8,7 @@ priv struct GoTypeGroup {
 }
 
 priv fn go_parameter_groups(s: ItemSink, list: TSNode) -> Vec<GoTypeGroup>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let groups = Vec.new<GoTypeGroup>()
     for param in item_children(s, list) {
         let named = param
@@ -19,7 +19,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         let count: u64 = 0
         if first.id != 0 {
             let root = param
-            ItemOutput.reset(s.cursor, move root)
+            SyntaxWalkTree.reset(s.cursor, move root)
             let field: u16 = 0
             if SyntaxWalkTree.first_child(s.cursor) {
                 loop {
@@ -47,6 +47,9 @@ priv enum GoTypeStep {
     Close,
 }
 
+// Extra tokens and bytes that the grouped parameters of one signature may add.
+priv const GO_TYPE_TOKENS: u64 = 500_000
+
 // Nested grouped parameters multiply the same type. Charge the extra
 // tokens and their spelling before copying anything in the group.
 priv fn go_repeat_fits(tokens: Vec<GoToken>, start: u64, count: u64, mut remaining: u64) -> bool {
@@ -64,7 +67,7 @@ priv fn go_repeat_fits(tokens: Vec<GoToken>, start: u64, count: u64, mut remaini
 }
 
 priv fn go_push_tokens(s: ItemSink, source: [u8], node: TSNode, type_params: Vec<str>,
-                       mut tokens: Vec<GoToken>, mut remaining: u64) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                       mut tokens: Vec<GoToken>, mut remaining: u64) -> bool needs { SyntaxWalkTree } {
     let pending = Vec.new<GoTypeStep>()
     pending.push(.Visit(node))
     loop {
@@ -151,16 +154,16 @@ priv fn go_push_tokens(s: ItemSink, source: [u8], node: TSNode, type_params: Vec
 }
 
 priv fn go_tokens(s: ItemSink, source: [u8], node: TSNode, type_params: Vec<str>) -> Option<Vec<GoToken>>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let tokens = Vec.new<GoToken>()
-    let remaining = s.budget
+    let remaining = GO_TYPE_TOKENS
     if !go_push_tokens(s, source, node, type_params, mut tokens, mut remaining) { return .None }
     .Some(move tokens)
 }
 
 priv fn go_signature_types(s: ItemSink, source: [u8], list: TSNode,
-                           type_params: Vec<str>) -> Option<Vec<Vec<GoToken>>> needs { SyntaxWalkTree, ItemOutput } {
-    let remaining = s.budget
+                           type_params: Vec<str>) -> Option<Vec<Vec<GoToken>>> needs { SyntaxWalkTree } {
+    let remaining = GO_TYPE_TOKENS
     let types = Vec.new<Vec<GoToken>>()
     for group in go_parameter_groups(s, list) {
         let tokens = Vec.new<GoToken>()
@@ -185,7 +188,7 @@ priv fn go_uses_type_param(types: Vec<Vec<GoToken>>, type_params: Vec<str>) -> b
 }
 
 priv fn go_signature(s: ItemSink, source: [u8], node: TSNode, receiver: str, type_params: Vec<str>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = cpp_text(source, cpp_field(node, "name"))
     let .Some(params) = go_signature_types(s, source, cpp_field(node, "parameters"), type_params)
         else { return go_type_limit(s, node) }
@@ -206,6 +209,6 @@ needs { SyntaxWalkTree, ItemOutput } {
     go_evidence(s, node, kind, name, receiver, generic, params, results)
 }
 
-priv fn go_type_limit(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn go_type_limit(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree } {
     item_emit(s, site, IT_GO_TYPE_LIMIT, 0, "", "", "")
 }

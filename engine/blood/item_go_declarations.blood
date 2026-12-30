@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn go_promote(s: ItemSink, source: [u8], node: TSNode, field: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let ty = cpp_field(node, "type")
     if recovery_kind(ty, "generic_type") { ty = cpp_field(ty, "type") }
     if !recovery_kind(ty, "type_identifier") && !recovery_kind(ty, "qualified_type") { return true }
@@ -18,11 +18,11 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn go_struct_field(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let first: Option<TSNode> = .None
     let tag: Option<TSNode> = .None
     let root = node
-    ItemOutput.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, move root)
     if SyntaxWalkTree.first_child(s.cursor) {
         loop {
             let child = SyntaxWalkTree.current_node(s.cursor)
@@ -54,7 +54,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn go_interface(s: ItemSink, source: [u8], spec: TSNode, body: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let generic = cpp_field(spec, "type_parameters").id != 0
     if generic && !item_emit(s, spec, IT_GO_GENERIC, 0, "", "", "") { return false }
     let empty = true
@@ -89,7 +89,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn go_declarations(s: ItemSink, source: [u8], node: TSNode,
                         mut structs: Map<str, TSNode>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let start = cpp_start(node)
     let end = cpp_end(node)
     let brace = std.bytes.find_byte(source, start, end, '{')

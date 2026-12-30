@@ -1,6 +1,6 @@
 namespace engine
 
-priv fn haskell_import_name(text: str) -> str needs { ItemOutput } {
+priv fn haskell_import_name(text: str) -> str {
     let start = token_trim_start(text, 0, text.len())
     let first = true
     while start < text.len() {
@@ -24,7 +24,7 @@ priv fn haskell_instance_name(signature: str) -> str {
 }
 
 priv fn haskell_name(source: [u8], node: TSNode, function: bool) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if function {
         let ident = cpp_field(node, "name")
         if ident.id != 0 { return .Some(cpp_text(source, ident)) }
@@ -44,7 +44,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_haskell(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let kind = match complexity_child_kind(node) {
         "function" | "bind" => IT_FUNCTION,
         "data_type" | "newtype" | "class" => IT_CLASS,

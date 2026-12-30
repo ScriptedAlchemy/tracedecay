@@ -10,8 +10,7 @@ use tracedecay_code_index::extract::import_statements;
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_domain::{
     CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest, FileOccurrenceId, LanguageId,
-    RepositoryId, SnapshotFileDispositionV1, SourceSpan, UtcMicros, WorktreeId,
-    validate_code_logical_path,
+    RepositoryId, SnapshotFileDispositionV1, SourceSpan, WorktreeId, validate_code_logical_path,
 };
 
 use crate::generation::NotRead;
@@ -221,15 +220,13 @@ pub(crate) fn capture(
     head_commit: Option<CommitId>,
     control: &Control,
 ) -> Result<Capture> {
-    let captured_at = UtcMicros(
-        i64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(native_error)?
-                .as_micros(),
-        )
-        .map_err(native_error)?,
-    );
+    let captured_at = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(native_error)?
+            .as_micros(),
+    )
+    .map_err(native_error)?;
     let mut prepared = Roster::new(files.len())?;
     let mut not_read = Vec::new();
     let registry = StaticLanguageRegistry::try_new().map_err(native_error)?;
@@ -323,13 +320,11 @@ pub(crate) fn capture(
         snapshot: CodeSnapshotV1 {
             repository,
             worktree: Some(worktree),
-            reference: None,
             source_revision: head_commit,
             content_identity: ContentDigest::new(str::from_utf8(&identity).map_err(native_error)?)
                 .map_err(native_error)?,
             captured_at,
             files: prepared.rows().iter().map(|row| row.file.clone()).collect(),
-            omitted_sources: Vec::new(),
         },
         prepared,
     })

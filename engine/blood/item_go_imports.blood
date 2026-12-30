@@ -24,7 +24,7 @@ priv fn go_default_package_name(path: str) -> str {
 }
 
 priv fn go_import_specs(s: ItemSink, declaration: TSNode) -> Vec<TSNode>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let specs = Vec.new<TSNode>()
     for child in item_children(s, declaration) {
         if recovery_kind(child, "import_spec") {
@@ -47,7 +47,7 @@ priv fn go_import_path(source: [u8], literal: TSNode) -> str needs { SyntaxWalkT
 }
 
 priv fn go_packages(s: ItemSink, source: [u8], document: u64, root: TSNode) -> Set<str>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let packages = Set.new<str>()
     if !SyntaxWalkTree.first_child(document) { return packages }
     loop {
@@ -66,12 +66,12 @@ needs { SyntaxWalkTree, ItemOutput } {
         }
         if !SyntaxWalkTree.next_sibling(document) { break }
     }
-    ItemOutput.reset(document, move root)
+    SyntaxWalkTree.reset(document, move root)
     packages
 }
 
 priv fn go_imports(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for spec in go_import_specs(s, node) {
         let signature = item_trim_bytes(source[cpp_start(spec)..cpp_end(spec)])
         let name = std.text.trim_matches(signature, "\"")
@@ -93,7 +93,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn go_manifest(s: ItemSink, source: [u8], root: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let keyword = "module"
     let start: u64 = 0
     let line: u64 = 0
@@ -109,7 +109,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             if !path.is_empty() {
                 if line > std.u32.MAX.to_u64() || end - start > std.u32.MAX.to_u64() { return false }
                 let signature = item_trim_bytes(source[start..end])
-                return ItemOutput.send(IT_GO_MANIFEST, line.to_u32(), (end - start).to_u32(),
+                return item_send(s, IT_GO_MANIFEST, line.to_u32(), (end - start).to_u32(),
                                        [root], path, signature, "", "", []) == 1
             }
         }

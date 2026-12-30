@@ -19,7 +19,7 @@ priv fn python_signature(source: [u8], node: TSNode, block: TSNode) -> str needs
     item_trim_bytes(source[start..end])
 }
 
-priv fn python_async(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn python_async(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree } {
     let keyword = item_find_child(s, site, ["async", "function_definition"])
     while recovery_kind(keyword, "function_definition") {
         keyword = item_find_child(s, keyword, ["async", "function_definition"])
@@ -28,7 +28,7 @@ priv fn python_async(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree, 
 }
 
 priv fn python_decorators(s: ItemSink, source: [u8], wrapper: TSNode, imports: Set<str>,
-                          owner: str, attached: bool) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                          owner: str, attached: bool) -> bool needs { SyntaxWalkTree } {
     let kind = if attached { IT_DECORATOR } else { IT_LOOSE_DECORATOR }
     for site in item_children(s, wrapper) {
         if !recovery_kind(site, "decorator") { continue }
@@ -44,7 +44,7 @@ priv fn python_decorators(s: ItemSink, source: [u8], wrapper: TSNode, imports: S
 }
 
 priv fn python_bases(s: ItemSink, source: [u8], node: TSNode, imports: Set<str>, owner: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let bases = item_find_child(s, node, ["argument_list"])
     for base in item_children(s, bases) {
         if recovery_kind(base, "identifier") || recovery_kind(base, "attribute") {
@@ -62,7 +62,7 @@ priv enum PythonStep {
 
 priv fn python_class_body(s: ItemSink, source: [u8], block: TSNode, imports: Set<str>,
                           owner: str, mut pending: Vec<PythonStep>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let children = item_children(s, block)
     let count: u64 = 0
     for i in 0..children.len() {
@@ -87,7 +87,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn python_definitions(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let pending = Vec.new<PythonStep>()
     pending.push(.Visit(root))
     let owner = ""
@@ -148,7 +148,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_python(s: ItemSink, source: [u8], node: TSNode, mut imports: Set<str>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let module_calls = true
     match complexity_child_kind(node) {
         "function_definition" | "class_definition" | "decorated_definition" |

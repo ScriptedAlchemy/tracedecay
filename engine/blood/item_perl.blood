@@ -15,7 +15,7 @@ priv fn perl_package_end(node: TSNode) -> u32 needs { SyntaxWalkTree } {
 }
 
 priv fn perl_constant(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let variable = cpp_field(node, "variable")
     if !recovery_kind(variable, "variable_declaration") { return true }
     let scope = item_find_child(s, variable, ["scope"])
@@ -46,7 +46,7 @@ priv fn perl_builtin(name: str) -> bool {
 }
 
 priv fn perl_call(s: ItemSink, source: [u8], site: TSNode, kind: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let target = match kind {
         "call_expression_with_spaced_args" | "call_expression_with_args_with_brackets" =>
             item_child(site, "call_expression_with_bareword"),
@@ -67,7 +67,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_perl(s: ItemSink, source: [u8], node: TSNode, mut member: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if node.id == 0 { return false }
     let tag = complexity_child_kind(node)
     match tag {
