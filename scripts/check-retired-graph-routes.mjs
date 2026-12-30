@@ -42,6 +42,10 @@ const replacesLine = (line) =>
 // Only a Markdown table row: the replacement tables.
 const tableRow = (line) => line.trimStart().startsWith("|");
 
+// These requests assert unknown-tool or HTTP 404. Keep the rest of each
+// integration test under the same scan as production callers.
+const rejectionProbe = (request) => ({ reason: "checks refusal of a retired route", line: (line) => line.trim() === request });
+
 // The allowlist is exact. Every other tracked path, including generated
 // outputs, fails on any retired route name.
 const allowed = new Map([
@@ -51,6 +55,9 @@ const allowed = new Map([
   ["plugin/t3/src/core/cliOperations.ts", { reason: "operation `replaces`", line: replacesLine }],
   ["plugin/t3/src/core/mcpSurface.ts", { reason: "tool descriptions", line: null }],
   ["plugin/t3/test/standalone/cliOperations.test.ts", { reason: "checks each retired route's replacement", line: wholeFile }],
+  ["plugin/t3/test/release/standalonePackage.test.ts", rejectionProbe("call('retired', 'tracedecay_impact', { symbol: target }),")],
+  ["plugin/t3/test/standalone/standaloneMcp.test.ts", rejectionProbe("mcp.send(call(7, 'tracedecay_impact', { symbol: { name: 'greet' } }));")],
+  ["sdks/typescript/test/installed-package.test.mjs", rejectionProbe('assert.equal((await post("tracedecay_source_body", {})).status, 404);')],
 ]);
 
 const topLevelT3Markdown = (file) => /^plugin\/t3\/[^/]+\.md$/.test(file);
