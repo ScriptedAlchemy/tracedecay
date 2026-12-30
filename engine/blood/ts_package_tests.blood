@@ -1,30 +1,38 @@
 namespace engine
 
+// Adds a manifest as the extractor records it, with one source text per pair.
+priv fn declare_manifest(mut modules: TsModules, dir: str, package: bool, pairs: [str]) {
+    let manifest = ts_add_manifest(mut modules, dir, package)
+    for pair in pairs {
+        let quote = std.bytes.find(pair, 1, pair.len(), "\"")
+        assert ts_manifest_pair(mut modules, manifest, dir, pair[1..quote].clone(), pair, { _ => true })
+    }
+}
+
 test "TypeScript selects the longest unique package prefix and keeps duplicate names ambiguous" {
     let modules = ts_modules()
-    ts_add_package(mut modules, "outer", [TsSetting { kind: 1, key: "", value: "pkg" }])
+    declare_manifest(mut modules, "outer", true, [r#""name": "pkg""#])
     modules.sources.insert("outer/ui/button.ts", 0)
     modules.sources.insert("outer/ui/missing.ts", 1)
     modules.sources.insert("inner/button.ts", 2)
-    let name = [TsSetting { kind: 1, key: "", value: "pkg/ui" }]
-    ts_add_package(mut modules, "inner", name)
+    let name = [r#""name": "pkg/ui""#]
+    declare_manifest(mut modules, "inner", true, name)
     assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == 2
     assert ts_resolve_path(modules, "app.ts", "pkg/ui/missing") == TS_UNRESOLVED
     assert ts_resolve_path(modules, "app.ts", "pkg-extra") == TS_EXTERNAL
-    ts_add_package(mut modules, "another", name)
+    declare_manifest(mut modules, "another", true, name)
     assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == 0
-    ts_add_package(mut modules, "second", [TsSetting { kind: 1, key: "", value: "pkg" }])
-    ts_add_package(mut modules, "third", [TsSetting { kind: 1, key: "", value: "pkg" }])
+    declare_manifest(mut modules, "second", true, [r#""name": "pkg""#])
+    declare_manifest(mut modules, "third", true, [r#""name": "pkg""#])
     assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == TS_EXTERNAL
 }
 
 test "TypeScript tries each package entry and its source before later entries and directory indexes" {
     let modules = ts_modules()
-    ts_add_package(mut modules, "lib", [
-        TsSetting { kind: 1, key: "", value: "@local/lib" },
-        TsSetting { kind: 2, key: "", value: "./absent.js" },
-        TsSetting { kind: 2, key: "", value: "./dist/entry.js" },
-        TsSetting { kind: 2, key: "", value: "./main.js" },
+    declare_manifest(mut modules, "lib", true, [
+        r#""name": "@local/lib""#,
+        r#""exports": ["./absent.js", { "node": { "import": "./dist/entry.js" } }]"#,
+        r#""main": "./main.js""#,
     ])
     modules.sources.insert("lib/src/index.ts", 0)
     assert ts_resolve_path(modules, "app.ts", "@local/lib") == 0
@@ -40,13 +48,10 @@ test "TypeScript tries each package entry and its source before later entries an
 
 test "TypeScript package exports expand exact and wildcard targets before direct and src subpaths" {
     let modules = ts_modules()
-    ts_add_package(mut modules, "lib", [
-        TsSetting { kind: 1, key: "", value: "@local/lib" },
-        TsSetting { kind: 3, key: "./api", value: "./missing.js" },
-        TsSetting { kind: 0, key: "", value: "./public*.js" },
-        TsSetting { kind: 0, key: "", value: "./alternate.js" },
-        TsSetting { kind: 3, key: "./ui/*.js", value: "./missing/*.js" },
-        TsSetting { kind: 0, key: "", value: "./dist/*/render-*.js" },
+    declare_manifest(mut modules, "lib", true, [
+        r#""name": "@local/lib""#,
+        r#""exports": { "./ui/*.js": ["./missing/*.js", "./dist/*/render-*.js"],
+                       "./api": ["./missing.js", "./public*.js", "./alternate.js"] }"#,
     ])
     modules.sources.insert("lib/api.ts", 0)
     modules.sources.insert("lib/alternate.ts", 2)
@@ -64,11 +69,41 @@ test "TypeScript package exports expand exact and wildcard targets before direct
 
 test "TypeScript honors Babel output from unnamed packages and their nested package boundaries" {
     let modules = ts_modules()
-    ts_add_package(mut modules, "app", [TsSetting { kind: 4, key: "", value: "babel src -d ." }])
+    declare_manifest(mut modules, "app", true, [r#""scripts": { "build": "babel src -d ." }"#])
     modules.sources.insert("app/src/util.ts", 0)
     modules.sources.insert("app/src/nested/util.ts", 1)
     assert ts_resolve_path(modules, "app/main.ts", "./util.js") == 0
     assert ts_resolve_path(modules, "app/main.ts", "./nested/util.js") == 1
-    ts_add_package(mut modules, "app/nested", [])
+    declare_manifest(mut modules, "app/nested", true, [])
     assert ts_resolve_path(modules, "app/main.ts", "./nested/util.js") == TS_UNRESOLVED
+}
+
+// Shows the entries, subpath rules and compile mappings of one package.
+priv fn shown_package(pairs: [str]) -> str {
+    let modules = ts_modules()
+    declare_manifest(mut modules, "", true, pairs)
+    let shown = std.text.join(modules.packages[0].entries, ",")
+    for rule in modules.packages[0].exports {
+        let targets = std.text.join(rule.targets, ",")
+        shown.push(";${rule.pattern}=$targets")
+    }
+    for mapping in modules.mappings { shown.push(";${mapping.output}<${mapping.source}") }
+    shown
+}
+
+test "a subpath table keeps patterns, their fallbacks and the entry points" {
+    assert shown_package([
+        r#""name": "pkg""#,
+        r#""exports": { ".": { "import": "./index.js" }, "./hidden": null,
+                       "./é/*": { "types": "./types/*.d.ts", "default": [false, "./dist/*.js"] },
+                       "node": "./ignored.js", ".odd": "./ignored.js" }"#,
+        r#""main": { "nested": "./ignored.js" }"#,
+        r#""types": "index.d.ts""#,
+        r#""scripts": { "build": "babel src -d dist", "odd": { "deep": "babel lib -d ignored" } }"#,
+    ]) == "./index.js,index.d.ts;./é/*=./dist/*.js,./types/*.d.ts;dist<src"
+}
+
+test "conditional exports without a subpath are entry points in the order of their keys" {
+    assert shown_package([r#""exports": { "node": { "import": "./a.js" }, "default": "./b.js" }"#]) == "./b.js,./a.js"
+    assert shown_package([r#""exports": "./only.js""#, r#""main": ["./ignored.js"]"#]) == "./only.js"
 }

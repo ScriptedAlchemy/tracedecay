@@ -1,31 +1,65 @@
 namespace engine
 
-priv fn ts_add_package(mut modules: TsModules, dir: str, settings: [TsSetting]) {
-    let package = TsPackage { dir: dir.clone(), entries: Vec.new(), exports: Vec.new() }
-    for setting in settings {
-        match setting.kind {
-            1 => {
-                let duplicate = modules.named.contains(setting.value)
-                let index = modules.packages.len()
-                modules.named.insert(setting.value.clone(), if duplicate { .None } else { .Some(index) })
-            },
-            2 => package.entries.push(setting.value.clone()),
-            3 | 0 => {
-                if setting.kind == 3 {
-                    package.exports.push(TsPattern { pattern: setting.key.clone(), targets: Vec.new() })
-                }
-                let last = package.exports.len() - 1
-                package.exports[last].targets.push(setting.value.clone())
-            },
-            4 => {
-                if ts_babel(setting.value) is .Some(build) {
+priv fn ts_add_package(mut modules: TsModules, dir: str) -> u64 {
+    let id = modules.packages.len()
+    modules.packages.push(TsPackage { dir: dir.clone(), entries: Vec.new(), exports: Vec.new() })
+    id
+}
+
+priv fn ts_package_pair(mut modules: TsModules, id: u64, key: str, value: std.json.DocNode) {
+    match key {
+        "name" => {
+            let .Some(name) = value.as_str() else { return }
+            ts_measure(mut modules, name)
+            let duplicate = modules.named.contains(name)
+            modules.named.insert(move name, if duplicate { .None } else { .Some(id) })
+        },
+        "scripts" => {
+            let dir = modules.packages[id].dir.clone()
+            for script in manifest_members(value) {
+                if script.1.as_str() is .Some(line) && ts_babel(line) is .Some(build) {
                     ts_add_mapping(mut modules, dir, build.source, build.output)
                 }
-            },
-            _ => {},
-        }
+            }
+        },
+        "exports" => {
+            if !ts_subpaths(value) {
+                ts_add_entries(mut modules, id, value)
+                return
+            }
+            for member in manifest_members(value) {
+                if member.0 == "." { ts_add_entries(mut modules, id, member.1) }
+                if member.0.starts_with("./") && ts_path_rule(mut modules, member.0, member.1) is .Some(rule) {
+                    modules.packages[id].exports.push(rule)
+                }
+            }
+        },
+        _ => if value.is_str() { ts_add_entries(mut modules, id, value) },
     }
-    modules.packages.push(move package)
+}
+
+// Any subpath key makes the whole exports object a subpath table.
+priv fn ts_subpaths(exports: std.json.DocNode) -> bool {
+    let fields = exports.fields()
+    while fields.next(exports) is .Some(field) { if field.key_str().starts_with(".") { return true } }
+    false
+}
+
+priv fn ts_add_entries(mut modules: TsModules, id: u64, value: std.json.DocNode) {
+    let entries = Vec.new<str>()
+    manifest_strings(value, mut entries)
+    for entry in entries { ts_measure(mut modules, entry) }
+    modules.packages[id].entries.append_move(move entries)
+}
+
+// A pattern without a target claims nothing.
+priv fn ts_path_rule(mut modules: TsModules, pattern: str, value: std.json.DocNode) -> Option<TsPattern> {
+    let targets = Vec.new<str>()
+    manifest_strings(value, mut targets)
+    if targets.is_empty() { return .None }
+    ts_measure(mut modules, pattern)
+    for target in targets { ts_measure(mut modules, target) }
+    .Some(TsPattern { pattern: pattern.clone(), targets: move targets })
 }
 
 priv fn ts_resolve_package(modules: TsModules, package: TsPackage, subpath: str) -> Option<u64> {

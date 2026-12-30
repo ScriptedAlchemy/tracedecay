@@ -9,6 +9,8 @@ priv fn json_blanked(source: str, expected: str) -> bool {
 
 test "JSON comments become spaces while strings, newlines and offsets stay" {
     assert json_blanked("{ // a\n \"u\": \"x//y\", /* b\n c */ 1}", "{     \n \"u\": \"x//y\",     \n      1}")
+    assert json_blanked("{\n // é\n \"url\": \"http://x/é\", /* b\n c */ \"n\": 1\n}",
+                        "{\n      \n \"url\": \"http://x/é\",     \n      \"n\": 1\n}")
     assert json_blanked("\"esc\\\" // still\"", "\"esc\\\" // still\"")
     assert json_blanked("/*é*/1", "      1")
     assert json_blanked("\"open\\", "\"open\\")
