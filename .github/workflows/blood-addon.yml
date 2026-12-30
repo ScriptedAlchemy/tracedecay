@@ -27,6 +27,8 @@ jobs:
             profile: ci-windows
             target: win32-x64
             seed-cache: ci-windows-test-v2
+            # A trap must end one exported call here too, where unwinding differs.
+            test: //engine/blood:containment_test
           - runner: '"ubuntu-24.04"'
             profile: ci
             target: linux-x64-glibc
@@ -54,6 +56,7 @@ jobs:
           setup-bazel-restore-keys: ${{ matrix.seed-cache }}
           windows-redirect-temp: ${{ runner.os == 'Windows' }}
           release-download-token: ${{ github.token }}
+          test: ${{ matrix.test }}
       - name: Load the addon and exercise native queries
         shell: bash
         env:
