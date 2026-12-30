@@ -7,7 +7,7 @@ use tracedecay_code_extraction::incremental::{ParseError, parse_and_extract};
 
 /// The stack that Blood gives an indexing thread. At the nesting limit the Rust
 /// extractor uses close to 3 MiB, more than a default thread has.
-const INDEX_STACK_BYTES: usize = 16 * 1024 * 1024;
+pub const INDEX_STACK_BYTES: usize = 16 * 1024 * 1024;
 /// The nesting limit that Blood keeps every tree within.
 const MAX_TREE_DEPTH: usize = 1_000;
 const LEVELS: usize = 6_000;
