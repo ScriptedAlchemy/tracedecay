@@ -23,9 +23,9 @@ priv fn snapshot_intake() -> SnapshotIntake {
 }
 
 // Files come in the order of the snapshot, by path.
-priv fn intake_file(mut intake: SnapshotIntake, path: [u8], occurrence: [u8], canonical: bool, language: IntakeLanguage) {
+priv fn intake_file(mut intake: SnapshotIntake, path: [u8], occurrence: [u8], language: IntakeLanguage) {
     if intake.fault != .None { return }
-    if !canonical || language == .Undeclared {
+    if path_rule(path) != .Canonical || language == .Undeclared {
         intake.fault = .Invalid
         return
     }
@@ -48,7 +48,6 @@ pub struct SnapshotRow {
     path: ReportText
     occurrence: ReportText
     language: u32
-    canonical: bool
 }
 
 priv fn intake_language(code: u32) -> IntakeLanguage {
@@ -66,7 +65,7 @@ pub fn td_snapshot_intake(files: [SnapshotRow]) -> u32 {
     let intake = snapshot_intake()
     provide { std.Unsafe } {
         for row in files {
-            intake_file(mut intake, copy_report_span(row.path), copy_report_span(row.occurrence), row.canonical,
+            intake_file(mut intake, copy_report_span(row.path), copy_report_span(row.occurrence),
                         intake_language(row.language))
         }
     }

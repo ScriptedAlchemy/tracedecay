@@ -69,9 +69,8 @@ pub struct BuildProvider {
     commit: u64
     destroy: u64
     settle: u64
-    resolve: u64
-    relate: u64
     index: u64
+    relate: u64
     assemble: u64
     weigh: u64
     finish: u64
@@ -96,9 +95,8 @@ priv enum BuildStep {
     Measure(u64)
     Commit { slot: u64, completed: u64 }
     Settle
-    Resolve
-    Relate
     Index
+    Relate
     Assemble
     Weigh
     Finish
@@ -303,15 +301,16 @@ priv fn seal_generation(limits: BuildLimits, mut ledger: BuildLedger, mut assemb
                         run: (BuildStep, BuildLedger, mut [BuildCost]) -> bool) -> bool {
     if !perform(.Settle, ledger, run) { return false }
     if !perform(.Check, ledger, run) { return false }
-    if !perform(.Resolve, ledger, run) { return false }
-    if !perform(.Check, ledger, run) { return false }
-    let .Some(relations) = measure_step(.Relate, ledger, run) else { return false }
-    ledger.retained = add_charge(ledger.retained, relations.retained)
 
-    // The symbol table is admitted before it exists.
+    // Relations name symbols by their place in the sealed table. The table is
+    // admitted before it exists and stays charged while they resolve.
     ledger.retained = add_charge(ledger.retained, row_table_bytes(limits.header, ledger.symbols, SYMBOL_ROW_BYTES))
     if !perform(.Charge(ledger.retained), ledger, run) { return false }
     if !perform(.Index, ledger, run) { return false }
+    if !perform(.Check, ledger, run) { return false }
+    let .Some(relations) = measure_step(.Relate, ledger, run) else { return false }
+    ledger.retained = add_charge(ledger.retained, relations.retained)
+    if !perform(.Charge(ledger.retained), ledger, run) { return false }
     if !perform(.Check, ledger, run) { return false }
     if !perform(.Assemble, ledger, run) { return false }
     assembled = true
@@ -385,7 +384,6 @@ priv fn run_provider(provider: BuildProvider, rows: [BuildRow], step: BuildStep,
             return Materializer.commit(provider.commit, provider.context, slot, completed, ledger.count) == 1
         },
         .Settle => provider.settle,
-        .Resolve => provider.resolve,
         .Relate => provider.relate,
         .Index => {
             return index_symbols(ledger,

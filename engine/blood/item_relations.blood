@@ -16,9 +16,9 @@ priv fn item_refer(mut g: ItemGraph, source: [u8], kind: u32, line: u32, column:
             let b = last.to_u64()
             if a > b || b > source.len() || (a < source.len() && grammar_tail(source[a])) ||
                (b < source.len() && grammar_tail(source[b])) { return FAULT_CALLEE }
-            fact_call(mut g.facts.text, source[a..b], g.properties)
+            fact_call(mut g.facts.text, source[a..b])
         },
-        _ => if kind == IT_CALL { fact_call(mut g.facts.text, name, g.properties) }
+        _ => if kind == IT_CALL { fact_call(mut g.facts.text, name) }
              else { fact_text(mut g.facts.text, name) },
     }
     g.facts.references.push(ReferenceFact { external, name: key, owner: from.ordinal, kind, line, column,

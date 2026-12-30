@@ -2,9 +2,7 @@ namespace engine
 
 priv fn intake_of(paths: [str], occurrences: [str], languages: [IntakeLanguage]) -> IntakeFault {
     let intake = snapshot_intake()
-    for i in 0..paths.len() {
-        intake_file(mut intake, paths[i], occurrences[i], !paths[i].starts_with("/"), languages[i])
-    }
+    for i in 0..paths.len() { intake_file(mut intake, paths[i], occurrences[i], languages[i]) }
     intake_fault(intake)
 }
 

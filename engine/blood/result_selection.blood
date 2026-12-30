@@ -27,7 +27,7 @@ priv fn load_paths(view: SealedView, files: [u64], mut w: SelectionWriter) needs
         }
     }
     let rows = lend_files(view.records, missing)?
-    for i in 0..missing.len() { w.paths.insert(missing[i], text_cell(mut w.tape, rows[i].path)) }
+    for i in 0..missing.len() { w.paths.insert(missing[i], lent_cell(mut w.tape, rows[i].path)) }
 }
 
 // Name every node of a list. A file is named by its path.
@@ -40,12 +40,12 @@ priv fn load_names(view: SealedView, keys: [u64], mut w: SelectionWriter) needs 
         if key & 1 == 0 { symbols.push(key >> 1) } else { files.push(key >> 1) }
     }
     let rows = lend_symbols(view.records, symbols)?
-    for i in 0..symbols.len() { w.names.insert(symbols[i] * 2, text_cell(mut w.tape, rows[i].occurrence)) }
+    for i in 0..symbols.len() { w.names.insert(symbols[i] * 2, lent_cell(mut w.tape, rows[i].occurrence)) }
     let paths = lend_files(view.records, files)?
     for i in 0..files.len() {
         let start = w.tape.text.len()
         let _prefix = word_cell(mut w.tape, "file:")
-        let _path = text_cell(mut w.tape, paths[i].path)
+        let _path = lent_cell(mut w.tape, paths[i].path)
         w.names.insert(files[i] * 2 + 1, text_span(start, w.tape.text.len() - start))
     }
 }
@@ -144,7 +144,7 @@ needs { RecordCalls, std.Unsafe } fails { Stop } {
     load_names(view, keys, mut w)?
     let out = new_list()
     for row in references {
-        let name = text_cell(mut w.tape, row.name)
+        let name = lent_cell(mut w.tape, row.name)
         reference_cells(mut out, w.names.lookup(row.source * 2) ?? CELL_ABSENT, name,
             kind_cell(w.words, row.kind), row.start, row.end)
     }
@@ -175,7 +175,7 @@ priv fn state_name(state: Answer) -> str {
 
 priv fn push_summary(census: AnswerCensus, languages: [ReportText], mut tape: Tape, mut root: Vec<u64>) needs { std.Unsafe } {
     let names = new_list()
-    for language in languages { put_cell(mut names, text_cell(mut tape, language)) }
+    for language in languages { put_cell(mut names, lent_cell(mut tape, language)) }
     let listed = list_cell(mut tape, move names)
     push_record(mut root, SHAPE_SUMMARY, [
         number_cell(census.nodes), number_cell(census.edges), number_cell(census.files), number_cell(census.pending), listed,

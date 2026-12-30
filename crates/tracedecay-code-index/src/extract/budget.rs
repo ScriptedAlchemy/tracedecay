@@ -28,7 +28,7 @@ unsafe extern "C" {
         calls: u64,
     ) -> u64;
     fn td_cut_facts(
-        facts: RowStream<'_>,
+        facts: &RowStream<'_>,
         kept: *mut bool,
         count: usize,
         context: usize,
@@ -162,7 +162,7 @@ pub(super) fn fit_file_budget(
     // this synchronous call, and Blood retains none of them.
     let (status, trap) = unsafe {
         let status = td_cut_facts(
-            RowStream::new(&mut rows),
+            &RowStream::new(&mut rows),
             kept.as_mut_ptr(),
             kept.len(),
             std::ptr::from_mut(&mut selecting) as usize,

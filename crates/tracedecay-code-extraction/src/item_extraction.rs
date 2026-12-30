@@ -46,7 +46,6 @@ unsafe extern "C" {
         context: *mut c_void,
         parse: Parse,
         publish: Publish,
-        lower: unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut u8, usize) -> usize,
         canonical_edges: bool,
     ) -> u32;
     fn td_extract_document(
@@ -59,7 +58,6 @@ unsafe extern "C" {
         path_len: usize,
         budget: u64,
         context: *mut c_void,
-        properties: extern "C" fn(u32) -> u32,
         parse: Parse,
         publish: Publish,
         metrics: *mut u64,
@@ -248,37 +246,6 @@ unsafe extern "C" fn parse_fragment(
     0
 }
 
-// Blood 0.0.25 only has ASCII predicates for these character classes.
-extern "C" fn unicode_properties(codepoint: u32) -> u32 {
-    char::from_u32(codepoint).map_or(0, |ch| {
-        u32::from(ch.is_uppercase()) | (u32::from(ch.is_alphanumeric()) << 1)
-    })
-}
-
-// Whole-string Unicode lowercasing preserves context-sensitive final sigma.
-unsafe extern "C" fn lower(
-    _: *mut c_void,
-    label: *const u8,
-    len: usize,
-    out: *mut u8,
-    capacity: usize,
-) -> usize {
-    catch_unwind(|| {
-        // SAFETY: Blood lends the label until this callback returns.
-        let Ok(label) = (unsafe { text(label, len) }) else {
-            return usize::MAX;
-        };
-        let value = label.to_lowercase();
-        if out.is_null() || value.len() > capacity {
-            return usize::MAX;
-        }
-        // SAFETY: Blood grants exclusive access to capacity bytes, apart from the label.
-        unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), out, value.len()) };
-        value.len()
-    })
-    .unwrap_or(usize::MAX)
-}
-
 pub(crate) fn extract_items(
     file_path: &str,
     source: &str,
@@ -326,7 +293,6 @@ pub(crate) fn walk_items(
                     context,
                     parse_fragment,
                     publish,
-                    lower,
                     canonical_edges,
                 )
             } else {
@@ -340,7 +306,6 @@ pub(crate) fn walk_items(
                     file_path.len(),
                     budget,
                     context,
-                    unicode_properties,
                     parse_fragment,
                     publish,
                     counts.as_mut_ptr(),

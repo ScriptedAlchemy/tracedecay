@@ -5,7 +5,6 @@
 
 use tracedecay_domain::{
     CodeSnapshotV1, ContentDigest, ManifestDigest, SnapshotFileDispositionV1, canonical_sha256,
-    validate_code_logical_path,
 };
 
 use super::blood::Text;
@@ -56,7 +55,6 @@ impl AdmittedSnapshotV1 {
                     Some(language) if registry.descriptor(language).is_none() => 2,
                     Some(_) => 3,
                 },
-                canonical: validate_code_logical_path(&file.logical_path).is_ok(),
             })
             .collect::<Vec<_>>();
         // SAFETY: the rows and the texts they name outlive this synchronous call.
@@ -94,7 +92,6 @@ struct SnapshotRow {
     path: Text,
     occurrence: Text,
     language: u32,
-    canonical: bool,
 }
 
 unsafe extern "C" {

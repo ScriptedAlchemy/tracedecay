@@ -125,3 +125,48 @@ test "symbol identities match the host" {
         assert is_text(symbol_occurrence_id(mut c, source, symbol), occurrences[i])
     }
 }
+
+test "IDs are trimmed, short and free of control characters" {
+    for good in ["ok", "project.fixture", "unicode-é", "in ner", "\u{a1}", repeated("x", 512).to_str() ?? ""] {
+        assert id_rule(good) == .Canonical
+    }
+    assert id_rule("") == .Empty
+    for bad in [" ", " lead", "trail ", "in\tner", "in\nner", "\u{0}", "\u{7f}", "a\u{80}b", "a\u{85}", "a\u{9f}",
+                "\u{a0}lead", "trail\u{3000}", "\u{2028}", "trail\u{1680}", repeated("x", 513).to_str() ?? ""] {
+        assert id_rule(bad) == .NonCanonical
+    }
+    // Text that is not UTF-8 is judged by its bytes.
+    assert id_rule([0xC2]) == .Canonical && id_rule([0xE3, 0x80]) == .Canonical
+}
+
+test "digests name an algorithm and hold exactly its lowercase digits" {
+    let a63 = repeated("a", 63).to_str() ?? ""
+    let b128 = repeated("b", 128).to_str() ?? ""
+    for good in ["sha256:${a63}a", "sha256:${a63}0", "blake3:${a63}f", "sha512:$b128"] {
+        assert digest_rule(good) == .Canonical
+    }
+    assert digest_rule("") == .Empty
+    for bad in ["catalog-digest-synthetic-001", "${a63}a", "md5:${a63}a", "SHA256:${a63}a", "sha256:${a63}A", "sha256:${a63}g",
+                "sha256:$a63", "sha256:${a63}aa", "sha256:", "sha256", "sha512:${a63}a", "blake3:$b128", ":${a63}a"] {
+        assert digest_rule(bad) == .NonCanonical
+    }
+}
+
+test "logical paths are relative and have no empty or dot segments" {
+    for good in ["src/a.rs", "LICENSE", "a b/c", ".github/x", "...", "a..b/.c.", "src/naïve \"q\".rs"] {
+        assert path_rule(good) == .Canonical
+    }
+    // A path has no length limit of its own.
+    assert path_rule(repeated("p/q", 2000)) == .Canonical
+    assert path_rule("") == .Empty
+    for bad in ["/", "/src/a.rs", "src/", "src//a.rs", "./src/a.rs", "src/./a.rs", "src/..", "..", ".", "../a", "src\\a.rs",
+                " src/a.rs", "src/a.rs ", "src/a\n.rs", "src/\u{85}", "src/a.rs\u{2003}"] {
+        assert path_rule(bad) == .NonCanonical
+    }
+}
+
+test "a refusal names the field as the host does" {
+    assert rule_refusal("ProjectId", .Canonical) == .None
+    assert rule_refusal("ProjectId", .Empty) == .Some("ProjectId must not be empty")
+    assert rule_refusal("snapshot logical path", .NonCanonical) == .Some("snapshot logical path is not canonical")
+}

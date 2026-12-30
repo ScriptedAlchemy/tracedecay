@@ -31,6 +31,24 @@ test "parser settlement covers every combination of scanner and admission signal
     assert space.is_exhausted() && space.states_len() == 8
 }
 
+test "a refusal names its cause, and the language when the grammar is at fault" {
+    let expected = [
+        "Tree-sitter rejected the bundled grammar for rust: Incompatible language version 9. Expected minimum 13, maximum 15",
+        "Tree-sitter rejected the bundled grammar for rust: Language cannot be used for parsing.",
+        "Tree-sitter rejected the bundled grammar for rust: Tree-sitter refused grammar installation",
+        "Tree-sitter did not produce a syntax tree",
+        "Tree-sitter parsing was stopped",
+        "parser work limit exceeded",
+        "Blood syntax recovery failed (status 8, trap 0)",
+        "Blood syntax depth walk failed (status 9, trap 0)",
+        "Tree-sitter rejected the bundled grammar for rust: invalid Blood parser status (10)",
+    ]
+    for i in 0..expected.len() {
+        let refusal = ParseRefusal { status: PARSE_VERSION + i.to_u32(), detail: 9 }
+        assert refusal_text("rust", refusal) == expected[i]
+    }
+}
+
 test "a read stops at the end of the source and never exceeds one chunk" {
     assert chunk_length(1000, 0) == 512 && chunk_length(1000, 512) == 488
     assert chunk_length(1000, 1000) == 0 && chunk_length(1000, 4_000_000_000) == 0

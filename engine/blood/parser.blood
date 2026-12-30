@@ -114,6 +114,24 @@ priv struct ParseRefusal {
     detail: u64 = 0
 }
 
+// `label` names the language whose parse was refused.
+priv fn refusal_text(label: str, refusal: ParseRefusal) -> str {
+    let status = refusal.status
+    let detail = match status {
+        PARSE_VERSION =>
+            "Incompatible language version ${refusal.detail}. Expected minimum 13, maximum 15",
+        PARSE_UNUSABLE => "Language cannot be used for parsing.",
+        PARSE_NOT_INSTALLED => "Tree-sitter refused grammar installation",
+        PARSE_FAILED => return "Tree-sitter did not produce a syntax tree",
+        PARSE_TIMED_OUT => return "Tree-sitter parsing was stopped",
+        PARSE_WORK_LIMIT => return "parser work limit exceeded",
+        PARSE_REPAIR_FAILED => return "Blood syntax recovery failed (status $status, trap 0)",
+        PARSE_DEPTH_FAILED => return "Blood syntax depth walk failed (status $status, trap 0)",
+        _ => "invalid Blood parser status ($status)",
+    }
+    "Tree-sitter rejected the bundled grammar for $label: $detail"
+}
+
 @derive(Copy, Eq)
 priv enum ParseDecision { Accept, Exhausted, Refused, Failed }
 

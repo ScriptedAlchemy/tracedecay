@@ -88,11 +88,11 @@ priv fn write_reached(view: SealedView, visits: [WalkVisit]) -> Tape needs { Rec
         let paths = lend_files(view.records, files[first..last])?
         for i in first..last {
             let label = view.labels[ids[i]]
-            let path = text_cell(mut tape, paths[i - first].path)
-            let name = text_cell(mut tape, label.simple)
-            let qualified = text_cell(mut tape, label.qualified)
-            let kind = text_cell(mut tape, label.kind)
-            let visibility = text_cell(mut tape, symbols[i - first].visibility)
+            let path = lent_cell(mut tape, paths[i - first].path)
+            let name = lent_cell(mut tape, label.simple)
+            let qualified = lent_cell(mut tape, label.qualified)
+            let kind = lent_cell(mut tape, label.kind)
+            let visibility = lent_cell(mut tape, symbols[i - first].visibility)
             put_record(mut out, SHAPE_REACHED, [path, name, qualified, kind, visibility, number_cell(hops[i])])
         }
         first = last
