@@ -4,10 +4,8 @@ priv fn fortran_calls(s: ItemSink, source: [u8], node: TSNode, flags: u32) -> bo
 needs { SyntaxWalkTree } {
     item_walk(s, node, ["subroutine", "function", "module", "program"], { site, kind =>
         match kind {
-            "subroutine_call" => {
-                let target = cpp_field(site, "subroutine")
-                target.id == 0 || item_emit(s, site, IT_CALL, flags, cpp_text(source, target), "", "")
-            },
+            "subroutine_call" =>
+                item_emit(s, site, IT_CALL, flags, cpp_text(source, cpp_field(site, "subroutine")), "", ""),
             "call_expression" => {
                 let target = cpp_named(site, 0)
                 !recovery_kind(target, "identifier") ||
@@ -62,9 +60,7 @@ needs { SyntaxWalkTree } {
         "interface" => IT_INTERFACE,
         "variable_declaration" => return fortran_constant(s, source, node),
         "use_statement" => {
-            let target = item_child(node, "module_name")
-            let name = if target.id == 0 { "<unknown>" } else { cpp_text(source, target) }
-            return item_emit(s, node, IT_USE, 0, name, "", "")
+            return item_emit(s, node, IT_USE, 0, cpp_text(source, item_child(node, "module_name")), "", "")
         },
         "internal_procedures" => return fortran_children(s, source, node),
         _ => return true,
@@ -78,8 +74,8 @@ needs { SyntaxWalkTree } {
     let scope = if procedure || kind == IT_INTERFACE { 0u32 } else { IT_SCOPE }
     if !item_emit_line(s, source, node, kind, scope, item_name(source, ident)) { return false }
     if kind == IT_INTERFACE { return true }
-    if procedure { return fortran_calls(s, source, node, IT_RAW) }
+    if procedure { return fortran_calls(s, source, node, 0) }
     if kind == IT_STRUCT { return fortran_members(s, source, node, statement) }
     fortran_children(s, source, node) &&
-        (tag != "program" || fortran_calls(s, source, node, IT_RAW | IT_PARENT)) && item_close(s, node)
+        (tag != "program" || fortran_calls(s, source, node, IT_PARENT)) && item_close(s, node)
 }

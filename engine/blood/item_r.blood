@@ -4,11 +4,8 @@ priv fn item_r(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     if recovery_kind(node, "binary_operator") {
         let lhs = cpp_child(node, 0)
-        let operator_node = cpp_child(node, 1)
+        let op = cpp_text(source, cpp_child(node, 1))
         let rhs = cpp_child(node, 2)
-        if lhs.id == 0 || operator_node.id == 0 || rhs.id == 0 { return true }
-
-        let op = cpp_text(source, operator_node)
         if op == "<-" || op == "=" || op == "<<-" {
             if !recovery_kind(rhs, "function_definition") { return item_r(s, source, rhs) }
             return r_function(s, source, node, lhs, rhs)
@@ -19,14 +16,9 @@ needs { SyntaxWalkTree } {
 
 priv fn r_function(s: ItemSink, source: [u8], assignment: TSNode, lhs: TSNode, rhs: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let name_node = lhs
-    if recovery_kind(lhs, "namespace_operator") && cpp_count(lhs) > 0 {
-        let last = cpp_child(lhs, cpp_count(lhs) - 1)
-        if last.id != 0 { name_node = last }
-    }
-    let params = cpp_field(rhs, "parameters")
-    let signature = if params.id == 0 { item_first_line(source, rhs) } else { "function${cpp_text(source, params)}" }
-    let flags = if params.id == 0 && cpp_text(source, rhs).is_empty() { 0u32 } else { IT_SIGNATURE }
-    item_emit(s, assignment, IT_FUNCTION, flags, cpp_text(source, name_node), signature, "") &&
+    // A namespace operator that names nothing ends in its colons.
+    let name = if recovery_kind(lhs, "namespace_operator") { cpp_child(lhs, cpp_count(lhs) - 1) } else { lhs }
+    let signature = "function${cpp_text(source, cpp_field(rhs, "parameters"))}"
+    item_emit(s, assignment, IT_FUNCTION, IT_SIGNATURE, cpp_text(source, name), signature, "") &&
         item_calls(s, source, cpp_field(rhs, "body"), ["function_definition"], "call", { site => cpp_child(site, 0) })
 }

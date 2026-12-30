@@ -29,7 +29,7 @@ needs { SyntaxWalkTree } {
     let callee = nix_callee(site)
     if callee.id == 0 { return true }
     let name = cpp_text(source, callee)
-    if calls && !item_emit(s, site, IT_CALL, IT_RAW | IT_PARENT, name, "", "") { return false }
+    if calls && !item_emit(s, site, IT_CALL, IT_PARENT, name, "", "") { return false }
     if name != "import" { return true }
     let argument = cpp_field(site, "argument")
     if !recovery_kind(argument, "path_expression") { return true }
@@ -51,14 +51,11 @@ needs { SyntaxWalkTree } {
 
 priv fn nix_inherit(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    for attrs in item_children(s, node) {
-        if !recovery_kind(attrs, "inherited_attrs") { continue }
-        for attr in item_children(s, attrs) {
-            if !recovery_kind(attr, "identifier") { continue }
-            let name = cpp_text(source, attr)
-            if !item_spanned(s, node, attr, IT_USE, 0, name, "", "") ||
-               !item_emit(s, node, IT_USES, 0, name, "", "") { return false }
-        }
+    for attr in item_children(s, cpp_field(node, "attrs")) {
+        if !recovery_kind(attr, "identifier") { continue }
+        let name = cpp_text(source, attr)
+        if !item_spanned(s, node, attr, IT_USE, 0, name, "", "") ||
+           !item_emit(s, node, IT_USES, 0, name, "", "") { return false }
     }
     true
 }
@@ -67,12 +64,8 @@ priv fn nix_binding_kind(s: ItemSink, name: str, expr: TSNode) -> u32
 needs { SyntaxWalkTree } {
     if s.flake && nix_flake_output(name) { return IT_MODULE }
     if recovery_kind(expr, "function_expression") { return IT_FUNCTION }
-    if recovery_kind(expr, "attrset_expression") {
-        for child in item_children(s, expr) {
-            if recovery_kind(child, "binding_set") && item_child(child, "binding").id != 0 {
-                return IT_MODULE
-            }
-        }
+    if recovery_kind(expr, "attrset_expression") && item_child(item_child(expr, "binding_set"), "binding").id != 0 {
+        return IT_MODULE
     }
     IT_CONST
 }
@@ -82,19 +75,13 @@ priv enum NixMembers { Bindings, Fields, OuterFields }
 
 priv fn nix_attrset(s: ItemSink, source: [u8], node: TSNode, members: NixMembers) -> bool
 needs { SyntaxWalkTree } {
-    for bindings in item_children(s, node) {
-        if !recovery_kind(bindings, "binding_set") { continue }
-        for child in item_children(s, bindings) {
-            match complexity_child_kind(child) {
-                "binding" => {
-                    if !nix_binding(s, source, child, members) { return false }
-                },
-                "inherit" | "inherit_from" => {
-                    if members == .Bindings && !nix_inherit(s, source, child) { return false }
-                },
-                _ => (),
-            }
+    for child in item_children(s, item_child(node, "binding_set")) {
+        let ok = match complexity_child_kind(child) {
+            "binding" => nix_binding(s, source, child, members),
+            "inherit" | "inherit_from" => members != .Bindings || nix_inherit(s, source, child),
+            _ => true,
         }
+        if !ok { return false }
     }
     true
 }
@@ -136,11 +123,9 @@ priv fn nix_visit(s: ItemSink, source: [u8], node: TSNode, body: bool) -> bool
 needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "let_expression" => {
-            for child in item_children(s, node) {
-                if recovery_kind(child, "binding_set") && !item_nix(s, source, child) { return false }
-            }
             let result = cpp_field(node, "body")
-            !recovery_kind(result, "attrset_expression") || nix_attrset(s, source, result, .Bindings)
+            item_each_child(item_child(node, "binding_set")) { child => item_nix(s, source, child) } &&
+                (!recovery_kind(result, "attrset_expression") || nix_attrset(s, source, result, .Bindings))
         },
         "attrset_expression" => nix_attrset(s, source, node, .Bindings),
         "binding" => body || nix_binding(s, source, node, .Bindings),

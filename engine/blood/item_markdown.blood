@@ -54,7 +54,8 @@ priv fn md_emit_heading(mut g: ItemGraph, source: [u8], h: MdHeading) -> bool ne
 priv fn md_document(mut g: ItemGraph, cursor: u64, source: [u8]) -> bool
 needs { std.Unsafe, HostTree } {
     let doc = MdDocument { headings: [], owner: 0, events: [], definitions: Map.new(), pending_refs: [] }
-    if !md_walk(cursor, source, mut g, mut doc) || !md_spans(source, mut doc) { return false }
+    md_walk(cursor, source, mut g, mut doc)
+    if !md_spans(source, mut doc) { return false }
     for event in doc.events {
         match event {
             .Heading(index) => if !md_emit_heading(mut g, source, doc.headings[index - 1]) { return false },

@@ -40,12 +40,7 @@ needs { SyntaxWalkTree } {
 priv fn python_bindings(s: ItemSink, source: [u8], node: TSNode, from: bool,
                         module_scope: bool, mut imports: Set<str>) -> bool
 needs { SyntaxWalkTree } {
-    let module = ""
-    if from {
-        let path = cpp_field(node, "module_name")
-        if path.id == 0 { return true }
-        module = cpp_text(source, path)
-    }
+    let module = if from { cpp_text(source, cpp_field(node, "module_name")) } else { "" }
     if !SyntaxWalkTree.first_child(s.cursor) { return true }
     let names = Vec.new<TSNode>()
     loop {
@@ -59,19 +54,9 @@ needs { SyntaxWalkTree } {
     }
     if !SyntaxWalkTree.parent(s.cursor) { return false }
     for site in names {
-        let target = site
-        let alias = site
-        match complexity_child_kind(site) {
-            "dotted_name" => (),
-            "aliased_import" => {
-                target = cpp_field(site, "name")
-                alias = cpp_field(site, "alias")
-                if target.id == 0 || alias.id == 0 { continue }
-            },
-            _ => continue,
-        }
-        let name = cpp_text(source, target)
-        let local = if alias.id == target.id { name.clone() } else { cpp_text(source, alias) }
+        let aliased = recovery_kind(site, "aliased_import")
+        let name = cpp_text(source, if aliased { cpp_field(site, "name") } else { site })
+        let local = if aliased { cpp_text(source, cpp_field(site, "alias")) } else { name.clone() }
         if from {
             if !item_emit(s, site, IT_IMPORT_NAMED, IT_VALUE, module, name, local) { return false }
         } else if !item_emit(s, site, IT_IMPORT_NAMESPACE, IT_VALUE, name, "", local) { return false }
@@ -86,21 +71,15 @@ needs { SyntaxWalkTree } {
     SyntaxWalkTree.reset(s.cursor, node)
     loop {
         let site = SyntaxWalkTree.current_node(s.cursor)
-        if site.id == node.id || SyntaxWalkTree.node_named(site) {
-            let kind = complexity_child_kind(site)
-            // Retain import evidence from nested scopes without exporting local aliases.
-            if kind == "function_definition" || kind == "class_definition" {
-                local_end = std.num.max(local_end, cpp_end(site))
-            }
-            let from = kind == "import_from_statement"
-            if from || kind == "import_statement" {
-                let module = cpp_start(site) >= local_end
-                if !python_bindings(s, source, site, from, module, mut imports) {
-                    return false
-                }
-            } else if SyntaxWalkTree.first_child(s.cursor) { continue }
+        let kind = complexity_child_kind(site)
+        // Retain import evidence from nested scopes without exporting local aliases.
+        if kind == "function_definition" || kind == "class_definition" {
+            local_end = std.num.max(local_end, cpp_end(site))
         }
-        if site.id == node.id { return true }
+        let from = kind == "import_from_statement"
+        if from || kind == "import_statement" {
+            if !python_bindings(s, source, site, from, cpp_start(site) >= local_end, mut imports) { return false }
+        } else if SyntaxWalkTree.first_child(s.cursor) { continue }
         if !item_advance(s.cursor, node) { return true }
     }
 }

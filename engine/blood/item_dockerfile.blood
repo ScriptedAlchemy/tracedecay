@@ -42,9 +42,8 @@ needs { SyntaxWalkTree } {
         if !param.starts_with("--from=") { continue }
         let name = param[7..param.len()]
         if stages.targets.lookup_str(name) is .Some(index) {
-            if item_send(s, IT_STAGE_USE, 0, 0,
-                               [node, stages.declarations[index].site],
-                               stages.declarations[index].name, "", "", "", []) != 1 { return false }
+            let stage: view DockerStage = stages.declarations[index]
+            if !item_spanned(s, node, stage.site, IT_STAGE_USE, 0, stage.name, "", "") { return false }
         } else if !item_emit(s, node, IT_EXTERNAL_USE, 0, name, item_text(source, node), "") { return false }
     }
     true
@@ -54,12 +53,9 @@ priv fn docker_pairs(s: ItemSink, source: [u8], node: TSNode, pair: str, field: 
                      kind: u32, prefix: str) -> bool needs { SyntaxWalkTree } {
     for child in item_children(s, node) {
         if !recovery_kind(child, pair) { continue }
-        let name = cpp_field(child, field)
-        if name.id == 0 { continue }
+        let name = cpp_text(source, cpp_field(child, field))
         let signature = "$prefix ${item_text(source, child)}"
-        if !item_emit(s, child, kind, IT_SIGNATURE, cpp_text(source, name), signature, "") {
-            return false
-        }
+        if !item_emit(s, child, kind, IT_SIGNATURE, name, signature, "") { return false }
     }
     true
 }
@@ -69,11 +65,8 @@ needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "from_instruction" => docker_from(s, source, node, mut stages),
         "copy_instruction" => docker_copy(s, source, node, stages),
-        "arg_instruction" => {
-            let name = cpp_field(node, "name")
-            name.id == 0 || item_emit(s, node, IT_CONST, IT_SIGNATURE, cpp_text(source, name),
-                                      item_text(source, node), "")
-        },
+        "arg_instruction" => item_emit(s, node, IT_CONST, IT_SIGNATURE, cpp_text(source, cpp_field(node, "name")),
+                                       item_text(source, node), ""),
         "env_instruction" => docker_pairs(s, source, node, "env_pair", "name", IT_CONST, "ENV"),
         "label_instruction" => docker_pairs(s, source, node, "label_pair", "key", IT_FIELD, "LABEL"),
         "expose_instruction" => {

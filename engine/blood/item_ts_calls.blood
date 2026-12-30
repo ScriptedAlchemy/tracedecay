@@ -44,7 +44,7 @@ priv struct TsScan {
 priv fn ts_pattern(node: TSNode, kind: str, root: bool, parameter: bool) -> u64
 needs { SyntaxWalkTree } {
     let field = match kind {
-        "required_parameter" | "optional_parameter" | "rest_parameter" => "pattern",
+        "required_parameter" | "optional_parameter" => "pattern",
         "variable_declarator" => "name",
         "catch_clause" | "for_in_statement" => {
             let target = cpp_field(node, "parameter")
@@ -159,11 +159,8 @@ needs { SyntaxWalkTree } {
             },
             .Call(callee, site) => {
                 let entry = TsCallSite { owner, site, callee }
-                match ts_receiver(s, source, callee, owner, mut ctx.receivers) {
-                    1 => ctx.scan.calls.push(entry),
-                    2 => ctx.scan.bound.push(entry),
-                    _ => return false,
-                }
+                let .Some(bound) = ts_receiver(s, source, callee, owner, mut ctx.receivers) else { return false }
+                if bound { ctx.scan.bound.push(entry) } else { ctx.scan.calls.push(entry) }
             },
         }
     }
@@ -174,9 +171,7 @@ needs { SyntaxWalkTree } {
 priv fn ts_calls(s: ItemSink, source: [u8], node: TSNode, owner: u32, scope: Option<TSNode>,
                  mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
     if !ctx.calls { return true }
-    let scoped = scope.is_some()
-    let root = scope ?? node
-    let .Some(batch) = ts_collect(s, source, root, node.id, scoped) else { return false }
+    let .Some(batch) = ts_collect(s, source, scope ?? node, node.id, scope.is_some()) else { return false }
     ts_record_sites(s, source, batch, owner, mut ctx)
 }
 
@@ -224,11 +219,8 @@ priv fn ts_call_ref(s: ItemSink, entry: TsCallSite) -> bool needs { SyntaxWalkTr
 priv fn ts_finish(s: ItemSink, source: [u8], ctx: TsState) -> bool needs { SyntaxWalkTree } {
     for i in 0..ctx.scan.calls.len() {
         let entry = ctx.scan.calls[i]
-        if ctx.scan.limits.get_view(entry.owner) is .Some(limits) && ts_shadowable(entry.callee) {
-            if limits.lookup_str(cpp_text(source, entry.callee)) is .Some(limit) {
-                if i < limit.calls { continue }
-            }
-        }
+        if ctx.scan.limits.get_view(entry.owner) is .Some(limits) && ts_shadowable(entry.callee) &&
+           limits.lookup_str(cpp_text(source, entry.callee)) is .Some(limit) && i < limit.calls { continue }
         if !ts_call_ref(s, entry) { return false }
     }
     for entry in ctx.scan.bound {
@@ -238,11 +230,8 @@ priv fn ts_finish(s: ItemSink, source: [u8], ctx: TsState) -> bool needs { Synta
         let entry = ctx.scan.values[i]
         let name = cpp_text(source, entry.site)
         if !ctx.values.contains(name) { continue }
-        if ctx.scan.limits.get_view(entry.owner) is .Some(limits) {
-            if limits.lookup_str(name) is .Some(limit) {
-                if i < limit.values { continue }
-            }
-        }
+        if ctx.scan.limits.get_view(entry.owner) is .Some(limits) &&
+           limits.lookup_str(name) is .Some(limit) && i < limit.values { continue }
         if !ts_ref(s, entry.site, entry.owner, IT_USES, name, "") { return false }
     }
     true
@@ -265,7 +254,7 @@ priv fn ts_type_refs(s: ItemSink, source: [u8], node: TSNode, owner: u32) -> boo
 needs { SyntaxWalkTree } {
     for child in item_children(s, node) {
         let ok = match complexity_child_kind(child) {
-            "required_parameter" | "optional_parameter" | "rest_parameter" | "type_annotation" =>
+            "required_parameter" | "optional_parameter" | "type_annotation" =>
                 ts_type_names(s, source, child, owner, IT_USES),
             "formal_parameters" => ts_type_refs(s, source, child, owner),
             _ => true,

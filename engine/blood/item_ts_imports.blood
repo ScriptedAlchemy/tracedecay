@@ -16,7 +16,6 @@ needs { SyntaxWalkTree } {
 priv fn ts_binding_pair(s: ItemSink, source: [u8], site: TSNode, name: TSNode, alias: TSNode,
                         module: str, flags: u32, mut ctx: TsState) -> bool
 needs { SyntaxWalkTree } {
-    if name.id == 0 { return true }
     // Decode both names first, so each malformed one is reported.
     let decoded = ts_binding_name(s, source, name)
     let renamed = if alias.id == 0 { decoded.clone() } else { ts_binding_name(s, source, alias) }
@@ -64,7 +63,7 @@ needs { SyntaxWalkTree } {
     let space = ts_import_space(s, node, false)
     if equals.id != 0 {
         let name = item_find_child(s, equals, ["identifier"])
-        return name.id == 0 || ts_binding(s, name, module, "default", cpp_text(source, name), space, mut ctx)
+        return ts_binding(s, name, module, "default", cpp_text(source, name), space, mut ctx)
     }
     let clause = item_find_child(s, node, ["import_clause"])
     if clause.id == 0 { return ts_side_effect(s, node, module) }

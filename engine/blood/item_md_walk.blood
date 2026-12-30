@@ -1,16 +1,13 @@
 namespace engine
 
-priv fn md_walk(cursor: u64, source: [u8], mut g: ItemGraph, mut doc: MdDocument) -> bool
+priv fn md_walk(cursor: u64, source: [u8], mut g: ItemGraph, mut doc: MdDocument)
 needs { std.Unsafe, HostTree } {
-    let depth: u64 = 0
     loop {
         let node = SyntaxWalkTree.current_node(cursor)
-        if node.id == 0 { return false }
         let descend = match complexity_child_kind(node) {
-            "" => return false,
             "minus_metadata" | "plus_metadata" => false,
             "atx_heading" | "setext_heading" => {
-                if !md_heading(source, g.path, node, mut doc) { return false }
+                md_heading(source, g.path, node, mut doc)
                 true
             },
             "link_reference_definition" => {
@@ -18,19 +15,14 @@ needs { std.Unsafe, HostTree } {
                 false
             },
             "inline" => {
-                if !md_inline(source, node, mut g, mut doc) { return false }
+                md_inline(source, node, mut g, mut doc)
                 false
             },
             _ => true,
         }
-        if descend && SyntaxWalkTree.first_child(cursor) {
-            depth += 1
-            continue
+        if descend && SyntaxWalkTree.first_child(cursor) { continue }
+        while !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return }
         }
-        while depth > 0 && !SyntaxWalkTree.next_sibling(cursor) {
-            if !SyntaxWalkTree.parent(cursor) { return false }
-            depth -= 1
-        }
-        if depth == 0 { return true }
     }
 }

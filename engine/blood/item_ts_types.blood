@@ -196,7 +196,7 @@ priv fn ts_index(s: ItemSink, source: [u8], mut lookup: TsLookup) needs { Syntax
         if visit.body { pending.push(.LeaveBody(writes.previous.len(), vars.len())) }
         if opens_scope { pending.push(.LeaveScope(writes.previous.len(), locals.len())) }
         match kind {
-            "required_parameter" | "optional_parameter" | "rest_parameter" => {
+            "required_parameter" | "optional_parameter" => {
                 ts_bind_pattern(s, source, scope, cpp_field(node, "pattern"), node, mut lookup, mut locals)
             },
             "catch_clause" => {
@@ -370,27 +370,27 @@ priv fn ts_register_require(s: ItemSink, source: [u8], node: TSNode, pattern: TS
     true
 }
 
-priv fn ts_receiver(s: ItemSink, source: [u8], node: TSNode, owner: u32, mut lookup: TsLookup) -> u32
+// Whether a local `require` binds the callee. `.None` stops the walk.
+priv fn ts_receiver(s: ItemSink, source: [u8], node: TSNode, owner: u32, mut lookup: TsLookup) -> Option<bool>
 needs { SyntaxWalkTree } {
     if !lookup.local_requires.is_empty() && recovery_kind(node, "identifier") {
         let name = cpp_text(source, node)
-        let .Some(declarations) = lookup.local_requires.get_view_str(name) else { return 1 }
-        let .Declared(_, declaration) = ts_resolve(node, name, false, lookup) else { return 1 }
-        if cpp_end(declaration) > cpp_start(node) { return 1 }
-        let .Some(binding) = declarations.get_view(declaration.id) else { return 1 }
-        let .Some(required) = binding else { return 1 }
-        if !ts_ref(s, node, owner, IT_TS_MODULE, required.module, required.imported) { return 0 }
-        return 2
+        let .Some(declarations) = lookup.local_requires.get_view_str(name) else { return .Some(false) }
+        let .Declared(_, declaration) = ts_resolve(node, name, false, lookup) else { return .Some(false) }
+        if cpp_end(declaration) > cpp_start(node) { return .Some(false) }
+        let .Some(binding) = declarations.get_view(declaration.id) else { return .Some(false) }
+        let .Some(required) = binding else { return .Some(false) }
+        if !ts_ref(s, node, owner, IT_TS_MODULE, required.module, required.imported) { return .None }
+        return .Some(true)
     }
     if !recovery_kind(node, "member_expression") || cpp_damaged(node) ||
-       ts_has(s, node, "optional_chain") { return 1 }
+       ts_has(s, node, "optional_chain") { return .Some(false) }
     let property = cpp_field(node, "property")
     let object = cpp_field(node, "object")
-    if !recovery_kind(property, "property_identifier") || object.id == 0 { return 1 }
+    if !recovery_kind(property, "property_identifier") { return .Some(false) }
     let evidence = if recovery_kind(object, "identifier") { node } else { property }
     ts_index(s, source, mut lookup)
-    if !ts_member_proof(s, source, node, owner, evidence, object, lookup) { return 0 }
-    1
+    if ts_member_proof(s, source, node, owner, evidence, object, lookup) { .Some(false) } else { .None }
 }
 
 priv fn ts_callable(s: ItemSink, source: [u8], node: TSNode, owner: u32, instance: bool,

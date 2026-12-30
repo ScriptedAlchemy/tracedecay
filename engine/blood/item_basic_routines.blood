@@ -10,14 +10,10 @@ priv struct BasicRoutine {
 priv fn basic_routine_name(comment: str) -> str {
     let name = ""
     let separator = false
-    let at: u64 = 0
-    while at < comment.len() {
-        let start = at
-        let next = std.text.decode_char(comment, at)
-        at += next.len
-        if std.text.is_alphanumeric(next.c) {
+    for c in comment.chars() {
+        if std.text.is_alphanumeric(c) {
             if separator { name.push("_") }
-            name.push(comment[start..at])
+            name.push_scalar(c)
             separator = false
         } else {
             separator = !name.is_empty()
@@ -43,6 +39,7 @@ needs { SyntaxWalkTree } {
 priv fn basic_finish(s: ItemSink, source: [u8], lines: Vec<BasicLine>) -> bool
 needs { SyntaxWalkTree } {
     let routines = Vec.new<BasicRoutine>()
+    let outside: Vec<u64> = []
     let i: u64 = 0
     while i < lines.len() {
         let first = i
@@ -61,20 +58,14 @@ needs { SyntaxWalkTree } {
             i += 1
         }
         for j in first..i {
-            if !basic_top(s, source, lines[j].node, lines[j].kind) { return false }
+            if lines[j].kind == "let_statement" && !basic_constant(s, source, lines[j].node) { return false }
+            outside.push(j)
         }
     }
     for routine in routines {
         if !basic_routine(s, source, lines, routine) { return false }
     }
-    let outside: u64 = 0
-    for routine in routines {
-        for j in outside..routine.first {
-            if !basic_calls(s, source, lines[j].node) { return false }
-        }
-        outside = routine.end
-    }
-    for j in outside..lines.len() {
+    for j in outside {
         if !basic_calls(s, source, lines[j].node) { return false }
     }
     true

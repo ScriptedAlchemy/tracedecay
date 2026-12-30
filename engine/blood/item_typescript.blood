@@ -16,17 +16,11 @@ priv fn ts_state(root: TSNode, move basename: str, calls: bool) -> TsState {
     TsState {
         calls, exported: false, depth: 0, basename,
         receivers: TsLookup {
-            root, indexed: false, visits: 0,
-            bindings: Map.new<TsScopedName, TsResolution>(),
-            hoisted: Set.new<TsScopedName>(),
-            parameters: Set.new<TsScopedName>(),
-            local_requires: Map.new<str, Map<u64, Option<TsRequiredExport>>>(),
+            root, indexed: false, visits: 0, bindings: Map.new(), hoisted: Set.new(), parameters: Set.new(),
+            local_requires: Map.new(),
         },
-        imported: Set.new<str>(), effects: Set.new<str>(), values: Set.new<str>(),
-        scan: TsScan {
-            calls: Vec.new<TsCallSite>(), bound: Vec.new<TsCallSite>(), values: Vec.new<TsCallSite>(),
-            limits: Map.new<u32, Map<str, TsShadowLimit>>(),
-        },
+        imported: Set.new(), effects: Set.new(), values: Set.new(),
+        scan: TsScan { calls: [], bound: [], values: [], limits: Map.new() },
     }
 }
 

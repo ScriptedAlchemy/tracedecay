@@ -15,27 +15,16 @@ priv fn md_level(node: TSNode) -> u32 needs { SyntaxWalkTree } {
     1
 }
 
-priv fn md_heading(source: [u8], path: str, node: TSNode, mut doc: MdDocument) -> bool
-needs { SyntaxWalkTree } {
-    let content = cpp_field(node, "heading_content")
-    if content.id == 0 { return true }
-    let start = cpp_start(content)
-    let end = cpp_end(content)
-    if start > end || end > source.len() { return false }
-    let title = item_trim_bytes(source[start..end])
-    if title.is_empty() { return true }
+priv fn md_heading(source: [u8], path: str, node: TSNode, mut doc: MdDocument) needs { SyntaxWalkTree } {
+    let title = item_text(source, cpp_field(node, "heading_content"))
+    if title.is_empty() { return }
 
     let level = md_level(node)
     let parent = doc.owner
     while parent != 0 && doc.headings[parent - 1].level >= level { parent = doc.headings[parent - 1].parent }
-    let qualified = if parent == 0 { path.clone() } else { doc.headings[parent - 1].qualified.clone() }
-    qualified.push(" > ")
-    qualified.push(title)
-    let marks = "######"
-    let signature = marks[0..level.to_u64()].clone()
-    signature.push(" ")
-    signature.push(title)
-
+    let outer: view str = if parent == 0 { path } else { doc.headings[parent - 1].qualified }
+    let qualified = "$outer > $title"
+    let signature = "${"#".repeat(level.to_u64())} $title"
     let point = item_start(node)
     doc.headings.push(MdHeading {
         site: node, parent, level, title: move title, qualified: move qualified,
@@ -43,7 +32,6 @@ needs { SyntaxWalkTree } {
     })
     doc.owner = doc.headings.len()
     doc.events.push(.Heading(doc.owner))
-    true
 }
 
 priv fn md_spans(source: [u8], mut doc: MdDocument) -> bool needs { SyntaxWalkTree } {

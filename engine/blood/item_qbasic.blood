@@ -10,8 +10,7 @@ priv fn qbasic_name(source: [u8], ident: TSNode) -> str needs { SyntaxWalkTree }
 
 priv fn qbasic_call(s: ItemSink, source: [u8], site: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let ident = item_child(site, "identifier")
-    ident.id == 0 || item_emit(s, site, IT_CALL, IT_RAW | IT_PARENT, qbasic_name(source, ident), "", "")
+    item_emit(s, site, IT_CALL, IT_PARENT, qbasic_name(source, item_child(site, "identifier")), "", "")
 }
 
 priv fn qbasic_line(s: ItemSink, source: [u8], line: TSNode) -> bool needs { SyntaxWalkTree } {
@@ -28,8 +27,8 @@ priv fn qbasic_line(s: ItemSink, source: [u8], line: TSNode) -> bool needs { Syn
         if !text.contains("SHARED") { return true }
         item_find_child(s, child, ["dim_variable"])
     } else { child }
-    let ident = item_find_child(s, binding, ["identifier"])
-    ident.id == 0 || item_emit(s, line, kind, IT_SIGNATURE, qbasic_name(source, ident), item_trim(text), "")
+    let name = qbasic_name(source, item_find_child(s, binding, ["identifier"]))
+    item_emit(s, line, kind, IT_SIGNATURE, name, item_trim(text), "")
 }
 
 priv fn item_qbasic(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -40,17 +39,14 @@ needs { SyntaxWalkTree } {
         "sub_definition" | "function_definition" => IT_FUNCTION,
         _ => return true,
     }
-    let ident = cpp_field(node, "name")
-    if ident.id == 0 { return true }
-    if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE, qbasic_name(source, ident),
+    if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE, qbasic_name(source, cpp_field(node, "name")),
                   item_first_line(source, node), "") { return false }
     if kind == IT_STRUCT {
         for member in item_children(s, node) {
             if !recovery_kind(member, "type_member") { continue }
             let field = item_find_child(s, member, ["identifier"])
-            if field.id == 0 { continue }
             if !item_emit(s, member, IT_FIELD, IT_SIGNATURE, qbasic_name(source, field),
-                          item_trim_bytes(source[cpp_start(member)..cpp_end(member)]), "") { return false }
+                          item_text(source, member), "") { return false }
         }
     } else if !item_walk(s, node, [], { site, tag => tag != "call_statement" || qbasic_call(s, source, site) }) {
         return false

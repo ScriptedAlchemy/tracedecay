@@ -20,12 +20,9 @@ needs { SyntaxWalkTree } {
     SyntaxWalkTree.reset(s.cursor, root)
     loop {
         let site = SyntaxWalkTree.current_node(s.cursor)
-        if site.id == root.id || SyntaxWalkTree.node_named(site) {
-            if ruby_require(source, site) is .Some(path) {
-                if !item_emit(s, site, IT_IMPORT_SIDE_EFFECT, 0, path, "", "") { return false }
-            } else if SyntaxWalkTree.first_child(s.cursor) { continue }
-        }
-        if site.id == root.id { return true }
+        if ruby_require(source, site) is .Some(path) {
+            if !item_emit(s, site, IT_IMPORT_SIDE_EFFECT, 0, path, "", "") { return false }
+        } else if SyntaxWalkTree.first_child(s.cursor) { continue }
         if !item_advance(s.cursor, root) { return true }
     }
 }
@@ -56,22 +53,9 @@ needs { SyntaxWalkTree } {
 priv fn ruby_superclass(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let base = cpp_field(node, "superclass")
-    if base.id != 0 {
-        let end = cpp_end(base)
-        let start = token_trim_start(source, cpp_start(base), end)
-        while start < end && source[start] == '<' { start += 1 }
-        let name = item_trim_bytes(source[start..end])
-        return name.is_empty() || item_emit(s, base, IT_EXTENDS, 0, name, "", "")
-    }
-    for child in item_children(s, node) {
-        if !recovery_kind(child, "superclass") { continue }
-        let target = item_find_child(s, child, ["constant"])
-        if target.id == 0 { target = item_find_child(s, child, ["scope_resolution"]) }
-        if target.id != 0 && !item_emit(s, target, IT_EXTENDS, 0, cpp_text(source, target), "", "") {
-            return false
-        }
-    }
-    true
+    let text = cpp_text(source, base)
+    let name = item_trim(text[text.skip_bytes(0) { byte => byte == '<' }..text.len()])
+    name.is_empty() || item_emit(s, base, IT_EXTENDS, 0, name, "", "")
 }
 
 @derive(Copy)
@@ -118,7 +102,7 @@ needs { SyntaxWalkTree } {
     if kind == IT_FUNCTION || kind == IT_METHOD {
         let boundaries = ["method", "singleton_method", "class", "module"]
         return item_emit_line(s, source, node, kind, 0, name) && item_walk(s, node, boundaries, { site, child_kind =>
-            (child_kind != "call" && child_kind != "method_call") || ruby_call(s, source, site)
+            child_kind != "call" || ruby_call(s, source, site)
         })
     }
     if !item_emit_line(s, source, node, kind, IT_SCOPE, name) { return false }

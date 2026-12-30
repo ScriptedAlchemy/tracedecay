@@ -64,30 +64,28 @@ needs { SyntaxWalkTree } {
 
 priv fn item_perl(s: ItemSink, source: [u8], node: TSNode, mut member: bool) -> bool
 needs { SyntaxWalkTree } {
-    let tag = complexity_child_kind(node)
-    match tag {
+    match complexity_child_kind(node) {
         "use_no_statement" => {
             let package_name = cpp_field(node, "package_name")
             let name = if package_name.id == 0 { "<unknown>" } else { cpp_text(source, package_name) }
-            return item_emit(s, node, IT_USE, IT_SIGNATURE, name, item_text(source, node), "")
+            item_emit(s, node, IT_USE, IT_SIGNATURE, name, item_text(source, node), "")
         },
-        "binary_expression" => return perl_constant(s, source, node),
-        "function_definition" | "package_statement" => (),
-        _ => return true,
+        "binary_expression" => perl_constant(s, source, node),
+        "function_definition" => {
+            let kind = if member { IT_METHOD } else { IT_FUNCTION }
+            item_emit_line(s, source, node, kind, 0, item_name(source, cpp_field(node, "name"))) &&
+                item_walk(s, cpp_field(node, "body"), ["function_definition"], { site, site_kind =>
+                    perl_call(s, source, site, site_kind)
+                })
+        },
+        "package_statement" => {
+            if member && !item_close(s, node) { return false }
+            let name = item_name(source, item_find_child(s, node, ["package_name"]))
+            member = name != "main"
+            let signature = item_first_line(source, node)
+            let flags = if signature.is_empty() { IT_SCOPE } else { IT_SCOPE | IT_SIGNATURE }
+            !member || item_end_line(s, node, IT_MODULE, flags, name, signature, "", perl_package_end(node))
+        },
+        _ => true,
     }
-
-    if tag == "package_statement" {
-        if member && !item_close(s, node) { return false }
-        let name = item_name(source, item_find_child(s, node, ["package_name"]))
-        member = name != "main"
-        let signature = item_first_line(source, node)
-        let flags = if signature.is_empty() { IT_SCOPE } else { IT_SCOPE | IT_SIGNATURE }
-        return !member || item_end_line(s, node, IT_MODULE, flags, name, signature, "", perl_package_end(node))
-    }
-
-    let kind = if member { IT_METHOD } else { IT_FUNCTION }
-    if !item_emit_line(s, source, node, kind, 0, item_name(source, cpp_field(node, "name"))) { return false }
-    item_walk(s, cpp_field(node, "body"), ["function_definition"], { site, site_kind =>
-        perl_call(s, source, site, site_kind)
-    })
 }

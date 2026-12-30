@@ -4,45 +4,25 @@ priv fn kotlin_header(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let ident = item_find_child(s, node, ["identifier"])
     if recovery_kind(node, "package_header") {
-        let name = if ident.id == 0 { "<unknown>" } else { cpp_text(source, ident) }
         let signature = std.text.from_utf8_slice(source[cpp_start(node)..item_line_end(source, node)]) catch {
             std.Malformed { .. } => return false,
         }
-        return item_emit(s, node, IT_KOTLIN_PACKAGE, IT_SIGNATURE, name, signature, "")
+        return item_emit(s, node, IT_KOTLIN_PACKAGE, IT_SIGNATURE, cpp_text(source, ident), signature, "")
     }
-    let signature = item_text(source, node)
-    let path = if ident.id == 0 { item_after_keyword(signature, "import ") } else { cpp_text(source, ident) }
-    item_import(s, node, path, signature)
+    item_import(s, node, cpp_text(source, ident), item_text(source, node))
 }
 
-priv fn kotlin_keyword(s: ItemSink, node: TSNode, keyword: str) -> bool
-needs { SyntaxWalkTree } {
-    let child = item_find_child(s, node, [keyword.clone()])
-    child.id != 0 && !SyntaxWalkTree.node_named(child)
+priv fn kotlin_modifiers(s: ItemSink, node: TSNode) -> Vec<TSNode> needs { SyntaxWalkTree } {
+    item_children(s, item_find_child(s, node, ["modifiers"]))
 }
 
-priv fn kotlin_modifiers(s: ItemSink, children: Vec<TSNode>) -> Vec<TSNode>
-needs { SyntaxWalkTree } {
-    let parts: Vec<TSNode> = []
-    for child in children {
-        if recovery_kind(child, "modifiers") { parts.append_copy(item_children(s, child)) }
-    }
-    parts
-}
-
-priv fn kotlin_modifier(s: ItemSink, source: [u8], node: TSNode, parts: Vec<TSNode>, keyword: str) -> bool
-needs { SyntaxWalkTree } {
-    if kotlin_keyword(s, node, keyword) { return true }
-    for part in parts {
-        if item_text(source, part) == keyword || kotlin_keyword(s, part, keyword) { return true }
-    }
-    false
+priv fn kotlin_modifier(source: [u8], parts: Vec<TSNode>, keyword: str) -> bool needs { SyntaxWalkTree } {
+    parts.any({ part => cpp_text(source, part) == keyword })
 }
 
 priv fn kotlin_visibility(source: [u8], parts: Vec<TSNode>) -> u32 needs { SyntaxWalkTree } {
     for part in parts {
-        if !recovery_kind(part, "visibility_modifier") { continue }
-        match item_text(source, part) {
+        match cpp_text(source, part) {
             "private" => return IT_PRIVATE,
             "internal" => return IT_PUB_CRATE,
             "protected" => return IT_PUB_SUPER,
@@ -51,20 +31,6 @@ priv fn kotlin_visibility(source: [u8], parts: Vec<TSNode>) -> u32 needs { Synta
         }
     }
     0
-}
-
-priv fn kotlin_extension(node: TSNode) -> bool needs { SyntaxWalkTree } {
-    let receiver = false
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
-        match complexity_child_kind(child) {
-            "user_type" => receiver = true,
-            "." => if receiver && !SyntaxWalkTree.node_named(child) { return true },
-            "simple_identifier" => break,
-            _ => (),
-        }
-    }
-    false
 }
 
 priv fn kotlin_property_name(s: ItemSink, source: [u8], node: TSNode) -> str
@@ -93,9 +59,8 @@ priv fn kotlin_annotations(s: ItemSink, source: [u8], parts: Vec<TSNode>) -> boo
 needs { SyntaxWalkTree } {
     for annotation in parts {
         if !recovery_kind(annotation, "annotation") { continue }
-        let target = kotlin_user_type(s, annotation)
-        let ident = item_find_child(s, target, ["type_identifier"])
-        if !item_annotation_use(s, source, annotation, if ident.id == 0 { target } else { ident }) { return false }
+        let ident = item_find_child(s, kotlin_user_type(s, annotation), ["type_identifier"])
+        if !item_annotation_use(s, source, annotation, ident) { return false }
     }
     true
 }
@@ -123,21 +88,17 @@ priv fn kotlin_builtin(name: str) -> bool {
 
 priv fn kotlin_type_refs(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
 needs { SyntaxWalkTree } {
-    let pending = header.clone()
-    pending.reverse()
-    while pending.try_pop() is .Some(child) {
-        let kind = complexity_child_kind(child)
-        if kind == "function_value_parameters" {
-            pending.append_copy(item_stacked(s, child))
-        } else if kind == "parameter" || kind == "user_type" || kind == "nullable_type" {
-            let ok = item_walk(s, child, [], { site, tag =>
-                if tag == "type_identifier" {
-                    let name = cpp_text(source, site)
-                    kotlin_builtin(name) || item_emit(s, site, IT_USES, 0, name, "", "")
-                } else { true }
-            })
-            if !ok { return false }
+    for child in header {
+        let ok = match complexity_child_kind(child) {
+            "function_value_parameters" => kotlin_type_refs(s, source, item_children(s, child)),
+            "parameter" | "user_type" | "nullable_type" => item_walk(s, child, [], { site, tag =>
+                if tag != "type_identifier" { return true }
+                let name = cpp_text(source, site)
+                kotlin_builtin(name) || item_emit(s, site, IT_USES, 0, name, "", "")
+            }),
+            _ => true,
         }
+        if !ok { return false }
     }
     true
 }
@@ -145,11 +106,9 @@ needs { SyntaxWalkTree } {
 priv fn kotlin_members(s: ItemSink, source: [u8], children: Vec<TSNode>, mut names: Set<str>)
 needs { SyntaxWalkTree } {
     for child in children {
-        if !SyntaxWalkTree.node_named(child) { continue }
         match complexity_child_kind(child) {
             "primary_constructor" => {
                 for parameter in item_children(s, child) {
-                    if !SyntaxWalkTree.node_named(parameter) { continue }
                     if item_find_child(s, parameter, ["binding_pattern_kind"]).id == 0 { continue }
                     let ident = item_find_child(s, parameter, ["simple_identifier"])
                     if ident.id != 0 { names.insert(cpp_text(source, ident)) }
@@ -173,8 +132,7 @@ needs { SyntaxWalkTree } {
             "class_declaration" | "object_declaration" | "companion_object" => .Type,
             "function_declaration" => {
                 // A bare name in an extension may be a member of its receiver.
-                let extension = !collecting && (cpp_field(site, "receiver").id != 0 || kotlin_extension(site))
-                if extension { .Type } else { .Function }
+                if !collecting && cpp_field(site, "receiver").id != 0 { .Type } else { .Function }
             },
             _ => .Plain,
         }
@@ -203,8 +161,7 @@ priv fn kotlin_calls(s: ItemSink, source: [u8], node: TSNode, body: TSNode,
     if !ok { return false }
     kotlin_walk_owner(s, body, false, { site, kind, nested =>
         if kind == "call_expression" {
-            let callee = cpp_child(site, 0)
-            let name = if callee.id == 0 { item_before(source, site, '(') } else { cpp_text(source, callee) }
+            let name = cpp_text(source, cpp_child(site, 0))
             item_hides(bindings, members, name, nested) || item_call(s, site, name)
         } else { true }
     })
@@ -214,12 +171,6 @@ priv fn kotlin_declaration(s: ItemSink, source: [u8], node: TSNode, kind: u32,
                            members: Vec<Set<str>>, children: Vec<TSNode>, parts: Vec<TSNode>) -> bool
 needs { SyntaxWalkTree } {
     let flags = IT_SIGNATURE | IT_ANNOTATED
-    if kind == IT_VARIANT {
-        let ident = item_find_child(s, node, ["simple_identifier"])
-        let signature = item_text(source, node)
-        let name = if ident.id != 0 { cpp_text(source, ident) } else { signature.clone() }
-        return item_emit(s, node, kind, flags, name, signature, "")
-    }
     if kind == IT_COMPANION_OBJECT {
         let ident = item_find_child(s, node, ["type_identifier"])
         let name = if ident.id != 0 { cpp_text(source, ident) } else { "Companion" }
@@ -238,8 +189,8 @@ needs { SyntaxWalkTree } {
     let body = item_find_child(s, node, ["function_body"])
     if kind == IT_FUNCTION || kind == IT_METHOD || kind == IT_ABSTRACT_METHOD {
         let name = item_name(source, item_find_child(s, node, ["simple_identifier"]))
-        if kotlin_modifier(s, source, node, parts, "suspend") { flags |= IT_ASYNC }
-        let signature = item_expression_header(source, node, body.id != 0 || kotlin_extension(node))
+        if kotlin_modifier(source, parts, "suspend") { flags |= IT_ASYNC }
+        let signature = item_expression_header(source, node, body.id != 0)
         return item_emit(s, node, kind, flags, name, signature, "") &&
             kotlin_annotations(s, source, parts) && kotlin_type_refs(s, source, children) &&
             kotlin_calls(s, source, node, body, members)
@@ -254,14 +205,14 @@ needs { SyntaxWalkTree } {
     true
 }
 
-priv fn kotlin_type_kind(s: ItemSink, source: [u8], node: TSNode, parts: Vec<TSNode>, nested: bool) -> u32
+priv fn kotlin_type_kind(source: [u8], node: TSNode, parts: Vec<TSNode>, nested: bool) -> u32
 needs { SyntaxWalkTree } {
     if recovery_kind(node, "object_declaration") { return IT_KOTLIN_OBJECT }
     if recovery_kind(node, "companion_object") { return IT_COMPANION_OBJECT }
-    if kotlin_keyword(s, node, "interface") { return IT_TRAIT }
-    if kotlin_keyword(s, node, "enum") { return IT_ENUM }
-    if kotlin_modifier(s, source, node, parts, "data") { return IT_DATA_CLASS }
-    if kotlin_modifier(s, source, node, parts, "sealed") { return IT_SEALED_CLASS }
+    if item_child(node, "interface").id != 0 { return IT_TRAIT }
+    if item_child(node, "enum").id != 0 { return IT_ENUM }
+    if kotlin_modifier(source, parts, "data") { return IT_DATA_CLASS }
+    if kotlin_modifier(source, parts, "sealed") { return IT_SEALED_CLASS }
     if nested { IT_INNER_CLASS } else { IT_CLASS }
 }
 
@@ -289,7 +240,10 @@ needs { SyntaxWalkTree } {
                 continue
             },
             .Variant(entry) => {
-                if !kotlin_declaration(s, source, entry, IT_VARIANT, members, [], []) { return false }
+                let name = cpp_text(source, item_find_child(s, entry, ["simple_identifier"]))
+                if !item_emit(s, entry, IT_VARIANT, IT_SIGNATURE | IT_ANNOTATED, name, item_text(source, entry), "") {
+                    return false
+                }
                 continue
             },
             .Visit(current) => current,
@@ -309,8 +263,8 @@ needs { SyntaxWalkTree } {
             },
             "class_declaration" | "object_declaration" | "companion_object" => {
                 let header = item_children(s, site)
-                let parts = kotlin_modifiers(s, header)
-                let kind = kotlin_type_kind(s, source, site, parts, depth != 0)
+                let parts = kotlin_modifiers(s, site)
+                let kind = kotlin_type_kind(source, site, parts, depth != 0)
                 if !kotlin_declaration(s, source, site, kind, members, header, parts) { return false }
                 enum_body = kind == IT_ENUM
                 let body = item_find_child(s, site, [if enum_body { "enum_class_body" } else { "class_body" }])
@@ -331,7 +285,7 @@ needs { SyntaxWalkTree } {
             },
             "function_declaration" | "property_declaration" | "secondary_constructor" => {
                 let header = item_children(s, site)
-                let parts = kotlin_modifiers(s, header)
+                let parts = kotlin_modifiers(s, site)
                 let kind = if tag == "property_declaration" { IT_PROPERTY }
                            else if tag == "secondary_constructor" { IT_CONSTRUCTOR }
                            else if inside_trait && item_find_child(s, site, ["function_body"]).id == 0 {
