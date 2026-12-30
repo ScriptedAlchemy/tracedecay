@@ -1,12 +1,5 @@
 namespace engine
 
-@derive(Copy)
-priv struct RecoveryTerminator {
-    offset: u64
-    row: u64
-    column: u64
-}
-
 @repr(C) @derive(Copy, Eq, Ord)
 pub struct RecoveryPoint {
     row: u64
@@ -14,19 +7,25 @@ pub struct RecoveryPoint {
 }
 
 @repr(C) @derive(Copy)
-pub struct RecoverySpan {
+pub struct RecoveryCallable {
     start: RecoveryPoint
     end: RecoveryPoint
 }
 
+@derive(Copy)
+priv struct RecoveryTerminator {
+    offset: u64
+    point: RecoveryPoint
+}
+
 // The block after a statement macro still needs an owner for its calls, so an
 // inserted terminator counts only strictly inside a callable.
-priv fn recovery_callables(facts: FileFacts) -> Vec<RecoverySpan> {
-    let spans = Vec.new<RecoverySpan>()
+priv fn recovery_callables(facts: FileFacts) -> Vec<RecoveryCallable> {
+    let spans = Vec.new<RecoveryCallable>()
     for ordinal in facts.order {
         let row = facts.declarations[ordinal.to_u64()]
-        if row.kind == IT_FUNCTION || row.kind == IT_METHOD || row.kind == IT_ARROW_FUNCTION {
-            spans.push(RecoverySpan {
+        if row.kind is IT_FUNCTION | IT_METHOD | IT_ARROW_FUNCTION {
+            spans.push(RecoveryCallable {
                 start: RecoveryPoint { row: row.line.to_u64(), column: row.column.to_u64() },
                 end: RecoveryPoint { row: row.end.to_u64(), column: row.end_column.to_u64() },
             })
@@ -36,38 +35,23 @@ priv fn recovery_callables(facts: FileFacts) -> Vec<RecoverySpan> {
 }
 
 // The earliest site that can hide or misplace a declaration or a call owner.
-// Keep checking source order after the first gap so malformed input fails closed.
-priv fn first_unaccounted(sites: RecoverySites, move spans: Vec<RecoverySpan>) -> Option<RecoverySite>
-fails { ParseRefusal } {
-    let malformed = ParseRefusal { status: PARSE_REPAIR_FAILED }
-    if sites.terminators.is_empty() { return sites.first.clone() }
-    for span in spans {
-        if span.end < span.start { fail malformed }
-    }
+priv fn first_unaccounted(sites: RecoverySites, move spans: Vec<RecoveryCallable>) -> Option<RecoverySite> {
     spans.sort_by { left, right => left.start.cmp(right.start) }
-
     // Only earlier starts qualify. The origin, like an empty set of ends,
     // cannot strictly enclose any point.
     let next = 0u64
     let furthest = RecoveryPoint { row: 0, column: 0 }
-    let previous = furthest
-    let offset = 0u64
-    let limit = if sites.first is .Some(site) { site.start } else { std.u64.MAX }
-    let gap: Option<RecoveryTerminator> = .None
     for site in sites.terminators {
-        let point = RecoveryPoint { row: site.row, column: site.column }
-        if point < previous || site.offset < offset { fail malformed }
-        previous = point
-        offset = site.offset
-        if gap.is_some() || limit <= site.offset { continue }
-        while next < spans.len() && spans[next].start < point {
+        if sites.first is .Some(error) && error.start <= site.offset { break }
+        while next < spans.len() && spans[next].start < site.point {
             if spans[next].end > furthest { furthest = spans[next].end }
             next += 1
         }
-        if furthest <= point { gap = .Some(site) }
+        if furthest <= site.point {
+            return .Some(RecoverySite { start: site.offset, point: site.point, token: .Some(";") })
+        }
     }
-    let .Some(site) = gap else { return sites.first.clone() }
-    .Some(RecoverySite { start: site.offset, row: site.row, column: site.column, token: .Some(";") })
+    sites.first.clone()
 }
 
 // A token as Rust prints it for debugging, which is how callers have always
@@ -91,7 +75,7 @@ priv fn quoted_token(token: str) -> str {
 
 priv fn site_text(site: RecoverySite) -> str {
     let kind = if site.token is .Some(token) { "Missing { token: ${quoted_token(token)} }" } else { "Error" }
-    "; first $kind at ${site.row + 1}:${site.column + 1}"
+    "; first $kind at ${site.point.row + 1}:${site.point.column + 1}"
 }
 
 // What the parse of one file lost, as the line that joins its extraction
@@ -99,11 +83,11 @@ priv fn site_text(site: RecoverySite) -> str {
 // declaration and no call owner. Only the C family uses statement macros with
 // that recovery, so every other language still reports a damaged file.
 priv fn incomplete_text(language: str, damaged: bool, cut: ParseCut, sites: RecoverySites,
-                        move spans: Vec<RecoverySpan>) -> Option<str> fails { ParseRefusal } {
+                        move spans: Vec<RecoveryCallable>) -> Option<str> {
     if !damaged && cut == .None { return .None }
     let family = language == "c" || language == "cpp"
     let macros = family && cut != .Nested && !sites.terminators.is_empty()
-    let first = first_unaccounted(sites, move spans)?
+    let first = first_unaccounted(sites, move spans)
     if first.is_none() && macros { return .None }
     let reasons = Vec.new<str>()
     if damaged { reasons.push("SyntaxErrors") }

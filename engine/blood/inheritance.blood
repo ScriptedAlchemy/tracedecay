@@ -12,10 +12,8 @@ priv fn inherited_members(owners: [u64], bases: [TypeLink], candidates: [TypeLin
                           check: () -> u32) -> Option<Vec<u64>> {
     let result = Vec.new<u64>()
     if owners.len() == 0 || candidates.len() == 0 { return .Some(move result) }
-    let .Some(rows) = build_rows(bases.len(), { mut out =>
-        for i in 0..bases.len() { out[i] = bases[i].owner }
-        1
-    }, check) else { return .None }
+    let keys = [base.owner for base in bases]
+    let .Some(rows) = index_rows(keys, check) else { return .None }
     let seen = Map.new<u64, Discovery>()
     let status = traverse(owners, std.u32.MAX, std.u64.MAX, std.u64.MAX, rows.base, rows.offsets, mut rows.ids,
         { mut _row => 1 },

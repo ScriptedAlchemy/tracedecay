@@ -26,7 +26,7 @@ priv fn word_pool_present(state: u64, bit: u64) -> bool {
 }
 
 priv fn model_lookup(pool: WordPool, hash: u64, words: [u32]) -> u64 {
-    lookup_pool(pool, hash, words, { address, input => input.len() == 1 && input[0].to_u64() == address })
+    lookup_pool(pool, hash, words.len(), { address => words[0].to_u64() == address })
 }
 
 priv fn correct_word_pool(state: u64) -> bool {

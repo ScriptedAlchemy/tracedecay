@@ -26,102 +26,72 @@ priv fn edge_key(id: u64, incoming: bool, pairs: [u64], selected: [u32], imports
         rank: 0, authority: 0, imported })
 }
 
-// Only declarations sharing a span need their qualified names and kinds.
-priv const NAMES_TIED: u32 = 4
-
-priv fn compare_value(a: u64, b: u64) -> u32 {
-    if a < b { 1 } else if a == b { 2 } else { 3 }
-}
-
 // Sealed file ordinals follow the path order, so they settle equal ranks.
 // Nodes without a file come first.
-priv fn compare_place(a: u64, a_rank: u32, b: u64, b_rank: u32, anchors: [Anchor]) -> u32 {
-    compare_files(file_key(a, anchors), a_rank, file_key(b, anchors), b_rank)
-}
-
-priv fn compare_files(first: u64, a_rank: u32, second: u64, b_rank: u32) -> u32 {
-    if first != 0 && second != 0 && a_rank != b_rank {
-        return compare_value(a_rank.to_u64(), b_rank.to_u64())
-    }
-    compare_value(first, second)
+priv fn compare_files(first: u64, a_rank: u32, second: u64, b_rank: u32) -> Ordering {
+    if first != 0 && second != 0 && a_rank != b_rank { return a_rank.cmp(b_rank) }
+    first.cmp(second)
 }
 
 priv fn anchored_symbol(node: u64, anchors: [Anchor]) -> bool {
     node & 1 == 0 && file_key(node, anchors) != 0
 }
 
-// Both nodes are in the same place. A file precedes its declarations.
-priv fn compare_declaration(a: u64, b: u64, anchors: [Anchor]) -> u32 {
-    if a == b { return 2 }
+// Both nodes are in the same place. A file precedes its declarations. Only
+// declarations that share a span need their names compared.
+priv fn compare_declaration(a: u64, b: u64, anchors: [Anchor], names: (u64, u64) -> Ordering) -> Ordering {
+    if a == b { return .Equal }
     let first = anchored_symbol(a, anchors)
     let second = anchored_symbol(b, anchors)
-    if !first || !second {
-        return if first { 3 } else if second { 1 } else { 2 }
-    }
+    if !first || !second { return first.cmp(second) }
     let x = anchors[a >> 1]
     let y = anchors[b >> 1]
-    if x.start != y.start { return compare_value(x.start.to_u64(), y.start.to_u64()) }
-    if x.end != y.end { return compare_value(x.end.to_u64(), y.end.to_u64()) }
-    NAMES_TIED
+    if x.start != y.start { return x.start.cmp(y.start) }
+    if x.end != y.end { return x.end.cmp(y.end) }
+    names(a >> 1, b >> 1)
 }
 
 // Incoming rows compare the source before the authority. Outgoing rows
 // compare the authority before the target. Imports have no authority.
 priv fn compare_edge(a: EdgeKey, b: EdgeKey, incoming: bool, anchors: [Anchor],
-                     names: (u64, u64) -> u32) -> u32 {
-    if a.imported != b.imported { return if b.imported { 1 } else { 3 } }
+                     names: (u64, u64) -> Ordering) -> Ordering {
+    if a.imported != b.imported { return a.imported.cmp(b.imported) }
     let place = compare_files(a.file, a.rank, b.file, b.rank)
-    if incoming && place != 2 { return place }
-    if a.start != b.start { return compare_value(a.start, b.start) }
-    if a.end != b.end { return compare_value(a.end, b.end) }
-    let authority = compare_value(a.authority.to_u64(), b.authority.to_u64())
-    if !incoming && authority != 2 { return authority }
-    if place != 2 { return place }
-    let span = compare_declaration(a.node, b.node, anchors)
-    let order = if span == NAMES_TIED { names(a.node >> 1, b.node >> 1) } else { span }
-    if order == 2 { authority } else { order }
+    if incoming && place != .Equal { return place }
+    if a.start != b.start { return a.start.cmp(b.start) }
+    if a.end != b.end { return a.end.cmp(b.end) }
+    let authority = a.authority.cmp(b.authority)
+    if !incoming && authority != .Equal { return authority }
+    if place != .Equal { return place }
+    let order = compare_declaration(a.node, b.node, anchors, names)
+    if order == .Equal { authority } else { order }
 }
 
 // Text borrows the sealed generation for the duration of the synchronous walk.
-// Compare the UTF-8 bytes in the same order as the other sealed string keys.
-priv fn declaration_order(fields: [ReportText]) -> u32 needs { std.Unsafe } {
-    if fields.len() != 4 { return 0 }
-    for field in 0..2 {
-        let a = fields[field]
-        let b = fields[field + 2]
-        if !valid_report_span(a) || !valid_report_span(b) { return 0 }
-        let count = std.num.min(a.length, b.length)
-        if count != 0 {
-            let left = std.ffi.Ptr.from_raw<u8>(a.address)
-            let right = std.ffi.Ptr.from_raw<u8>(b.address)
-            for i in 0..count {
-                let x = left.read_at(i)
-                let y = right.read_at(i)
-                if x != y { return if x < y { 1 } else { 3 } }
-            }
-        }
-        if a.length != b.length { return compare_value(a.length, b.length) }
-    }
-    2
+priv fn label_order(a: SymbolLabel, b: SymbolLabel) -> Ordering needs { std.Unsafe } {
+    let names = path_order(build_key(a.qualified), build_key(b.qualified))
+    if names != .Equal { return names }
+    path_order(build_key(a.kind), build_key(b.kind))
 }
 
 // Relations precede imports. The evidence ID settles complete ties, so a row
 // shared by several walks always returns to the same order. A refusal leaves
 // the row untouched.
 priv fn order_row(mut ids: [u64], incoming: bool, pairs: [u64], selected: [u32], imports: [ImportLink], anchors: [Anchor],
-                  describe: (mut [EdgeKey]) -> u32, names: (u64, u64) -> u32, check: () -> u32) -> u32 {
-    if check() == 0 { return 0 }
-    if ids.len() < 2 { return 1 }
+                  describe: (mut [EdgeKey]) -> () fails E, names: (u64, u64) -> Ordering, check: () -> u32)
+fails { Stop, E } {
+    if check() == 0 { fail Stop.Refused }
+    if ids.len() < 2 { return }
     let rows = Vec.with_capacity<EdgeKey>(ids.len())
     let start = 0u64
     while start < ids.len() {
-        if check() == 0 { return 0 }
+        if check() == 0 { fail Stop.Refused }
         let end = start + std.num.min(ids.len() - start, 1024)
         for i in start..end {
-            let .Some(row) = edge_key(ids[i], incoming, pairs, selected, imports, anchors) else { return 0 }
+            let .Some(row) = edge_key(ids[i], incoming, pairs, selected, imports, anchors) else { fail Stop.Refused }
             rows.push(row)
         }
-        if describe(mut rows[start..end]) != 1 { return 0 }
+        describe(mut rows[start..end])?
         for i in start..end {
             if !rows[i].imported { continue }
             let link = imports[rows[i].id - selected.len()]
@@ -136,14 +106,9 @@ priv fn order_row(mut ids: [u64], incoming: bool, pairs: [u64], selected: [u32],
     rows.sort_by({ a, b =>
         comparisons += 1
         if comparisons % 1024 == 0 && check() == 0 { fail refusal }
-        match compare_edge(a, b, incoming, anchors, names) {
-            1 => .Less,
-            2 => a.id.cmp(b.id),
-            3 => .Greater,
-            _ => fail refusal,
-        }
-    }) catch { Stop.Refused => return 0 }
-    if check() == 0 { return 0 }
+        let order = compare_edge(a, b, incoming, anchors, names)
+        if order == .Equal { a.id.cmp(b.id) } else { order }
+    })?
+    if check() == 0 { fail Stop.Refused }
     for i in 0..ids.len() { ids[i] = rows[i].id }
-    1
 }

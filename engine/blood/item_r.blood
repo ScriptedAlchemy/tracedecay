@@ -14,10 +14,7 @@ needs { SyntaxWalkTree } {
             return r_function(s, source, node, lhs, rhs)
         }
     }
-    for i in 0..cpp_count(node).to_u64() {
-        if !item_r(s, source, cpp_child(node, i.to_u32())) { return false }
-    }
-    true
+    item_each_child(node) { child => item_r(s, source, child) }
 }
 
 priv fn r_function(s: ItemSink, source: [u8], assignment: TSNode, lhs: TSNode, rhs: TSNode) -> bool
@@ -27,32 +24,9 @@ needs { SyntaxWalkTree } {
         let last = cpp_child(lhs, cpp_count(lhs) - 1)
         if last.id != 0 { name_node = last }
     }
-    let name = cpp_text(source, name_node)
-    let flags: u32 = 0
     let params = cpp_field(rhs, "parameters")
-    let signature = if params.id != 0 {
-        flags |= IT_SIGNATURE
-        "function${cpp_text(source, params)}"
-    } else {
-        if !cpp_text(source, rhs).is_empty() { flags |= IT_SIGNATURE }
-        item_first_line(source, rhs)
-    }
-
-    if cpp_count(rhs) == 0 {
-        return item_emit(s, assignment, IT_FUNCTION, flags, name, signature, "")
-    }
-    if !item_emit(s, assignment, IT_FUNCTION, flags, name, signature, "") {
-        return false
-    }
-    r_calls(s, source, cpp_field(rhs, "body"))
-}
-
-priv fn r_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree } {
-    item_walk(s, node, ["function_definition"], { site, kind =>
-        if kind == "call" {
-            let callee = cpp_child(site, 0)
-            callee.id == 0 || item_call(s, site, cpp_text(source, callee))
-        } else { true }
-    })
+    let signature = if params.id == 0 { item_first_line(source, rhs) } else { "function${cpp_text(source, params)}" }
+    let flags = if params.id == 0 && cpp_text(source, rhs).is_empty() { 0u32 } else { IT_SIGNATURE }
+    item_emit(s, assignment, IT_FUNCTION, flags, cpp_text(source, name_node), signature, "") &&
+        item_calls(s, source, cpp_field(rhs, "body"), ["function_definition"], "call", { site => cpp_child(site, 0) })
 }

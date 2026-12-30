@@ -65,12 +65,11 @@ priv fn source_case(mask: u64) -> bool {
     let hidden = local || (!alias && present(mask, 5)) || present(mask, 6)
     let delivered = false
     let ok = scan_source(text, "a.ts", [120u8], [1u64], names, sites, spans, mode, edges, imports,
-        { => 1 }, { _binding, _name, _site, _broken => 0 }, { rows, omitted =>
-            if delivered || omitted != 0 { return 0 }
+        { => true }, { _binding, _name, _site, _broken => 0 }, { rows, omitted =>
+            if delivered || omitted != 0 { return false }
             delivered = true
-            if hidden && rows.len() == 0 { return 1 }
-            if !hidden && rows.len() == 1 && rows[0].line == 2 && rows[0].start == 4 && rows[0].form == 6 { return 1 }
-            0
+            if hidden { return rows.is_empty() }
+            rows.len() == 1 && rows[0].line == 2 && rows[0].start == 4 && rows[0].form == 6
         })
     ok && delivered
 }
@@ -91,8 +90,8 @@ test "interruption before the last word withholds the entire source result" {
     let delivered = false
     let checks = 0u64
     let ok = scan_source(text, "notes", [120u8], [1u64], names, sites, spans, mode, edges, edges,
-        { => checks += 1; if checks == 1 { 1 } else { 0 } },
+        { => checks += 1; checks == 1 },
         { _binding, _name, _site, _broken => 0 },
-        { _rows, _omitted => delivered = true; 1 })
+        { _rows, _omitted => delivered = true; true })
     assert !ok && !delivered && checks == 2
 }

@@ -15,7 +15,7 @@ pub struct AccountEdge {
 }
 
 // Accounting needs the kind even when the authority excludes a public walk.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct AccountSpan {
     start: u64
     end: u64
@@ -24,7 +24,7 @@ pub struct AccountSpan {
 
 // A zero target is an unresolved import. Other targets are one-based. A zero
 // address is an import that binds no local name.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct AccountImport {
     file: u64
     start: u64
@@ -56,7 +56,7 @@ priv fn index_accounts(mut rows: Vec<AccountEdge>, mut locals: Vec<ReportText>, 
                        spans: (u64, mut [AccountSpan]) -> u32, imports: (mut [AccountImport]) -> u64) -> bool
 requires rows.len() == 0 && locals.len() == 0
 {
-    let batch = [AccountSpan { start: 0, end: 0, kind: 0 }; 128]
+    let batch = [AccountSpan.default(); 128]
     let first = 0u64
     while first < pairs.len() {
         if spans(first, mut batch) != 1 { return false }
@@ -78,8 +78,7 @@ requires rows.len() == 0 && locals.len() == 0
         }
         first += count
     }
-    let bound = [AccountImport { file: 0, start: 0, end: 0, target: 0,
-        local: ReportText { address: 0, length: 0 } }; 128]
+    let bound = [AccountImport.default(); 128]
     loop {
         let count = imports(mut bound)
         if count > bound.len() { return false }
@@ -125,16 +124,20 @@ priv fn same_local(binding: u64, name: u64, slot: u64, broken: bool, locals: [Re
         group = site.group
     }
     if group > ends.len() { return 0 }
-    let start = if group == 1 { 0u64 } else { ends[group - 2] }
-    match_local(local, words[start..ends[group - 1]])
+    match_local(local, group_word(words, ends, group - 1))
 }
 
-priv fn account_file(rows: [AccountEdge], file: u64,
-                     visit: ([AccountEdge], [AccountEdge]) -> u32) -> bool {
+// The relations of one file, then its imports.
+priv struct FileEdges {
+    edges: [AccountEdge]
+    imports: [AccountEdge]
+}
+
+priv fn account_file(rows: [AccountEdge], file: u64) -> FileEdges {
     let start = std.slice.partition_point(rows, { row => row.file < file })
     let end = std.slice.partition_point(rows, { row => row.file <= file })
     let split = start + std.slice.partition_point(rows[start..end], { row => row.binding == 0 })
-    visit(rows[start..split], rows[split..end]) == 1
+    FileEdges { edges: rows[start..split], imports: rows[split..end] }
 }
 
 priv fn account_targets(symbols: u64, pairs: [u64], classes: [u8],

@@ -1,6 +1,5 @@
 //! Exercise the same source, diagnostics and graph that an indexer receives.
 use crate::syntax_read::{SyntaxRead, read_syntax};
-use tracedecay_code_extraction::LanguageRegistry;
 use tracedecay_code_extraction::incremental::{ParsedFile, parse_and_extract};
 use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind};
 
@@ -9,9 +8,7 @@ const C: (&str, &str) = ("example.c", "c");
 const CPP: (&str, &str) = ("example.cc", "cpp");
 
 fn extract((path, language): (&str, &str), source: &str) -> ParsedFile {
-    let registry = LanguageRegistry::new();
-    let extractor = registry.extractor_for_file(path).unwrap();
-    parse_and_extract(extractor, language, path, source, 0).unwrap()
+    parse_and_extract(crate::extractor_for(path), language, path, source, 0).unwrap()
 }
 
 #[track_caller]

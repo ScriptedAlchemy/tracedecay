@@ -2,11 +2,6 @@ namespace engine
 
 // A row is an immutable list of vocabulary ids with three low evidence bits.
 // The provider shares the allocation across checkouts and retained Node views.
-extern service WordMemory {
-    priv fn allocate(count: u64, size: u64) -> Option<std.ffi.MutPtr<u32>> = "calloc";
-    priv fn release(ptr: std.ffi.MutPtr<u32>) = "free";
-}
-
 priv const WORD_LIMIT: u64 = 32 * 1024 * 1024
 
 priv fn word_capacity(used: u64, count: u64) -> bool {
@@ -14,15 +9,17 @@ priv fn word_capacity(used: u64, count: u64) -> bool {
 }
 
 // The address of a new row, or zero.
-priv fn store_words(words: [u32]) -> u64 needs { std.Unsafe, WordMemory } {
-    let .Some(row) = WordMemory.allocate(std.num.max(1u64, words.len()), 4) else { return 0 }
-    for i in 0..words.len() { row.add(i).write(words[i]) }
-    row.raw()
+priv fn store_words(words: [u32]) -> u64 needs { std.Unsafe, IndexMemory } {
+    let address = IndexMemory.zeroed(std.num.max(1u64, words.len()), 4)
+    if address == 0 { return 0 }
+    let row = std.ffi.MutPtr.from_raw<u32>(address)
+    for i in 0..words.len() { row.write_at(i, words[i]) }
+    address
 }
 
 @export("td_drop_words")
-pub fn drop_words(ptr: std.ffi.MutPtr<u32>) {
-    provide { WordMemory } { WordMemory.release(ptr) }
+pub fn drop_words(address: u64) {
+    provide { IndexMemory } { IndexMemory.release(address) }
 }
 
 @derive(Copy)
@@ -92,50 +89,15 @@ ensures { hit => hit <= 8 }
     if lo < len && word_at(lo) >> 3 == id { (word_at(lo) & 7).to_u8() } else { 8 }
 }
 
-priv fn sift_words(mut words: [u32], root: u64, end: u64) {
-    let i = root
-    while i * 2 + 1 < end {
-        let child = i * 2 + 1
-        let swap = child
-        if child + 1 < end && words[child] < words[child + 1] { swap = child + 1 }
-        if words[i] < words[swap] {
-            let temp = words[i]
-            words[i] = words[swap]
-            words[swap] = temp
-            i = swap
-        } else { return }
-    }
-}
-
-priv fn sort_words(mut words: [u32]) {
-    let len = words.len()
-    if len < 2 { return }
-    let start = len / 2
-    while start > 0 {
-        start -= 1
-        sift_words(mut words, start, len)
-    }
-    let end = len
-    while end > 1 {
-        end -= 1
-        let temp = words[0]
-        words[0] = words[end]
-        words[end] = temp
-        sift_words(mut words, 0u64, end)
-    }
-}
-
 // A missing vocabulary id hides a whole row. The low three evidence bits stay
 // attached to the remapped id, and duplicate entries remain in the row.
-priv fn translate_words(numbers: [u32], mut words: [u32], no_room: u32) -> u32 {
+priv fn translate_words(numbers: [u32], mut words: [u32]) -> bool {
     for i in 0..words.len() {
         let word = words[i]
         let id = (word >> 3).to_u64()
-        if id >= numbers.len() { return 2 }
-        let number = numbers[id]
-        if number == no_room { return 2 }
-        words[i] = number << 3 | (word & 7)
+        if id >= numbers.len() || numbers[id].to_u64() == ID_LIMIT { return false }
+        words[i] = numbers[id] << 3 | (word & 7)
     }
-    sort_words(mut words)
-    1
+    words.sort_unstable()
+    true
 }

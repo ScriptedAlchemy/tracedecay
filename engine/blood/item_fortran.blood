@@ -20,10 +20,7 @@ needs { SyntaxWalkTree } {
 
 priv fn fortran_children(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    for i in 0..cpp_count(node).to_u64() {
-        if !item_fortran(s, source, cpp_child(node, i.to_u32())) { return false }
-    }
-    true
+    item_each_child(node) { child => item_fortran(s, source, child) }
 }
 
 priv fn fortran_members(s: ItemSink, source: [u8], node: TSNode, statement: TSNode) -> bool
@@ -33,12 +30,10 @@ needs { SyntaxWalkTree } {
        !item_emit(s, node, IT_EXTENDS, IT_PARENT, cpp_text(source, base), "", "") {
         return false
     }
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
-        if !recovery_kind(child, "variable_declaration") { continue }
-        let name = item_name(source, cpp_field(child, "declarator"))
-        let signature = item_trim(cpp_text(source, child))
-        if !item_emit(s, child, IT_FIELD, IT_SIGNATURE, name, signature, "") { return false }
+    for child in item_children(s, node) {
+        if recovery_kind(child, "variable_declaration") &&
+           !item_emit(s, child, IT_FIELD, IT_SIGNATURE, item_name(source, cpp_field(child, "declarator")),
+                      item_text(source, child), "") { return false }
     }
     item_close(s, node)
 }
@@ -47,22 +42,18 @@ priv fn fortran_constant(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let decl = cpp_field(node, "declarator")
     if !recovery_kind(decl, "init_declarator") { return true }
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
-        if !recovery_kind(child, "type_qualifier") ||
-           std.text.lower(cpp_text(source, child)) != "parameter" { continue }
-        let name = item_name(source, cpp_field(decl, "left"))
-        let signature = item_trim(cpp_text(source, node))
-        let flags = IT_SIGNATURE
-        return item_emit(s, node, IT_CONST, flags, name, signature, "")
+    for child in item_children(s, node) {
+        if recovery_kind(child, "type_qualifier") && std.text.lower(cpp_text(source, child)) == "parameter" {
+            return item_emit(s, node, IT_CONST, IT_SIGNATURE, item_name(source, cpp_field(decl, "left")),
+                             item_text(source, node), "")
+        }
     }
     true
 }
 
 priv fn item_fortran(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let named = node
-    if !SyntaxWalkTree.node_named(move named) { return true }
+    if !SyntaxWalkTree.node_named(node) { return true }
     let tag = complexity_child_kind(node)
     let kind = match tag {
         "module" => IT_MODULE,
@@ -79,33 +70,16 @@ needs { SyntaxWalkTree } {
         _ => return true,
     }
 
-    let statement = if kind == IT_STRUCT {
-        item_child(node, "derived_type_statement")
-    } else {
-        item_child(node, "${tag}_statement")
-    }
+    let statement = item_child(node, if kind == IT_STRUCT { "derived_type_statement" } else { "${tag}_statement" })
     let procedure = tag == "function" || tag == "subroutine"
     let ident = if procedure { cpp_field(statement, "name") }
                 else if kind == IT_STRUCT { item_child(statement, "type_name") }
                 else { item_child(statement, "name") }
-    let name = item_name(source, ident)
-    let signature = item_first_line(source, node)
-    let flags: u32 = 0
-    if !signature.is_empty() { flags |= IT_SIGNATURE }
-    if kind == IT_INTERFACE {
-        return item_emit(s, node, kind, flags, name, signature, "")
-    }
-    if !procedure { flags |= IT_SCOPE }
-    if kind == IT_FUNCTION {
-        if !item_emit(s, node, kind, flags, name, signature, "") {
-            return false
-        }
-        if procedure { return fortran_calls(s, source, node, IT_RAW) }
-    } else {
-        if !item_emit(s, node, kind, flags, name, signature, "") { return false }
-        if kind == IT_STRUCT { return fortran_members(s, source, node, statement) }
-    }
-    if !fortran_children(s, source, node) { return false }
-    if tag == "program" && !fortran_calls(s, source, node, IT_RAW | IT_PARENT) { return false }
-    item_close(s, node)
+    let scope = if procedure || kind == IT_INTERFACE { 0u32 } else { IT_SCOPE }
+    if !item_emit_line(s, source, node, kind, scope, item_name(source, ident)) { return false }
+    if kind == IT_INTERFACE { return true }
+    if procedure { return fortran_calls(s, source, node, IT_RAW) }
+    if kind == IT_STRUCT { return fortran_members(s, source, node, statement) }
+    fortran_children(s, source, node) &&
+        (tag != "program" || fortran_calls(s, source, node, IT_RAW | IT_PARENT)) && item_close(s, node)
 }

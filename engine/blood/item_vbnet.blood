@@ -1,41 +1,27 @@
 namespace engine
 
-priv fn vbnet_ident(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
-    let name = cpp_field(node, "name")
-    if name.id == 0 { item_find_child(s, node, ["identifier"]) } else { name }
-}
-
 priv fn vbnet_visibility(s: ItemSink, node: TSNode, source: [u8]) -> u32
 needs { SyntaxWalkTree } {
-    let modifiers = cpp_field(node, "modifiers")
-    if modifiers.id == 0 { return IT_PRIVATE }
-    SyntaxWalkTree.reset(s.cursor, move modifiers)
-    if !SyntaxWalkTree.first_child(s.cursor) { return IT_PRIVATE }
-    loop {
-        let modifier = SyntaxWalkTree.current_node(s.cursor)
-        if recovery_kind(modifier, "modifier") {
-            match cpp_text(source, modifier) {
-                "Public" => return 0,
-                "Private" => return IT_PRIVATE,
-                "Friend" => return IT_PUB_CRATE,
-                "Protected" => return IT_PUB_SUPER,
-                _ => (),
-            }
+    for modifier in item_children(s, cpp_field(node, "modifiers")) {
+        if !recovery_kind(modifier, "modifier") { continue }
+        match cpp_text(source, modifier) {
+            "Public" => return 0,
+            "Private" => return IT_PRIVATE,
+            "Friend" => return IT_PUB_CRATE,
+            "Protected" => return IT_PUB_SUPER,
+            _ => (),
         }
-        if !SyntaxWalkTree.next_sibling(s.cursor) { return IT_PRIVATE }
     }
+    IT_PRIVATE
 }
 
 priv fn vbnet_annotations(s: ItemSink, source: [u8], block: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let children = item_children(s, block)
-    for i in 0..children.len() {
-        let attr = children[i]
+    for attr in item_children(s, block) {
         if !recovery_kind(attr, "attribute") { continue }
-        let text = item_trim(cpp_text(source, attr))
+        let text = item_text(source, attr)
         let ident = item_find_child(s, attr, ["identifier", "qualified_name"])
-        let name = if ident.id != 0 { cpp_text(source, ident) }
-                   else { item_trim(text[0..std.bytes.find_byte(text, 0, text.len(), '(')]) }
+        let name = if ident.id == 0 { item_before_paren(text, 0) } else { cpp_text(source, ident) }
         if !item_emit(s, attr, IT_ANNOTATION, IT_SIGNATURE, name, "<$text>", "") { return false }
     }
     true
@@ -83,9 +69,8 @@ needs { SyntaxWalkTree } {
 
 priv fn vbnet_callable(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
 needs { SyntaxWalkTree } {
-    let name = if kind == IT_CONSTRUCTOR { "New" } else { item_name(source, vbnet_ident(s, node)) }
-    let flags = vbnet_visibility(s, node, source)
-    if cpp_start(node) < cpp_end(node) { flags |= IT_SIGNATURE }
+    let name = if kind == IT_CONSTRUCTOR { "New" } else { item_name(source, item_name_node(s, node, ["identifier"])) }
+    let flags = item_spelled(node) | vbnet_visibility(s, node, source)
     if !item_emit(s, node, kind, flags, name, item_first_line(source, node), "") {
         return false
     }
@@ -93,21 +78,13 @@ needs { SyntaxWalkTree } {
         let attributes = cpp_field(node, "attributes")
         if attributes.id != 0 && !vbnet_annotations(s, source, attributes) { return false }
     }
-    item_walk(s, node, ["method_declaration", "constructor_declaration", "class_block"], { site, tag =>
-        if tag == "invocation" {
-            let target = cpp_field(site, "target")
-            if target.id == 0 {
-                target = cpp_child(site, 0)
-                if target.id == 0 || recovery_kind(target, "argument_list") { target = site }
-            }
-            item_call(s, site, cpp_text(source, target))
-        } else { true }
-    })
+    item_calls(s, source, node, ["method_declaration", "constructor_declaration", "class_block"],
+               "invocation", { site => item_callee(site, "target") })
 }
 
 priv fn vbnet_property(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let name = item_name(source, vbnet_ident(s, node))
+    let name = item_name(source, item_name_node(s, node, ["identifier"]))
     let signature = "Property $name"
     let clause = item_find_child(s, node, ["as_clause"])
     if clause.id != 0 {
@@ -123,15 +100,13 @@ needs { SyntaxWalkTree } {
 
 priv fn vbnet_fields(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let text = item_trim(cpp_text(source, node))
+    let text = item_text(source, node)
     if text.starts_with("Inherits") || text.starts_with("erializable") ||
        text.starts_with("Implements") { return true }
     let flags = IT_SIGNATURE | vbnet_visibility(s, node, source)
-    let children = item_children(s, node)
-    for i in 0..children.len() {
-        let child = children[i]
+    for child in item_children(s, node) {
         if !recovery_kind(child, "variable_declarator") { continue }
-        let ident = vbnet_ident(s, child)
+        let ident = item_name_node(s, child, ["identifier"])
         let name = cpp_text(source, if ident.id == 0 { child } else { ident })
         if name == "Inherits" || name.starts_with("erializable") { continue }
         if !item_emit(s, node, IT_FIELD, flags, name, text, "") { return false }
@@ -141,7 +116,7 @@ needs { SyntaxWalkTree } {
 
 priv fn vbnet_constant(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let text = item_trim(cpp_text(source, node))
+    let text = item_text(source, node)
     let flags = IT_SIGNATURE | IT_PRIVATE
     let word: u64 = if text.starts_with("Public Const ") {
         flags = IT_SIGNATURE
@@ -155,19 +130,16 @@ needs { SyntaxWalkTree } {
 
 priv fn vbnet_import(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let text = item_trim(cpp_text(source, node))
+    let text = item_text(source, node)
     let ns = cpp_field(node, "namespace")
-    let path = if ns.id != 0 { cpp_text(source, ns) }
-               else if text.starts_with("Imports ") { item_trim(text[8..text.len()]) }
-               else { text.clone() }
-    item_emit(s, node, IT_USE, IT_SIGNATURE | IT_PRIVATE, path, text, "") &&
-        item_emit(s, node, IT_USES, 0, path, "", "")
+    let path = if ns.id == 0 { item_after_keyword(text, "Imports ") } else { cpp_text(source, ns) }
+    item_import(s, node, path, text)
 }
 
 priv fn vbnet_block(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
 needs { SyntaxWalkTree } {
     let decl = cpp_parent(node)
-    let ident = vbnet_ident(s, node)
+    let ident = item_name_node(s, node, ["identifier"])
     let name = item_name(source, ident)
     let signature = if kind == IT_ENUM { "Enum $name" } else { item_first_line(source, node) }
     if signature.is_empty() {
@@ -243,8 +215,9 @@ needs { SyntaxWalkTree } {
                 _ => true,
             },
             .Variants => tag != "enum_member" ||
-                item_emit(s, current, IT_VARIANT, IT_SIGNATURE, item_name(source, vbnet_ident(s, current)),
-                          item_trim(cpp_text(source, current)), ""),
+                item_emit(s, current, IT_VARIANT, IT_SIGNATURE,
+                          item_name(source, item_name_node(s, current, ["identifier"])),
+                          item_text(source, current), ""),
         }
         if !ok { return false }
         if children is .Some(mode) {

@@ -3,21 +3,15 @@ namespace engine
 // Host paths are canonical, with `/` between segments. A leading dot starts a
 // hidden name instead of an extension.
 priv fn item_script_name(path: str) -> str {
-    let from = path.len()
-    while from > 0 && path.byte(from - 1) != '/' { from -= 1 }
-    let dot = path.len()
-    while dot > from && path.byte(dot - 1) != '.' { dot -= 1 }
-    let end = if dot > from + 1 { dot - 1 } else { path.len() }
+    let from: u64 = if std.bytes.rfind_byte(path, '/') is .Some(slash) { slash + 1 } else { 0 }
+    let end = if std.bytes.rfind_byte(path, '.') is .Some(dot) && dot > from { dot } else { path.len() }
     if from == path.len() { path.clone() } else { path[from..end].clone() }
 }
 
 priv fn item_declare(mut g: ItemGraph, e: ItemEvent, source: [u8], given: str, signature: str, suffix: str) -> str
 needs { SyntaxWalkTree } {
     let flags = e.flags
-    let allowed = IT_PRIVATE | IT_PUB_CRATE | IT_PUB_SUPER | IT_AUX | IT_ANNOTATED | IT_PARENT_ID | IT_END_LINE |
-        IT_RS_ATTRS | IT_SCOPE | IT_SIGNATURE | IT_FILE | IT_ZERO_COLUMNS | IT_SELF_PARENT |
-        IT_OWNER_NAME | IT_ASYNC | IT_OUTER_SCOPE | IT_OUTER_NAME | IT_END_BODY
-    if (flags | allowed) != allowed || (flags & IT_SIGNATURE == 0 && !signature.is_empty()) { return FAULT_DECLARATION_FLAGS }
+    if flags & IT_SIGNATURE == 0 && !signature.is_empty() { return FAULT_DECLARATION_FLAGS }
     let script = e.kind == IT_SCRIPT
     let depth = g.scopes.len()
     let name = if script { item_script_name(g.path) }
@@ -27,35 +21,29 @@ needs { SyntaxWalkTree } {
         else { given.clone() }
 
     let node = item_node(source, e.site, if script { IT_MODULE } else { e.kind })
-    node.by_signature = e.kind == IT_EXPORT
     node.async_fn = flags & IT_ASYNC != 0
     node.signed = flags & IT_SIGNATURE != 0
     if flags & IT_RS_ATTRS != 0 { node.attrs = e.detail }
     if flags & IT_PARENT_ID != 0 { node.parent = item_parent(g) }
     item_place(mut node, e)
     node.visibility = flags & (IT_PRIVATE | IT_PUB_CRATE | IT_PUB_SUPER)
-    if node.visibility != 0 && node.visibility != IT_PRIVATE && node.visibility != IT_PUB_CRATE &&
-       node.visibility != IT_PUB_SUPER { return FAULT_VISIBILITY }
 
-    let qualified = if flags & IT_FILE != 0 {
-        if suffix.is_empty() { item_join(g.path, name) } else { item_join(g.path, suffix) }
-    } else if flags & (IT_OUTER_NAME | IT_OUTER_SCOPE) != 0 { item_outer_name(g, name) }
-        else if suffix.is_empty() { item_qualify(g, name) }
-        else { item_qualify(g, suffix) }
+    let path: view str = if suffix.is_empty() { name } else { suffix }
+    let qualified = if flags & IT_FILE != 0 { item_join(g.path, path) }
+        else if flags & (IT_OUTER_NAME | IT_OUTER_SCOPE) != 0 { item_outer_name(g, path) }
+        else { item_qualify(g, path) }
 
     let auxiliary = flags & IT_AUX != 0
     if auxiliary && g.latest == 0 { return FAULT_PARAMETER_OWNER }
-    if script && node.parent == ITEM_ABSENT { return FAULT_FILE_PARENT }
     let outer = flags & IT_OUTER_SCOPE != 0
     let own = flags & IT_SELF_PARENT != 0
     let parent = if auxiliary { g.latest }
         else if outer { if depth < 2 { ITEM_ABSENT } else { g.scopes[depth - 2].owner } }
         else { item_parent(g) }
     let ordinal = item_add(mut g, node, name, qualified, signature)
-    if own && !auxiliary && !outer { parent = ordinal }
+    if own { parent = ordinal }
     if parent != ITEM_ABSENT {
-        let line = if script { 0 } else { node.line }
-        item_edge(mut g, IT_CONTAINS, parent, line, item_known(ordinal), "")
+        item_edge(mut g, IT_CONTAINS, parent, if script { 0 } else { node.line }, item_known(ordinal), "")
     }
     if auxiliary { return "" }
     g.latest = ordinal

@@ -10,42 +10,22 @@ priv const ITEM_ABSENT: u32 = 4294967295
 // A document that breaks one of these rules has no rows, only the rule's name
 // as its last error. An empty fault is none.
 priv const FAULT_SITE: str = "foreign or missing site"
-priv const FAULT_TYPESCRIPT: str = "foreign TypeScript event"
-priv const FAULT_RUST: str = "foreign Rust event"
-priv const FAULT_GO: str = "foreign Go event"
 priv const FAULT_GO_TYPE_LIMIT: str = "Go type expansion exceeds the traversal budget"
 priv const FAULT_GO_TYPE_OWNER: str = "missing Go type owner"
-priv const FAULT_GO_SIGNATURE: str = "Go signature event"
 priv const FAULT_GO_METHOD_OWNER: str = "Go method owner"
-priv const FAULT_GO_MANIFEST: str = "Go manifest event"
 priv const FAULT_OWNER_INDEX: str = "TypeScript owner index"
-priv const FAULT_END_LINE: str = "end line without module"
 priv const FAULT_REFERENCE_OFFSET: str = "reference line outside declaration"
-priv const FAULT_DECLARATION_SPAN: str = "missing declaration span"
-priv const FAULT_METRICS: str = "metrics slice"
-priv const FAULT_CALL_OWNER: str = "missing TypeScript call owner"
 priv const FAULT_MODULE: str = "missing module declaration"
 priv const FAULT_MODULE_SCOPE: str = "module outside its enclosing scope"
-priv const FAULT_USE_TARGET: str = "use target"
-priv const FAULT_ARITY_OWNER: str = "arity without a declaration"
-priv const FAULT_ARITY: str = "callable arity"
 priv const FAULT_SCOPE_OWNER: str = "scope without a declaration"
 priv const FAULT_ANNOTATION_OWNER: str = "annotation without a declaration"
 priv const FAULT_ATTRIBUTE_OWNER: str = "attribute without a declaration"
-priv const FAULT_ATTRIBUTE_TARGET: str = "attribute target"
 priv const FAULT_FILE_SCOPE: str = "cannot close the file scope"
-priv const FAULT_REFERENCE_FLAGS: str = "reference flags"
 priv const FAULT_REFERENCE_OWNER: str = "reference without an owner"
-priv const FAULT_REFERENCE_LINE: str = "missing reference line"
-priv const FAULT_LINE_OVERFLOW: str = "reference line overflow"
-priv const FAULT_GLOB: str = "conflicting glob scopes"
 priv const FAULT_KIND: str = "declaration kind"
 priv const FAULT_DECLARATION_FLAGS: str = "declaration flags"
-priv const FAULT_VISIBILITY: str = "conflicting visibility flags"
 priv const FAULT_PARAMETER_OWNER: str = "parameter without a declaration"
-priv const FAULT_FILE_PARENT: str = "missing file parent"
 priv const FAULT_UNCLOSED_SCOPE: str = "unclosed scope"
-priv const FAULT_DECLARATION_INDEX: str = "TypeScript declaration index"
 priv const FAULT_TEXT: str = "non-UTF-8 text"
 priv const FAULT_CALLEE: str = "callee span"
 
@@ -96,8 +76,6 @@ priv struct ItemNode {
     kind: u32
     id_line: u32
     id_column: u32
-    // An export list has no name of its own, so its text identifies it.
-    by_signature: bool
     line: u32
     attrs: u32
     end: u32
@@ -120,11 +98,10 @@ priv struct ItemEndpoint {
 }
 
 priv fn item_graph(path: str, dialect: u32, tree: u64) -> ItemGraph {
-    let scopes = Vec.new<ItemScope>()
-    scopes.push(ItemScope { owner: 0, outer: 0 })
-    let prefix = Vec.new<u8>()
-    item_append(mut prefix, path)
-    ItemGraph { facts: file_facts(), dialect, tree, embedded: Set.new<u64>(), path: path.clone(), scopes, prefix, latest: 0, module: .None, fault: "" }
+    ItemGraph {
+        facts: file_facts(), dialect, tree, embedded: Set.new<u64>(), path: path.clone(),
+        scopes: [ItemScope { owner: 0, outer: 0 }], prefix: std.bytes.of_str(path), latest: 0, module: .None, fault: "",
+    }
 }
 
 // Tree-sitter dereferences both pointers of a node, so its tree must be alive.
@@ -142,11 +119,7 @@ priv fn item_accept(mut g: ItemGraph, e: ItemEvent, source: [u8], text: [u8], si
     }
     g.fault = item_event(mut g, e, source, name, signature, extra, suffix, tokens)
     if !g.fault.is_empty() { return 0 }
-    if (g.dialect == 47 || g.dialect == 48) && item_declares(e.kind) {
-        if g.latest == 0 { g.fault = FAULT_DECLARATION_INDEX }
-        return g.latest
-    }
-    1
+    if (g.dialect == 47 || g.dialect == 48) && item_declares(e.kind) { g.latest } else { 1 }
 }
 
 priv fn item_declares(kind: u32) -> bool {
@@ -162,15 +135,11 @@ priv fn item_declares(kind: u32) -> bool {
 
 priv fn item_parent(g: ItemGraph) -> u32 { g.scopes[g.scopes.len() - 1].owner }
 
-priv fn item_append(mut out: Vec<u8>, text: [u8]) {
-    for byte in text { out.push(byte) }
-}
-
 priv fn item_join(prefix: [u8], name: str) -> Vec<u8> {
     let out = Vec.with_capacity<u8>(prefix.len() + 2 + name.len())
-    item_append(mut out, prefix)
-    item_append(mut out, "::")
-    item_append(mut out, name)
+    out.push_bytes(prefix)
+    out.push_bytes("::")
+    out.push_bytes(name)
     out
 }
 
@@ -191,8 +160,8 @@ priv fn item_scope_name(g: ItemGraph) -> str fails { std.Malformed } {
 priv fn item_enter(mut g: ItemGraph, owner: u32, name: str) {
     let outer = g.prefix.len()
     g.scopes.push(ItemScope { owner, outer })
-    item_append(mut g.prefix, "::")
-    item_append(mut g.prefix, name)
+    g.prefix.push_bytes("::")
+    g.prefix.push_bytes(name)
 }
 
 // False at the file scope, which stays open.
@@ -206,13 +175,11 @@ priv fn item_leave(mut g: ItemGraph) -> bool {
 }
 
 priv fn item_start(node: TSNode) -> TSPoint needs { SyntaxWalkTree } {
-    let current = node
-    SyntaxWalkTree.node_start_point(move current)
+    SyntaxWalkTree.node_start_point(node)
 }
 
 priv fn item_end(node: TSNode) -> TSPoint needs { SyntaxWalkTree } {
-    let current = node
-    SyntaxWalkTree.node_end_point(move current)
+    SyntaxWalkTree.node_end_point(node)
 }
 
 // Whether only blanks precede this offset on its line.
@@ -241,7 +208,7 @@ priv fn item_node(source: [u8], node: TSNode, kind: u32) -> ItemNode needs { Syn
     let start = item_start(node)
     let end = item_end(node)
     ItemNode {
-        kind, id_line: start.row, id_column: item_id_column(source, node), by_signature: false,
+        kind, id_line: start.row, id_column: item_id_column(source, node),
         line: start.row, attrs: start.row, end: end.row, column: start.column, end_column: end.column,
         visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
     }
@@ -263,7 +230,7 @@ needs { SyntaxWalkTree } {
     if last > 0 && std.bytes.ends_with(source, "\n") { last -= 1 }
     if last > std.u32.MAX.to_u64() { return false }
     let file = ItemNode {
-        kind: IT_FILE_ROOT, id_line: 0, id_column: ITEM_ABSENT, by_signature: false,
+        kind: IT_FILE_ROOT, id_line: 0, id_column: ITEM_ABSENT,
         line: 0, attrs: 0, end: last.to_u32(), column: 0, end_column: 0,
         visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
     }
@@ -374,7 +341,6 @@ test "only declaration events yield an owner ordinal" {
 }
 
 priv fn complexity_child_kind(node: TSNode) -> str needs { SyntaxWalkTree } {
-    let current = node
-    let .Some(kind) = SyntaxWalkTree.node_type(move current) else { return "" }
+    let .Some(kind) = SyntaxWalkTree.node_type(node) else { return "" }
     kind.to_str() ?? ""
 }

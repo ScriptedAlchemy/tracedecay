@@ -39,15 +39,15 @@ test "TypeScript namespace paths prefer project modules and stop at a shadowing 
     let world = Vec.filled(3, ts_scope())
     let binding = TsImport { local: .Some("api"), imported: .Some("*"), target: 0,
                              forwarded: false, glob: false, space: 0 }
-    world[0].imports.push(ts_export_glob(TS_EXTERNAL))
+    world[0].imports.push(ts_export_glob(TS_UNRESOLVED))
     world[0].imports.push(ts_export_glob(1))
     ts_export_constant(mut world[2], "run", "leaf")
-    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .External
+    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .Missing
     world[1].imports.push(TsImport { local: .Some("tools"), imported: .Some("*"), target: 2,
                                      forwarded: true, glob: false, space: 0 })
     assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .Bound(2, 0)
     ts_export_constant(mut world[0], "tools", "object")
-    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .ValueMember
+    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .Missing
     world[0].imports.push(TsImport { local: .Some("tools"), imported: .Some("missing"),
                                      target: TS_UNRESOLVED, forwarded: true, glob: false, space: 0 })
     assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .Missing
@@ -57,7 +57,7 @@ test "TypeScript propagates cancellation through a wide namespace export to the 
     let world = Vec.filled(3, ts_scope())
     world[0].imports.push(TsImport { local: .Some("api"), imported: .Some("*"), target: 1,
                                      forwarded: false, glob: false, space: 0 })
-    for _ in 0..64 { world[1].imports.push(ts_export_glob(TS_EXTERNAL)) }
+    for _ in 0..64 { world[1].imports.push(ts_export_glob(TS_UNRESOLVED)) }
     world[1].imports.push(TsImport { local: .Some("tools"), imported: .Some("*"), target: 2,
                                      forwarded: true, glob: false, space: 0 })
     world[2].path = "lib.ts"

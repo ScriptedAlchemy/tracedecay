@@ -40,6 +40,7 @@ const descriptors = () => live('/proc/self/fd', readlinkSync).sort();
 const workers = () => live('/proc/self/task', path => readFileSync(path + '/comm', 'utf8').trim())
   .filter(name => name.startsWith('tracedecay-')).length;
 
+// Linux still lists a joined thread for a few milliseconds while it exits.
 async function settled(count) {
   const deadline = Date.now() + 5000;
   while (workers() > count && Date.now() < deadline) await delay(5);
@@ -64,7 +65,7 @@ async function main() {
     await engine.index(files);
     const indexMs = performance.now() - started;
     const coldPeakKiB = memory('VmHWM') - baseline;
-    const open = { workers: workers(), descriptors: descriptors() };
+    const open = { workers: await settled(0), descriptors: descriptors() };
     const update = performance.now();
     await engine.indexRetained([edited], retained);
     const updateMs = performance.now() - update;
