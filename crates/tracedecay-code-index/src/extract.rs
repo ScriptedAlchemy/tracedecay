@@ -4,7 +4,7 @@ mod budget;
 
 use budget::{fit_file_budget, parse_outcome};
 
-use tracedecay_code_extraction::{ExtractionArtifactV1, Language, LanguageExtractor};
+use tracedecay_code_extraction::{ExtractionArtifactV1, Language};
 use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1, LanguageId};
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
