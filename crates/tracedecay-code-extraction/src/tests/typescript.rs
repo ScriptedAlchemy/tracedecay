@@ -1,113 +1,14 @@
-use std::borrow::Cow;
+//! TypeScript documents and the component formats that embed them.
 
-use crate::grammar_limits::{Component, component_script};
-use crate::incremental::ParseError;
-use crate::item_extraction::extract_items;
-use crate::{ExtractionArtifactV1, LanguageExtractor, ts_provider};
-use tree_sitter::Tree;
-
-unsafe extern "C" {
-    fn td_ts_test_signature(signature: *const u8, len: usize) -> u32;
-}
-
-pub fn is_test_framework_call_signature(signature: &str) -> bool {
-    // The predicate borrows the signature only for this call.
-    unsafe { td_ts_test_signature(signature.as_ptr(), signature.len()) == 1 }
-}
-
-pub struct TypeScriptExtractor;
-
-impl TypeScriptExtractor {
-    /// Parse with the same grammar policy as graph extraction.
-    /// Grammar failures remain errors; callers must also inspect syntax errors
-    /// on the returned tree when complete coverage is required. `path` may be
-    /// a bare extension.
-    pub fn parse_source(source: &str, path: &str) -> Result<Tree, String> {
-        let key =
-            ts_provider::grammar_key("TypeScript", path).map_err(|error| error.to_string())?;
-        let label = match key.as_str() {
-            "tsx" => "TSX",
-            "typescript" => "TypeScript",
-            "javascript" => "JavaScript",
-            other => other,
-        };
-        ts_provider::parse_extractor_source_with_labeled_lookup(&key, label, source)
-    }
-}
-
-impl LanguageExtractor for TypeScriptExtractor {
-    fn language_name(&self) -> &'static str {
-        "TypeScript"
-    }
-
-    fn parse_prepared(&self, path: &str, source: &str) -> Result<Tree, String> {
-        Self::parse_source(source, path)
-    }
-
-    fn extract_parsed_artifact_prepared(
-        &self,
-        file_path: &str,
-        source: &str,
-        _parsed_source: &str,
-        tree: &Tree,
-    ) -> ExtractionArtifactV1 {
-        extract_items(file_path, source, tree, 47)
-    }
-
-    fn extract_declarations(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        let Ok(tree) = Self::parse_source(source, file_path) else {
-            return self.extract_artifact(file_path, source);
-        };
-        extract_items(file_path, source, &tree, 48)
-    }
-}
-
-pub use Component::{Astro as AstroExtractor, Svelte as SvelteExtractor};
-
-impl LanguageExtractor for Component {
-    fn language_name(&self) -> &str {
-        match self {
-            Self::Astro => "Astro",
-            Self::Svelte => "Svelte",
-        }
-    }
-
-    fn prepare_parse_source<'a>(&self, source: &'a str) -> Result<Cow<'a, str>, ParseError> {
-        crate::observe::measure_language(|| component_script(*self, source))
-    }
-
-    fn parse_prepared(&self, path: &str, source: &str) -> Result<Tree, String> {
-        TypeScriptExtractor::parse_source(source, path)
-    }
-
-    fn extract_parsed_artifact_prepared(
-        &self,
-        file_path: &str,
-        _source: &str,
-        parsed_source: &str,
-        tree: &Tree,
-    ) -> ExtractionArtifactV1 {
-        TypeScriptExtractor.extract_parsed_artifact_prepared(
-            file_path,
-            parsed_source,
-            parsed_source,
-            tree,
-        )
-    }
-}
-
-#[cfg(test)]
 mod component_tests {
-    use super::{AstroExtractor, SvelteExtractor};
-    use crate::LanguageExtractor;
+    use crate::{AstroExtractor, Language, LanguageExtractor, SvelteExtractor};
 
     #[test]
     fn a_component_keeps_its_script_at_the_original_bytes() {
         let script = "const résumé = \"界\";";
         let astro = format!("---\r\n{script}\r\n---\r\n<h1>界</h1>\r\n");
         let svelte = format!("<script lang=\"ts\">\r\n{script}\r\n</script>\r\n<h1>界</h1>\r\n");
-        let cases: [(&dyn LanguageExtractor, &str); 2] =
-            [(&AstroExtractor, &astro), (&SvelteExtractor, &svelte)];
+        let cases: [(Language, &str); 2] = [(AstroExtractor, &astro), (SvelteExtractor, &svelte)];
         for (extractor, source) in cases {
             let prepared = extractor.prepare_parse_source(source).unwrap();
             assert_eq!(prepared.trim(), script);
@@ -123,17 +24,9 @@ mod component_tests {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static SCOPE_LOOKUP_NODE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
 mod value_use_tests {
-    use super::TypeScriptExtractor;
-    use crate::ExtractionArtifactV1;
-    use crate::LanguageExtractor;
-    use crate::types::EdgeKind;
+    use crate::{ExtractionArtifactV1, TypeScriptExtractor};
+    use tracedecay_domain::EdgeKind;
 
     #[test]
     fn unfinished_namespace_keeps_existing_owners_and_reference_order() {
@@ -233,13 +126,15 @@ function other(rows) { rows.map(unknown); rows.map(Absent); }
     }
 }
 
-#[cfg(test)]
 mod receiver_tests {
-    use super::{SCOPE_LOOKUP_NODE_VISITS, TypeScriptExtractor};
-    use crate::LanguageExtractor;
-    use crate::TypeScriptTypeRowV1;
+    use crate::{ExtractionArtifactV1, TypeScriptExtractor, TypeScriptTypeRowV1, facts};
 
-    fn repeated_receiver_walk(calls: usize, written: bool) -> usize {
+    /// The document's rows and the nodes that its scope lookups read.
+    fn counted(path: &str, source: &str) -> (ExtractionArtifactV1, u64) {
+        facts::read(TypeScriptExtractor.0, false, path, source)
+    }
+
+    fn repeated_receiver_walk(calls: usize, written: bool) -> u64 {
         let mut source =
             String::from("class Worker { push(value: number) {} }\nexport function collect() { ");
         source.push_str(if written {
@@ -254,9 +149,7 @@ mod receiver_tests {
             source.push_str("receiver = new Worker();");
         }
         source.push_str("}\n");
-        SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.set(0));
-        let artifact = TypeScriptExtractor.extract_artifact("repeated.ts", &source);
-        let visits = SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.replace(0));
+        let (artifact, visits) = counted("repeated.ts", &source);
         assert!(
             artifact.result.errors.is_empty(),
             "{:?}",
@@ -303,9 +196,7 @@ mod receiver_tests {
             let source = (0..count)
                 .map(|i| format!("export const row{i} = z.lazy(() => row{i});\nexport function f{i}(): Row {{ return z.row(); }}\n"))
                 .collect::<String>();
-            SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.set(0));
-            TypeScriptExtractor.extract_artifact("declarations.ts", &source);
-            SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.replace(0))
+            counted("declarations.ts", &source).1
         };
         let (small, large) = (visits(64), visits(128));
         assert!(small > 0);
@@ -315,7 +206,7 @@ mod receiver_tests {
         );
     }
 
-    fn distinct_receiver_walk(calls: usize, written: bool) -> usize {
+    fn distinct_receiver_walk(calls: usize, written: bool) -> u64 {
         let mut source =
             String::from("class Worker { push(value: number) {} }\nexport function collect() { ");
         for index in 0..calls {
@@ -331,9 +222,7 @@ mod receiver_tests {
             source.push_str("receiver0 = new Worker();");
         }
         source.push_str("}\n");
-        SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.set(0));
-        let artifact = TypeScriptExtractor.extract_artifact("distinct.ts", &source);
-        let visits = SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.replace(0));
+        let (artifact, visits) = counted("distinct.ts", &source);
         assert!(
             artifact.result.errors.is_empty(),
             "{:?}",
@@ -395,9 +284,8 @@ mod receiver_tests {
     }
 }
 
-#[cfg(test)]
 mod literal_tests {
-    use crate::{LanguageExtractor, TypeScriptExtractor};
+    use crate::TypeScriptExtractor;
 
     fn decode(literal: &str) -> Result<Option<String>, String> {
         let source = format!("const value = require({literal});");

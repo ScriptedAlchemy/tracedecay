@@ -1,6 +1,5 @@
 use tracedecay_code_extraction::AstroExtractor;
 use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::TypeScriptExtractor;
 use tracedecay_domain::*;
 
 #[test]
@@ -121,7 +120,8 @@ fn test_astro_cold_extraction_matches_prepared_traversal() {
     );
 
     let prepared_source = extractor.prepare_parse_source(source).unwrap();
-    let tree = TypeScriptExtractor::parse_source(&prepared_source, "astro").unwrap();
+    let tree = tracedecay_code_extraction::ts_provider::parse_typescript(&prepared_source, "astro")
+        .unwrap();
     let prepared =
         extractor.extract_parsed_artifact_prepared("page.astro", source, &prepared_source, &tree);
 

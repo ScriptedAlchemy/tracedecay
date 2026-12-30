@@ -4,7 +4,7 @@ mod budget;
 
 use budget::{fit_file_budget, parse_outcome};
 
-use tracedecay_code_extraction::{ExtractionArtifactV1, TypeScriptExtractor};
+use tracedecay_code_extraction::{ExtractionArtifactV1, Language, LanguageExtractor, ts_provider};
 use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1, LanguageId, SourceSpan};
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
@@ -18,9 +18,9 @@ use super::{
 /// Keep these presentation spans separate from the sealed binding authority.
 pub fn import_statements(source: &str, extension: &str) -> Result<Vec<SourceSpan>, String> {
     let tree = if extension.eq_ignore_ascii_case("py") {
-        tracedecay_code_extraction::ts_provider::parse_extractor_source("python", "Python", source)?
+        ts_provider::parse_extractor_source("python", "Python", source)?
     } else {
-        TypeScriptExtractor::parse_source(source, extension)?
+        ts_provider::parse_typescript(source, extension)?
     };
     let root = tree.root_node();
     let mut cursor = root.walk();
@@ -138,7 +138,7 @@ impl TreeSitterExtractor {
         &self,
         file: &CodeSnapshotFileV1,
         descriptor: &LanguageDescriptorV1,
-    ) -> Result<&dyn tracedecay_code_extraction::LanguageExtractor, ExtractionFailureV1> {
+    ) -> Result<&Language, ExtractionFailureV1> {
         if let Some(declared) = &file.language
             && declared != &descriptor.language
         {

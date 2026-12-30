@@ -7,9 +7,9 @@
 //! second time as their own binaries; `tests/extract_alloc.rs` stays separate
 //! because its counting `#[global_allocator]` is binary-global.
 
-use tracedecay_code_extraction::{ExtractionArtifactV1, LanguageExtractor, LanguageRegistry};
+use tracedecay_code_extraction::{ExtractionArtifactV1, Language, LanguageRegistry};
 
-fn extractor_for(path: &str) -> &'static dyn LanguageExtractor {
+fn extractor_for(path: &str) -> &'static Language {
     LanguageRegistry
         .extractor_for_file(path)
         .unwrap_or_else(|| panic!("no extractor for {path}"))

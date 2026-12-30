@@ -1,0 +1,100 @@
+namespace engine
+
+// The TypeScript walk without calls, for a reader that only wants declarations.
+priv const DIALECT_TS_DECLARATIONS: u32 = 48
+
+// Parses and reads a whole file that no job can stop. A source that cannot be
+// parsed has no rows, only that error.
+priv fn read_facts(language: ParserLanguage, dialect: u32, path: str, source: [u8]) -> FileFacts
+needs { std.Unsafe, HostTree } {
+    let script = component_text(language.name, source) ?? Vec.new<u8>()
+    let text = if script.is_empty() { source } else { script.view_of() }
+    let key = parser_grammar(language.name, path)
+    let entry = grammar_entry(key)
+    if entry == 0 { return unread_document(language, ParseRefusal { status: PARSE_UNSUPPORTED }) }
+    let payload = open_feed(ParseFeed {
+        text: 0, length: 0, fuel: 0, deadline: std.u64.MAX, admit: 0, context: 0, refused: false,
+    })
+    defer TreeSitter.release(payload.raw())
+    let parsed = parse_source(payload, entry, grammar_kind(key), text, false) catch {
+        refusal => return unread_document(language, refusal),
+    }
+    let ParsedSource { tree, .. } = move parsed
+    defer close_tree(move tree)
+    extract_facts(tree, dialect, path, text)
+}
+
+priv fn unread_document(language: ParserLanguage, refusal: ParseRefusal) -> FileFacts {
+    let refused = file_facts()
+    item_error(mut refused, refusal_text(language.id, refusal))
+    refused
+}
+
+priv fn declaration_dialect(language: ParserLanguage) -> u32 {
+    if language.name == "TypeScript" { DIALECT_TS_DECLARATIONS } else { language.dialect }
+}
+
+// What a file declares, for choosing which files to read in full. The names
+// carry no positions and no relations.
+priv struct DeclaredNames { language: str, names: Vec<str>, partial: bool }
+
+// `.None` when no parser takes the path.
+priv fn declared_names(path: str, source: [u8]) -> Option<DeclaredNames> needs { std.Unsafe, HostTree } {
+    let .Some(language) = language_for_path(path) else { return .None }
+    let facts = read_facts(language, declaration_dialect(language), path, source)
+    .Some(DeclaredNames { language: language.id.clone(), names: fact_names(facts), partial: !facts.errors.is_empty() })
+}
+
+priv fn fact_names(f: FileFacts) -> Vec<str> {
+    let names = Vec.new<str>()
+    for ordinal in f.order {
+        let row = f.declarations[ordinal.to_u64()]
+        match row.kind {
+            IT_FILE_ROOT | IT_USE | IT_ANNOTATION | IT_INCLUDE_DECL | IT_DECORATOR | IT_EXPORT => {},
+            _ => names.push(std.text.from_utf8_lossy(fact_bytes(f.text, row.name))),
+        }
+    }
+    names.sort()
+    names.dedup()
+    names
+}
+
+extern service FactHost {
+    @indirect priv fn publish(callback: u64, context: u64, text: [u8], declarations: [DeclarationFact], order: [u32],
+                              edges: [EdgeFact], references: [ReferenceFact], imports: [ItemImportFact],
+                              arities: [ArityFact], methods: [FileMethod], tokens: [u32], types: [TypeFact],
+                              errors: [FactText], visits: u64) -> u32;
+}
+
+// Lends every table to the host inside one callback.
+priv fn lend_facts(f: FileFacts, context: u64, emit: u64) -> u32 needs { FactHost } {
+    FactHost.publish(emit, context, f.text, f.declarations, f.order, f.edges, f.references, f.imports,
+                     f.arities, f.methods, f.tokens, f.types, f.errors, f.visits)
+}
+
+// `text` is what the host's `tree` was parsed from.
+@export("td_extract_document")
+pub fn td_extract_document(tree: u64, ordinal: u32, path: [u8], text: [u8], context: u64, emit: u64) -> u32 {
+    if tree == 0 || context == 0 || emit == 0 { return 0 }
+    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
+    let .Some(language) = parser_language(ordinal) else { return 0 }
+    provide { std.Unsafe } {
+        provide { HostTree, FactHost } {
+            let lent = SyntaxTree { address: tree }
+            let facts = extract_facts(lent, language.dialect, file, text)
+            let _ = give_tree(move lent)
+            lend_facts(facts, context, emit)
+        }
+    }
+}
+
+@export("td_read_document")
+pub fn td_read_document(ordinal: u32, declarations: bool, path: [u8], source: [u8], context: u64, emit: u64) -> u32 {
+    if context == 0 || emit == 0 { return 0 }
+    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
+    let .Some(language) = parser_language(ordinal) else { return 0 }
+    let dialect = if declarations { declaration_dialect(language) } else { language.dialect }
+    provide { std.Unsafe } {
+        provide { HostTree, FactHost } { lend_facts(read_facts(language, dialect, file, source), context, emit) }
+    }
+}

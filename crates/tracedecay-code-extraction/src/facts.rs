@@ -1,98 +1,167 @@
-//! Read-only projection of the tables lent by Blood for one finished document.
-use super::{
-    IT_GO_EMBEDS, IT_GO_EMPTY, IT_GO_FIELD, IT_GO_GENERIC, IT_GO_METHOD, IT_GO_NAMED,
-    IT_GO_PROMOTES, IT_GO_RECEIVER, IT_TS_FACTORY, IT_TS_INSTANCE, IT_TS_MODULE, IT_TS_NAMED,
-    IT_TS_RETURN, ItemError, Sink, lent, text,
-};
-use crate::extraction_artifact::{
-    CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
-    ExtractedImportEvidenceV1, GoMethodSetRowV1, GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1,
-    ImportModuleKindV1, ImportNamespaceV1, ImportReexportScopeV1,
-};
-use crate::types::{
-    Edge, EdgeKind, Node, NodeKind, UnmodeledImportShapeV1, UnresolvedRef, Visibility,
-};
-use crate::{ExtractedTypeScriptTypeRowV1, TypeScriptReceiverV1, TypeScriptTypeRowV1};
+//! Copies one document's facts out of Blood, for callers that compare whole
+//! rows. Blood lends its tables to one callback.
+
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use tracedecay_domain::SourceSpan;
+use std::time::Instant;
+
+use thiserror::Error;
+use tracedecay_domain::{
+    Edge, EdgeKind, Node, NodeKind, SourceSpan, UnmodeledImportShapeV1, UnresolvedRef, Visibility,
+};
+use tree_sitter::{Tree, ffi::TSTree};
+
+use crate::extraction_artifact::*;
+
+unsafe extern "C" {
+    fn td_extract_document(
+        tree: *const TSTree,
+        language: u32,
+        path: *const u8,
+        path_len: usize,
+        text: *const u8,
+        text_len: usize,
+        context: *mut c_void,
+        publish: *const c_void,
+    ) -> u32;
+    fn td_read_document(
+        language: u32,
+        declarations: bool,
+        path: *const u8,
+        path_len: usize,
+        source: *const u8,
+        source_len: usize,
+        context: *mut c_void,
+        publish: *const c_void,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
 
 const IT_PRIVATE: u32 = 1;
 const IT_PUB_CRATE: u32 = 131072;
 const IT_PUB_SUPER: u32 = 262144;
 
-/// An absent ordinal, or the ID column of a construct that begins its line.
+const IT_GO_FIELD: u32 = 90;
+const IT_GO_NAMED: u32 = 91;
+const IT_GO_EMPTY: u32 = 92;
+const IT_GO_GENERIC: u32 = 93;
+const IT_GO_RECEIVER: u32 = 94;
+const IT_GO_METHOD: u32 = 95;
+const IT_GO_PROMOTES: u32 = 96;
+const IT_GO_EMBEDS: u32 = 97;
+
+const IT_TS_INSTANCE: u32 = 109;
+const IT_TS_RETURN: u32 = 110;
+const IT_TS_NAMED: u32 = 111;
+const IT_TS_FACTORY: u32 = 112;
+const IT_TS_MODULE: u32 = 113;
+
+/// The ordinal of a declaration outside the document.
 const ABSENT: u32 = u32::MAX;
 
-// Extraction tags are independent of enum order and persistence spellings.
-fn node_kind(kind: u32) -> Result<NodeKind, ItemError> {
-    Ok(match kind {
-        1 => NodeKind::Function,
-        2 => NodeKind::Struct,
-        3 => NodeKind::Field,
-        4 => NodeKind::Const,
-        5 => NodeKind::Static,
-        6 => NodeKind::TypeAlias,
-        9 => NodeKind::Class,
-        10 => NodeKind::Module,
-        11 => NodeKind::Use,
-        12 => NodeKind::Macro,
-        13 => NodeKind::Method,
-        14 => NodeKind::Enum,
-        15 => NodeKind::EnumVariant,
-        16 => NodeKind::Interface,
-        19 => NodeKind::Constructor,
-        20 => NodeKind::Library,
-        21 => NodeKind::Extension,
-        22 => NodeKind::Mixin,
-        23 => NodeKind::Trait,
-        24 => NodeKind::Impl,
-        25 => NodeKind::Include,
-        26 => NodeKind::PreprocessorDef,
-        27 => NodeKind::Property,
-        28 => NodeKind::Typedef,
-        31 => NodeKind::AnnotationUsage,
-        33 => NodeKind::AbstractMethod,
-        34 => NodeKind::CaseClass,
-        35 => NodeKind::CompanionObject,
-        36 => NodeKind::DataClass,
-        37 => NodeKind::GenericParam,
-        38 => NodeKind::InnerClass,
-        39 => NodeKind::KotlinObject,
-        40 => NodeKind::KotlinPackage,
-        41 => NodeKind::PascalProgram,
-        42 => NodeKind::PascalRecord,
-        43 => NodeKind::PascalUnit,
-        44 => NodeKind::Procedure,
-        45 => NodeKind::ScalaObject,
-        46 => NodeKind::ScalaPackage,
-        47 => NodeKind::SealedClass,
-        48 => NodeKind::ValField,
-        49 => NodeKind::VarField,
-        51 => NodeKind::Union,
-        52 => NodeKind::CSharpProperty,
-        53 => NodeKind::Namespace,
-        54 => NodeKind::Record,
-        55 => NodeKind::Delegate,
-        56 => NodeKind::Event,
-        57 => NodeKind::Package,
-        58 => NodeKind::InitBlock,
-        59 => NodeKind::Annotation,
-        67 => NodeKind::Template,
-        70 => NodeKind::Decorator,
-        76 => NodeKind::ProtoMessage,
-        77 => NodeKind::ProtoService,
-        78 => NodeKind::ProtoRpc,
-        85 => NodeKind::GoPackage,
-        87 => NodeKind::StructMethod,
-        88 => NodeKind::StructTag,
-        89 => NodeKind::InterfaceType,
-        104 => NodeKind::MacroInvocation,
-        107 => NodeKind::ArrowFunction,
-        108 => NodeKind::Export,
-        117 => NodeKind::File,
-        _ => return Err(ItemError::Invalid("declaration kind")),
+#[derive(Debug, Error)]
+enum ItemError {
+    #[error("Blood item extraction failed (status {status}, trap {trap})")]
+    Walk { status: u32, trap: i32 },
+    #[error("Invalid Blood item event: {0}")]
+    Invalid(&'static str),
+    #[error("Blood item callback panicked")]
+    Panicked,
+}
+
+struct Sink<'a> {
+    file_path: &'a str,
+    artifact: ExtractionArtifactV1,
+    visits: u64,
+    failure: Option<ItemError>,
+}
+
+/// Mask, parse and read a whole document. The second value counts the nodes
+/// that TypeScript scope lookups read.
+pub(crate) fn read(
+    language: u32,
+    declarations: bool,
+    path: &str,
+    source: &str,
+) -> (ExtractionArtifactV1, u64) {
+    crate::observe::measure_extract_file(|| {
+        receive(path, |context, publish| {
+            // SAFETY: Blood borrows both texts and the sink for this call.
+            unsafe {
+                td_read_document(
+                    language,
+                    declarations,
+                    path.as_ptr(),
+                    path.len(),
+                    source.as_ptr(),
+                    source.len(),
+                    context,
+                    publish,
+                )
+            }
+        })
     })
+}
+
+/// Read a document that was parsed from `text`.
+pub(crate) fn walk(language: u32, path: &str, text: &str, tree: &Tree) -> ExtractionArtifactV1 {
+    let walked = crate::observe::measure_query(|| {
+        receive(path, |context, publish| {
+            // SAFETY: Blood borrows the live tree, both texts and the sink for
+            // this call. It owns every cursor and embedded tree it opens.
+            unsafe {
+                td_extract_document(
+                    tree.root_node().into_raw().tree,
+                    language,
+                    path.as_ptr(),
+                    path.len(),
+                    text.as_ptr(),
+                    text.len(),
+                    context,
+                    publish,
+                )
+            }
+        })
+    });
+    walked.0
+}
+
+fn receive(
+    file_path: &str,
+    run: impl FnOnce(*mut c_void, *const c_void) -> u32,
+) -> (ExtractionArtifactV1, u64) {
+    let start = Instant::now();
+    let mut sink = Sink {
+        file_path,
+        artifact: ExtractionArtifactV1::empty(),
+        visits: 0,
+        failure: None,
+    };
+    let status = run(
+        std::ptr::from_mut(&mut sink).cast(),
+        publish as *const c_void,
+    );
+    // SAFETY: reads this thread's result of the call above.
+    let trap = unsafe { blood_last_trap_code() };
+    let mut artifact = match (status, trap, sink.failure) {
+        (1, 0, None) => sink.artifact,
+        (_, 0, Some(error)) => ExtractionArtifactV1::unread(error.to_string()),
+        _ => ExtractionArtifactV1::unread(ItemError::Walk { status, trap }.to_string()),
+    };
+    artifact.result.duration_ms = start.elapsed().as_millis() as u64;
+    (artifact, sink.visits)
+}
+
+/// Borrows a slice that Blood lends for the duration of one callback.
+unsafe fn lent<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], ItemError> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() || !ptr.is_aligned() || len > isize::MAX as usize / size_of::<T>() {
+        return Err(ItemError::Invalid("lent slice"));
+    }
+    // SAFETY: Blood lends initialized elements for the duration of the callback.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
 fn edge_kind(kind: u32) -> Result<EdgeKind, ItemError> {
@@ -213,13 +282,14 @@ fn typescript_row(
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct FactText {
+struct FactText {
     at: u64,
     len: u64,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct DeclarationFact {
+struct DeclarationFact {
     id: FactText,
     name: FactText,
     qualified: FactText,
@@ -235,18 +305,20 @@ pub(super) struct DeclarationFact {
     signed: u32,
     attrs: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct EdgeFact {
+struct EdgeFact {
     external: FactText,
     owner: u32,
     target: u32,
     kind: u32,
     line: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct ReferenceFact {
+struct ReferenceFact {
     external: FactText,
     name: FactText,
     owner: u32,
@@ -257,9 +329,10 @@ pub(super) struct ReferenceFact {
     counted: u32,
     arguments: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct ItemImportFact {
+struct ItemImportFact {
     module: FactText,
     imported: FactText,
     local: FactText,
@@ -274,16 +347,18 @@ pub(super) struct ItemImportFact {
     restriction: u32,
     glob: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct ArityFact {
+struct ArityFact {
     owner: u32,
     parameters: u32,
     variadic: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct FileMethod {
+struct FileMethod {
     name: FactText,
     receiver: FactText,
     text: FactText,
@@ -294,9 +369,10 @@ pub(super) struct FileMethod {
     generic: u32,
     parameters: u32,
 }
+
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct TypeFact {
+struct TypeFact {
     name: FactText,
     imported: FactText,
     owner: u32,
@@ -305,33 +381,8 @@ pub(super) struct TypeFact {
     start: u32,
     end: u32,
 }
-pub(super) type Publish = unsafe extern "C" fn(
-    *mut c_void,
-    *const u8,
-    usize,
-    *const DeclarationFact,
-    usize,
-    *const u32,
-    usize,
-    *const EdgeFact,
-    usize,
-    *const ReferenceFact,
-    usize,
-    *const ItemImportFact,
-    usize,
-    *const ArityFact,
-    usize,
-    *const FileMethod,
-    usize,
-    *const u32,
-    usize,
-    *const TypeFact,
-    usize,
-    *const FactText,
-    usize,
-    u64,
-) -> u32;
-pub(super) unsafe extern "C" fn publish(
+
+unsafe extern "C" fn publish(
     context: *mut c_void,
     bytes: *const u8,
     bytes_len: usize,
@@ -357,23 +408,20 @@ pub(super) unsafe extern "C" fn publish(
     errors_len: usize,
     visits: u64,
 ) -> u32 {
-    #[cfg(test)]
-    crate::typescript_extractor::SCOPE_LOOKUP_NODE_VISITS
-        .with(|lookups| lookups.set(visits as usize));
-    #[cfg(not(test))]
-    let _ = visits;
     // SAFETY: The walk exclusively lends its sink and all initialized tables until return.
     let Some(sink) = (unsafe { context.cast::<Sink<'_>>().as_mut() }) else {
         return 0;
     };
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), ItemError> {
         // SAFETY: No slice or borrowed text escapes this callback.
-        let text = unsafe { text(bytes, bytes_len)? };
+        let text = std::str::from_utf8(unsafe { lent(bytes, bytes_len)? })
+            .map_err(|_| ItemError::Invalid("non-UTF-8 text"))?;
         let get = |t: FactText| {
             text.get(t.at as usize..t.at.saturating_add(t.len) as usize)
                 .ok_or(ItemError::Invalid("fact text"))
         };
         let path = sink.file_path;
+        sink.visits = visits;
         let a = &mut sink.artifact;
         let nodes = unsafe { lent(nodes, nodes_len)? };
         let order = unsafe { lent(order, order_len)? };
@@ -409,7 +457,11 @@ pub(super) unsafe extern "C" fn publish(
                 .ok_or(ItemError::Invalid("node ordinal"))?;
             a.result.nodes.push(Node {
                 id: get(n.id)?.to_owned(),
-                kind: node_kind(n.kind)?,
+                // An ID starts with its declaration's kind.
+                kind: get(n.id)?
+                    .split_once(':')
+                    .and_then(|(kind, _)| NodeKind::from_wire(kind))
+                    .ok_or(ItemError::Invalid("declaration kind"))?,
                 name: get(n.name)?.to_owned(),
                 qualified_name: get(n.qualified)?.to_owned(),
                 file_path: path.to_owned(),

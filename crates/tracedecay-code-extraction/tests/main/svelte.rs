@@ -1,6 +1,5 @@
 use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_code_extraction::SvelteExtractor;
-use tracedecay_code_extraction::TypeScriptExtractor;
 use tracedecay_domain::*;
 
 #[test]
@@ -121,7 +120,9 @@ fn test_svelte_cold_extraction_matches_prepared_traversal() {
     );
 
     let prepared_source = extractor.prepare_parse_source(source).unwrap();
-    let tree = TypeScriptExtractor::parse_source(&prepared_source, "svelte").unwrap();
+    let tree =
+        tracedecay_code_extraction::ts_provider::parse_typescript(&prepared_source, "svelte")
+            .unwrap();
     let prepared =
         extractor.extract_parsed_artifact_prepared("page.svelte", source, &prepared_source, &tree);
 

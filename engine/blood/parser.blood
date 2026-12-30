@@ -106,6 +106,7 @@ priv const PARSE_TIMED_OUT: u32 = 6
 priv const PARSE_WORK_LIMIT: u32 = 7
 priv const PARSE_REPAIR_FAILED: u32 = 8
 priv const PARSE_DEPTH_FAILED: u32 = 9
+priv const PARSE_UNSUPPORTED: u32 = 11
 
 @derive(Copy, Eq)
 priv struct ParseRefusal {
@@ -126,6 +127,7 @@ priv fn refusal_text(label: str, refusal: ParseRefusal) -> str {
         PARSE_WORK_LIMIT => return "parser work limit exceeded",
         PARSE_REPAIR_FAILED => return "Blood syntax recovery failed (status $status, trap 0)",
         PARSE_DEPTH_FAILED => return "Blood syntax depth walk failed (status $status, trap 0)",
+        PARSE_UNSUPPORTED => return "no bundled Tree-sitter grammar is available for language $label",
         _ => "invalid Blood parser status ($status)",
     }
     "Tree-sitter rejected the bundled grammar for $label: $detail"

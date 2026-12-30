@@ -334,29 +334,6 @@ needs { std.Unsafe, HostTree } {
     finish_items(mut g, complete)
 }
 
-extern service FactHost {
-    @indirect priv fn publish(callback: u64, context: u64, text: [u8], declarations: [DeclarationFact], order: [u32],
-                              edges: [EdgeFact], references: [ReferenceFact], imports: [ItemImportFact],
-                              arities: [ArityFact], methods: [FileMethod], tokens: [u32], types: [TypeFact],
-                              errors: [FactText], visits: u64) -> u32;
-}
-
-// The host keeps the tree. It reads every table inside one callback.
-@export("td_extract_document")
-pub fn td_extract_document(tree: u64, dialect: u32, path: [u8], text: [u8], context: u64, emit: u64) -> u32 {
-    if tree == 0 || context == 0 || emit == 0 { return 0 }
-    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
-    provide { std.Unsafe } {
-        provide { HostTree, FactHost } {
-            let lent = SyntaxTree { address: tree }
-            let f = extract_facts(lent, dialect, file, text)
-            let _ = give_tree(move lent)
-            FactHost.publish(emit, context, f.text, f.declarations, f.order, f.edges, f.references, f.imports,
-                             f.arities, f.methods, f.tokens, f.types, f.errors, f.visits)
-        }
-    }
-}
-
 priv fn item_end_line(s: ItemSink, node: TSNode, kind: u32, flags: u32, name: str,
                       signature: str, doc: str, line: u32) -> bool needs { SyntaxWalkTree } {
     item_send(s, kind, flags | IT_END_LINE, line, [node],

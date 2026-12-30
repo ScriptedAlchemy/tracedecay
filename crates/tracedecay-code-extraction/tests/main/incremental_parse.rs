@@ -32,10 +32,6 @@ impl LanguageExtractor for Scripted {
         "Scripted"
     }
 
-    fn extensions(&self) -> &[&str] {
-        &[]
-    }
-
     fn grammar_key(&self, _: &str) -> Result<String, ParseError> {
         Ok(self.key.to_owned())
     }

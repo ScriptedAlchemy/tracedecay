@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use thiserror::Error;
 use tree_sitter::{Tree, TreeCursor, ffi::TSTreeCursor};
 
-use crate::LanguageRegistry;
+use crate::{LanguageExtractor, LanguageRegistry};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,10 +79,14 @@ fn parse<'s>(
     path: &str,
     source: &'s str,
 ) -> Option<(Cow<'s, str>, Tree)> {
-    let parser = parsers.visitor(path).filter(|row| row.sites)?.extractor();
-    let parsed = crate::incremental::prepare(parser, source).ok()?;
-    let tree = parser.parse_prepared(path, &parsed).ok()?;
-    Some((parsed, tree))
+    let parser = parsers.extractor_for_file(path)?;
+    let name = parser.language_name();
+    if matches!(name, "Svelte" | "Astro" | "Markdown" | "JSON" | "TOML") {
+        return None;
+    }
+    let key = parser.grammar_key(path).ok()?;
+    let tree = crate::ts_provider::parse_extractor_source(&key, name, source).ok()?;
+    Some((Cow::Borrowed(source), tree))
 }
 
 struct Worker<'a> {
