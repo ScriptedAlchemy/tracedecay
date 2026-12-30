@@ -73,7 +73,7 @@ requires count <= sites.len()
     if at < sites.len() { sites[at] = site }
 }
 
-priv fn locate_places(sites_count: u64, text: [u8], data: bool, mut sites: [OpenSite], check: () -> u32) -> bool {
+priv fn locate_places(sites_count: u64, text: [u8], data: bool, mut sites: [OpenSite], check: () -> bool) -> bool {
     if sites_count > sites.len() { return false }
     let seen = 0u64
     let line = 1u32
@@ -82,7 +82,7 @@ priv fn locate_places(sites_count: u64, text: [u8], data: bool, mut sites: [Open
         if start > text.len() || start < seen { return false }
         if data { sites[i].line = 0; continue }
         while seen < start {
-            if seen != 0 && seen % 1024 == 0 && check() != 1 { return false }
+            if seen != 0 && seen % 1024 == 0 && !check() { return false }
             if text[seen] == 10 {
                 if line == std.u32.MAX { return false }
                 line += 1

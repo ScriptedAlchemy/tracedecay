@@ -188,12 +188,12 @@ requires pos.pass < names.len() || pos.cursor < sites.len()
 
 priv fn scan_source(text: [u8], path: str, words: [u8], ends: [u64], names: [AccountName],
                     sites: [SourceSite], modules: [ModuleSpan], mode: SourceMode,
-                    edges: [AccountEdge], imports: [AccountEdge], check: () -> u32,
-                    same: (u64, u64, u64, bool) -> u32, finish: ([OpenSite], u32) -> u32) -> bool {
+                    edges: [AccountEdge], imports: [AccountEdge], check: () -> bool,
+                    same: (u64, u64, u64, bool) -> u32, finish: ([OpenSite], u32) -> bool) -> bool {
     if names.len() != ends.len() { return false }
     let index = SourceIndex { positions: Map.new<u64, u64>(), declared: Set.new<u64>(), imported: Set.new<u64>() }
     for i in 0..sites.len() {
-        if i % 1024 == 0 && check() != 1 { return false }
+        if i % 1024 == 0 && !check() { return false }
         let site = sites[i]
         if site.group > names.len() || site.original > names.len() || site.role == 0 || site.role == 9 || site.role > 11 { return false }
         index.positions.insert(site.start, i)
@@ -211,7 +211,7 @@ priv fn scan_source(text: [u8], path: str, words: [u8], ends: [u64], names: [Acc
     let pos = SourceCursor { pass: 0, cursor: 0, word_start: 0 }
     let steps = 0u64
     while pos.pass < names.len() || pos.cursor < sites.len() {
-        if steps % 128 == 0 && check() != 1 { return false }
+        if steps % 128 == 0 && !check() { return false }
         steps += 1
         let step = observation(mut pos, text, words, ends, names, sites, modules, mode, index, script, scoped, local)
         if step is .Skip { continue }
@@ -225,9 +225,9 @@ priv fn scan_source(text: [u8], path: str, words: [u8], ends: [u64], names: [Acc
     }
     if !locate_places(count, text, mode.data, mut selected, check) { return false }
     for i in 0..count {
-        if mode.parsed && selected[i].form == 0 && check() != 1 { return false }
+        if mode.parsed && selected[i].form == 0 && !check() { return false }
         let row = selected[i]
         selected[i].form = source_form(text, row.start, row.form, mode)
     }
-    check() == 1 && finish(selected[0..count], omitted) == 1
+    check() && finish(selected[0..count], omitted)
 }
