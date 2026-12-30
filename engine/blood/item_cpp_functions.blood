@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn cpp_declarator_name(s: ItemSink, source: [u8], decl: TSNode) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if decl.id == 0 { return .None }
     for tag in ["operator_name", "destructor_name", "identifier", "field_identifier"] {
         let ident = item_find_child(s, decl, [tag.clone()])
@@ -18,12 +18,12 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cpp_callable_name(s: ItemSink, source: [u8], node: TSNode) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     cpp_declarator_name(s, source, item_descendant(s.cursor, node, "function_declarator"))
 }
 
 priv fn cpp_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for list in item_children(s, node) {
         if !recovery_kind(list, "attribute_declaration") { continue }
         for child in item_children(s, list) {
@@ -42,7 +42,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cpp_pure_tokens(s: ItemSink, source: [u8], node: TSNode, start: u64, end: u64) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let eq = false
     for child in item_children(s, node) {
         let at = cpp_start(child)
@@ -59,7 +59,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cpp_pure_virtual(s: ItemSink, source: [u8], node: TSNode, decl: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if decl.id == 0 { return false }
     let params = item_find_child(s, decl, ["parameter_list"])
     let start = if params.id == 0 { cpp_end(decl) } else { cpp_end(params) }
@@ -71,7 +71,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cpp_variable(s: ItemSink, source: [u8], node: TSNode, member: bool, access: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let init = item_find_child(s, node, ["init_declarator"])
     for parent in [init, node] {
         let ident = item_find_child(s, parent, ["identifier"])
@@ -89,7 +89,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cpp_callable(s: ItemSink, source: [u8], node: TSNode, owner: Option<str>, access: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let definition = recovery_kind(node, "function_definition")
     let decl = item_descendant(s.cursor, node, "function_declarator")
     if !definition && decl.id == 0 { return cpp_variable(s, source, node, owner.is_some(), access) }

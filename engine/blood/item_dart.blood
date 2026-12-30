@@ -20,7 +20,7 @@ priv fn dart_before_paren(text: str, start: u64) -> str {
 }
 
 priv fn dart_annotation(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let signature = item_trim(cpp_text(source, node))
     let ident = item_child(node, "identifier")
     let name = if ident.id != 0 { cpp_text(source, ident) }
@@ -29,7 +29,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn dart_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let prev = item_prev_named(node)
     while prev.id != 0 {
         match complexity_child_kind(prev) {
@@ -66,7 +66,7 @@ priv fn dart_arguments(node: TSNode) -> bool needs { SyntaxWalkTree } {
 }
 
 priv fn dart_calls(s: ItemSink, source: [u8], body: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     item_walk(s, body, [], { site, kind =>
         match kind {
             "call_expression" => {
@@ -91,7 +91,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn dart_function(s: ItemSink, source: [u8], sig: TSNode, body: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if sig.id == 0 { return true }
     let name = item_name(source, cpp_field(sig, "name"))
     let parent = cpp_parent(sig)
@@ -143,14 +143,14 @@ priv fn dart_operator_name(text: str) -> str {
 }
 
 priv fn dart_field(s: ItemSink, source: [u8], node: TSNode, ident: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_name(source, ident)
     let signature = dart_strip_semicolons(item_trim(cpp_text(source, node)))
     item_emit(s, node, IT_FIELD, dart_signature_flags(name), name, signature, "")
 }
 
 priv fn dart_fields(s: ItemSink, source: [u8], node: TSNode, list: TSNode, entry: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..cpp_count(list).to_u64() {
         let child = cpp_child(list, i.to_u32())
         if !recovery_kind(child, entry) { continue }
@@ -164,7 +164,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 priv enum DartDeclaration { TopLevel, Member, MethodSignature(TSNode) }
 
 priv fn dart_declaration(s: ItemSink, source: [u8], node: TSNode, context: DartDeclaration) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let sig = node
     sig.id = 0
     let body = sig
@@ -212,7 +212,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn dart_members(s: ItemSink, source: [u8], body: TSNode, is_enum: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..cpp_count(body).to_u64() {
         let child = cpp_child(body, i.to_u32())
         let ok = match complexity_child_kind(child) {
@@ -243,7 +243,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn dart_type(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let ident = if kind == IT_MIXIN || kind == IT_EXTENSION { item_child(node, "identifier") }
                 else { cpp_field(node, "name") }
     let name = item_name(source, ident)
@@ -262,7 +262,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_dart(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "library_name" => {
             let ident = item_child(node, "dotted_identifier_list")

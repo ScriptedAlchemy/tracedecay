@@ -1,0 +1,363 @@
+namespace engine
+
+// What the snapshot, the parser and admission say about one file.
+@derive(Copy)
+priv struct FileSource {
+    repository: [u8]
+    path: [u8]
+    occurrence: [u8]
+    digest: [u8]
+    language: [u8]
+    // Only what the parser read.
+    source: [u8]
+    truncated: bool
+    outcome: u32
+    reason: [u8]
+    // Whether a member's span is its whole declaration.
+    stable_members: bool
+}
+
+priv fn local_language(id: [u8]) -> u32 {
+    match std.text.from_utf8_slice(id) ?? "" {
+        "rust" => LOCAL_RUST,
+        "java" => LOCAL_JAVA,
+        "swift" => LOCAL_SWIFT,
+        "typescript" | "tsx" | "javascript" | "astro" | "svelte" => LOCAL_TYPESCRIPT,
+        "python" => LOCAL_PYTHON,
+        "go" | "php" => LOCAL_GO_OR_PHP,
+        _ => 0,
+    }
+}
+
+priv fn relation_bit(kind: u32) -> u64 {
+    match kind {
+        IT_CALL => RELATION_CALLS,
+        IT_USES => RELATION_USES,
+        IT_TYPE_OF => RELATION_TYPE_OF,
+        IT_CONTAINS => RELATION_CONTAINS,
+        IT_IMPLEMENTS => RELATION_IMPLEMENTS,
+        IT_EXTENDS => RELATION_EXTENDS,
+        IT_ANNOTATES => RELATION_ANNOTATES,
+        IT_RETURNS => RELATION_RETURNS,
+        IT_RECEIVES => RELATION_RECEIVES,
+        _ => 0,
+    }
+}
+
+priv fn visibility_word(visibility: u32) -> str {
+    match visibility {
+        0 => "public",
+        IT_PUB_CRATE => "pub_crate",
+        IT_PUB_SUPER => "pub_super",
+        _ => "private",
+    }
+}
+
+// Turn the fitted facts of one file into the record that generations share.
+// Every relation is bound here or left open for the generation.
+priv fn store_facts(move facts: FileFacts, from: FileSource, check: () -> bool) -> StoredFile
+fails { Stop, FileRefusal } {
+    if !check() { fail Stop.Refused }
+    let words = std.Vec.into_str(std.mem.take(mut facts.text)) catch { std.Malformed { .. } => fail FileRefusal.Graph }
+    let source = from.source
+    let language = local_language(from.language)
+    let lines = Vec.new<u32>()
+    line_starts(source.len(), mut lines, { at => source[at] })
+    let nodes = file_nodes(words, facts.declarations)
+    let symbols = declared_symbols(words, facts, nodes, language, source, lines)?
+    bind_nodes(mut nodes, symbols)
+    for fact in facts.arities {
+        // The last arity of a symbol wins.
+        let .Some(row) = declared_symbol(nodes, fact.owner) else { continue }
+        symbols[row.to_u64()].arity = .Some(fact.parameters)
+        symbols[row.to_u64()].variadic = fact.variadic != 0
+    }
+    if !show_symbols(source, lines, mut symbols, from.stable_members, check) { fail Stop.Refused }
+
+    let file = empty_file()
+    file.path = fact_text(mut file.text, from.path)
+    file.occurrence = fact_text(mut file.text, from.occurrence)
+    file.digest = fact_text(mut file.text, from.digest)
+    file.language = fact_text(mut file.text, from.language)
+    file.outcome = from.outcome
+    file.reason = fact_text(mut file.text, from.reason)
+    file.truncated = from.truncated
+    let ordinals = store_symbols(mut file, words, facts.declarations, symbols, from, check)?
+
+    let scoped = scoped_calls(facts.types, nodes, symbols)?
+    let refs = file_references(words, facts, nodes)
+    let found = file_resolve(language, file_path_kind(from.path), source, lines, symbols, refs,
+                             file_imports(language, words, facts.imports), scoped)
+    store_relations(mut file, words, facts, nodes, symbols, found.edges, ordinals)
+    let calls = store_references(mut file, refs, found.gaps, ordinals)
+    store_types(mut file, words, facts.types, nodes, symbols, calls, ordinals)
+    store_arities(mut file, symbols, ordinals)
+    store_methods(mut file, words, facts.methods, nodes, symbols, ordinals)
+    store_imports(mut file, words, facts.imports)
+    if !check() { fail Stop.Refused }
+    judge_file(file, source.len())?
+    fit_file(mut file, move facts.tokens)
+    file
+}
+
+priv fn declared_symbol(nodes: FileNodes, declaration: u32) -> Option<u32> {
+    nodes.symbols[nodes.nodes[declaration.to_u64()].to_u64()]
+}
+
+priv fn store_word(mut text: Vec<u8>, words: str, key: FactText) -> FactText {
+    fact_text(mut text, fact_word(words, key))
+}
+
+// Few distinct words name every kind and visibility of a file.
+priv fn store_spelling(mut text: Vec<u8>, mut known: Map<str, FactText>, word: str) -> FactText {
+    if known.lookup_str(word) is .Some(key) { return key }
+    let key = fact_text(mut text, word)
+    known.insert(word.clone(), key)
+    key
+}
+
+// Identify the symbols and keep them in the order of their occurrences. The
+// answer is the ordinal of each row.
+priv fn store_symbols(mut file: StoredFile, words: str, declarations: [DeclarationFact], symbols: [FileSymbol],
+                      from: FileSource, check: () -> bool) -> Vec<u32> fails { Stop } {
+    let c = canonical()
+    let path = file_identity(mut c, from.repository, from.path)
+    let known = Map.new<str, FactText>()
+    let rows = Vec.with_capacity<StoredSymbol>(symbols.len())
+    for symbol in symbols {
+        if rows.len() % 64 == 0 && !check() { fail .Refused }
+        let fact = declarations[symbol.declaration.to_u64()]
+        let kind = fact_kind(symbol.kind)
+        let identity = symbol_identity(mut c, path, symbol.qualified, kind, symbol.repeat)
+        let occurrence = symbol_occurrence_id(mut c, from.occurrence, identity)
+        let qualified = fact_text(mut file.text, symbol.qualified)
+        // Most names end the qualified one.
+        let name = if symbol.qualified.ends_with(symbol.name) {
+            FactText { at: qualified.at + qualified.len - symbol.name.len(), len: symbol.name.len() }
+        } else { fact_text(mut file.text, symbol.name) }
+        rows.push(StoredSymbol {
+            occurrence: fact_text(mut file.text, occurrence), identity: fact_text(mut file.text, identity),
+            qualified, name, kind: store_spelling(mut file.text, mut known, kind),
+            visibility: store_spelling(mut file.text, mut known, visibility_word(fact.visibility)),
+            signature: if fact.signed != 0 { .Some(store_word(mut file.text, words, fact.signature)) } else { .None },
+            line_span: if fact.end > fact.line { fact.end - fact.line + 1 } else { 1 },
+            start_line: fact.line, async_fn: fact.async_fn != 0, start: symbol.shown.start, end: symbol.shown.end,
+        })
+    }
+    let order = Vec.from_fn(rows.len(), { i => i })
+    order.sort_by { a, b => fact_compare(file.text, rows[a].occurrence, rows[b].occurrence) }
+    let ordinals = Vec.filled(rows.len(), 0u32)
+    for row in order {
+        ordinals[row] = file.symbols.len().to_u32()
+        file.symbols.push(rows[row])
+    }
+    ordinals
+}
+
+// The call whose receiver a type fact proves. A receiver outside its symbol
+// proves nothing about the symbol's calls.
+priv fn receiver_site(fact: TypeFact, nodes: FileNodes, symbols: [FileSymbol]) -> Option<ReferenceSite> {
+    if fact.kind < IT_TS_NAMED { return .None }
+    let .Some(row) = declared_symbol(nodes, fact.owner) else { return .None }
+    let symbol = symbols[row.to_u64()]
+    if fact.start < symbol.start || fact.end > symbol.end { return .None }
+    .Some(reference_site(row, RELATION_CALLS, ModuleSpan { start: fact.start.to_u64(), end: fact.end.to_u64() }))
+}
+
+// The calls through a module's export that the calling scope imports.
+priv fn scoped_calls(types: [TypeFact], nodes: FileNodes, symbols: [FileSymbol]) -> Set<ReferenceSite>
+fails { FileRefusal } {
+    let scoped = Set.new<ReferenceSite>()
+    for fact in types {
+        let .Some(site) = receiver_site(fact, nodes, symbols) else { continue }
+        if site.start > site.end { fail .Graph }
+        if fact.kind == IT_TS_MODULE { scoped.insert(site) }
+    }
+    scoped
+}
+
+priv fn file_references(words: str, facts: FileFacts, nodes: FileNodes) -> Vec<FileRef> from { words } {
+    let refs = Vec.with_capacity<FileRef>(facts.references.len())
+    for fact in facts.references {
+        let .Some(caller) = node_symbol(nodes, words, facts.declarations, fact.owner, fact.external) else { continue }
+        refs.push(FileRef {
+            caller, name: fact_word(words, fact.name), kind: relation_bit(fact.kind),
+            line: fact.line, column: fact.column,
+            arguments: if fact.counted != 0 { .Some(fact.arguments) } else { .None }, unmodeled: fact.glob,
+        })
+    }
+    refs
+}
+
+// The relations that syntax states and those that references resolved to. A
+// missing or ambiguous end takes precedence over an unsupported relation.
+priv fn store_relations(mut file: StoredFile, words: str, facts: FileFacts, nodes: FileNodes, symbols: [FileSymbol],
+                        resolved: [StoredEdge], ordinals: [u32]) {
+    // Most abstentions name the file, so each declaration's ID is kept once.
+    let ids = Vec.filled(facts.declarations.len(), FactText { at: 0, len: 0 })
+    for fact in facts.edges {
+        let from = declared_symbol(nodes, fact.owner)
+        let to = node_symbol(nodes, words, facts.declarations, fact.target, fact.external)
+        let kind = relation_bit(fact.kind)
+        if from is .Some(source) && to is .Some(target) && kind != 0 {
+            let symbol = symbols[source.to_u64()]
+            file.edges.push(syntax_edge(source, target, kind, ModuleSpan { start: symbol.start, end: symbol.end }))
+            continue
+        }
+        for end in [fact.owner, fact.target] {
+            if end != ITEM_ABSENT && ids[end.to_u64()].len == 0 {
+                ids[end.to_u64()] = store_word(mut file.text, words, facts.declarations[end.to_u64()].id)
+            }
+        }
+        file.abstentions.push(StoredAbstention {
+            source: ids[fact.owner.to_u64()],
+            target: if fact.target == ITEM_ABSENT { store_word(mut file.text, words, fact.external) }
+                    else { ids[fact.target.to_u64()] },
+            kind: fact.kind, unsupported: from.is_some() && to.is_some(),
+        })
+    }
+    for edge in resolved { file.edges.push(edge) }
+    for edge in mut file.edges {
+        edge.from = ordinals[edge.from.to_u64()]
+        edge.to = ordinals[edge.to.to_u64()]
+    }
+    file.edges.sort_by { a, b => edge_row_order(a, b) }
+}
+
+// Keep the open references. The answer has the site of every open call.
+priv fn store_references(mut file: StoredFile, refs: [FileRef], gaps: [FileGap],
+                         ordinals: [u32]) -> Set<ReferenceSite> {
+    let calls = Set.new<ReferenceSite>()
+    for gap in gaps {
+        let reference = refs[gap.reference]
+        if reference.kind == RELATION_CALLS {
+            calls.insert(reference_site(reference.caller, reference.kind, gap.span))
+        }
+        let name = if gap.member == 0 { fact_text(mut file.text, reference.name) } else {
+            let at = file.text.len()
+            file.text.push_str("<computed>.")
+            file.text.push_str(reference.name[reference.name.len() - gap.member..])
+            FactText { at, len: file.text.len() - at }
+        }
+        file.references.push(StoredReference {
+            from: ordinals[reference.caller.to_u64()], name, kind: reference.kind, start: gap.span.start,
+            end: gap.span.end, unmodeled: reference.unmodeled, arguments: reference.arguments,
+            ambiguous: gap.ambiguous,
+        })
+    }
+    let text = file.text.view_of()
+    file.references.sort_by { a, b => reference_order(text, a, b) }
+    file.references.dedup_by { a, b => reference_order(text, a, b) == .Equal }
+    calls
+}
+
+// A receiver is evidence only for a call that its symbol leaves open. The facts
+// order the rows of one symbol.
+priv fn store_types(mut file: StoredFile, words: str, types: [TypeFact], nodes: FileNodes, symbols: [FileSymbol],
+                    calls: Set<ReferenceSite>, ordinals: [u32]) {
+    for fact in types {
+        let .Some(row) = declared_symbol(nodes, fact.owner) else { continue }
+        let span = ModuleSpan { start: 0, end: 0 }
+        if fact.kind >= IT_TS_NAMED {
+            let .Some(site) = receiver_site(fact, nodes, symbols) else { continue }
+            if !calls.contains(site) { continue }
+            span = ModuleSpan { start: site.start, end: site.end }
+        }
+        file.types.push(StoredType {
+            symbol: ordinals[row.to_u64()], kind: fact.kind, flag: fact.flag != 0,
+            name: store_word(mut file.text, words, fact.name),
+            imported: store_word(mut file.text, words, fact.imported), start: span.start, end: span.end,
+        })
+    }
+    file.types.sort_by { a, b => a.symbol.cmp(b.symbol) }
+}
+
+priv fn store_arities(mut file: StoredFile, symbols: [FileSymbol], ordinals: [u32]) {
+    for row in 0..symbols.len() {
+        let .Some(parameters) = symbols[row].arity else { continue }
+        file.arities.push(StoredArity { symbol: ordinals[row], parameters, variadic: symbols[row].variadic })
+    }
+    file.arities.sort_by { a, b => a.symbol.cmp(b.symbol) }
+}
+
+priv fn store_methods(mut file: StoredFile, words: str, methods: [FileMethod], nodes: FileNodes,
+                      symbols: [FileSymbol], ordinals: [u32]) {
+    for fact in methods {
+        let .Some(row) = declared_symbol(nodes, fact.owner) else { continue }
+        let symbol = symbols[row.to_u64()]
+        file.methods.push(StoredMethod {
+            symbol: ordinals[row.to_u64()], start: symbol.start, end: symbol.end, kind: fact.kind,
+            generic: fact.generic != 0, parameters: fact.parameters, name: store_word(mut file.text, words, fact.name),
+            receiver: store_word(mut file.text, words, fact.receiver),
+            signature: store_word(mut file.text, words, fact.text), first: fact.first, limit: fact.limit,
+        })
+    }
+    file.methods.sort_by { a, b => a.symbol.cmp(b.symbol) }
+}
+
+priv fn store_imports(mut file: StoredFile, words: str, imports: [ItemImportFact]) {
+    for fact in imports {
+        let named = fact.namespace_id != 2
+        file.imports.push(StoredImport {
+            specifier: store_word(mut file.text, words, fact.module),
+            imported: if named { .Some(store_word(mut file.text, words, fact.imported)) } else { .None },
+            local: if named && fact.glob == 0 { .Some(store_word(mut file.text, words, fact.local)) } else { .None },
+            scope: store_word(mut file.text, words, fact.scope), restriction: fact.restriction,
+            space: fact.namespace_id, public: fact.public != 0, glob: fact.glob != 0, relative: fact.relative != 0,
+            start: fact.start.to_u64(), end: fact.end.to_u64(),
+        })
+    }
+    let text = file.text.view_of()
+    file.imports.sort_by { a, b => import_order(text, a, b) }
+}
+
+// Generations keep a file for long, so nothing holds spare capacity.
+priv fn fit_file(mut file: StoredFile, move tokens: Vec<u32>) {
+    file.text = std.slice.to_vec(file.text)
+    file.symbols = std.slice.to_vec(file.symbols)
+    file.edges = std.slice.to_vec(file.edges)
+    file.abstentions = std.slice.to_vec(file.abstentions)
+    file.imports = std.slice.to_vec(file.imports)
+    file.references = std.slice.to_vec(file.references)
+    file.arities = std.slice.to_vec(file.arities)
+    file.methods = std.slice.to_vec(file.methods)
+    file.types = std.slice.to_vec(file.types)
+    file.tokens = std.slice.to_vec(tokens)
+}
+
+priv fn optional_order(text: [u8], a: Option<FactText>, b: Option<FactText>) -> Ordering {
+    if a is .Some(left) && b is .Some(right) { return fact_compare(text, left, right) }
+    a.is_some().cmp(b.is_some())
+}
+
+priv fn reference_order(text: [u8], a: StoredReference, b: StoredReference) -> Ordering {
+    if a.from != b.from { return a.from.cmp(b.from) }
+    let name = fact_compare(text, a.name, b.name)
+    if name != .Equal { return name }
+    if a.kind != b.kind { return a.kind.cmp(b.kind) }
+    if a.start != b.start { return a.start.cmp(b.start) }
+    if a.end != b.end { return a.end.cmp(b.end) }
+    if a.unmodeled != b.unmodeled { return a.unmodeled.cmp(b.unmodeled) }
+    if a.arguments.is_some() != b.arguments.is_some() { return a.arguments.is_some().cmp(b.arguments.is_some()) }
+    let left = a.arguments ?? 0
+    let right = b.arguments ?? 0
+    if left != right { left.cmp(right) } else { a.ambiguous.cmp(b.ambiguous) }
+}
+
+// The scope of a restricted export is not part of the order, so two rows that
+// differ in nothing else are equal.
+priv fn import_order(text: [u8], a: StoredImport, b: StoredImport) -> Ordering {
+    if a.start != b.start { return a.start.cmp(b.start) }
+    if a.end != b.end { return a.end.cmp(b.end) }
+    let specifier = fact_compare(text, a.specifier, b.specifier)
+    if specifier != .Equal { return specifier }
+    let imported = optional_order(text, a.imported, b.imported)
+    if imported != .Equal { return imported }
+    let local = optional_order(text, a.local, b.local)
+    if local != .Equal { return local }
+    if a.public != b.public { return a.public.cmp(b.public) }
+    if a.glob != b.glob { return a.glob.cmp(b.glob) }
+    // Types come before values, and side effects last.
+    if a.space != b.space { return if a.space == 1 || b.space == 2 { .Less } else { .Greater } }
+    a.relative.cmp(b.relative)
+}

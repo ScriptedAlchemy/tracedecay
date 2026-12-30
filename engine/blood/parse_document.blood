@@ -193,38 +193,18 @@ pub fn td_parse_source(key: [u8], entry: u64, source: [u8], admit: u64, context:
 }
 
 // An embedded grammar can produce a deeper tree than its containing file.
-// Lend recursive extractors only fragments within the same nesting limit.
-// Returns 1 with a tree, 10 for a fragment past the limit, or a refusal.
-@export("td_parse_fragment")
-pub fn td_parse_fragment(entry: u64, source: [u8], start: u32, start_row: u32, start_column: u32,
-                         end: u32, end_row: u32, end_column: u32, mut answer: ParseAnswer) -> u32 {
-    if entry == 0 || start > end || end.to_u64() > source.len() { return 0 }
-    let range = TSRange {
-        start_point: TSPoint { row: start_row, column: start_column },
-        end_point: TSPoint { row: end_row, column: end_column },
-        start_byte: start, end_byte: end,
-    }
-    provide { std.Unsafe } {
-        provide { TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree } {
-            let payload = open_feed(ParseFeed {
-                text: 0, length: 0, fuel: std.u64.MAX, deadline: std.u64.MAX, admit: 0, context: 0,
-                refused: false,
-            })
-            defer TreeSitter.release(payload.raw())
-            let tree = parse_text(payload, entry, source, .Some(range)) catch {
-                refusal => {
-                    answer.detail = refusal.detail
-                    return refusal.status
-                },
-            }
-            let probe = Vec.new<u8>()
-            let depth = walk_tree_depth(tree, 0, mut probe)
-            if depth != 1 {
-                close_tree(move tree)
-                return if depth == 2 { PARSE_TOO_DEEP } else { PARSE_DEPTH_FAILED }
-            }
-            answer.tree = give_tree(move tree)
-            1
-        }
-    }
+// `.None` is a fragment past the nesting limit, which no recursive extractor may walk.
+priv fn parse_fragment(entry: u64, source: [u8], range: TSRange) -> Option<SyntaxTree>
+needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree } fails { ParseRefusal } {
+    let payload = open_feed(ParseFeed {
+        text: 0, length: 0, fuel: std.u64.MAX, deadline: std.u64.MAX, admit: 0, context: 0, refused: false,
+    })
+    defer TreeSitter.release(payload.raw())
+    let tree = parse_text(payload, entry, source, .Some(range))?
+    let probe = Vec.new<u8>()
+    let depth = walk_tree_depth(tree, 0, mut probe)
+    if depth == 1 { return .Some(move tree) }
+    close_tree(move tree)
+    if depth == 2 { return .None }
+    fail ParseRefusal { status: PARSE_DEPTH_FAILED }
 }

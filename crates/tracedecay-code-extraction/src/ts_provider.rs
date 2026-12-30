@@ -1,8 +1,6 @@
 //! Blood resolves extractor keys against the immutable C parser table that
 //! Bazel links for this crate's enabled feature set.
 
-use std::ffi::c_void;
-
 use tree_sitter::{Language, Tree};
 use tree_sitter_language::LanguageFn;
 
@@ -20,28 +18,8 @@ pub mod rust_grammar {
     pub const LANGUAGE: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_rust) };
 }
 
-#[cfg(feature = "lang-markdown")]
-pub(crate) mod markdown_grammar {
-    use tree_sitter_language::LanguageFn;
-
-    unsafe extern "C" {
-        fn tree_sitter_markdown_inline() -> *const ();
-    }
-
-    // SAFETY: The inline parser is built alongside the Markdown block parser.
-    pub const INLINE_LANGUAGE: LanguageFn =
-        unsafe { LanguageFn::from_raw(tree_sitter_markdown_inline) };
-}
-
 unsafe extern "C" {
-    static td_grammars: c_void;
-    static td_grammar_count: usize;
-    fn td_resolve_grammar(
-        key: *const u8,
-        key_len: usize,
-        grammars: *const c_void,
-        count: usize,
-    ) -> u64;
+    fn td_resolve_grammar(key: *const u8, key_len: usize) -> u64;
     fn blood_last_trap_code() -> i32;
     fn td_parser_grammar(
         language: *const u8,
@@ -91,15 +69,9 @@ pub fn try_language(key: &str) -> Result<Language, String> {
 }
 
 pub(crate) fn try_grammar(key: &str) -> Result<LanguageFn, String> {
-    // SAFETY: The linker supplies a static array of GrammarEntry records and
-    // its matching count. Blood borrows the key only during this lookup.
+    // SAFETY: Blood borrows the key only during this lookup.
     let (entry, trap) = unsafe {
-        let entry = td_resolve_grammar(
-            key.as_ptr(),
-            key.len(),
-            &raw const td_grammars,
-            td_grammar_count,
-        );
+        let entry = td_resolve_grammar(key.as_ptr(), key.len());
         (entry, blood_last_trap_code())
     };
     if trap != 0 {

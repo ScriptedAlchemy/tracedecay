@@ -7,7 +7,7 @@ priv struct PythonBindingNode {
 }
 
 priv fn python_binding_names(s: ItemSink, source: [u8], root: TSNode, pattern: bool,
-                             mut names: Set<str>) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                             mut names: Set<str>) -> bool needs { SyntaxWalkTree } {
     let pending = Vec.new<PythonBindingNode>()
     pending.push(PythonBindingNode { node: root, pattern })
     while !pending.is_empty() {
@@ -43,7 +43,7 @@ priv fn python_binding_names(s: ItemSink, source: [u8], root: TSNode, pattern: b
             }
         }
         if cpp_named_count(node) == 0 { continue }
-        ItemOutput.reset(s.cursor, move node)
+        SyntaxWalkTree.reset(s.cursor, move node)
         if !SyntaxWalkTree.first_child(s.cursor) { return false }
         loop {
             let child = SyntaxWalkTree.current_node(s.cursor)
@@ -66,7 +66,7 @@ priv fn python_bound(scopes: Vec<Set<str>>, name: str) -> bool {
 
 priv fn python_call(s: ItemSink, source: [u8], root: TSNode, callee: TSNode, imports: Set<str>,
                     scopes: Vec<Set<str>>, owner_class: str, instance: bool, mut init: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if callee.id == 0 { return true }
     let site = callee
     if instance && recovery_kind(callee, "attribute") && !cpp_damaged(callee) &&
@@ -91,7 +91,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 priv enum PythonCallStep { Visit(TSNode, bool), Body(TSNode, TSNode), Leave }
 
 priv fn python_calls(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>,
-                     owner_class: str, module: bool) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                     owner_class: str, module: bool) -> bool needs { SyntaxWalkTree } {
     if root.id == 0 { return true }
     let init = module
     let scopes = Vec.new<Set<str>>()

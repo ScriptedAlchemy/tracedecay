@@ -1,0 +1,119 @@
+namespace engine
+
+// A symbol that starts at `start` and is also shown there.
+priv fn sample_symbol_row(name: view str, qualified: view str, kind: u32, start: u64, end: u64) -> FileSymbol {
+    FileSymbol {
+        declaration: 0, node: start.to_u32(), name, qualified, kind, group: 0, repeat: 0, parent: .None,
+        start, end, shown: ModuleSpan { start, end }, relations: relation_mask(fact_kind(kind)),
+        flags: symbol_flags(0, kind, qualified, ""), arity: .None, variadic: false,
+    }
+}
+
+// Declare a named span of `source`. The name is the last part of `qualified`.
+priv fn declare(mut f: FileFacts, source: [u8], id: str, qualified: str, kind: u32, start: u64, end: u64) -> u32 {
+    let split = std.text.rfind(qualified, "::") catch { std.NotFound { .. } => std.u64.MAX, }
+    let name: view str = if split == std.u64.MAX { qualified } else { qualified[split + 2..] }
+    let from = source_place(source, start)
+    let to = source_place(source, end)
+    let ordinal = f.declarations.len().to_u32()
+    f.declarations.push(DeclarationFact {
+        id: fact_text(mut f.text, id), name: fact_text(mut f.text, name), qualified: fact_text(mut f.text, qualified),
+        signature: FactText { at: 0, len: 0 }, kind, parent: ITEM_ABSENT, line: from.row, column: from.column,
+        end: to.row, end_column: to.column, visibility: IT_PRIVATE, async_fn: 0, signed: 0, attrs: from.row,
+    })
+    f.order.push(ordinal)
+    ordinal
+}
+
+priv fn source_place(source: [u8], offset: u64) -> TSPoint {
+    let row = 0u32
+    let start = 0u64
+    for i in 0..offset {
+        if source[i] == '\n' {
+            row += 1
+            start = i + 1
+        }
+    }
+    TSPoint { row, column: (offset - start).to_u32() }
+}
+
+// Each symbol as "qualified start..end parent repeat", in source order.
+priv fn planned(facts: FileFacts, source: [u8]) -> Vec<str> {
+    let words = std.text.from_utf8_slice(facts.text) ?? ""
+    let lines = Vec.new<u32>()
+    line_starts(source.len(), mut lines, { at => source[at] })
+    let nodes = file_nodes(words, facts.declarations)
+    let rows = Vec.new<str>()
+    let symbols = declared_symbols(words, facts, nodes, 0, source, lines) catch { refusal => return [refusal_word(refusal)] }
+    for symbol in symbols {
+        let parent = if symbol.parent is .Some(row) { "$row" } else { "-" }
+        rows.push("${symbol.qualified} ${symbol.start}..${symbol.end} $parent ${symbol.repeat}")
+    }
+    rows
+}
+
+test "equal spans use lexical order and share the first parent" {
+    let source = Vec.filled(20, 97u8)
+    let f = file_facts()
+    for name in ["b", "a", "a"] { declare(mut f, source, name, name, IT_CLASS, 10, 20) }
+    assert planned(f, source) == ["a 10..20 - 0", "a 10..20 0 1", "b 10..20 0 0"]
+}
+
+test "crossing spans, nested duplicates and separate occurrences" {
+    let source = Vec.filled(35, 97u8)
+    let f = file_facts()
+    declare(mut f, source, "1", "c", IT_CLASS, 10, 25)
+    declare(mut f, source, "2", "a", IT_CLASS, 5, 15)
+    declare(mut f, source, "3", "c", IT_CLASS, 5, 30)
+    declare(mut f, source, "4", "a", IT_CLASS, 15, 35)
+    declare(mut f, source, "5", "a", IT_CLASS, 20, 25)
+    declare(mut f, source, "6", "b", IT_CLASS, 22, 24)
+    assert planned(f, source) == ["c 5..30 - 0", "a 5..15 0 0", "c 10..25 0 1", "a 15..35 - 1", "a 20..25 3 2",
+                                  "b 22..24 4 0"]
+}
+
+test "repeats count one qualified name and kind" {
+    let source = Vec.filled(9, 97u8)
+    let f = file_facts()
+    declare(mut f, source, "1", "a", IT_CLASS, 0, 2)
+    declare(mut f, source, "2", "a", IT_FUNCTION, 2, 4)
+    declare(mut f, source, "3", "b", IT_CLASS, 4, 6)
+    declare(mut f, source, "4", "a", IT_CLASS, 6, 8)
+    assert planned(f, source) == ["a 0..2 - 0", "a 2..4 - 0", "b 4..6 - 0", "a 6..8 - 1"]
+}
+
+test "symbol spans honor attributes, exclude structure and clamp" {
+    let source = std.bytes.of_str("0123\n6789a")
+    let f = file_facts()
+    let kept = declare(mut f, source, "kept", "a", IT_CLASS, 7, 10).to_u64()
+    f.declarations[kept].attrs = 0
+    f.declarations[kept].end_column = 99
+    declare(mut f, source, "use", "b", IT_USE, 0, 1)
+    declare(mut f, source, "empty", "c", IT_CLASS, 3, 3)
+    assert planned(f, source) == ["a 0..10 - 0"]
+}
+
+test "a span inside a character is refused" {
+    let source = std.bytes.of_str("é")
+    let f = file_facts()
+    declare(mut f, source, "id", "a", IT_CLASS, 0, 1)
+    assert planned(f, source) == ["file_graph_not_canonical"]
+}
+
+test "an ID stands for a symbol only when one symbol has it" {
+    let source = Vec.filled(9, 97u8)
+    let f = file_facts()
+    // The second "same" is no symbol, and "twice" names two of them.
+    for id in ["twice", "same", "twice", "one"] { declare(mut f, source, id, id, IT_CLASS, f.order.len(), f.order.len() + 1) }
+    declare(mut f, source, "same", "same", IT_USE, 5, 6)
+    let ids = [fact_text(mut f.text, "same"), fact_text(mut f.text, "twice"), fact_text(mut f.text, "absent"),
+               fact_text(mut f.text, "zzz")]
+    let words = std.text.from_utf8_slice(f.text) ?? ""
+    let nodes = file_nodes(words, f.declarations)
+    let symbols = declared_symbols(words, f, nodes, 0, source, [0]) catch { _ => { assert false; return } }
+    bind_nodes(mut nodes, symbols)
+    let named: [Option<u32>; 5] = [.None, .Some(1), .None, .Some(3), .Some(1)]
+    for ordinal in 0..5 { assert declared_symbol(nodes, ordinal.to_u32()) == named[ordinal] }
+    let external: [Option<u32>; 4] = [.Some(1), .None, .None, .None]
+    for i in 0..4 { assert node_symbol(nodes, words, f.declarations, ITEM_ABSENT, ids[i]) == external[i] }
+}

@@ -76,6 +76,32 @@ napi_status td_node_typed_array(napi_env, const void *, size_t, bool, napi_value
 napi_value td_node_error(napi_env env, const char *code, const char *message);
 void td_node_discard_promise(napi_env env, napi_deferred deferred);
 
+#define TD_GENERIC "GenericFailure"
+#define TD_INVALID "InvalidArg"
+
+// A null code means success. A pending JavaScript exception takes precedence
+// over the recorded failure when it reaches the caller.
+typedef struct {
+  const char *code;
+  char reason[160];
+} TdFailure;
+
+// Each check returns false after it has recorded a failure.
+bool td_fail(TdFailure *failure, const char *code, const char *format, ...);
+bool td_node_ok(napi_status status, TdFailure *failure, const char *reason);
+// Read on the thread that made the call, before any other Blood call.
+bool td_blood_ok(TdFailure *failure);
+napi_value td_throw(napi_env env, const TdFailure *failure);
+
+const char *td_type_name(napi_env env, napi_value value);
+bool td_mismatch(napi_env env, const char *name, napi_valuetype expected, bool optional, napi_value value,
+                 TdFailure *failure);
+// An optional property that is undefined or null leaves a null handle.
+bool td_property(napi_env env, napi_value object, const char *name, napi_valuetype expected, bool optional,
+                 napi_value *value, TdFailure *failure);
+bool td_array_length(napi_env env, napi_value array, uint32_t *length, TdFailure *failure);
+bool td_element(napi_env env, napi_value array, uint32_t index, napi_value *value, TdFailure *failure);
+
 // Consumes request on every path. Only run executes on a worker. On the
 // owner thread convert returns 1 to resolve, 2 to reject, or 0 on failure.
 // Release follows conversion or runs alone if setup or execution failed.

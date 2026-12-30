@@ -13,6 +13,7 @@ pub struct AnswerValues {
     element: u64
     open: u64
     close: u64
+    words: u64
 }
 
 extern service AnswerApi {
@@ -24,6 +25,7 @@ extern service AnswerApi {
     @indirect priv fn element(call: u64, env: u64, list: u64, index: u64, value: u64) -> i32;
     @indirect priv fn open(call: u64, env: u64, mut scope: u64) -> i32;
     @indirect priv fn close(call: u64, env: u64, scope: u64) -> i32;
+    @indirect priv fn words(call: u64, env: u64, data: [u32], wide: bool, mut out: u64) -> i32;
 }
 
 // Handles of these rows are freed together, so a long list does not keep one
@@ -80,6 +82,7 @@ priv fn cell_value(api: AnswerValues, env: u64, keys: ShapeKeys, tape: Tape, cel
         },
         4 => AnswerApi.number(api.number, env, body.to_u32(), mut out),
         5 => AnswerApi.flag(api.flag, env, body != 0, mut out),
+        6 => AnswerApi.words(api.words, env, tape.words[body], true, mut out),
         _ => -1,
     }
 }
@@ -132,14 +135,12 @@ priv fn publish_tape(move tape: Tape) -> u64 {
     }
 }
 
-// Without a handle, `vacant` names the answer of a generation that indexed no
-// file. The result is a napi_status, or -1 for a handle that is not live.
+// The result is a napi_status, or -1 for a handle that is not live.
 @export("td_answer_value")
-pub fn answer_value(api: AnswerValues, env: u64, handle: u64, vacant: u32, mut out: u64) -> i32 {
-    if env == 0 { return -1 }
+pub fn answer_value(api: AnswerValues, env: u64, handle: u64, mut out: u64) -> i32 {
+    if env == 0 || handle == 0 { return -1 }
     provide { std.Unsafe } {
         provide { AnswerApi } {
-            if handle == 0 { return tape_value(api, env, vacant_tape(vacant), mut out) }
             let value = 0u64
             let status = std.hot.try_with_box<Tape, i32>(handle, {
                 tape => tape_value(api, env, tape, mut value)

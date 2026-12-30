@@ -7,48 +7,47 @@ priv const IT_FILE_ROOT: u32 = 117
 // An absent ordinal, or the ID column of a construct that begins its line.
 priv const ITEM_ABSENT: u32 = 4294967295
 
-// Reported to the host, which names each fault in its typed error.
-priv const FAULT_HOST: u32 = 1
-priv const FAULT_SITE: u32 = 2
-priv const FAULT_TYPESCRIPT: u32 = 3
-priv const FAULT_RUST: u32 = 4
-priv const FAULT_GO: u32 = 5
-priv const FAULT_GO_TYPE_LIMIT: u32 = 6
-priv const FAULT_GO_TYPE_OWNER: u32 = 7
-priv const FAULT_GO_SIGNATURE: u32 = 8
-priv const FAULT_GO_METHOD_OWNER: u32 = 9
-priv const FAULT_GO_MANIFEST: u32 = 10
-priv const FAULT_OWNER_INDEX: u32 = 11
-priv const FAULT_END_LINE: u32 = 12
-priv const FAULT_REFERENCE_OFFSET: u32 = 13
-priv const FAULT_DECLARATION_SPAN: u32 = 14
-priv const FAULT_METRICS: u32 = 15
-priv const FAULT_CALL_OWNER: u32 = 16
-priv const FAULT_MODULE: u32 = 17
-priv const FAULT_MODULE_SCOPE: u32 = 18
-priv const FAULT_USE_TARGET: u32 = 19
-priv const FAULT_ARITY_OWNER: u32 = 20
-priv const FAULT_ARITY: u32 = 21
-priv const FAULT_SCOPE_OWNER: u32 = 22
-priv const FAULT_ANNOTATION_OWNER: u32 = 23
-priv const FAULT_ATTRIBUTE_OWNER: u32 = 24
-priv const FAULT_ATTRIBUTE_TARGET: u32 = 25
-priv const FAULT_FILE_SCOPE: u32 = 26
-priv const FAULT_REFERENCE_FLAGS: u32 = 27
-priv const FAULT_REFERENCE_OWNER: u32 = 28
-priv const FAULT_REFERENCE_LINE: u32 = 30
-priv const FAULT_LINE_OVERFLOW: u32 = 31
-priv const FAULT_GLOB: u32 = 32
-priv const FAULT_KIND: u32 = 33
-priv const FAULT_DECLARATION_FLAGS: u32 = 34
-priv const FAULT_VISIBILITY: u32 = 36
-priv const FAULT_PARAMETER_OWNER: u32 = 37
-priv const FAULT_FILE_PARENT: u32 = 38
-priv const FAULT_UNCLOSED_SCOPE: u32 = 39
-priv const FAULT_DECLARATION_INDEX: u32 = 40
-priv const FAULT_MACRO_BODY: u32 = 41
-priv const FAULT_TEXT: u32 = 42
-priv const FAULT_CALLEE: u32 = 43
+// A document that breaks one of these rules has no rows, only the rule's name
+// as its last error. An empty fault is none.
+priv const FAULT_SITE: str = "foreign or missing site"
+priv const FAULT_TYPESCRIPT: str = "foreign TypeScript event"
+priv const FAULT_RUST: str = "foreign Rust event"
+priv const FAULT_GO: str = "foreign Go event"
+priv const FAULT_GO_TYPE_LIMIT: str = "Go type expansion exceeds the traversal budget"
+priv const FAULT_GO_TYPE_OWNER: str = "missing Go type owner"
+priv const FAULT_GO_SIGNATURE: str = "Go signature event"
+priv const FAULT_GO_METHOD_OWNER: str = "Go method owner"
+priv const FAULT_GO_MANIFEST: str = "Go manifest event"
+priv const FAULT_OWNER_INDEX: str = "TypeScript owner index"
+priv const FAULT_END_LINE: str = "end line without module"
+priv const FAULT_REFERENCE_OFFSET: str = "reference line outside declaration"
+priv const FAULT_DECLARATION_SPAN: str = "missing declaration span"
+priv const FAULT_METRICS: str = "metrics slice"
+priv const FAULT_CALL_OWNER: str = "missing TypeScript call owner"
+priv const FAULT_MODULE: str = "missing module declaration"
+priv const FAULT_MODULE_SCOPE: str = "module outside its enclosing scope"
+priv const FAULT_USE_TARGET: str = "use target"
+priv const FAULT_ARITY_OWNER: str = "arity without a declaration"
+priv const FAULT_ARITY: str = "callable arity"
+priv const FAULT_SCOPE_OWNER: str = "scope without a declaration"
+priv const FAULT_ANNOTATION_OWNER: str = "annotation without a declaration"
+priv const FAULT_ATTRIBUTE_OWNER: str = "attribute without a declaration"
+priv const FAULT_ATTRIBUTE_TARGET: str = "attribute target"
+priv const FAULT_FILE_SCOPE: str = "cannot close the file scope"
+priv const FAULT_REFERENCE_FLAGS: str = "reference flags"
+priv const FAULT_REFERENCE_OWNER: str = "reference without an owner"
+priv const FAULT_REFERENCE_LINE: str = "missing reference line"
+priv const FAULT_LINE_OVERFLOW: str = "reference line overflow"
+priv const FAULT_GLOB: str = "conflicting glob scopes"
+priv const FAULT_KIND: str = "declaration kind"
+priv const FAULT_DECLARATION_FLAGS: str = "declaration flags"
+priv const FAULT_VISIBILITY: str = "conflicting visibility flags"
+priv const FAULT_PARAMETER_OWNER: str = "parameter without a declaration"
+priv const FAULT_FILE_PARENT: str = "missing file parent"
+priv const FAULT_UNCLOSED_SCOPE: str = "unclosed scope"
+priv const FAULT_DECLARATION_INDEX: str = "TypeScript declaration index"
+priv const FAULT_TEXT: str = "non-UTF-8 text"
+priv const FAULT_CALLEE: str = "callee span"
 
 // `outer` is how much of the graph's prefix belongs to the scopes around this
 // one. The rest, after the separator, is this scope's name.
@@ -65,9 +64,9 @@ priv struct ItemModule {
 
 priv struct ItemGraph {
     facts: FileFacts
-    properties: u64
     dialect: u32
-    // The document's tree, then the macro bodies parsed and not yet discarded.
+    // The document's tree, then the Rust macro bodies parsed from it. The graph
+    // owns the bodies until they are discarded or the walk ends.
     tree: u64
     embedded: Set<u64>
     path: str
@@ -79,7 +78,7 @@ priv struct ItemGraph {
     // The declaration that later events describe. Zero means none yet.
     latest: u32
     module: Option<ItemModule>
-    fault: u32
+    fault: str
 }
 
 @derive(Copy)
@@ -120,23 +119,12 @@ priv struct ItemEndpoint {
     column: u32
 }
 
-extern service ItemHost {
-    @indirect priv fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32;
-    @indirect priv fn properties(callback: u64, codepoint: u32) -> u32;
-    @indirect priv fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64;
-    @indirect priv fn publish(callback: u64, context: u64, text: [u8], declarations: [DeclarationFact], order: [u32],
-                              edges: [EdgeFact], references: [ReferenceFact], imports: [ItemImportFact],
-                              arities: [ArityFact], methods: [FileMethod], tokens: [u32], types: [TypeFact],
-                              errors: [ErrorFact]) -> u32;
-    priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";
-}
-
 priv fn item_graph(path: str, dialect: u32, tree: u64) -> ItemGraph {
     let scopes = Vec.new<ItemScope>()
     scopes.push(ItemScope { owner: 0, outer: 0 })
     let prefix = Vec.new<u8>()
     item_append(mut prefix, path)
-    ItemGraph { facts: file_facts(), properties: 0, dialect, tree, embedded: Set.new<u64>(), path: path.clone(), scopes, prefix, latest: 0, module: .None, fault: 0 }
+    ItemGraph { facts: file_facts(), dialect, tree, embedded: Set.new<u64>(), path: path.clone(), scopes, prefix, latest: 0, module: .None, fault: "" }
 }
 
 // Tree-sitter dereferences both pointers of a node, so its tree must be alive.
@@ -147,13 +135,13 @@ priv fn item_owns(g: ItemGraph, node: TSNode) -> bool {
 // The first fault is final. A TypeScript declaration returns its ordinal so a
 // deferred reference can name its owner.
 priv fn item_accept(mut g: ItemGraph, e: ItemEvent, source: [u8], text: [u8], signature: str, extra: str,
-                    suffix: str, tokens: [u32]) -> u32 needs { ItemHost, SyntaxWalkTree } {
-    if g.fault != 0 { return 0 }
+                    suffix: str, tokens: [u32]) -> u32 needs { SyntaxWalkTree } {
+    if !g.fault.is_empty() { return 0 }
     let name = std.text.from_utf8_slice(text) catch {
         std.Malformed { .. } => { g.fault = FAULT_TEXT; return 0 },
     }
     g.fault = item_event(mut g, e, source, name, signature, extra, suffix, tokens)
-    if g.fault != 0 { return 0 }
+    if !g.fault.is_empty() { return 0 }
     if (g.dialect == 47 || g.dialect == 48) && item_declares(e.kind) {
         if g.latest == 0 { g.fault = FAULT_DECLARATION_INDEX }
         return g.latest
@@ -264,7 +252,7 @@ priv fn item_flag(value: bool) -> u32 { if value { 1 } else { 0 } }
 // Tree-sitter already counted newlines through the end of the root. Only
 // scan uncovered trivia, and exclude a final line terminator like str::lines.
 priv fn item_file(mut g: ItemGraph, root: TSNode, source: [u8], path: str) -> bool
-needs { SyntaxWalkTree, ItemHost } {
+needs { SyntaxWalkTree } {
     if root.id == 0 || root.tree == 0 { return false }
     let covered = cpp_end(root)
     if covered > source.len() { return false }
@@ -283,19 +271,19 @@ needs { SyntaxWalkTree, ItemHost } {
     true
 }
 
-priv fn item_add(mut g: ItemGraph, node: ItemNode, name: str, qualified: Vec<u8>, signature: str) -> Option<u32> {
-    if g.facts.declarations.len() >= ITEM_ABSENT.to_u64() { return .None }
+// A source has under 2^32 bytes, so its declarations always fit an ordinal.
+priv fn item_add(mut g: ItemGraph, node: ItemNode, name: str, qualified: Vec<u8>, signature: str) -> u32 {
     let ordinal = g.facts.declarations.len().to_u32()
     item_record_node(mut g.facts, g.path, node, name, qualified, signature)
     if node.kind == IT_MODULE {
         g.module = .Some(ItemModule { owner: ordinal, column: node.column, path: qualified.clone() })
     }
-    .Some(ordinal)
+    ordinal
 }
 
 // A recovered brace can open a module after its parent has closed. The
 // declaration's own path stays right even across intervening items.
-priv fn item_open_module(mut g: ItemGraph, e: ItemEvent, name: str) -> u32 needs { SyntaxWalkTree } {
+priv fn item_open_module(mut g: ItemGraph, e: ItemEvent, name: str) -> str needs { SyntaxWalkTree } {
     let start = item_start(e.site)
     let .Some(module) = g.module else { return FAULT_MODULE }
     let decl = g.facts.declarations[module.owner.to_u64()]
@@ -307,7 +295,7 @@ priv fn item_open_module(mut g: ItemGraph, e: ItemEvent, name: str) -> u32 needs
        path[outer] != ':' || path[outer + 1] != ':' { return FAULT_MODULE_SCOPE }
     g.scopes.push(ItemScope { owner, outer })
     g.prefix = path
-    0
+    ""
 }
 
 test "an ID carries its column only after other source on the line" {

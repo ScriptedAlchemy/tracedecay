@@ -8,7 +8,7 @@ priv enum ItemSpelling {
 
 priv fn item_refer(mut g: ItemGraph, source: [u8], kind: u32, line: u32, column: u32,
                    arguments: Option<u32>, glob: u32, spelling: ItemSpelling, from: ItemEndpoint,
-                   from_name: str, name: str) -> u32 needs { ItemHost } {
+                   from_name: str, name: str) -> str {
     let external = fact_endpoint(mut g.facts, g.path, from, from_name)
     let key = match spelling {
         .Callee(first, last) => {
@@ -16,18 +16,18 @@ priv fn item_refer(mut g: ItemGraph, source: [u8], kind: u32, line: u32, column:
             let b = last.to_u64()
             if a > b || b > source.len() || (a < source.len() && grammar_tail(source[a])) ||
                (b < source.len() && grammar_tail(source[b])) { return FAULT_CALLEE }
-            fact_call(mut g.facts.text, source[a..b], g.properties)
+            fact_call(mut g.facts.text, source[a..b])
         },
-        _ => if kind == IT_CALL { fact_call(mut g.facts.text, name, g.properties) }
+        _ => if kind == IT_CALL { fact_call(mut g.facts.text, name) }
              else { fact_text(mut g.facts.text, name) },
     }
     g.facts.references.push(ReferenceFact { external, name: key, owner: from.ordinal, kind, line, column,
                                            glob, counted: item_flag(arguments.is_some()), arguments: arguments ?? 0 })
-    0
+    ""
 }
 
-priv fn item_reference(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str) -> u32
-needs { ItemHost, SyntaxWalkTree } {
+priv fn item_reference(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str) -> str
+needs { SyntaxWalkTree } {
     let globs = IT_BLOCK_GLOB | IT_MODULE_GLOB
     let allowed = IT_RAW | IT_PARENT | IT_ZERO_COLUMNS | IT_OWNER_LINE | globs
     if (e.flags | allowed) != allowed { return FAULT_REFERENCE_FLAGS }
@@ -57,36 +57,35 @@ needs { ItemHost, SyntaxWalkTree } {
         .Callee(cpp_start(e.span).to_u32(), cpp_end(e.span).to_u32())
     } else { .Given }
     if kind == IT_RECEIVES && e.count == 2 {
-        let fault = item_edge(mut g, kind, owner, line, item_identity(source, IT_STRUCT, e.span), name)
-        if fault != 0 { return fault }
+        item_edge(mut g, kind, owner, line, item_identity(source, IT_STRUCT, e.span), name)
     }
     item_refer(mut g, source, kind, line, column, arguments, glob, spelling, item_known(owner), "", name)
 }
 
 // A use from the innermost scope: another file, a build stage in this file, or
 // an external name recorded as its own node.
-priv fn item_use(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str, signature: str) -> u32
-needs { ItemHost, SyntaxWalkTree } {
+priv fn item_use(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str, signature: str) -> str
+needs { SyntaxWalkTree } {
     let stage = e.kind == IT_STAGE_USE
     if stage != (e.count == 2) { return FAULT_USE_TARGET }
     let from = item_parent(g)
     let line = item_start(e.site).row
-    if stage { return item_edge(mut g, IT_USES, from, line, item_identity(source, IT_MODULE, e.span), name) }
-    if e.kind == IT_FILE_USE {
-        let file = ItemEndpoint { ordinal: ITEM_ABSENT, kind: IT_FILE_ROOT, line: 0, column: ITEM_ABSENT }
-        return item_edge(mut g, IT_USES, from, line, file, name)
-    }
-    let node = item_node(source, e.site, IT_USE)
-    node.signed = true
-    let qualified = item_qualify(g, name)
-    let .Some(usage) = item_add(mut g, node, name, qualified, signature) else { return FAULT_HOST }
-    item_edge(mut g, IT_USES, from, line, item_known(usage), "")
+    let target = if stage { item_identity(source, IT_MODULE, e.span) }
+        else if e.kind == IT_FILE_USE { ItemEndpoint { ordinal: ITEM_ABSENT, kind: IT_FILE_ROOT, line: 0, column: ITEM_ABSENT } }
+        else {
+            let node = item_node(source, e.site, IT_USE)
+            node.signed = true
+            let qualified = item_qualify(g, name)
+            item_known(item_add(mut g, node, name, qualified, signature))
+        }
+    item_edge(mut g, IT_USES, from, line, target, name)
+    ""
 }
 
 // Every use of an annotation is a node. It annotates the latest declaration,
 // a target named by its identity, or nothing when the syntax is loose.
 priv fn item_annotation(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str, signature: str,
-                        suffix: str) -> u32 needs { ItemHost, SyntaxWalkTree } {
+                        suffix: str) -> str needs { SyntaxWalkTree } {
     let kind = e.kind
     let decorator = kind == IT_DECORATOR || kind == IT_LOOSE_DECORATOR
     let target: Option<ItemEndpoint> = .None
@@ -105,16 +104,15 @@ priv fn item_annotation(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str,
     if kind != IT_ATTRIBUTE { node.visibility = IT_PRIVATE }
     if kind == IT_RS_ANNOTATION { node.attrs = e.detail }
     let qualified = item_qualify(g, "@$name")
-    let .Some(usage) = item_add(mut g, node, name, qualified, signature) else { return FAULT_HOST }
+    let usage = item_add(mut g, node, name, qualified, signature)
     if kind == IT_ANNOTATION || kind == IT_LOOSE_ATTRIBUTE || kind == IT_RS_ANNOTATION {
         let fault = item_refer(mut g, source, IT_ANNOTATES, node.line, node.column, .None, 0, .Given, item_known(usage), "", name)
-        if fault != 0 { return fault }
+        if !fault.is_empty() { return fault }
     }
-    if target is .Some(to) {
-        let fault = item_edge(mut g, IT_ANNOTATES, usage, node.line, to, suffix)
-        if fault != 0 { return fault }
+    if target is .Some(to) { item_edge(mut g, IT_ANNOTATES, usage, node.line, to, suffix) }
+    if kind == IT_ATTRIBUTE {
+        let parent = item_parent(g)
+        item_edge(mut g, IT_CONTAINS, parent, node.line, item_known(usage), "")
     }
-    if kind != IT_ATTRIBUTE { return 0 }
-    let parent = item_parent(g)
-    item_edge(mut g, IT_CONTAINS, parent, node.line, item_known(usage), "")
+    ""
 }

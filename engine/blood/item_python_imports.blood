@@ -1,13 +1,13 @@
 namespace engine
 
 priv fn python_use_pair(s: ItemSink, node: TSNode, name: str, signature: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     item_emit(s, node, IT_USE, IT_PRIVATE | IT_SIGNATURE, name, signature, "") &&
         item_emit(s, node, IT_USES, 0, name, "", "")
 }
 
 priv fn python_use(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let signature = item_trim(cpp_text(source, node))
     let from = recovery_kind(node, "import_from_statement")
     let module = ""
@@ -45,7 +45,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn python_bindings(s: ItemSink, source: [u8], node: TSNode, from: bool,
                         module_scope: bool, mut imports: Set<str>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let module = ""
     if from {
         let path = cpp_field(node, "module_name")
@@ -90,11 +90,11 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn python_imports(s: ItemSink, source: [u8], node: TSNode, mut imports: Set<str>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if node.id == 0 { return true }
     let local_end: u64 = 0
     let root = node
-    ItemOutput.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, move root)
     loop {
         let site = SyntaxWalkTree.current_node(s.cursor)
         let named = site

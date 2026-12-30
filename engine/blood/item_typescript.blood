@@ -21,7 +21,7 @@ priv fn ts_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
     ts_clean(cpp_text(source, node))
 }
 
-priv fn ts_has(s: ItemSink, node: TSNode, kind: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_has(s: ItemSink, node: TSNode, kind: str) -> bool needs { SyntaxWalkTree } {
     item_find_child(s, node, [kind.clone()]).id != 0
 }
 
@@ -29,53 +29,53 @@ priv fn ts_has(s: ItemSink, node: TSNode, kind: str) -> bool needs { SyntaxWalkT
 // to the file root and cannot identify a TypeScript call owner.
 priv fn ts_decl(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,
                 signature: str, doc: str, measured: Option<TSNode>, mut ctx: TsState) -> u32
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if node.id == 0 { return 0 }
     if ctx.depth == 0 && (kind == IT_FUNCTION || kind == IT_ARROW_FUNCTION) {
         let _ = ctx.values.insert(name.clone())
     }
     if flags & IT_END_BODY != 0 && measured is .Some(body) {
-        return ItemOutput.send(kind, flags, 0, [node, body], name, signature, doc, "", [])
+        return item_send(s, kind, flags, 0, [node, body], name, signature, doc, "", [])
     }
     if flags & IT_ANNOTATED != 0 {
-        return ItemOutput.send(kind, flags, 0, [node, item_after_annotations(s, node)],
+        return item_send(s, kind, flags, 0, [node, item_after_annotations(s, node)],
                                name, signature, doc, "", [])
     }
-    ItemOutput.send(kind, flags, 0, [node], name, signature, doc, "", [])
+    item_send(s, kind, flags, 0, [node], name, signature, doc, "", [])
 }
 
-priv fn ts_open(s: ItemSink, node: TSNode, owner: u32, mut ctx: TsState) -> bool needs { ItemOutput } {
-    if owner == 0 || ItemOutput.send(IT_OPEN, 0, owner, [node], "", "", "", "", []) != 1 {
+priv fn ts_open(s: ItemSink, node: TSNode, owner: u32, mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
+    if owner == 0 || item_send(s, IT_OPEN, 0, owner, [node], "", "", "", "", []) != 1 {
         return false
     }
     ctx.depth += 1
     true
 }
 
-priv fn ts_close(s: ItemSink, node: TSNode, mut ctx: TsState) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_close(s: ItemSink, node: TSNode, mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
     if ctx.depth == 0 || !item_close(s, node) { return false }
     ctx.depth -= 1
     true
 }
 
 priv fn ts_ref(s: ItemSink, site: TSNode, owner: u32, kind: u32, name: str, signature: str) -> bool
-needs { ItemOutput } {
-    owner != 0 && ItemOutput.send(kind, 0, owner, [site], name, signature, "", "", []) == 1
+needs { SyntaxWalkTree } {
+    owner != 0 && item_send(s, kind, 0, owner, [site], name, signature, "", "", []) == 1
 }
 
 priv fn ts_proof(s: ItemSink, site: TSNode, owner: u32, kind: u32, name: str, extra: str, flag: bool) -> bool
-needs { ItemOutput } {
+needs { SyntaxWalkTree } {
     let flags: u32 = if flag { 1 } else { 0 }
-    owner != 0 && ItemOutput.send(kind, flags, owner, [site], name, extra, "", "", []) == 1
+    owner != 0 && item_send(s, kind, flags, owner, [site], name, extra, "", "", []) == 1
 }
 
-priv fn ts_literal_error(s: ItemSink, node: TSNode, message: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_literal_error(s: ItemSink, node: TSNode, message: str) -> bool needs { SyntaxWalkTree } {
     item_emit(s, node, IT_TS_LITERAL_ERROR, 0, message, "", "")
 }
 
 priv fn ts_binding(s: ItemSink, site: TSNode, module: str, imported: Option<str>, local: Option<str>,
                    public: bool, glob: bool, space: u32, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let kind = if glob { IT_IMPORT_GLOB } else if space == IT_IMPORT_SIDE_EFFECT {
         IT_IMPORT_SIDE_EFFECT
     } else { IT_IMPORT_NAMED }
@@ -120,7 +120,7 @@ priv fn ts_assignment_name(source: [u8], assignment: TSNode) -> Option<str> need
     .None
 }
 
-priv fn ts_unowned(s: ItemSink, source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_unowned(s: ItemSink, source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     match kind {
         "expression_statement" => {
@@ -136,7 +136,7 @@ priv fn ts_unowned(s: ItemSink, source: [u8], node: TSNode) -> bool needs { Synt
 }
 
 priv fn ts_namespace(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let site = cpp_field(node, "name")
     let name = ts_name(source, site)
     if recovery_kind(site, "nested_identifier") {
@@ -175,7 +175,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_export(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let exported = ctx.exported
     ctx.exported = true
     if !ts_reexport(s, source, node, mut ctx) { return false }
@@ -197,7 +197,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_visit(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "export_statement" => ts_export(s, source, node, mut ctx),
         "lexical_declaration" | "variable_declaration" => ts_lexical(s, source, node, 0, mut ctx),

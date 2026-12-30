@@ -18,7 +18,7 @@ priv fn java_signature(text: [u8]) -> str {
 }
 
 priv fn java_import(s: ItemSink, source: [u8], node: TSNode, root: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let signature = item_trim(cpp_text(source, node))
     let path = if signature.starts_with("import ") { item_trim(signature[7..signature.len()]) }
                else { signature.clone() }
@@ -61,7 +61,7 @@ priv fn java_abstract(modifiers: [u8]) -> bool {
 }
 
 priv fn java_annotations(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..header.len() {
         if !recovery_kind(header[i], "modifiers") { continue }
         let modifiers = item_children(s, header[i])
@@ -90,7 +90,7 @@ priv fn java_push_children(mut pending: Vec<TSNode>, children: Vec<TSNode>) {
 }
 
 priv fn java_bases(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..header.len() {
         if !recovery_kind(header[i], "superclass") { continue }
         let children = item_children(s, header[i])
@@ -124,7 +124,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn java_generics(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..header.len() {
         if !recovery_kind(header[i], "type_parameters") { continue }
         let params = item_children(s, header[i])
@@ -141,7 +141,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn java_type_ref(s: ItemSink, source: [u8], site: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = cpp_text(source, site)
     match name {
         "void" | "int" | "long" | "short" | "byte" | "char" | "float" | "double" | "boolean" |
@@ -152,7 +152,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn java_type_refs(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let pending = Vec.with_capacity<TSNode>(header.len())
     java_push_children(mut pending, header)
     while !pending.is_empty() {
@@ -172,7 +172,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     true
 }
 
-priv fn java_arity(s: ItemSink, node: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn java_arity(s: ItemSink, node: TSNode) -> bool needs { SyntaxWalkTree } {
     let params = cpp_field(node, "parameters")
     if params.id == 0 { return true }
     let children = item_children(s, params)
@@ -203,7 +203,7 @@ priv fn java_invocation(source: [u8], site: TSNode) -> str needs { SyntaxWalkTre
 }
 
 priv fn java_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let calls = Vec.new<TSNode>()
     let boundaries = ["method_declaration", "constructor_declaration", "class_declaration"]
     let ok = item_walk(s, node, boundaries, { site, kind =>
@@ -229,7 +229,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             continue
         }
         let count: u32 = 0
-        ItemOutput.reset(s.cursor, move args)
+        SyntaxWalkTree.reset(s.cursor, move args)
         if SyntaxWalkTree.first_child(s.cursor) {
             loop {
                 let named = SyntaxWalkTree.current_node(s.cursor)
@@ -246,7 +246,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn java_declaration(s: ItemSink, source: [u8], node: TSNode, kind: u32, scope: JavaScope) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let modifiers = cpp_text(source, item_find_child(s, node, ["modifiers"]))
     let flags = IT_ANNOTATED | IT_SIGNATURE | java_visibility(modifiers)
     let text = source[cpp_start(node)..cpp_end(node)]
@@ -292,7 +292,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn java_visit(s: ItemSink, source: [u8], node: TSNode, scope: JavaScope, root: bool,
-                   mut pending: Vec<JavaStep>) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                   mut pending: Vec<JavaStep>) -> bool needs { SyntaxWalkTree } {
     let tag = complexity_child_kind(node)
     let inner = scope
     let parent = match tag {
@@ -338,7 +338,7 @@ priv fn java_visit(s: ItemSink, source: [u8], node: TSNode, scope: JavaScope, ro
 }
 
 priv fn item_java(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let pending = Vec.new<JavaStep>()
     if !java_visit(s, source, node, .File, true, mut pending) { return false }
     while !pending.is_empty() {

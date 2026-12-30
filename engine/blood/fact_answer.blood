@@ -52,7 +52,7 @@ priv fn write_files(view: SealedView, mut rows: FactRows, ordinals: [u64])
 needs { RecordCalls, std.Unsafe } fails { Stop } {
     let files = lend_files(view.records, ordinals)?
     for i in 0..ordinals.len() {
-        let path = text_cell(mut rows.tape, files[i].path)
+        let path = lent_cell(mut rows.tape, files[i].path)
         rows.paths[ordinals[i]] = path
         file_cells(mut rows.files, mut rows.tape, path, files[i])?
     }
@@ -63,7 +63,7 @@ needs { RecordCalls, std.Unsafe } fails { Stop } {
     let files = lend_files(view.records, ordinals)?
     let reason = word_cell(mut rows.tape, "its facts did not fit the 8 MiB transfer budget")
     for file in files {
-        let path = text_cell(mut rows.tape, file.path)
+        let path = lent_cell(mut rows.tape, file.path)
         put_record(mut rows.not_read, SHAPE_NOT_READ, [path, reason])
     }
 }
@@ -80,7 +80,7 @@ needs { RecordCalls, std.Unsafe } fails { Stop } {
         let anchor = view.anchors[id]
         if anchor.file_slot == 0 { fail .Refused }
         let marked = has_bit(view.tests, id)
-        let cell = text_cell(mut rows.tape, symbols[i].occurrence)
+        let cell = lent_cell(mut rows.tape, symbols[i].occurrence)
         rows.ids[id] = cell
         let signature = optional_text(mut rows.tape, symbols[i].signature)
         // Roots of a limited generation only exclude negative evidence. They
@@ -112,7 +112,7 @@ needs { RecordCalls, std.Unsafe } fails { Stop } {
     let references = lend_references(view.records, ordinals)?
     for i in 0..ordinals.len() {
         let row = references[i]
-        let name = text_cell(mut rows.tape, row.name)
+        let name = lent_cell(mut rows.tape, row.name)
         reference_cells(mut rows.unresolved, rows.ids[view.slots[ordinals[i]] - 1], name,
             kind_cell(rows.words, row.kind), row.start, row.end)
     }
@@ -122,7 +122,7 @@ needs { RecordCalls, std.Unsafe } fails { Stop } {
 priv fn write_imports(mut rows: FactRows, ordinals: [u64]) needs { std.Unsafe } {
     for ordinal in ordinals {
         let row = rows.pending[ordinal]
-        let specifier = text_cell(mut rows.tape, row.specifier)
+        let specifier = lent_cell(mut rows.tape, row.specifier)
         let target_path = optional_text(mut rows.tape, row.target_path)
         let target = optional_text(mut rows.tape, row.target)
         let name = optional_text(mut rows.tape, row.name)

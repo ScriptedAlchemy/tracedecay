@@ -5,8 +5,7 @@ use std::ptr;
 
 use crate::capture::Roster;
 use crate::selector::GenerationIndex;
-use crate::{Control, blood, native_error, production_error};
-use napi::Result;
+use crate::{Control, Result, blood, native_error, production_error};
 use std::sync::Arc;
 use tracedecay_code_index::production::{CodeIndexBuildPlanV1, CodeIndexPublishedGenerationV1};
 use tracedecay_process_resources::resident_memory::{
@@ -76,7 +75,7 @@ struct Provider<'a> {
     memory: &'a Arc<ProcessResidentMemoryV1>,
     control: &'a Control,
     extracted: Option<CodeIndexPublishedGenerationV1>,
-    error: Option<napi::Error>,
+    error: Option<crate::Error>,
 }
 
 impl Provider<'_> {

@@ -1,20 +1,17 @@
 namespace engine
 
-priv fn md_definition(s: MdSink, source: [u8], node: TSNode, mut doc: MdDocument) -> bool
-needs { SyntaxWalkTree, MarkdownOutput } {
+priv fn md_definition(source: [u8], node: TSNode, mut doc: MdDocument) needs { SyntaxWalkTree } {
     let label = item_child(node, "link_label")
-    if label.id == 0 { return true }
+    if label.id == 0 { return }
     let destination = item_child(node, "link_destination")
-    if destination.id == 0 { return true }
-    let .Some(key) = md_title_label(s, cpp_text(source, label), true) else { return false }
+    if destination.id == 0 { return }
+    let key = md_title_label(cpp_text(source, label), true)
     if !key.is_empty() {
         doc.definitions.insert(move key, md_destination(cpp_text(source, destination)))
     }
-    true
 }
 
-priv fn md_collect_link(s: MdSink, source: [u8], node: TSNode, kind: str, mut doc: MdDocument) -> bool
-needs { SyntaxWalkTree, MarkdownOutput } {
+priv fn md_collect_link(source: [u8], node: TSNode, kind: str, mut doc: MdDocument) needs { SyntaxWalkTree } {
     let owner = md_owner(doc)
     let site = node
     let line = SyntaxWalkTree.node_start_point(move site).row
@@ -22,9 +19,9 @@ needs { SyntaxWalkTree, MarkdownOutput } {
         let destination = item_child(node, "link_destination")
         if destination.id != 0 {
             doc.events.push(.Direct(MdLink { owner, line, text: cpp_text(source, destination) }))
-            return true
+            return
         }
-        if kind == "inline_link" { return true }
+        if kind == "inline_link" { return }
     }
 
     let bracketed = kind == "full_reference_link" || kind == "image"
@@ -33,26 +30,44 @@ needs { SyntaxWalkTree, MarkdownOutput } {
         bracketed = false
         label = item_child(node, "link_text")
     }
-    if label.id == 0 { return true }
-    let .Some(key) = md_title_label(s, cpp_text(source, label), bracketed) else { return false }
+    if label.id == 0 { return }
+    let key = md_title_label(cpp_text(source, label), bracketed)
     if !key.is_empty() {
         doc.pending_refs.push(MdLink { owner, line, text: move key })
     }
-    true
 }
 
-priv fn md_inline(s: MdSink, source: [u8], node: TSNode, mut doc: MdDocument) -> bool
-needs { SyntaxWalkTree, MarkdownOutput } {
-    let cursor = MarkdownOutput.parse(s.inline_parse, s.context, [node])
-    if cursor == 0 { return false }
-    if cursor == 1 { return true }
+// Reads the links of one block. A block whose inline text cannot be parsed has none.
+priv fn md_inline(source: [u8], node: TSNode, mut g: ItemGraph, mut doc: MdDocument) -> bool
+needs { std.Unsafe, HostTree } {
+    let range = TSRange {
+        start_point: item_start(node), end_point: item_end(node),
+        start_byte: cpp_start(node).to_u32(), end_byte: cpp_end(node).to_u32(),
+    }
+    let parsed = parse_fragment(GrammarTable.markdown_inline().raw(), source, range) catch {
+        refusal => {
+            item_error(mut g.facts, refusal_text("markdown inline", refusal))
+            return true
+        },
+    }
+    let tree = match move parsed {
+        .Some(inline) => inline,
+        .None => return true,
+    }
+    defer close_tree(move tree)
+    let walk = open_walk(tree)
+    defer close_walk(move walk)
+    md_links(source, walk.cursor, mut doc)
+}
+
+priv fn md_links(source: [u8], cursor: u64, mut doc: MdDocument) -> bool needs { SyntaxWalkTree } {
     loop {
         let part = SyntaxWalkTree.current_node(cursor)
         if part.id == 0 { return false }
         let kind = complexity_child_kind(part)
         match kind {
             "inline_link" | "image" | "full_reference_link" | "collapsed_reference_link" | "shortcut_link" => {
-                if !md_collect_link(s, source, part, kind, mut doc) { return false }
+                md_collect_link(source, part, kind, mut doc)
             },
             _ => {},
         }

@@ -4,7 +4,7 @@ priv const JSON_PAIR_SIGNATURE_BYTES: u64 = 16 * 1024
 priv const PACKAGE_EXPORTS_BYTES: u64 = 256 * 1024
 
 priv fn config_pair(s: ItemSink, source: [u8], pair: TSNode, name: str, whole_limit: u64) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let start = cpp_start(pair)
     let stop = cpp_end(pair)
     let end = stop
@@ -17,7 +17,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn json_pair(s: ItemSink, source: [u8], pair: TSNode, package: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let key = cpp_field(pair, "key")
     if key.id == 0 { return true }
     let start = cpp_start(key)
@@ -33,7 +33,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_json(s: ItemSink, source: [u8], node: TSNode, package: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !recovery_kind(node, "object") || !SyntaxWalkTree.first_child(s.cursor) { return true }
     loop {
         let child = SyntaxWalkTree.current_node(s.cursor)
@@ -63,13 +63,13 @@ priv fn toml_key(cursor: u64) -> Option<TSNode> needs { SyntaxWalkTree } {
 }
 
 priv fn toml_pair(s: ItemSink, source: [u8], pair: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let .Some(key) = toml_key(s.cursor) else { return true }
     config_pair(s, source, pair, cpp_text(source, key), 0)
 }
 
 priv fn item_toml(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if recovery_kind(node, "pair") { return toml_pair(s, source, node) }
     if !recovery_kind(node, "table") && !recovery_kind(node, "table_array_element") { return true }
     let .Some(key) = toml_key(s.cursor) else { return true }

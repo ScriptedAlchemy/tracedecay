@@ -44,7 +44,6 @@ pub fn request(sources: &[(&str, &str, &str, &str)]) -> CodeIndexBuildRequestV1 
             .collect(),
         omitted_sources: Vec::new(),
     };
-    snapshot.validate().expect("fixture snapshot is canonical");
     CodeIndexBuildRequestV1 {
         resident_memory: Arc::new(ProcessResidentMemoryV1::new(NonZeroU64::MAX)),
         snapshot,

@@ -1,13 +1,6 @@
 namespace engine
 
-priv const MD_DIALECT: u32 = 49
-
-@derive(Copy)
-priv struct MdSink {
-    context: u64
-    inline_parse: u64
-    lower: u64
-}
+priv const DIALECT_MARKDOWN: u32 = 49
 
 priv struct MdHeading {
     site: TSNode
@@ -36,48 +29,20 @@ priv struct MdDocument {
     pending_refs: Vec<MdLink>
 }
 
-priv service MarkdownOutput {
-    priv fn parse(callback: u64, context: u64, site: [TSNode]) -> u64;
-    priv fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64;
-}
-
-// The host frees the previous inline tree at each parse, so the scratch cursor
-// must move to the new root before anything reads it.
-priv layer MarkdownOutput.Inline(scratch: u64): MarkdownOutput needs { ItemHost } {
-    fn parse(callback: u64, context: u64, site: [TSNode]) -> u64 {
-        if site.len() != 1 { return 0 }
-        let result = [site[0]]
-        match ItemHost.parse(callback, context, site, mut result) {
-            1 => {
-                let root = result[0]
-                ItemHost.reset(scratch, move root)
-                scratch
-            },
-            2 => 1,
-            _ => 0,
-        }
-    }
-
-    fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64 {
-        ItemHost.lower(callback, context, label, mut out)
-    }
-}
-
 priv fn md_owner(doc: MdDocument) -> u64 {
     if doc.stack.is_empty() { 0 } else { doc.stack[doc.stack.len() - 1] }
 }
 
-priv fn md_emit_link(mut g: ItemGraph, link: MdLink, raw: str) -> bool needs { ItemHost } {
+priv fn md_emit_link(mut g: ItemGraph, link: MdLink, raw: str) {
     let path = md_target(raw)
-    if path.is_empty() { return true }
+    if path.is_empty() { return }
     let file = ItemEndpoint { ordinal: ITEM_ABSENT, kind: IT_FILE_ROOT, line: 0, column: ITEM_ABSENT }
-    item_edge(mut g, IT_USES, link.owner.to_u32(), link.line, file, path) == 0
+    item_edge(mut g, IT_USES, link.owner.to_u32(), link.line, file, path)
 }
 
 // Headings are the only nodes after the file, so a heading's one-based index
 // is also its ordinal.
-priv fn md_emit_heading(mut g: ItemGraph, source: [u8], h: MdHeading, index: u64) -> bool
-needs { ItemHost, SyntaxWalkTree } {
+priv fn md_emit_heading(mut g: ItemGraph, source: [u8], h: MdHeading) -> bool needs { SyntaxWalkTree } {
     let node = item_node(source, h.site, IT_MODULE)
     if h.last < node.line { return false }
     node.end = h.last
@@ -85,53 +50,26 @@ needs { ItemHost, SyntaxWalkTree } {
     node.signed = true
     let qualified = Vec.with_capacity<u8>(h.qualified.len())
     item_append(mut qualified, h.qualified)
-    let .Some(ordinal) = item_add(mut g, node, h.title, qualified, h.signature) else { return false }
-    ordinal.to_u64() == index &&
-        item_edge(mut g, IT_CONTAINS, h.parent.to_u32(), node.line, item_known(ordinal), "") == 0
-}
-
-priv fn md_publish(mut g: ItemGraph, source: [u8], doc: MdDocument) -> bool
-needs { ItemHost, SyntaxWalkTree } {
-    for i in 0..doc.events.len() {
-        match doc.events[i] {
-            .Heading(index) => {
-                if index == 0 || index > doc.headings.len() { return false }
-                if !md_emit_heading(mut g, source, doc.headings[index - 1], index) { return false }
-            },
-            .Direct(link) => {
-                if !md_emit_link(mut g, link, link.text) { return false }
-            },
-        }
-    }
-    for i in 0..doc.pending_refs.len() {
-        let link = doc.pending_refs[i]
-        if doc.definitions.lookup_str(link.text) is .Some(raw) {
-            if !md_emit_link(mut g, link, raw) { return false }
-        }
-    }
+    let ordinal = item_add(mut g, node, h.title, qualified, h.signature)
+    item_edge(mut g, IT_CONTAINS, h.parent.to_u32(), node.line, item_known(ordinal), "")
     true
 }
 
-@export("td_markdown")
-pub fn markdown(document: u64, scratch: u64, source: [u8], path: [u8], context: u64,
-                parse: u64, emit: u64, lower: u64, canonical_edges: bool) -> u32 {
-    if document == 0 || scratch == 0 || document == scratch || context == 0 ||
-       parse == 0 || emit == 0 || lower == 0 { return 0 }
-    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
-    let s = MdSink { context, inline_parse: parse, lower }
+// Links resolve last, because a definition may follow its uses.
+priv fn md_document(mut g: ItemGraph, cursor: u64, source: [u8]) -> bool
+needs { std.Unsafe, HostTree } {
     let doc = MdDocument { headings: Vec.new<MdHeading>(), stack: Vec.new<u64>(),
                            events: Vec.new<MdEvent>(), definitions: Map.new<str, str>(),
                            pending_refs: Vec.new<MdLink>() }
-    provide { std.Unsafe } {
-        provide { SyntaxWalkTree, ItemHost } {
-            let root = SyntaxWalkTree.current_node(document)
-            if root.id == 0 || root.tree == 0 || cpp_end(root) > source.len() { return 0 }
-            provide { MarkdownOutput.Inline(scratch) } {
-                if !md_walk(s, document, source, file, mut doc) { return 0 }
-            }
-            let g = item_graph(file, MD_DIALECT, root.tree)
-            if !md_spans(source, mut doc) || !item_file(mut g, root, source, file) { return 0 }
-            if md_publish(mut g, source, doc) && publish_facts(mut g.facts, canonical_edges, emit, context) { 1 } else { 0 }
+    if !md_walk(cursor, source, mut g, mut doc) || !md_spans(source, mut doc) { return false }
+    for event in doc.events {
+        match event {
+            .Heading(index) => if !md_emit_heading(mut g, source, doc.headings[index - 1]) { return false },
+            .Direct(link) => md_emit_link(mut g, link, link.text),
         }
     }
+    for link in doc.pending_refs {
+        if doc.definitions.get_view_str(link.text) is .Some(raw) { md_emit_link(mut g, link, raw) }
+    }
+    true
 }

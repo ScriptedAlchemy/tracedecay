@@ -6,7 +6,7 @@ priv fn proto_ident(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWal
 }
 
 priv fn proto_import_name(s: ItemSink, source: [u8], node: TSNode) -> str
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let literal = item_find_child(s, node, ["strLit"])
     if literal.id == 0 { return "<unknown>" }
     let text = cpp_text(source, literal)
@@ -20,7 +20,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn proto_enum(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["enumName"]), "ident")) else { return false }
     if !item_emit(s, node, IT_ENUM, IT_SIGNATURE | IT_SCOPE, name, "enum $name", "") {
         return false
@@ -46,7 +46,7 @@ priv struct ProtoMessage {
 
 priv fn proto_open_message(s: ItemSink, source: [u8], node: TSNode,
                            mut messages: Vec<ProtoMessage>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["messageName"]), "ident")) else { return false }
     if !item_emit(s, node, IT_PROTO_MESSAGE, IT_SIGNATURE | IT_SCOPE,
                   name, "message $name", "") { return false }
@@ -56,7 +56,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn proto_messages(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let messages = Vec.new<ProtoMessage>()
     if !proto_open_message(s, source, node, mut messages) { return false }
     while !messages.is_empty() {
@@ -92,7 +92,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_proto(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "package" => {
             let full = item_find_child(s, node, ["fullIdent"])

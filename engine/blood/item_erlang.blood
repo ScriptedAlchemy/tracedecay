@@ -32,7 +32,7 @@ priv fn erlang_arity(clause: TSNode) -> u32 needs { SyntaxWalkTree } {
 }
 
 priv fn erlang_function(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let first = item_child(node, "function_clause")
     if first.id == 0 { return true }
     let atom = cpp_field(first, "name")
@@ -60,7 +60,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_erlang(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "fun_decl" => erlang_function(s, source, node),
         "module_attribute" => {

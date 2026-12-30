@@ -4,12 +4,10 @@
 //! consumes live in `tracedecay::types` instead, so edits to them do not
 //! invalidate every crate that depends on this one.
 
-use std::borrow::Cow;
-use std::cmp::Reverse;
-use std::collections::HashSet;
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::canonical_text::encode_tagged_lowercase_hex;
 
 /// Declares a graph vocabulary enum and its persistence spelling in one place.
 ///
@@ -236,33 +234,6 @@ pub enum UnmodeledImportShapeV1 {
     InlineModuleGlob,
 }
 
-/// Longest call spelling an extraction row retains.
-pub const MAX_CALL_NAME_BYTES: usize = 1024;
-
-/// Stands for a call receiver or callee whose spelling is too long to retain.
-/// No declaration has this name, so a shortened call cannot bind by accident.
-pub const ELIDED_CALL_TEXT: &str = "…";
-
-/// Bound one call spelling. A long receiver chain keeps its member and the
-/// separator before it, because a bare member could bind to an unrelated
-/// local function. Any other long callee keeps no part of its text.
-pub fn bounded_call_name(name: &str) -> Cow<'_, str> {
-    if name.len() <= MAX_CALL_NAME_BYTES {
-        return Cow::Borrowed(name);
-    }
-    let receiver = name.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
-    let member = &name[receiver.len()..];
-    let separator = ["::", "->", "."]
-        .into_iter()
-        .find(|separator| receiver.trim_end().ends_with(*separator));
-    match separator {
-        Some(separator) if !member.is_empty() && member.len() <= MAX_CALL_NAME_BYTES / 2 => {
-            Cow::Owned(format!("{ELIDED_CALL_TEXT}{separator}{member}"))
-        }
-        _ => Cow::Borrowed(ELIDED_CALL_TEXT),
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractionResult {
     pub nodes: Vec<Node>,
@@ -272,87 +243,6 @@ pub struct ExtractionResult {
     pub duration_ms: u64,
 }
 
-impl ExtractionResult {
-    /// Strip nodes with empty names and remove any edges or unresolved refs
-    /// that reference their IDs. Tree-sitter can produce empty-name nodes
-    /// from complex declarators (especially C/C++); if we skip the node at
-    /// insert time but keep its edges, we get FK constraint violations.
-    pub fn sanitize(&mut self) {
-        let stripped = self
-            .nodes
-            .extract_if(.., |node| node.name.is_empty())
-            .collect::<Vec<_>>();
-        if stripped.is_empty() {
-            return;
-        }
-        let ids = stripped
-            .iter()
-            .map(|node| node.id.as_str())
-            .collect::<HashSet<_>>();
-        self.edges.retain(|edge| {
-            !ids.contains(edge.source.as_str()) && !ids.contains(edge.target.as_str())
-        });
-        self.unresolved_refs
-            .retain(|row| !ids.contains(row.from_node_id.as_str()));
-        self.errors.push(format!(
-            "stripped {} node(s) with empty names",
-            stripped.len()
-        ));
-    }
-
-    /// Deterministic canonical row order shared by full-document and
-    /// incremental extraction, so identical content serializes byte-identically
-    /// regardless of traversal path: file rows first, then source position with
-    /// enclosing (larger) spans before their children, with the content-hash id
-    /// as the final total-order tiebreaker.
-    ///
-    /// Every extractor finishes here, so this is also where call spellings are
-    /// bounded, before their order depends on them.
-    pub fn canonicalize_order(&mut self) {
-        for reference in &mut self.unresolved_refs {
-            if reference.reference_kind == EdgeKind::Calls
-                && reference.reference_name.len() > MAX_CALL_NAME_BYTES
-            {
-                reference.reference_name =
-                    bounded_call_name(&reference.reference_name).into_owned();
-            }
-        }
-        fn node_key(row: &Node) -> impl Ord + '_ {
-            (
-                Reverse(row.kind == NodeKind::File),
-                row.start_line,
-                row.start_column,
-                Reverse((row.end_line, row.end_column)),
-                row.kind.as_str(),
-                row.id.as_str(),
-            )
-        }
-        fn edge_key(row: &Edge) -> impl Ord + '_ {
-            (
-                row.line,
-                row.source.as_str(),
-                row.target.as_str(),
-                row.kind.as_str(),
-            )
-        }
-        fn reference_key(row: &UnresolvedRef) -> impl Ord + '_ {
-            (
-                row.line,
-                row.column,
-                row.from_node_id.as_str(),
-                row.reference_name.as_str(),
-                row.reference_kind.as_str(),
-            )
-        }
-        self.nodes
-            .sort_by(|left, right| node_key(left).cmp(&node_key(right)));
-        self.edges
-            .sort_by(|left, right| edge_key(left).cmp(&edge_key(right)));
-        self.unresolved_refs
-            .sort_by(|left, right| reference_key(left).cmp(&reference_key(right)));
-    }
-}
-
 /// Generates a deterministic node ID from file path, kind, name, and line number.
 ///
 /// The ID format is `"kind:32hexchars"` where the hex portion is the first 32
@@ -360,134 +250,9 @@ impl ExtractionResult {
 /// Extracted names may be empty for anonymous source constructs; file, kind,
 /// and line keep those identities deterministic and distinct.
 pub fn generate_node_id(file_path: &str, kind: &NodeKind, name: &str, line: u32) -> String {
-    hash_node_id(
-        kind,
-        &format!("{}:{}:{}:{}", file_path, kind.as_str(), name, line),
-    )
-}
-
-/// Generates the node ID for a construct that shares its line with preceding
-/// source text, so the start column also participates.
-///
-/// Extraction mints [`generate_node_id`] for constructs that begin their line
-/// (only blanks precede them) and this form otherwise. Two constructs of the
-/// same kind and name on one line. `impl A { fn run() {} } impl B { fn run()
-/// {} }`, therefore never share an ID, while indentation and one-construct
-/// lines leave the line-keyed ID unchanged.
-pub fn generate_node_id_at(
-    file_path: &str,
-    kind: &NodeKind,
-    name: &str,
-    line: u32,
-    column: u32,
-) -> String {
-    hash_node_id(
-        kind,
-        &format!(
-            "{}:{}:{}:{}:{}",
-            file_path,
-            kind.as_str(),
-            name,
-            line,
-            column
-        ),
-    )
-}
-
-fn hash_node_id(kind: &NodeKind, input: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    let hash = hasher.finalize();
-    let hex_str = crate::canonical_text::encode_lowercase_hex(&hash);
-    format!("{}:{}", kind.as_str(), &hex_str[..32])
-}
-
-#[cfg(test)]
-mod call_name_tests {
-    use super::{
-        EdgeKind, ExtractionResult, MAX_CALL_NAME_BYTES, UnresolvedRef, bounded_call_name,
-    };
-
-    #[test]
-    fn long_calls_keep_only_a_qualified_member() {
-        let long = "é".repeat(MAX_CALL_NAME_BYTES);
-        for (name, bounded) in [
-            (format!("{long}.run"), "….run"),
-            (format!("{long}?.run"), "….run"),
-            (format!("{long}\n  . run"), "….run"),
-            (format!("{long}->run"), "…->run"),
-            (format!("{long}::run"), "…::run"),
-            // Neither names a member, so nothing in the text may bind.
-            (long.clone(), "…"),
-            (format!("(() => {{ a.run('{long}') }})"), "…"),
-            (format!("a.{long}"), "…"),
-        ] {
-            assert_eq!(bounded_call_name(&name), bounded);
-        }
-        let longest = "a".repeat(MAX_CALL_NAME_BYTES);
-        assert_eq!(bounded_call_name(&longest), longest);
-    }
-
-    #[test]
-    fn canonical_rows_bound_calls_and_leave_other_references() {
-        let long = format!("{}.run", "x".repeat(MAX_CALL_NAME_BYTES));
-        let row = |reference_kind, reference_name: &str| UnresolvedRef {
-            from_node_id: "function:0".to_owned(),
-            reference_name: reference_name.to_owned(),
-            reference_kind,
-            line: 0,
-            column: 0,
-            file_path: "a.go".to_owned(),
-            unmodeled_import: None,
-            argument_count: None,
-        };
-        let mut result = ExtractionResult {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            unresolved_refs: vec![
-                row(EdgeKind::Calls, &long),
-                row(EdgeKind::Calls, "short"),
-                row(EdgeKind::Uses, &long),
-            ],
-            errors: Vec::new(),
-            duration_ms: 0,
-        };
-        result.canonicalize_order();
-        let once = result.unresolved_refs.clone();
-        assert_eq!(
-            once.iter()
-                .map(|row| (row.reference_kind, row.reference_name.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                (EdgeKind::Calls, "short"),
-                (EdgeKind::Uses, long.as_str()),
-                (EdgeKind::Calls, "….run"),
-            ]
-        );
-        result.canonicalize_order();
-        assert_eq!(result.unresolved_refs, once);
-    }
-}
-
-#[cfg(test)]
-mod same_line_node_id_tests {
-    use super::{NodeKind, generate_node_id, generate_node_id_at};
-
-    #[test]
-    fn column_keyed_ids_are_deterministic_and_distinct_from_line_keyed_ids() {
-        let line_keyed = generate_node_id("src/lib.rs", &NodeKind::Method, "run", 3);
-        let first = generate_node_id_at("src/lib.rs", &NodeKind::Method, "run", 3, 60);
-        let second = generate_node_id_at("src/lib.rs", &NodeKind::Method, "run", 3, 94);
-
-        assert_eq!(
-            first,
-            generate_node_id_at("src/lib.rs", &NodeKind::Method, "run", 3, 60)
-        );
-        assert_ne!(first, second, "same-line constructs must stay distinct");
-        assert_ne!(first, line_keyed);
-        assert_ne!(second, line_keyed);
-        assert!(first.starts_with("method:"), "unexpected id shape: {first}");
-    }
+    let kind = kind.as_str();
+    let hash = Sha256::digest(format!("{file_path}:{kind}:{name}:{line}"));
+    encode_tagged_lowercase_hex(&format!("{kind}:"), &hash[..16])
 }
 
 #[cfg(test)]

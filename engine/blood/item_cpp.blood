@@ -1,12 +1,12 @@
 namespace engine
 
 priv fn cpp_before(source: [u8], node: TSNode, body: TSNode) -> str
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     item_trim_bytes(source[cpp_start(node)..cpp_start(body)])
 }
 
 priv fn cpp_signature(s: ItemSink, source: [u8], node: TSNode) -> str
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let body = cpp_field(node, "body")
     if body.id == 0 { body = item_find_child(s, node, ["compound_statement"]) }
     if body.id == 0 { body = item_find_child(s, node, ["try_statement"]) }
@@ -32,7 +32,7 @@ priv struct CppWalk {
 }
 
 priv fn cpp_children(s: ItemSink, body: TSNode, members: bool, mut walk: CppWalk)
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let children = item_children(s, body)
     let count = children.len()
     while count > 0 {
@@ -49,7 +49,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cpp_members(s: ItemSink, node: TSNode, body: TSNode, move name: str, spec: TSNode,
-                    mut walk: CppWalk) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                    mut walk: CppWalk) -> bool needs { SyntaxWalkTree } {
     if !item_open(s, node) { return false }
     let previous = std.mem.replace(mut walk.owner, .Some(move name))
     walk.pending.push(.Close(node))
@@ -60,7 +60,7 @@ priv fn cpp_members(s: ItemSink, node: TSNode, body: TSNode, move name: str, spe
 }
 
 priv fn cpp_aggregate(s: ItemSink, source: [u8], spec: TSNode, alias: Option<str>, mut walk: CppWalk) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let kind = match complexity_child_kind(spec) {
         "class_specifier" => IT_CLASS,
         "struct_specifier" => IT_STRUCT,
@@ -88,7 +88,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cpp_typedef(s: ItemSink, source: [u8], node: TSNode, mut walk: CppWalk) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let spec = item_find_child(s, node, ["struct_specifier"])
     if spec.id == 0 { spec = item_find_child(s, node, ["union_specifier"]) }
     if spec.id == 0 { spec = item_find_child(s, node, ["enum_specifier"]) }
@@ -99,7 +99,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cpp_template(s: ItemSink, source: [u8], node: TSNode, mut walk: CppWalk) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let function = item_find_child(s, node, ["function_definition"])
     let record = item_find_child(s, node, ["class_specifier"])
     if record.id == 0 { record = item_find_child(s, node, ["struct_specifier"]) }
@@ -122,7 +122,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn cpp_visit(s: ItemSink, source: [u8], node: TSNode, entry_access: Option<u32>, mut walk: CppWalk) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let tag = complexity_child_kind(node)
     match tag {
         "preproc_if" | "preproc_ifdef" | "preproc_elif" | "preproc_elifdef" | "preproc_else" => {
@@ -210,7 +210,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_cpp(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let walk = CppWalk { pending: Vec.new<CppStep>(), owner: .None, access: IT_PRIVATE }
     if !cpp_visit(s, source, node, .None, mut walk) { return false }
     while !walk.pending.is_empty() {

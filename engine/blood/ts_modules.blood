@@ -7,26 +7,28 @@ priv struct TsModules {
     configs: Vec<TsConfig>
     directories: Map<str, u64>
     mappings: Vec<TsMapping>
+    // The bytes these tables hold, their longest text and the most stars in one.
+    bytes: u64
+    longest: u64
+    stars: u64
 }
 
 priv struct TsMapping { dir: str, source: str, output: str, ordinal: u64 }
 priv struct TsPackage { dir: str, entries: Vec<str>, exports: Vec<TsPattern> }
 priv struct TsPattern { pattern: str, targets: Vec<str> }
 priv struct TsConfig { parents: Vec<str>, aliases: Vec<TsPattern>, base: Option<str> }
-priv struct TsSetting { kind: u64, key: str, value: str }
 priv struct TsCompile { source: str, output: str }
 
-@repr(C) @derive(Copy)
-pub struct TsUnit { index: u64, kind: u64, path: u64, values: u64 }
-@repr(C) @derive(Copy)
-pub struct TsValue { kind: u64, key: u64, value: u64 }
+@derive(Copy)
+priv enum TsManifest { Package(u64), Config(u64) }
 
 priv const TS_EXTERNAL: u64 = std.u64.MAX
 priv const TS_UNRESOLVED: u64 = std.u64.MAX - 1
 
 priv fn ts_modules() -> TsModules {
     TsModules { sources: Map.new(), packages: Vec.new(), named: Map.new(), configs: Vec.new(),
-                directories: Map.new(), mappings: Vec.new() }
+                directories: Map.new(), mappings: Vec.new(),
+                bytes: std.mem.size_of<TsModules>(), longest: 0, stars: 0 }
 }
 
 priv fn ts_capture(pattern: str, value: str) -> Option<str> {
@@ -57,8 +59,12 @@ priv fn ts_mapping_path(dir: str, path: str) -> str {
 
 priv fn ts_add_mapping(mut modules: TsModules, dir: str, source: str, output: str) {
     let ordinal = modules.mappings.len()
-    modules.mappings.push(TsMapping { dir: dir.clone(), source: ts_mapping_path(dir, source),
-                                     output: ts_mapping_path(dir, output), ordinal })
+    let mapping = TsMapping { dir: dir.clone(), source: ts_mapping_path(dir, source),
+                              output: ts_mapping_path(dir, output), ordinal }
+    ts_measure(mut modules, dir)
+    ts_measure(mut modules, mapping.source)
+    ts_measure(mut modules, mapping.output)
+    modules.mappings.push(move mapping)
 }
 
 priv fn ts_resolve_path(modules: TsModules, path: str, specifier: str) -> u64 {
@@ -77,88 +83,91 @@ priv fn ts_resolve_path(modules: TsModules, path: str, specifier: str) -> u64 {
     if project { TS_UNRESOLVED } else { TS_EXTERNAL }
 }
 
-priv fn ts_register(mut modules: TsModules, file: TsUnit, text: [u8], mut at: u64, values: [TsValue]) -> bool {
-    let .Some(path) = file_word(text, mut at, file.path) else { return false }
-    if file.kind == 0 {
-        if values.len() != 0 || file.index >= TS_UNRESOLVED { return false }
-        modules.sources.insert(move path, file.index)
-        return true
-    }
-    if file.kind > 2 { return false }
-    let settings = Vec.with_capacity<TsSetting>(values.len())
-    let grouped = false
-    for row in values {
-        if row.kind == 0 {
-            if !grouped || row.key != at { return false }
-        } else {
-            if row.kind > 11 || (row.kind <= 4) != (file.kind == 1) { return false }
-            grouped = row.kind == 3 || row.kind == 7
-        }
-        let .Some(key) = file_word(text, mut at, row.key) else { return false }
-        let .Some(value) = file_word(text, mut at, row.value) else { return false }
-        settings.push(TsSetting { kind: row.kind, key: move key, value: move value })
-    }
-    let dir = module_parent(path)
-    if file.kind == 1 { ts_add_package(mut modules, dir, settings) }
-    else { ts_add_config(mut modules, dir, settings) }
-    true
+// Every text that the tables keep is measured here, so the size of a probe is
+// known before the first query. A row takes at most four slots of its vector,
+// and no row is wider than a mapping.
+priv fn ts_measure(mut modules: TsModules, text: str) {
+    modules.bytes = add_charge(modules.bytes, 4 * std.mem.size_of<TsMapping>() + text.len())
+    modules.longest = std.num.max(modules.longest, text.len())
+    let stars = 0u64
+    for byte in std.bytes.of_str(text) { if byte == '*' { stars += 1 } }
+    modules.stars = std.num.max(modules.stars, stars)
 }
 
-// Charge the tables before building them. A config may repeat its directory
-// and baseUrl in every alias, even when the input encodes them only once.
-priv fn ts_workspace_bytes(text: [u8], files: [TsUnit], values: [TsValue], words: [u8],
-                           facts: [BindingFact], queries: u64, admit: u64 -> bool) -> u64 {
-    let bytes = add_charge(std.mem.size_of<TsModules>(), binding_bytes(queries, 8))
-    let at = 0u64
-    let first = 0u64
-    let stars = 0u64
-    let longest = 0u64
-    // Map entries include the key, value and bucket / rehash storage.
-    let entry = std.mem.size_of<str>() + std.mem.size_of<Option<u64>>() + 64
-    for i in 0..files.len() {
-        if i % 64 == 0 && !admit(0) { return 0 }
-        let file = files[i]
-        if file.path < at || file.path > text.len() || file.values < first || file.values > values.len() { return 0 }
-        let path = file.path - at
-        longest = std.num.max(longest, path)
-        at = file.path
-        bytes = add_charge(bytes, entry)
-        if file.kind == 1 { bytes = add_charge(bytes, 4 * std.mem.size_of<TsPackage>()) }
-        if file.kind == 2 {
-            bytes = add_charge(bytes, 4 * (std.mem.size_of<TsConfig>() + std.mem.size_of<TsMapping>()))
+priv fn ts_add_source(mut modules: TsModules, move path: str, file: u64) {
+    ts_measure(mut modules, path)
+    modules.sources.insert(move path, file)
+}
+
+priv fn ts_add_manifest(mut modules: TsModules, dir: str, package: bool) -> TsManifest {
+    if package { .Package(ts_add_package(mut modules, dir)) } else { .Config(ts_add_config(mut modules, dir)) }
+}
+
+// Decoding one pair and filling its rows allocates less than this for each byte
+// of source, even when every string is empty. The rows left are then measured.
+priv const TS_PAIR_BYTES: u64 = 64
+
+priv fn ts_manifest_pair(mut modules: TsModules, manifest: TsManifest, dir: str, key: str, source: [u8],
+                         admit: u64 -> bool) -> bool {
+    if !admit(add_charge(modules.bytes, binding_bytes(source.len(), TS_PAIR_BYTES))) { return false }
+    manifest_value(source, key, { value =>
+        match manifest {
+            .Package(id) => ts_package_pair(mut modules, id, key, value),
+            .Config(id) => ts_config_pair(mut modules, id, dir, key, value),
         }
-        let base = path + 1
-        let aliases = 0u64
-        for j in first..file.values {
-            if j % 64 == 0 && !admit(0) { return 0 }
-            let row = values[j]
-            if row.key < at || row.value < row.key || row.value > text.len() { return 0 }
-            let length = row.value - row.key
-            if row.kind == 6 { base = add_charge(base, length + 1) }
-            if row.kind == 7 || (row.kind == 0 && file.kind == 2) { aliases += 1 }
-            if row.kind == 3 || row.kind == 7 {
-                bytes = add_charge(bytes, 4 * std.mem.size_of<TsPattern>())
-            }
-            if row.kind == 4 {
-                bytes = add_charge(bytes, 4 * std.mem.size_of<TsMapping>() + 3 * path)
-            }
-            if row.kind == 5 { bytes = add_charge(bytes, path + entry) }
-            if row.kind == 0 || row.kind == 3 || row.kind == 7 {
-                let count = 0u64
-                for k in row.key..row.value { if text[k] == '*' { count += 1 } }
-                stars = std.num.max(stars, count)
-            }
-            longest = std.num.max(longest, length)
-            at = row.value
-        }
-        bytes = add_charge(bytes, binding_bytes(aliases, base))
-        first = file.values
+    })
+    admit(modules.bytes)
+}
+
+// Tries the longest output first, then the first declared.
+priv fn ts_order_mappings(mut modules: TsModules) {
+    modules.mappings.sort_by { a, b =>
+        if a.output.len() != b.output.len() { b.output.len().cmp(a.output.len()) }
+        else { a.ordinal.cmp(b.ordinal) }
     }
-    if first != values.len() || at != text.len() { return 0 }
-    // Settings and nested vectors coexist during registration. Push grows
-    // a new vector to at least four slots, even for a single fallback.
-    bytes = add_charge(bytes, binding_bytes(at, 4))
-    bytes = add_charge(bytes, binding_bytes(values.len(), std.mem.size_of<TsSetting>() + 4 * std.mem.size_of<str>()))
+}
+
+// Imports and module receivers carry their specifier in the third word.
+priv fn ts_names_module(row: BindingFact) -> bool { row.tag == 2 || row.tag == 6 }
+
+// A header row holds a manifest path and tells packages from configurations.
+// Each following row holds the name and source of one pair.
+priv fn ts_module_tables(manifest_words: [u8], manifests: [BindingFact], words: [u8], facts: [BindingFact],
+                         admit: u64 -> bool) -> Option<TsModules> {
+    let modules = ts_modules()
+    let at = 0u64
+    for i in 0..facts.len() {
+        if i % 64 == 0 && !(admit(0) && admit(modules.bytes)) { return .None }
+        if facts[i].tag == 0 {
+            let .Some(path) = file_word(words, mut at, facts[i].a) else { return .None }
+            ts_add_source(mut modules, move path, facts[i].x)
+        }
+        at = facts[i].d
+    }
+    at = 0
+    let dir = ""
+    let manifest: Option<TsManifest> = .None
+    for row in manifests {
+        if !admit(0) { return .None }
+        let .Some(name) = file_word(manifest_words, mut at, row.a) else { return .None }
+        if row.tag == 0 {
+            dir = module_parent(name)
+            ts_measure(mut modules, dir)
+            manifest = .Some(ts_add_manifest(mut modules, dir, row.x != 0))
+        } else {
+            let .Some(open) = manifest else { return .None }
+            if row.b < at || row.b > manifest_words.len() { return .None }
+            if !ts_manifest_pair(mut modules, open, dir, name, manifest_words[at..row.b], admit) { return .None }
+        }
+        at = row.d
+    }
+    ts_order_mappings(mut modules)
+    .Some(move modules)
+}
+
+// The most that the queries of `facts` can hold beside the tables.
+priv fn ts_query_bytes(modules: TsModules, words: [u8], facts: [BindingFact], queries: u64, admit: u64 -> bool) -> u64 {
+    let entry = std.mem.size_of<str>() + std.mem.size_of<Option<u64>>() + 64
     let query = 0u64
     let path = 0u64
     let memo = 0u64
@@ -183,36 +192,21 @@ priv fn ts_workspace_bytes(text: [u8], files: [TsUnit], values: [TsValue], words
         word = row.d
     }
     if count != queries || word != words.len() { return 0 }
-    // Only the current file's specifiers are remembered.
-    bytes = add_charge(bytes, widest)
     // Only one probe is live. Its join can split every other byte into
     // a separate path component, with doubled capacity during growth.
-    let probe = add_charge(binding_bytes(stars + 1, query), binding_bytes(3, longest))
-    add_charge(bytes, binding_bytes(probe, std.mem.size_of<str>() + 4))
+    let probe = add_charge(binding_bytes(modules.stars + 1, query), binding_bytes(3, modules.longest))
+    let probe_bytes = binding_bytes(probe, std.mem.size_of<str>() + 4)
+    // Only the current file's specifiers are remembered.
+    add_charge(add_charge(modules.bytes, binding_bytes(queries, 8)), add_charge(widest, probe_bytes))
 }
-
-// Imports and module receivers carry their specifier in the third word.
-priv fn ts_names_module(row: BindingFact) -> bool { row.tag == 2 || row.tag == 6 }
 
 // Answers follow the module rows in fact order. A file often names a module
 // more than once, so each file remembers the specifiers it resolved.
-priv fn ts_module_batch(text: [u8], files: [TsUnit], values: [TsValue], words: [u8], facts: [BindingFact],
+priv fn ts_module_batch(manifest_words: [u8], manifests: [BindingFact], words: [u8], facts: [BindingFact],
                         mut answers: [u64], admit: u64 -> bool) -> u32 {
-    let bytes = ts_workspace_bytes(text, files, values, words, facts, answers.len(), admit)
+    let .Some(modules) = ts_module_tables(manifest_words, manifests, words, facts, admit) else { return 0 }
+    let bytes = ts_query_bytes(modules, words, facts, answers.len(), admit)
     if bytes == 0 || bytes == std.u64.MAX || !admit(bytes) { return 0 }
-    let at = 0u64
-    let first = 0u64
-    let modules = ts_modules()
-    for i in 0..files.len() {
-        if i % 64 == 0 && !admit(0) { return 0 }
-        let file = files[i]
-        if !ts_register(mut modules, file, text, mut at, values[first..file.values]) { return 0 }
-        first = file.values
-    }
-    modules.mappings.sort_by { a, b =>
-        if a.output.len() != b.output.len() { b.output.len().cmp(a.output.len()) }
-        else { a.ordinal.cmp(b.ordinal) }
-    }
     let path = ""
     let resolved = Map.new<str, u64>()
     let query = 0u64

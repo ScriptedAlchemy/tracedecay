@@ -10,17 +10,17 @@ priv struct DockerStages {
     targets: Map<str, u64>
 }
 
-priv fn docker_stages() -> DockerStages needs { SyntaxWalkTree, ItemOutput } {
+priv fn docker_stages() -> DockerStages needs { SyntaxWalkTree } {
     DockerStages { declarations: Vec.new(), targets: Map.new() }
 }
 
 priv fn docker_finish(s: ItemSink, root: TSNode, stages: DockerStages) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     stages.declarations.is_empty() || item_close(s, root)
 }
 
 priv fn docker_from(s: ItemSink, source: [u8], node: TSNode, mut stages: DockerStages) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !docker_finish(s, node, stages) { return false }
     let index = stages.declarations.len()
     let alias = cpp_field(node, "as")
@@ -35,14 +35,14 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn docker_copy(s: ItemSink, source: [u8], node: TSNode, stages: DockerStages) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for child in item_children(s, node) {
         if !recovery_kind(child, "param") { continue }
         let param = cpp_text(source, child)
         if !param.starts_with("--from=") { continue }
         let name = param[7..param.len()]
         if stages.targets.lookup_str(name) is .Some(index) {
-            if ItemOutput.send(IT_STAGE_USE, 0, 0,
+            if item_send(s, IT_STAGE_USE, 0, 0,
                                [node, stages.declarations[index].site],
                                stages.declarations[index].name, "", "", "", []) != 1 { return false }
         } else if !item_emit(s, node, IT_EXTERNAL_USE, 0, name.clone(),
@@ -52,7 +52,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn docker_pairs(s: ItemSink, source: [u8], node: TSNode, pair: str, field: str,
-                     kind: u32, prefix: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                     kind: u32, prefix: str) -> bool needs { SyntaxWalkTree } {
     for child in item_children(s, node) {
         if !recovery_kind(child, pair) { continue }
         let name = cpp_field(child, field)
@@ -66,7 +66,7 @@ priv fn docker_pairs(s: ItemSink, source: [u8], node: TSNode, pair: str, field: 
 }
 
 priv fn item_dockerfile(s: ItemSink, source: [u8], node: TSNode, mut stages: DockerStages) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if node.id == 0 { return false }
     let kind = complexity_child_kind(node)
     match kind {

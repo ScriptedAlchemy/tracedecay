@@ -1,13 +1,13 @@
 namespace engine
 
-priv fn haskell_import_name(text: str, properties: u64) -> str needs { ItemOutput } {
+priv fn haskell_import_name(text: str) -> str {
     let start = token_trim_start(text, 0, text.len())
     let first = true
     while start < text.len() {
         let end = start
         while end < text.len() && token_space_width(text, end, text.len()) == 0 { end += 1 }
         let word = text[start..end]
-        if !first && item_uppercase(word, properties) { return word.clone() }
+        if !first && item_uppercase(word) { return word.clone() }
         first = false
         start = token_trim_start(text, end, text.len())
     }
@@ -23,8 +23,8 @@ priv fn haskell_instance_name(signature: str) -> str {
     "$first $second"
 }
 
-priv fn haskell_name(source: [u8], node: TSNode, function: bool, properties: u64) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } {
+priv fn haskell_name(source: [u8], node: TSNode, function: bool) -> Option<str>
+needs { SyntaxWalkTree } {
     if function {
         let ident = cpp_field(node, "name")
         if ident.id != 0 { return .Some(cpp_text(source, ident)) }
@@ -35,7 +35,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             "variable" | "operator" | "prefix_id" if function => return .Some(cpp_text(source, child)),
             "constructor" | "type" | "name" if !function => {
                 let name = cpp_text(source, child)
-                if item_uppercase(name, properties) { return .Some(name) }
+                if item_uppercase(name) { return .Some(name) }
             },
             _ => {},
         }
@@ -43,8 +43,8 @@ needs { SyntaxWalkTree, ItemOutput } {
     .None
 }
 
-priv fn item_haskell(s: ItemSink, source: [u8], node: TSNode, properties: u64) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+priv fn item_haskell(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
     let kind = match complexity_child_kind(node) {
         "function" | "bind" => IT_FUNCTION,
         "data_type" | "newtype" | "class" => IT_CLASS,
@@ -58,16 +58,16 @@ needs { SyntaxWalkTree, ItemOutput } {
         "import" => {
             let text = cpp_text(source, node)
             return item_qualified(s, node, IT_USE, IT_FILE | IT_SIGNATURE | IT_PRIVATE,
-                                  haskell_import_name(text, properties), item_trim(text), "", "import")
+                                  haskell_import_name(text), item_trim(text), "", "import")
         },
         _ => {
             for i in 0..cpp_count(node).to_u64() {
-                if !item_haskell(s, source, cpp_child(node, i.to_u32()), properties) { return false }
+                if !item_haskell(s, source, cpp_child(node, i.to_u32())) { return false }
             }
             return true
         },
     }
-    let .Some(name) = haskell_name(source, node, kind == IT_FUNCTION, properties) else { return true }
+    let .Some(name) = haskell_name(source, node, kind == IT_FUNCTION) else { return true }
     let flags: u32 = if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
     item_emit(s, node, kind, flags, name, item_first_line(source, node), "")
 }

@@ -5,7 +5,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::{ptr, slice};
 
-use napi::Result;
 use tracedecay_code_index::blood::{RowStream, Text};
 use tracedecay_code_index::extract::{ParseOutcomeV1, is_declaration_kind};
 use tracedecay_code_index::lineage::SymbolRows;
@@ -17,7 +16,7 @@ use tracedecay_domain::{
 
 use crate::capture::Roster;
 use crate::selector::TestRoots;
-use crate::{Control, blood, native_error};
+use crate::{Control, Result, blood, native_error};
 
 #[repr(C)]
 pub(crate) struct Declaration {

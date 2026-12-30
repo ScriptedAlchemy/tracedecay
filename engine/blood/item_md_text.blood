@@ -1,6 +1,6 @@
 namespace engine
 
-priv fn md_title_label(s: MdSink, raw: str, bracketed: bool) -> Option<str> needs { MarkdownOutput } {
+priv fn md_title_label(raw: str, bracketed: bool) -> str {
     let start = token_trim_start(raw, 0, raw.len())
     let end = token_trim_end(raw, start, raw.len())
     if bracketed && end - start >= 2 && raw.byte(start) == '[' && raw.byte(end - 1) == ']' {
@@ -9,23 +9,14 @@ priv fn md_title_label(s: MdSink, raw: str, bracketed: bool) -> Option<str> need
     }
 
     let collapsed = ""
-    let ascii = true
     while start < end {
         let at = start
-        while at < end && token_space_width(raw, at, end) == 0 {
-            if raw.byte(at) >= 128 { ascii = false }
-            at += 1
-        }
+        while at < end && token_space_width(raw, at, end) == 0 { at += 1 }
         if !collapsed.is_empty() { collapsed.push(" ") }
         collapsed.push(raw[start..at])
         start = token_trim_start(raw, at, end)
     }
-    if ascii { return .Some(std.text.ascii_lower_str(collapsed)) }
-
-    let bytes = Vec.filled<u8>(3 * collapsed.len(), 0)
-    let count = MarkdownOutput.lower(s.lower, s.context, collapsed, mut bytes)
-    if count > bytes.len() { return .None }
-    (try std.text.from_utf8_slice(bytes[0..count])).ok()
+    lowercase_text(collapsed)
 }
 
 priv fn md_destination(raw: str) -> str {

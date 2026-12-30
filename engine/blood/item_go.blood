@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn go_receiver(s: ItemSink, source: [u8], node: TSNode, structs: Map<str, TSNode>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let list = item_find_child(s, node, ["parameter_list"])
     let param = item_find_child(s, list, ["parameter_declaration"])
     let ty = cpp_field(param, "type")
@@ -19,12 +19,12 @@ needs { SyntaxWalkTree, ItemOutput } {
     let sites = Vec.new<TSNode>()
     sites.push(list)
     if structs.lookup_str(name) is .Some(declaration) { sites.push(declaration) }
-    ItemOutput.send(IT_RECEIVES, 0, 0, sites, name, "", "", "", []) == 1 &&
+    item_send(s, IT_RECEIVES, 0, 0, sites, name, "", "", "", []) == 1 &&
         go_signature(s, source, node, name, type_params)
 }
 
 priv fn go_type_params(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let list = item_find_child(s, node, ["type_parameter_list"])
     for param in item_children(s, list) {
         if !recovery_kind(param, "type_parameter_declaration") { continue }
@@ -37,18 +37,18 @@ needs { SyntaxWalkTree, ItemOutput } {
     true
 }
 
-priv fn go_value(s: ItemSink, source: [u8], spec: TSNode, properties: u64,
-                 packages: Set<str>, kind: u32) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn go_value(s: ItemSink, source: [u8], spec: TSNode,
+                 packages: Set<str>, kind: u32) -> bool needs { SyntaxWalkTree } {
     let name = item_name(source, item_find_child(s, spec, ["identifier"]))
-    let flags = IT_SIGNATURE | go_visibility(name, properties)
+    let flags = IT_SIGNATURE | go_visibility(name)
     let signature = item_trim_bytes(source[cpp_start(spec)..cpp_end(spec)])
     item_emit(s, spec, kind, flags, name, signature, "") &&
         (kind == IT_CONST || go_calls(s, source, spec, packages))
 }
 
-priv fn item_go(s: ItemSink, source: [u8], node: TSNode, properties: u64, packages: Set<str>,
+priv fn item_go(s: ItemSink, source: [u8], node: TSNode, packages: Set<str>,
              mut structs: Map<str, TSNode>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if node.id == 0 { return false }
     let tag = complexity_child_kind(node)
     match tag {
@@ -58,13 +58,13 @@ needs { SyntaxWalkTree, ItemOutput } {
             item_emit(s, node, IT_GO_PACKAGE, IT_SIGNATURE, name, cpp_text(source, node), "")
         },
         "import_declaration" => go_imports(s, source, node),
-        "type_declaration" => go_declarations(s, source, node, properties, mut structs),
+        "type_declaration" => go_declarations(s, source, node, mut structs),
         "function_declaration" | "method_declaration" => {
             let method = tag == "method_declaration"
             let kind = if method { IT_STRUCT_METHOD } else { IT_FUNCTION }
             let identifier = if method { "field_identifier" } else { "identifier" }
             let name = item_name(source, item_find_child(s, node, [identifier]))
-            let flags = IT_SIGNATURE | go_visibility(name, properties)
+            let flags = IT_SIGNATURE | go_visibility(name)
             let start = cpp_start(node)
             let stop = std.bytes.find_byte(source, start, cpp_end(node), '{')
             let signature = item_trim_bytes(source[start..stop])
@@ -82,11 +82,11 @@ needs { SyntaxWalkTree, ItemOutput } {
             let expected = if variable { "var_spec" } else { "const_spec" }
             for child in item_children(s, node) {
                 if recovery_kind(child, expected) {
-                    if !go_value(s, source, child, properties, packages, kind) { return false }
+                    if !go_value(s, source, child, packages, kind) { return false }
                 } else if variable && recovery_kind(child, "var_spec_list") {
                     for spec in item_children(s, child) {
                         if recovery_kind(spec, "var_spec") &&
-                           !go_value(s, source, spec, properties, packages, IT_STATIC) { return false }
+                           !go_value(s, source, spec, packages, IT_STATIC) { return false }
                     }
                 }
             }

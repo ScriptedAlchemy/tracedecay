@@ -8,12 +8,35 @@ pub struct GrammarEntry {
     entry: u64
 }
 
-@export("td_resolve_grammar")
-pub fn td_resolve_grammar(key: [u8], grammars: [GrammarEntry]) -> u64 {
-    provide { std.Unsafe } {
-        let at = std.slice.partition_point(grammars, { row => compare_text(row.key, key) == .Less })
-        if at < grammars.len() && compare_text(grammars[at].key, key) == .Equal {
-            grammars[at].entry
-        } else { 0 }
+// Only the addresses of these symbols are used. The first two are data.
+extern service GrammarTable {
+    @c_symbol("td_grammars") priv fn rows() -> std.ffi.CFn<fn() -> ()>;
+    @c_symbol("td_grammar_count") priv fn count() -> std.ffi.CFn<fn() -> ()>;
+    // Parses the text inside one block, so no file selects it by key.
+    @c_symbol("tree_sitter_markdown_inline") priv fn markdown_inline() -> std.ffi.CFn<fn() -> ()>;
+}
+
+// Everything that parses text with a linked grammar and walks the tree.
+priv bundle HostTree = { TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree, GrammarTable }
+
+// The function that returns the grammar named `key`, or zero if this build does not link it.
+priv fn grammar_entry(key: [u8]) -> u64 needs { std.Unsafe, GrammarTable } {
+    let rows = std.ffi.Ptr.from_raw<GrammarEntry>(GrammarTable.rows().raw())
+    let from = 0u64
+    let to = std.ffi.Ptr.from_raw<u64>(GrammarTable.count().raw()).read()
+    while from < to {
+        let at = from + (to - from) / 2
+        let row = rows.read_at(at)
+        match compare_text(row.key, key) {
+            .Equal => return row.entry,
+            .Less => from = at + 1,
+            .Greater => to = at,
+        }
     }
+    0
+}
+
+@export("td_resolve_grammar")
+pub fn td_resolve_grammar(key: [u8]) -> u64 {
+    provide { std.Unsafe, GrammarTable } { grammar_entry(key) }
 }

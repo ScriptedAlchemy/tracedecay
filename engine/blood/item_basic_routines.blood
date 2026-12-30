@@ -7,19 +7,15 @@ priv struct BasicRoutine {
     end: u64
 }
 
-priv fn basic_routine_name(comment: str, properties: u64) -> str needs { SyntaxWalkTree, ItemOutput } {
+priv fn basic_routine_name(comment: str) -> str {
     let name = ""
     let separator = false
     let at: u64 = 0
     while at < comment.len() {
         let start = at
-        let byte = comment.byte(at)
-        at += 1
-        while at < comment.len() && grammar_tail(comment.byte(at)) { at += 1 }
-        let alnum = if byte < 128 { grammar_alnum(byte) } else {
-            (ItemOutput.properties(properties, std.text.decode_char(comment, start).c) & 2) != 0
-        }
-        if alnum {
+        let next = std.text.decode_char(comment, at)
+        at += next.len
+        if std.text.is_alphanumeric(next.c) {
             if separator { name.push("_") }
             name.push(comment[start..at])
             separator = false
@@ -30,14 +26,14 @@ priv fn basic_routine_name(comment: str, properties: u64) -> str needs { SyntaxW
     if name.is_empty() { "UNNAMED_SUB" } else { name }
 }
 
-priv fn basic_routine(s: ItemSink, source: [u8], lines: Vec<BasicLine>, routine: BasicRoutine,
-                      properties: u64) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn basic_routine(s: ItemSink, source: [u8], lines: Vec<BasicLine>, routine: BasicRoutine) -> bool
+needs { SyntaxWalkTree } {
     let first = lines[routine.first].node
     let last = lines[routine.end - 1].node
-    let name = basic_routine_name(lines[routine.first].comment, properties)
+    let name = basic_routine_name(lines[routine.first].comment)
     let signature = "GOSUB ${lines[routine.body].number}"
     let flags = IT_END_BODY | IT_SIGNATURE | IT_SCOPE
-    if ItemOutput.send(IT_FUNCTION, flags, 0, [first, last],
+    if item_send(s, IT_FUNCTION, flags, 0, [first, last],
                        name, signature, "", "", []) != 1 { return false }
     for i in routine.body..routine.end {
         if !basic_calls(s, source, lines[i].node) { return false }
@@ -45,8 +41,8 @@ priv fn basic_routine(s: ItemSink, source: [u8], lines: Vec<BasicLine>, routine:
     item_close(s, first)
 }
 
-priv fn basic_finish(s: ItemSink, source: [u8], lines: Vec<BasicLine>, properties: u64) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+priv fn basic_finish(s: ItemSink, source: [u8], lines: Vec<BasicLine>) -> bool
+needs { SyntaxWalkTree } {
     let routines = Vec.new<BasicRoutine>()
     let i: u64 = 0
     while i < lines.len() {
@@ -70,7 +66,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         }
     }
     for routine in routines {
-        if !basic_routine(s, source, lines, routine, properties) { return false }
+        if !basic_routine(s, source, lines, routine) { return false }
     }
     let outside: u64 = 0
     for routine in routines {

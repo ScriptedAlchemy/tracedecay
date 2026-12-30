@@ -22,7 +22,7 @@ priv fn objc_enum_name(source: [u8], spec: TSNode) -> str needs { SyntaxWalkTree
     "<anonymous>"
 }
 
-priv fn objc_variant(s: ItemSink, source: [u8]) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn objc_variant(s: ItemSink, source: [u8]) -> bool needs { SyntaxWalkTree } {
     let child = SyntaxWalkTree.current_node(s.cursor)
     if !recovery_kind(child, "type_identifier") { return true }
     let .Some(field) = SyntaxWalkTree.current_field_name(s.cursor) else { return true }
@@ -33,7 +33,7 @@ priv fn objc_variant(s: ItemSink, source: [u8]) -> bool needs { SyntaxWalkTree, 
 }
 
 priv fn objc_enum(s: ItemSink, source: [u8], node: TSNode, spec: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let body = item_child(node, "enumerator_list")
     if body.id == 0 { body = item_child(node, "compound_statement") }
     let start = cpp_start(node)
@@ -47,7 +47,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     if !item_emit(s, node, IT_ENUM, flags, objc_enum_name(source, spec), signature, "") { return false }
 
     let root = node
-    ItemOutput.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, move root)
     if SyntaxWalkTree.first_child(s.cursor) {
         loop {
             if !objc_variant(s, source) { return false }
@@ -58,7 +58,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn objc_typedef(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let spec = item_child(node, "macro_type_specifier")
     let name = cpp_text(source, item_child(spec, "identifier"))
     if name == "NS_ENUM" || name == "NS_OPTIONS" { return objc_enum(s, source, node, spec) }
@@ -78,7 +78,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn objc_message(s: ItemSink, source: [u8], site: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let method = cpp_field(site, "method")
     if method.id == 0 { return true }
     let name = cpp_text(source, method)
@@ -88,7 +88,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn objc_definition(s: ItemSink, source: [u8], node: TSNode, kind: u32, name: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let compound = item_child(node, "compound_statement")
     let body = cpp_field(node, "body")
     if body.id == 0 { body = compound }
@@ -110,7 +110,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn objc_conformance(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if kind == IT_CLASS {
         let base = cpp_field(node, "superclass")
         if base.id != 0 && !item_emit(s, base, IT_EXTENDS, IT_OWNER_LINE, cpp_text(source, base), "", "") {
@@ -135,7 +135,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn objc_property(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let decl = item_child(item_child(node, "struct_declaration"), "struct_declarator")
     let ident = item_child(decl, "identifier")
     if ident.id == 0 { ident = item_child(item_child(decl, "pointer_declarator"), "identifier") }
@@ -144,7 +144,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn objc_container(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_name(source, item_child(node, "identifier"))
     if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE,
                   name, item_first_line(source, node), "") { return false }
@@ -173,7 +173,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_objc(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     match kind {
         "preproc_include" => {
