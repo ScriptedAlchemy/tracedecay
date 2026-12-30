@@ -97,6 +97,14 @@ pub struct WordStat {
     exists: u64
 }
 
+// What tells one content of a file from the next. Windows has neither device nor
+// inode here, and its change time is the time of creation. Constants in both
+// halves keep zero metadata from erasing the times.
+priv fn file_stamp(stat: WordStat, seed: u64) -> u64 {
+    let location = std.hash.wymix(stat.device ^ seed, stat.inode ^ 0x9e3779b97f4a7c15)
+    std.hash.wymix(location ^ stat.changed, stat.modified ^ 0xd6e8feb86659fd93)
+}
+
 // 1 cached, 2 empty, 3 withheld, 4 disk, 5 Git candidate. Windows also
 // checks the NTFS change time on a handle opened without data access.
 @export("td_word_disk")
@@ -105,12 +113,7 @@ pub fn word_disk(checkout: u64, seed: u64, source: WordSource, stat: WordStat,
     let windows = std.path.host_flavor() == .Windows
     let changed = if windows { stat.modified } else { stat.changed }
     row.size = stat.size
-    if stat.exists != 0 {
-        // Windows exposes neither device nor inode. Mix nonzero domain
-        // constants into both halves so zero metadata cannot erase the time.
-        let location = std.hash.wymix(stat.device ^ seed, stat.inode ^ 0x9e3779b97f4a7c15)
-        row.stamp = std.hash.wymix(location ^ changed, stat.modified ^ 0xd6e8feb86659fd93)
-    }
+    if stat.exists != 0 { row.stamp = file_stamp(stat, seed) }
     if provide { std.Unsafe } { stamp_known(checkout, row.key, row.size, row.stamp) } { return 1 }
     if now >= changed && now - changed >= 2000000000 { row.flags = 4 }
     if stat.regular == 0 {
@@ -135,6 +138,18 @@ pub fn word_blob_size(blob: [u8], header: [u8]) -> i32 {
     let .Some(size) = (try std.num.parse_u64(answer[6..answer.len()].clone())).ok() else { return -2 }
     if size > 1048576 { return -2 }
     size.to_i32()
+}
+
+test "a file that was replaced has another stamp although one time stayed" {
+    // The seed is an address.
+    let seed = 0x600001a4c000u64
+    let stat = WordStat { size: 9, inode: 0, device: 0, changed: 5, modified: 7, regular: 1, exists: 1 }
+    let stamps = [file_stamp(stat, seed), file_stamp(WordStat { changed: 6, ..stat }, seed),
+                  file_stamp(WordStat { modified: 8, ..stat }, seed), file_stamp(WordStat { inode: 1, ..stat }, seed),
+                  file_stamp(WordStat { device: 1, ..stat }, seed)]
+    for i in 0..stamps.len() {
+        for j in 0..i { assert stamps[i] != stamps[j] }
+    }
 }
 
 test "only a missing Git object can be skipped without losing the stream" {

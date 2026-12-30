@@ -425,7 +425,8 @@ uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
         bool known = td_checkout_known(checkout, row.key, BYTES(version));
         if (!words_checked(r)) return 0;
         if (known) return 1;
-        row.flags = 8;
+        // Without its bytes the file must still count as new when they come.
+        if (readable) row.flags = 8;
       }
     }
   } else {
@@ -440,6 +441,8 @@ uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
     if (planned && action >= 4) {
       readable = (action == 5 && blob_read(r, &r->reader->batches[lane], plan, file, s, &content)) ||
                  disk_read(file, s, &content);
+      // It may only be locked, so the next refresh tries again.
+      if (!readable) row.flags = 0;
       owned = true;
     }
     free(file);
