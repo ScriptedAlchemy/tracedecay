@@ -72,7 +72,7 @@ def native_libraries():
             name = "grammar_" + key,
             srcs = [directory + "/parser.c"] + ([scanner] if scanner else []) + native.glob([root + "/**/*.h"], exclude = [root + "/node_modules/**"]),
             includes = [directory] + ([root + "/grammar", directory + "/tree_sitter"] if arborium else []),
-            copts = _flags(["-Oz"] if arborium else []),
+            copts = _flags(["-Os"] if arborium else []),
         )
 
 # These provider keys have no individual lang-* feature.

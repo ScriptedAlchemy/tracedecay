@@ -30,7 +30,7 @@ selects JavaScript, TypeScript or TSX by extension.
 
 ## Compilation and notices
 
-C11 builds use `-w -fvisibility=hidden` and Arborium adds `-Oz`.
+C11 builds use `-w -fvisibility=hidden` and Arborium adds `-Os`.
 MSVC uses `/std:c11 /utf-8 /bigobj /w`.
 
 `//engine/grammars:licenses` collects bundled notices and [upstream
