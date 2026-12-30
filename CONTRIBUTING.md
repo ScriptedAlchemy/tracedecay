@@ -61,16 +61,16 @@ bazel build --config=clippy //crates/tracedecay-engine-node/...
 
 ## Adding a new language extractor
 
-1. Add a tree-sitter grammar dependency (or vendor it under `vendor/`).
-2. Create `crates/tracedecay-code-extraction/src/{lang}_extractor.rs` implementing the `LanguageExtractor` trait.
-3. Register it in `LanguageRegistry` with a feature flag (e.g., `lang-{name}`) in that crate's `lib.rs` and `Cargo.toml`.
+1. Pin the grammar in `engine/grammars/sources.bzl` and add its key to `engine/grammars/grammars.bzl`. See the [grammar notes](engine/grammars/README.md).
+2. Write the visitor in `engine/blood/item_{lang}.blood`. It takes one top-level node and sends what it finds with `item_send` or the helpers in `item_extraction.blood` and `item_visitor.blood`.
+3. Give it a dialect number in `item_document` or `visit_item`, and a row with the next ordinal in `parser_language` (`engine/blood/language_registry.blood`). Add the ordinal to `ENABLED_LANGUAGES` in `crates/tracedecay-code-extraction/src/lib.rs`.
 4. Add a test module under `crates/tracedecay-code-extraction/tests/main/` and register it in that directory's `main.rs`; follow nearby source and fixture patterns.
-5. Update the feature flag tables in that crate's `Cargo.toml` and this document.
+5. Raise the language's `extractor` number in `parser_language` whenever a later change gives the same source other rows.
 
-When sharing traversal helpers, preserve child ordering, named versus anonymous
+When sharing steps between visitors, preserve child ordering, named versus anonymous
 node handling, and direct-child versus descendant semantics. Compare against
-`crates/tracedecay-code-extraction/src/traversal.rs` and keep language-specific
-behavior local; cover the consuming extractor before and after consolidation.
+`engine/blood/item_visitor.blood` and keep language-specific behavior local; cover
+the consuming visitor before and after consolidation.
 
 ## SDK and dashboard
 
