@@ -14,6 +14,7 @@ priv const CELL_LIST: u64 = 2
 priv const CELL_TEXT: u64 = 3
 priv const CELL_NUMBER: u64 = 4
 priv const CELL_FLAG: u64 = 5
+priv const CELL_WORDS: u64 = 6
 
 // Any text comes from one admitted source file or one path.
 priv const TEXT_BITS: u64 = 28
@@ -26,10 +27,11 @@ priv struct TapeList {
 priv struct Tape {
     text: Vec<u8>
     lists: Vec<TapeList>
+    words: Vec<Vec<u32>>
     root: Vec<u64>
 }
 
-priv fn new_tape() -> Tape { Tape { text: Vec.new(), lists: Vec.new(), root: Vec.new() } }
+priv fn new_tape() -> Tape { Tape { text: Vec.new(), lists: Vec.new(), words: Vec.new(), root: Vec.new() } }
 
 priv fn new_list() -> TapeList { TapeList { count: 0, cells: Vec.new() } }
 
@@ -39,8 +41,14 @@ requires length < 1u64 << TEXT_BITS && start < 1u64 << (61 - TEXT_BITS)
     CELL_TEXT | (length << 3) | (start << (TEXT_BITS + 3))
 }
 
+priv fn text_cell(mut tape: Tape, text: [u8]) -> u64 {
+    let start = tape.text.len()
+    tape.text.push_bytes(text)
+    text_span(start, text.len())
+}
+
 // The span must stay readable for this call only.
-priv fn text_cell(mut tape: Tape, text: ReportText) -> u64 needs { std.Unsafe } {
+priv fn lent_cell(mut tape: Tape, text: ReportText) -> u64 needs { std.Unsafe } {
     let start = tape.text.len()
     if text.length != 0 {
         let source = std.ffi.Ptr.from_raw<u8>(text.address)
@@ -53,14 +61,10 @@ priv fn text_cell(mut tape: Tape, text: ReportText) -> u64 needs { std.Unsafe } 
 
 // A zero address is an absent text.
 priv fn optional_text(mut tape: Tape, text: ReportText) -> u64 needs { std.Unsafe } {
-    if text.address == 0 { CELL_ABSENT } else { text_cell(mut tape, text) }
+    if text.address == 0 { CELL_ABSENT } else { lent_cell(mut tape, text) }
 }
 
-priv fn word_cell(mut tape: Tape, word: str) -> u64 {
-    let start = tape.text.len()
-    tape.text.push_str(word)
-    text_span(start, word.len())
-}
+priv fn word_cell(mut tape: Tape, word: str) -> u64 { text_cell(mut tape, word) }
 
 priv fn number_cell(value: u32) -> u64 { CELL_NUMBER | (value.to_u64() << 3) }
 
@@ -70,6 +74,13 @@ priv fn list_cell(mut tape: Tape, move list: TapeList) -> u64 {
     let index = tape.lists.len()
     tape.lists.push(move list)
     CELL_LIST | (index << 3)
+}
+
+// JavaScript receives these as one Uint32Array.
+priv fn words_cell(mut tape: Tape, move words: Vec<u32>) -> u64 {
+    let index = tape.words.len()
+    tape.words.push(move words)
+    CELL_WORDS | (index << 3)
 }
 
 priv fn put_cell(mut list: TapeList, cell: u64) {

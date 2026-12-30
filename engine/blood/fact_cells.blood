@@ -6,8 +6,8 @@ priv fn file_cells(mut out: TapeList, mut tape: Tape, path: u64, row: FileRecord
 needs { std.Unsafe } fails { Stop } {
     // Sealing requires a language for every file that can be shown.
     if row.language.address == 0 { fail .Refused }
-    let digest = text_cell(mut tape, row.digest)
-    let language = text_cell(mut tape, row.language)
+    let digest = lent_cell(mut tape, row.digest)
+    let language = lent_cell(mut tape, row.language)
     put_record(mut out, SHAPE_FILE, [path, digest, language])
 }
 
@@ -22,11 +22,11 @@ priv struct SymbolCells {
 
 priv fn symbol_cells(mut out: TapeList, mut tape: Tape, label: SymbolLabel, anchor: Anchor,
                      row: SymbolRecord, cells: SymbolCells) needs { std.Unsafe } {
-    let identity = text_cell(mut tape, row.identity)
-    let name = text_cell(mut tape, label.simple)
-    let qualified = text_cell(mut tape, label.qualified)
-    let kind = text_cell(mut tape, label.kind)
-    let visibility = text_cell(mut tape, row.visibility)
+    let identity = lent_cell(mut tape, row.identity)
+    let name = lent_cell(mut tape, label.simple)
+    let qualified = lent_cell(mut tape, label.qualified)
+    let kind = lent_cell(mut tape, label.kind)
+    let visibility = lent_cell(mut tape, row.visibility)
     put_record(mut out, SHAPE_SYMBOL, [
         cells.id, identity, name, qualified, kind, cells.path,
         number_cell(label.start + 1), number_cell(label.start + row.lines),

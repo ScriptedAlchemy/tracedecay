@@ -5,50 +5,50 @@ namespace engine
 priv const WORKER_SCRATCH_BYTES: u64 = 128 * 1024 * 1024
 priv const WORKER_HEADROOM_FLOOR: u64 = 512 * 1024 * 1024
 
-@repr(C) @derive(Copy)
-pub struct WorkerAllocation {
-    effective_workers: u64
-    available_logical_cpus: u64
-    memory_safe_workers: u64
-}
-
 @export("td_indexing_worker_target")
-pub fn indexing_worker_target(total_cores: u64) -> u64 {
+pub fn indexing_worker_target(total_cores: u64) -> u64 { automatic_width(total_cores) }
+
+priv fn automatic_width(total_cores: u64) -> u64 {
     if total_cores <= 8 { std.num.max(total_cores, 1) } else { total_cores / 2 }
 }
 
 priv fn memory_safe_worker_count(available_bytes: u64) -> u64 {
     let headroom = std.num.max(WORKER_HEADROOM_FLOOR, available_bytes / 4)
-    if available_bytes <= headroom { return 0 }
-    (available_bytes - headroom) / WORKER_SCRATCH_BYTES
+    std.u64.saturating_sub(available_bytes, headroom) / WORKER_SCRATCH_BYTES
 }
 
-@export("td_worker_reservation_bytes")
-pub fn worker_reservation_bytes(workers: u64) -> u64 {
-    if workers > std.u64.MAX / WORKER_SCRATCH_BYTES { return std.u64.MAX }
-    workers * WORKER_SCRATCH_BYTES
-}
-
-@export("td_allocate_index_workers")
-pub fn allocate_index_workers(exact: bool, workers: u16, logical_cpus: u64, available_bytes: u64,
-                              mut allocation: WorkerAllocation) -> u32 {
+// How many files one job may index at once, or why it may not index at all.
+// An automatic width shrinks to fit the memory. An exact one is refused.
+priv fn index_width(exact: Option<u64>, logical_cpus: u64, available_bytes: u64) -> Result<u64, str> {
+    if exact is .Some(workers) && workers == 0 {
+        return .Err("exact code-index worker count must be positive, got 0")
+    }
     let cpus = std.num.max(logical_cpus, 1)
     let capacity = memory_safe_worker_count(available_bytes)
-    allocation = WorkerAllocation {
-        effective_workers: 0,
-        available_logical_cpus: cpus,
-        memory_safe_workers: capacity,
+    if capacity == 0 {
+        return .Err("code-index worker admission needs $WORKER_SCRATCH_BYTES scratch bytes after non-worker headroom, but only $available_bytes total bytes are available")
     }
-    if exact && workers == 0 { return 5 }
-    if capacity == 0 { return 6 }
-    if exact {
-        if workers.to_u64() > cpus { return 7 }
-        if workers.to_u64() > capacity { return 8 }
-        allocation.effective_workers = workers.to_u64()
-        return 4
+    let .Some(workers) = exact else { return .Ok(std.num.min(automatic_width(cpus), capacity)) }
+    if workers > cpus {
+        return .Err("explicit code-index width $workers exceeds the $cpus available logical CPUs")
     }
-    let target = indexing_worker_target(cpus)
-    allocation.effective_workers = std.num.min(target, capacity)
-    if capacity < target { return 3 }
-    if target == cpus { 1 } else { 2 }
+    if workers > capacity {
+        return .Err("explicit code-index width $workers exceeds the memory-safe width $capacity")
+    }
+    .Ok(workers)
+}
+
+// Zero workers ask for the automatic width. The answer is the width, or the
+// negative length of the refusal written to `text`.
+@export("td_index_width")
+pub fn host_index_width(workers: u64, logical_cpus: u64, available_bytes: u64, mut text: [u8]) -> i64 {
+    let exact: Option<u64> = if workers == 0 { .None } else { .Some(workers) }
+    match index_width(exact, logical_cpus, available_bytes) {
+        .Ok(width) => width.to_i64(),
+        .Err(refusal) => {
+            let length = std.num.min(refusal.len(), text.len())
+            for i in 0..length { text[i] = refusal.byte(i) }
+            -length.to_i64()
+        },
+    }
 }

@@ -1,0 +1,82 @@
+namespace engine
+
+// The generation's tables name a row by its file and its place in that file,
+// so sealing sorts ordinals and moves no record.
+priv enum SymbolOrder { Ordered(Vec<FileRow>), Duplicate, Stopped }
+
+// The first eight bytes of an occurrence that differ between symbols. Every
+// occurrence is "symbol.v1.sha256:" and a digest, so they settle all but a
+// repeated occurrence.
+@derive(Copy)
+priv struct SymbolKey { digits: u64, row: FileRow }
+
+priv const OCCURRENCE_TAG: u64 = 17
+
+priv fn occurrence_digits(occurrence: [u8]) -> u64 {
+    let digits = 0u64
+    for i in OCCURRENCE_TAG..OCCURRENCE_TAG + 8 {
+        digits = digits << 8 | if i < occurrence.len() { occurrence[i].to_u64() } else { 0 }
+    }
+    digits
+}
+
+priv fn row_occurrence(files: [Shared<StoredFile>], row: FileRow) -> Vec<u8> {
+    Shared.with(files[row.file.to_u64()], { file =>
+        std.slice.to_vec(fact_bytes(file.text, file.symbols[row.row.to_u64()].occurrence))
+    })
+}
+
+priv fn occurrence_order(files: [Shared<StoredFile>], a: SymbolKey, b: SymbolKey) -> Ordering {
+    if a.digits != b.digits { return a.digits.cmp(b.digits) }
+    std.bytes.cmp(row_occurrence(files, a.row), row_occurrence(files, b.row))
+}
+
+priv fn count_symbols(files: [Shared<StoredFile>]) -> u64 {
+    let count = 0u64
+    for i in 0..files.len() { count += Shared.with(files[i], { file => file.symbols.len() }) }
+    count
+}
+
+// Every symbol of `files` by occurrence. The table and its sort keys are
+// admitted before either exists.
+priv fn order_symbols(files: [Shared<StoredFile>], admit: u64 -> bool) -> SymbolOrder {
+    let count = count_symbols(files)
+    let table = binding_bytes(count, std.mem.size_of<FileRow>())
+    if !admit(add_charge(table, binding_bytes(count, std.mem.size_of<SymbolKey>()))) { return .Stopped }
+    let keys = Vec.with_capacity<SymbolKey>(count)
+    for i in 0..files.len() {
+        if !admit(0) { return .Stopped }
+        Shared.with(files[i], { file =>
+            for row in 0..file.symbols.len() {
+                keys.push(SymbolKey {
+                    digits: occurrence_digits(fact_bytes(file.text, file.symbols[row].occurrence)),
+                    row: FileRow { file: i.to_u32(), row: row.to_u32() },
+                })
+            }
+        })
+    }
+    keys.sort_unstable_by { a, b => occurrence_order(files, a, b) }
+    let rows = Vec.with_capacity<FileRow>(count)
+    for i in 0..count {
+        if i > 0 && occurrence_order(files, keys[i - 1], keys[i]) == .Equal { return .Duplicate }
+        rows.push(keys[i].row)
+    }
+    .Ordered(move rows)
+}
+
+// Files by path, then the rows of each file. Paths are distinct.
+priv fn order_imports(files: [Shared<StoredFile>]) -> Vec<FileRow> {
+    let order = Vec.with_capacity<u64>(files.len())
+    for i in 0..files.len() { order.push(i) }
+    order.sort_by { a, b =>
+        Shared.with(files[a], { left => Shared.with(files[b], { right =>
+            std.bytes.cmp(fact_bytes(left.text, left.path), fact_bytes(right.text, right.path))
+        }) })
+    }
+    let rows = Vec.new<FileRow>()
+    for i in order {
+        let count = Shared.with(files[i], { file => file.imports.len() })
+        for row in 0..count { rows.push(FileRow { file: i.to_u32(), row: row.to_u32() }) }
+    }
+    rows
+}
