@@ -61,12 +61,6 @@ pub struct StaticLanguageRegistry {
 
 impl StaticLanguageRegistry {
     pub fn try_new() -> Result<Self, LanguageRegistryError> {
-        tracedecay_code_extraction::LanguageRegistry::new()
-            .check()
-            .map_err(|code| match code {
-                0 => LanguageRegistryError::Refused,
-                trap => LanguageRegistryError::Trap(trap),
-            })?;
         Self::of(ENABLED_LANGUAGES)
     }
 

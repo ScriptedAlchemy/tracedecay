@@ -1,7 +1,8 @@
 //! Tree-sitter language extraction leaf for TraceDecay code indexing.
 //!
-//! Blood parses and reads every document. This crate names the languages a
-//! build links and copies Blood's facts into the rows its callers compare.
+//! Blood parses and reads every document. This crate holds the row types that
+//! `tracedecay-code-index` still uses, and the harness of the extraction tests:
+//! `Language` reads a file and copies Blood's facts into comparable rows.
 
 use std::sync::LazyLock;
 
@@ -129,17 +130,14 @@ mod named {
 pub use named::*;
 
 impl Language {
-    fn row(self) -> Option<&'static LanguageRow> {
-        LANGUAGES
-            .as_ref()
-            .ok()?
-            .iter()
-            .find(|row| row.language == self)
+    fn row(self) -> &'static LanguageRow {
+        let row = LANGUAGES.iter().find(|row| row.language == self);
+        row.expect("an enabled language")
     }
 
     /// The name that people read, such as "C++".
     pub fn language_name(self) -> &'static str {
-        self.row().map_or("", |row| &row.name)
+        &self.row().name
     }
 
     /// Mask, parse and read a whole file. The second value says what the parse
@@ -173,51 +171,31 @@ impl Language {
 unsafe extern "C" {
     fn td_parser_language(ordinal: u32, text: *mut u8, text_len: usize) -> usize;
     fn td_ts_test_signature(signature: *const u8, len: usize) -> u32;
-    fn blood_last_trap_code() -> i32;
 }
 
 struct LanguageRow {
     language: Language,
     name: String,
-    id: String,
     extensions: Vec<String>,
 }
 
-/// The linked languages. An error is the trap that stopped the listing, or zero.
-static LANGUAGES: LazyLock<Result<Vec<LanguageRow>, i32>> = LazyLock::new(|| {
-    ENABLED_LANGUAGES
-        .iter()
-        .map(|&ordinal| {
-            let mut text = vec![0; 256];
-            // SAFETY: Blood writes at most the length it is given.
-            let (len, trap) = unsafe {
-                let len = td_parser_language(ordinal, text.as_mut_ptr(), text.len());
-                (len, blood_last_trap_code())
-            };
-            text.truncate(len);
-            let text = String::from_utf8(text).map_err(|_| trap)?;
-            // One line each for the name, the ID and every extension.
-            let mut lines = text.lines().map(str::to_owned);
-            let (Some(name), Some(id)) = (lines.next(), lines.next()) else {
-                return Err(trap);
-            };
-            Ok(LanguageRow {
-                language: Language(ordinal),
-                name,
-                id,
-                extensions: lines.collect(),
-            })
-        })
-        .collect()
+/// The enabled rows of Blood's registry.
+static LANGUAGES: LazyLock<Vec<LanguageRow>> = LazyLock::new(|| {
+    let row = |&ordinal: &u32| {
+        let mut text = vec![0; 256];
+        // SAFETY: Blood writes at most the length it is given.
+        let len = unsafe { td_parser_language(ordinal, text.as_mut_ptr(), text.len()) };
+        // One line each for the name and every extension.
+        let text = std::str::from_utf8(&text[..len]).expect("a UTF-8 row");
+        let mut lines = text.lines().map(str::to_owned);
+        LanguageRow {
+            language: Language(ordinal),
+            name: lines.next().expect("a registered ordinal"),
+            extensions: lines.collect(),
+        }
+    };
+    ENABLED_LANGUAGES.iter().map(row).collect()
 });
-
-pub fn canonical_language_id(name: &str) -> String {
-    LANGUAGES
-        .iter()
-        .flatten()
-        .find(|row| row.name == name)
-        .map_or_else(|| name.to_lowercase(), |row| row.id.clone())
-}
 
 #[derive(Default)]
 pub struct LanguageRegistry;
@@ -227,15 +205,10 @@ impl LanguageRegistry {
         Self
     }
 
-    pub fn check(&self) -> Result<(), i32> {
-        LANGUAGES.as_ref().map(|_| ()).map_err(|trap| *trap)
-    }
-
     pub fn extractor_for_file(&self, path: &str) -> Option<&'static Language> {
         let extension = path.rsplit('.').next()?;
         LANGUAGES
             .iter()
-            .flatten()
             .find(|row| row.extensions.iter().any(|claimed| claimed == extension))
             .map(|row| &row.language)
     }
@@ -243,7 +216,6 @@ impl LanguageRegistry {
     pub fn supported_extensions(&self) -> Vec<&'static str> {
         LANGUAGES
             .iter()
-            .flatten()
             .flat_map(|row| row.extensions.iter().map(String::as_str))
             .collect()
     }

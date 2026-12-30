@@ -310,12 +310,12 @@ priv fn language_sites(name: str) -> bool {
     }
 }
 
-// One line each for the name, the ID and every extension of a language. Returns
+// One line each for the name and every extension of a language. Returns
 // their length, or zero for an unknown ordinal or a `text` too short for them.
 @export("td_parser_language")
 pub fn td_parser_language(ordinal: u32, mut text: [u8]) -> u64 {
     let .Some(row) = parser_language(ordinal) else { return 0 }
-    let lines = "${row.name}\n${row.id}"
+    let lines = row.name.clone()
     for extension in row.extensions {
         lines.push("\n")
         lines.push(extension.to_str() ?? "")
