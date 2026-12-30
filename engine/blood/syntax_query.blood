@@ -80,13 +80,11 @@ priv fn syntax_grammar(language: str) -> str {
 }
 
 // The document's plan and repair. The nesting cut is for recursive extractors,
-// and would put a literal the author never wrote in the rows. A file that the
-// index does not hold has no language. PARSE_TIMED_OUT says that the job
-// stopped, and its owner knows why.
-priv fn read_syntax(language: Option<str>, source: [u8], job: u64) -> SyntaxRead
+// and would put a literal the author never wrote in the rows. PARSE_TIMED_OUT
+// says that the job stopped, and its owner knows why.
+priv fn read_syntax(language: str, source: [u8], job: u64) -> SyntaxRead
 needs { std.Unsafe, GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree } fails { ParseRefusal } {
-    let .Some(name) = language else { return syntax_unread("not-indexed") }
-    let key = syntax_grammar(name)
+    let key = syntax_grammar(language)
     let entry = grammar_entry(key)
     if entry == 0 { return syntax_unread("unsupported") }
     let deadline = std.u64.saturating_add(std.perf.now_ns(), SYNTAX_MAX_NANOSECONDS)
@@ -106,29 +104,4 @@ needs { std.Unsafe, GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWal
     let table = syntax_table()
     let outcome = walk_syntax(walk.cursor, SYNTAX_MAX_ROWS, watch, mut table)
     syntax_answer(settle_syntax(outcome, read_syntax_clock(watch)), move table)?
-}
-
-extern service SyntaxHost {
-    @indirect priv fn finish(callback: u64, context: u64, text: [u8], names: [u8], ends: [u64], rows: [u32]) -> u32;
-}
-
-// Returns 1 once the host has the state and its table, 2 when the job stopped
-// and 3 once the host has the text of any other refusal.
-@export("td_read_syntax")
-pub fn td_read_syntax(indexed: bool, language: [u8], source: [u8], job: u64, context: u64, finish: u64) -> u32 {
-    if context == 0 || finish == 0 { return 0 }
-    let name = std.text.from_utf8_slice(language) ?? ""
-    provide { std.Unsafe } {
-        provide { GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, SyntaxHost } {
-            let file: Option<str> = if indexed { .Some(name.clone()) } else { .None }
-            let read = read_syntax(file, source, job) catch {
-                refusal => {
-                    if refusal.status == PARSE_TIMED_OUT { return 2 }
-                    let sent = SyntaxHost.finish(finish, context, refusal_text(name, refusal), [], [], [])
-                    return if sent == 1 { 3 } else { 0 }
-                },
-            }
-            SyntaxHost.finish(finish, context, read.state, read.names, read.ends, read.nodes)
-        }
-    }
 }

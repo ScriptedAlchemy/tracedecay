@@ -24,7 +24,7 @@ priv fn syntax_tape(move read: SyntaxRead, digest: [u8]) -> Tape {
 priv fn source_syntax(source: SourceFile, job: u64) -> Result<Tape, str>
 needs { std.Unsafe, GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree } {
     let language = std.text.from_utf8_slice(source.language) ?? ""
-    let read = read_syntax(.Some(language.clone()), source.text, job) catch {
+    let read = read_syntax(language, source.text, job) catch {
         refusal => return .Err(if refusal.status == PARSE_TIMED_OUT { "" } else { refusal_text(language, refusal) }),
     }
     .Ok(syntax_tape(move read, source.digest))

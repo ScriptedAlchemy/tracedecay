@@ -50,35 +50,3 @@ priv fn fact_names(f: FileFacts) -> Vec<str> {
     names.dedup()
     names
 }
-
-extern service FactHost {
-    @indirect priv fn publish(callback: u64, context: u64, text: [u8], declarations: [DeclarationFact], order: [u32],
-                              edges: [EdgeFact], references: [ReferenceFact], imports: [ItemImportFact],
-                              arities: [ArityFact], methods: [FileMethod], tokens: [u32], types: [TypeFact],
-                              errors: [FactText], visits: u64, line: [u8]) -> u32;
-}
-
-// Lends every table to the host inside one callback. `line` is what the parse
-// lost, or why there are no facts.
-priv fn lend_facts(f: FileFacts, line: str, context: u64, emit: u64) -> u32 needs { FactHost } {
-    FactHost.publish(emit, context, f.text, f.declarations, f.order, f.edges, f.references, f.imports,
-                     f.arities, f.methods, f.tokens, f.types, f.errors, f.visits, line)
-}
-
-// Returns 1 for a file that was read and 2 for a refused parse.
-@export("td_read_document")
-pub fn td_read_document(ordinal: u32, declarations: bool, path: [u8], source: [u8], job: u64,
-                        context: u64, emit: u64) -> u32 {
-    if context == 0 || emit == 0 { return 0 }
-    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
-    let .Some(language) = parser_language(ordinal) else { return 0 }
-    let dialect = if declarations { declaration_dialect(language) } else { language.dialect }
-    provide { std.Unsafe } {
-        provide { HostTree, FactHost } {
-            let read = read_document(language, dialect, file, source, job, 0) catch {
-                refusal => return 2 * lend_facts(file_facts(), refusal_text(language.id, refusal), context, emit),
-            }
-            lend_facts(read.facts, read.lost ?? "", context, emit)
-        }
-    }
-}

@@ -45,7 +45,7 @@ jobs:
             ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
                 && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
-      - name: Build the Rust workspace with Bazel 10 default flags
+      - name: Build the engine with Bazel 10 default flags
         run: |
           bazel build --config=ci \
             --experimental_fetch_all_coverage_outputs \
@@ -54,7 +54,7 @@ jobs:
             --incompatible_exclude_starlark_flags_from_exec_config \
             --incompatible_no_implicit_file_export \
             --rewind_lost_inputs \
-            //crates/...
+            //engine/... //scripts/...
 
       - name: Save newly fetched Bazel dependencies
         if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''

@@ -156,7 +156,6 @@ cc_library(
     ],
     linkopts = _WINDOWS_LIBRARIES,
     visibility = [
-        "//crates/tracedecay-code-extraction:__pkg__",
         "//engine/node:__pkg__",
     ],
 )

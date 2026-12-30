@@ -177,7 +177,7 @@ needs { std.Unsafe, HostTree } {
 priv struct SyntaxRows { state: str, names: Vec<str>, nodes: Vec<u32>, refused: Option<str> }
 
 priv fn syntax_text(language: str, source: [u8], job: u64) -> str needs { std.Unsafe, HostTree } {
-    let read = read_syntax(.Some(language.clone()), source, job) catch {
+    let read = read_syntax(language, source, job) catch {
         refusal => {
             let refused = refusal_text(language, refusal)
             return std.json.encode(SyntaxRows { state: "", names: [], nodes: [], refused: .Some(refused) })

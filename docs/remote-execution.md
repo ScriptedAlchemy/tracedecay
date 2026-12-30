@@ -130,7 +130,7 @@ Verify the real workload with local fallback and cached results disabled:
 
 ```sh
 bazel test //scripts:rust_test_environment_probe --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
-bazel test //crates/tracedecay-code-extraction:unit_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
+bazel test //engine/blood:extraction_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
 bazel test //engine/blood:containment_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
 ```
 

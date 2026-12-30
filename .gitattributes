@@ -21,6 +21,6 @@ plugin/** text eol=lf
 # Vendored tree-sitter grammar sources retain their upstream bytes;
 # provenance and the import revision are documented beside the sources.
 # Collapse them out of PR diffs and language stats.
-crates/tracedecay-code-extraction/vendor/** linguist-generated=true
+engine/grammars/vendor/** linguist-generated=true
 # Generated wire contracts.
 sdks/typescript/src/standalone.d.ts linguist-generated=true

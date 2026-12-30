@@ -7,7 +7,7 @@ After changing a grammar, run the extraction suite, build the actual engine and
 run its tests.
 
 ```sh
-bazel test //crates/tracedecay-code-extraction/... --test_output=errors
+bazel test //engine/blood:extraction_test --test_output=errors
 bazel build //engine/node:addon
 TRACEDECAY_ENGINE_ADDON=bazel-bin/engine/node/tracedecay_engine_node.node \
   node --test engine/node/tests/*.cjs
