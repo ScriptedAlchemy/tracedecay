@@ -1974,6 +1974,18 @@ test('parallel name accounting keeps withheld files in request order', async t =
   assert.deepEqual(account.unreadable, others.filter((_, i) => i % 2 === 1));
 });
 
+test('a file that ends inside a comment does not refuse the files beside it', async t => {
+  const engine = new CodeEngine('fixture.unterminated', 'checkout');
+  t.after(() => engine.close());
+  // The parser inserts the end of the file after `p`, a token whose name is a NUL byte.
+  const indexed = await engine.index([
+    { path: 'damaged.go', source: 'p /*\n\tB' },
+    { path: 'whole.go', source: 'package app\n\nfunc Whole() {}\n' },
+  ]);
+  assert.deepEqual(indexed.partialPaths, ['damaged.go']);
+  assert.equal((await engine.impact('whole.go', 'Whole')).selection, 'symbol');
+});
+
 test('accounting clears declaration homes between files with identical default exports', async t => {
   const engine = new CodeEngine('fixture.homes', 'checkout');
   t.after(() => engine.close());
