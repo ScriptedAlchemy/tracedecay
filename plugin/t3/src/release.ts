@@ -1,3 +1,4 @@
+import { defineFeatureSkillPack } from '@t3tools/plugin-api/feature-skill-pack';
 import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
@@ -19,6 +20,8 @@ import { readDelegation } from './delegation/expand.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
 import { generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
+
+export const skills = defineFeatureSkillPack({ prefix: 'tracedecay' });
 
 export const recall = {
   localId: 'recall', version: 4, order: 30, policy: 'optional', maxTokens: 1024,
@@ -76,7 +79,9 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       title: 'Search project decisions',
       description: 'List saved decisions for this project, optionally filtered by repository-relative path. Supply a query for ranked matches with score and decay. Ranking requires filesystem read access. Use code impact to verify citations.',
     }, discoverDelegationTool, threadActivityTool, comparePeerActivityTool, ...factTools, ...projectSummaryTools],
+    skillPack: skills.skillPack,
     operations: [
+      skills.operation,
       projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readDecisionCuration, readModelReview, generationModels,
       searchMemory, threadSearchEvidence, threadReadEvidence, linkedWorkEvidence,

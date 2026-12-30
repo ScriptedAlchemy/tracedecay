@@ -46,11 +46,27 @@ function status({ settings, models, saved, sentLastHour, skipped, medianMs, call
 }
 
 function controls({ models, settings }: Report, projectId: string, parameters: PluginScreenParameters): PluginScreenItem[] {
+  const enabled = typeof parameters.enabled === 'boolean' ? parameters.enabled : !!settings?.enabled;
+  const toggle = { kind: 'toggle', id: 'enabled', label: 'Summarize conversations', value: enabled } as const;
+  const review = parameters.review === true;
+  const reviewSettings = { kind: 'submit', label: 'Review settings', parameters: { review: true } } as const;
+  if (review && !enabled && settings?.enabled) return [
+    text('Pause summaries for this project? You can read saved summaries again when you turn them back on.'),
+    command('Pause summaries', saveConversationSummaries.localId, {
+      projectId, change: JSON.stringify({ expectedSavedBy: settings.savedBy ?? null, enabled: false }),
+    }),
+    { kind: 'submit', label: 'Cancel', parameters: {} },
+  ];
   if (!models?.length) return [
+    toggle,
     models ? text('T3 has no models available for summary requests in this project.')
       : text('T3 could not list its models. Try again.', 'danger'),
-    // T3 also lists none while it reconnects to a provider. Keep what the user chose for the next try.
-    { kind: 'submit', label: 'Refresh models', parameters: { ...parameters, review: false } },
+    ...(settings?.enabled ? [reviewSettings] : []),
+    { kind: 'submit', label: 'Refresh models', parameters: {
+      review: false,
+      ...(typeof parameters.model === 'string' && { model: parameters.model }),
+      ...(typeof parameters.hourlyLimit === 'string' && { hourlyLimit: parameters.hourlyLimit }),
+    } },
   ];
 
   const requested = parameters.model;
@@ -58,24 +74,24 @@ function controls({ models, settings }: Report, projectId: string, parameters: P
   const chosen = models.find(choice => modelKey(choice) === (requested ?? current));
   const limit = typeof parameters.hourlyLimit === 'string' ? parameters.hourlyLimit : String(settings?.hourlyLimit ?? defaultHourlyLimit);
   const hourlyLimit = /^\d+$/.test(limit) ? Number(limit) : NaN;
-  const review = parameters.review === true;
   const problems: PluginScreenItem[] = [];
-  if (review && !chosen) problems.push(text(requested
+  if (review && !enabled) problems.push(text('Turn on Summarize conversations to enable summaries for this project.', 'muted'));
+  if (review && enabled && !chosen) problems.push(text(requested
     ? 'The selected model changed or is unavailable. Choose a model from the refreshed list.'
     : 'Choose a model.', 'danger'));
-  if (review && !isHourlyLimit(hourlyLimit)) {
+  if (review && enabled && !isHourlyLimit(hourlyLimit)) {
     problems.push(text(`Enter a whole number from 1 to ${maxHourlyLimit} for requests per hour.`, 'danger'));
   }
   const changed = chosen && (!settings?.enabled || !!settings.stopped ||
     !sameProviderChoice(chosen, settings.modelSelection) || hourlyLimit !== settings.hourlyLimit);
-  if (review && chosen && isHourlyLimit(hourlyLimit) && changed) {
+  if (review && enabled && chosen && isHourlyLimit(hourlyLimit) && changed) {
     return [
       text(`Use ${modelName(chosen)} with a limit of ${hourlyLimit} requests per hour.`),
       command(!settings?.enabled ? 'Enable summaries' : settings.stopped ? 'Retry summaries' : 'Save changes',
         saveConversationSummaries.localId, { projectId, change: JSON.stringify({
           expectedSavedBy: settings?.savedBy ?? null, enabled: true, modelSelection: chosen, hourlyLimit,
         }) }),
-      { kind: 'submit', label: 'Edit selection', parameters: { review: false, model: modelKey(chosen), hourlyLimit: limit } },
+      { kind: 'submit', label: 'Edit selection', parameters: { review: false, enabled, model: modelKey(chosen), hourlyLimit: limit } },
     ];
   }
 
@@ -84,14 +100,18 @@ function controls({ models, settings }: Report, projectId: string, parameters: P
   const selectedPage = chosen ? Math.floor(models.indexOf(chosen) / modelsPerPage) : 0;
   const page = Number.isInteger(requestedPage) && requestedPage >= 0 && requestedPage <= lastPage ? requestedPage : selectedPage;
   const choices = models.slice(page * modelsPerPage, (page + 1) * modelsPerPage)
-    .map(choice => ({ value: modelKey(choice), label: modelName(choice).slice(0, 512) }));
+    .map(choice => ({
+      value: modelKey(choice), label: modelName(choice),
+      generationModel: { instanceId: choice.instanceId, model: choice.model },
+    }));
   const selected = chosen && modelKey(chosen);
   return [
+    toggle,
     ...problems,
     { kind: 'choice', id: 'model', label: 'Summary model', value: choices.some(({ value }) => value === selected) && selected ? selected : '',
       options: [{ value: '', label: 'Choose a model' }, ...choices] },
     { kind: 'text-input', id: 'hourlyLimit', label: `Requests per hour (1–${maxHourlyLimit})`, value: limit },
-    { kind: 'submit', label: 'Review settings', parameters: { review: true } },
+    reviewSettings,
     ...(page > 0 ? [{ kind: 'submit', label: 'Previous models', parameters: { page: String(page - 1), review: false } } as const] : []),
     ...(page < lastPage ? [{ kind: 'submit', label: 'More models', parameters: { page: String(page + 1), review: false } } as const] : []),
   ];
@@ -107,9 +127,6 @@ export const projectSummaryScreen = implementFeatureOperation(readConversationSu
     if (report.state !== 'ready') return yield* Effect.fail({ message: 'The summary settings could not be read. Try again.' });
     const { projectId } = scope;
     const items = status(report);
-    if (report.settings?.enabled) items.push(command('Pause summaries', saveConversationSummaries.localId, {
-      projectId, change: JSON.stringify({ expectedSavedBy: report.settings.savedBy ?? null, enabled: false }),
-    }));
     const ids = report.orphans.slice(0, maxSummaryCleanup);
     return { sections: [
       { title: 'Project status', items },
