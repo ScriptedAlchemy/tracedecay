@@ -1,13 +1,12 @@
 //! Blood counts, orders and keeps what a job reports about its listed files.
 use std::marker::PhantomData;
 
-use napi::Result;
 use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_domain::{CodeSnapshotFileV1, SnapshotFileDispositionV1};
 
 use super::render::{self, Rendered};
 use super::{Coverage, NotRead};
-use crate::{blood, native_error};
+use crate::{Result, blood, native_error};
 
 #[repr(transparent)]
 pub(super) struct Report(usize);

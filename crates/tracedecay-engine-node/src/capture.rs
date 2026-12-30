@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{slice, str};
 
-use napi::{JsString, Result};
+use napi::JsString;
 use tracedecay_code_index::extract::import_statements;
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_domain::{
@@ -15,13 +15,13 @@ use tracedecay_domain::{
 };
 
 use crate::generation::NotRead;
-use crate::{Control, blood, invalid_input, native_error};
+use crate::{Control, Result, blood, invalid_input, native_error};
 
 mod admission;
 mod discovery;
 mod roster;
 pub(crate) use admission::source_files;
-pub(crate) use discovery::{DiscoveryFile, discover};
+pub(crate) use discovery::discover;
 pub(crate) use roster::Roster;
 
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
