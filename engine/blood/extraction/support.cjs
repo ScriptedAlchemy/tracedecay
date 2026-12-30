@@ -4,50 +4,68 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
+const { availableParallelism } = require('node:os');
 const { join, resolve } = require('node:path');
 
 const program = process.env.TRACEDECAY_EXTRACTION;
 assert.ok(program, 'Set TRACEDECAY_EXTRACTION to the Bazel-built //engine/blood:extract');
 
-// One program answers every request, in order.
-let child;
-const waiting = [];
-function start() {
-  child = spawn(resolve(program), { stdio: ['pipe', 'pipe', 'inherit'] });
-  let chunks = [];
-  let size = 0;
-  let end = 0;
-  child.stdout.on('data', chunk => {
-    chunks.push(chunk);
-    size += chunk.length;
-    while (size > 0 && size >= end) {
-      const held = Buffer.concat(chunks);
-      const line = held.indexOf('\n');
-      end = line < 0 ? 0 : line + 1 + Number(held.subarray(0, line));
-      chunks = [held];
-      if (line < 0 || size < end) break;
-      waiting.shift().resolve(held.toString('utf8', line + 1, end));
-      chunks = [held.subarray(end)];
-      size -= end;
-      end = 0;
-    }
-    if (waiting.length === 0) child.unref();
-  });
-  child.on('exit', (code, signal) => {
-    child = undefined;
-    for (const { reject } of waiting.splice(0)) reject(new Error(`the program ended with ${signal ?? code}`));
-  });
-  for (const stream of [child.stdin, child.stdout]) stream.unref();
+/** One running program. It answers its requests in order. */
+class Program {
+  waiting = [];
+
+  constructor() {
+    this.child = spawn(resolve(program), { stdio: ['pipe', 'pipe', 'inherit'] });
+    let chunks = [];
+    let size = 0;
+    let end = 0;
+    this.child.stdout.on('data', chunk => {
+      chunks.push(chunk);
+      size += chunk.length;
+      while (size > 0 && size >= end) {
+        const held = Buffer.concat(chunks);
+        const line = held.indexOf('\n');
+        end = line < 0 ? 0 : line + 1 + Number(held.subarray(0, line));
+        chunks = [held];
+        if (line < 0 || size < end) break;
+        this.waiting.shift().resolve(held.toString('utf8', line + 1, end));
+        chunks = [held.subarray(end)];
+        size -= end;
+        end = 0;
+      }
+      if (this.waiting.length === 0) this.child.unref();
+    });
+    this.child.on('exit', (code, signal) => {
+      programs.delete(this);
+      for (const { reject } of this.waiting.splice(0)) reject(new Error(`the program ended with ${signal ?? code}`));
+    });
+    for (const stream of [this.child.stdin, this.child.stdout]) stream.unref();
+    programs.add(this);
+  }
+
+  ask(request) {
+    this.child.ref();
+    this.child.stdin.write(request);
+    return new Promise((resolve, reject) => this.waiting.push({ resolve, reject }));
+  }
 }
 
-const MODES = { rows: 0, declarations: 1, syntax: 2 };
+// Tests that wait for each answer share one program. Only requests made at the
+// same time start more.
+const programs = new Set();
+const PROGRAMS = Math.min(8, availableParallelism());
+
+function idle() {
+  const [first] = [...programs].sort((a, b) => a.waiting.length - b.waiting.length);
+  return first && (first.waiting.length === 0 || programs.size >= PROGRAMS) ? first : new Program();
+}
+
+const MODES = { rows: 0, declarations: 1, syntax: 2, languages: 3 };
 
 async function ask(mode, path, source) {
-  if (!child) start();
-  child.ref();
   const [name, text] = [Buffer.from(path), Buffer.from(source)];
-  child.stdin.write(Buffer.concat([Buffer.from(`${MODES[mode]} ${name.length} ${text.length}\n`), name, text]));
-  const answer = JSON.parse(await new Promise((resolve, reject) => waiting.push({ resolve, reject })));
+  const request = Buffer.concat([Buffer.from(`${MODES[mode]} ${name.length} ${text.length}\n`), name, text]);
+  const answer = JSON.parse(await idle().ask(request));
   assert.equal(answer.trap, undefined, `reading ${path} trapped`);
   if (answer.refused) throw new Error(answer.refused);
   return answer;
@@ -113,6 +131,7 @@ const position = (line, column) => `${line}:${column}`;
 class Extraction {
   constructor(path, rows) {
     this.path = path;
+    this.language = rows.language;
     this.nodes = rows.nodes.map(row => ({
       id: row.id, kind: row.kind, name: row.name, qualifiedName: row.qualified_name, signature: row.signature,
       parent: row.parent, visibility: row.visibility, async: row.async_fn, startLine: row.start_line,
@@ -183,8 +202,8 @@ class Extraction {
 
   /**
    * Every row, short enough to write out in a test. Nodes are named by their
-   * qualified names. Tables without rows are left out, so a comparison also
-   * fails on a table that should be empty.
+   * qualified names, with `@line:column` where several share one. Tables without
+   * rows are left out, so a comparison also fails on a table that should be empty.
    *
    * - node: kind, qualified name, name, visibility, span, signature, then
    *   `async`, `parent` and an `attrsLine` before the first line
@@ -195,7 +214,13 @@ class Extraction {
    * - arity, method and type row: node, then the row
    */
   everything() {
-    const name = id => this.nodes.find(node => node.id === id)?.qualifiedName ?? id;
+    const same = Map.groupBy(this.nodes, node => node.qualifiedName);
+    const name = id => {
+      const node = this.nodes.find(node => node.id === id);
+      if (!node) return id;
+      const { qualifiedName, startLine, startColumn } = node;
+      return same.get(qualifiedName).length === 1 ? qualifiedName : `${qualifiedName}@${position(startLine, startColumn)}`;
+    };
     const own = ({ node, ...row }) => [name(node), row];
     const tables = {
       nodes: this.nodes.map(node => {
@@ -223,10 +248,14 @@ class Extraction {
   }
 }
 
-/** The IDs that a node may have. One that follows other text on its line has its column in the ID. */
-function ids(path, { kind, name, signature, startLine, startColumn }) {
+/**
+ * The IDs that a node may have. One that follows other text on its line has its
+ * column in the ID. An attribute above it gives the ID its line.
+ */
+function ids(path, { kind, name, signature, startLine, startColumn, attrsLine }) {
   const file = kind === 'file' ? name : path;
-  return [name, signature].flatMap(text => [startLine, `${startLine}:${startColumn}`].map(place =>
+  const places = [startLine, `${startLine}:${startColumn}`, attrsLine];
+  return [name, signature].flatMap(text => places.map(place =>
     `${kind}:${createHash('sha256').update(`${file}:${kind}:${text}:${place}`).digest('hex').slice(0, 32)}`));
 }
 
@@ -244,6 +273,9 @@ async function syntax(language, source) {
   });
   return { state, rows };
 }
+
+/** Every registered language as `{ name, extensions }`. */
+const languages = () => ask('languages', '', '');
 
 /** Reads a file that must have no errors. */
 async function extract(path, source, options) {
@@ -266,4 +298,4 @@ const FIXTURES = join(__dirname, '../../../tests/fixtures');
 /** Extracts `tests/fixtures/<name>`. */
 const fixture = name => extract(name, readFileSync(join(FIXTURES, name), 'utf8'));
 
-module.exports = { extract, fixture, padded, read, syntax };
+module.exports = { extract, fixture, languages, padded, read, syntax };
