@@ -19,7 +19,7 @@ use tracedecay_domain::{ChunkerRevision, CodeSnapshotV1, CommitId, SymbolOccurre
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use crate::accounts::{Account, CheckoutSource, account};
-use crate::capture::{Capture, Roster, SourceFile, capture};
+use crate::capture::{Capture, Inputs, Roster, capture};
 use crate::facts;
 use crate::selector::{Operation, Query};
 use crate::tape::{Answer, Rows, Shape, Tape, Vacant, flag, number, record};
@@ -207,14 +207,14 @@ fn outline_tests(outline: &CodeIndexFileOutlineV1) -> Result<Vec<u8>> {
 /// relations. A search shows nothing else, and this takes a fraction of a build.
 pub(crate) fn outline(
     scope: &Scope,
-    files: Vec<SourceFile>,
+    files: Inputs,
     commit: Option<CommitId>,
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
 ) -> Result<Answer> {
     let Capture {
         snapshot,
-        mut prepared,
+        prepared,
         not_read,
     } = capture(
         files,
@@ -224,7 +224,12 @@ pub(crate) fn outline(
         commit,
         control,
     )?;
-    let captured = prepared.take_sources();
+    let listed = snapshot.files.clone();
+    let readable = listed
+        .iter()
+        .map(|file| u8::from(file.language.is_some()))
+        .collect::<Vec<_>>();
+    let captured = assembly::extraction_inputs(&prepared, &readable)?;
     let outlines = if captured.is_empty() {
         Vec::new()
     } else {
@@ -236,12 +241,7 @@ pub(crate) fn outline(
     let rows = not_read
         .iter()
         .map(Row::omitted)
-        .chain(
-            prepared
-                .rows()
-                .iter()
-                .filter_map(|row| Row::unsupported(&row.file)),
-        )
+        .chain(listed.iter().filter_map(Row::unsupported))
         .chain(
             outlines
                 .iter()
@@ -257,11 +257,10 @@ pub(crate) fn outline(
         if matches!(outline.parse_outcome, ParseOutcomeV1::NotRead { .. }) {
             continue;
         }
-        let row = prepared
-            .get(&outline.path)
-            .map(|row| &row.file)
-            .ok_or_else(|| native_error("outlined a file that was not supplied"))?;
-        files.push(&facts::file(&mut tape, row)?);
+        let row = listed
+            .binary_search_by(|file| file.logical_path.as_str().cmp(&outline.path))
+            .map_err(|_| native_error("outlined a file that was not supplied"))?;
+        files.push(&facts::file(&mut tape, &listed[row])?);
         let tests = outline_tests(&outline)?;
         for ((symbol, span), test) in outline.symbols.iter().zip(tests) {
             let row = facts::symbol(&mut tape, symbol, &outline.path, *span, test == 1);
@@ -279,7 +278,7 @@ pub(crate) fn outline(
 
 pub(crate) fn build_generation(
     scope: &Scope,
-    files: Vec<SourceFile>,
+    files: Inputs,
     commit: Option<CommitId>,
     previous: Option<&Generation>,
     memory: &Arc<ProcessResidentMemoryV1>,
@@ -287,7 +286,7 @@ pub(crate) fn build_generation(
 ) -> Result<(Generation, Answer)> {
     let Capture {
         snapshot,
-        mut prepared,
+        prepared,
         not_read,
     } = capture(
         files,
@@ -300,7 +299,7 @@ pub(crate) fn build_generation(
     let config = production_config(scope)?;
     let owner = CodeIndexProductionOwnerV1::new(config).map_err(native_error)?;
     control.checkpoint()?;
-    if !prepared.readable() {
+    if !prepared.readable()? {
         return unread_generation(&snapshot, prepared, &not_read);
     }
     let plan = owner
@@ -312,7 +311,7 @@ pub(crate) fn build_generation(
             control,
         )
         .map_err(production_error)?;
-    let assembled = assembly::build(plan, &mut prepared, scope, memory, control)?;
+    let assembled = assembly::build(plan, &prepared, scope, memory, control)?;
     let index = assembled
         .as_index()
         .ok_or_else(|| native_error("missing sealed index"))?;
@@ -352,13 +351,11 @@ impl Generation {
     }
 
     pub(crate) fn syntax(&self, path: &str, control: &Control) -> Result<Answer> {
-        facts::syntax(
-            self.sealed
-                .as_index()
-                .filter(|index| index.admitted(path))
-                .and_then(|_| self.prepared.get(path)),
-            control,
-        )
+        let indexed = self
+            .sealed
+            .as_index()
+            .and_then(|index| index.file(path).filter(|&file| index.admitted_file(file)));
+        facts::syntax(&self.prepared, indexed, control)
     }
 
     pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Answer> {

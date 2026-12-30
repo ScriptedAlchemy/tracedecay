@@ -7,7 +7,7 @@ use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry}
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_domain::{CodeSnapshotFileV1, SourceSpan, SymbolOccurrenceId};
 
-use crate::capture::{PreparedFile, Roster};
+use crate::capture::Roster;
 use crate::selector::GenerationIndex;
 use crate::tape::{ABSENT, Answer, Rows, Shape, Tape, flag, number, record};
 use crate::{Control, Result, native_error, production_error};
@@ -29,14 +29,20 @@ pub(crate) fn catalog() -> Result<Answer> {
 /// The parsed tree of one indexed file. `nodes` holds five numbers per node in
 /// preorder: `kind * 2 + named`, field, start byte, end byte and the row after
 /// the subtree. Kinds and fields index `names`. A state other than `rows`
-/// carries no nodes.
-pub(crate) fn syntax(prepared: Option<&PreparedFile>, control: &Control) -> Result<Answer> {
+/// carries no nodes. `indexed` is the position in the roster of a file that the
+/// index admits.
+pub(crate) fn syntax(
+    prepared: &Roster,
+    indexed: Option<usize>,
+    control: &Control,
+) -> Result<Answer> {
+    let files = prepared.files()?;
     let indexed =
-        prepared.and_then(|row| Some((row, row.captured.as_ref()?, row.file.language.as_ref()?)));
+        indexed.and_then(|file| Some((&files[file], files[file].file.language.as_ref()?)));
     let file = match indexed {
-        Some((_, captured, language)) => Some((
+        Some((row, language)) => Some((
             language.as_str(),
-            std::str::from_utf8(&captured.source_bytes).map_err(native_error)?,
+            std::str::from_utf8(row.source).map_err(native_error)?,
         )),
         None => None,
     };
@@ -134,12 +140,17 @@ pub(crate) fn imports<'a>(
             .map_err(production_error)?
             .flatten();
         let checked = target.is_some();
-        let file = checked.then(|| prepared.get(&row.logical_path)).flatten();
+        let file = checked.then(|| index.file(&row.logical_path)).flatten();
+        let enclosing = match file {
+            Some(file) => prepared.import_statement(file, row.span)?,
+            None => None,
+        };
+        let snapshot = &index.sealed.snapshot().files;
         Ok(ImportRow {
             row,
             checked,
-            language: file.and_then(|file| Some(file.file.language.as_ref()?.as_str())),
-            enclosing: file.and_then(|file| file.import_statement(row.span)),
+            language: file.and_then(|file| Some(snapshot[file].language.as_ref()?.as_str())),
+            enclosing,
             target_path: target.as_ref().and_then(|target| target.path),
             target_symbol: target.and_then(|target| target.symbol),
         })

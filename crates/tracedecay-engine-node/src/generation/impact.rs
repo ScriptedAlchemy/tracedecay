@@ -205,9 +205,8 @@ impl Generation {
         let mut digest = None;
         if let Some(index) = self.sealed.as_index()
             && let Some(file) = index.file(path).filter(|&id| index.admitted_file(id))
-            && let Some(row) = self.prepared.get(path)
         {
-            digest = Some(row.file.content_digest.as_str());
+            digest = Some(index.sealed.snapshot().files[file].content_digest.as_str());
             let file = u32::try_from(file).map_err(native_error)?;
             let window = QueryWindow::new(file, 0, name, false);
             answer(index, &window, control, &mut result)?;

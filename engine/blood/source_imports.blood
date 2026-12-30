@@ -1,0 +1,42 @@
+namespace engine
+
+// The whole import statements of one file, including their clauses and their
+// terminator. A binding span names one imported name, and a file relation
+// needs the statement around it. A statement with an error is left out.
+priv fn import_statements(tree: SyntaxTree) -> Vec<ModuleSpan> needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
+    let statements = Vec.new<ModuleSpan>()
+    let walk = open_walk(tree)
+    defer close_walk(move walk)
+    if !SyntaxWalkTree.first_child(walk.cursor) { return statements }
+    loop {
+        let node = SyntaxWalkTree.current_node(walk.cursor)
+        if recovery_kind(node, "import_statement") || recovery_kind(node, "import_from_statement") {
+            let broken = node
+            let first = node
+            let last = node
+            if !SyntaxWalkTree.node_has_error(move broken) {
+                statements.push(ModuleSpan { start: SyntaxWalkTree.node_start(move first).to_u64(),
+                    end: SyntaxWalkTree.node_end(move last).to_u64() })
+            }
+        }
+        if !SyntaxWalkTree.next_sibling(walk.cursor) { return statements }
+    }
+}
+
+// The reason of a file that cannot be read is the parser's.
+priv fn read_import_statements(language: str, path: [u8], source: [u8]) -> Result<Vec<ModuleSpan>, str>
+needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree, GrammarTable } {
+    let key = parser_grammar(language, path)
+    let entry = grammar_entry(key)
+    if entry == 0 { return .Err("failed to load $key grammar: ts_provider: unknown language key '$key'") }
+    let payload = open_feed(ParseFeed {
+        text: 0, length: 0, fuel: 0, deadline: std.u64.MAX, admit: 0, context: 0, refused: false,
+    })
+    defer TreeSitter.release(payload.raw())
+    let parsed = parse_source(payload, entry, grammar_kind(key), source, false) catch {
+        refusal => return .Err(refusal_text(key, refusal)),
+    }
+    let ParsedSource { tree, cut: _ } = move parsed
+    defer close_tree(move tree)
+    .Ok(import_statements(tree))
+}

@@ -1,128 +1,86 @@
 namespace engine
 
-// One allocation holds provider records followed by one extraction flag per
-// slot. The bridge initializes a granted slot before lending the roster again.
-@repr(C) @derive(Copy)
-pub struct Roster {
-    address: u64
-    capacity: u32
-    readable: u32
-    count: u64
-    remaining: u64
-    retained: u64
+// One captured source with its identities. Generations share it, and nothing
+// changes it after capture. A file without a language is listed and not read.
+priv struct SourceFile {
+    path: Vec<u8>
+    text: Vec<u8>
+    digest: Vec<u8>
+    occurrence: Vec<u8>
+    language: Vec<u8>
+    // Its whole import statements in source order.
+    statements: Vec<ModuleSpan>
 }
 
-@derive(Copy)
-priv enum RosterError { Full, SourceLimit, InvalidStorage }
-
-priv fn admit_file(state: Roster, bytes: u64, readable: bool, delta: u64) -> Roster fails { RosterError } {
-    if state.address == 0 || state.readable.to_u64() > state.count { fail .InvalidStorage }
-    if state.count >= state.capacity.to_u64() { fail .Full }
-    if bytes > state.remaining { fail .SourceLimit }
-    Roster {
-        address: state.address,
-        capacity: state.capacity,
-        count: state.count + 1,
-        remaining: state.remaining - bytes,
-        readable: state.readable + if readable { 1u32 } else { 0 },
-        retained: state.retained + std.num.min(delta, std.u64.MAX - state.retained),
-    }
+priv struct UnreadSource {
+    path: Vec<u8>
+    reason: str
 }
 
-@export("td_roster")
-pub fn roster(mut state: Roster, capacity: u64, stride: u64, budget: u64) -> u32 {
-    if state.address != 0 || stride == 0 || stride >= std.i64.MAX.to_u64() { return 0 }
-    if capacity > std.u32.MAX.to_u64() || capacity > std.i64.MAX.to_u64() / (stride + 1) { return 0 }
-    provide { IndexMemory } {
-        let retained = std.num.max(1u64, capacity * (stride + 1))
-        let address = IndexMemory.zeroed(1, retained)
-        if address == 0 { return 0 }
-        state = Roster { address, capacity: capacity.to_u32(), count: 0, remaining: budget, readable: 0, retained }
-        1
-    }
-}
-
-@derive(Copy)
-priv struct FileAdmission {
+// Everything one job listed, in the byte order of paths. The generation that
+// the job publishes keeps it.
+priv linear struct SourceRoster {
+    files: Vec<Shared<SourceFile>>
+    // By file. Generations that share a file can rank it differently.
+    ranks: Vec<u32>
+    // Bit 0 is a file with a language, bit 1 one that the previous generation
+    // holds unchanged. `plan` of index.blood turns these into its decisions.
+    plan: Vec<u8>
+    unread: Vec<UnreadSource>
+    // The content identity of the snapshot.
+    identity: Vec<u8>
+    // What the roster charges its generation.
     bytes: u64
-    readable: bool
-    statements: u64
 }
 
-priv fn append_file(mut state: Roster, mut flags: [u8], file: FileAdmission, identical: bool) -> u32 {
-    if flags.len() != state.capacity.to_u64() { return 0 }
-    // Only a readable record keeps its source next to its statement spans.
-    let source = if file.readable { file.bytes } else { 0 }
-    let next = admit_file(state, file.bytes, file.readable,
-                          source + std.num.min(file.statements, std.u64.MAX - source)) catch {
-        RosterError.Full => return 0,
-        RosterError.InvalidStorage => return 0,
-        RosterError.SourceLimit => return 2,
-    }
-    let identity = if identical { 2u8 } else { 0 }
-    flags[state.count] = if file.readable { identity | 1 } else { identity }
-    state = next
-    1
-}
-
-// The host writes its row for a captured file only after the count has grown.
-@export("td_append_file")
-pub fn td_append_file(mut state: Roster, mut flags: [u8], file: u64, identical: bool) -> u32 {
-    if file == 0 { return 0 }
-    let admission = std.hot.with_box<SourceFile, FileAdmission>(file, { row => FileAdmission {
-        bytes: row.text.len(),
-        readable: row.kind == SOURCE_PRESENT,
-        statements: row.statements.len() * std.mem.size_of<ModuleSpan>(),
-    } })
-    append_file(mut state, mut flags, admission, identical)
-}
-
-@export("td_release_roster")
-pub fn release_roster(mut state: Roster) {
-    let address = state.address
-    state = Roster { address: 0, capacity: 0, count: 0, remaining: 0, readable: 0, retained: 0 }
-    if address != 0 {
-        provide { IndexMemory } { IndexMemory.release(address) }
+priv fn empty_roster() -> SourceRoster {
+    SourceRoster {
+        files: Vec.new_linear<Shared<SourceFile>>(), ranks: [], plan: [], unread: [], identity: [], bytes: 0,
     }
 }
 
-test "refused files leave capacity, prefix and budget available for the next file" {
-    let state = Roster { address: 0, capacity: 0, count: 0, remaining: 0, readable: 0, retained: 0 }
-    assert roster(mut state, 2, 8, 10) == 1
-    let flags = [9u8; 2]
-    assert append_file(mut state, mut flags, FileAdmission { bytes: 4, readable: false, statements: 11 }, false) == 1
-    assert append_file(mut state, mut flags, FileAdmission { bytes: 7, readable: true, statements: 13 }, false) == 2
-    assert flags[1] == 9 && state.count == 1 && state.remaining == 6 && state.readable == 0 && state.retained == 29
-    assert append_file(mut state, mut flags, FileAdmission { bytes: 6, readable: true, statements: 17 }, true) == 1
-    assert append_file(mut state, mut flags, FileAdmission { bytes: 0, readable: false, statements: 19 }, false) == 0
-    assert state.remaining == 0 && state.readable == 1 && state.retained == 52 && flags[0] == 0 && flags[1] == 3
-    release_roster(mut state)
-    assert state.address == 0 && state.count == 0 && state.retained == 0
+priv fn release_roster(move roster: SourceRoster) {
+    let SourceRoster { files, .. } = move roster
+    std.Vec.drain_with(move files, { move file => Shared.release(move file) })
 }
 
-test "retained bytes saturate and refused files leave the state unchanged" {
-    let state = Roster {
-        address: 1,
-        capacity: 2,
-        count: 1,
-        remaining: 4,
-        readable: 0,
-        retained: std.u64.MAX - 2,
-    }
-    let flags = [9u8; 2]
-    assert append_file(mut state, mut flags, FileAdmission { bytes: 1, readable: false, statements: 5 }, false) == 1
-    assert state.remaining == 3 && state.retained == std.u64.MAX && flags[1] == 0
+priv fn source_ordinal(files: [Shared<SourceFile>], path: [u8]) -> Option<u64> {
+    let at = std.slice.partition_point(files, { file =>
+        Shared.with(file, { held => std.slice.cmp(held.path, path) == .Less })
+    })
+    if at < files.len() && Shared.with(files[at], { held => std.bytes.eq(held.path, path) }) { .Some(at) } else { .None }
+}
 
-    let refused = Roster {
-        address: 1,
-        capacity: 2,
-        count: 1,
-        remaining: 3,
-        readable: 0,
-        retained: 7,
+priv fn readable_roster(files: [Shared<SourceFile>]) -> bool {
+    std.slice.any(files, { file => Shared.with(file, { held => !held.language.is_empty() }) })
+}
+
+// Only a file with a language keeps its source for later reads.
+priv fn source_charge(file: SourceFile) -> u64 {
+    let text = if file.language.is_empty() { 0 } else { file.text.len() }
+    text + file.statements.len() * std.mem.size_of<ModuleSpan>()
+}
+
+// Statements are disjoint and in source order. Only one that holds the whole
+// binding is its statement.
+priv fn enclosing_import(file: SourceFile, start: u64, end: u64) -> Option<ModuleSpan> {
+    let at = std.slice.partition_point(file.statements, { row => row.end <= start })
+    if at == file.statements.len() || file.statements[at].start > start || end > file.statements[at].end { return .None }
+    .Some(file.statements[at])
+}
+
+// The files in the form of the snapshot.
+priv fn roster_identity(files: [Shared<SourceFile>]) -> [u8; 71] {
+    let c = canonical()
+    canonical_array(mut c)
+    canonical_text(mut c, b"node.source-roster.v2")
+    canonical_array(mut c)
+    for file in files {
+        Shared.with(file, { row =>
+            snapshot_file(mut c, row.path, row.occurrence, row.digest, row.language)
+        })
     }
-    assert append_file(mut refused, mut flags, FileAdmission { bytes: 4, readable: true, statements: 9 }, true) == 2
-    assert refused.address == 1 && refused.capacity == 2 && refused.count == 1
-    assert refused.remaining == 3 && refused.readable == 0 && refused.retained == 7
-    assert flags[1] == 0
+    canonical_array_end(mut c)
+    canonical_array_end(mut c)
+    content_digest(canonical_digest(mut c))
 }

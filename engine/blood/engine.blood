@@ -28,26 +28,27 @@ extern service Bridge {
     priv fn allocate(size: u64) -> u64 = "malloc";
     priv fn free(address: u64) = "free";
     @indirect priv fn destroy(callback: u64, address: u64);
-    @indirect priv fn drop_values(callback: u64, index: u64, lease: u64, rows: u64, count: u64);
+    @indirect priv fn drop_values(callback: u64, index: u64, lease: u64);
     @indirect priv fn work(callback: u64, context: u64, providers: u64, source: u64, destination: u64,
                            workers: u32) -> u32;
 }
 
-priv fn retire_generation(row: Generation, destroy: (u64, u64, u64, u64) -> (),
-                          drop_metadata: u64 -> (), release: u64 -> ()) {
-    destroy(row.sealed.index, row.sealed.lease, row.prepared.address, row.prepared.count)
+priv fn retire_generation(row: Generation, destroy: (u64, u64) -> (), drop_metadata: u64 -> (),
+                          drop_sources: u64 -> (), release: u64 -> ()) {
+    if row.sealed.index != 0 { destroy(row.sealed.index, row.sealed.lease) }
     drop_metadata(row.report)
+    drop_sources(row.roster)
     if row.sealed.lease != 0 { release(row.sealed.lease) }
     if row.sealed.index != 0 { release(row.sealed.index) }
-    if row.prepared.address != 0 { release(row.prepared.address) }
 }
 
 priv fn dispose(address: u64, initialized: bool, destroy: u64) needs { Bridge, std.Unsafe } {
     if initialized {
         let row = std.ffi.Ptr.from_raw<Generation>(address).read()
         retire_generation(row,
-            { index, lease, rows, count => Bridge.drop_values(destroy, index, lease, rows, count) },
+            { index, lease => Bridge.drop_values(destroy, index, lease) },
             { report => drop_report(report) },
+            { roster => drop_roster(roster) },
             { allocation => Bridge.free(allocation) })
     }
     Bridge.free(address)
