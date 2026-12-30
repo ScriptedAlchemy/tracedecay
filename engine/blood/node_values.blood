@@ -1,0 +1,35 @@
+namespace engine
+
+// Node loads each function once per process. Each result belongs to the
+// current JS handle scope. No engine task can borrow these calls or handles.
+@repr(C)
+pub struct NodeValues {
+    object: u64
+    array: u64
+    define: u64
+    typed: u64
+}
+
+extern service NodeApi {
+    @indirect priv fn object(call: u64, env: u64, mut out: u64) -> i32;
+    @indirect priv fn array(call: u64, env: u64, size: u64, mut out: u64) -> i32;
+    @indirect priv fn define(call: u64, env: u64, target: u64, name: [u8], value: u64) -> i32;
+    @indirect priv fn bytes(call: u64, env: u64, data: [u8], wide: bool, mut out: u64) -> i32;
+    @indirect priv fn indices(call: u64, env: u64, data: [u32], wide: bool, mut out: u64) -> i32;
+}
+
+// Return the first napi_status. Calling back into Node with a pending
+// exception would hide the failure that interrupted the query.
+priv fn byte_field(api: NodeValues, env: u64, target: u64, key: str, values: [u8]) -> i32 needs { NodeApi } {
+    let array = 0u64
+    let status = NodeApi.bytes(api.typed, env, values, false, mut array)
+    if status != 0 { return status }
+    NodeApi.define(api.define, env, target, key, array)
+}
+
+priv fn file_field(api: NodeValues, env: u64, target: u64, files: [u32]) -> i32 needs { NodeApi } {
+    let array = 0u64
+    let status = NodeApi.indices(api.typed, env, files, true, mut array)
+    if status != 0 { return status }
+    NodeApi.define(api.define, env, target, "files", array)
+}

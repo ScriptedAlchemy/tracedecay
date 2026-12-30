@@ -12,6 +12,7 @@
   X(napi_add_finalizer)                      \
   X(napi_call_function)                      \
   X(napi_cancel_async_work)                  \
+  X(napi_create_arraybuffer)                 \
   X(napi_create_array_with_length)           \
   X(napi_create_async_work)                  \
   X(napi_create_double)                      \
@@ -21,7 +22,9 @@
   X(napi_create_promise)                     \
   X(napi_create_reference)                   \
   X(napi_create_string_utf8)                 \
+  X(napi_create_typedarray)                  \
   X(napi_create_uint32)                      \
+  X(napi_define_properties)                  \
   X(napi_delete_async_work)                  \
   X(napi_delete_reference)                   \
   X(napi_get_and_clear_last_exception)       \

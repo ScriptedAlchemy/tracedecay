@@ -13,8 +13,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use napi::Result;
 use napi::bindgen_prelude::{Uint8Array, Uint32Array};
+use napi::{Env, Result, Unknown};
 use napi_derive::napi;
 
 use tracedecay_process_resources::resident_memory::release_process_allocator_memory_v1;
@@ -28,15 +28,12 @@ mod vocabulary;
 use crate::{blood, cancelled, native_error};
 use checkouts::Checkouts;
 use rows::{Pool, Rows};
-use vocabulary::{Mark, Vocabulary};
+use vocabulary::{Query, Vocabulary};
 
 /// Larger files are not parsed either.
 pub(crate) const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// A file changed this recently may change again within one clock tick.
 const SETTLING: Duration = Duration::from_secs(2);
-
-/// The number of every word that found no room.
-const NO_ROOM: u32 = u32::MAX >> 3;
 
 /// What a file's metadata says about its contents.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -96,7 +93,7 @@ enum Kind {
 #[derive(Default)]
 struct Words {
     keys: RandomState,
-    vocabulary: Arc<Mutex<Vocabulary>>,
+    vocabulary: Option<Arc<Vocabulary>>,
     checkouts: Checkouts,
     contents: Pool,
 }
@@ -285,26 +282,6 @@ impl Reader<'_> {
     }
 }
 
-/// Files by their place in the refreshed list, with one entry per file in each list.
-#[napi(object, object_from_js = false)]
-pub struct Ranked {
-    pub files: Uint32Array,
-    /// The best score of any word in the file.
-    pub scores: Uint8Array,
-    /// The best score of a name that seems declared there, or 0.
-    pub declared: Uint8Array,
-    /// 1 when each part stands in some word of the file.
-    pub every: Uint8Array,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct Holders {
-    pub files: Uint32Array,
-    /// The sum of 1 for a word in the title of a test, 2 for what seems to be a
-    /// member or a variable, and 4 for a name after a keyword that declares.
-    pub evidence: Uint8Array,
-}
-
 #[derive(Default)]
 struct Shared {
     words: Mutex<Words>,
@@ -397,7 +374,8 @@ impl WordIndex {
 /// The words of the listed files at one moment. A later refresh does not change it.
 #[napi]
 pub struct WordView {
-    vocabulary: Arc<Mutex<Vocabulary>>,
+    vocabulary: Arc<Vocabulary>,
+    word_count: usize,
     rows: Rows,
     sizes: Vec<u32>,
     /// How many files were read for this view.
@@ -415,15 +393,6 @@ pub struct WordView {
     /// About how much memory the whole index holds.
     #[napi(readonly)]
     pub bytes: f64,
-}
-
-impl WordView {
-    fn marks(&self, parts: &[String], filter: bool) -> Result<Vec<Mark>> {
-        self.vocabulary
-            .lock()
-            .map_err(native_error)?
-            .marks(parts, filter)
-    }
 }
 
 #[napi]
@@ -454,31 +423,23 @@ impl WordView {
 
     /// The files with an identifier that fits the lowercase `parts`, and the
     /// score of the best one in each.
-    #[napi]
-    pub fn rank(&self, parts: Vec<String>) -> Result<Ranked> {
-        self.rows.rank(&self.marks(&parts, false)?, parts.len())
+    #[napi(
+        ts_return_type = "{ files: Uint32Array; scores: Uint8Array; declared: Uint8Array; every: Uint8Array }"
+    )]
+    pub fn rank<'env>(&self, env: &'env Env, parts: Vec<String>) -> Result<Unknown<'env>> {
+        self.query(env, Query::Rank, &parts)
     }
 
-    /// The files that hold each of the first eight lowercase `parts` in some identifier.
-    #[napi]
-    pub fn holding_parts(&self, parts: Vec<String>) -> Result<Uint32Array> {
-        // A mark has eight bits, so matching further parts would be wasted.
+    /// The files that hold each of the first eight lowercase parts.
+    #[napi(ts_return_type = "Uint32Array")]
+    pub fn holding_parts<'env>(&self, env: &'env Env, parts: Vec<String>) -> Result<Unknown<'env>> {
         let parts = &parts[..parts.len().min(8)];
-        self.rows
-            .holding(&self.marks(parts, true)?, parts.len())
-            .map(Into::into)
+        self.query(env, Query::Holding, parts)
     }
 
-    /// For each of `names`, the files that hold it as a whole identifier.
-    #[napi]
-    pub fn holders(&self, names: Vec<String>) -> Result<Vec<Holders>> {
-        let ids = {
-            let mut vocabulary = self.vocabulary.lock().map_err(native_error)?;
-            names
-                .iter()
-                .map(|name| vocabulary.find(name))
-                .collect::<Result<Vec<_>>>()?
-        };
-        self.rows.holders(&ids)
+    /// For each name, the files and declaration evidence for the whole identifier.
+    #[napi(ts_return_type = "Array<{ files: Uint32Array; evidence: Uint8Array }>")]
+    pub fn holders<'env>(&self, env: &'env Env, names: Vec<String>) -> Result<Unknown<'env>> {
+        self.query(env, Query::Holders, &names)
     }
 }

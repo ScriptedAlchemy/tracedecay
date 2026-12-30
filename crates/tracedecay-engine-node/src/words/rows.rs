@@ -6,8 +6,6 @@ use std::sync::Arc;
 
 use napi::Result;
 
-use super::vocabulary::Mark;
-use super::{Holders, Ranked, lent};
 use crate::{blood, native_error};
 
 /// Blood reads both fields through a pin.
@@ -28,38 +26,6 @@ unsafe extern "C" {
     fn td_pool_open() -> usize;
     fn td_pool_drop(handle: usize, release: usize);
     fn td_drop_words(address: *mut u32);
-    fn td_word_rank(
-        pins: *const usize,
-        len: usize,
-        marks: *const Mark,
-        mark_len: usize,
-        count: usize,
-        files: *mut u32,
-        file_len: usize,
-        scores: *mut u8,
-        score_len: usize,
-        declared: *mut u8,
-        declared_len: usize,
-        every: *mut u8,
-        every_len: usize,
-    ) -> u32;
-    fn td_word_parts(
-        pins: *const usize,
-        len: usize,
-        marks: *const Mark,
-        mark_len: usize,
-        count: usize,
-        files: *mut u32,
-        file_len: usize,
-    ) -> u32;
-    fn td_word_holders(
-        pins: *const usize,
-        len: usize,
-        ids: *const u32,
-        count: usize,
-        context: u64,
-        held: u64,
-    ) -> u32;
 }
 
 pub(super) extern "C" fn create(address: usize, count: usize) -> usize {
@@ -136,101 +102,7 @@ impl Rows {
         Self(pins.to_vec())
     }
 
-    fn found(&self, count: u32) -> Result<usize> {
-        let count = blood::checked(count)? as usize;
-        if count > self.0.len() {
-            return Err(native_error("word outside retained vocabulary"));
-        }
-        Ok(count)
+    pub(super) fn pins(&self) -> &[usize] {
+        &self.0
     }
-
-    pub(super) fn rank(&self, marks: &[Mark], parts: usize) -> Result<Ranked> {
-        let len = self.0.len();
-        let mut files = vec![0; len];
-        let [mut scores, mut declared, mut every] = [(); 3].map(|()| vec![0; len]);
-        // SAFETY: this view pins every row. The outputs are disjoint.
-        let count = self.found(unsafe {
-            td_word_rank(
-                self.0.as_ptr(),
-                len,
-                marks.as_ptr(),
-                marks.len(),
-                parts,
-                files.as_mut_ptr(),
-                len,
-                scores.as_mut_ptr(),
-                len,
-                declared.as_mut_ptr(),
-                len,
-                every.as_mut_ptr(),
-                len,
-            )
-        })?;
-        files.truncate(count);
-        for row in [&mut scores, &mut declared, &mut every] {
-            row.truncate(count);
-        }
-        Ok(Ranked {
-            files: files.into(),
-            scores: scores.into(),
-            declared: declared.into(),
-            every: every.into(),
-        })
-    }
-
-    pub(super) fn holding(&self, marks: &[Mark], parts: usize) -> Result<Vec<u32>> {
-        let mut files = vec![0; self.0.len()];
-        // SAFETY: this view pins every row. The output is exclusive.
-        let count = self.found(unsafe {
-            td_word_parts(
-                self.0.as_ptr(),
-                self.0.len(),
-                marks.as_ptr(),
-                marks.len(),
-                parts,
-                files.as_mut_ptr(),
-                files.len(),
-            )
-        })?;
-        files.truncate(count);
-        Ok(files)
-    }
-
-    pub(super) fn holders(&self, ids: &[u32]) -> Result<Vec<Holders>> {
-        let mut answers = Vec::with_capacity(ids.len());
-        // SAFETY: this view pins every row, and Blood uses the answers only
-        // through `held` before it returns.
-        let status = blood::checked(unsafe {
-            td_word_holders(
-                self.0.as_ptr(),
-                self.0.len(),
-                ids.as_ptr(),
-                ids.len(),
-                std::ptr::from_mut(&mut answers) as u64,
-                held as *const () as u64,
-            )
-        })?;
-        if status != 1 || answers.len() != ids.len() {
-            return Err(native_error("invalid word evidence output"));
-        }
-        Ok(answers)
-    }
-}
-
-unsafe extern "C" fn held(
-    context: u64,
-    files: *const u32,
-    len: usize,
-    evidence: *const u8,
-    evidence_len: usize,
-) -> u32 {
-    // SAFETY: `holders` lends its answers, and Blood lends both lists.
-    unsafe {
-        let answers = &mut *(context as *mut Vec<Holders>);
-        answers.push(Holders {
-            files: lent(files, len).to_vec().into(),
-            evidence: lent(evidence, evidence_len).to_vec().into(),
-        });
-    }
-    1
 }

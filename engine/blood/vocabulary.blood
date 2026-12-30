@@ -2,8 +2,7 @@ namespace engine
 
 // Shared and lane-local vocabularies use the same append-only numbering.
 // A failed second growth can leave spare capacity but never a partial word.
-@repr(C)
-pub struct Lexicon {
+priv struct Lexicon {
     text: u64
     ends: u64
     bytes: u64
@@ -145,16 +144,6 @@ ensures { id => id.to_u64() < lex.count }
     id
 }
 
-@export("td_find_word")
-pub fn find_word(mut lex: Lexicon, word: [u8]) -> u32 {
-    provide { std.Unsafe } {
-        match lookup_word(lex, word, word_hash(word)) {
-            .Some(id) => id,
-            .None => ID_LIMIT.to_u32(),
-        }
-    }
-}
-
 priv fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 needs { std.Unsafe, LexicalMemory } {
     intern_exact(mut lex, word, word_hash(word), { slots => LexicalMemory.zeroed(slots, 8) }) catch {
         InternError.Full => ID_LIMIT.to_u32(),
@@ -162,27 +151,38 @@ priv fn intern_word(mut lex: Lexicon, word: [u8]) -> u32 needs { std.Unsafe, Lex
     }
 }
 
-// Numbers each spelling of a lane in the shared vocabulary, in lane order.
-priv fn merge_words(mut shared: Lexicon, lane: Lexicon) -> Option<Vec<u32>>
-needs { std.Unsafe, LexicalMemory }
-{
-    let numbers = Vec.new<u32>()
-    if lane.count == 0 { return .Some(numbers) }
-    let text = std.ffi.Ptr.from_raw<u8>(lane.text)
-    let ends = std.ffi.Ptr.from_raw<u32>(lane.ends)
+// Each view needs only its original prefix, even after later merges grow
+// the backing allocations. The scratch buffer is reused across spellings.
+priv fn spellings(lex: Lexicon, count: u64, visit: (u64, mut [u8]) -> bool) -> bool
+needs { std.Unsafe } {
+    if count > lex.count { return false }
+    if count == 0 { return true }
+    let text = std.ffi.Ptr.from_raw<u8>(lex.text)
+    let ends = std.ffi.Ptr.from_raw<u32>(lex.ends)
     let word = Vec.new<u8>()
     let at = 0u64
-    for i in 0..lane.count {
+    for i in 0..count {
         let end = ends.read_at(i).to_u64()
         word.clear()
         while at < end {
             word.push(text.read_at(at))
             at += 1
         }
-        let id = intern_word(mut shared, word)
-        if id == std.u32.MAX { return .None }
-        numbers.push(id)
+        if !visit(i, mut word) { return false }
     }
+    true
+}
+
+priv fn merge_words(mut shared: Lexicon, lane: Lexicon) -> Option<Vec<u32>>
+needs { std.Unsafe, LexicalMemory }
+{
+    let numbers = Vec.with_capacity<u32>(lane.count)
+    if !spellings(lane, lane.count, { _, mut word =>
+        let id = intern_word(mut shared, word)
+        if id == std.u32.MAX { return false }
+        numbers.push(id)
+        true
+    }) { return .None }
     .Some(numbers)
 }
 
@@ -197,9 +197,56 @@ priv fn release_lexicon(mut lex: Lexicon) needs { LexicalMemory } {
     lex = empty_lexicon()
 }
 
-@export("td_drop_lexicon")
-pub fn drop_lexicon(mut lex: Lexicon) {
-    provide { LexicalMemory } { release_lexicon(mut lex) }
+@export("td_vocabulary_open")
+pub fn vocabulary_open() -> u64 {
+    match std.hot.try_box_new_shared<Shared<Mutex<Lexicon>>>(Shared.new_mutex<Lexicon>(empty_lexicon())) {
+        .Ok(handle) => handle,
+        .Err(refused) => {
+            Shared.release_mutex<Lexicon>(move refused)
+            0
+        },
+    }
+}
+
+// Only the last owner closes the handle, after all queries and merges return.
+@export("td_vocabulary_drop")
+pub fn vocabulary_drop(handle: u64) {
+    let .Some(state) = std.hot.try_box_into_inner<Shared<Mutex<Lexicon>>>(handle) else { return }
+    provide { LexicalMemory } {
+        state.with_mutex<Lexicon, ()> { mut lex => release_lexicon(mut lex) }
+    }
+    Shared.release_mutex<Lexicon>(move state)
+}
+
+priv fn with_vocabulary(handle: u64, work: (mut Lexicon) -> u32) -> u32 {
+    let .Ok(state) = share_handle<Mutex<Lexicon>>(handle) else { return 0 }
+    defer Shared.release_mutex<Lexicon>(move state)
+    state.with_mutex<Lexicon, u32> { mut lex => work(mut lex) }
+}
+
+priv fn valid_phrase(text: [u8], ends: [u64]) -> bool {
+    let start = 0u64
+    for end in ends {
+        if end < start || end > text.len() { return false }
+        start = end
+    }
+    start == text.len()
+}
+
+priv fn word_ids(handle: u64, count: u64, names: [u8], ends: [u64], mut ids: [u32]) -> u32
+needs { std.Unsafe } {
+    if ids.len() != ends.len() || !valid_phrase(names, ends) { return 0 }
+    with_vocabulary(handle, { mut lex =>
+        if count > lex.count { return 0 }
+        let start = 0u64
+        for i in 0..ends.len() {
+            let word = names[start..ends[i]]
+            let id = lookup_word(lex, word, word_hash(word)) ?? ID_LIMIT.to_u32()
+            ids[i] = if id.to_u64() < count { id } else { ID_LIMIT.to_u32() }
+            start = ends[i]
+        }
+        1
+    })
 }
 
 // Compare against the concatenated phrase without constructing a temporary
@@ -241,21 +288,30 @@ priv fn name_mark(word: [u8], phrase: [u8], ends: [u64], filter_only: bool) -> W
     WordMark { score, parts: mask }
 }
 
-@export("td_mark_vocabulary")
-pub fn mark_vocabulary(text: [u8], offsets: [u32], phrase: [u8], ends: [u64], filter_only: bool, mut marks: [WordMark]) -> u32 {
-    if marks.len() != offsets.len() { return 0 }
-    let start = 0u64
-    for end in ends {
-        if end < start || end > phrase.len() { return 0 }
-        start = end
-    }
-    if start != phrase.len() { return 0 }
-    start = 0
-    for i in 0..offsets.len() {
-        let end = offsets[i].to_u64()
-        if end < start || end > text.len() { return 0 }
-        marks[i] = name_mark(text[start..end], phrase, ends, filter_only)
-        start = end
-    }
-    if start == text.len() { 1 } else { 0 }
+extern service WordCase {
+    @indirect priv fn lower(callback: u64, word: [u8], mut out: [u8]) -> u64;
+}
+
+priv fn mark_vocabulary(handle: u64, phrase: [u8], ends: [u64], filter_only: bool, lower: u64,
+                       mut marks: [WordMark]) -> u32
+needs { std.Unsafe, WordCase } {
+    if !valid_phrase(phrase, ends) { return 0 }
+    with_vocabulary(handle, { mut lex =>
+        let expanded = Vec.new<u8>()
+        let complete = spellings(lex, marks.len(), { i, mut word =>
+            for byte in word {
+                if byte < 128 { continue }
+                if lower == 0 { return false }
+                while expanded.len() < 3 * word.len() { expanded.push(0) }
+                let n = WordCase.lower(lower, word, mut expanded)
+                if n > expanded.len() { return false }
+                marks[i] = name_mark(expanded[0..n], phrase, ends, filter_only)
+                return true
+            }
+            for j in 0..word.len() { word[j] = std.text.ascii_lower(word[j]) }
+            marks[i] = name_mark(word, phrase, ends, filter_only)
+            true
+        })
+        if complete { 1 } else { 0 }
+    })
 }

@@ -1,169 +1,119 @@
-//! Blood owns the exact spelling index, UTF-8 bytes and ordinal offsets.
-//! Rust borrows the text for Unicode case conversion.
-use std::slice;
+//! Views keep the Blood handle alive across refresh and clear. Blood locks the
+//! vocabulary and reads only the prefix that existed when a view was listed.
+use std::sync::Arc;
 
-use napi::Result;
+use napi::{Env, Error, Result, Status, Unknown, sys};
 
-use super::NO_ROOM;
+use super::{WordView, lent};
 use crate::{blood, native_error};
 
-/// How well a word fits a search, and which of its parts the word holds.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub(super) struct Mark {
-    score: u8,
-    parts: u8,
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct Lexicon {
-    text: usize,
-    ends: usize,
-    bytes: usize,
-    count: usize,
-    text_capacity: usize,
-    capacity: usize,
-    index: usize,
-    slots: usize,
+#[repr(u32)]
+pub(super) enum Query {
+    Rank,
+    Holding,
+    Holders,
 }
 
 unsafe extern "C" {
-    fn td_find_word(lex: *mut Lexicon, word: *const u8, len: usize) -> u32;
-    fn td_word_merge(buffers: u64, shared: *mut Lexicon) -> u32;
-    fn td_drop_lexicon(lex: *mut Lexicon);
-    fn td_mark_vocabulary(
-        text: *const u8,
+    fn td_vocabulary_open() -> usize;
+    fn td_vocabulary_drop(handle: usize);
+    fn td_node_values() -> *const std::ffi::c_void;
+    fn td_word_query(
+        api: *const std::ffi::c_void,
+        env: sys::napi_env,
+        pins: *const usize,
         len: usize,
-        offsets: *const u32,
+        handle: usize,
         count: usize,
+        mode: Query,
         phrase: *const u8,
         bytes: usize,
         ends: *const usize,
         parts: usize,
-        filter: bool,
-        marks: *mut Mark,
-        capacity: usize,
-    ) -> u32;
+        lower: usize,
+        out: *mut sys::napi_value,
+    ) -> i32;
 }
 
-impl Drop for Lexicon {
-    fn drop(&mut self) {
-        // SAFETY: only this non-copyable owner releases the vocabulary allocations.
-        unsafe { td_drop_lexicon(self) }
-    }
-}
-
-impl Lexicon {
-    fn text(&self) -> &str {
-        if self.bytes == 0 {
-            return "";
-        }
-        // SAFETY: Blood only appends complete UTF-8 inputs from the scanner.
-        // Resizing needs an exclusive borrow, so this prefix cannot move.
-        unsafe {
-            std::str::from_utf8_unchecked(slice::from_raw_parts(self.text as *const u8, self.bytes))
-        }
-    }
-
-    fn offsets(&self) -> &[u32] {
-        if self.count == 0 {
-            return &[];
-        }
-        // SAFETY: count advances after initializing each aligned offset.
-        unsafe { slice::from_raw_parts(self.ends as *const u32, self.count) }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Vocabulary {
-    lex: Lexicon,
-}
+pub(super) struct Vocabulary(pub(super) usize);
 
 impl Vocabulary {
-    /// Numbers the spellings of one finished reader, which Blood holds.
-    pub(super) fn merge(&mut self, buffers: u64) -> Result<()> {
-        // SAFETY: the shared lexicon is exclusively borrowed, and its reader
-        // has joined, so nothing else uses the lane behind `buffers`.
-        match blood::checked(unsafe { td_word_merge(buffers, &mut self.lex) })? {
-            1 => Ok(()),
-            2 => Err(native_error("cannot grow word vocabulary")),
-            _ => Err(native_error("words were not read")),
+    pub(super) fn open() -> Result<Arc<Self>> {
+        // SAFETY: Blood returns a fresh handle or zero on allocation failure.
+        let handle = blood::checked(unsafe { td_vocabulary_open() })?;
+        if handle == 0 {
+            return Err(native_error("cannot allocate word vocabulary"));
         }
+        Ok(Arc::new(Self(handle)))
     }
+}
 
-    fn text(&self, number: u32) -> &str {
-        let ends = self.lex.offsets();
-        let at = number as usize;
-        let start = at.checked_sub(1).map_or(0, |before| ends[before]);
-        &self.lex.text()[start as usize..ends[at] as usize]
+impl Drop for Vocabulary {
+    fn drop(&mut self) {
+        // SAFETY: the last view and the index have released this handle.
+        unsafe { td_vocabulary_drop(self.0) }
     }
+}
 
-    fn texts(&self) -> impl Iterator<Item = &str> {
-        (0..self.lex.count).map(|number| self.text(number as u32))
+// Whole-word conversion handles expansions and context-sensitive final sigma.
+unsafe extern "C" fn lower(word: *const u8, len: usize, out: *mut u8, capacity: usize) -> usize {
+    // SAFETY: Blood lends a non-ASCII word and separate writable scratch space.
+    let Ok(word) = std::str::from_utf8(unsafe { lent(word, len) }) else {
+        return usize::MAX;
+    };
+    let value = word.to_lowercase();
+    if value.len() > capacity {
+        return usize::MAX;
     }
+    // SAFETY: the checked output fits and cannot alias the new string.
+    unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), out, value.len()) };
+    value.len()
+}
 
-    /// The number of a word, or `NO_ROOM` for one that no file holds.
-    pub(super) fn find(&mut self, word: &str) -> Result<u32> {
-        // SAFETY: the lexicon is exclusively borrowed and the input stays live.
-        let id = blood::checked(unsafe { td_find_word(&mut self.lex, word.as_ptr(), word.len()) })?;
-        if id != NO_ROOM && id as usize >= self.lex.count {
-            return Err(native_error("invalid vocabulary lookup"));
-        }
-        Ok(id)
-    }
-
-    pub(super) fn bytes(&self) -> usize {
-        self.lex.slots * size_of::<u64>()
-            + self.lex.text_capacity
-            + self.lex.capacity * size_of::<u32>()
-    }
-
-    pub(super) fn marks(&self, parts: &[String], filter: bool) -> Result<Vec<Mark>> {
-        let mut phrase = String::new();
+impl WordView {
+    pub(super) fn query<'env>(
+        &self,
+        env: &'env Env,
+        mode: Query,
+        parts: &[String],
+    ) -> Result<Unknown<'env>> {
+        let mut text = String::new();
         let ends = parts
             .iter()
             .map(|part| {
-                phrase.push_str(part);
-                phrase.len()
+                text.push_str(part);
+                text.len()
             })
             .collect::<Vec<_>>();
-        // Unicode case conversion can expand a name and depends on its word
-        // boundaries. ASCII conversion preserves every original offset.
-        let mut lower = String::with_capacity(self.lex.bytes);
-        let mut expanded = Vec::new();
-        let offsets = if self.lex.text().is_ascii() {
-            lower.push_str(self.lex.text());
-            lower.make_ascii_lowercase();
-            self.lex.offsets()
-        } else {
-            expanded.reserve(self.lex.count);
-            for word in self.texts() {
-                lower.push_str(&word.to_lowercase());
-                expanded.push(u32::try_from(lower.len()).map_err(native_error)?);
-            }
-            &expanded
-        };
-        let mut marks = vec![Mark::default(); self.lex.count];
-        // SAFETY: all inputs are pinned for this call and marks is disjoint.
+        let pins = self.rows.pins();
+        let mut out = std::ptr::null_mut();
+        // SAFETY: this view pins the rows and vocabulary. Blood borrows the
+        // inputs and Node handles only for this synchronous JS-thread call.
         let status = unsafe {
-            td_mark_vocabulary(
-                lower.as_ptr(),
-                lower.len(),
-                offsets.as_ptr(),
-                offsets.len(),
-                phrase.as_ptr(),
-                phrase.len(),
+            td_word_query(
+                td_node_values(),
+                env.raw(),
+                pins.as_ptr(),
+                pins.len(),
+                self.vocabulary.0,
+                self.word_count,
+                mode,
+                text.as_ptr(),
+                text.len(),
                 ends.as_ptr(),
                 ends.len(),
-                filter,
-                marks.as_mut_ptr(),
-                marks.len(),
+                lower as *const () as usize,
+                &mut out,
             )
         };
-        if blood::checked(status)? != 1 {
-            return Err(native_error("invalid vocabulary boundaries"));
+        match blood::checked(status)? {
+            // SAFETY: a successful query yields a handle in this JS scope.
+            0 if !out.is_null() => Ok(unsafe { Unknown::from_raw_unchecked(env.raw(), out) }),
+            code if code > 0 => Err(Error::new(
+                Status::from(code),
+                "cannot construct word query result",
+            )),
+            _ => Err(native_error("invalid word query result")),
         }
-        Ok(marks)
     }
 }

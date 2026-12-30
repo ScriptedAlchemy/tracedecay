@@ -1,6 +1,6 @@
 //! The host side of a refresh. Blood decides which files are read, numbers and
 //! keeps their words, publishes them and lists the view. This lends it the file
-//! reader, the lock of the shared vocabulary and the counts of the pins.
+//! reader and the counts of the pins.
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -23,7 +23,7 @@ struct RefreshHost {
     cancelled: u64,
     expired: u64,
     read: u64,
-    merge: u64,
+    vocabulary: usize,
     list: u64,
     create: u64,
     live: u64,
@@ -79,7 +79,7 @@ struct Host<'a> {
     lanes: [Mutex<Lane<'a>>; 8],
     /// Only readers look at it here. Blood changes it after they have joined.
     checkouts: &'a Checkouts,
-    vocabulary: &'a Arc<Mutex<Vocabulary>>,
+    vocabulary: &'a Arc<Vocabulary>,
     view: OnceLock<WordView>,
     error: OnceLock<napi::Error>,
 }
@@ -193,24 +193,6 @@ unsafe extern "C" fn read(context: u64, lane: u64, index: u64, buffers: u64) -> 
     }
 }
 
-unsafe extern "C" fn merge(context: u64, lane: u64, buffers: u64) -> u32 {
-    // SAFETY: Blood merges after every reader has joined.
-    unsafe {
-        answer(context, |host| {
-            // Source buffers and Git processes are done once reading is.
-            host.lanes[lane as usize]
-                .lock()
-                .map_err(native_error)?
-                .blobs = None;
-            host.vocabulary
-                .lock()
-                .map_err(native_error)?
-                .merge(buffers)?;
-            Ok(1)
-        })
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn list(
     context: u64,
@@ -227,6 +209,7 @@ unsafe extern "C" fn list(
     pending: u64,
     changed: u64,
     bytes: u64,
+    word_count: usize,
 ) -> u32 {
     // SAFETY: Blood lends each listing slice for this one call. The checkout
     // holds a reference for each pin, and nothing changes it meanwhile.
@@ -236,9 +219,9 @@ unsafe extern "C" fn list(
             for lane in &host.lanes {
                 from_git += lane.lock().map_err(native_error)?.from_git;
             }
-            let vocabulary = host.vocabulary.lock().map_err(native_error)?.bytes();
             host.view.get_or_init(|| WordView {
                 vocabulary: Arc::clone(host.vocabulary),
+                word_count,
                 rows: Rows::retained(lent(pins, pin_len)),
                 sizes: lent(sizes, size_len).to_vec(),
                 changed: u32::try_from(changed).unwrap_or(u32::MAX),
@@ -247,7 +230,7 @@ unsafe extern "C" fn list(
                 data: lent(data, data_len).to_vec(),
                 links: lent(links, link_len).to_vec(),
                 pending: u32::try_from(pending).unwrap_or(u32::MAX),
-                bytes: (bytes + vocabulary as u64) as f64,
+                bytes: bytes as f64,
             });
             Ok(1)
         })
@@ -269,6 +252,10 @@ impl Words {
     ) -> Result<WordView> {
         self.checkouts.select(root)?;
         let pool = self.contents.handle()?;
+        let vocabulary = match &mut self.vocabulary {
+            Some(handle) => handle,
+            empty => empty.insert(Vocabulary::open()?),
+        };
         let keys = paths
             .iter()
             .map(|path| self.keys.hash_one(path))
@@ -299,7 +286,7 @@ impl Words {
             until,
             lanes: Default::default(),
             checkouts: &self.checkouts,
-            vocabulary: &self.vocabulary,
+            vocabulary,
             view: OnceLock::new(),
             error: OnceLock::new(),
         };
@@ -308,7 +295,7 @@ impl Words {
             cancelled: cancelled as *const () as u64,
             expired: expired as *const () as u64,
             read: read as *const () as u64,
-            merge: merge as *const () as u64,
+            vocabulary: vocabulary.0,
             list: list as *const () as u64,
             create: create as *const () as u64,
             live: live as *const () as u64,
@@ -336,6 +323,7 @@ impl Words {
             (1, Some(view)) => Ok(view),
             (2, _) => Err(native_error("cannot allocate word row")),
             (3, _) => Err(native_error("cannot allocate checkout file")),
+            (4, _) => Err(native_error("cannot grow word vocabulary")),
             _ => Err(native_error("incomplete Blood checkout read")),
         }
     }

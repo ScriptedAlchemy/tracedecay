@@ -4,6 +4,7 @@
 
 #include "node_api_internal.h"
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -29,6 +30,45 @@ static void *resolve(const char *name) {
 #endif
 }
 
+// Blood calls Node on the owning JS thread. Keep the platform ABI for
+// property descriptors here, including default JS property attributes.
+static napi_status define_value(napi_env env, napi_value target, const char *key,
+                                size_t length, napi_value value) {
+  napi_value name;
+  napi_status status = td_node_api.napi_create_string_utf8(env, key, length, &name);
+  if (status != napi_ok) return status;
+  napi_property_descriptor property = {0};
+  property.name = name;
+  property.value = value;
+  property.attributes = napi_default_jsproperty;
+  return td_node_api.napi_define_properties(env, target, 1, &property);
+}
+
+// Node owns the backing store, even for an empty result or a host that
+// refuses external ArrayBuffers. Copy before any subsequent Node call.
+static napi_status typed_array(napi_env env, const void *data, size_t count,
+                               bool wide, napi_value *out) {
+  size_t width = wide ? sizeof(uint32_t) : 1;
+  if (count > SIZE_MAX / width || (count && !data)) return napi_invalid_arg;
+  void *bytes;
+  napi_value buffer;
+  napi_status status = td_node_api.napi_create_arraybuffer(env, count * width, &bytes, &buffer);
+  if (status != napi_ok) return status;
+  if (count) memcpy(bytes, data, count * width);
+  return td_node_api.napi_create_typedarray(env, wide ? napi_uint32_array : napi_uint8_array,
+                                          count, buffer, 0, out);
+}
+
+// Matches NodeValues in the engine. Initialized once by td_node_load.
+static struct {
+  __typeof__(napi_create_object) *object;
+  __typeof__(napi_create_array_with_length) *array;
+  __typeof__(define_value) *define;
+  __typeof__(typed_array) *typed;
+} values;
+
+const void *td_node_values(void) { return &values; }
+
 // Must finish once in the process before rank_host_register or td_node_queue.
 bool td_node_load(void) {
   TdNodeApi loaded = {0};
@@ -37,6 +77,10 @@ bool td_node_load(void) {
   TD_NODE_API_FUNCTIONS(RESOLVE)
 #undef RESOLVE
   td_node_api = loaded;
+  values.object = loaded.napi_create_object;
+  values.array = loaded.napi_create_array_with_length;
+  values.define = define_value;
+  values.typed = typed_array;
   return true;
 }
 

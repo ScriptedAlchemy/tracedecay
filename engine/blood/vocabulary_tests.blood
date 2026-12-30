@@ -30,20 +30,55 @@ test "a filter looks at the first eight parts only" {
 
 test "vocabulary growth never publishes a prefix of a refused name" {
     provide { std.Unsafe, LexicalMemory } {
-        let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
+        let lex = empty_lexicon()
         for i in 0..33 {
             let word = [97u8, i.to_u8()]
             assert intern_word(mut lex, word) == i.to_u32()
             assert intern_word(mut lex, word) == i.to_u32()
-            for j in 0..(i + 1) { assert find_word(mut lex, [97u8, j.to_u8()]) == j.to_u32() }
+            for j in 0..(i + 1) {
+                let probe = [97u8, j.to_u8()]
+                assert lookup_word(lex, probe, word_hash(probe)) == .Some(j.to_u32())
+            }
             assert lex.count == i + 1 && lex.bytes == 2 * (i + 1)
         }
         assert next_capacity(TEXT_LIMIT - 2, TEXT_LIMIT - 1, TEXT_LIMIT) == TEXT_LIMIT
-        drop_lexicon(mut lex)
+        release_lexicon(mut lex)
         assert lex.index == 0 && lex.slots == 0 && lex.bytes == 0 && lex.count == 0 && lex.text == 0 && lex.ends == 0
-        let marks = [WordMark { score: 0, parts: 0 }; 1]
-        assert mark_vocabulary([97u8], [2u32], [97u8], [1u64], false, mut marks) == 0
-        assert mark_vocabulary([97u8], [1u32], [97u8], [1u64, 0u64], false, mut marks) == 0
+    }
+}
+
+test "retained views query only spellings known when their rows were published" {
+    let handle = vocabulary_open()
+    assert handle != 0
+    provide { std.Unsafe, LexicalMemory } {
+        for word in ["Entry", "entry", "Later"] {
+            let lane = empty_lexicon()
+            assert intern_word(mut lane, std.bytes.of_str(word)) == 0
+            let merged = with_vocabulary(handle, { mut lex =>
+                let .Some(ids) = merge_words(mut lex, lane) else { return 0 }
+                if ids.len() == 1 { 1 } else { 0 }
+            })
+            release_lexicon(mut lane)
+            assert merged == 1
+        }
+    }
+    provide { std.Unsafe } {
+        let names = std.bytes.of_str("entryLaterEntryentry")
+        let ends = [5u64, 10, 15, 20]
+        let ids = [0u32; 4]
+        assert word_ids(handle, 2, names, ends, mut ids) == 1
+        assert ids[0] == 1 && ids[1] == ID_LIMIT.to_u32() && ids[2] == 0 && ids[3] == 1
+        assert word_ids(handle, 3, names, ends, mut ids) == 1 && ids[1] == 2
+        assert word_ids(handle, 4, names, ends, mut ids) == 0
+        provide { WordCase } {
+            let marks = [WordMark { score: 0, parts: 0 }; 2]
+            assert mark_vocabulary(handle, "entry", [5u64], false, 0, mut marks) == 1
+            assert marks[0].score == 4 && marks[1].score == 4
+            assert mark_vocabulary(handle, "entry", [6u64], false, 0, mut marks) == 0
+            assert mark_vocabulary(handle, "entry", [5u64, 0], false, 0, mut marks) == 0
+        }
+        vocabulary_drop(handle)
+        assert word_ids(handle, 2, names, ends, mut ids) == 0
     }
 }
 
@@ -82,7 +117,7 @@ test "compact prefix and equality match a materialized spelling" {
 }
 
 test "colliding spellings survive a failed resize and retain their original ids" {
-    let lex = Lexicon { text: 0, ends: 0, bytes: 0, count: 0, text_capacity: 0, capacity: 0, index: 0, slots: 0 }
+    let lex = empty_lexicon()
     provide { std.Unsafe, LexicalMemory } {
         provide { LexicalMemory } {
             // Hash 7 wraps the first probe chain around the end of the table.
@@ -106,5 +141,5 @@ test "colliding spellings survive a failed resize and retain their original ids"
             }
         }
     }
-    drop_lexicon(mut lex)
+    provide { LexicalMemory } { release_lexicon(mut lex) }
 }

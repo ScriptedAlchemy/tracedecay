@@ -196,6 +196,30 @@ test('retained word queries survive replacement and clearing shared rows', async
   assert.equal(missing.files.length, 0);
 });
 
+test('word queries return independent JS typed arrays even for duplicate and empty results', async () => {
+  const index = new WordIndex();
+  const paths = ['item.ts'];
+  const view = await index.refresh('test', paths, 1, [{ path: paths[0], text: 'const uniqueName = 1;' }]);
+  index.clear();
+  const ranked = view.rank(['unique']);
+  assert.deepEqual(Object.keys(ranked), ['files', 'scores', 'declared', 'every']);
+  assert.deepEqual(ranked.files, Uint32Array.of(0));
+  for (const key of ['scores', 'declared', 'every']) {
+    assert.equal(ranked[key].constructor, Uint8Array);
+    assert.equal(ranked[key].length, 1);
+  }
+  assert.deepEqual(view.holdingParts(['missing']), new Uint32Array());
+  assert.deepEqual(view.holders([]), []);
+  const [first, second, empty] = view.holders(['uniqueName', 'uniqueName', 'missing']);
+  const evidence = second.evidence[0];
+  first.files[0] = 42;
+  first.evidence[0] = 255;
+  ranked.files[0] = 13;
+  assert.deepEqual(second, { files: Uint32Array.of(0), evidence: Uint8Array.of(evidence) });
+  assert.deepEqual(empty, { files: new Uint32Array(), evidence: new Uint8Array() });
+  assert.deepEqual(view.rank(['unique']).files, Uint32Array.of(0));
+});
+
 test('vocabulary scores compact names, repeated parts and expanding Unicode folds', async () => {
   const names = ['AlphaBeta', 'alpha_beta', 'AlphaBetaExtra', 'BetaAlpha', 'alpha', 'Größe', 'İsim'];
   const buffers = names.map((name, i) => ({ path: i + '.ts', text: 'export const ' + name + ' = 1;' }));
