@@ -159,9 +159,11 @@ evidence for Python, Java, Go and Ruby.
 package index per batch of distinct importer and specifier pairs. Blood
 checks relative paths, inherited compiler aliases, workspace packages
 and base URLs. Declared TypeScript and Babel output directories map back
-to source in longest-prefix order. The host decodes JSON, supplies the
-sealed file ordinals and preserves the distinction between an external
-dependency and a missing project target.
+to source in longest-prefix order. An external dependency stays distinct
+from a missing project target. [Manifest pairs](manifest_pairs.blood)
+decodes the few `package.json`, compiler configuration and `Cargo.toml` pairs
+that resolution reads, from the source text that their symbols keep. A
+malformed or shortened pair contributes nothing.
 
 [TypeScript binding](ts_bindings.blood) assigns dense scopes to the
 TypeScript sources while preserving their original file ordinals. The

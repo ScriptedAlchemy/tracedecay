@@ -9,7 +9,6 @@ pub mod code_intelligence;
 pub mod research;
 pub mod telemetry;
 pub mod test_fixtures;
-pub mod text;
 
 pub use canonical_text::validate_code_logical_path;
 pub use code_intelligence::{
@@ -25,4 +24,3 @@ pub use research::{
     CommitId, DomainError, ManifestDigest, ProjectId, RefId, RepositoryId, UtcMicros, WorktreeId,
     canonical_json_bytes, canonical_sha256,
 };
-pub use text::{NativeScanErrorV1, blank_json_comments};
