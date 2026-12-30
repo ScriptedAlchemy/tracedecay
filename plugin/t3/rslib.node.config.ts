@@ -17,7 +17,14 @@ export default defineConfig({
         autoExternal: false,
         minify: true,
       },
-      tools: { rspack: { externalsType: "commonjs", optimization: remoteOptimization } },
+      tools: {
+        rspack: {
+          externalsType: "commonjs",
+          optimization: remoteOptimization,
+          // build.mjs embeds the skills. The source loader would bake its file URL into the remote.
+          resolve: { alias: { "./skillMarkdown.ts$": false } },
+        },
+      },
     },
   ],
   plugins: [
