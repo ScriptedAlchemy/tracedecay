@@ -7,13 +7,6 @@ namespace engine
 priv const SYNTAX_MAX_ROWS: u64 = 400_000
 priv const SYNTAX_MAX_NANOSECONDS: u64 = 5_000_000_000
 
-// The job behind a read and when the read has to stop.
-@derive(Copy)
-priv struct SyntaxWatch {
-    job: u64
-    deadline: u64
-}
-
 @derive(Copy, Eq)
 priv enum SyntaxClock { Running, Expired, Refused }
 
@@ -69,8 +62,8 @@ priv fn syntax_answer(outcome: SyntaxOutcome, move table: SyntaxTable) -> Syntax
         },
         .TooLarge => syntax_unread("too-large"),
         .TimedOut => syntax_unread("timed-out"),
-        .Interrupted => fail ParseRefusal { status: PARSE_TIMED_OUT },
-        .Failed => fail ParseRefusal { status: PARSE_READ_FAILED },
+        .Interrupted => fail .Stopped,
+        .Failed => fail .ReadFailed,
     }
 }
 
@@ -80,22 +73,17 @@ priv fn syntax_grammar(language: str) -> str {
 }
 
 // The document's plan and repair. The nesting cut is for recursive extractors,
-// and would put a literal the author never wrote in the rows. PARSE_TIMED_OUT
-// says that the job stopped, and its owner knows why.
+// and would put a literal the author never wrote in the rows. `.Stopped` says
+// that the job stopped, and its owner knows why.
 priv fn read_syntax(language: str, source: [u8], job: u64) -> SyntaxRead
-needs { std.Unsafe, GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree } fails { ParseRefusal } {
+needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal } {
     let key = syntax_grammar(language)
     let entry = grammar_entry(key)
     if entry == 0 { return syntax_unread("unsupported") }
-    let deadline = std.u64.saturating_add(std.perf.now_ns(), SYNTAX_MAX_NANOSECONDS)
-    let watch = SyntaxWatch { job, deadline }
-    let payload = open_feed(ParseFeed { deadline, job })
-    defer TreeSitter.release(payload.raw())
-    let parsed = parse_source(payload, entry, grammar_kind(key), source, true) catch {
-        refusal => {
-            if refusal.status != PARSE_TIMED_OUT { fail refusal }
-            return syntax_answer(syntax_stop(read_syntax_clock(watch)), syntax_table())?
-        },
+    let watch = SyntaxWatch { job, deadline: std.u64.saturating_add(std.perf.now_ns(), SYNTAX_MAX_NANOSECONDS) }
+    let parsed = parse_source(watch, entry, grammar_kind(key), source, true) catch {
+        ParseRefusal.Stopped => return syntax_answer(syntax_stop(read_syntax_clock(watch)), syntax_table())?,
+        refusal => fail refusal,
     }
     let ParsedSource { tree, cut: _ } = move parsed
     defer close_tree(move tree)

@@ -19,13 +19,12 @@ priv fn syntax_tape(move read: SyntaxRead, digest: [u8]) -> Tape {
     tape
 }
 
-// The syntax of a captured file, or why its parse was refused. A stopped job
-// has no text, because its owner knows whether it was cancelled.
+// The syntax of a captured file, or why its parse was refused.
 priv fn source_syntax(source: SourceFile, job: u64) -> Result<Tape, str>
-needs { std.Unsafe, GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree } {
+needs { std.Unsafe, GrammarTable, ParseHost } {
     let language = std.text.from_utf8_slice(source.language) ?? ""
     let read = read_syntax(language, source.text, job) catch {
-        refusal => return .Err(if refusal.status == PARSE_TIMED_OUT { "" } else { refusal_text(language, refusal) }),
+        refusal => return .Err(refusal_text(language, refusal)),
     }
     .Ok(syntax_tape(move read, source.digest))
 }
@@ -49,18 +48,12 @@ priv fn path_syntax(row: Generation, path: [u8], job: u64) -> Result<Tape, str> 
 
 @export("td_job_syntax")
 pub fn job_syntax(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
-    let read = provide { std.Unsafe } {
+    provide { std.Unsafe } {
         provide { HostTree } {
-            path_syntax(std.ffi.Ptr.from_raw<Generation>(grant.source).read(), copy_report_span(request.source.path), grant.control)
+            match move path_syntax(read_header(grant.source), copy_report_span(request.source.path), grant.control) {
+                .Ok(tape) => leave_answer(.Some(move tape), "", grant.control, mut answer),
+                .Err(reason) => leave_answer(.None, reason, grant.control, mut answer),
+            }
         }
     }
-    match move read {
-        .Ok(tape) => answer = publish_tape(move tape),
-        // A stopped job leaves nothing, and its settlement finds out why.
-        .Err(reason) => {
-            if !reason.is_empty() { answer = publish_failure(GENERIC_FAILURE, reason) }
-            return false
-        },
-    }
-    answer != 0
 }

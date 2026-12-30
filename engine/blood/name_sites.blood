@@ -40,17 +40,7 @@ priv fn site_has(node: TSNode, kind: str) -> bool needs { SyntaxWalkTree } {
 priv enum SiteReading { Unparsed, Broken, Found(SiteOutput) }
 
 shareable extern service SiteParser {
-    priv fn parse(key: [u8], entry: u64, source: [u8], job: u64, mut answer: ParseAnswer) -> u32 = "td_parse_source";
-}
-
-// A fault in a grammar costs its file the syntax and nothing else, so the
-// parse is a contained call. Its refusal then has no status.
-priv fn site_tree(key: str, entry: u64, source: [u8], job: u64) -> SyntaxTree
-needs { SiteParser } fails { ParseRefusal } {
-    let answer = ParseAnswer { tree: 0, detail: 0 }
-    let status = SiteParser.parse(key, entry, source, job, mut answer)
-    if status != 1 { fail ParseRefusal { status, detail: answer.detail } }
-    SyntaxTree { address: answer.tree }
+    priv fn parse(key: [u8], entry: u64, source: [u8], job: u64, mut tree: u64) -> u32 = "td_parse_source";
 }
 
 // The group of each followed spelling, as accounting numbers them.
@@ -73,9 +63,15 @@ needs { std.Unsafe, GrammarTable, TreeSitter, JobCell, SyntaxWalkTree, SiteParse
     let key = parser_grammar(language.name, path)
     let entry = timed(telemetry, "code_extraction.language", { => grammar_entry(key) })
     if entry == 0 { return .Some(.Unparsed) }
-    let tree = timed(telemetry, "code_extraction.parse_file", { => site_tree(key, entry, source, job)? }) catch {
-        refusal => return if refusal.status == PARSE_TIMED_OUT { .None } else { .Some(.Unparsed) },
+    let address = 0u64
+    // A fault in a grammar costs its file the syntax and nothing else, so the
+    // parse is a contained call.
+    match timed(telemetry, "code_extraction.parse_file", { => SiteParser.parse(key, entry, source, job, mut address) }) {
+        1 => (),
+        2 => return .None,
+        _ => return .Some(.Unparsed),
     }
+    let tree = SyntaxTree { address }
     defer close_tree(move tree)
     if SyntaxWalkTree.node_has_error(TreeSitter.root(tree.address)) { return .Some(.Broken) }
     let walk = open_walk(tree)
