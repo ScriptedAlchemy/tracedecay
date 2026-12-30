@@ -24,7 +24,7 @@ use super::{
     CodeIndexPublishedGenerationV1, ConstructionMemoryV1, checkpoint,
     collect_source_files_bounded_ordered, extract_file, ordered_imports, resident_bytes,
 };
-use crate::ReportText;
+use crate::blood::Text;
 use crate::chunks::IndexedFileV1;
 use crate::extract::TreeSitterExtractor;
 use crate::languages::StaticLanguageRegistry;
@@ -40,10 +40,10 @@ const _: () = assert!(size_of::<GenerationSymbolV1>() == 16);
 
 #[repr(C)]
 struct Source {
-    path: ReportText,
-    occurrence: ReportText,
-    content: ReportText,
-    language: ReportText,
+    path: Text,
+    occurrence: Text,
+    content: Text,
+    language: Text,
     present: bool,
 }
 

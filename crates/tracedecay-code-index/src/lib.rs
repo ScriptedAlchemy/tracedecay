@@ -9,6 +9,7 @@
 //! the canonical-by-construction invariant and can never fail in practice.
 #![allow(clippy::expect_used)]
 
+pub mod blood;
 pub mod chunks;
 pub mod extract;
 pub mod generations;
@@ -67,22 +68,6 @@ pub fn is_test_file(path: &str) -> bool {
     // SAFETY: the pointer borrows the initialized bytes of `path` for this
     // synchronous call, and the Blood predicate does not retain it.
     unsafe { td_test_file(path.as_ptr(), path.len()) }
-}
-
-/// Text lent to Blood for one synchronous call.
-#[repr(C)]
-struct ReportText {
-    address: usize,
-    length: usize,
-}
-
-impl From<&str> for ReportText {
-    fn from(text: &str) -> Self {
-        Self {
-            address: text.as_ptr() as usize,
-            length: text.len(),
-        }
-    }
 }
 
 #[cfg(test)]

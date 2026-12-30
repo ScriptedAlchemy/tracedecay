@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use tracedecay_domain::SourceSpan;
 
 use super::{ChunkingFailureV1, SymbolRow};
-use crate::ReportText;
+use crate::blood::Text;
 use crate::lineage::LineageSymbolRecordV1;
 use crate::production::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint};
 
@@ -14,7 +14,7 @@ struct SpanSymbol {
     start: u64,
     end: u64,
     parent: usize,
-    occurrence: ReportText,
+    occurrence: Text,
 }
 
 unsafe extern "C" {

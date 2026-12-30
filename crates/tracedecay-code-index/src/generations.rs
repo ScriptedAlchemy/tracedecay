@@ -15,7 +15,7 @@ use super::production::{
     CodeIndexExecutionControlV1, CodeIndexInputErrorV1, CodeIndexProductionConfigV1,
     CodeIndexProductionErrorV1, checkpoint,
 };
-use crate::ReportText;
+use crate::blood::Text;
 
 const GENERATION_PLANNER_ID: &str = "code-index-generation-planner.v1";
 const GENERATION_ID_SEPARATOR: &str = "tracedecay.code-generation-id.v1";
@@ -103,7 +103,7 @@ pub(crate) fn registry_for_snapshot(
     let descriptors = available.descriptors();
     let languages = descriptors
         .iter()
-        .map(|d| ReportText::from(d.language.as_str()))
+        .map(|d| Text::from(d.language.as_str()))
         .collect::<Vec<_>>();
     let mut present = vec![0; languages.len()];
     let mut names = Vec::with_capacity(LANGUAGE_BATCH_SIZE);
@@ -116,7 +116,7 @@ pub(crate) fn registry_for_snapshot(
                     .language
                     .as_ref()
                     .ok_or_else(|| missing("file has no declared language"))?;
-                names.push(ReportText::from(language.as_str()));
+                names.push(Text::from(language.as_str()));
             }
         }
         // SAFETY: the immutable descriptors and names outlive this synchronous call.
@@ -195,9 +195,9 @@ unsafe extern "C" {
         identity_len: usize,
     ) -> u32;
     fn td_generation_languages(
-        registry: *const ReportText,
+        registry: *const Text,
         count: usize,
-        names: *const ReportText,
+        names: *const Text,
         files: usize,
         present: *mut u8,
         present_len: usize,

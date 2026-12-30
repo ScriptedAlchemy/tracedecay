@@ -26,10 +26,11 @@ use napi::Result;
 use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
 use tracedecay_code_index::ParserRegistry;
+use tracedecay_code_index::blood::Text;
 use tracedecay_code_index::name_sites::{ModuleSpan, NameSites, SourceSite, name_sites};
 
 use crate::capture::Roster;
-use crate::declarations::{Anchor, SymbolLabel, Text, kind_bit};
+use crate::declarations::{Anchor, SymbolLabel, kind_bit};
 use crate::selector::{GenerationIndex, Operation, Query};
 use crate::{Control, blood, facts, native_error};
 

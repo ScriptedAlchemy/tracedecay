@@ -4,7 +4,6 @@
 //! over that bound reports its tests as unknown, never as absent.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::slice;
 use std::sync::Arc;
 
 use tracedecay_domain::{
@@ -15,7 +14,8 @@ use super::{
     CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error,
     CodeIndexPublishedGenerationV1, checkpoint,
 };
-use crate::{ReportText, is_test_file};
+use crate::blood::{RowStream, Text};
+use crate::is_test_file;
 
 /// How many symbols the tests of one generation may reach, summed over the
 /// tests. The largest of 107 samples from three repositories reached 12,801.
@@ -23,63 +23,24 @@ const MAX_TEST_REACH: usize = 128 * 1024;
 
 #[repr(C)]
 struct RootSymbol {
-    occurrence: ReportText,
-    kind: ReportText,
-    name: ReportText,
+    occurrence: Text,
+    kind: Text,
+    name: Text,
     test_file: bool,
 }
 
 #[repr(C)]
 struct RootEdge {
-    source: ReportText,
-    target: ReportText,
+    source: Text,
+    target: Text,
     annotates: bool,
-}
-
-/// One pass over borrowed rows, drained a batch at a time.
-#[repr(C)]
-struct RowStream {
-    context: usize,
-    fill: usize,
-}
-
-impl RowStream {
-    fn new<I: Iterator>(rows: &mut I) -> Self {
-        Self {
-            context: std::ptr::from_mut(rows) as usize,
-            fill: fill::<I> as *const () as usize,
-        }
-    }
-}
-
-unsafe extern "C" fn fill<I: Iterator>(context: usize, out: *mut I::Item, len: usize) -> usize {
-    if out.is_null() {
-        return usize::MAX;
-    }
-    // SAFETY: the caller pins the iterator for the whole export. Blood lends an
-    // exclusive initialized batch of the same C layout and calls back serially.
-    let (rows, out) = unsafe {
-        (
-            &mut *(context as *mut I),
-            slice::from_raw_parts_mut(out, len),
-        )
-    };
-    catch_unwind(AssertUnwindSafe(|| {
-        let mut count = 0;
-        for (slot, row) in out.iter_mut().zip(rows) {
-            *slot = row;
-            count += 1;
-        }
-        count
-    }))
-    .unwrap_or(usize::MAX)
 }
 
 unsafe extern "C" {
     fn td_test_roots(
         limit: usize,
-        symbols: &RowStream,
-        edges: &RowStream,
+        symbols: &RowStream<'_>,
+        edges: &RowStream<'_>,
         context: usize,
         check: usize,
         bits: *mut u64,

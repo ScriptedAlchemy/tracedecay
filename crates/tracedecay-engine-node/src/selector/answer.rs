@@ -8,12 +8,13 @@ use std::{ptr, slice};
 use napi::bindgen_prelude::ToNapiValue;
 use napi::{Error, Result, Status, sys};
 use tracedecay_code_index::ImportNamespaceV1;
+use tracedecay_code_index::blood::Text;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
 
 use super::{GenerationIndex, LineRange, Operation, Query, Summary};
 use crate::capture::Roster;
 use crate::declarations::{
-    Anchor, Declaration, FileEntry, QueryWindow, SymbolLabel, Text, authority_code, kind_bit,
+    Anchor, Declaration, FileEntry, QueryWindow, SymbolLabel, authority_code, kind_bit,
 };
 use crate::facts::{self, ImportRow};
 use crate::{Control, blood, native_error};

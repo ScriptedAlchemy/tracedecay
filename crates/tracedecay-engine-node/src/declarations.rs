@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::{ptr, slice};
 
 use napi::Result;
+use tracedecay_code_index::blood::{RowStream, Text};
 use tracedecay_code_index::extract::{ParseOutcomeV1, is_declaration_kind};
 use tracedecay_code_index::lineage::SymbolRows;
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
@@ -50,41 +51,6 @@ impl Anchor {
             start_byte: self.start.into(),
             end_byte: self.end.into(),
         }
-    }
-}
-
-/// A borrowed span. Blood reads a zero address as an absent text.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Text {
-    address: usize,
-    length: usize,
-}
-
-impl From<&[u8]> for Text {
-    fn from(bytes: &[u8]) -> Self {
-        Self {
-            address: bytes.as_ptr() as usize,
-            length: bytes.len(),
-        }
-    }
-}
-
-impl From<&str> for Text {
-    fn from(text: &str) -> Self {
-        text.as_bytes().into()
-    }
-}
-
-impl<T: Into<Text>> From<Option<T>> for Text {
-    fn from(value: Option<T>) -> Self {
-        value.map_or(
-            Self {
-                address: 0,
-                length: 0,
-            },
-            Into::into,
-        )
     }
 }
 
@@ -175,61 +141,18 @@ pub(crate) fn authority_code(authority: EdgeAuthorityV1) -> u32 {
     }
 }
 
-/// One pass over sealed rows, drained a batch at a time.
 #[repr(C)]
-struct RowStream {
-    context: usize,
-    fill: usize,
-}
-
-impl RowStream {
-    fn new<T, I: Iterator<Item = T>>(rows: &mut I) -> Self {
-        Self {
-            context: ptr::from_mut(rows) as usize,
-            fill: fill::<T, I> as *const () as usize,
-        }
-    }
-}
-
-unsafe extern "C" fn fill<T, I: Iterator<Item = T>>(
-    context: usize,
-    out: *mut T,
-    len: usize,
-) -> usize {
-    if out.is_null() {
-        return usize::MAX;
-    }
-    // SAFETY: `Store::seal` pins the iterator. Blood lends an exclusive
-    // initialized batch of the same C layout and calls back serially.
-    let (rows, out) = unsafe {
-        (
-            &mut *(context as *mut I),
-            slice::from_raw_parts_mut(out, len),
-        )
-    };
-    catch_unwind(AssertUnwindSafe(|| {
-        let mut count = 0;
-        for (slot, row) in out.iter_mut().zip(rows) {
-            *slot = row;
-            count += 1;
-        }
-        count
-    }))
-    .unwrap_or(usize::MAX)
-}
-
-#[repr(C)]
-struct SealPlan {
+struct SealPlan<'a> {
     files: usize,
     symbols: usize,
     edges: usize,
     references: usize,
-    file_rows: RowStream,
-    coverage_rows: RowStream,
-    symbol_rows: RowStream,
-    span_rows: RowStream,
-    relation_rows: RowStream,
-    reference_rows: RowStream,
+    file_rows: RowStream<'a>,
+    coverage_rows: RowStream<'a>,
+    symbol_rows: RowStream<'a>,
+    span_rows: RowStream<'a>,
+    relation_rows: RowStream<'a>,
+    reference_rows: RowStream<'a>,
     context: usize,
     finish: usize,
     control: usize,
@@ -319,7 +242,7 @@ unsafe extern "C" fn finish(
 }
 
 unsafe extern "C" {
-    fn td_seal_index(plan: &SealPlan, store: &mut Tables) -> u32;
+    fn td_seal_index(plan: &SealPlan<'_>, store: &mut Tables) -> u32;
     fn td_release_sealed_index(store: &mut Tables);
 }
 
