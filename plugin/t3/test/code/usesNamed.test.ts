@@ -2,14 +2,17 @@
 // answer shows each file with a use, or lists it among the places to look at.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from '@rstest/core';
 import { promisify } from 'node:util';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
 import { cases } from '../fixtures/useCases.mjs';
 import { createReader } from '../../engine.mjs';
+import { RepositoryGraph } from '../../src/core/survey.ts';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
@@ -58,4 +61,45 @@ test('every use is shown or its place is listed', async t => {
     }
   }), { concurrency: 8, discard: true }));
   assert.deepEqual(neither.sort(), unseen);
+});
+
+test('unused review keeps implicit entry points and escaped calls out of both readers', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-entry-points-')));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  await promisify(execFile)('git', ['init', '-q', '--template=', root], {
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  const cases = [
+    ['routes.py', '_spare', [
+      'import click as cli', 'import pytest', 'from flask import Flask', 'app = Flask(__name__)',
+      '@app.route("/")', 'def _index(): return "ok"',
+      '@pytest.fixture(', '    autouse=True,', ')', 'def _reset_state(): yield',
+      '@cli.command()', 'async def _sync(): pass',
+      'def register(fn):', '    fn()', '    return fn',
+      '@register', 'def _callback(): pass', 'def _spare(): pass',
+    ]],
+    ['start.c', 'spareC', [
+      '__attribute__((constructor)) static void boot(void) {}',
+      'static __attribute__((__destructor__(200))) void shutdown(void) {}',
+      'static __attribute__((unused)) void spareC(int constructor) {}',
+    ]],
+    ['escaped.js', 'spareJS', [
+      'function online() {}', 'onl\\u0069ne();',
+      'function decode() {}', 'const run = \\u{64}e\\u0063ode;', 'run();',
+      'function spareJS() {}', 'const note = "spar\\u0065JS";',
+    ]],
+  ] as const;
+  for (const [filePath, , lines] of cases) await writeFile(join(root, filePath), lines.join('\n') + '\n');
+  const reader = createReader({ workspaceRoot: root, projectId: 'implicit' }, nativeAddon);
+  t.onTestFinished(() => reader.close());
+  for (const [filePath, unused] of cases) {
+    const hints = await reader.query(null, { projectCode: { operation: 'dead-code', filePath } }) as ProjectCodeAnswer;
+    assert.deepEqual(hints.nodes.map(row => row.name), [unused], filePath);
+  }
+  const environmentId = 'implicit';
+  const graph = Schema.decodeUnknownSync(RepositoryGraph)(await reader.query(null, { worldGraph: {
+    paths: cases.map(([filePath]) => filePath), environmentId, head: null, reviewUnused: true,
+    checkoutId: createHash('sha256').update(JSON.stringify([environmentId, root])).digest('hex'),
+  } }));
+  assert.deepEqual(graph.unused?.candidates.map(row => row.name).sort(), cases.map(([, unused]) => unused).sort());
 });

@@ -81,10 +81,10 @@ export function checkoutReaders({ projectId, checkoutId }: Address, query: Query
     return survey;
   };
   const readGraph: NonNullable<ProjectWork['readGraph']> = async (input, signal) => {
-    if (input.checkoutId !== checkoutId || (input.projectId && input.projectId !== projectId) ||
-        input.reviewUnused) throw new Error('unavailable');
-    const { paths, head, generation } = input;
-    return read<RepositoryGraph>('routes', { paths, head, generation }, signal);
+    if (input.checkoutId !== checkoutId || (input.projectId !== undefined && input.projectId !== projectId))
+      throw new Error('unavailable');
+    const { paths, head, generation, reviewUnused } = input;
+    return read<RepositoryGraph>('routes', { paths, head, generation, ...(reviewUnused === true && { reviewUnused }) }, signal);
   };
   const readPlaces: NonNullable<ProjectWork['readPlaces']> = async (input, signal) => {
     if (input.checkoutId !== checkoutId) throw new Error('unavailable');

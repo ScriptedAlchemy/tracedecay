@@ -15,14 +15,22 @@ export function ReviewToggle({ review }: { review: Review }) {
     {review.enabled && <small aria-live="polite">{review.pending ? 'Checking code…' :
       !review.graph?.unused ? 'Review unavailable' :
       review.plots.size ? '⚠ Review marked gates' : review.graph.unused.limited ? 'Review incomplete' : 'No warnings shown in this partial view'}</small>}
+    {review.enabled && review.graph?.unused && !review.plots.size && (
+      <details className="td-street-search td-street-coverage">
+        <summary>Review scope</summary>
+        <div><ReviewScope graph={review.graph} /></div>
+      </details>
+    )}
   </>;
 }
 
-function scope(graph: RepositoryGraph) {
-  const { filesIndexed, filesListed } = graph.coverage;
-  return `Partial sample · ${filesIndexed} of ${filesListed} listed files indexed (64 files, 512 KiB max). ` +
-    'Checks up to 200 private functions or Java methods. Each candidate has no observed use and one whole-word match in Git-visible text. ' +
-    'Comments can hide candidates. Dynamic callers and concurrent edits can be missed.';
+function ReviewScope({ graph }: { graph: RepositoryGraph }) {
+  const { filesIndexed, filesListed, limitations } = graph.coverage;
+  return <>
+    <small>Partial sample · {filesIndexed} of {filesListed} listed files indexed.</small>
+    {limitations.map(note => <small key={note}>{note}</small>)}
+    {graph.unused?.limited && <small>Some review results were withheld.</small>}
+  </>;
 }
 
 export function CandidateReview({ review, path, inspect }: {
@@ -49,7 +57,7 @@ function PlotReview({ graph, rows, inspect }: {
   return <details className="td-code-review">
     <summary>⚠ {warningLabel(rows)}</summary>
     <small>{graph.head?.slice(0, 10) ?? 'Working tree'} · {graph.generation?.slice(-10)}</small>
-    <small>{scope(graph)} {graph.unused.limited && 'Some review results were withheld.'}</small>
+    <ReviewScope graph={graph} />
     {pages > 1 && <div>
       <button type="button" disabled={index === 0} onClick={() => setPage(index - 1)}>Previous</button>
       {' '}{index + 1} / {pages}{' '}
