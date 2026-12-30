@@ -257,14 +257,14 @@ generation identifier only after assembly succeeds.
 [Generation assembly](assembly.blood) selects reuse or fresh extraction,
 allocates the prepared index and reservation slots, and charges the index
 plus the roster with saturating arithmetic. The [generation
-header](generation.blood) is a typed borrowed header carrying `Roster`,
-`IndexStorage` and the report handle. Rust supplies canonical extraction,
+header](generation.blood) is a typed borrowed header carrying the roster
+handle, `IndexStorage` and the report handle. Rust supplies canonical extraction,
 index population and the shared process memory service. Rust owns the staging
 destructors and nested provider records. A provider returns success only after
 writing its slot. Blood destroys initialized values and releases storage in
 reverse allocation order on refusal. At retirement, Blood calls the destructor
-callback for published values, drops the report and frees the index,
-reservation and roster blocks.
+callback for a published index, drops the report and the roster and frees the
+index and reservation blocks.
 
 [Generation report storage](generation_report.blood) copies the ID, provider,
 counts and omissions into a `std.hot` shared box. The stored copy is independent
@@ -278,9 +278,9 @@ The model assumes synchronous callbacks that honor the initialization
 contract. It cannot verify Rust destructors or pointer validity.
 
 The finite [retirement model](generation_model_tests.blood) covers sealed and
-unsealed headers across zero through three prepared rows. It checks one
-destructor callback, one report drop and one release per nonzero block in
-retirement order. It assumes matching C layouts and valid C lifetimes for the
+unsealed headers with and without a roster. It checks one destructor callback
+for a sealed index, one report drop, one roster drop and one release per
+nonzero block in retirement order. It assumes matching C layouts and valid C lifetimes for the
 borrowed header and provider records. It excludes destructor bodies and raw
 pointer safety.
 
@@ -352,28 +352,24 @@ does not prove pointer safety, reference counts or absence of hash
 collisions. Native tests exercise chain growth and replacement. Node tests
 exercise version changes, root eviction and views retained across clear.
 
-[Source admission](source_admission.blood) orders validated paths, refuses
-duplicates before reading their payloads and budgets incoming source bytes.
-[Capture](source_admission_capture.blood) walks the sorted prior roster once
-to match paths and reject stale retained digests. It decides which new files
-are unsupported and which are parsed for import statements, and finds the
-statement around a binding. Blood hashes source bytes and the ordered roster.
-Rust supplies language registrations, import spans and the Node argument reader.
+[Source inputs](source_inputs.blood) take the files of one call in the byte
+order of their paths. The [C reader](../node/sources.c) hands over one
+JavaScript value at a time. Blood refuses a bad path, a duplicate or a source
+over the budget from what it has seen, before the next value is read.
+[Capture](source_capture.blood) finds each file's language, hashes it, reads
+its [import statements](source_imports.blood) and matches it with the roster of
+the previous generation. A stale retained digest refuses the job.
 
 [Discovery](discovery.blood) queues new sources for one parallel parse, then
 limits their names to a shared budget and marks files partial in roster order.
 
-The [file roster](roster.blood) allocates contiguous slots for the sorted
-provider records and their extraction flags. Blood checks capacity and the
-combined byte budget for new and retained files before each insertion.
-Retained bytes accumulate with saturating addition only after successful file
-admission, and a refused file leaves them unchanged.
-Blood adds the source and statement bytes of each record and searches the
-sorted rows, while Rust compares one canonical logical path at a time.
-Rust initializes the granted slot immediately and destroys the initialized prefix before Blood frees
-the block. The extraction provider retains the strings, source buffers and
-statement spans within those records. Outlines use the same roster. Source
-validation at the Node boundary still bounds incoming JavaScript strings.
+The [file roster](roster.blood) holds the captured files with their ranks, the
+unread files with their reasons and the content identity of the snapshot.
+Generations share the source of an unchanged file, so replacing one keeps its
+text in place. New and retained files share one byte budget. The roster states
+the source and statement bytes that its generation is charged. Rust steps
+borrow the texts through [host rows](roster_host.blood). Outlines use the same
+roster.
 
 [Source indexing](anchors.blood) allocates one zeroed layout for file ranks,
 admission, symbol labels and anchors. Each file uses eight bytes. Each
@@ -498,10 +494,12 @@ bitmap. Exceeding the limit leaves coverage unknown.
 - [Syntax queries](syntax_query.blood) decide whether a file can be read,
   choose its grammar key, limit the read to 400,000 rows and five seconds
   and name the resulting state. Blood looks up the grammar, parses under the
-  document's [plan](parse_policy.blood) with its one repair and lends the
-  completed table to the host. The nesting cut does not apply because the walk
-  is not recursive. A cancelled or expired job outranks a finished walk but
+  document's [plan](parse_policy.blood) with its one repair and keeps the
+  completed table. The nesting cut does not apply because the walk is not
+  recursive. A cancelled or expired job outranks a finished walk but
   does not replace a parse failure. Only a completed walk returns rows.
+  [The answer](syntax_tape.blood) names the digest of the source it describes.
+  [The catalog](catalog.blood) lists every language that the addon ships.
 - [Item extraction](item_extraction.blood) walks a borrowed Tree-sitter cursor.
   The [item graph](item_graph.blood) tracks declaration ordinals and scope.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.
@@ -650,10 +648,10 @@ with an independent budget calculation for two files, varying admission,
 anchors and cross edges. Addon tests exercise the full transfer
 limit with 15,000 declarations and check omission reports and endpoint closure.
 
-The roster model explores 85 sequences of up to three attempts against two
-slots and a two-byte budget. It checks capacity, readable counts and byte
-charges after each accepted or refused file. Node exercises a retained file
-with new input one file over the budget and at exactly eight MiB.
+The roster test covers every sequence of three files of zero to three bytes
+against a two-byte budget. It checks which files are listed, the remaining
+budget and the bytes charged. Node exercises a retained file with new input one
+file over the budget and at exactly eight MiB.
 
 The projection model checks 32 combinations of endpoint anchors, scope,
 direction and near restriction across three views. Its fixed rows include

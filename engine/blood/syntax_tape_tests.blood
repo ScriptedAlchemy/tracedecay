@@ -1,0 +1,17 @@
+namespace engine
+
+test "complete syntax keeps its names, rows and the digest of its source" {
+    let read = SyntaxRead { state: "rows", names: std.bytes.of_str("ab"), ends: [0, 1, 2], nodes: [3, 0, 0, 2, 1] }
+    let tape = syntax_tape(move read, b"sha256:x")
+    assert tape_sound(tape) && tape.root[0] == CELL_RECORD | (SHAPE_SYNTAX << 3)
+    assert tape_word(tape, tape.root[1]) == "rows" && tape_words(tape, tape.root[2]) == ["", "a", "b"]
+    assert tape.words[tape.root[3] >> 3].len() == 5 && tape_word(tape, tape.root[4]) == "sha256:x"
+}
+
+test "syntax without rows has a state, no names and no digest" {
+    for state in ["not-indexed", "unsupported", "too-large", "timed-out"] {
+        let tape = syntax_tape(syntax_unread(state), b"sha256:x")
+        assert tape_sound(tape) && tape_word(tape, tape.root[1]) == state
+        assert tape_words(tape, tape.root[2]).is_empty() && tape.words[0].is_empty() && tape.root[4] == CELL_ABSENT
+    }
+}

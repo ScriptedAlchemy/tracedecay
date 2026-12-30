@@ -19,8 +19,6 @@ unsafe extern "C" {
         lists_len: usize,
         cells: *const u64,
         cells_len: usize,
-        words: *const u32,
-        words_len: usize,
         root: *const u64,
         root_len: usize,
     ) -> u64;
@@ -40,10 +38,7 @@ pub(crate) enum Shape {
     Outline,
     Impact,
     Entry,
-    Syntax = 20,
-    Discovery,
-    Catalog,
-    Language,
+    Discovery = 21,
 }
 
 /// What a generation without an indexed file answers.
@@ -62,7 +57,6 @@ const LIST: u64 = 2;
 const TEXT: u64 = 3;
 const NUMBER: u64 = 4;
 const FLAG: u64 = 5;
-const WORDS: u64 = 6;
 const TEXT_BITS: u32 = 28;
 
 pub(crate) const ABSENT: u64 = 0;
@@ -101,7 +95,6 @@ pub(crate) struct Tape {
     text: Vec<u8>,
     lists: Vec<ListSpan>,
     cells: Vec<u64>,
-    words: Vec<u32>,
 }
 
 impl Tape {
@@ -135,15 +128,9 @@ impl Tape {
         self.list(&rows)
     }
 
-    /// The one `Uint32Array` of a tape.
-    pub(crate) fn words(&mut self, words: Vec<u32>) -> u64 {
-        self.words = words;
-        WORDS
-    }
-
     /// Finish with the cells of one value.
     pub(crate) fn publish(self, root: &[u64]) -> Result<Answer> {
-        // SAFETY: Blood copies all five tables during the call.
+        // SAFETY: Blood copies all four tables during the call.
         Answer::adopt(blood::checked(unsafe {
             td_lend_tape(
                 self.text.as_ptr(),
@@ -152,8 +139,6 @@ impl Tape {
                 self.lists.len(),
                 self.cells.as_ptr(),
                 self.cells.len(),
-                self.words.as_ptr(),
-                self.words.len(),
                 root.as_ptr(),
                 root.len(),
             )

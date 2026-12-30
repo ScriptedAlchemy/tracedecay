@@ -8,6 +8,7 @@ cc_library(
         "node_api_internal.h",
         "node_input.c",
         "ranking.c",
+        "sources.c",
         "words.c",
         "words.h",
         "words_input.c",

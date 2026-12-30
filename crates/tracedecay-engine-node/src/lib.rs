@@ -26,7 +26,7 @@ mod selector;
 mod tape;
 
 use blood::Job;
-use capture::{MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path};
+use capture::{MAX_PATH_BYTES, owned_string, source_files, validate_path};
 use generation::{Generation, build_generation, outline};
 use pending::Pending;
 use selector::{Operation, Query, Selector};
@@ -397,10 +397,7 @@ impl CodeEngine {
     ) -> Result<Pending<Answer>> {
         let query = project_query(operation, 1, depth, path, name, filter)?;
         let job = self.start()?;
-        let sources = source_files(sources, None)?
-            .into_iter()
-            .filter_map(SourceFile::into_text)
-            .collect::<Vec<_>>();
+        let sources = source_files(sources, None)?.into_texts()?;
         Ok(Pending::new(job, move |job| {
             job.read(move |generation, control| {
                 generation.account(&query, &sources, &root, &others, hosted.as_deref(), control)

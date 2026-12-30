@@ -1,0 +1,49 @@
+namespace engine
+
+// A borrowed text in one of the host's tables. `input` names its row there.
+@derive(Copy)
+priv struct SourcePath {
+    address: u64
+    length: u64
+    input: u64
+}
+
+priv fn path_order(a: SourcePath, b: SourcePath) -> Ordering needs { std.Unsafe } {
+    let left = std.ffi.Ptr.from_raw<u8>(a.address)
+    let right = std.ffi.Ptr.from_raw<u8>(b.address)
+    for i in 0..std.num.min(a.length, b.length) {
+        let x = left.read_at(i)
+        let y = right.read_at(i)
+        if x != y { return x.cmp(y) }
+    }
+    a.length.cmp(b.length)
+}
+
+// The first accepted path that does not sort before this one. Blood 0.0.25
+// cannot forward a callback through std.slice.partition_point's predicate.
+priv fn path_slot(ordered: [SourcePath], path: SourcePath, order: (SourcePath, SourcePath) -> Ordering) -> u64
+ensures { at => at <= ordered.len() }
+{
+    let low = 0u64
+    let high = ordered.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if order(ordered[middle], path) == .Less { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+test "paths compare as unsigned bytes and a prefix sorts first" {
+    provide { std.Unsafe } {
+        // "a", "a/", "a" followed by a non-ASCII lead byte.
+        let bytes = c"a/aé"
+        let address = bytes.as_ptr()
+        let short = SourcePath { address, length: 1, input: 0 }
+        let child = SourcePath { address, length: 2, input: 1 }
+        let accented = SourcePath { address: address + 2, length: 3, input: 2 }
+        assert path_order(short, child) == .Less && path_order(child, short) == .Greater
+        assert path_order(child, accented) == .Less && path_order(accented, child) == .Greater
+        let same = SourcePath { address: address + 2, length: 1, input: 3 }
+        assert path_order(short, same) == .Equal
+    }
+}
