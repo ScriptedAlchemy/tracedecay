@@ -267,73 +267,36 @@ impl<T: ResolutionFileFactsV1> ResolutionFileV1 for T {
     }
 }
 
-/// A symbol a simple name finds: its file's index in the set and its record.
-pub(crate) type NamedSymbolV1 = (usize, Arc<LineageSymbolRecordV1>);
+/// Only receiver-gap disclosure needs name presence across languages.
+pub(super) struct SymbolNames<'a>(Vec<&'a str>);
 
-/// Every symbol of a file set by simple name, each name's symbols in file
-/// order and then in their file's symbol order.
-pub(crate) trait SymbolsByNameV1: Sync {
-    fn get(&self, name: &str) -> Result<Option<Vec<NamedSymbolV1>>, CodeIndexProductionErrorV1>;
-}
-
-/// [`SymbolsByNameV1`] over files held in memory.
-pub(crate) struct FileSymbolsByNameV1<'f> {
-    by_name: Vec<(usize, usize, &'f Arc<LineageSymbolRecordV1>)>,
-}
-
-impl<'f> FileSymbolsByNameV1<'f> {
-    pub(crate) fn new<T: ResolutionFileV1>(
-        files: &'f [T],
+impl<'a> SymbolNames<'a> {
+    pub(super) fn new<T: ResolutionFileV1>(
+        files: &'a [T],
     ) -> Result<Self, CodeIndexProductionErrorV1> {
         Self::new_charged(files, &mut |_| Ok(()))
     }
 
     pub(super) fn new_charged<T: ResolutionFileV1>(
-        files: &'f [T],
+        files: &'a [T],
         charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let mut count = 0_usize;
-        for file in files {
-            count = count
-                .checked_add(file.binding()?.symbols().len())
-                .ok_or_else(|| {
-                    CodeIndexProductionErrorV1::Contract(
-                        "symbol lookup length overflowed".to_owned(),
-                    )
-                })?;
-        }
-        let mut by_name = Vec::new();
-        reserve_resolution_vec(&mut by_name, count, charge)?;
-        for (index, file) in files.iter().enumerate() {
-            for (position, symbol) in file.binding()?.symbols().iter().enumerate() {
-                by_name.push((index, position, symbol));
+        let mut names = Vec::new();
+        if files
+            .iter()
+            .any(|file| crate::chunks::is_typescript_family(file.language()))
+        {
+            for file in files {
+                let symbols = file.binding()?.symbols();
+                reserve_resolution_vec(&mut names, symbols.len(), charge)?;
+                names.extend(symbols.iter().map(|s| s.simple_name.as_str()));
             }
+            names.sort_unstable();
+            names.dedup();
         }
-        // Explicit input ordinals preserve each name's file/symbol order
-        // without stable-sort scratch or a separate allocation per name.
-        by_name.sort_unstable_by(|left, right| {
-            left.2
-                .simple_name
-                .cmp(&right.2.simple_name)
-                .then_with(|| left.0.cmp(&right.0))
-                .then_with(|| left.1.cmp(&right.1))
-        });
-        Ok(Self { by_name })
+        Ok(Self(names))
     }
-}
-
-impl SymbolsByNameV1 for FileSymbolsByNameV1<'_> {
-    fn get(&self, name: &str) -> Result<Option<Vec<NamedSymbolV1>>, CodeIndexProductionErrorV1> {
-        let start = self
-            .by_name
-            .partition_point(|row| row.2.simple_name.as_str() < name);
-        let matching = &self.by_name[start..];
-        let end = matching.partition_point(|row| row.2.simple_name.as_str() == name);
-        Ok((end != 0).then(|| {
-            matching[..end]
-                .iter()
-                .map(|row| (row.0, Arc::clone(row.2)))
-                .collect()
-        }))
+    pub(super) fn contains(&self, name: &str) -> bool {
+        self.0.binary_search(&name).is_ok()
     }
 }

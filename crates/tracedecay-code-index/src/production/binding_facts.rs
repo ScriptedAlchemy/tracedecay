@@ -1,12 +1,16 @@
 //! Module binding evidence in file order. Each string ends at an exclusive
 //! byte offset in `words`, including empty fields and unused trailing fields.
 
-use tracedecay_code_extraction::{ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1};
+use tracedecay_code_extraction::{
+    ImportModuleKindV1, ImportNamespaceV1, ImportReexportScopeV1, TypeScriptReceiverV1,
+    TypeScriptTypeRowV1,
+};
 
 use super::resolution_view::{ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_vec};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error, checkpoint};
 use crate::chunks::{
-    is_module_constant, is_typescript_family, relation_target_mask, typescript_member_call_path,
+    CodeIndexImportEvidenceV1, is_module_constant, is_typescript_family, relation_target_mask,
+    typescript_member_call_path,
 };
 
 pub(super) type Charge<'a> = dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), Error> + 'a;
@@ -68,6 +72,43 @@ pub(super) fn push_fact(
         z,
     });
     Ok(())
+}
+
+pub(super) fn pack_import(
+    row: &CodeIndexImportEvidenceV1,
+    emit: bool,
+    push: &mut impl FnMut(u64, [&str; 4], [u64; 3]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let local = row.local_name.as_deref();
+    let imported = row.imported_name.as_deref();
+    let (scope, module) = match row.reexport_scope.as_ref() {
+        None => (0, ""),
+        Some(ImportReexportScopeV1::Crate) => (1, ""),
+        Some(ImportReexportScopeV1::SelfModule) => (2, ""),
+        Some(ImportReexportScopeV1::Super) => (3, ""),
+        Some(ImportReexportScopeV1::Module(module)) => (4, module.as_str()),
+    };
+    let flags = u64::from(local.is_some())
+        | (u64::from(imported.is_some()) << 1)
+        | (u64::from(row.is_public) << 2)
+        | (u64::from(row.is_glob) << 3)
+        | (u64::from(row.module_kind == ImportModuleKindV1::ProjectRelative) << 4)
+        | (u64::from(emit) << 5);
+    let space = match row.namespace {
+        ImportNamespaceV1::Value => 0,
+        ImportNamespaceV1::Type => 1,
+        ImportNamespaceV1::SideEffect => 2,
+    };
+    push(
+        2,
+        [
+            local.unwrap_or(""),
+            imported.unwrap_or(""),
+            &row.module_specifier,
+            module,
+        ],
+        [flags, space, scope],
+    )
 }
 
 pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(

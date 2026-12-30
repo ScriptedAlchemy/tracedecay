@@ -1,0 +1,163 @@
+namespace engine
+
+priv fn cross_crate_file(index: CrossIndex, source_path: str, target_path: str) -> Option<str> {
+    let .Some(root) = cross_root(index, source_path) else { return .None }
+    let .Some(other) = cross_root(index, target_path) else { return .None }
+    if root != other { return .None }
+    let prefix = "$root/"
+    if !source_path.starts_with(prefix) || !target_path.starts_with(prefix) { return .None }
+    let source: view str = source_path[prefix.len()..source_path.len()]
+    let target: view str = target_path[prefix.len()..target_path.len()]
+    if source.starts_with("bin/") || target.starts_with("bin/") ||
+       (source == "lib.rs" && target == "main.rs") ||
+       (source == "main.rs" && target == "lib.rs") { return .None }
+    .Some(target.to_owned())
+}
+
+priv fn cross_filename_start(path: str) -> u64 {
+    let slash = std.text.rfind(path, "/") catch { std.NotFound { .. } => return 0, }
+    slash + 1
+}
+
+priv fn cross_file_matches(reference: str, path: str, qualified: str) -> bool {
+    if !qualified.starts_with("${path}::") { return false }
+    let dot = std.text.rfind(path, ".") catch { std.NotFound { .. } => return false, }
+    let start = cross_filename_start(path)
+    if dot < start { return false }
+    reference == "${path[start..dot]}::${qualified[path.len() + 2..qualified.len()]}"
+}
+
+// module_join clamps excess parent components. Project imports must reject them.
+priv fn cross_project_path(source: str, specifier: str) -> Option<str> {
+    if source.is_empty() || source.starts_with("/") || specifier.starts_with("/") { return .None }
+    if specifier.starts_with("\\") { return .None }
+    if specifier.len() >= 2 && specifier.byte(1) == ':' {
+        let drive = specifier.byte(0)
+        if (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z') { return .None }
+    }
+    let dir = module_parent(source)
+    if specifier.contains("..") {
+        let depth = if dir.is_empty() { 0u64 } else { dir.split("/").len() }
+        for part in specifier.split("/") {
+            if part.is_empty() || part == "." { continue }
+            if part == ".." {
+                if depth == 0 { return .None }
+                depth -= 1
+            } else {
+                depth += 1
+            }
+        }
+    }
+    .Some(module_join(dir, specifier))
+}
+
+priv fn cross_stem_end(file: str) -> u64 {
+    let dot = std.text.rfind(file, ".") catch { std.NotFound { .. } => return file.len(), }
+    if dot == 0 { file.len() } else { dot }
+}
+
+priv fn cross_module_file(module: str, target: str) -> bool {
+    if module == target { return true }
+    let parent = module_parent(target)
+    let file: view str = target[cross_filename_start(target)..target.len()]
+    let stem = cross_stem_end(file)
+    if parent == module && file[0..stem] == "index" { return true }
+    if module.is_empty() || parent != module_parent(module) { return false }
+    let name: view str = module[cross_filename_start(module)..module.len()]
+    let end = cross_stem_end(name)
+    if file[0..stem] != name[0..end] { return false }
+    if end == name.len() { return true }
+    match name[end..name.len()] {
+        ".js" | ".jsx" | ".mjs" | ".cjs" => match file[stem..file.len()] {
+            ".ts" | ".tsx" | ".mts" | ".cts" => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+priv fn cross_scope_type(index: CrossIndex, files: [CrossFile], hop: CrossHop) -> Option<CrossTarget> {
+    let scope = files[hop.scope]
+    let origin = files[hop.origin].path
+    let type_path = cross_scope_name(hop.module, hop.name)
+    for ordinal in 0..scope.symbols.len() {
+        let symbol = scope.symbols[ordinal]
+        if symbol.mask & 4 != 0 && cross_crate_matches(index, type_path, origin, scope.path, symbol) {
+            return .Some(CrossTarget { file: hop.scope, symbol: ordinal })
+        }
+    }
+    .None
+}
+
+priv fn cross_method(index: CrossIndex, files: [CrossFile], hop: CrossHop, target: CrossTarget) -> bool {
+    if !hop.member.starts_with("::") { return false }
+    let implementation = files[target.file]
+    let method = implementation.symbols[target.symbol]
+    let .Some(owner) = method.owner else { return false }
+    let split = std.text.rfind(method.qualified, "::") catch { std.NotFound { .. } => return false, }
+    if split < implementation.path.len() + 2 || !method.qualified.starts_with("${implementation.path}::") ||
+       method.qualified[split..method.qualified.len()] != hop.member { return false }
+    let last = std.text.rfind(owner, "::") catch { std.NotFound { .. } => owner.len(), }
+    let qualified = last < owner.len()
+    let start = if qualified { last + 2 } else { 0 }
+    if owner[start..owner.len()] != hop.name { return false }
+    let origin = files[hop.origin].path
+    if !implementation.impl_members.contains(method.occurrence) ||
+       cross_crate_file(index, origin, implementation.path).is_none() { return false }
+
+    // A local type shadows the imported owner even if its method has the same name.
+    for symbol in implementation.symbols {
+        if symbol.mask & 4 != 0 && symbol.name == hop.name { return false }
+    }
+    let .Some(definition) = cross_scope_type(index, files, hop) else { return false }
+    if qualified {
+        let walk = cross_walk(index, files, target.file, owner)
+        return cross_walk_matches(index, files, walk, definition)
+    }
+    if target.file == hop.scope { return true }
+    if cross_named(implementation, hop.name) is .Some(slot) {
+        let row = implementation.imports[slot]
+        return row.relative && cross_project_matches(index, files, hop.origin, target.file,
+                                                     implementation.path, row, definition, "")
+    }
+    for row in implementation.imports {
+        if !row.relative || !row.glob { continue }
+        let .Some(module) = cross_relative_module(index, row.specifier, implementation.path) else { continue }
+        let .Some(home) = cross_module(index, implementation.path, module) else { continue }
+        let chain = cross_chain(index, files, hop.origin, home, target.file, hop.name, "", false)
+        if cross_chain_matches(index, files, chain, definition) { return true }
+    }
+    false
+}
+
+priv fn cross_project_direct(index: CrossIndex, row: CrossImport, source_path: str,
+                             target_path: str, symbol: CrossSymbol) -> bool {
+    let end = std.bytes.find(row.specifier, 0, row.specifier.len(), "::")
+    if cross_relative_head(row.specifier[0..end]) {
+        let .Some(imported) = row.imported else { return false }
+        let .Some(path) = cross_import_path(index, row.specifier, imported, source_path) else { return false }
+        return cross_crate_matches(index, path, source_path, target_path, symbol)
+    }
+    let .Some(module) = cross_project_path(source_path, row.specifier) else { return false }
+    cross_module_file(module, target_path)
+}
+
+priv fn cross_path_matches(reference: str, module: str, path: str) -> bool {
+    reference == path || (!module.is_empty() && reference == "${module}::${path}")
+}
+
+priv fn cross_crate_matches(index: CrossIndex, reference: str, source_path: str,
+                            target_path: str, symbol: CrossSymbol) -> bool {
+    let qualified = symbol.qualified
+    if !qualified.starts_with("${target_path}::") { return false }
+    let .Some(file) = cross_crate_file(index, source_path, target_path) else { return false }
+    let .Some(module) = cross_file_module(file) else { return false }
+    let prefix = module.replace("/", "::")
+    let path: view str = qualified[target_path.len() + 2..qualified.len()]
+    if cross_path_matches(reference, prefix, path) { return true }
+    let .Some(alias) = symbol.alias else { return false }
+    if cross_path_matches(reference, prefix, alias) { return true }
+    let method = std.text.rfind(alias, "::") catch { std.NotFound { .. } => return false, }
+    let stem = std.text.rfind(alias[0..method], "::") catch { std.NotFound { .. } => return false, }
+    cross_path_matches(reference, prefix, alias[stem + 2..alias.len()])
+}

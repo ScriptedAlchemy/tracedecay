@@ -1623,93 +1623,6 @@ pub(crate) fn cross_file_reference_name_is_blocklisted(
         || (!path_head_is_project && CROSS_FILE_REFERENCE_BLOCKLIST.contains(&owner))
 }
 
-pub(crate) fn rust_ufcs_impl_type_name(owner: &str) -> Option<&str> {
-    let body = owner.strip_prefix('<')?.strip_suffix('>')?;
-    let mut depth = 0_i32;
-    for (index, character) in body.char_indices() {
-        match character {
-            '<' => depth += 1,
-            '>' => depth -= 1,
-            _ if depth == 0 && body[index..].starts_with(" as ") => {
-                let type_name = body[..index].trim();
-                return (!type_name.is_empty()).then_some(type_name);
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-pub(crate) fn nominal_rust_impl_owner(owner: &str) -> Option<&str> {
-    if rust_ufcs_impl_type_name(owner).is_some() {
-        return None;
-    }
-    match owner.find('<') {
-        Some(generic_start) if owner.ends_with('>') => Some(&owner[..generic_start]),
-        Some(_) => None,
-        None => Some(owner),
-    }
-}
-
-/// Map a Rust UFCS trait-impl method path `<Type as Trait>::method` to the
-/// type-path form `Type::method` that call sites write (`WalkEventIter::from`,
-/// `Builder::default`). Keeps the intentional `<Type as Trait>` definition
-/// name while restoring same-file / seal recall for those calls. `None` when
-/// `path` is not a well-formed UFCS trait-impl method.
-///
-/// A trait impl inside an inline module carries that module path
-/// (`inner::<Rows as Wide>::wide`); the alias keeps it, because same-file
-/// resolution keys definitions by their whole file-relative name.
-pub(crate) fn rust_type_path_alias_for_trait_impl_method(path: &str) -> Option<String> {
-    let open = path.find('<')?;
-    let (module_prefix, path) = path.split_at(open);
-    if !(module_prefix.is_empty() || module_prefix.ends_with("::")) {
-        return None;
-    }
-    let mut depth = 0_i32;
-    let mut as_split = None;
-    let mut close = None;
-    for (index, character) in path.char_indices() {
-        match character {
-            '<' => depth += 1,
-            '>' => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(index);
-                    break;
-                }
-            }
-            _ => {
-                if depth == 1 && as_split.is_none() && path[index..].starts_with(" as ") {
-                    as_split = Some(index);
-                }
-            }
-        }
-    }
-    let as_split = as_split?;
-    let close = close?;
-    let type_name = path.get(1..as_split)?.trim();
-    let trait_name = path.get(as_split + " as ".len()..close)?.trim();
-    let method = path.get(close + 1..)?.strip_prefix("::")?;
-    if type_name.is_empty()
-        || trait_name.is_empty()
-        || method.is_empty()
-        || method.contains(':')
-        || method.contains('<')
-    {
-        return None;
-    }
-    Some(format!("{module_prefix}{type_name}::{method}"))
-}
-
-/// Whether `qualified_name`'s file-relative path is a UFCS trait-impl method
-/// (`file.rs::<Type as Trait>::method`).
-pub(crate) fn rust_qualified_name_is_ufcs_trait_impl(qualified_name: &str) -> bool {
-    qualified_name
-        .split_once("::")
-        .is_some_and(|(_, relative)| rust_type_path_alias_for_trait_impl_method(relative).is_some())
-}
-
 /// `(local name, member path)` of a TypeScript member call `a.b.c`, whose
 /// segments are all plain identifiers; `None` for a bare name or any other
 /// callee expression (calls, indexing, optional chaining).
@@ -4302,30 +4215,6 @@ pub fn real_symbol() {}
             "a same-file self call must not be retained as cross-file: \
              {retained_calls:?}"
         );
-    }
-
-    #[test]
-    fn rust_type_path_alias_parses_ufcs_trait_impl_methods() {
-        assert_eq!(
-            rust_type_path_alias_for_trait_impl_method("<WalkEventIter as From<WalkDir>>::from")
-                .as_deref(),
-            Some("WalkEventIter::from")
-        );
-        assert_eq!(
-            rust_type_path_alias_for_trait_impl_method("<crate::Builder as crate::First>::build")
-                .as_deref(),
-            Some("crate::Builder::build")
-        );
-        assert_eq!(
-            rust_type_path_alias_for_trait_impl_method("WalkEventIter::from"),
-            None
-        );
-        assert!(rust_qualified_name_is_ufcs_trait_impl(
-            "crates/ignore/src/walk.rs::<WalkEventIter as From<WalkDir>>::from"
-        ));
-        assert!(!rust_qualified_name_is_ufcs_trait_impl(
-            "crates/ignore/src/walk.rs::WalkEventIter::from"
-        ));
     }
 
     #[test]

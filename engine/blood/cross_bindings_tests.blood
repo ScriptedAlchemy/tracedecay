@@ -1,0 +1,49 @@
+namespace engine
+
+test "Rust method aliases keep the implementing type and inline module" {
+    assert rust_method_alias("<WalkEventIter as From<WalkDir>>::from") == .Some("WalkEventIter::from")
+    assert rust_method_alias("<crate::Builder as crate::First>::build") == .Some("crate::Builder::build")
+    assert rust_method_alias("inner::<Rows as Wide>::wide") == .Some("inner::Rows::wide")
+    assert rust_method_alias("WalkEventIter::from").is_none()
+    let generic = "<Builder<T> as Factory<A>>::build"
+    let alias = rust_method_alias(generic)
+    assert rust_method_owner(generic) == .Some("Builder<T>")
+    assert rust_method_owner("<Builder as From<fn() -> u8>>::from") == .Some("Builder")
+    assert rust_nominal_method(generic, alias) == ""
+    assert rust_nominal_method("Cache<K, V>::read", .None) == "Cache::read"
+}
+
+priv fn cross_fixture_index() -> CrossIndex {
+    let roots = CrossRoots { binaries: Map.new(), modules: Map.new(), crates: Map.new() }
+    CrossIndex { roots: move roots, names: Map.new(), blocked: Set.new() }
+}
+
+test "Rust crate identities exclude siblings, binary crates, and the other entry point" {
+    let index = cross_fixture_index()
+    let symbol = CrossSymbol { occurrence: "", name: "run", kind: "function", mask: 1,
+        qualified: "src/outer/beta/mod.rs::run", visible: true, tuple: false, alias: .None, owner: .None }
+    assert cross_crate_matches(index, "outer::beta::run", "src/alpha/mod.rs", "src/outer/beta/mod.rs", symbol)
+    symbol.qualified = "crates/two/src/beta/mod.rs::run"
+    assert !cross_crate_matches(index, "beta::run", "crates/one/src/alpha/mod.rs", "crates/two/src/beta/mod.rs", symbol)
+    symbol.qualified = "src/beta/mod.rs::run"
+    assert !cross_crate_matches(index, "beta::run", "src/bin/tool.rs", "src/beta/mod.rs", symbol)
+    symbol.qualified = "src/lib.rs::run"
+    assert !cross_crate_matches(index, "run", "src/main.rs", "src/lib.rs", symbol)
+    assert cross_file_matches("right::Base", "src/right.ts", "src/right.ts::Base")
+    assert !cross_file_matches("other::Base", "src/right.ts", "src/right.ts::Base")
+}
+
+test "relative Rust imports ascend from the declaring module" {
+    let index = cross_fixture_index()
+    assert cross_import_path(index, "self::read::nested", "Detail", "crates/code/src/feedback/mod.rs") ==
+        .Some("feedback::read::nested::Detail")
+    assert cross_import_path(index, "super::shared", "Item", "crates/code/src/feedback/read.rs") ==
+        .Some("feedback::shared::Item")
+    assert cross_import_path(index, "super::super::shared", "Item", "src/feedback.rs").is_none()
+}
+
+test "absolute Windows paths cannot become local Cargo binary roots" {
+    assert cross_project_path("Cargo.toml", "D:\\external/../tools/main.rs").is_none()
+    assert cross_project_path("Cargo.toml", "\\external/../tools/main.rs").is_none()
+    assert cross_project_path("pkg/Cargo.toml", "../tools/main.rs") == .Some("tools/main.rs")
+}

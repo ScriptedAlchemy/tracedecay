@@ -5,15 +5,14 @@ use tracedecay_code_extraction::{
     ExtractedImportEvidenceV1, ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, ELIDED_CALL_TEXT, EdgeAuthorityV1, NodeKind, SourceSpan, UnresolvedRef,
+    CanonicalRelationEdgeV1, ELIDED_CALL_TEXT, EdgeAuthorityV1, SourceSpan, UnresolvedRef,
 };
 
 use super::{
     ChunkingFailureV1, CodeIndexTypeScriptTypeRowV1, CodeIndexUnresolvedReferenceV1, SymbolRow,
     TYPESCRIPT_COMPUTED_RECEIVER, canonical_relation_kind,
     cross_file_reference_name_is_blocklisted, is_module_constant, is_typescript_family,
-    module_import_language_path, nominal_rust_impl_owner, relation_target_mask,
-    rust_type_path_alias_for_trait_impl_method, typescript_expression_member,
+    module_import_language_path, relation_target_mask, typescript_expression_member,
     typescript_family_path, typescript_member_call_path,
 };
 
@@ -24,8 +23,6 @@ struct BindingSymbol {
     name: usize,
     qualified: usize,
     kind: usize,
-    nominal: usize,
-    alias: usize,
     signature: usize,
     start: u64,
     end: u64,
@@ -247,20 +244,6 @@ pub(super) fn resolve_file_references(
     let declarations: Vec<_> = symbols
         .iter()
         .map(|s| {
-            let relative = s
-                .qualified_name
-                .split_once("::")
-                .map_or(s.qualified_name.as_str(), |(_, n)| n);
-            let nominal = if language == 1
-                && s.kind == NodeKind::Method.as_str()
-                && let Some((owner, method)) = relative.rsplit_once("::")
-                && let Some(base) = nominal_rust_impl_owner(owner)
-                && base != owner
-            {
-                format!("{base}::{method}")
-            } else {
-                String::new()
-            };
             let compatible = *shapes
                 .entry(s.kind.as_str())
                 .or_insert_with(|| relation_target_mask(&s.kind));
@@ -270,12 +253,6 @@ pub(super) fn resolve_file_references(
                 name: word(&s.name),
                 qualified: word(&s.qualified_name),
                 kind: word(&s.kind),
-                nominal: word(&nominal),
-                alias: word(
-                    rust_type_path_alias_for_trait_impl_method(relative)
-                        .as_deref()
-                        .unwrap_or(""),
-                ),
                 signature: word(if language == 4 {
                     s.signature.as_deref().unwrap_or("")
                 } else {

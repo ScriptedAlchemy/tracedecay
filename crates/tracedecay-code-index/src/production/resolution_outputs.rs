@@ -12,7 +12,7 @@ use crate::chunks::{
     typescript_family_path,
 };
 
-use super::resolution_view::{FileSymbolsByNameV1, ResolutionFileV1, ResolutionMemoryChangeV1};
+use super::resolution_view::{ResolutionFileV1, ResolutionMemoryChangeV1, SymbolNames};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1, checkpoint};
 
 const CALL_REFERENCE_CALL: u64 = 1;
@@ -356,7 +356,7 @@ pub(super) fn unresolved_calls_for_edges_charged<T: ResolutionFileV1>(
             )
         })
     };
-    let by_name = FileSymbolsByNameV1::new_charged(files, &mut charge)?;
+    let by_name = SymbolNames::new_charged(files, &mut charge)?;
     let modules = super::helpers::ResolutionModulesV1::new_charged(files, &mut charge, control)?;
     let mut rows = 0_usize;
     let mut check_row = || -> Result<(), CodeIndexProductionErrorV1> {

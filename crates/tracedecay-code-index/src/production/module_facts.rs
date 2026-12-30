@@ -1,7 +1,6 @@
-use tracedecay_code_extraction::{ImportModuleKindV1, ImportNamespaceV1};
 use tracedecay_domain::RelationEdgeKindV1;
 
-use super::binding_facts::{BindingFact, Charge, checkpoint_at, push_fact};
+use super::binding_facts::{BindingFact, Charge, checkpoint_at, pack_import, push_fact};
 use super::resolution_view::{ResolutionFileFactsV1, ResolutionFileV1};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error};
 use crate::chunks::relation_target_kind_is_compatible;
@@ -64,30 +63,7 @@ pub(super) fn pack_module_facts<T: ResolutionFileV1>(
         }
         let emit = needs_import_answers(rows, dependencies);
         for binding in rows.imports() {
-            let local = binding.local_name.as_deref();
-            let imported = binding.imported_name.as_deref();
-            let relative = binding.module_kind == ImportModuleKindV1::ProjectRelative;
-            let flags = u64::from(local.is_some())
-                | (u64::from(imported.is_some()) << 1)
-                | (u64::from(binding.is_public) << 2)
-                | (u64::from(binding.is_glob) << 3)
-                | (u64::from(relative) << 4)
-                | (u64::from(emit) << 5);
-            let space = match binding.namespace {
-                ImportNamespaceV1::Value => 0,
-                ImportNamespaceV1::Type => 1,
-                ImportNamespaceV1::SideEffect => 2,
-            };
-            push(
-                2,
-                [
-                    local.unwrap_or(""),
-                    imported.unwrap_or(""),
-                    &binding.module_specifier,
-                    "",
-                ],
-                [flags, space, 0],
-            )?;
+            pack_import(binding, emit, &mut push)?;
         }
         if dependencies {
             continue;

@@ -59,6 +59,8 @@ use super::{
 };
 
 mod binding_facts;
+mod cross_bindings;
+use cross_bindings::CrossBindings;
 mod go_satisfaction;
 mod helpers;
 mod materialization;
@@ -912,7 +914,7 @@ impl CodeIndexPublishedGenerationV1 {
         &self.imports
     }
 
-    /// Resolve TypeScript-family and Python imports using the same module authority
+    /// Resolve TypeScript-family, Rust and Python imports using the same module authority
     /// as call resolution. Match order is the order of the sealed import rows.
     pub fn import_targets<'a>(
         &'a self,
@@ -923,34 +925,22 @@ impl CodeIndexPublishedGenerationV1 {
     > {
         checkpoint(control)?;
         let typescript = BindingIndex::imports(&self.files, Group::TypeScript, control)?;
-        let has_imports = |language: &str| {
-            self.files
-                .iter()
-                .any(|file| file.language() == language && !file.artifacts.imports.is_empty())
-        };
-        let rust = has_imports("rust")
-            .then(|| {
-                Ok::<_, CodeIndexProductionErrorV1>((
-                    RustFileIndexV1::new(&self.files)?,
-                    resolution_view::FileSymbolsByNameV1::new(&self.files)?,
-                ))
-            })
-            .transpose()?;
+        let rust = CrossBindings::resolve(&self.files, true, &mut |_| Ok(()), control)?;
         let python = BindingIndex::imports(&self.files, Group::Modules, control)?;
         Ok(
             import_evidence::ordered_imports(self.files.iter().map(AsRef::as_ref)).map(
-                move |(index, ordinal, binding)| {
+                move |(index, ordinal, _)| {
                     checkpoint(control)?;
                     let language = self.files[index].language();
-                    if let Some((rust, names)) = &rust
-                        && language == "rust"
-                    {
-                        // Most Rust imports name other crates, which are not indexed. Say
-                        // nothing about those.
-                        let target = rust_import_target(&self.files, rust, names, index, binding)?;
-                        return Ok(target.map(|(index, symbol)| ResolvedImport {
-                            path: Some(self.files[index].authority.logical_path.as_str()),
-                            symbol: Some(symbol),
+                    if language == "rust" {
+                        let Some((target, symbol)) = rust.targets(index, ordinal).next().flatten()
+                        else {
+                            return Ok(None);
+                        };
+                        let file = &self.files[target];
+                        return Ok(Some(ResolvedImport {
+                            path: Some(file.authority.logical_path.as_str()),
+                            symbol: Some(file.artifacts.symbols[symbol].occurrence.clone()),
                         }));
                     }
                     let answer = match language {
@@ -1002,7 +992,7 @@ impl CodeIndexPublishedGenerationV1 {
     ) -> Result<Vec<CodeIndexUnresolvedReferenceV1>, CodeIndexProductionErrorV1> {
         unresolved_import_calls(
             &self.files,
-            &resolution_view::FileSymbolsByNameV1::new(&self.files)?,
+            &resolution_view::SymbolNames::new(&self.files)?,
             None,
         )
     }

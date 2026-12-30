@@ -66,8 +66,6 @@ pub struct BindingSymbol {
     name: u64
     qualified: u64
     kind: u64
-    nominal: u64
-    alias: u64
     signature: u64
     start: u64
     end: u64
@@ -192,8 +190,10 @@ pub fn td_file_resolution(language: u32, source: [u8], offsets: [u64], text: [u8
         let .Some(name) = file_word(text, mut at, row.name) else { return 0 }
         let .Some(qualified) = file_word(text, mut at, row.qualified) else { return 0 }
         let .Some(kind) = file_word(text, mut at, row.kind) else { return 0 }
-        let .Some(nominal) = file_word(text, mut at, row.nominal) else { return 0 }
-        let .Some(alias) = file_word(text, mut at, row.alias) else { return 0 }
+        let relative: view str = qualified[rust_relative_start(qualified)..qualified.len()]
+        let method = rust_method_alias(relative)
+        let nominal = if language == LOCAL_RUST && kind == "method" { rust_nominal_method(relative, method) } else { "" }
+        let alias = method ?? ""
         let .Some(signature) = file_word(text, mut at, row.signature) else { return 0 }
         symbols.push(FileSymbol { node: move node, occurrence: move occurrence, name: move name,
             qualified: move qualified, kind: move kind, nominal: move nominal, alias: move alias,

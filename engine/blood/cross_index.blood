@@ -1,0 +1,159 @@
+namespace engine
+
+@derive(Eq, Hash)
+priv struct CrossModuleKey { root: str, module: str }
+
+priv struct CrossRoots {
+    binaries: Map<str, Option<u64>>
+    modules: Map<CrossModuleKey, Option<u64>>
+    crates: Map<str, Option<u64>>
+}
+
+priv fn cross_insert_unique<K: std.Eq + std.Hash>(mut map: Map<K, Option<u64>>, move key: K, file: u64) {
+    let duplicate = map.contains(key)
+    map.insert(move key, if duplicate { .None } else { .Some(file) })
+}
+
+priv fn cross_src(path: str) -> Option<str> {
+    if path.starts_with("src/") { return .Some("src") }
+    let marker = std.text.rfind(path, "/src/") catch { std.NotFound { .. } => return .None, }
+    .Some(path[0..marker + 4].clone())
+}
+
+priv fn cross_source_root(roots: CrossRoots, path: str) -> Option<str> {
+    let conventional = cross_src(path)
+    if conventional.is_some() || roots.binaries.is_empty() { return conventional }
+    let end = path.len()
+    while end > 0 {
+        end -= 1
+        if path.byte(end) != '/' { continue }
+        if roots.binaries.lookup_str(path[0..end]) is .Some(entry) {
+            if entry.is_none() { return .None }
+            let dir: view str = path[0..end]
+            return .Some(dir.to_owned())
+        }
+    }
+    .None
+}
+
+priv fn cross_crate_name(files: [CrossFile], paths: Map<str, u64>, root: str) -> Option<str> {
+    let dir = module_parent(root)
+    if paths.lookup_str(module_join(dir, "Cargo.toml")) is .Some(manifest) &&
+       files[manifest].package is .Some(name) {
+        return .Some(name.replace("-", "_"))
+    }
+    if dir.is_empty() { return .None }
+    let name = std.path.file_name(dir) catch { std.NotFound { .. } => return .None, }
+    .Some(name.replace("-", "_"))
+}
+
+priv fn cross_record_path(mut paths: Map<str, u64>, path: str, file: u64) {
+    if path == "Cargo.toml" || path.ends_with("/Cargo.toml") || path.ends_with("/main.rs") {
+        paths.insert(path.clone(), file)
+    }
+}
+
+priv fn cross_roots(files: [CrossFile], admit: u64 -> bool) -> Option<CrossRoots> {
+    let roots = CrossRoots { binaries: Map.new(), modules: Map.new(), crates: Map.new() }
+    let paths = Map.new<str, u64>()
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        cross_record_path(mut paths, files[i].path, i)
+    }
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        for j in 0..files[i].binaries.len() {
+            if j > 0 && j % 64 == 0 && !admit(0) { return .None }
+            let .Some(path) = cross_project_path(files[i].path, files[i].binaries[j]) else { continue }
+            if !path.ends_with("/main.rs") || cross_src(path).is_some() { continue }
+            let .Some(id) = paths.lookup_str(path) else { continue }
+            if files[id].language != "rust" { continue }
+            cross_insert_unique(mut roots.binaries, module_parent(path), id)
+        }
+    }
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        if files[i].language != "rust" { continue }
+        let path = files[i].path
+        let .Some(root) = cross_source_root(roots, path) else { continue }
+        if path[root.len() + 1..path.len()] == "lib.rs" {
+            if roots.binaries.contains(root) { continue }
+            if cross_crate_name(files, paths, root) is .Some(name) {
+                cross_insert_unique(mut roots.crates, move name, i)
+            }
+        }
+        if cross_export_module(path, root) is .Some(module) {
+            cross_insert_unique(mut roots.modules, CrossModuleKey { root: move root, module: move module }, i)
+        }
+    }
+    .Some(move roots)
+}
+
+priv fn cross_root(index: CrossIndex, path: str) -> Option<str> {
+    cross_source_root(index.roots, path)
+}
+
+priv fn cross_module(index: CrossIndex, path: str, module: str) -> Option<u64> {
+    let .Some(root) = cross_root(index, path) else { return .None }
+    index.roots.modules.lookup(CrossModuleKey { root: move root, module: module.clone() }) ?? .None
+}
+
+priv fn cross_crate(index: CrossIndex, name: str) -> Option<u64> {
+    index.roots.crates.lookup_str(name) ?? .None
+}
+
+priv fn cross_file_module(relative: str) -> Option<str> {
+    if relative == "lib.rs" || relative == "main.rs" { return .Some("") }
+    if relative.ends_with("/mod.rs") { return .Some(relative[0..relative.len() - 7].clone()) }
+    if relative.ends_with(".rs") { return .Some(relative[0..relative.len() - 3].clone()) }
+    .None
+}
+
+priv fn cross_own_module(index: CrossIndex, path: str) -> Option<str> {
+    let .Some(root) = cross_root(index, path) else { return .None }
+    cross_export_module(path, root)
+}
+
+priv fn cross_push_segment(mut segments: Vec<str>, part: str) {
+    segments.push(part.clone())
+}
+
+priv fn cross_relative_module(index: CrossIndex, specifier: str, path: str) -> Option<str> {
+    if specifier == "crate" { return .Some("") }
+    if specifier.starts_with("crate::") { return .Some(specifier[7..specifier.len()].clone().replace("::", "/")) }
+    let parts = specifier.split("::")
+    if parts.is_empty() || (parts[0] != "self" && parts[0] != "super") { return .None }
+    let .Some(source) = cross_own_module(index, path) else { return .None }
+    let segments = source.split("/").filter { part => !part.is_empty() }
+    let ascend = parts[0] == "super"
+    for i in 0..parts.len() {
+        if i == 0 && !ascend { continue }
+        let part = parts[i]
+        if part == "super" && ascend {
+            let _ = segments.pop() catch { std.NotFound { .. } => return .None, }
+        } else if part == "self" || part == "super" {
+            return .None
+        } else if !part.is_empty() {
+            ascend = false
+            cross_push_segment(mut segments, part)
+        }
+    }
+    .Some(std.text.join(segments, "/"))
+}
+
+priv fn cross_import_path(index: CrossIndex, specifier: str, imported: str, path: str) -> Option<str> {
+    let .Some(module) = cross_relative_module(index, specifier, path) else { return .None }
+    .Some(cross_scope_name(module, imported))
+}
+
+priv fn cross_enclosing(index: CrossIndex, file: CrossFile) -> Vec<u64> {
+    let ids = Vec.new<u64>()
+    let .Some(own) = cross_own_module(index, file.path) else { return ids }
+    for row in file.imports {
+        if !row.glob { continue }
+        let .Some(module) = cross_relative_module(index, row.specifier, file.path) else { continue }
+        if module == own || (!module.is_empty() && !own.starts_with("$module/")) { continue }
+        if cross_module(index, file.path, module) is .Some(id) { ids.push(id) }
+    }
+    ids
+}

@@ -1131,3 +1131,25 @@ fn ruby_require_cycle_excludes_unloaded_constants() {
     );
     assert!(graph.callers("other/tools.rb::Tools::emit").is_empty());
 }
+
+#[test]
+fn rust_trait_impl_owner_precedes_function_pointer_arguments() {
+    let graph = sealed_graph_of(&[
+        (
+            "src/lib.rs",
+            "mod factory;\nmod consumer;\npub struct Builder;\n",
+        ),
+        (
+            "src/factory.rs",
+            "use crate::Builder;\nimpl From<fn() -> u8> for Builder { fn from(_: fn() -> u8) -> Self { Builder } }\n",
+        ),
+        (
+            "src/consumer.rs",
+            "use crate::Builder;\npub fn create(f: fn() -> u8) -> Builder { Builder::from(f) }\n",
+        ),
+    ]);
+    assert_eq!(
+        graph.callers("src/factory.rs::<Builder as From<fn() -> u8>>::from"),
+        ["src/consumer.rs::create"]
+    );
+}

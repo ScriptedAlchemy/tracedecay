@@ -1,0 +1,196 @@
+namespace engine
+
+priv enum CrossDecision { Miss, Ambiguous, Single(CrossTarget), Variants(Vec<CrossTarget>), Interrupted }
+
+priv fn cross_unique_import(file: CrossFile, name: str, kind: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..file.imports.len() {
+        let row = file.imports[i]
+        let .Some(local) = row.local else { continue }
+        if local != name { continue }
+        if kind == REFERENCE_CALL && row.space != 0 { continue }
+        if (kind == 2 || kind == 4 || kind == 5) && file.language != "rust" && row.space != 1 { continue }
+        if found.is_some() { return .None }
+        found = .Some(i)
+    }
+    found
+}
+
+priv fn cross_binding_matches(index: CrossIndex, files: [CrossFile], scope: u64,
+                              row: CrossImport, target: CrossTarget) -> bool {
+    if files[scope].language != "rust" {
+        return row.relative && cross_project_direct(index, row, files[scope].path, files[target.file].path,
+                                                    files[target.file].symbols[target.symbol])
+    }
+    if !row.relative { return cross_bare_matches(index, files, scope, row, target, "") }
+    cross_project_matches(index, files, scope, scope, files[scope].path, row, target, "")
+}
+
+priv fn cross_dependency(index: CrossIndex, files: [CrossFile], access: u64, row: CrossImport,
+                         admit: u64 -> bool) -> CrossDecision {
+    if row.glob { return .Miss }
+    let .Some(name) = row.imported else { return .Miss }
+    let .Some(candidates) = index.names.get_view_str(name) else { return .Miss }
+    let found: Option<CrossTarget> = .None
+    for i in 0..candidates.len() {
+        if i % 64 == 0 && !admit(0) { return .Interrupted }
+        let target = candidates[i]
+        let file = files[target.file]
+        if file.language != "rust" || file.symbols[target.symbol].mask & 2 == 0 { continue }
+        if !cross_binding_matches(index, files, access, row, target) { continue }
+        if found.is_some() { return .Miss }
+        found = .Some(target)
+    }
+    if found is .Some(target) { return .Single(target) }
+    .Miss
+}
+
+priv fn cross_glob_matches(index: CrossIndex, files: [CrossFile], access: u64, enclosing: [u64],
+                           name: str, kind: u64, target: CrossTarget) -> bool {
+    for scope in enclosing {
+        let file = files[scope]
+        if target.file == scope && file.symbols[target.symbol].qualified == "${file.path}::$name" {
+            return true
+        }
+        if cross_unique_import(file, name, kind) is .Some(slot) {
+            let row = file.imports[slot]
+            // A bare path starts in the declaring module, but visibility
+            // is checked from the file that imported the glob.
+            if row.relative {
+                if cross_project_matches(index, files, scope, scope, file.path, row, target, "") { return true }
+            } else if cross_bare_at(index, files, access, file.path, row, target, "") {
+                return true
+            }
+        } else if cross_glob_matches(index, files, scope, cross_enclosing(index, file), name, kind, target) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cross_selection_tail(path: str) -> str {
+    let split = std.text.rfind(path, "::") catch { std.NotFound { .. } => return path.clone(), }
+    path[split + 2..path.len()].clone()
+}
+
+priv fn cross_lookup_name(index: CrossIndex, files: [CrossFile], access: u64, name: str,
+                          binding: Option<u64>) -> Option<str> {
+    let split = std.text.rfind(name, "::") catch { std.NotFound { .. } => name.len(), }
+    if split == name.len() {
+        if name.is_empty() || index.blocked.contains(name) { return .None }
+        if binding is .Some(slot) && files[access].imports[slot].imported is .Some(imported) {
+            if imported.is_empty() || index.blocked.contains(imported) { return .None }
+            return .Some(imported.clone())
+        }
+        return .Some(name.clone())
+    }
+    let owner = cross_selection_tail(name[0..split].clone())
+    let member = name[split + 2..name.len()].clone()
+    if member.is_empty() || owner.is_empty() || owner == "Self" { return .None }
+    let rust = files[access].language == "rust"
+    if index.blocked.contains(owner) || (rust && index.blocked.contains(member)) {
+        if !rust || !cross_attested(index, files, access, name) { return .None }
+    }
+    .Some(move member)
+}
+
+// Re-export hops can rename a free function. Probe each spelling once, then
+// require the same walk to prove the target behind that spelling.
+priv fn cross_probe_names(simple: str, chains: [Vec<CrossHop>]) -> Vec<str> {
+    let probes = Vec.new<str>()
+    probes.push(simple.clone())
+    for chain in chains {
+        for hop in chain {
+            if !hop.member.is_empty() { continue }
+            let alias = if hop.imported is .Some(path) { cross_selection_tail(path) }
+                        else { cross_selection_tail(hop.name) }
+            if !probes.contains(alias) { probes.push(move alias) }
+        }
+    }
+    probes.sort_by { a, b =>
+        if a == simple && b != simple { .Less }
+        else if b == simple && a != simple { .Greater }
+        else { a.cmp(b) }
+    }
+    probes
+}
+
+priv fn cross_choose(files: [CrossFile], access: u64, move hits: Vec<CrossTarget>,
+                     admit: u64 -> bool) -> CrossDecision {
+    if hits.is_empty() { return .Miss }
+    let first = hits[0]
+    if hits.len() > 1 {
+        let definition = files[first.file].symbols[first.symbol]
+        let variants = files[access].language == "rust"
+        let inherent = first
+        let count = 0u64
+        for i in 0..hits.len() {
+            if i > 0 && i % 64 == 0 && !admit(0) { return .Interrupted }
+            let target = hits[i]
+            let symbol = files[target.file].symbols[target.symbol]
+            if target.file != first.file || symbol.qualified != definition.qualified || symbol.kind != definition.kind {
+                variants = false
+            }
+            if symbol.alias.is_none() {
+                inherent = target
+                count += 1
+            }
+        }
+        // All cfg sites of one definition bind together. Otherwise only a
+        // unique inherent method can win over trait implementation aliases.
+        if !variants {
+            if count != 1 { return .Ambiguous }
+            if inherent.file == access { return .Miss }
+            return .Single(inherent)
+        }
+    }
+    if first.file == access { return .Miss }
+    if hits.len() == 1 { return .Single(first) }
+    .Variants(move hits)
+}
+
+priv fn cross_select(index: CrossIndex, files: [CrossFile], access: u64, name: str, kind: u64,
+                     admit: u64 -> bool) -> CrossDecision {
+    let file = files[access]
+    let rust = file.language == "rust"
+    if rust && kind == REFERENCE_CALL && name.contains(".") { return .Miss }
+    let qualified = name.contains("::")
+    let binding: Option<u64> = if qualified { .None } else { cross_unique_import(file, name, kind) }
+    let enclosing = if rust && binding.is_none() && !name.starts_with("crate::") {
+        cross_enclosing(index, file)
+    } else { Vec.new<u64>() }
+    if !qualified && binding.is_none() && enclosing.is_empty() { return .Miss }
+    let .Some(simple) = cross_lookup_name(index, files, access, name, binding) else { return .Miss }
+    let chains = if qualified && rust { cross_walk(index, files, access, name) } else { Vec.new<Vec<CrossHop>>() }
+    let probes = cross_probe_names(simple, chains)
+    let hits = Vec.new<CrossTarget>()
+    let steps = 0u64
+    for probe in probes {
+        let .Some(candidates) = index.names.get_view_str(probe) else { continue }
+        for target in candidates {
+            if steps % 64 == 0 && !admit(0) { return .Interrupted }
+            steps += 1
+            let home = files[target.file]
+            if home.language != file.language { continue }
+            let symbol = home.symbols[target.symbol]
+            if symbol.mask & (1u64 << kind) == 0 { continue }
+            if rust && kind == REFERENCE_CALL && symbol.kind == "struct" && !symbol.tuple { continue }
+            // A compatible local declaration shadows every parent glob.
+            if !qualified && binding.is_none() && target.file == access { return .Miss }
+            let matches = if binding is .Some(slot) {
+                cross_binding_matches(index, files, access, file.imports[slot], target)
+            } else {
+                let direct = if name.starts_with("crate::") {
+                    cross_crate_matches(index, name[7..name.len()], file.path, home.path, symbol)
+                } else if rust {
+                    cross_glob_matches(index, files, access, enclosing, name, kind, target)
+                } else {
+                    cross_file_matches(name, home.path, symbol.qualified)
+                }
+                direct || (!chains.is_empty() && cross_walk_matches(index, files, chains, target))
+            }
+            if matches { hits.push(target) }
+        }
+    }
+    cross_choose(files, access, move hits, admit)
+}
