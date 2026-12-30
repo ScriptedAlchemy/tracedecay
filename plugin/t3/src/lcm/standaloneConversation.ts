@@ -13,8 +13,8 @@ export class ConversationError extends Data.TaggedError('ConversationError')<{
 
 export const conversationId = Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(256),
   Schema.isPattern(/^[^\x00-\x1f]+$/u), Schema.makeFilter(value => toUSVString(value) === value));
-const text = (max: number) => Schema.String.check(Schema.isMaxLength(max),
-  Schema.makeFilter(value => value.trim().length > 0 && toUSVString(value) === value));
+const text = (max: number) => Schema.String.check(Schema.isBetweenLength(1, max), Schema.isPattern(/\S/u),
+  Schema.makeFilter(value => toUSVString(value) === value));
 export const conversationDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const maxLeafBytes = 32_000;
 const messages = Schema.Array(Schema.Struct({

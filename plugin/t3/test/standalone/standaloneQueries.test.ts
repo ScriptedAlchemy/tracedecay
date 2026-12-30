@@ -78,6 +78,31 @@ async function fixture(t: TestContext) {
   return { root, linked, home, scratch, caller, git, run, read };
 }
 
+test('the SDK treats undefined as absent only for optional input fields', async t => {
+  const { root } = await fixture(t);
+  const sdk = await createClient({ root, history: undefined, deadlineMs: undefined });
+  const selector = Object.freeze({ ...symbol, line: undefined });
+  const source = await sdk.source({ symbol: selector, maxBytes: undefined });
+  assert.equal(source.state, 'source');
+  assert.equal(source.text, 'export function greet() { return 42; }\n');
+  const graph = await sdk.projectCode({ operation: 'callers', symbol: selector, depth: undefined, limit: undefined });
+  assert.ok(graph.nodes.some(node => node.name === 'invoke'));
+  const page = await sdk.survey({ ...street, search: undefined, limit: undefined, continuation: undefined });
+  assert.ok(page.entries.some(entry => entry.path === symbol.filePath));
+  const { analysis } = await sdk.fileImpact({ path: symbol.filePath, symbol: undefined });
+  assert.equal(analysis.state, 'ready');
+  assert.equal(analysis.selection, 'file');
+
+  const unknown = { root, other: undefined };
+  await assert.rejects(createClient(unknown), invalid);
+  for (const input of [{ symbol: { ...symbol, name: undefined } }, { symbol: { ...symbol, other: undefined } },
+    { symbol, maxBytes: null }, { symbol, maxBytes: 0 }]) await assert.rejects(sdk.source(input as never), invalid);
+  const wrongOperation = { operation: 'status', limit: undefined } as const;
+  await assert.rejects(sdk.projectCode(wrongOperation), invalid);
+  await assert.rejects(sdk.projectCode({ operation: 'affected', filePath: symbol.filePath, lineRanges: Array(1) }), invalid);
+  await assert.rejects(sdk.survey({ ...street, search: 'greet', locate: symbol.filePath }), invalid);
+});
+
 test('a survey page holds up to its limit, and long paths make a page shorter instead of failing it', async t => {
   const { root } = await fixture(t);
   if (process.platform === 'win32') execFileSync('git', ['-C', root, 'config', 'core.longpaths', 'true']);

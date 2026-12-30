@@ -106,9 +106,14 @@ test('MCP returns the next survey page or a typed refusal after a working tree c
   const second = await survey(3, input);
   assert.equal(second.isError, false);
   assert.deepEqual(second.structuredContent.entries?.map(row => row.path), ['src/page-22.ts', 'src/page-23.ts']);
-  const missing = await survey(4, { ...request, offset: 12 });
-  assert.equal(missing.isError, true);
-  assert.equal(missing.structuredContent.reason, 'invalid-input');
+  for (const response of [
+    await survey(4, { ...request, offset: 12 }),
+    await survey(7, { ...input, offset: 0 }),
+  ]) {
+    assert.equal(response.isError, true);
+    assert.equal(response.structuredContent.reason, 'invalid-input');
+    assert.match(response.structuredContent.recovery!, /Restart the survey at offset 0 without a continuation/);
+  }
 
   await writeFile(join(root, 'src', 'page-00.ts'), '');
   const refused = await survey(5, input);
