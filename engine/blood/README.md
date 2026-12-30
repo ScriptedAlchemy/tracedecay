@@ -106,7 +106,7 @@ exercise the actual host callbacks. Neither verifies every thread schedule.
 
 [Generation materialization](materialization.blood) decides reuse from parent
 identity observations, plans extraction windows, allocates and sorts the file
-table, and sequences resolution, sealing and validation. Blood tracks the
+table, seals the symbol table and then resolves relations. Blood tracks the
 initialized prefix and requests charges for retained and temporary bytes.
 The Rust host supplies the snapshot, typed records and destructors.
 The [record allocator](records.blood) reserves each table before filling it
