@@ -64,7 +64,7 @@ test "cells keep the bounds of numbers and texts" {
     provide { std.Unsafe } {
         let tape = new_tape()
         let row = new_list()
-        let word = word_cell(mut tape, "path")
+        let word = text_cell(mut tape, "path")
         let empty = text_cell(mut tape, "")
         let copied = text_cell(mut tape, "reason")
         let owned = text_cell(mut tape, "text")

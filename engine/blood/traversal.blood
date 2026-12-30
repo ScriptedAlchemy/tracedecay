@@ -86,7 +86,7 @@ priv fn graph_rows(view: SealedView, graph: QueryGraph, check: () -> bool) -> Ad
     let keys = Vec.filled(graph.selected.len() + graph.imports.len(), 0u64)
     for i in 0..keys.len() {
         if i % 1024 == 0 && !check() { fail .Refused }
-        let link = evidence_link(i, view.edges, graph.selected, graph.imports)
+        let link = evidence_link(i, view, graph)
         keys[i] = if graph.incoming { link.target } else { link.source }
     }
     let .Some(rows) = index_rows(keys, check) else { fail .Refused }
@@ -100,7 +100,7 @@ priv fn node_edges(rows: Adjacency, node: u64) -> [u64] from { rows } {
 }
 
 priv fn edge_key(id: u64, view: SealedView, graph: QueryGraph) -> EdgeKey {
-    let link = evidence_link(id, view.edges, graph.selected, graph.imports)
+    let link = evidence_link(id, view, graph)
     let node = if graph.incoming { link.source } else { link.target }
     let file = (file_key(node, view.anchors) >> 1).to_u32()
     let key = EdgeKey { id, node, file, rank: view.files[file.to_u64()].rank, start: 0, end: 0, authority: 0, imported: false }
@@ -164,7 +164,7 @@ priv struct GraphEdge {
 }
 
 priv fn graph_edge(id: u64, view: SealedView, graph: QueryGraph) -> GraphEdge {
-    let link = evidence_link(id, view.edges, graph.selected, graph.imports)
+    let link = evidence_link(id, view, graph)
     if id < graph.selected.len() {
         return GraphEdge { source: link.source, target: link.target, evidence: RELATION_EVIDENCE,
             ordinal: graph.selected[id].to_u64(), start: 0, name: .None }

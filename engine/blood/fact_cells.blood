@@ -99,8 +99,8 @@ priv struct RelationWords {
 
 priv fn relation_words(mut tape: Tape) -> RelationWords {
     let words = RelationWords { kinds: Vec.new(), authorities: Vec.new() }
-    for bit in 0..9u64 { words.kinds.push(word_cell(mut tape, kind_name(1u64 << bit))) }
-    for authority in 1..7u32 { words.authorities.push(word_cell(mut tape, authority_word(authority))) }
+    for bit in 0..9u64 { words.kinds.push(text_cell(mut tape, kind_name(1u64 << bit))) }
+    for authority in 1..7u32 { words.authorities.push(text_cell(mut tape, authority_word(authority))) }
     words
 }
 

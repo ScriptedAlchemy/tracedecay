@@ -38,7 +38,7 @@ priv fn list_callers(seeds: [u64], view: SealedView, limit: u64, mut out: Impact
     let graph = open_graph(view, calls, 0, check)?
     let rows = graph_rows(view, graph, check)?
     let walk = traverse(seeds, std.u32.MAX, std.u64.MAX, std.u64.MAX, mut rows, { mut _row, _ => true },
-        { id => .Some(evidence_link(id, view.edges, graph.selected, graph.imports).source) }, check)?
+        { id => .Some(evidence_link(id, view, graph).source) }, check)?
     if !view.limited {
         let visited = 0u64
         for node in walk.seen.keys_view() {
@@ -52,7 +52,7 @@ priv fn list_callers(seeds: [u64], view: SealedView, limit: u64, mut out: Impact
         let callers = node_edges(rows, seed)
         for i in 0..callers.len() {
             if i % 256 == 0 && !check() { fail .Refused }
-            let link = evidence_link(callers[i], view.edges, graph.selected, graph.imports)
+            let link = evidence_link(callers[i], view, graph)
             list_symbol(view, link.source >> 1, limit, mut out.callers)
         }
     }
@@ -104,7 +104,7 @@ priv fn impact_tape(report: GenerationReport, view: Option<SealedView>, wanted: 
 fails { Stop } {
     let tape = new_tape()
     let digest = CELL_ABSENT
-    let selection = word_cell(mut tape, "file_not_indexed")
+    let selection = text_cell(mut tape, "file_not_indexed")
     let none = list_cell(mut tape, new_list())
     let lists = [none, none, none]
     let cut = false
@@ -115,7 +115,7 @@ fails { Stop } {
             if !check() { fail .Refused }
             digest = Shared.with(sealed.records[file_record(sealed, file)], { row => text_cell(mut tape, fact_bytes(row.text, row.digest)) })
             let found = answer_impact(sealed, window, IMPACT_LIMIT, check)?
-            selection = word_cell(mut tape, selection_name(found.selection))
+            selection = text_cell(mut tape, selection_name(found.selection))
             lists = [entry_list(sealed, found.symbols.rows, mut tape), entry_list(sealed, found.callers.rows, mut tape),
                 entry_list(sealed, found.tests.rows, mut tape)]
             cut = found.symbols.limited || found.callers.limited || found.tests.limited

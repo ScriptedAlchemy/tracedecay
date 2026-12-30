@@ -17,11 +17,11 @@ priv fn catalog_tape(catalog: LanguageCatalog) -> Tape {
     let languages = new_list()
     for row in catalog.languages {
         let extensions = new_list()
-        for extension in row.extensions { put_cell(mut extensions, word_cell(mut tape, extension)) }
-        let name = word_cell(mut tape, row.language)
+        for extension in row.extensions { put_cell(mut extensions, text_cell(mut tape, extension)) }
+        let name = text_cell(mut tape, row.language)
         put_record(mut languages, SHAPE_LANGUAGE, [name, list_cell(mut tape, move extensions)])
     }
-    let revision = word_cell(mut tape, catalog.revision)
+    let revision = text_cell(mut tape, catalog.revision)
     push_record(mut tape.root, SHAPE_CATALOG, [revision, list_cell(mut tape, move languages)])
     tape
 }

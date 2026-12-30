@@ -8,12 +8,12 @@ priv struct WalkVisit { id: u64, hops: u32 }
 priv enum Report { Nothing, Edges, Dependencies }
 
 // Evidence counts the selected relations and then the import edges.
-priv fn evidence_link(id: u64, edges: [StoredEdge], selected: [u32], imports: [ImportLink]) -> Dependency {
-    if id < selected.len() {
-        let edge = edges[selected[id].to_u64()]
+priv fn evidence_link(id: u64, view: SealedView, graph: QueryGraph) -> Dependency {
+    if id < graph.selected.len() {
+        let edge = view.edges[graph.selected[id].to_u64()]
         return Dependency { source: edge.from.to_u64() * 2, target: edge.to.to_u64() * 2, module: false, forwards: false }
     }
-    let link = imports[id - selected.len()]
+    let link = graph.imports[id - graph.selected.len()]
     Dependency { source: link.source, target: link.target, module: link.target & 1 != 0, forwards: link.forwards }
 }
 
@@ -35,13 +35,13 @@ priv fn run_walk(report: Report, seeds: [u64], stop: u64, depth: u32, view: Seal
         { mut row, alive => order_row(mut row, view, graph, alive) },
         { id =>
             if id >= graph.selected.len() && !graph.dependencies { return .None }
-            let link = evidence_link(id, view.edges, graph.selected, graph.imports)
+            let link = evidence_link(id, view, graph)
             if report != .Nothing { edges.push(id) }
             .Some(if graph.incoming { link.source } else { link.target })
         }, check)?
     if report == .Dependencies {
         let links = Vec.with_capacity<Dependency>(edges.len())
-        for id in edges { links.push(evidence_link(id, view.edges, graph.selected, graph.imports)) }
+        for id in edges { links.push(evidence_link(id, view, graph)) }
         if !dependency_order(seeds[0], links, view.anchors, mut edges, check) { fail .Refused }
     }
     WalkResult { seen: move seen, edges: move edges, cut }

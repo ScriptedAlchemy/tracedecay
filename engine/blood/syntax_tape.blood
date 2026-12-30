@@ -10,7 +10,7 @@ priv fn syntax_tape(move read: SyntaxRead, digest: [u8]) -> Tape {
         put_cell(mut names, text_cell(mut tape, read.names[start..end]))
         start = end
     }
-    let state = word_cell(mut tape, read.state)
+    let state = text_cell(mut tape, read.state)
     let spelled = list_cell(mut tape, move names)
     let complete = !read.nodes.is_empty()
     let nodes = words_cell(mut tape, move read.nodes)
