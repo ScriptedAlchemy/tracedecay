@@ -11,44 +11,33 @@ priv fn python_constant(name: str) -> bool {
 }
 
 priv fn python_signature(source: [u8], node: TSNode, block: TSNode) -> str needs { SyntaxWalkTree } {
-    let body = if block.id == 0 { cpp_field(node, "body") } else { block }
     let start = cpp_start(node)
-    if body.id == 0 { return item_trim_bytes(source[start..cpp_end(node)]) }
-    let end = token_trim_end(source, start, cpp_start(body))
+    let end = token_trim_end(source, start, cpp_start(block))
     while end > start && source[end - 1] == ':' { end -= 1 }
     item_trim_bytes(source[start..end])
 }
 
-priv fn python_async(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree } {
-    let keyword = item_find_child(s, site, ["async", "function_definition"])
-    while recovery_kind(keyword, "function_definition") {
-        keyword = item_find_child(s, keyword, ["async", "function_definition"])
-    }
-    keyword.id != 0
-}
-
-priv fn python_decorators(s: ItemSink, source: [u8], wrapper: TSNode, imports: Set<str>,
-                          owner: str, attached: bool) -> bool needs { SyntaxWalkTree } {
-    let kind = if attached { IT_DECORATOR } else { IT_LOOSE_DECORATOR }
+priv fn python_decorators(s: ItemSink, source: [u8], wrapper: TSNode, imports: Set<str>, owner: str) -> bool
+needs { SyntaxWalkTree } {
     for site in item_children(s, wrapper) {
         if !recovery_kind(site, "decorator") { continue }
         let text = cpp_text(source, site)
         let name = item_before_paren(text, text.skip_bytes(0) { byte => byte == '@' })
-        if !item_emit(s, site, kind, IT_PRIVATE, name, text, "") { return false }
-        if attached && !python_calls(s, source, site, imports, owner, false) { return false }
+        if !item_emit(s, site, IT_DECORATOR, IT_PRIVATE, name, text, "") ||
+           !python_calls(s, source, site, imports, owner, false) { return false }
     }
     true
 }
 
 priv fn python_bases(s: ItemSink, source: [u8], node: TSNode, imports: Set<str>, owner: str) -> bool
 needs { SyntaxWalkTree } {
-    let bases = item_find_child(s, node, ["argument_list"])
+    let bases = cpp_field(node, "superclasses")
     for base in item_children(s, bases) {
         if recovery_kind(base, "identifier") || recovery_kind(base, "attribute") {
             if !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, base), "", "") { return false }
         }
     }
-    python_calls(s, source, cpp_field(node, "superclasses"), imports, owner, false)
+    python_calls(s, source, bases, imports, owner, false)
 }
 
 priv enum PythonStep {
@@ -92,15 +81,7 @@ needs { SyntaxWalkTree } {
             continue
         }
         let decorated = tag == "decorated_definition"
-        let node = site
-        if decorated {
-            node = item_find_child(s, site, ["function_definition"])
-            if node.id == 0 { node = item_find_child(s, site, ["class_definition"]) }
-            if node.id == 0 {
-                if !python_decorators(s, source, site, imports, owner, false) { return false }
-                continue
-            }
-        }
+        let node = if decorated { cpp_field(site, "definition") } else { site }
         let name = item_name(source, item_find_child(s, node, ["identifier"]))
         let block = item_find_child(s, node, ["block"])
         let signature = python_signature(source, node, block)
@@ -109,10 +90,10 @@ needs { SyntaxWalkTree } {
             flags |= IT_PRIVATE
         }
         let is_class = recovery_kind(node, "class_definition")
-        if !is_class && python_async(s, site) { flags |= IT_ASYNC }
+        if !is_class && item_child(node, "async").id != 0 { flags |= IT_ASYNC }
         let kind = if is_class { IT_CLASS } else if site.id == root.id { IT_FUNCTION } else { IT_METHOD }
         if !item_emit(s, node, kind, flags, name, signature, "") { return false }
-        if decorated && !python_decorators(s, source, site, imports, owner, true) { return false }
+        if decorated && !python_decorators(s, source, site, imports, owner) { return false }
         if !is_class {
             if !python_calls(s, source, node, imports, owner, false) { return false }
             continue
@@ -141,8 +122,7 @@ needs { SyntaxWalkTree } {
                 if !recovery_kind(child, "assignment") { continue }
                 let name = cpp_text(source, cpp_field(child, "left"))
                 if !python_constant(name) { continue }
-                let signature = item_trim_bytes(source[cpp_start(child)..cpp_end(child)])
-                if !item_emit(s, child, IT_CONST, IT_SIGNATURE, name, signature, "") ||
+                if !item_emit(s, child, IT_CONST, IT_SIGNATURE, name, item_text(source, child), "") ||
                    !python_calls(s, source, child, imports, "", false) { return false }
                 module_calls = false
             }

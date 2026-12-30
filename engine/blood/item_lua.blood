@@ -83,9 +83,8 @@ needs { SyntaxWalkTree } {
             let method = recovery_kind(ident, "method_index_expression")
             if method { kind = IT_METHOD }
             let field = if method { "method" } else { "field" }
-            let member = item_name(source, cpp_field(ident, field))
-            let table = cpp_field(ident, "table")
-            if table.id != 0 { suffix = "${cpp_text(source, table)}::$member" }
+            let member = cpp_text(source, cpp_field(ident, field))
+            suffix = "${cpp_text(source, cpp_field(ident, "table"))}::$member"
             member
         },
         _ => return true,
@@ -96,24 +95,18 @@ needs { SyntaxWalkTree } {
         lua_calls(s, source, node, cpp_field(node, "body"))
 }
 
-priv fn lua_field_or_child(node: TSNode, key: str) -> TSNode needs { SyntaxWalkTree } {
-    let field = cpp_field(node, key)
-    if field.id == 0 { item_child(node, key) } else { field }
-}
-
 priv fn lua_variable(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let assignment = item_child(node, "assignment_statement")
-    let ident = item_child(lua_field_or_child(assignment, "variable_list"), "identifier")
+    let ident = item_child(item_child(assignment, "variable_list"), "identifier")
     if ident.id == 0 { return true }
-    let value = cpp_named(lua_field_or_child(assignment, "expression_list"), 0)
+    let value = cpp_named(item_child(assignment, "expression_list"), 0)
     if value.id == 0 { return true }
     let flags = IT_PRIVATE | IT_SIGNATURE
     match complexity_child_kind(value) {
         "function_call" => {
             if cpp_text(source, cpp_field(value, "name")) != "require" { return true }
-            let args = lua_field_or_child(value, "arguments")
-            let literal = item_child(args, "string")
+            let literal = item_child(cpp_field(value, "arguments"), "string")
             let content = item_child(literal, "string_content")
             let name = if literal.id == 0 { cpp_text(source, ident) }
                        else if content.id != 0 { cpp_text(source, content) }

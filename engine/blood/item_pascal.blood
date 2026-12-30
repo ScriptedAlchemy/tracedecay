@@ -1,10 +1,7 @@
 namespace engine
 
-priv fn pascal_module_name(s: ItemSink, source: [u8], node: TSNode) -> str
-needs { SyntaxWalkTree } {
-    if node.id == 0 { return "<unknown>" }
-    let ident = item_find_child(s, node, ["identifier"])
-    if ident.id == 0 { cpp_text(source, node) } else { cpp_text(source, ident) }
+priv fn pascal_module_name(source: [u8], module: TSNode) -> str needs { SyntaxWalkTree } {
+    cpp_text(source, item_child(module, "identifier"))
 }
 
 priv fn pascal_bare_call(s: ItemSink, source: [u8], site: TSNode) -> bool
@@ -33,8 +30,7 @@ needs { SyntaxWalkTree } {
 priv fn pascal_proc(s: ItemSink, source: [u8], node: TSNode, visibility: u32) -> bool
 needs { SyntaxWalkTree } {
     let definition = recovery_kind(node, "defProc")
-    let decl = if definition { item_find_child(s, node, ["declProc"]) } else { node }
-    if decl.id == 0 { return true }
+    let decl = if definition { cpp_field(node, "header") } else { node }
     let kind = if item_find_child(s, decl, ["kConstructor"]).id != 0 { IT_CONSTRUCTOR }
                else if item_find_child(s, decl, ["kDestructor"]).id != 0 { IT_METHOD }
                else if item_find_child(s, decl, ["kProcedure"]).id != 0 { IT_PROCEDURE }
@@ -42,16 +38,12 @@ needs { SyntaxWalkTree } {
     let dot = item_find_child(s, decl, ["genericDot"])
     let ident = if dot.id != 0 { dot } else { item_find_child(s, decl, ["identifier"]) }
     let receiver = ""
-    if definition && dot.id != 0 {
-        let first = dot
-        for part in item_children(s, dot) {
-            if !recovery_kind(part, "identifier") { continue }
-            if first.id == dot.id { first = part } else { ident = part }
-        }
-        if ident.id != dot.id {
-            receiver = cpp_text(source, first)
-            if kind != IT_CONSTRUCTOR { kind = IT_METHOD }
-        }
+    let owner = cpp_field(dot, "lhs")
+    let member = cpp_field(dot, "rhs")
+    if definition && recovery_kind(owner, "identifier") && recovery_kind(member, "identifier") {
+        ident = member
+        receiver = cpp_text(source, owner)
+        if kind != IT_CONSTRUCTOR { kind = IT_METHOD }
     }
     let signature = item_strip_semicolons(item_text(source, decl))
     if !item_emit(s, node, kind, IT_SIGNATURE | visibility, item_name(source, ident), signature, "") { return false }
@@ -105,37 +97,23 @@ needs { SyntaxWalkTree } {
 
 priv fn pascal_type(s: ItemSink, source: [u8], node: TSNode, visibility: u32) -> bool
 needs { SyntaxWalkTree } {
+    let body = item_find_child(s, node, ["declClass", "declIntf"])
+    if body.id == 0 { return pascal_leaf(s, source, node, IT_ALIAS, visibility) }
     let name = item_name(source, item_find_child(s, node, ["identifier"]))
-    let body = item_find_child(s, node, ["declClass"])
-    let kind = IT_CLASS
-    if body.id == 0 {
-        body = item_find_child(s, node, ["declIntf"])
-        if body.id == 0 {
-            return item_emit(s, node, IT_ALIAS, IT_SIGNATURE | visibility, name,
-                             item_strip_semicolons(item_text(source, node)), "")
-        }
-        kind = IT_INTERFACE
+    let kind = if recovery_kind(body, "declIntf") { IT_INTERFACE }
+               else if item_find_child(s, body, ["kRecord"]).id != 0 { IT_PASCAL_RECORD }
+               else { IT_CLASS }
+    let base = item_find_child(s, body, ["typeref"])
+    let signature = match kind {
+        IT_INTERFACE => "$name = interface",
+        IT_PASCAL_RECORD => "$name = record",
+        _ if base.id == 0 => "$name = class",
+        _ => "$name = class(${cpp_text(source, base)})",
     }
-    let children = item_children(s, body)
-    let base = body
-    base.id = 0
-    if kind == IT_CLASS {
-        for child in children {
-            if recovery_kind(child, "kRecord") {
-                kind = IT_PASCAL_RECORD
-                break
-            }
-            if base.id == 0 && recovery_kind(child, "typeref") { base = child }
-        }
-    }
-    let signature = if kind == IT_INTERFACE { "$name = interface" }
-                    else if kind == IT_PASCAL_RECORD { "$name = record" }
-                    else if base.id == 0 { "$name = class" }
-                    else { "$name = class(${cpp_text(source, base)})" }
     if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE | visibility, name, signature, "") { return false }
     if kind == IT_CLASS && base.id != 0 &&
        !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, base), "", "") { return false }
-    pascal_members(s, source, children, kind, visibility) && item_close(s, node)
+    pascal_members(s, source, item_children(s, body), kind, visibility) && item_close(s, node)
 }
 
 priv fn pascal_section(s: ItemSink, source: [u8], node: TSNode, tag: str, visibility: u32) -> bool
@@ -144,7 +122,7 @@ needs { SyntaxWalkTree } {
         let kind = complexity_child_kind(child)
         let ok = match tag {
             "declUses" if kind == "moduleName" => {
-                let name = pascal_module_name(s, source, child)
+                let name = pascal_module_name(source, child)
                 item_import(s, child, name, "uses $name")
             },
             "declTypes" if kind == "declType" => pascal_type(s, source, child, visibility),
@@ -178,7 +156,7 @@ needs { SyntaxWalkTree } {
             "program" | "unit" => {
                 steps.push(.Close(current))
                 let kind = if tag == "program" { IT_PASCAL_PROGRAM } else { IT_PASCAL_UNIT }
-                let name = pascal_module_name(s, source, item_find_child(s, current, ["moduleName"]))
+                let name = pascal_module_name(source, item_child(current, "moduleName"))
                 if !item_emit(s, current, kind, IT_SIGNATURE | IT_SCOPE, name, "$tag $name",
                               "") { return false }
             },

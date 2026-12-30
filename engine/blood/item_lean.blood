@@ -2,10 +2,6 @@ namespace engine
 
 priv enum LeanStep { Visit(TSNode), Close(TSNode) }
 
-priv fn lean_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
-    std.text.from_utf8_slice(source[cpp_start(node)..cpp_end(node)]) ?? "<invalid utf8>"
-}
-
 priv fn item_lean(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let steps = Vec.new<LeanStep>()
@@ -21,14 +17,10 @@ needs { SyntaxWalkTree } {
         if !SyntaxWalkTree.node_named(current) { continue }
         let tag = complexity_child_kind(current)
         if tag == "import" {
-            let target = cpp_field(current, "module")
-            if target.id == 0 { target = item_find_child(s, current, ["identifier"]) }
-            if target.id != 0 && !item_emit(s, current, IT_FILE_USE, 0, lean_name(source, target), "", "") {
-                return false
-            }
+            let module = cpp_text(source, cpp_field(current, "module"))
+            if !item_emit(s, current, IT_FILE_USE, 0, module, "", "") { return false }
             continue
         }
-        let name_id: u64 = 0
         if tag != "module" && tag != "declaration" {
             let kind = match tag {
                 "namespace" | "section" => IT_MODULE,
@@ -38,23 +30,19 @@ needs { SyntaxWalkTree } {
                 "inductive" | "class_inductive" => IT_ENUM,
                 _ => continue,
             }
-            let field = cpp_field(current, "name")
-            name_id = field.id
-            if name_id == 0 && tag == "instance" { continue }
-            if name_id != 0 || kind != IT_MODULE {
-                let name = if name_id == 0 { "<anonymous_${tag}>" } else { lean_name(source, field) }
+            // Only a section or an instance can go without a name.
+            let name = cpp_field(current, "name")
+            if name.id != 0 {
                 let flags = item_spelled(current)
                 if kind == IT_MODULE { flags |= IT_SCOPE }
-                if !item_emit(s, current, kind, flags, name, item_first_line(source, current), "") {
+                if !item_emit(s, current, kind, flags, cpp_text(source, name), item_first_line(source, current), "") {
                     return false
                 }
-                if kind != IT_MODULE { continue }
-                steps.push(.Close(current))
+                if kind == IT_MODULE { steps.push(.Close(current)) }
             }
+            if kind != IT_MODULE { continue }
         }
-        for child in item_stacked(s, current) {
-            if child.id != name_id { steps.push(.Visit(child)) }
-        }
+        for child in item_stacked(s, current) { steps.push(.Visit(child)) }
     }
     true
 }

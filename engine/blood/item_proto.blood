@@ -1,30 +1,16 @@
 namespace engine
 
-// A tree that does not match its source can split a character here. Refuse the file.
-priv fn proto_ident(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
-    if node.id == 0 { return .Some("<anonymous>") }
-    (try std.text.from_utf8_slice(source[cpp_start(node)..cpp_end(node)])).ok()
-}
-
-priv fn proto_name(s: ItemSink, source: [u8], node: TSNode, kind: str) -> Option<str>
-needs { SyntaxWalkTree } {
-    proto_ident(source, item_child(item_find_child(s, node, [kind.clone()]), "ident"))
-}
-
-priv fn proto_import_name(s: ItemSink, source: [u8], node: TSNode) -> str
-needs { SyntaxWalkTree } {
-    let literal = item_find_child(s, node, ["strLit"])
-    if literal.id == 0 { return "<unknown>" }
-    std.text.trim_matches(std.text.trim_matches(cpp_text(source, literal), "\""), "'")
+priv fn proto_name(source: [u8], node: TSNode, kind: str) -> str needs { SyntaxWalkTree } {
+    item_name(source, item_child(item_child(node, kind), "ident"))
 }
 
 priv fn proto_enum(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let .Some(name) = proto_name(s, source, node, "enumName") else { return false }
+    let name = proto_name(source, node, "enumName")
     if !item_emit(s, node, IT_ENUM, IT_SIGNATURE | IT_SCOPE, name, "enum $name", "") { return false }
     for child in item_children(s, item_find_child(s, node, ["enumBody"])) {
         if !recovery_kind(child, "enumField") { continue }
-        let .Some(variant) = proto_ident(source, item_find_child(s, child, ["ident"])) else { return false }
+        let variant = item_name(source, item_find_child(s, child, ["ident"]))
         let number = item_find_child(s, child, ["intLit"])
         let value = if number.id == 0 { "?" } else { cpp_text(source, number) }
         if !item_emit(s, child, IT_VARIANT, IT_SIGNATURE, variant, "$variant = $value", "") {
@@ -36,7 +22,7 @@ needs { SyntaxWalkTree } {
 
 priv fn proto_message(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let .Some(name) = proto_name(s, source, node, "messageName") else { return false }
+    let name = proto_name(source, node, "messageName")
     if !item_emit(s, node, IT_PROTO_MESSAGE, IT_SIGNATURE | IT_SCOPE, name, "message $name", "") { return false }
     for child in item_children(s, item_find_child(s, node, ["messageBody"])) {
         let ok = match complexity_child_kind(child) {
@@ -55,21 +41,23 @@ needs { SyntaxWalkTree } {
 
 priv fn item_proto(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
+    // In a damaged file, a lone keyword has the kind of its whole statement.
     match complexity_child_kind(node) {
         "package" => {
-            let full = item_find_child(s, node, ["fullIdent"])
-            let first = item_find_child(s, full, ["ident"])
+            let first = item_child(item_child(node, "fullIdent"), "ident")
             let name = if first.id == 0 { "<unknown>" } else { cpp_text(source, first) }
             item_emit(s, node, IT_PACKAGE, IT_SIGNATURE, name, item_strip_semicolons(cpp_text(source, node)), "")
         },
         "import" => {
-            let name = proto_import_name(s, source, node)
+            let literal = item_child(node, "strLit")
+            let name = if literal.id == 0 { "<unknown>" }
+                       else { cpp_text(source, literal).trim_matches("\"").trim_matches("'") }
             item_emit(s, node, IT_USE, IT_SIGNATURE, name, item_strip_semicolons(cpp_text(source, node)), "")
         },
         "message" => proto_message(s, source, node),
         "enum" => proto_enum(s, source, node),
         "service" => {
-            let .Some(name) = proto_name(s, source, node, "serviceName") else { return false }
+            let name = proto_name(source, node, "serviceName")
             if !item_emit(s, node, IT_PROTO_SERVICE, IT_SIGNATURE | IT_SCOPE,
                           name, "service $name", "") { return false }
             for child in item_children(s, node) {

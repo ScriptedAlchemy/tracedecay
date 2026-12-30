@@ -10,7 +10,7 @@ priv fn csharp_kind(tag: str, nested: bool) -> u32 {
         "constructor_declaration" => IT_CONSTRUCTOR,
         "property_declaration" => IT_CSHARP_PROPERTY,
         "field_declaration" => IT_FIELD,
-        "record_declaration" | "record_struct_declaration" => IT_RECORD,
+        "record_declaration" => IT_RECORD,
         "delegate_declaration" => IT_DELEGATE,
         "event_declaration" | "event_field_declaration" => IT_EVENT,
         _ => 0,
@@ -37,16 +37,6 @@ priv fn csharp_flags(source: [u8], children: Vec<TSNode>, kind: u32) -> u32 need
     flags | (visibility ?? IT_PRIVATE)
 }
 
-priv fn csharp_event_fallback(text: str) -> str {
-    if text.is_empty() { return "<anonymous>" }
-    let start: u64 = 0
-    for i in 0..text.len() {
-        let width = token_space_width(text, i, text.len())
-        if width != 0 { start = i + width }
-    }
-    item_strip_semicolons(text[start..text.len()])
-}
-
 priv fn csharp_variables(s: ItemSink, source: [u8], node: TSNode, children: Vec<TSNode>,
                          kind: u32, flags: u32) -> bool needs { SyntaxWalkTree } {
     let signature = item_text(source, node)
@@ -65,7 +55,7 @@ priv fn csharp_variables(s: ItemSink, source: [u8], node: TSNode, children: Vec<
             if kind == IT_EVENT { return true }
         }
     }
-    kind != IT_EVENT || item_emit(s, node, kind, flags, csharp_event_fallback(signature), signature, "")
+    true
 }
 
 @derive(Copy)
@@ -84,15 +74,12 @@ priv fn csharp_attribute_list(s: ItemSink, source: [u8], list: TSNode, target: C
 needs { SyntaxWalkTree } {
     for child in item_children(s, list) {
         if !recovery_kind(child, "attribute") { continue }
-        let ident = item_name_node(s, child, ["identifier", "qualified_name"])
         let signature = item_text(source, child)
-        let name = if ident.id == 0 { signature.clone() } else { cpp_text(source, ident) }
+        let name = cpp_text(source, cpp_field(child, "name"))
         let emitted = match target {
             .Latest => item_emit(s, child, IT_ATTRIBUTE, 0, name, signature, ""),
-            .Loose(site, kind) => {
-                let label = if kind == 0 { "" } else { item_name(source, cpp_field(site, "name")) }
-                item_loose_attribute(s, child, name, "[$signature]", site, kind, label)
-            },
+            .Loose(site, kind) => item_loose_attribute(s, child, name, "[$signature]", site, kind,
+                                                       item_name(source, cpp_field(site, "name"))),
         }
         if !emitted { return false }
     }
@@ -101,26 +88,16 @@ needs { SyntaxWalkTree } {
 
 priv fn csharp_attributes(s: ItemSink, source: [u8], children: Vec<TSNode>) -> bool
 needs { SyntaxWalkTree } {
-    let pending = children.clone()
-    pending.reverse()
-    while pending.try_pop() is .Some(child) {
-        match complexity_child_kind(child) {
-            "attribute_list" => {
-                if !csharp_attribute_list(s, source, child, .Latest) { return false }
-            },
+    for child in children {
+        let ok = match complexity_child_kind(child) {
+            "attribute_list" => csharp_attribute_list(s, source, child, .Latest),
             "preproc_if_in_attribute_list" | "preproc_elif" | "preproc_else" =>
-                pending.append_copy(item_stacked(s, child)),
-            _ => (),
+                csharp_attributes(s, source, item_children(s, child)),
+            _ => true,
         }
+        if !ok { return false }
     }
     true
-}
-
-priv fn csharp_type_name(node: TSNode) -> bool needs { SyntaxWalkTree } {
-    match complexity_child_kind(node) {
-        "identifier" | "generic_name" | "qualified_name" => SyntaxWalkTree.node_named(node),
-        _ => false,
-    }
 }
 
 priv fn csharp_bases(s: ItemSink, source: [u8], children: Vec<TSNode>, is_class: bool) -> bool
@@ -129,7 +106,10 @@ needs { SyntaxWalkTree } {
         if !recovery_kind(child, "base_list") { continue }
         let edge = if is_class { IT_EXTENDS } else { IT_IMPLEMENTS }
         for base in item_children(s, child) {
-            if !csharp_type_name(base) { continue }
+            match complexity_child_kind(base) {
+                "identifier" | "generic_name" | "qualified_name" => (),
+                _ => continue,
+            }
             if !item_emit(s, base, edge, 0, cpp_text(source, base), "", "") { return false }
             edge = IT_IMPLEMENTS
         }
@@ -137,20 +117,13 @@ needs { SyntaxWalkTree } {
     true
 }
 
-priv fn csharp_creation(s: ItemSink, source: [u8], site: TSNode) -> bool
-needs { SyntaxWalkTree } {
-    let target = cpp_field(site, "type")
-    if target.id == 0 { target = item_named_child(site, ["identifier", "generic_name", "qualified_name"]) }
-    item_creation(s, source, site, target)
-}
-
 priv fn csharp_calls(s: ItemSink, source: [u8], body: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let boundaries = ["method_declaration", "constructor_declaration", "class_declaration"]
     item_walk(s, body, boundaries, { site, tag =>
         match tag {
-            "invocation_expression" => item_call(s, site, cpp_text(source, item_callee(site, "function"))),
-            "object_creation_expression" => csharp_creation(s, source, site),
+            "invocation_expression" => item_call_node(s, source, site, cpp_field(site, "function")),
+            "object_creation_expression" => item_creation(s, source, site, cpp_field(site, "type")),
             _ => true,
         }
     })
@@ -160,7 +133,7 @@ priv fn csharp_variants(s: ItemSink, source: [u8], body: TSNode) -> bool
 needs { SyntaxWalkTree } {
     for member in item_children(s, body) {
         if !recovery_kind(member, "enum_member_declaration") { continue }
-        let name = item_name(source, item_name_node(s, member, ["identifier"]))
+        let name = item_name(source, cpp_field(member, "name"))
         let signature = item_text(source, member)
         if !item_emit(s, member, IT_VARIANT, IT_SIGNATURE | IT_ANNOTATED, name, signature, "") {
             return false
@@ -217,7 +190,7 @@ priv fn csharp_visit(s: ItemSink, source: [u8], node: TSNode, nested: bool,
     let tag = complexity_child_kind(node)
     match tag {
         "namespace_declaration" | "file_scoped_namespace_declaration" => {
-            let name = item_name(source, item_name_node(s, node, ["qualified_name", "identifier"]))
+            let name = item_name(source, cpp_field(node, "name"))
             if !item_emit(s, node, IT_NAMESPACE, IT_SIGNATURE | IT_SCOPE, name, "namespace $name", "") {
                 return false
             }
