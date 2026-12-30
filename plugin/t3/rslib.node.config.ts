@@ -6,6 +6,9 @@ import { producerShares, remoteOptimization } from "./federation.shared.config.t
 
 export default defineConfig({
   source: { entry: {} },
+  // build.mjs embeds the skills. Keep the source reader's absolute import.meta.url
+  // out of the remote even before minification.
+  resolve: { alias: { "./skillMarkdown.ts$": false } },
   lib: [
     {
       format: "mf",
