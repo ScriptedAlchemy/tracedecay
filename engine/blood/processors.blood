@@ -2,8 +2,7 @@ namespace engine
 
 // How many processors a job may use: those the scheduler gives this process,
 // within the CPU quota of its cgroup. Both can change while the process runs,
-// so nothing is kept. The rules match Rust's available_parallelism, which
-// sized every job before.
+// so nothing is kept. The rules match Rust's available_parallelism.
 
 shareable extern service ProcessorHost {
     priv fn count() -> u32 = "td_processor_count";

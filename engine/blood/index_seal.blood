@@ -118,7 +118,9 @@ priv fn seal_index(generation: StoredGeneration, sources: [Shared<SourceFile>], 
     for i in 0..generation.edges.len() {
         if i % 1024 == 0 && !check() { fail .Stopped }
         let edge = generation.edges[i]
-        if edge.from >= symbols || edge.to >= symbols || relation_role(edge.kind) == 0 { fail .Failed("invalid generation evidence join") }
+        if edge.from >= symbols || edge.to >= symbols || relation_role(edge.kind) == 0 {
+            fail .Failed("invalid generation evidence join")
+        }
     }
     let .Some(roots) = timed(telemetry, "code_index.test_roots", { => test_roots(generation, MAX_TEST_REACH, check) }) else {
         fail .Stopped

@@ -25,7 +25,7 @@ priv struct Telemetry {
 
 priv fn new_telemetry() -> Telemetry { Telemetry { offered: 0, spans: Map.new() } }
 
-// One pass in 32 is measured, counted across every hot loop together.
+// Whether to measure the next pass of any hot loop.
 priv fn sample_pass(mut telemetry: Telemetry) -> bool {
     let measured = telemetry.offered == 0
     telemetry.offered = (telemetry.offered + 1) % HOT_LOOP_PERIOD
@@ -79,30 +79,21 @@ priv fn event_text(failed: bool, name: str, message: str) -> str {
     "$level $name: $message"
 }
 
-// 1 opened a handle, 2 leaves timings off, 0 is a fault.
+// Any other setting than 1 leaves timings off, without a handle. False is a
+// fault.
 @export("td_telemetry_open")
-pub fn telemetry_open(setting: [u8], mut handle: [u64]) -> u32 {
-    if handle.len() != 1 { return 0 }
-    if setting.len() != 1 || setting[0] != 49 { return 2 }
-    match std.hot.try_box_new_shared<Shared<Mutex<Telemetry>>>(Shared.new_mutex<Telemetry>(new_telemetry())) {
-        .Ok(id) => {
-            handle[0] = id
-            1
-        },
-        .Err(refused) => {
-            Shared.release_mutex<Telemetry>(move refused)
-            0
-        },
-    }
+pub fn telemetry_open(setting: [u8], mut handle: u64) -> bool {
+    if setting.len() != 1 || setting[0] != '1' { return true }
+    handle = keep_boxed<Shared<Mutex<Telemetry>>>(Shared.new_mutex<Telemetry>(new_telemetry()),
+        { move refused => Shared.release_mutex<Telemetry>(move refused) })
+    handle != 0
 }
 
-// 1 measures this pass, 2 skips it, 0 is a fault.
-priv fn sample_telemetry(handle: u64) -> u32 {
-    let .Ok(state) = share_handle<Mutex<Telemetry>>(handle) else { return 0 }
+// Whether to measure this pass.
+priv fn sample_telemetry(handle: u64) -> bool {
+    let .Ok(state) = share_handle<Mutex<Telemetry>>(handle) else { return false }
     defer Shared.release_mutex<Telemetry>(move state)
-    state.with_mutex<Telemetry, u32> { mut telemetry =>
-        if sample_pass(mut telemetry) { 1 } else { 2 }
-    }
+    state.with_mutex<Telemetry, bool> { mut telemetry => sample_pass(mut telemetry) }
 }
 
 priv fn record_span(handle: u64, name: str, nanos: u64) -> Option<SpanTotals> {
@@ -114,14 +105,6 @@ priv fn record_span(handle: u64, name: str, nanos: u64) -> Option<SpanTotals> {
     }
 }
 
-// Take the end timestamp before contention and never hold the lock across I/O.
-priv fn log_close(handle: u64, name: str, started: u64, sampled: bool) -> bool needs { std.sys.Stdio } {
-    let nanos = std.u64.saturating_sub(std.perf.now_ns(), started)
-    let .Some(totals) = record_span(handle, name, nanos) else { return false }
-    std.sys.Stdio.eprintln(close_text(name, nanos, totals, sampled))
-    true
-}
-
 // Nothing is locked while `work` runs, so a trap in it costs one close line
 // and leaves the totals usable.
 priv fn span_step<T: ?Discard>(handle: u64, name: str, sampled: bool, work: () -> T from { work } fails E) -> T
@@ -131,8 +114,14 @@ needs { std.sys.Stdio } fails E {
     work()?
 }
 
+// Take the end timestamp before contention and never hold the lock across I/O.
 priv fn close_step(handle: u64, name: str, started: u64, sampled: bool) needs { std.sys.Stdio } {
-    if !log_close(handle, name, started, sampled) { log_error(name, "span close not logged") }
+    let nanos = std.u64.saturating_sub(std.perf.now_ns(), started)
+    let .Some(totals) = record_span(handle, name, nanos) else {
+        log_error(name, "span close not logged")
+        return
+    }
+    std.sys.Stdio.eprintln(close_text(name, nanos, totals, sampled))
 }
 
 // Run one step and log its close, also when it fails. Timings that are off
@@ -145,7 +134,7 @@ needs { std.sys.Stdio } fails E {
 // One pass of a hot loop. One in 32 is measured, across every hot loop.
 priv fn timed_sample<T: ?Discard>(handle: u64, name: str, work: () -> T from { work } fails E) -> T
 needs { std.sys.Stdio } fails E {
-    if handle == 0 || sample_telemetry(handle) != 1 { work()? } else { span_step(handle, name, true, { => work()? })? }
+    if handle == 0 || !sample_telemetry(handle) { work()? } else { span_step(handle, name, true, { => work()? })? }
 }
 
 // A state worth knowing next to the spans, such as why a build started over.

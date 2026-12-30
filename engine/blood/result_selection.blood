@@ -178,8 +178,7 @@ priv fn write_selection(view: SealedView, state: Answer, out: Picked) -> Tape {
     let tape = new_tape()
     let words = relation_words(mut tape)
     let w = SelectionWriter { tape: move tape, words: move words, names: Map.new(), paths: Map.new() }
-    let root = Vec.new<u64>()
-    root.push(CELL_RECORD | (SHAPE_SELECTION << 3))
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_SELECTION << 3)]
     push_summary(view_census(view), language_list(view, mut w.tape), mut root)
     root.push(word_cell(mut w.tape, state_name(state)))
     root.push(symbol_list(view, out.symbols.items_view(), mut w))

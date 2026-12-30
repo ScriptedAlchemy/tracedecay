@@ -51,14 +51,6 @@ priv const QUERY_FAULT: str = "Blood graph query failed"
 // What one read asks for. Only the last two come with a query.
 priv enum ReadAsk { Facts { resolve: bool }, Selection(CodeQuery), Reached(CodeQuery) }
 
-priv fn vacant_kind(ask: ReadAsk) -> u32 {
-    match ask {
-        .Facts { resolve: _ } => VACANT_FACTS,
-        .Selection(query) => if query.operation == .Status { VACANT_CENSUS } else { VACANT_SELECTION },
-        .Reached(_) => VACANT_REACHED,
-    }
-}
-
 priv fn read_view(ask: ReadAsk, view: SealedView, check: () -> bool) -> Option<Tape> {
     match ask {
         .Facts { resolve } => {
@@ -73,7 +65,7 @@ priv fn read_view(ask: ReadAsk, view: SealedView, check: () -> bool) -> Option<T
 priv fn read_job(ask: ReadAsk, grant: JobGrant, mut answer: u64) -> bool needs { std.Unsafe, JobCell } {
     let source = read_header(grant.source)
     let job = grant.control
-    if source.sealed == 0 { return leave_answer(.Some(vacant_tape(vacant_kind(ask))), QUERY_FAULT, job, mut answer) }
+    if source.sealed == 0 { return leave_answer(.Some(vacant_tape(ask)), QUERY_FAULT, job, mut answer) }
     let tape = with_sealed<Option<Tape>>(source.sealed, { view => read_view(ask, view, { => job_running(job) }) }) ?? .None
     leave_answer(move tape, QUERY_FAULT, job, mut answer)
 }

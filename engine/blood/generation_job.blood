@@ -156,7 +156,9 @@ needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, s
 priv fn make_generation(scope: BuildScope, run: BuildRun, roster: SourceRoster, catalog: LanguageCatalog,
                         parent: [Shared<StoredFile>], parent_id: [u8]) -> SealedGeneration
 needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { JobStop } {
-    let generation = timed(run.telemetry, "code_index.build", { => build_generation(scope, run, roster, catalog, parent, parent_id)? })?
+    let generation = timed(run.telemetry, "code_index.build", { =>
+        build_generation(scope, run, roster, catalog, parent, parent_id)?
+    })?
     let index = seal_index(generation, roster.files.view_linear(), roster.ranks, run.telemetry, { => job_running(run.job) }) catch {
         stop => {
             release_generation(move generation)

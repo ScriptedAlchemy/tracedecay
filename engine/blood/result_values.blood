@@ -65,18 +65,18 @@ needs { AnswerApi } fails { NodeRefusal } {
     let body = cell >> 3
     let out = 0u64
     match cell & 7 {
-        0 => {},
-        1 => {
+        CELL_ABSENT => {},
+        CELL_RECORD => {
             let count = keys[body].len()
             let values = [0u64; 14]
             for i in 0..count { values[i] = cell_value(api, env, keys, tape, cells, mut at)? }
             accept(AnswerApi.record(api.record, env, keys[body], values[0..count], mut out))?
         },
-        2 => out = list_value(api, env, keys, tape, tape.lists[body])?,
-        3 => accept(AnswerApi.text(api.text, env, cell_text(tape.text, cell), mut out))?,
-        4 => accept(AnswerApi.number(api.number, env, body.to_u32(), mut out))?,
-        5 => accept(AnswerApi.flag(api.flag, env, body != 0, mut out))?,
-        6 => accept(AnswerApi.words(api.words, env, tape.words[body], true, mut out))?,
+        CELL_LIST => out = list_value(api, env, keys, tape, tape.lists[body])?,
+        CELL_TEXT => accept(AnswerApi.text(api.text, env, cell_text(tape.text, cell), mut out))?,
+        CELL_NUMBER => accept(AnswerApi.number(api.number, env, body.to_u32(), mut out))?,
+        CELL_FLAG => accept(AnswerApi.flag(api.flag, env, body != 0, mut out))?,
+        CELL_WORDS => accept(AnswerApi.words(api.words, env, tape.words[body], true, mut out))?,
         _ => fail NodeRefusal { status: -1 },
     }
     out
@@ -112,8 +112,10 @@ needs { AnswerApi } fails { NodeRefusal } {
 
 priv fn failed(tape: Tape) -> bool { tape.root.len() == 3 && tape.root[0] == CELL_FAILURE }
 
-priv fn tape_value(api: AnswerValues, env: u64, tape: Tape, mut out: u64) -> i32 needs { AnswerApi } {
-    if failed(tape) {
+// The value of an answer, or the error of a failure, which is then `rejected`.
+priv fn tape_value(api: AnswerValues, env: u64, tape: Tape, mut rejected: bool, mut out: u64) -> i32 needs { AnswerApi } {
+    rejected = failed(tape)
+    if rejected {
         return AnswerApi.failure(api.failure, env, cell_text(tape.text, tape.root[1]), cell_text(tape.text, tape.root[2]), mut out)
     }
     let at = 0u64
@@ -124,12 +126,7 @@ priv fn tape_value(api: AnswerValues, env: u64, tape: Tape, mut out: u64) -> i32
     0
 }
 
-priv fn publish_tape(move tape: Tape) -> u64 {
-    match std.hot.try_box_new_shared<Tape>(move tape) {
-        .Ok(handle) => handle,
-        .Err(_) => 0,
-    }
-}
+priv fn publish_tape(move tape: Tape) -> u64 { keep_boxed<Tape>(move tape, { move _ => () }) }
 
 @export("td_release_answer")
 pub fn release_answer(handle: u64) {
