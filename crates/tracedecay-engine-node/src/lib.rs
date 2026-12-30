@@ -11,7 +11,7 @@ use tracedecay_code_index::production::{
     CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
 };
 use tracedecay_domain::{
-    CodeIndexWorkerSelectionV1, CommitId, ProjectId, RepositoryId, WorktreeId, canonical_sha256,
+    CodeIndexWorkerSelectionV1, CommitId, ProjectId, RepositoryId, WorktreeId,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
@@ -118,6 +118,24 @@ struct Scope {
     worktree: WorktreeId,
 }
 
+/// The repository that Blood indexes a hosted project as.
+fn scope_repository(project: &ProjectId) -> Result<RepositoryId> {
+    let mut digest = [0; 71];
+    let project = project.as_str();
+    // SAFETY: Blood reads the project and fills the digest during the call.
+    if !blood::checked(unsafe {
+        td_scope_repository(
+            project.as_ptr(),
+            project.len(),
+            digest.as_mut_ptr(),
+            digest.len(),
+        )
+    })? {
+        return Err(native_error("invalid repository identity"));
+    }
+    RepositoryId::new(std::str::from_utf8(&digest).map_err(native_error)?).map_err(native_error)
+}
+
 struct Providers {
     scope: Scope,
     runtime: Option<CodeIndexWorkerRuntimeV1>,
@@ -193,6 +211,12 @@ unsafe extern "C" {
     fn td_node_load() -> bool;
     fn words_host_register(env: sys::napi_env, exports: sys::napi_value) -> bool;
     fn rank_host_register(env: sys::napi_env, exports: sys::napi_value) -> bool;
+    fn td_scope_repository(
+        project: *const u8,
+        project_len: usize,
+        digest: *mut u8,
+        digest_len: usize,
+    ) -> bool;
 }
 
 // SAFETY: LazyLock serializes initialization of the shared Node-API function table.
@@ -231,10 +255,9 @@ impl CodeEngine {
             ProjectId::new(owned_string(project_id, MAX_PATH_BYTES)?).map_err(invalid_input)?;
         let worktree =
             WorktreeId::new(owned_string(worktree_id, MAX_PATH_BYTES)?).map_err(invalid_input)?;
-        let repository = canonical_sha256(&("node.project.v1", &project)).map_err(native_error)?;
         let providers = Providers {
             scope: Scope {
-                repository: RepositoryId::new(repository.as_str()).map_err(native_error)?,
+                repository: scope_repository(&project)?,
                 project,
                 worktree,
             },

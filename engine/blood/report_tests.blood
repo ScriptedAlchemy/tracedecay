@@ -37,6 +37,26 @@ test "report storage requires identity and valid rows and invalidates released h
     assert !(std.hot.try_with_box<GenerationReport, bool>(handle, { _ => true }) ?? false)
 }
 
+// The ID and provider of a stored report, which it releases.
+priv fn stored_name(handle: u64) -> str {
+    let name = std.hot.try_with_box<GenerationReport, str>(handle, { report =>
+        "${std.text.from_utf8_lossy(report.id)} ${std.text.from_utf8_lossy(report.provider)}"
+    }) ?? "refused"
+    drop_report(handle)
+    name
+}
+
+test "an unread generation is named by its content and omissions, not by unsupported files" {
+    let content = content_digest(b"abc")
+    let empty = "sha256:09d062b60df9f9f0f7f31c4e53a4a5d7e9056c44ecc45ab92d00c997bb717752 unavailable"
+    assert stored_name(store_unread(content, [])) == empty
+    assert stored_name(store_unread(content, [report_row(FILE_UNSUPPORTED)])) == empty
+    let omitted = stored_name(store_unread(content, [report_row(FILE_OMITTED)]))
+    assert omitted != empty && omitted.ends_with(" unavailable")
+    assert stored_name(store_unread([], [])) == "refused"
+    assert stored_name(store_unread(content, [report_row(0)])) == "refused"
+}
+
 test "report emission validates its header and refuses a failed sink" {
     let rows = [report_row(FILE_PARTIAL), report_row(FILE_OMITTED), report_row(FILE_UNSUPPORTED),
         report_row(FILE_OMITTED), report_row(FILE_UNSUPPORTED)]

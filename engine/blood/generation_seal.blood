@@ -31,7 +31,7 @@ priv fn occurrence_order(files: [Shared<StoredFile>], a: SymbolKey, b: SymbolKey
     std.bytes.cmp(row_occurrence(files, a.row), row_occurrence(files, b.row))
 }
 
-priv fn file_symbols(files: [Shared<StoredFile>]) -> u64 {
+priv fn count_symbols(files: [Shared<StoredFile>]) -> u64 {
     let count = 0u64
     for i in 0..files.len() { count += Shared.with(files[i], { file => file.symbols.len() }) }
     count
@@ -40,7 +40,7 @@ priv fn file_symbols(files: [Shared<StoredFile>]) -> u64 {
 // Every symbol of `files` by occurrence. The table and its sort keys are
 // admitted before either exists.
 priv fn order_symbols(files: [Shared<StoredFile>], admit: u64 -> bool) -> SymbolOrder {
-    let count = file_symbols(files)
+    let count = count_symbols(files)
     let table = binding_bytes(count, std.mem.size_of<FileRow>())
     if !admit(add_charge(table, binding_bytes(count, std.mem.size_of<SymbolKey>()))) { return .Stopped }
     let keys = Vec.with_capacity<SymbolKey>(count)
