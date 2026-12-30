@@ -1,6 +1,6 @@
 #ifndef TRACEDECAY_NODE_WORDS_H
 #define TRACEDECAY_NODE_WORDS_H
-#include "requests.h"
+#include "node_api_internal.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -20,6 +20,7 @@ static inline void unlock(WordLock *m) { pthread_mutex_unlock(m); }
 #define UNLOCKED (WordLock) PTHREAD_MUTEX_INITIALIZER
 #endif
 
+typedef engine_ReportText Text;
 #ifdef _WIN32
 typedef struct {
   uint64_t key, size, stamp, flags;
@@ -35,8 +36,7 @@ typedef struct {
   uint64_t size, inode, device, changed, modified, regular, exists;
 } engine_WordStat;
 #endif
-extern uint64_t td_control_open(void);
-extern void td_control_close(uint64_t);
+extern uint32_t td_processor_count(void);
 extern uint32_t td_control_is_cancelled(uint64_t);
 extern bool td_register_refresh(uint64_t *, uint64_t, uint64_t);
 extern void td_retire_refresh(uint64_t *, uint64_t);
@@ -51,8 +51,7 @@ extern void td_drop_words(uint64_t);
 extern uint64_t td_vocabulary_open(void);
 extern void td_vocabulary_drop(uint64_t);
 extern int32_t td_word_blob_size(const uint8_t *, size_t, const uint8_t *, size_t);
-extern void td_word_sources(const engine_ReportText *, size_t, const engine_ReportText *, size_t,
-                            const engine_ReportText *, size_t, bool, const engine_ReportText *, size_t,
+extern void td_word_sources(const Text *, size_t, const Text *, size_t, const Text *, size_t, bool, const Text *, size_t,
                             const uint8_t *, size_t, uint64_t, uint64_t *, size_t, engine_WordSource *,
                             size_t);
 extern uint32_t td_word_disk(uint64_t, uint64_t, const engine_WordSource *, const engine_WordStat *,
@@ -66,27 +65,26 @@ extern int32_t td_word_query(const engine_NodeValues *, uint64_t, const uint64_t
                              uint64_t *);
 
 #define api td_node_api
-#define BYTES(s) (const uint8_t *)(s).ptr, (s).len
-typedef struct {
-  char *ptr;
-  size_t len;
-} Text;
+#define CHARS(text) ((char *)(text).address)
+#define BYTES(text) (const uint8_t *)(text).address, (text).length
 typedef struct {
   Text *items;
   uint32_t count;
 } Strings;
 typedef struct {
-  Text path, content, version;
+  Text content, version;
   uint32_t size;
   bool missing;
 } Source;
+// One source for each path.
 typedef struct {
+  Strings paths;
   Source *items;
-  uint32_t count;
 } Sources;
+// The first argument is the program. Both lists end with a null pointer.
 typedef struct {
-  Text program, entries;
   char **args, **env;
+  Text entries;
   Strings converted;
   double before;
 } Git;
@@ -107,21 +105,22 @@ typedef struct {
   uint64_t checkout, pool;
   Vocabulary *vocab;
 } Storage;
+// Only the JS thread moves tickets and releases owners, which are the wrapped
+// index and its jobs.
 typedef struct {
   Storage storage;
   uint64_t tickets;
-  WordLock work, directory;
-  unsigned owners; // Only the JS thread releases jobs or the wrapped index.
-  napi_env env;
-  napi_ref constructor;
+  WordLock work;
+  unsigned owners;
 } Index;
 typedef struct View View;
 typedef struct Reader Reader;
 typedef struct {
+  TdCall call;
   Index *index;
   Inputs inputs;
   uint64_t control, deadline, *keys;
-  bool registered, cancelled;
+  bool cancelled;
   Reader *reader;
   View *view;
   _Atomic(const char *) error;
@@ -129,16 +128,11 @@ typedef struct {
   atomic_int trap;
 } Refresh;
 
-napi_value words_throw(napi_env env, const char *code, const char *message);
-bool words_number(napi_env, napi_value, uint32_t *, const char *);
-bool words_strings(napi_env, napi_value, Strings *, const char *);
-void words_free_strings(Strings *);
-bool words_inputs(napi_env, napi_value *, Inputs *);
-void words_free_inputs(Inputs *);
+bool words_strings(TdCall *, napi_value, const char *, Strings *);
+bool words_inputs(TdCall *, napi_value *, Inputs *);
 bool words_prepare(Refresh *);
 void words_finish(Refresh *);
 uint32_t words_read(uint64_t, uint64_t, uint64_t, uint64_t);
 uint64_t words_now(void);
-uint64_t words_parallelism(void);
 bool words_checked(Refresh *);
 #endif

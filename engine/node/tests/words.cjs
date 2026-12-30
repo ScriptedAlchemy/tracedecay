@@ -3,13 +3,10 @@ const { createHook } = require('node:async_hooks');
 const { execFileSync } = require('node:child_process');
 const { appendFileSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
+const { join } = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: wait } = require('node:timers/promises');
-
-const addon = process.env.TRACEDECAY_ENGINE_ADDON;
-assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
-const { WordIndex } = require(resolve(addon));
+const { native: { WordIndex, WordView } } = require('./support/graph.cjs');
 
 const nowhere = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
@@ -365,7 +362,6 @@ test('hosted refresh withholds disk content and prefers the last editor buffer',
 });
 
 test('word views are created only by refresh and hosted bytes must be Uint8Array', async () => {
-  const { WordView } = require(resolve(addon));
   assert.throws(() => new WordView(), { message: 'Class contains no `constructor`, can not new it!' });
   const index = new WordIndex();
   assert.throws(() => index.refresh('test', ['a'], 1, null, null, null,

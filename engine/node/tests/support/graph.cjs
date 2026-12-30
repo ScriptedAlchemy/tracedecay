@@ -1,12 +1,14 @@
-// Reads what an index publishes about its symbols, through `facts` alone.
+// The addon under test, and what an index publishes about its symbols, read
+// through `facts` alone.
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { readdirSync, readFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 
-const addon = process.env.TRACEDECAY_ENGINE_ADDON;
-assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
-const { CodeEngine } = require(resolve(addon));
+assert.ok(process.env.TRACEDECAY_ENGINE_ADDON, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
+const addon = resolve(process.env.TRACEDECAY_ENGINE_ADDON);
+const native = require(addon);
 
 const FIXTURES = join(__dirname, '../../../../tests/fixtures');
 
@@ -23,8 +25,8 @@ function fixture(name) {
     .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
 }
 
-function open(t) {
-  const engine = new CodeEngine('fixture.graph', 'fixture.worktree');
+function open(t, project = 'fixture.graph', worktree = 'fixture.worktree') {
+  const engine = new native.CodeEngine(project, worktree);
   t.after(() => engine.close());
   return engine;
 }
@@ -126,7 +128,34 @@ async function publish(t, sources) {
 /** The source text that a row covers. */
 const covered = (source, { startByte, endByte }) => Buffer.from(source).subarray(startByte, endByte).toString();
 
+/** The whole statement of an import row. */
+const importStatement = (source, row) => covered(source, { startByte: row.statementStart, endByte: row.statementEnd });
+
 /** Count equal texts. */
 const tally = rows => rows.reduce((counts, row) => ({ ...counts, [row]: (counts[row] ?? 0) + 1 }), {});
 
-module.exports = { Graph, covered, edit, files, fixture, increment, open, publish, retain, tally };
+/** What `read` returns for each entry of a `/proc/self` directory. */
+const live = (directory, read) => readdirSync(directory).flatMap(id => {
+  try {
+    return [read(directory + '/' + id)];
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+    return []; // The directory listing's own descriptor, or a thread that just exited.
+  }
+});
+
+/** The names of the engine's own threads, which only Linux lists. */
+const indexWorkers = () => process.platform !== 'linux' ? []
+  : live('/proc/self/task', path => readFileSync(path + '/comm', 'utf8').trim()).filter(name => name.startsWith('tracedecay-'));
+
+/** Linux still lists a joined thread for a few milliseconds while it exits. */
+async function settledWorkers(count) {
+  const deadline = Date.now() + 5000;
+  while (indexWorkers().length > count && Date.now() < deadline) await delay(5);
+  return indexWorkers();
+}
+
+module.exports = {
+  Graph, addon, covered, digest, edit, files, fixture, importStatement, increment, indexWorkers, live, native, open,
+  publish, retain, settledWorkers, tally,
+};

@@ -6,6 +6,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Blood's Windows IR mode emits no header. The prototypes and structs that this
+// directory repeats for Windows compile next to the generated header on Unix,
+// so drift fails the build.
+#ifndef _WIN32
+#include "engine/blood/engine.h"
+#else
+typedef struct {
+  uint64_t address, length;
+} engine_ReportText;
+#endif
+extern int32_t blood_last_trap_code(void);
+extern uint64_t td_control_open(void);
+extern void td_control_close(uint64_t);
+
 // The host executable exports Node-API under a name the addon cannot link to
 // on Windows, so the addon resolves one shared function table at load time.
 #define TD_NODE_API_FUNCTIONS(X)             \
@@ -55,6 +69,8 @@
   X(napi_unwrap)                             \
   X(napi_new_instance)                       \
   X(napi_get_new_target)                     \
+  X(napi_get_instance_data)                  \
+  X(napi_set_instance_data)                  \
   X(napi_type_tag_object)                    \
   X(napi_check_object_type_tag)              \
   X(napi_coerce_to_string)                   \
@@ -82,7 +98,7 @@ const void *td_node_values(void);
 const void *td_answer_values(void);
 napi_status td_node_typed_array(napi_env, const void *, size_t, bool, napi_value *);
 napi_value td_node_error(napi_env env, const char *code, const char *message);
-void td_node_discard_promise(napi_env env, napi_deferred deferred);
+napi_value td_throw(napi_env env, const char *code, const char *message);
 
 #define TD_GENERIC "GenericFailure"
 #define TD_INVALID "InvalidArg"
@@ -99,31 +115,63 @@ bool td_fail(TdFailure *failure, const char *code, const char *format, ...);
 bool td_node_ok(napi_status status, TdFailure *failure, const char *reason);
 // Read on the thread that made the call, before any other Blood call.
 bool td_blood_ok(TdFailure *failure);
-napi_value td_throw(napi_env env, const TdFailure *failure);
 
-// Throws what a value that is not a string says about itself. `field` can be null.
-void td_throw_string_expected(napi_env env, napi_value value, const char *field);
+// One call from JavaScript: the memory of its arguments and the first failure.
+typedef struct TdBlock TdBlock;
+typedef struct {
+  napi_env env;
+  TdBlock *blocks;
+  TdFailure failure;
+} TdCall;
 
-const char *td_type_name(napi_env env, napi_value value);
-bool td_mismatch(napi_env env, const char *name, napi_valuetype expected, bool optional, napi_value value,
-                 TdFailure *failure);
+// Zeroed memory that lives until the call is forgotten.
+void *td_keep(TdCall *call, size_t count, size_t size);
+void td_forget(TdCall *call);
+
+// The native object that carries `tag`, or null. No JavaScript value can supply
+// a pointer of its own as a receiver.
+void *td_receiver(napi_env env, napi_callback_info info, const napi_type_tag *tag, size_t count, napi_value *arguments,
+                  void **data);
+
+// A failed reader has recorded why. `field` names the value in that text and
+// can be null.
+bool td_number(TdCall *call, napi_value value, const char *field, uint32_t *out);
+bool td_flag(TdCall *call, napi_value value, const char *field, bool *out);
+bool td_text(TdCall *call, napi_value value, const char *field, engine_ReportText *out);
+bool td_bounded_text(TdCall *call, napi_value value, size_t limit, engine_ReportText *out);
+// A copy, because the caller may change or detach the array later.
+bool td_source_bytes(TdCall *call, napi_value value, engine_ReportText *out);
+bool td_array_length(TdCall *call, napi_value array, const char *field, uint32_t *length);
+bool td_element(TdCall *call, napi_value array, uint32_t index, napi_value *value);
+// Memory for one row of `size` bytes per element of an array.
+void *td_rows(TdCall *call, napi_value array, const char *field, size_t size, uint32_t *count);
+// An argument that is undefined or null is absent, which is a null handle.
+napi_value td_given(TdCall *call, napi_value value);
+// A field of a record. Only undefined is absent, so null meets the conversion.
+bool td_field(TdCall *call, napi_value record, const char *name, bool optional, napi_value *out);
 // An optional property that is undefined or null leaves a null handle.
-bool td_property(napi_env env, napi_value object, const char *name, napi_valuetype expected, bool optional,
-                 napi_value *value, TdFailure *failure);
-bool td_array_length(napi_env env, napi_value array, uint32_t *length, TdFailure *failure);
-bool td_element(napi_env env, napi_value array, uint32_t index, napi_value *value, TdFailure *failure);
+bool td_property(TdCall *call, napi_value object, const char *name, napi_valuetype expected, bool optional,
+                 napi_value *out);
+bool td_mismatch(TdCall *call, const char *name, napi_valuetype expected, bool optional, napi_value value);
+const char *td_type_name(napi_env env, napi_value value);
 
-// The handle of the supplied files, or zero with an exception pending. The
+// The handle of the supplied files, or zero with the failure recorded. The
 // caller read both lengths. Without retained files that list is null.
-uint64_t td_node_sources(napi_env env, napi_value files, uint32_t fresh, napi_value retained, uint32_t reused);
+uint64_t td_node_sources(TdCall *call, napi_value files, uint32_t fresh, napi_value retained, uint32_t reused);
 // Does nothing for zero and for files that a job has taken.
 void td_release_inputs(uint64_t inputs);
 
-// Consumes request on every path. Only run executes on a worker. On the
-// owner thread convert returns 1 to resolve, 2 to reject, or 0 on failure.
-// Release follows conversion or runs alone if setup or execution failed.
-uint32_t td_node_queue(napi_env env, void *request, void (*run)(void *),
-                       uint32_t (*convert)(napi_env, void *, napi_value *),
-                       void (*release)(void *), napi_value *promise);
+// Work for Node's worker pool. Only run executes on a worker. On the owner
+// thread convert returns 1 to resolve, 2 to reject, or 0 on failure, and
+// release follows it.
+typedef struct {
+  const char *name;
+  void (*run)(void *);
+  uint32_t (*convert)(napi_env, void *, napi_value *);
+  void (*release)(void *);
+} TdTask;
+
+// The queued work, or null with the failure recorded and the request untouched.
+napi_async_work td_node_queue(TdCall *call, const TdTask *task, void *request, napi_value *promise);
 
 #endif

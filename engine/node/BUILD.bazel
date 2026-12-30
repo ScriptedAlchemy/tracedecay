@@ -10,7 +10,7 @@ _COPTS = select({
     ],
 })
 
-# Node-API queue for engine providers and direct Blood ranking.
+# The C host of the engine, the word index and rankBatch.
 cc_library(
     name = "host",
     srcs = [

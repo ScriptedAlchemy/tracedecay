@@ -1,19 +1,12 @@
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
-const { resolve } = require('node:path');
 const { test } = require('node:test');
+const { digest, open, retain } = require('./support/graph.cjs');
 
-const addon = process.env.TRACEDECAY_ENGINE_ADDON;
-assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
-const { CodeEngine } = require(resolve(addon));
-
-const digest = text => 'sha256:' + createHash('sha256').update(text).digest('hex');
 const canonical = (...values) => digest(JSON.stringify(values));
 
 test('symbol IDs bind escaped paths, repeated declarations and the exact source bytes', async t => {
   const project = 'fixture.project';
-  const engine = new CodeEngine(project, 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t, project);
   const path = 'src/naïve "quoted".rs';
   const source = '#[cfg(unix)]\r\nfn choose() {}\r\n#[cfg(windows)]\r\nfn choose() {}\r\n';
   const repository = canonical('node.project.v1', project);
@@ -41,7 +34,7 @@ test('symbol IDs bind escaped paths, repeated declarations and the exact source 
 
   await engine.index([{ path, source }]);
   const first = await symbols(source);
-  await engine.indexRetained([{ path: 'a.rs', source: 'fn before() {}' }], [{ path, digest: digest(source) }]);
+  await engine.indexRetained([{ path: 'a.rs', source: 'fn before() {}' }], [retain({ path, source })]);
   assert.deepEqual(await symbols(source), first);
   const edited = '// 🚀\r\n' + source;
   await engine.index([{ path, source: edited }]);

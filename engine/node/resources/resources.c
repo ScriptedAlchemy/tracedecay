@@ -9,31 +9,19 @@
 #include <unistd.h>
 #elif defined(_WIN32)
 #include <windows.h>
-#include <intrin.h>
 #include <psapi.h>
 #elif defined(__linux__)
 #include <sched.h>
 #include <unistd.h>
 #endif
 
-// The state byte of a job's control cell. Another thread may cancel the job at
-// any time, so this pairs with the release in every exchange.
-uint32_t td_load_byte(uint64_t address) {
-#if defined(_WIN32)
-    return (uint8_t)_InterlockedCompareExchange8((volatile char *)address, 0, 0);
-#else
-    return __atomic_load_n((const uint8_t *)address, __ATOMIC_ACQUIRE);
-#endif
-}
+// The state byte of a job's control cell, or a count that threads share.
+// Another thread may change it at any time.
+uint32_t td_load_byte(uint64_t address) { return atomic_load((_Atomic uint8_t *)address); }
 
-// Stores `desired` and returns 1 if the byte still is `expected`.
 uint32_t td_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired) {
-#if defined(_WIN32)
-    return _InterlockedCompareExchange8((volatile char *)address, (char)desired, (char)expected) == (char)expected;
-#else
-    uint8_t held = (uint8_t)expected;
-    return __atomic_compare_exchange_n((uint8_t *)address, &held, (uint8_t)desired, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-#endif
+    uint8_t before = (uint8_t)expected;
+    return atomic_compare_exchange_strong((_Atomic uint8_t *)address, &before, (uint8_t)desired);
 }
 
 // The processors the scheduler may run this process on, without any CPU quota.

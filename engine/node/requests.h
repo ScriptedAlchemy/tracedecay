@@ -2,14 +2,7 @@
 #define TRACEDECAY_ENGINE_NODE_REQUESTS_H
 #include "node_api_internal.h"
 
-// Blood's Windows IR mode emits no header. The prototypes and sizes below
-// compile next to the generated header on Unix, so drift fails the build.
-#ifndef _WIN32
-#include "engine/blood/engine.h"
-#else
-typedef struct {
-  uint64_t address, length;
-} engine_ReportText;
+#ifdef _WIN32
 typedef struct {
   engine_ReportText path, name;
   uint32_t line;
@@ -54,7 +47,7 @@ extern uint32_t td_signal_job(uint64_t, uint32_t);
 extern void td_retire_job(uint64_t);
 extern bool td_sample(uint64_t, bool);
 extern uint32_t td_execute(uint64_t, uint32_t, uint32_t, uint64_t, const engine_EngineRequest *, uint64_t, uint64_t, uint64_t *);
-extern int32_t blood_last_trap_code(void);
+extern uint32_t td_available_processors(void);
 extern bool td_telemetry_open(const uint8_t *, size_t, uint64_t *);
 extern int32_t td_settle_job(const engine_AnswerValues *, uint64_t, uint32_t, uint64_t, bool *, uint64_t *);
 extern void td_release_answer(uint64_t);

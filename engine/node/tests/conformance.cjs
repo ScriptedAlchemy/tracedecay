@@ -1,40 +1,24 @@
 const assert = require('node:assert/strict');
 const { createHook } = require('node:async_hooks');
 const { execFileSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
 const { getEventListeners, once } = require('node:events');
-const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
+const { join } = require('node:path');
 const { test } = require('node:test');
 const { setImmediate: immediate, setTimeout: delay } = require('node:timers/promises');
 const { promiseHooks } = require('node:v8');
 const { Worker } = require('node:worker_threads');
 
-const addon = process.env.TRACEDECAY_ENGINE_ADDON;
-assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
-const { CodeEngine, rankBatch } = require(resolve(addon));
+const {
+  addon, covered, digest, edit, files, importStatement, indexWorkers, native: { CodeEngine, rankBatch }, open, publish,
+  retain, settledWorkers,
+} = require('./support/graph.cjs');
 
-const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex');
-
-function indexWorkers() {
-  if (process.platform !== 'linux') return [];
-  return readdirSync('/proc/self/task').flatMap(id => {
-    try {
-      const name = readFileSync('/proc/self/task/' + id + '/comm', 'utf8').trim();
-      return name.startsWith('tracedecay-') ? [name] : [];
-    } catch (error) {
-      if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
-      return [];
-    }
-  });
-}
-
-/** Linux still lists a joined thread for a few milliseconds while it exits. */
-async function settledWorkers(count) {
-  const deadline = Date.now() + 5000;
-  while (indexWorkers().length > count && Date.now() < deadline) await delay(5);
-  return indexWorkers();
+/** A file as a host supplies it to an account. */
+function supplied(path, text) {
+  const bytes = Buffer.from(text);
+  return { path, bytes, size: bytes.length, missing: false };
 }
 
 test('a memory limit below one worker refuses indexing work with its reason', () => {
@@ -51,7 +35,7 @@ test('a memory limit below one worker refuses indexing work with its reason', ()
       process.stdout.write(JSON.stringify(answers));
     })();
   `;
-  const answers = limit => JSON.parse(execFileSync(process.execPath, ['-e', script, resolve(addon)], {
+  const answers = limit => JSON.parse(execFileSync(process.execPath, ['-e', script, addon], {
     encoding: 'utf8', env: { ...process.env, TRACEDECAY_RESIDENT_MEMORY_LIMIT_BYTES: String(limit) },
   }));
   const worker = 640 * 1024 * 1024;
@@ -66,18 +50,15 @@ if (process.platform === 'linux') {
     const samples = { before: before.length, unopened: [], indexed: [], closed: [] };
     const file = { path: 'lib.rs', source: 'pub fn target() {}' };
     for (let cycle = 0; cycle < 3; cycle++) {
-      const engine = new CodeEngine('fixture.workers', 'checkout');
-      try {
-        samples.unopened.push(indexWorkers().length);
-        assert.deepEqual(indexWorkers(), before);
-        const indexed = await engine.index([file]);
-        const workers = await settledWorkers(before.length);
-        samples.indexed.push(workers.length);
-        assert.deepEqual(workers, before);
-        assert.equal((await engine.impact(file.path, 'target')).generation, indexed.generation);
-      } finally {
-        engine.close();
-      }
+      const engine = open(t);
+      samples.unopened.push(indexWorkers().length);
+      assert.deepEqual(indexWorkers(), before);
+      const indexed = await engine.index([file]);
+      const workers = await settledWorkers(before.length);
+      samples.indexed.push(workers.length);
+      assert.deepEqual(workers, before);
+      assert.equal((await engine.impact(file.path, 'target')).generation, indexed.generation);
+      engine.close();
       const closed = await settledWorkers(before.length);
       samples.closed.push(closed.length);
       assert.deepEqual(closed, before);
@@ -108,16 +89,12 @@ if (process.platform === 'linux') {
   });
 }
 
-test('a terminated worker releases an unsettled replacement and the next engine works', async () => {
+test('a terminated worker releases an unsettled replacement and the next engine works', async t => {
   const before = indexWorkers();
   const gate = new Int32Array(new SharedArrayBuffer(4));
   const worker = new Worker(`
     const { parentPort, workerData } = require('node:worker_threads');
-    const { CodeEngine } = require(workerData.addon);
-    const { readFileSync, readdirSync } = require('node:fs');
-    const { setTimeout: delay } = require('node:timers/promises');
-    ${indexWorkers.toString()}
-    ${settledWorkers.toString()}
+    const { native: { CodeEngine }, settledWorkers } = require(workerData.support);
     (async () => {
       const engine = new CodeEngine('fixture.worker-teardown', 'checkout');
       await engine.index([{ path: 'lib.rs', source: 'pub fn initial() {}' }]);
@@ -132,7 +109,7 @@ test('a terminated worker releases an unsettled replacement and the next engine 
     })().catch(error => {
       setImmediate(() => { throw error; });
     });
-  `, { eval: true, workerData: { addon: resolve(addon), gate, before: before.length } });
+  `, { eval: true, workerData: { support: require.resolve('./support/graph.cjs'), gate, before: before.length } });
   try {
     assert.deepEqual(
       await once(worker, 'message', { signal: AbortSignal.timeout(5000) }),
@@ -151,19 +128,14 @@ test('a terminated worker releases an unsettled replacement and the next engine 
     await worker.terminate();
   }
 
-  const engine = new CodeEngine('fixture.worker-teardown.after', 'checkout');
-  try {
-    const path = 'lib.rs';
-    const indexed = await engine.index([{ path, source: 'pub fn fresh() {}' }]);
-    assert.equal((await engine.impact(path, 'fresh')).generation, indexed.generation);
-  } finally {
-    engine.close();
-  }
+  const engine = open(t);
+  const path = 'lib.rs';
+  const indexed = await engine.index([{ path, source: 'pub fn fresh() {}' }]);
+  assert.equal((await engine.impact(path, 'fresh')).generation, indexed.generation);
 });
 
 test('impact and project symbols exclude attributes while keeping same-named declarations', async t => {
-  const engine = new CodeEngine('fixture.attributes', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/lib.rs';
   await engine.index([{ path, source: '#[cfg(test)]\n#[test]\nfn check() {}\nfn test() {}\n' }]);
   const file = await engine.impact(path);
@@ -210,8 +182,7 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
     path,
     source: readFileSync(join(root, path), 'utf8'),
   }));
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
 
   await assert.rejects(engine.impact('src/lib.rs'), /no indexed generation/);
   const first = await engine.index(read(), head);
@@ -298,7 +269,7 @@ test('keeping only the promise lets an admitted engine job finish', () => {
     const pending = new CodeEngine('fixture.owner', 'checkout').index(files);
     global.gc();
     pending.then(result => process.stdout.write(JSON.stringify(result.generation)));
-  `, resolve(addon)], { encoding: 'utf8' });
+  `, addon], { encoding: 'utf8' });
   assert.ok(JSON.parse(report));
 });
 
@@ -317,8 +288,7 @@ test('close during source capture cancels the admitted job and prevents reuse', 
 });
 
 test('cancelling a queued replacement preserves the saved generation and retries', async t => {
-  const engine = new CodeEngine('fixture.queued-cancel', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'lib.rs';
   const saved = await engine.index([{ path, source: 'pub fn saved() {}' }]);
   let cancelOutcome;
@@ -348,8 +318,7 @@ test('cancelling a queued replacement preserves the saved generation and retries
 });
 
 test('coverage snapshots stay isolated and restore original generation after a sample', async t => {
-  const engine = new CodeEngine('fixture.coverage', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const oversized = 'x'.repeat(1024 * 1024 + 1);
   const omissions = ['oversized-é.rs', 'oversized-雪.rs'];
   const indexed = await engine.index([
@@ -392,8 +361,7 @@ test('coverage snapshots stay isolated and restore original generation after a s
 });
 
 test('supplied sources produce symbols across the lite, medium and full grammar tiers', async t => {
-  const engine = new CodeEngine('fixture.grammars', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   await engine.index([
     { path: 'package.json', source: '{"name":"fixture"}\n' },
     { path: 'worker.rb', source: 'def greet\n  42\nend\n' },
@@ -406,8 +374,7 @@ test('supplied sources produce symbols across the lite, medium and full grammar 
 });
 
 test('declaration discovery uses native parsers without replacing a sealed graph', async t => {
-  const engine = new CodeEngine('fixture.discovery', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const target = { path: 'src/lib.rs', source: 'pub fn keep() {}' };
   await engine.index([target]);
   const before = await engine.impact(target.path);
@@ -434,8 +401,7 @@ test('declaration discovery uses native parsers without replacing a sealed graph
 });
 
 test('admission rejects invalid and oversized source rosters', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   for (const path of ['../escape.rs', '/abs.rs', 'C:/abs.rs', 'src\\escape.rs', 'src//escape.rs']) {
     assert.throws(() => engine.index([{ path, source: '' }]), { code: 'InvalidArg' });
   }
@@ -451,11 +417,10 @@ test('admission rejects invalid and oversized source rosters', async t => {
 });
 
 test('retained bytes share the roster limit and refusal leaves the active files readable', async t => {
-  const engine = new CodeEngine('fixture.budget', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const target = { path: 'z.rs', source: 'fn target() {}' };
   await engine.index([target]);
-  const keep = [{ path: target.path, digest: digest(target.source) }];
+  const keep = [retain(target)];
   const before = await engine.impact(target.path, 'target');
   const block = 'x'.repeat(1024 * 1024);
   const additions = Array.from({ length: 8 }, (_, i) => ({ path: i + '.unknown', source: block }));
@@ -468,8 +433,7 @@ test('retained bytes share the roster limit and refusal leaves the active files 
 });
 
 test('a roster with no readable source explains every file and stays usable', async t => {
-  const engine = new CodeEngine('fixture.unread', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const target = { path: 'lib.rs', source: 'pub fn target() {}' };
   const notes = { path: 'notes.unknown', source: 'plain text' };
   const head = 'a'.repeat(40);
@@ -492,14 +456,13 @@ test('a roster with no readable source explains every file and stays usable', as
   assert.deepEqual([status.state, status.summary.files], ['not-required', 0]);
   assert.equal((await engine.selectProjectCodeV1('symbols', 1, 1, target.path)).state, 'unavailable');
 
-  const next = await engine.indexRetained([target], [{ path: notes.path, digest: digest(notes.source) }], head);
+  const next = await engine.indexRetained([target], [retain(notes)], head);
   assert.equal(next.coverage.filesIndexed, 1);
   assert.deepEqual((await engine.facts()).symbols.map(row => row.name), ['target']);
 });
 
 test('depth cuts preserve later callers and clear on a shallow edit', async t => {
-  const engine = new CodeEngine('fixture.depth', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/deep.rs';
   for (const [levels, partial] of [[1500, 1], [4, 0]]) {
     const expression = '('.repeat(levels) + '1' + ' + 1)'.repeat(levels);
@@ -523,8 +486,7 @@ test('depth cuts preserve later callers and clear on a shallow edit', async t =>
 });
 
 test('Python scanner limits preserve later syntax offsets and clear after an edit', async t => {
-  const engine = new CodeEngine('fixture.scanner', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/widths.py';
   for (const widths of [381, 380]) {
     const comments = Array.from({ length: widths }, (_, i) => ' '.repeat(i) + '# λ');
@@ -547,13 +509,12 @@ test('Python scanner limits preserve later syntax offsets and clear after an edi
 });
 
 test('syntax rows preserve UTF-8 spans, field labels, and malformed recovery', async t => {
-  const engine = new CodeEngine('fixture.syntax-rows', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const sources = {
     'lib.rs': '// λ\nfn add(x: i32) -> i32 { x + 1 }',
     'a.py': 'if True\n    pass\n',
   };
-  await engine.index(Object.entries(sources).map(([path, source]) => ({ path, source })));
+  await engine.index(files(sources));
 
   const decodedRows = result => {
     const nodes = Array.from(result.nodes);
@@ -610,8 +571,7 @@ test('syntax rows preserve UTF-8 spans, field labels, and malformed recovery', a
 });
 
 test('syntax rows keep subtrees and new field names across page boundaries', async t => {
-  const engine = new CodeEngine('fixture.syntax-pages', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const prefix = 'pass\n'.repeat(127);
   const examples = [
     ['below.py', prefix, 255, [6, 0, 630, 634, 255]],
@@ -637,8 +597,7 @@ test('syntax rows keep subtrees and new field names across page boundaries', asy
 });
 
 test('a file that ends in a grammar\'s unspelled terminator is indexed as damaged', async t => {
-  const engine = new CodeEngine('fixture.unspelled', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   // Go inserts a NUL after the first error here, and its name is empty in C.
   const source = 'src/factory.rs::<Builder as From<fn() -> u8>>::from';
   const paths = ['a.go', 'go.mod'];
@@ -647,14 +606,13 @@ test('a file that ends in a grammar\'s unspelled terminator is indexed as damage
 });
 
 test('syntax rows are preorder with nested spans, fields and operators', async t => {
-  const engine = new CodeEngine('fixture.syntax-preorder', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const sources = {
     'add.rs': 'fn add(a: u8) -> u8 { a + 1 }',
     'missing.rs': 'struct A { x: }',
     'a.cs': 'class A {}',
   };
-  await engine.index(Object.entries(sources).map(([path, source]) => ({ path, source })));
+  await engine.index(files(sources));
 
   const { names, nodes } = await engine.syntax('add.rs');
   const count = nodes.length / 5;
@@ -687,8 +645,7 @@ test('syntax rows are preorder with nested spans, fields and operators', async t
 });
 
 test('a tree past the row limit returns no prefix', async t => {
-  const engine = new CodeEngine('fixture.syntax-limit', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   // The module, two rows per statement and one per comment.
   const source = 'a\n'.repeat(199_999) + '# b\n';
   await engine.index([{ path: 'at.py', source }, { path: 'past.py', source: source + '# c\n' }]);
@@ -699,8 +656,7 @@ test('a tree past the row limit returns no prefix', async t => {
 });
 
 test('Objective-C blocks past the document limit are refused before parsing', async t => {
-  const engine = new CodeEngine('fixture.objc-limit', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const nested = '{-'.repeat(5000);
   const quoted = `/* ${nested} */\n// ${nested}\nconst char *text = "${nested}";`;
   const { coverage, partialPaths } = await engine.index([
@@ -714,8 +670,7 @@ test('Objective-C blocks past the document limit are refused before parsing', as
 });
 
 test('Elixir reads past leading blank lines and stops where its scanner would not', async t => {
-  const engine = new CodeEngine('fixture.elixir', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const prefix = '  \r\n'.repeat(16_384);
   const sources = {
     'tiny.ex': `${prefix}  defmodule Tiny do end\n`,
@@ -724,7 +679,7 @@ test('Elixir reads past leading blank lines and stops where its scanner would no
     // Every newline inside the run scans the rest of it.
     'run.ex': `a\n${'  \n'.repeat(16_384)}b\n`,
   };
-  const { coverage } = await engine.index(Object.entries(sources).map(([path, source]) => ({ path, source })));
+  const { coverage } = await engine.index(files(sources));
   assert.deepEqual(coverage.notRead, [{ path: 'run.ex', reason: 'parser work limit exceeded' }]);
   assert.equal((await engine.syntax('run.ex')).state, 'not-indexed');
   for (const [path, start, line] of [['tiny.ex', prefix.length + 2, 16_385], ['next.ex', 0, 1]]) {
@@ -738,8 +693,7 @@ test('Elixir reads past leading blank lines and stops where its scanner would no
 });
 
 test('files past the transfer budget leave their siblings whole and are named', async t => {
-  const engine = new CodeEngine('fixture.transfer', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   // Even without signatures, 15,000 functions at 256 bytes plus two
   // names of at least 190 bytes each exceed the 8 MiB facts budget.
   const largeFiles = 10;
@@ -769,8 +723,7 @@ test('files past the transfer budget leave their siblings whole and are named', 
 });
 
 test('failed jobs reject cancellation while their promises settle', async t => {
-  const engine = new CodeEngine('fixture.failures', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
 
   // A rejection handler runs after N-API releases the job. Observe the
   // settlement itself to exercise the interval before that release.
@@ -794,9 +747,8 @@ test('failed jobs reject cancellation while their promises settle', async t => {
 });
 
 test('concurrent engines keep identical checkouts scoped to their projects', async t => {
-  const first = new CodeEngine('first', 'checkout');
-  const second = new CodeEngine('second', 'checkout');
-  t.after(() => { first.close(); second.close(); });
+  const first = open(t, 'first');
+  const second = open(t, 'second');
   const file = { path: 'lib.rs', source: 'pub fn target() {}' };
   const head = 'a'.repeat(40);
   const [, indexed] = await Promise.all([first.index([file], head), second.index([file], head)]);
@@ -818,8 +770,7 @@ test('bounded callers follow source order across project identities', async t =>
     'fn fourth() { target(); }',
   ].join('\n');
   for (const project of ['hosted', 'standalone']) {
-    const engine = new CodeEngine(project, 'checkout');
-    t.after(() => engine.close());
+    const engine = open(t, project);
     await engine.index([{ path, source }]);
     const result = await engine.selectProjectCodeV1('callers', 3, 1, path, 'target');
     assert.equal(result.truncated, true);
@@ -832,8 +783,7 @@ test('bounded callers follow source order across project identities', async t =>
 });
 
 test('a scoped sample on the same engine restores its sealed generation even after a failed index', async t => {
-  const engine = new CodeEngine('project', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'lib.rs';
   const original = await engine.index([{ path, source: 'pub fn original() {}' }]);
   engine.beginSample();
@@ -859,8 +809,7 @@ test('a scoped sample on the same engine restores its sealed generation even aft
 });
 
 test('test routes follow the active generation across sample replacement and restoration', async t => {
-  const engine = new CodeEngine('project', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'lib.rs';
   const index = marker => engine.index([{ path, source: `fn target() {}\n${marker}fn caller() { target(); }` }]);
   const check = async expected => {
@@ -884,9 +833,8 @@ test('test routes follow the active generation across sample replacement and res
 });
 
 test('closing a sample releases its engine without disturbing another checkout', async t => {
-  const first = new CodeEngine('project', 'first');
-  const second = new CodeEngine('project', 'second');
-  t.after(() => { first.close(); second.close(); });
+  const first = open(t, 'project', 'first');
+  const second = open(t, 'project', 'second');
   const path = 'lib.rs';
   await first.index([{ path, source: 'fn original() {}' }]);
   first.beginSample();
@@ -900,8 +848,7 @@ test('closing a sample releases its engine without disturbing another checkout',
 });
 
 test('bounded native caller reads return unresolved member sites without classifying them', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   await engine.index([
     { path: 'chunk.rs', source: 'pub struct Chunk;\nimpl Chunk { pub fn update(&mut self) {} }' },
     { path: 'link.rs', source: 'pub fn caller(new_chunk: &mut Chunk) {\n' +
@@ -927,8 +874,7 @@ test('bounded native caller reads return unresolved member sites without classif
 });
 
 test('one native walk serves impact and every graph selection with verified calls', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/lib.rs';
   await engine.index([{ path, source: [
     'pub struct Item;', 'pub fn inner() {}', 'pub fn outer() { inner(); }',
@@ -1007,8 +953,7 @@ test('one native walk serves impact and every graph selection with verified call
 });
 
 test('impact caps displayed symbols without dropping their callers or counting duplicate sites', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/lib.rs';
   const callers = Array.from({ length: 256 }, (_, i) => ({
     path, name: 'caller_' + String(255 - i).padStart(3, '0'), line: i + 2,
@@ -1031,8 +976,7 @@ test('impact caps displayed symbols without dropping their callers or counting d
 });
 
 test('impact keeps symbol evidence when attribution exceeds the work budget', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   // Each candidate also reaches every later one, so together they reach 180,900 occurrences.
   const source = ['pub fn target() {}', ...Array.from({ length: 600 }, (_, i) => (
     'fn candidate_' + i + '() { target(); ' + (i < 599 ? 'candidate_' + (i + 1) + '(); ' : '') + '}'
@@ -1063,8 +1007,7 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
 });
 
 test('a dense file of ordinary tests keeps full attribution', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const source = 'pub fn target() {}\n' + Array.from({ length: 1200 }, (_, i) => 'fn case_' + i + '() { target(); }').join('\n');
   const { coverage } = await engine.index([{ path: 'tests/dense.rs', source }]);
   assert.equal(coverage.testAttributionLimited, false);
@@ -1073,8 +1016,7 @@ test('a dense file of ordinary tests keeps full attribution', async t => {
 });
 
 test('sealed facts keep occurrence identities, byte spans and evidence tied to one generation', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   await assert.rejects(engine.facts(), /no indexed generation/);
   const source = 'pub fn target() {}\n#[test]\nfn reaches() { let _label = "😀"; target(); unbound(); }\n';
   const path = 'lib.rs';
@@ -1088,10 +1030,10 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   assert.equal(testCase.startLine, 3);
   const call = facts.relations.find(edge => edge.kind === 'calls' && edge.source === testCase.id);
   assert.equal(call.target, target.id);
-  assert.equal(Buffer.from(source).subarray(call.startByte, call.endByte).toString(), 'target');
+  assert.equal(covered(source, call), 'target');
   const missing = facts.unresolved.find(row => row.source === testCase.id);
   assert.equal(missing.name, 'unbound');
-  assert.equal(Buffer.from(source).subarray(missing.startByte, missing.endByte).toString(), 'unbound');
+  assert.equal(covered(source, missing), 'unbound');
   await assert.rejects(engine.index([]), /no admissible files/);
   assert.deepEqual(await engine.facts(), facts);
   await engine.index([{ path, source: 'pub fn replaced() {}' }]);
@@ -1101,8 +1043,7 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
 });
 
 test('retained CRLF anchors preserve mixed reference evidence across ordinal changes', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/lib.rs';
   const source = ['fn target() {}', '  fn caller() {', '    let _s = "😀";',
     ...Array.from({ length: 68 }, (_, i) => `    target(); missing_${i}();`), '  }'].join('\r\n');
@@ -1116,14 +1057,14 @@ test('retained CRLF anchors preserve mixed reference evidence across ordinal cha
     assert.equal(missing.length, 68);
     for (const row of missing) {
       assert.match(row.name, /^missing_\d+$/);
-      assert.equal(Buffer.from(source).subarray(row.startByte, row.endByte).toString(), row.name);
+      assert.equal(covered(source, row), row.name);
     }
     const result = await engine.selectProjectCodeV1('symbols', 5, 1, path, undefined, { line: 72 });
     assert.deepEqual(result.symbols.map(row => row.name), ['caller']);
     assert.equal(result.summary.pending, facts.unresolved.length);
   };
   await verify();
-  await engine.indexRetained([{ path: 'ahead.rs', source: 'fn ahead() {}' }], [{ path, digest: digest(source) }]);
+  await engine.indexRetained([{ path: 'ahead.rs', source: 'fn ahead() {}' }], [retain({ path, source })]);
   await verify();
   const changed = source.replace('fn target()', 'fn missing_0()');
   await engine.indexRetained([{ path, source: changed }], []);
@@ -1139,8 +1080,7 @@ test('retained CRLF anchors preserve mixed reference evidence across ordinal cha
 });
 
 test('a line that holds a credential is indexed like any other and survives retention', async t => {
-  const engine = new CodeEngine('fixture.windows', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'worker.ts';
   const marker = ['sk', '-test-', '1234567890abcdef'].join('');
   const source = [
@@ -1152,7 +1092,7 @@ test('a line that holds a credential is indexed like any other and survives rete
   await engine.index([{ path, source, pathRank: 4 }]);
   // Change the retained file's ordinal and display rank independently.
   await engine.indexRetained([{ path: 'ahead.ts', source: 'export function lookup() {}', pathRank: 2 }],
-    [{ path, digest: digest(source), pathRank: 0 }]);
+    [{ ...retain({ path, source }), pathRank: 0 }]);
   const facts = await engine.facts();
   const impact = await engine.impact(path, 'hidden');
   const outline = await engine.selectProjectCodeV1('symbols', 10, 1, path);
@@ -1166,8 +1106,7 @@ test('a line that holds a credential is indexed like any other and survives rete
 });
 
 test('candidate limits preserve ambiguity across batches and distinguish empty ranges', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'first.rs';
   const source = ['fn duplicate() {}', ...Array.from({ length: 260 }, (_, i) => `fn f${i}() {}`)].join('\n');
   await engine.index([
@@ -1186,8 +1125,7 @@ test('candidate limits preserve ambiguity across batches and distinguish empty r
 });
 
 test('Python imports survive call removal and rebind only to a current declaration', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const target = { path: 'src/defs.py', source: 'def greet():\n    pass\n' };
   const path = 'src/use.py';
   const statement = 'from defs import (\n    greet as alias,\n)';
@@ -1197,24 +1135,23 @@ test('Python imports survive call removal and rebind only to a current declarati
   const first = await engine.facts(true);
   const id = first.symbols.find(row => row.name === 'greet').id;
   assert.equal(first.imports[0].targetSymbol, id);
-  await engine.indexRetained([{ path, source }], [{ path: target.path, digest: digest(target.source) }]);
+  await engine.indexRetained([{ path, source }], [retain(target)]);
   const facts = await engine.facts(true);
   const [row] = facts.imports;
   assert.equal(row.moduleChecked, true);
   assert.equal(row.targetPath, target.path);
   assert.equal(row.targetSymbol, id);
-  assert.equal(Buffer.from(source).subarray(row.statementStart, row.statementEnd).toString(), statement);
+  assert.equal(importStatement(source, row), statement);
   assert.equal(facts.relations.some(edge => edge.kind === 'calls'), false);
   await engine.indexRetained([{ ...target, source: target.source.replace('greet', 'other') }],
-    [{ path, digest: digest(source) }]);
+    [retain({ path, source })]);
   const [changed] = (await engine.facts(true)).imports;
   assert.equal(changed.targetPath, target.path);
   assert.equal(changed.targetSymbol, undefined);
 });
 
 test('facts, selections and reach keep their property order and leave absent values out', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   await engine.index([
     { path: 'a.ts', source: 'export function target() { return 1; }\nexport class Box { run() { return target(); } }\n' },
     { path: 'b.ts', source: 'import "./a";\nimport { target as t, gone } from "./a";\nimport lost from "nowhere";\n' +
@@ -1295,8 +1232,7 @@ test('facts, selections and reach keep their property order and leave absent val
 });
 
 test('native status returns the retained census without graph rows and rejects selectors', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   await assert.rejects(engine.selectProjectCodeV1('status', 1, 1), /no indexed generation/);
   const path = 'lib.rs';
   await engine.index([{ path, source: 'pub fn target() {}\npub fn caller() { target(); unbound(); }\n' }]);
@@ -1321,33 +1257,30 @@ test('native status returns the retained census without graph rows and rejects s
 });
 
 test('retained TypeScript bindings refer to their own parser statement after target changes', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'use.ts';
   const statement = 'import {\n  first, second as other\n} from "./defs";';
   const source = '/* 😀 */ ' + statement + ' // comment\n';
-  const bytes = Buffer.from(source);
   const target = { path: 'defs.ts', source: 'export function first() {}\nexport function second() {}\n' };
   await engine.index([target, { path, source }]);
   const bindings = async () => {
     const { imports } = await engine.facts(true);
     assert.deepEqual(imports.map(row => row.importedName), ['first', 'second']);
     for (const row of imports) {
-      assert.equal(bytes.subarray(row.statementStart, row.statementEnd).toString(), statement);
-      assert.equal(bytes.subarray(row.startByte, row.startByte + row.importedName.length).toString(), row.importedName);
+      assert.equal(importStatement(source, row), statement);
+      assert.equal(covered(source, { startByte: row.startByte, endByte: row.startByte + row.importedName.length }), row.importedName);
     }
     return imports;
   };
   assert.ok((await bindings()).every(row => row.targetSymbol));
-  await engine.indexRetained([{ ...target, source: target.source.replace('first', 'third') }], [{ path, digest: digest(source) }]);
+  await engine.indexRetained([{ ...target, source: target.source.replace('first', 'third') }], [retain({ path, source })]);
   const [first, second] = await bindings();
   assert.equal(first.targetSymbol, undefined);
   assert.ok(second.targetSymbol);
 });
 
 test('source admission rejects duplicate paths before reading their payload', t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/duplicate.ts';
   const first = { path, source: 'export function first() {}' };
   let reads = 0;
@@ -1362,8 +1295,7 @@ test('source admission rejects duplicate paths before reading their payload', t 
 });
 
 test('source capture orders UTF-8 paths and retains only the digest at the same path', async t => {
-  const engine = new CodeEngine('fixture.source-order', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   // UTF-16 sorts the surrogate pair before the fullwidth letter.
   const last = { path: 'src/\u{1f40c}.ts', source: 'export function last() {}' };
   const first = { path: 'src/\uff21.ts', source: 'export function first() {}' };
@@ -1373,19 +1305,18 @@ test('source capture orders UTF-8 paths and retains only the digest at the same 
   ]);
   await engine.index([last, first]);
   const before = await engine.impact(last.path, 'last');
-  const edit = { ...first, source: 'export function changed() {}' };
-  await assert.rejects(engine.indexRetained([edit], [
+  const edited = { ...first, source: 'export function changed() {}' };
+  await assert.rejects(engine.indexRetained([edited], [
     { path: last.path, digest: digest(first.source) },
   ]), { code: 'InvalidArg' });
   assert.deepEqual(await engine.impact(last.path, 'last'), before);
-  await engine.indexRetained([edit], [{ path: last.path, digest: digest(last.source) }]);
+  await engine.indexRetained([edited], [retain(last)]);
   assert.equal((await engine.impact(last.path, 'last')).sourceDigest, digest(last.source));
-  assert.equal((await engine.impact(first.path, 'changed')).sourceDigest, digest(edit.source));
+  assert.equal((await engine.impact(first.path, 'changed')).sourceDigest, digest(edited.source));
 });
 
 test('a lone surrogate reads as the replacement character in paths, sources and digests', async t => {
-  const engine = new CodeEngine('fixture.surrogates', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const source = 'pub fn kept() {} // \ud800';
   await engine.index([{ path: 'a\ud800.rs', source }]);
   const { files } = await engine.facts();
@@ -1396,25 +1327,24 @@ test('a lone surrogate reads as the replacement character in paths, sources and 
 });
 
 test('retained indexing matches a full rebuild and rejects an invalid or cancelled replacement', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  const other = new CodeEngine('fixture.project', 'other.worktree');
-  const cold = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => { engine.close(); other.close(); cold.close(); });
+  const engine = open(t);
+  const other = open(t, undefined, 'other.worktree');
+  const cold = open(t);
   const path = 'defs.ts';
   const source = 'export function greet() {}\n';
   const use = 'use.ts';
   const caller = 'import { greet } from "./defs";\nexport function invoke() { greet(); }\n';
-  const edit = caller.replace('greet();', '    42 ;');
+  const edited = caller.replace('greet();', '    42 ;');
   const nextHead = 'b'.repeat(40);
   const initial = await engine.index([{ path, source }, { path: use, source: caller },
     { path: 'omit.ts', source: 'export function omit() {}' }], 'a'.repeat(40));
   const incumbent = await engine.facts(true);
-  const keep = { path, digest: digest(source) };
-  const changed = [{ path: use, source: edit }];
+  const keep = retain({ path, source });
+  const changed = [{ path: use, source: edited }];
   await assert.rejects(other.indexRetained(changed, [keep]), /do not match the active generation/);
-  await assert.rejects(engine.indexRetained(changed, [{ ...keep, digest: digest(edit) }]), /do not match the active generation/);
+  await assert.rejects(engine.indexRetained(changed, [{ ...keep, digest: digest(edited) }]), /do not match the active generation/);
   assert.deepEqual(await engine.facts(true), incumbent);
-  assert.throws(() => engine.indexRetained(changed, [{ path: use, digest: digest(caller) }]), /duplicate path/);
+  assert.throws(() => engine.indexRetained(changed, [retain({ path: use, source: caller })]), /duplicate path/);
   const cancelled = engine.indexRetained(changed, [keep]);
   assert.throws(() => engine.facts(), /in-flight/);
   assert.equal(engine.cancel(), true);
@@ -1433,9 +1363,8 @@ test('retained indexing matches a full rebuild and rejects an invalid or cancell
 });
 
 test('retained nested symbol spans follow Unicode whitespace edits', async t => {
-  const engine = new CodeEngine('fixture.unicode-nested', 'fixture.worktree');
-  const cold = new CodeEngine('fixture.unicode-nested', 'fixture.worktree');
-  t.after(() => { engine.close(); cold.close(); });
+  const engine = open(t);
+  const cold = open(t);
   const path = 'src/container.ts';
   const fixture = [
     'export class Container {',
@@ -1447,45 +1376,29 @@ test('retained nested symbol spans follow Unicode whitespace edits', async t => 
   ].join('\n');
   const stable = { path: 'src/stable.ts', source: 'export const kept = "ready";\n' };
   const versions = [' ', '\u00A0', '\u2003', '\u3000'].map(space => space + fixture);
-  const head = 'c'.repeat(40);
-  await engine.index([{ path, source: versions[0] }, stable], head);
-  const baseline = (await engine.facts(true)).symbols
-    .filter(row => row.path === path)
+  const spans = facts => facts.symbols.filter(row => row.path === path)
     .sort((left, right) => left.startByte - right.startByte)
-    .map(({ name, qualifiedName, startByte, endByte, startLine }) =>
-      ({ name, qualifiedName, startByte, endByte, startLine }));
+    .map(({ name, qualifiedName, startByte, endByte, startLine }) => ({ name, qualifiedName, startByte, endByte, startLine }));
+  let before = [{ path, source: versions[0] }, stable];
+  await engine.index(before);
+  const baseline = spans(await engine.facts(true));
   assert.deepEqual(baseline.map(row => [row.name, row.qualifiedName]), [
     ['Container', path + '::Container'],
     ['render', path + '::Container::render'],
   ]);
 
   for (const source of versions.slice(1)) {
-    await engine.indexRetained([{ path, source }],
-      [{ path: stable.path, digest: digest(stable.source) }], head);
-    await cold.index([{ path, source }, stable], head);
-    const retained = await engine.facts(true);
-    const fresh = await cold.facts(true);
-    assert.deepEqual(retained, fresh);
-
+    const after = [{ path, source }, stable];
     const shift = Buffer.byteLength(source) - Buffer.byteLength(versions[0]);
-    const expected = baseline.map(row => ({
-      ...row,
-      startByte: row.startByte + shift,
-      endByte: row.endByte + shift,
-    }));
-    const actual = retained.symbols
-      .filter(row => row.path === path)
-      .sort((left, right) => left.startByte - right.startByte)
-      .map(({ name, qualifiedName, startByte, endByte, startLine }) =>
-        ({ name, qualifiedName, startByte, endByte, startLine }));
-    assert.deepEqual(actual, expected);
+    assert.deepEqual(spans(await edit(engine, cold, before, after)),
+      baseline.map(row => ({ ...row, startByte: row.startByte + shift, endByte: row.endByte + shift })));
+    before = after;
   }
 });
 
 test('retained Java calls select imported overloads by argument count', async t => {
-  const engine = new CodeEngine('fixture.java', 'checkout');
-  const cold = new CodeEngine('fixture.java', 'checkout');
-  t.after(() => { engine.close(); cold.close(); });
+  const engine = open(t);
+  const cold = open(t);
   const helper = {
     path: 'app/Helper.java',
     source: [
@@ -1508,18 +1421,14 @@ test('retained Java calls select imported overloads by argument count', async t 
   await engine.index([helper, caller]);
   assert.deepEqual(targets(await engine.facts(true)), [[helper.path, 'greet', 3]]);
 
-  const edit = { ...caller, source: caller.source.replace('"Alice"', '"Alice", /* count */ 2') };
-  await engine.indexRetained([edit], [{ path: helper.path, digest: digest(helper.source) }]);
-  const after = await engine.facts(true);
+  const edited = { ...caller, source: caller.source.replace('"Alice"', '"Alice", /* count */ 2') };
+  const after = await edit(engine, cold, [helper, caller], [helper, edited]);
   assert.deepEqual(targets(after), [[helper.path, 'greet', 4]]);
-  await cold.index([helper, edit]);
-  assert.deepEqual(after, await cold.facts(true));
 });
 
 test('retained Kotlin member edits expose file calls from nested local functions', async t => {
-  const engine = new CodeEngine('fixture.kotlin', 'checkout');
-  const cold = new CodeEngine('fixture.kotlin', 'checkout');
-  t.after(() => { engine.close(); cold.close(); });
+  const engine = open(t);
+  const cold = open(t);
   const path = 'nested.kt';
   const source = [
     'fun target() {}',
@@ -1542,18 +1451,14 @@ test('retained Kotlin member edits expose file calls from nested local functions
   assert.ok(!before.unresolved.some(ref => ref.kind === 'calls' && ref.name === 'target'));
   assert.deepEqual((await engine.impact(path, 'free')).callers, [caller]);
 
-  const edit = { path, source: source.replace('val target', 'val masked') };
-  await engine.indexRetained([edit], []);
+  await edit(engine, cold, [{ path, source }], [{ path, source: source.replace('val target', 'val masked') }]);
   assert.deepEqual((await engine.impact(path, 'target')).callers, [caller]);
   assert.deepEqual((await engine.impact(path, 'free')).callers, [caller]);
-  await cold.index([edit]);
-  assert.deepEqual(await engine.facts(true), await cold.facts(true));
 });
 
 test('retained Zig edits keep method callers separate from file callers', async t => {
-  const engine = new CodeEngine('fixture.zig', 'checkout');
-  const cold = new CodeEngine('fixture.zig', 'checkout');
-  t.after(() => { engine.close(); cold.close(); });
+  const engine = open(t);
+  const cold = open(t);
   const path = 'mixed.zig';
   const source = [
     'fn pick() u32 { return 1; }',
@@ -1570,18 +1475,14 @@ test('retained Zig edits keep method callers separate from file callers', async 
   const method = { path, name: 'val', line: 5 };
   assert.deepEqual((await engine.impact(path, 'pick')).callers, [top, method]);
 
-  const edit = { path, source: source.replace('return pick();', 'return other();') };
-  await engine.indexRetained([edit], []);
+  await edit(engine, cold, [{ path, source }], [{ path, source: source.replace('return pick();', 'return other();') }]);
   assert.deepEqual((await engine.impact(path, 'pick')).callers, [top]);
   assert.deepEqual((await engine.impact(path, 'other')).callers, [method]);
-  await cold.index([edit]);
-  assert.deepEqual(await engine.facts(true), await cold.facts(true));
 });
 
 test('retained shader edits rebind callers and match a fresh index', async t => {
-  const engine = new CodeEngine('fixture.shaders', 'fixture.worktree');
-  const cold = new CodeEngine('fixture.shaders', 'fixture.worktree');
-  t.after(() => { engine.close(); cold.close(); });
+  const engine = open(t);
+  const cold = open(t);
   const stable = [
     { path: 'light.glsl', source: 'void light() {}\nvoid main() { light(); }\n' },
     { path: 'shade.hlsl', source: 'void shade() {}\nvoid main() { shade(); }\n' },
@@ -1591,10 +1492,8 @@ test('retained shader edits rebind callers and match a fresh index', async t => 
   const initial = await engine.index([...stable, { path, source }]);
   assert.deepEqual((await engine.impact(path, 'blur')).callers, [{ path, name: 'main', line: 3 }]);
 
-  const edit = { path, source: source.replace('{ blur(); }', '{\n  /* détail */ sharpen();\n}') };
-  const updated = await engine.indexRetained([edit], stable.map(file => ({
-    path: file.path, digest: digest(file.source),
-  })));
+  const edited = { path, source: source.replace('{ blur(); }', '{\n  /* détail */ sharpen();\n}') };
+  const updated = await engine.indexRetained([edited], stable.map(retain));
   assert.notEqual(updated.generation, initial.generation);
   const previous = await engine.impact(path, 'blur');
   assert.equal(previous.selection, 'symbol');
@@ -1608,16 +1507,14 @@ test('retained shader edits rebind callers and match a fresh index', async t => 
   const facts = await engine.facts(true);
   const target = facts.symbols.find(row => row.name === 'sharpen');
   const call = facts.relations.find(row => row.kind === 'calls' && row.target === target.id);
-  assert.equal(Buffer.from(edit.source).subarray(call.startByte, call.endByte).toString(), 'sharpen');
-  await cold.index([...stable, edit]);
+  assert.equal(covered(edited.source, call), 'sharpen');
+  await cold.index([...stable, edited]);
   assert.deepEqual(facts, await cold.facts(true));
 });
 
 test('retained edits rebind calls and import evidence to the current roster', async t => {
-  const retain = ({ path, source }) => ({ path, digest: digest(source) });
   const withoutGeneration = ({ generation, ...result }) => result;
-  const engine = new CodeEngine('fixture.incremental', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const firstHead = '1'.repeat(40);
   const nextHead = '2'.repeat(40);
   const definition = { path: 'defs.ts', source: 'export function greet() { return 1; }\n' };
@@ -1637,36 +1534,29 @@ test('retained edits rebind calls and import evidence to the current roster', as
 
   async function compare(supplied, retained, targetPath, importText, head) {
     const indexed = await engine.indexRetained(supplied, retained.map(retain), head);
-    const cold = new CodeEngine('fixture.incremental', 'fixture.worktree');
-    try {
-      const expected = await cold.index([...supplied, ...retained], head);
-      assert.deepEqual(withoutGeneration(indexed), withoutGeneration(expected));
-      assert.equal(indexed.headCommit, head);
-      const facts = await engine.facts(true);
-      assert.deepEqual(facts, await cold.facts(true));
-      const [binding] = facts.imports;
-      assert.equal(binding.moduleChecked, true);
-      assert.equal(binding.targetPath, targetPath);
-      const source = [...supplied, ...retained].find(file => file.path === caller.path).source;
-      assert.equal(
-        Buffer.from(source).subarray(binding.statementStart, binding.statementEnd).toString(),
-        importText,
-      );
-      if (targetPath) {
-        const symbol = facts.symbols.find(row => row.path === targetPath && row.name === 'greet');
-        assert.equal(binding.targetSymbol, symbol.id);
-        const actual = await engine.impact(targetPath, 'greet');
-        assert.equal(actual.generation, indexed.generation);
-        assert.deepEqual(actual.callers.map(row => row.name), ['invoke']);
-        assert.deepEqual(withoutGeneration(actual), withoutGeneration(await cold.impact(targetPath, 'greet')));
-      } else {
-        assert.equal(binding.targetSymbol, undefined);
-        assert.ok(facts.unresolved.some(row => row.name === 'greet' && row.kind === 'calls'));
-      }
-      return { facts, indexed };
-    } finally {
-      cold.close();
+    const cold = open(t);
+    const expected = await cold.index([...supplied, ...retained], head);
+    assert.deepEqual(withoutGeneration(indexed), withoutGeneration(expected));
+    assert.equal(indexed.headCommit, head);
+    const facts = await engine.facts(true);
+    assert.deepEqual(facts, await cold.facts(true));
+    const [binding] = facts.imports;
+    assert.equal(binding.moduleChecked, true);
+    assert.equal(binding.targetPath, targetPath);
+    const { source } = [...supplied, ...retained].find(file => file.path === caller.path);
+    assert.equal(importStatement(source, binding), importText);
+    if (targetPath) {
+      const symbol = facts.symbols.find(row => row.path === targetPath && row.name === 'greet');
+      assert.equal(binding.targetSymbol, symbol.id);
+      const actual = await engine.impact(targetPath, 'greet');
+      assert.equal(actual.generation, indexed.generation);
+      assert.deepEqual(actual.callers.map(row => row.name), ['invoke']);
+      assert.deepEqual(withoutGeneration(actual), withoutGeneration(await cold.impact(targetPath, 'greet')));
+    } else {
+      assert.equal(binding.targetSymbol, undefined);
+      assert.ok(facts.unresolved.some(row => row.name === 'greet' && row.kind === 'calls'));
     }
+    return { facts, indexed };
   }
 
   const sameSources = await compare([], [...stable, definition], definition.path, statement, nextHead);
@@ -1879,7 +1769,7 @@ test('rankBatch shares capacity across Node workers until settlement', async () 
       parentPort.ref();
       parentPort.postMessage('settled');
     });
-  `, { eval: true, workerData: { addon: resolve(addon), gate } });
+  `, { eval: true, workerData: { addon, gate } });
   try {
     assert.deepEqual(await once(worker, 'message'), ['admitted']);
     assert.throws(() => rankBatch('', [], [], 1), { code: 'QueueFull' });
@@ -1928,7 +1818,7 @@ test('rankBatch releases both admission slots after an unsettled worker terminat
       process.exitCode = 1;
     });
   `;
-  const result = execFileSync(process.execPath, ['-e', script, resolve(addon)], {
+  const result = execFileSync(process.execPath, ['-e', script, addon], {
     encoding: 'utf8',
     timeout: 10_000,
   });
@@ -1980,30 +1870,27 @@ test('partial paths have the same order across repository identities', async t =
     path, source: 'fn broken(v: V) { v.(ok()); } fn ok() {}',
   }));
   for (const project of ['standalone', 'companion']) {
-    const engine = new CodeEngine(project, 'workspace');
-    t.after(() => engine.close());
+    const engine = open(t, project);
     const indexed = await engine.index(files);
     assert.deepEqual(indexed.partialPaths, ['a.rs', 'b.rs', 'd.rs', 'z.rs']);
   }
 });
 
 test('partial extraction paths survive reuse and clear after a repair', async t => {
-  const engine = new CodeEngine('partial-paths', 'workspace');
-  t.after(() => engine.close());
+  const engine = open(t);
   const broken = { path: 'broken.rs', source: 'fn broken(v: V) { v.(ok()); } fn ok() {}', pathRank: 0 };
   const healthy = { path: 'healthy.rs', source: 'fn healthy() {}', pathRank: 1 };
   const indexed = await engine.index([broken, healthy]);
   assert.deepEqual(indexed.partialPaths, [broken.path]);
   const retained = await engine.indexRetained([{ ...healthy, source: 'fn other() {}' }],
-    [{ path: broken.path, digest: digest(broken.source), pathRank: 0 }]);
+    [{ ...retain(broken), pathRank: 0 }]);
   assert.deepEqual(retained.partialPaths, [broken.path]);
   const repaired = await engine.index([{ ...broken, source: 'fn repaired() {}' }, healthy]);
   assert.deepEqual(repaired.partialPaths, []);
 });
 
 test('a file that did not parse lists only the uses that the answer does not show', async t => {
-  const engine = new CodeEngine('fixture.partial-account', 'workspace');
-  t.after(() => engine.close());
+  const engine = open(t);
   const files = [
     { path: 'a.ts', source: [
       'export function other(x: number) { return x; }',
@@ -2028,26 +1915,24 @@ test('a file that did not parse lists only the uses that the answer does not sho
     ].join('\n') },
   ];
   assert.deepEqual((await engine.index(files)).partialPaths, ['b.ts', 'c.ts', 'e.ts']);
-  const open = async (operation, depth, name) => {
+  const unexplained = async (operation, depth, name) => {
     const { places } = await engine.account(operation, depth, files, tmpdir(), [], 'a.ts', name);
     assert.ok(places.every(({ form }) => form === 'in code that did not parse'));
     return places.map(({ path, line, name }) => `${path}:${line} ${name}`);
   };
   // The member and the string stay beside the call. The import of c.ts leads elsewhere.
   const listed = ['b.ts:2 used', 'b.ts:2 used', 'b.ts:4 used', 'b.ts:4 used', 'c.ts:1 used', 'c.ts:2 used'];
-  assert.deepEqual(await open('references', 1, 'used'), [...listed, 'e.ts:1 used', 'e.ts:2 used']);
+  assert.deepEqual(await unexplained('references', 1, 'used'), [...listed, 'e.ts:1 used', 'e.ts:2 used']);
   // A function that is handed on is no call.
-  assert.deepEqual(await open('callers', 1, 'used'),
+  assert.deepEqual(await unexplained('callers', 1, 'used'),
     [...listed.toSpliced(2, 0, 'b.ts:3 used'), 'e.ts:1 used', 'e.ts:2 used']);
   // Here `used` calls `other`, which the answer shows. The renamed import stays.
-  assert.deepEqual((await open('callers', 2, 'other')).filter(place => /^e.*(other|used)$/.test(place)),
+  assert.deepEqual((await unexplained('callers', 2, 'other')).filter(place => /^e.*(other|used)$/.test(place)),
     ['e.ts:1 other', 'e.ts:1 used']);
 });
 
 // The full engine includes Lua, which the core code-index test profile deliberately omits.
 test('Lua local functions publish calls on their enclosing function without binding shadows', async t => {
-  const engine = new CodeEngine('fixture.lua', 'fixture.local');
-  t.after(() => engine.close());
   const source = [
     'function work() end',
     'function start() end',
@@ -2063,17 +1948,12 @@ test('Lua local functions publish calls on their enclosing function without bind
     'end',
     '',
   ].join('\n');
-  await engine.index([{ path: 'run.lua', source }]);
-  const facts = await engine.facts(true);
-  const names = new Map(facts.symbols.map(symbol => [symbol.id, symbol.name]));
-  const calls = facts.relations.filter(edge => edge.kind === 'calls')
-    .map(edge => [names.get(edge.source), names.get(edge.target), source.slice(edge.startByte, edge.endByte)]);
+  const calls = (await publish(t, { 'run.lua': source })).edges('calls')
+    .map(row => [row.from.name, row.to.name, covered(source, row)]);
   assert.deepEqual(calls.sort(), [['run', 'start', 'start'], ['run', 'work', 'work']]);
 });
 
 test('Python direct instance calls bind within a class and abstain after self is reassigned', async t => {
-  const engine = new CodeEngine('fixture.python', 'fixture.receiver');
-  t.after(() => engine.close());
   const source = [
     'class Reader:',
     '    def start(self):',
@@ -2087,32 +1967,25 @@ test('Python direct instance calls bind within a class and abstain after self is
     '    def _peek(self): pass',
     '',
   ].join('\n');
-  await engine.index([{ path: 'reader.py', source }]);
-  const facts = await engine.facts(true);
-  const names = new Map(facts.symbols.map(symbol => [symbol.id, symbol.qualifiedName]));
-  const calls = facts.relations.filter(edge => edge.kind === 'calls')
-    .map(edge => [names.get(edge.source), names.get(edge.target)]);
+  const calls = (await publish(t, { 'reader.py': source })).edges('calls')
+    .map(row => [row.from.qualifiedName, row.to.qualifiedName]);
   assert.deepEqual(calls.filter(([, name]) => name.endsWith('::_peek') || name.endsWith('::_rebound')),
     [['reader.py::Reader::start', 'reader.py::Reader::_peek']]);
 });
 
 test('parallel name accounting keeps withheld files in request order', async t => {
-  const engine = new CodeEngine('fixture.account', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/lib.rs';
   const sources = [{ path, source: 'pub fn target() {}' }];
   await engine.index(sources);
   const others = Array.from({ length: 130 }, (_, i) => 'src/other' + i + '.rs');
-  const hosted = others.filter((_, i) => i % 2 === 0).map(path => ({
-    path, bytes: Buffer.from('fn unrelated() {}'), size: 17, missing: false,
-  }));
+  const hosted = others.filter((_, i) => i % 2 === 0).map(path => supplied(path, 'fn unrelated() {}'));
   const account = await engine.account('callers', 1, sources, 'unused', others, path, 'target', undefined, hosted);
   assert.deepEqual(account.unreadable, others.filter((_, i) => i % 2 === 1));
 });
 
 test('a file that ends inside a comment does not refuse the files beside it', async t => {
-  const engine = new CodeEngine('fixture.unterminated', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   // The parser inserts the end of the file after `p`, a token whose name is a NUL byte.
   const indexed = await engine.index([
     { path: 'damaged.go', source: 'p /*\n\tB' },
@@ -2123,8 +1996,7 @@ test('a file that ends inside a comment does not refuse the files beside it', as
 });
 
 test('an unfinished import does not refuse the files beside it', async t => {
-  const engine = new CodeEngine('fixture.unfinished-imports', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const files = [
     ['side.ts', "import '';"],
     ['default.ts', "import x from '';"],
@@ -2141,8 +2013,7 @@ test('an unfinished import does not refuse the files beside it', async t => {
 });
 
 test('accounting clears declaration homes between files with identical default exports', async t => {
-  const engine = new CodeEngine('fixture.homes', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const sources = ['a.ts', 'b.ts'].map(path => ({ path, source: 'export default function target() {}' }));
   await engine.index(sources);
   for (const { path } of sources) {
@@ -2152,8 +2023,7 @@ test('accounting clears declaration homes between files with identical default e
 });
 
 test('accounting isolates equal import and call spans across files', async t => {
-  const engine = new CodeEngine('fixture.bindings', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const sources = [
     { path: 'a.ts', source: 'export function target() {}' },
     { path: 'bound.ts', source: "import { target } from './a';\nfunction use() { target(); }" },
@@ -2165,8 +2035,7 @@ test('accounting isolates equal import and call spans across files', async t => 
 });
 
 test('accounting follows transitive overrides and forgets removed base links', async t => {
-  const engine = new CodeEngine('fixture.account', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/lib.ts';
   const read = async base => {
     const source = [
@@ -2186,15 +2055,14 @@ test('accounting follows transitive overrides and forgets removed base links', a
 });
 
 test('reach includes the frontier while accounting only follows names inside it', async t => {
-  const engine = new CodeEngine('fixture.reach', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/lib.rs';
   const sources = [{ path, source: 'pub fn target() {}\npub fn caller() { target(); }' }];
   await engine.index(sources);
   const rows = await engine.reached('callers', 1, 1, path, 'target');
   assert.deepEqual(rows.map(row => [row.name, row.hop]), [['target', 0], ['caller', 1]]);
   const text = 'caller\r\n' + 'target\r\n'.repeat(25);
-  const hosted = [{ path: 'notes.txt', bytes: Buffer.from(text), size: text.length, missing: false }];
+  const hosted = [supplied('notes.txt', text)];
   const account = depth => engine.account('callers', depth, sources, 'unused', ['notes.txt'],
     path, 'target', undefined, hosted);
   const shallow = await account(1);
@@ -2207,13 +2075,12 @@ test('reach includes the frontier while accounting only follows names inside it'
 });
 
 test('accounting withholds observations when matching declarations alone exceed the visit limit', async t => {
-  const engine = new CodeEngine('fixture.account.seeds', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'lib.rs';
   const source = Array.from({ length: 2001 }, (_, i) => `pub fn item${i}() {}`).join('\n');
   const sources = [{ path, source }];
   await engine.index(sources);
-  const hosted = [{ path: 'notes.txt', bytes: Buffer.from('item0'), size: 5, missing: false }];
+  const hosted = [supplied('notes.txt', 'item0')];
   const read = end => engine.account('affected', 1, sources, 'unused', ['notes.txt'], path, undefined,
     { ranges: [{ start: 1, end }] }, hosted);
   const complete = await read(2000);
@@ -2223,27 +2090,25 @@ test('accounting withholds observations when matching declarations alone exceed 
 });
 
 test('accounting withholds partial observations when the caller walk is truncated', async t => {
-  const engine = new CodeEngine('fixture.account.capacity', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'lib.rs';
   const callers = Array.from({ length: 2000 }, (_, i) => 'pub fn f' + i + '() { target(); }');
   const sources = [{ path, source: ['pub fn target() {}', ...callers].join('\n') }];
   await engine.index(sources);
-  const hosted = [{ path: 'notes.txt', bytes: Buffer.from('target'), size: 6, missing: false }];
+  const hosted = [supplied('notes.txt', 'target')];
   const read = name => engine.account('callers', 2, sources, 'unused', ['notes.txt'], path, name, undefined, hosted);
   assert.deepEqual(await read('target'), { truncated: true, places: [], morePlaces: 0, unreadable: [] });
   assert.equal((await read('f0')).truncated, false);
 });
 
 test('later accounting batches can displace earlier names without losing omissions', async t => {
-  const engine = new CodeEngine('fixture.batches', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/lib.rs';
   const sources = [{ path, source: 'pub fn zebra() {}\npub fn alpha() { zebra(); }' }];
   await engine.index(sources);
   // Names arrive alphabetically, but every zebra precedes every alpha.
   const text = 'zebra\r\n'.repeat(18) + 'alpha\r\n'.repeat(300);
-  const hosted = [{ path: 'notes.txt', bytes: Buffer.from(text), size: text.length, missing: false }];
+  const hosted = [supplied('notes.txt', text)];
   const result = await engine.account('callers', 2, sources, 'unused', ['notes.txt'],
     path, 'zebra', undefined, hosted);
   assert.deepEqual(result.places.map(row => row.name), [...Array(18).fill('zebra'), 'alpha', 'alpha']);
@@ -2253,13 +2118,10 @@ test('later accounting batches can displace earlier names without losing omissio
 
 // The places that syntax leaves open in one file beside the index, for names that `home` declares.
 async function openPlaces(t, home, path, source, { operation = 'references', name, filter } = {}) {
-  const engine = new CodeEngine('fixture.name-sites', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   await engine.index([home]);
-  const bytes = Buffer.from(source);
-  const hosted = [{ path, bytes, size: bytes.length, missing: false }];
   const { places, truncated, morePlaces, unreadable } = await engine.account(operation, 1, [], 'unused', [path],
-    home.path, name, filter, hosted);
+    home.path, name, filter, [supplied(path, source)]);
   assert.deepEqual({ truncated, morePlaces, unreadable }, { truncated: false, morePlaces: 0, unreadable: [] });
   assert.ok(places.every(place => place.path === path));
   return places;
@@ -2353,15 +2215,12 @@ test('markup, data and unknown languages are read by their words alone', async t
 });
 
 test('accounting reads the checkout itself when no host did', async t => {
-  const engine = new CodeEngine('fixture.disk', 'checkout');
+  const engine = open(t);
   const root = mkdtempSync(join(tmpdir(), 'tracedecay-account-'));
-  t.after(() => {
-    engine.close();
-    rmSync(root, { recursive: true, force: true });
-  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   await engine.index([homeTs]);
   const wide = text => Buffer.from('\ufeff' + text, 'utf16le');
-  const files = {
+  const texts = {
     'deep/a b.txt': 'one\nit\n',
     'little.txt': wide('é\nit\n'),
     'big.txt': wide('é\nit\n').swap16(),
@@ -2375,7 +2234,7 @@ test('accounting reads the checkout itself when no host did', async t => {
   };
   mkdirSync(join(root, 'deep'));
   mkdirSync(join(root, 'folder'));
-  for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+  for (const [path, text] of Object.entries(texts)) writeFileSync(join(root, path), text);
   const withheld = ['folder'];
   if (process.platform !== 'win32') {
     symlinkSync('code.ts', join(root, 'link.ts'));
@@ -2388,8 +2247,8 @@ test('accounting reads the checkout itself when no host did', async t => {
     // Nobody writes to it, so waiting for it would never end.
     execFileSync('mkfifo', [join(root, 'pipe')]);
   }
-  const others = [...Object.keys(files), 'gone.ts', 'gone/deeper.ts', 'pipe', join(root, 'code.ts'), ...withheld];
-  const read = (sources, supplied) => engine.account('references', 1, sources, root, others, 'home.ts', 'it', undefined, supplied);
+  const others = [...Object.keys(texts), 'gone.ts', 'gone/deeper.ts', 'pipe', join(root, 'code.ts'), ...withheld];
+  const read = (sources, hosted) => engine.account('references', 1, sources, root, others, 'home.ts', 'it', undefined, hosted);
   const account = await read([]);
   assert.deepEqual(account.unreadable, withheld);
   assert.deepEqual(account.places.map(({ path, line, form }) => [path, line, form]), [
@@ -2401,20 +2260,16 @@ test('accounting reads the checkout itself when no host did', async t => {
   const edited = await read([{ path: 'code.ts', source: '\n\nit();\n\0' }]);
   assert.deepEqual(edited.places.filter(({ path }) => path === 'code.ts').map(({ line }) => line), [3, 3]);
   // A host that read the checkout answers for all of it.
-  const hosted = await read([], [
-    { path: 'code.ts', bytes: Buffer.from('it();\n'), size: 6, missing: false },
-    { path: 'code.ts', bytes: Buffer.from('\nit();\n'), size: 7, missing: false },
-  ]);
+  const hosted = await read([], [supplied('code.ts', 'it();\n'), supplied('code.ts', '\nit();\n')]);
   assert.deepEqual(hosted.places.map(({ path, line }) => [path, line]), [['code.ts', 2]]);
   assert.deepEqual(hosted.unreadable, others.filter(path => path !== 'code.ts'));
 });
 
 test('cancelling an account withholds every place and leaves the engine usable', async t => {
-  const engine = new CodeEngine('fixture.account.cancel', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   await engine.index([homeTs]);
-  const bytes = Buffer.from('it();\n'.repeat(170_000));
-  const hosted = Array.from({ length: 96 }, (_, i) => ({ path: `f${i}.ts`, bytes, size: bytes.length, missing: false }));
+  const long = supplied('f.ts', 'it();\n'.repeat(170_000));
+  const hosted = Array.from({ length: 96 }, (_, i) => ({ ...long, path: `f${i}.ts` }));
   const read = files => engine.account('references', 1, [], 'unused', files.map(({ path }) => path), 'home.ts', 'it', undefined, files);
   for (const wait of [0, 30]) {
     const running = read(hosted);
@@ -2422,13 +2277,12 @@ test('cancelling an account withholds every place and leaves the engine usable',
     assert.equal(engine.cancel(), true);
     await assert.rejects(running, { code: 'Cancelled', message: 'code engine job was cancelled' });
   }
-  const { places, morePlaces } = await read([{ path: 'a.ts', bytes: Buffer.from('it();\n'), size: 6, missing: false }]);
+  const { places, morePlaces } = await read([supplied('a.ts', 'it();\n')]);
   assert.deepEqual([places.length, morePlaces], [1, 0]);
 });
 
 test('a read cancelled at any moment settles as cancelled and any other answers in full', async t => {
-  const engine = new CodeEngine('fixture.read.cancel', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const files = Array.from({ length: 64 }, (_, i) => ({
     path: `f${i}.ts`,
     source: Array.from({ length: 40 }, (_, k) => `export function f${i}_${k}() { return f${i}_${(k + 1) % 40}(); }`).join('\n'),
@@ -2461,8 +2315,7 @@ test('a read cancelled at any moment settles as cancelled and any other answers 
 });
 
 test('accounting distinguishes type references from calls without hiding unresolved values', async t => {
-  const engine = new CodeEngine('fixture.judge', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   const path = 'src/main.ts';
   const sources = [{ path, source: 'export function target() {}\nconst ref = target;\ntarget();' }];
   await engine.index(sources);
@@ -2474,7 +2327,7 @@ test('accounting distinguishes type references from calls without hiding unresol
     'const value = "target";',
     'obj.target();',
   ].join('\n');
-  const hosted = [{ path: 'other.ts', bytes: Buffer.from(text), size: text.length, missing: false }];
+  const hosted = [supplied('other.ts', text)];
   for (const op of ['callers', 'references', 'impact']) {
     const answer = await engine.account(op, 1, sources, 'unused', ['other.ts'], path, 'target', undefined, hosted);
     assert.deepEqual(answer.places.map(row => [row.path, row.line, row.form]), [
@@ -2489,8 +2342,7 @@ test('accounting distinguishes type references from calls without hiding unresol
 });
 
 test('import projection preserves the final binding after a full batch', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const names = Array.from({ length: 1024 }, (_, i) => 'other as alias' + i);
   const source = "import {" + names.join(', ') + ", target} from './a';";
   await engine.index([
@@ -2506,8 +2358,7 @@ test('import projection preserves the final binding after a full batch', async t
 });
 
 test('impact follows module imports after bindings and excludes function-local uses', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   await engine.index([
     { path: 'a.ts', source: 'export function target() {}' },
     { path: 'b.ts', source: "import {target} from './a'; export function run(){target()}" },
@@ -2523,8 +2374,7 @@ test('impact follows module imports after bindings and excludes function-local u
 });
 
 test('references show the file only when there is no enclosing declaration', async t => {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   await engine.index([{ path: 'a.ts', source: 'export class Container { method() {} }' }]);
   for (const depth of [1, 3]) {
     const references = name => engine.selectProjectCodeV1('references', 50, depth, 'a.ts', name);

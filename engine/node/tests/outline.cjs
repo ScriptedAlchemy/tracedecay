@@ -1,25 +1,12 @@
 const assert = require('node:assert/strict');
-const { resolve } = require('node:path');
 const { test } = require('node:test');
-
-const addon = process.env.TRACEDECAY_ENGINE_ADDON;
-assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
-const { CodeEngine } = require(resolve(addon));
+const { files, open } = require('./support/graph.cjs');
 
 test('outline marks Rust test declarations and test-file declarations', async t => {
-  const engine = new CodeEngine('fixture.outline', 'fixture.worktree');
-  t.after(() => engine.close());
-
-  const outline = await engine.outline([
-    {
-      path: 'src/lib.rs',
-      source: '#[test]\nfn check() {}\n\nfn normal() {}\n',
-    },
-    {
-      path: 'tests/helper.rs',
-      source: 'fn helper() {}\n',
-    },
-  ]);
+  const outline = await open(t).outline(files({
+    'src/lib.rs': '#[test]\nfn check() {}\n\nfn normal() {}\n',
+    'tests/helper.rs': 'fn helper() {}\n',
+  }));
 
   const symbol = (path, name) => {
     const found = outline.symbols.find(row => row.path === path && row.name === name);

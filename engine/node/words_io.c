@@ -5,13 +5,12 @@
 #endif
 #include "words.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <time.h>
 #ifdef _WIN32
-#include <fcntl.h>
 #include <io.h>
 #else
-#include <fcntl.h>
 #include <spawn.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -54,7 +53,6 @@ uint64_t words_now(void) {
   QueryPerformanceFrequency(&hz);
   return nanos(ticks.QuadPart / hz.QuadPart, (ticks.QuadPart % hz.QuadPart) * 1000000000 / hz.QuadPart);
 }
-uint64_t words_parallelism(void) { return GetActiveProcessorCount(ALL_PROCESSOR_GROUPS); }
 // Windows counts 100 ns ticks from 1601. Compare Git and NTFS times
 // using the same Unix epoch as the filesystem metadata.
 static const int64_t unix_epoch_ticks = INT64_C(116444736000000000);
@@ -149,7 +147,7 @@ static bool start(Batch *b, Inputs *in) {
   SIZE_T attr_bytes = 0;
   bool ready = false;
   PROCESS_INFORMATION pi = {0};
-  wchar_t *cmd = command(g->args), *cwd = wide(in->root.ptr);
+  wchar_t *cmd = command(g->args), *cwd = wide(CHARS(in->root));
   size_t n = 2;
   for (size_t i = 0; g->env[i]; i++)
     n += strlen(g->env[i]) + 1;
@@ -209,14 +207,6 @@ static uint64_t clock_ns(clockid_t id) {
   return nanos(t.tv_sec, t.tv_nsec);
 }
 uint64_t words_now(void) { return clock_ns(CLOCK_MONOTONIC); }
-uint64_t words_parallelism(void) {
-#ifdef __linux__
-  cpu_set_t allowed;
-  if (!sched_getaffinity(0, sizeof allowed, &allowed)) return CPU_COUNT(&allowed);
-#endif
-  long n = sysconf(_SC_NPROCESSORS_ONLN);
-  return n > 0 ? (uint64_t)n : 0;
-}
 static Stat metadata(const char *path) {
   struct stat s;
   if (lstat(path, &s)) return (Stat){0};
@@ -263,15 +253,15 @@ static bool start(Batch *b, Inputs *in) {
   if (!posix_spawn_file_actions_init(&actions)) {
     pid_t pid;
 #if defined(__APPLE__) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ >= 260000
-    int chdir_error = posix_spawn_file_actions_addchdir(&actions, in->root.ptr);
+    int chdir_error = posix_spawn_file_actions_addchdir(&actions, CHARS(in->root));
 #else
-    int chdir_error = posix_spawn_file_actions_addchdir_np(&actions, in->root.ptr);
+    int chdir_error = posix_spawn_file_actions_addchdir_np(&actions, CHARS(in->root));
 #endif
     if (!chdir_error &&
         !posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO) &&
         !posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO) &&
         !posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) &&
-        !posix_spawnp(&pid, in->git.program.ptr, &actions, NULL, in->git.args, in->git.env)) {
+        !posix_spawnp(&pid, in->git.args[0], &actions, NULL, in->git.args, in->git.env)) {
       b->child = pid;
       b->input = fdopen(input[1], "w");
       b->output = fdopen(output[0], "r");
@@ -311,7 +301,7 @@ static bool blob_read(Refresh *r, Batch *b, const engine_WordSource *plan, const
 #else
   (void)file;
 #endif
-  const char *blob = r->inputs.git.entries.ptr + plan->blob;
+  const char *blob = CHARS(r->inputs.git.entries) + plan->blob;
   size_t len = plan->length;
   if (!b->child && !start(b, &r->inputs)) goto broken;
   char header[160];
@@ -327,6 +317,7 @@ static bool blob_read(Refresh *r, Batch *b, const engine_WordSource *plan, const
     free(bytes);
     goto broken;
   }
+  // A checkout with carriage returns is longer than its blob.
   if (s.size != size) {
     char *crlf = malloc(s.size);
     bool same = crlf && td_checkout_bytes((uint8_t *)bytes, size, (uint8_t *)crlf, s.size);
@@ -337,7 +328,7 @@ static bool blob_read(Refresh *r, Batch *b, const engine_WordSource *plan, const
     }
     bytes = crlf;
   }
-  *out = (Text){bytes, s.size};
+  *out = (Text){(uint64_t)bytes, s.size};
   atomic_fetch_add(&r->from_git, 1);
   return true;
 broken:
@@ -345,33 +336,16 @@ broken:
   return false;
 }
 
-static engine_ReportText borrow(Text text) { return (engine_ReportText){(uint64_t)text.ptr, text.len}; }
+#define PATHS(list) (list).items, (list).count
 
 bool words_prepare(Refresh *r) {
   Inputs *in = &r->inputs;
-  Reader *reader = r->reader = calloc(1, sizeof *reader);
-  if (!reader) return false;
-  size_t n = in->paths.count, edits = in->buffers.count, supplied = in->hosted.count;
-  size_t converted = in->supplied ? 0 : in->git.converted.count;
-  r->keys = calloc(n, sizeof(uint64_t));
-  reader->plans = calloc(n, sizeof *reader->plans);
-  if (n && (!r->keys || !reader->plans)) return false;
-  engine_ReportText *paths = calloc(n + edits + supplied + converted + 1, sizeof *paths);
-  if (!paths) return false;
-  engine_ReportText *buffers = paths + n, *hosted = buffers + edits, *filters = hosted + supplied;
-  for (size_t i = 0; i < n; i++)
-    paths[i] = borrow(in->paths.items[i]);
-  for (size_t i = 0; i < edits; i++)
-    buffers[i] = borrow(in->buffers.items[i].path);
-  for (size_t i = 0; i < supplied; i++)
-    hosted[i] = borrow(in->hosted.items[i].path);
-  for (size_t i = 0; i < converted; i++)
-    filters[i] = borrow(in->git.converted.items[i]);
-  Text entries =
-      in->git.program.len && in->git.program.len == strlen(in->git.program.ptr) ? in->git.entries : (Text){0};
-  td_word_sources(paths, n, buffers, edits, hosted, supplied, in->supplied, filters, converted, BYTES(entries),
-                  (uint64_t)r->index, r->keys, n, reader->plans, n);
-  free(paths);
+  size_t n = in->paths.count;
+  Reader *reader = r->reader = td_keep(&r->call, 1, sizeof *reader);
+  r->keys = td_keep(&r->call, n, sizeof *r->keys);
+  if (!reader || !r->keys || !(reader->plans = td_keep(&r->call, n, sizeof *reader->plans))) return false;
+  td_word_sources(PATHS(in->paths), PATHS(in->buffers.paths), PATHS(in->hosted.paths), in->supplied,
+                  PATHS(in->git.converted), BYTES(in->git.entries), (uint64_t)r->index, r->keys, n, reader->plans, n);
   if (!words_checked(r)) return false;
   if (in->supplied) return true;
 #ifdef _WIN32
@@ -384,13 +358,8 @@ bool words_prepare(Refresh *r) {
   return true;
 }
 void words_finish(Refresh *r) {
-  if (r->reader) {
-    for (size_t i = 0; i < 8; i++)
-      stop(&r->reader->batches[i]);
-    free(r->reader->plans);
-    free(r->reader);
-  }
-  free(r->keys);
+  for (size_t i = 0; r->reader && i < 8; i++)
+    stop(&r->reader->batches[i]);
 }
 
 static bool disk_read(const char *path, Stat s, Text *out) {
@@ -414,33 +383,28 @@ static bool disk_read(const char *path, Stat s, Text *out) {
   bool ok = bytes && n <= LIMIT && !ferror(f);
   fclose(f);
   if (ok)
-    *out = (Text){bytes, n};
+    *out = (Text){(uint64_t)bytes, n};
   else
     free(bytes);
   return ok;
 }
 
 static char *join(Text root, Text path) {
-  if (strlen(root.ptr) != root.len || strlen(path.ptr) != path.len) return NULL;
-  bool absolute = path.ptr[0] == '/';
+  const char *folder = CHARS(root), *name = CHARS(path);
+  if (strlen(folder) != root.length || strlen(name) != path.length) return NULL;
+  bool absolute = name[0] == '/';
 #ifdef _WIN32
-  absolute = absolute || path.ptr[0] == '\\' || (path.len > 1 && path.ptr[1] == ':');
+  absolute = absolute || name[0] == '\\' || (path.length > 1 && name[1] == ':');
 #endif
-  char *file = malloc(root.len + path.len + 2);
-  if (!file) return NULL;
-  size_t at = 0;
-  if (!absolute && root.len) {
-    memcpy(file, root.ptr, root.len);
-    at = root.len;
-    file[at++] = '/';
-  }
-  memcpy(file + at, path.ptr, path.len + 1);
+  size_t size = root.length + path.length + 2;
+  char *file = malloc(size);
+  if (file) snprintf(file, size, "%s%s%s", absolute ? "" : folder, absolute || !root.length ? "" : "/", name);
   return file;
 }
 
 uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
   Refresh *r = (Refresh *)ctx;
-  if (r->error || r->trap || lane >= 8 || i >= r->inputs.paths.count) return 0;
+  if (r->error || r->trap) return 0;
   Inputs *in = &r->inputs;
   Text path = in->paths.items[i], content = {0}, version = {0};
   engine_WordSource *plan = &r->reader->plans[i];
@@ -449,15 +413,15 @@ uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
   bool readable = true, owned = false;
   if (plan->editor) {
     content = in->buffers.items[plan->editor - 1].content;
-    row.size = content.len;
+    row.size = content.length;
   } else if (in->supplied) {
     Source *s = plan->hosted ? &in->hosted.items[plan->hosted - 1] : NULL;
-    readable = s && (s->content.ptr || s->missing);
+    readable = s && (s->content.address || s->missing);
     if (s) {
       content = s->content;
       version = s->version;
       row.size = s->size;
-      if (version.ptr) {
+      if (version.address) {
         bool known = td_checkout_known(checkout, row.key, BYTES(version));
         if (!words_checked(r)) return 0;
         if (known) return 1;
@@ -471,27 +435,20 @@ uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
       return 0;
     }
     Stat s = metadata(file);
-    uint32_t action =
-        td_word_disk(checkout, (uint64_t)r->index, plan, &s, r->reader->now, in->git.before, &row);
-    if (!words_checked(r) || action < 1 || action > 5) {
-      free(file);
-      return 0;
-    }
-    if (action == 1) {
-      free(file);
-      return 1;
-    }
-    if (action == 3) readable = false;
-    if (action >= 4) {
+    uint32_t action = td_word_disk(checkout, (uint64_t)r->index, plan, &s, r->reader->now, in->git.before, &row);
+    bool planned = words_checked(r);
+    if (planned && action >= 4) {
       readable = (action == 5 && blob_read(r, &r->reader->batches[lane], plan, file, s, &content)) ||
                  disk_read(file, s, &content);
       owned = true;
     }
     free(file);
+    if (!planned || action == 1) return planned;
+    if (action == 3) readable = false;
   }
   uint32_t status =
       td_word_read(buffers, &row, BYTES(version), readable, BYTES(path), BYTES(content), !plan->editor);
-  if (owned) free(content.ptr);
+  if (owned) free(CHARS(content));
   if (!words_checked(r)) return 0;
   if (status != 1) r->error = status == 2 ? "cannot grow word vocabulary" : "cannot keep the words of a file";
   return status == 1;

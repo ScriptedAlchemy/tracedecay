@@ -1,23 +1,16 @@
 const assert = require('node:assert/strict');
-const { resolve } = require('node:path');
 const { test } = require('node:test');
-
-const addon = process.env.TRACEDECAY_ENGINE_ADDON;
-assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
-const { CodeEngine } = require(resolve(addon));
+const { Graph, covered, open } = require('./support/graph.cjs');
 
 // Index one file alone and read back what the engine keeps of it.
 async function read(t, path, source) {
-  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
-  t.after(() => engine.close());
+  const engine = open(t);
   const { coverage } = await engine.index([{ path, source }]);
-  const { symbols, relations, unresolved } = await engine.facts();
-  const bytes = Buffer.from(source);
-  const text = row => bytes.subarray(row.startByte, row.endByte).toString();
+  const graph = new Graph(await engine.facts());
+  const { symbols, relations, unresolved } = graph.facts;
+  const text = row => covered(source, row);
   symbols.sort((a, b) => a.startByte - b.startByte || b.endByte - a.endByte);
-  const called = id => symbols.find(row => row.id === id)?.qualifiedName ?? '<missing>';
-  const related = kind => relations.filter(row => row.kind === kind)
-    .map(row => [called(row.source), called(row.target)]).sort();
+  const related = kind => graph.edges(kind).map(row => [row.from.qualifiedName, row.to.qualifiedName]).sort();
   return { coverage, symbols, relations, unresolved, text, related, shown: symbols.map(row => [row.name, text(row)]) };
 }
 

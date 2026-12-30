@@ -2,22 +2,16 @@
 // a getter can observe the order in which properties are read.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
-const { resolve } = require('node:path');
 const { test } = require('node:test');
+const { addon, native, open, retain } = require('./support/graph.cjs');
 
-const addon = process.env.TRACEDECAY_ENGINE_ADDON;
-assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
-const native = require(resolve(addon));
 const { CodeEngine } = native;
 
 const file = { path: 'a.rs', source: 'pub fn a() { b(); }\nfn b() {}\n' };
-const digest = 'sha256:' + createHash('sha256').update(file.source).digest('hex');
 const hosted = { path: 'x.txt', bytes: Buffer.from('b here'), version: 'v', size: 6, missing: false };
 
 async function indexed(t) {
-  const engine = new CodeEngine('fixture.arguments', 'checkout');
-  t.after(() => engine.close());
+  const engine = open(t);
   await engine.index([file]);
   return engine;
 }
@@ -222,7 +216,7 @@ test('properties are read once, in order, and never after a refusal', async t =>
     [trace => engine.index([trace('f', file), trace('g', { path: '../b' })]), 'f.path f.source f.pathRank g.path'],
     [trace => engine.index([file, trace('f', file)]), 'f.path'],
     [trace => engine.index([trace('f', big)]), 'f.path f.source f.pathRank'],
-    [trace => engine.indexRetained([], [trace('r', { path: 'a.rs', digest, pathRank: 1 })]), 'r.path r.digest r.pathRank'],
+    [trace => engine.indexRetained([], [trace('r', { ...retain(file), pathRank: 1 })]), 'r.path r.digest r.pathRank'],
     [trace => engine.indexRetained([], [trace('r', { path: 'a.rs', digest: 'x' })]), 'r.path r.digest'],
     [trace => engine.reached('callers', 1, 1, 'a.rs', 'b', filter(trace)), filtered],
     [trace => engine.reached('path', 1, 1, 'a.rs', 'a', trace('filter', { to: trace('to', { name: 'b' }) })),
@@ -327,7 +321,7 @@ test('results list optional properties last and leave absent ones out', async t 
 
 test('a process or its only worker can end while a job is pending', () => {
   const script = body => `
-    const { CodeEngine } = require(${JSON.stringify(resolve(addon))});
+    const { CodeEngine } = require(${JSON.stringify(addon)});
     const files = Array.from({ length: 64 }, (_, i) => ({ path: i + '.rs', source: 'pub fn f() { g(); }\\n'.repeat(400) }));
     ${body}`;
   const run = code => execFileSync(process.execPath, ['--expose-gc', '-e', code], { encoding: 'utf8', timeout: 30000 }).trim();
