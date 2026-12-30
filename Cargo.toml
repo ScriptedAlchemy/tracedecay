@@ -28,7 +28,6 @@ sha2 = "0.11"
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 tempfile = "3"
 thiserror = "2"
-tree-sitter = "0.27.3"
 windows-sys = "0.61"
 
 [profile.bench]
@@ -72,9 +71,6 @@ inherits = "dev"
 opt-level = 1
 debug-assertions = true
 overflow-checks = true
-
-[profile.perf.package.regex]
-opt-level = 2
 
 # Code-index suites build production-scale generations.
 [profile.perf.package.tracedecay-code-extraction]

@@ -1,15 +1,9 @@
-//! Everything a generation keeps of one file. Blood indexes the parser rows and
-//! owns the record, and Rust reads its typed rows from there.
+//! Everything a generation keeps of one file. Blood reads the source and owns
+//! the record, and Rust reads its typed rows from there.
 
 use thiserror::Error;
-use tracedecay_domain::{CodeSnapshotFileV1, LanguageDescriptorV1, RepositoryId};
-
-use crate::extract::ExtractedCodeFileV1;
-use crate::production::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1};
-use crate::stored::StoredFile;
 
 mod artifacts;
-mod facts;
 
 pub use super::intake::content_digest;
 pub use artifacts::{
@@ -26,37 +20,6 @@ pub enum ChunkingFailureV1 {
     Refused(String),
     #[error("file indexing contract failed: {0}")]
     Contract(String),
-}
-
-/// Index one admitted file from the parser rows of `source`.
-pub(crate) fn index_file(
-    repository: &RepositoryId,
-    file: &CodeSnapshotFileV1,
-    source: &str,
-    extraction: ExtractedCodeFileV1,
-    descriptor: &LanguageDescriptorV1,
-    control: &dyn CodeIndexExecutionControlV1,
-) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
-    let _span = tracedecay_domain::telemetry::span("code_index.file.index");
-    let ExtractedCodeFileV1 {
-        artifact,
-        parse_outcome,
-        parsed_len,
-    } = extraction;
-    // Unparsed text stays outside every span.
-    let parsed = source.get(..parsed_len).ok_or_else(|| {
-        ChunkingFailureV1::Contract("parsed prefix is not a UTF-8 boundary".into())
-    })?;
-    let facts = facts::Facts::new(
-        repository.as_str(),
-        file,
-        descriptor,
-        &artifact,
-        &parse_outcome,
-        parsed_len < source.len(),
-    );
-    drop(artifact);
-    StoredFile::index(&facts.text, &facts.words, parsed, control)?.rows()
 }
 
 /// Languages whose files import through TypeScript/JavaScript module syntax.

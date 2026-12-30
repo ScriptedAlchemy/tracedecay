@@ -3,7 +3,6 @@
 use serde::Deserialize;
 use thiserror::Error;
 use tracedecay_code_extraction::ENABLED_LANGUAGES;
-pub(crate) use tracedecay_code_extraction::canonical_language_id;
 use tracedecay_domain::{LanguageDescriptorV1, LanguageId, LanguageRegistryRevision};
 
 pub trait LanguageRegistry {

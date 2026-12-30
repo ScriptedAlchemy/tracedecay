@@ -9,21 +9,10 @@ use thiserror::Error;
 use tracedecay_domain::{
     Edge, EdgeKind, Node, NodeKind, SourceSpan, UnmodeledImportShapeV1, UnresolvedRef, Visibility,
 };
-use tree_sitter::{Tree, ffi::TSTree};
 
 use crate::extraction_artifact::*;
 
 unsafe extern "C" {
-    fn td_extract_document(
-        tree: *const TSTree,
-        language: u32,
-        path: *const u8,
-        path_len: usize,
-        text: *const u8,
-        text_len: usize,
-        context: *mut c_void,
-        publish: *const c_void,
-    ) -> u32;
     fn td_read_document(
         language: u32,
         declarations: bool,
@@ -115,28 +104,6 @@ pub(crate) fn read(
         return Err(document.line);
     }
     Ok(document)
-}
-
-/// Read a document that was parsed from `text`.
-pub(crate) fn walk(language: u32, path: &str, text: &str, tree: &Tree) -> ExtractionArtifactV1 {
-    let _span = tracedecay_domain::telemetry::span("code_extraction.query");
-    let (_, document) = receive(path, |context, publish| {
-        // SAFETY: Blood borrows the live tree, both texts and the sink for
-        // this call. It owns every cursor and embedded tree it opens.
-        unsafe {
-            td_extract_document(
-                tree.root_node().into_raw().tree,
-                language,
-                path.as_ptr(),
-                path.len(),
-                text.as_ptr(),
-                text.len(),
-                context,
-                publish,
-            )
-        }
-    });
-    document.artifact
 }
 
 fn receive(

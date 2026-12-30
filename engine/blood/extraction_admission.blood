@@ -187,79 +187,26 @@ priv fn unread_facts(move reason: str) -> AdmittedFacts {
     AdmittedFacts { facts: file_facts(), outcome: FILE_OMITTED, reason: move reason, parsed: 0 }
 }
 
-// One row of the artifact that Rust still holds, in the order of the budget:
-// declarations, edges, imports, calls, then evidence about a declaration.
-@repr(C) @derive(Copy)
-pub struct HostFact {
-    kind: u32
-    owner: ReportText
-    target: ReportText
-    text: u64
-}
-
-priv const HOST_DECLARATION: u32 = 1
-priv const HOST_CONTAINMENT: u32 = 2
-priv const HOST_EDGE: u32 = 3
-priv const HOST_IMPORT: u32 = 4
-priv const HOST_CALL: u32 = 5
-priv const HOST_EVIDENCE: u32 = 6
-
-extern service HostFacts {
-    @indirect priv fn rows(callback: u64, context: u64, mut rows: [HostFact]) -> u64;
-    @indirect priv fn state(callback: u64, context: u64, reason: [u8]) -> u32;
-}
-
-priv fn keep_host_fact(mut budget: FactBudget, row: HostFact) -> bool needs { std.Unsafe } {
-    if row.kind == HOST_IMPORT { return keep_import(mut budget, row.text) }
-    let owner = copy_report_span(row.owner)
-    match row.kind {
-        HOST_DECLARATION => keep_declaration(mut budget, owner, row.text),
-        HOST_CONTAINMENT | HOST_EDGE =>
-            keep_edge(mut budget, owner, copy_report_span(row.target), row.kind == HOST_CONTAINMENT),
-        HOST_CALL => keep_call(mut budget, owner, row.text),
-        _ => budget.kept.contains_bytes(owner),
+// Reads one file on its worker. `job` can stop the parse, and `admit` states
+// the workspace of a selection. None means that one of them stopped the file.
+priv fn read_admitted(language: ParserLanguage, path: str, source: [u8], job: u64, admit: u64 -> bool) -> Option<AdmittedFacts>
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    if !admit(0) { return .None }
+    let parsed = source_prefix(source)
+    let text = source[0..parsed]
+    let document = parse_file(language.name, path, text, job) catch {
+        refusal => {
+            if refusal.status == PARSE_TIMED_OUT { return .None }
+            if !refusal_unread(refusal) { fail refusal }
+            return .Some(unread_facts(refusal_text(language.id, refusal)))
+        },
     }
-}
-
-@export("td_source_prefix")
-pub fn td_source_prefix(source: [u8]) -> u64 { source_prefix(source) }
-
-@export("td_facts_workspace")
-pub fn td_facts_workspace(text: u64, declarations: u64, edges: u64, imports: u64, calls: u64) -> u64 {
-    facts_workspace(text, declarations, edges, imports, calls)
-}
-
-// Returns 1 with a decision for each row, 3 when the host stopped, or 0 when
-// the rows are not as many as the decisions.
-@export("td_cut_facts")
-pub fn td_cut_facts(facts: RowStream, mut kept: [bool], context: u64, check: u64) -> u32 {
-    if facts.fill == 0 || check == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { HostFacts, Graph } {
-            let budget = fact_budget()
-            let none = HostFact { kind: HOST_EVIDENCE, owner: absent_text(), target: absent_text(), text: 0 }
-            let batch = [none; 128]
-            let at = 0u64
-            while at < kept.len() {
-                let count = HostFacts.rows(facts.fill, facts.context, mut batch)
-                if count == 0 || count > batch.len() || count > kept.len() - at { return 0 }
-                for i in 0..count {
-                    if !budget_runs(mut budget, { _ => Graph.check(check, context) == 1 }) { return 3 }
-                    kept[at + i] = keep_host_fact(mut budget, batch[i])
-                }
-                at += count
-            }
-            1
-        }
+    let facts = if document.script.is_empty() {
+        extract_facts(document.tree, language.dialect, path, text)
+    } else {
+        extract_facts(document.tree, language.dialect, path, document.script)
     }
-}
-
-// Returns the FILE_* tag after lending the reason to `state`, or 0.
-@export("td_facts_outcome")
-pub fn td_facts_outcome(cut: bool, errors: u64, first: [u8], parsed: u64, source: u64, context: u64, state: u64) -> u32 {
-    if context == 0 || state == 0 { return 0 }
-    let (outcome, reason) = facts_outcome(cut, errors, first, parsed, source)
-    provide { std.Unsafe } {
-        provide { HostFacts } { if HostFacts.state(state, context, reason) == 1 { outcome } else { 0 } }
-    }
+    let incomplete = incomplete_reason(language.id, document, facts)
+    close_file(move document)
+    admit_facts(move facts, path.len(), parsed, source.len(), move incomplete, admit)
 }
