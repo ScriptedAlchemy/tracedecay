@@ -1,30 +1,21 @@
 namespace engine
 
+@repr(C) @derive(Copy, Eq, Ord)
+pub struct RecoveryPoint {
+    row: u64
+    column: u64
+}
+
 @repr(C) @derive(Copy)
 pub struct RecoveryCallable {
-    start_row: u64
-    start_column: u64
-    end_row: u64
-    end_column: u64
+    start: RecoveryPoint
+    end: RecoveryPoint
 }
 
 @repr(C) @derive(Copy)
 pub struct RecoveryTerminator {
     offset: u64
-    row: u64
-    column: u64
-}
-
-@derive(Copy, Eq, Ord)
-priv struct RecoveryPoint {
-    row: u64
-    column: u64
-}
-
-@derive(Copy)
-priv struct RecoverySpan {
-    start: RecoveryPoint
-    end: RecoveryPoint
+    point: RecoveryPoint
 }
 
 // 0 means complete, 1 selects the existing site, and i + 2 selects terminator i.
@@ -35,13 +26,8 @@ pub fn td_recovery_coverage(callables: [RecoveryCallable], terminators: [Recover
     let result = if first_byte == std.u64.MAX { 0u64 } else { 1 }
     if terminators.len() == 0 { return result }
 
-    let spans = Vec.with_capacity<RecoverySpan>(callables.len())
-    for callable in callables {
-        let start = RecoveryPoint { row: callable.start_row, column: callable.start_column }
-        let end = RecoveryPoint { row: callable.end_row, column: callable.end_column }
-        if end < start { return std.u64.MAX }
-        spans.push(RecoverySpan { start, end })
-    }
+    if callables.any({ span => span.end < span.start }) { return std.u64.MAX }
+    let spans = callables.to_vec()
     spans.sort_by { left, right => left.start.cmp(right.start) }
 
     // Only earlier starts qualify. The origin, like an empty set of ends,
@@ -51,7 +37,7 @@ pub fn td_recovery_coverage(callables: [RecoveryCallable], terminators: [Recover
     let previous = furthest
     for i in 0..terminators.len() {
         let site = terminators[i]
-        let point = RecoveryPoint { row: site.row, column: site.column }
+        let point = site.point
         if point < previous || (i > 0 && site.offset < terminators[i - 1].offset) {
             return std.u64.MAX
         }

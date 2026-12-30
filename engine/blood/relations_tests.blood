@@ -5,42 +5,36 @@ namespace engine
 // with an inherent one.
 priv fn rust_project() -> Vec<StoredFile> {
     let util = fixture_file("src/util.rs", "rust")
-    for name in ["helper", "other"] { let _ = fixture_symbol(mut util, name, "function") }
-    let item = fixture_symbol(mut util, "Item", "struct")
-    let block = fixture_symbol(mut util, "Item", "impl")
-    let first = fixture_symbol(mut util, "Item::get", "method")
-    let second = fixture_symbol(mut util, "Item::get", "method")
-    let inherent = fixture_symbol(mut util, "Item::load", "method")
-    let aliased = fixture_symbol(mut util, "<Item as Source>::load", "method")
+    for name in ["helper", "other"] { let _ = fixture_symbol(mut util, name, name, "function") }
+    let item = fixture_symbol(mut util, "Item", "Item", "struct")
+    let block = fixture_symbol(mut util, "Item", "Item", "impl")
+    let first = fixture_symbol(mut util, "get", "Item::get", "method")
+    let second = fixture_symbol(mut util, "get", "Item::get", "method")
+    let inherent = fixture_symbol(mut util, "load", "Item::load", "method")
+    let aliased = fixture_symbol(mut util, "load", "<Item as Source>::load", "method")
     for member in [first, second, inherent, aliased] { file_edge(mut util, block, member, RELATION_CONTAINS) }
     file_edge(mut util, item, first, RELATION_USES)
 
     let main = fixture_file("src/main.rs", "rust")
-    let run = fixture_symbol(mut main, "run", "function")
-    rust_import(mut main, "crate::util", "other")
-    rust_import(mut main, "crate::util", "Item")
-    rust_import(mut main, "crate::util", "helper")
-    rust_reference(mut main, run, "crate::util::helper", RELATION_CALLS, 10)
-    rust_reference(mut main, run, "other", RELATION_CALLS, 20)
-    rust_reference(mut main, run, "Item::get", RELATION_CALLS, 30)
-    rust_reference(mut main, run, "Item::load", RELATION_CALLS, 40)
-    rust_reference(mut main, run, "Item", RELATION_CALLS, 50)
-    rust_reference(mut main, run, "Item", RELATION_TYPE_OF, 60)
-    rust_reference(mut main, run, "crate::util::absent", RELATION_CALLS, 70)
+    let run = fixture_symbol(mut main, "run", "run", "function")
+    fixture_import(mut main, "crate::util", "other", true, false)
+    fixture_import(mut main, "crate::util", "Item", true, false)
+    fixture_import(mut main, "crate::util", "helper", true, false)
+    fixture_reference(mut main, run, "crate::util::helper", RELATION_CALLS, 10)
+    fixture_reference(mut main, run, "other", RELATION_CALLS, 20)
+    fixture_reference(mut main, run, "Item::get", RELATION_CALLS, 30)
+    fixture_reference(mut main, run, "Item::load", RELATION_CALLS, 40)
+    fixture_reference(mut main, run, "Item", RELATION_CALLS, 50)
+    fixture_reference(mut main, run, "Item", RELATION_TYPE_OF, 60)
+    fixture_reference(mut main, run, "crate::util::absent", RELATION_CALLS, 70)
     // The same site may be reported twice and binds once.
-    rust_reference(mut main, run, "crate::util::helper", RELATION_CALLS, 10)
+    fixture_reference(mut main, run, "crate::util::helper", RELATION_CALLS, 10)
 
     let child = fixture_file("src/util/child.rs", "rust")
-    let leaf = fixture_symbol(mut child, "leaf", "function")
-    rust_import(mut child, "super", "*")
-    rust_reference(mut child, leaf, "helper", RELATION_CALLS, 5)
+    let leaf = fixture_symbol(mut child, "leaf", "leaf", "function")
+    fixture_import(mut child, "super", "*", true, false)
+    fixture_reference(mut child, leaf, "helper", RELATION_CALLS, 5)
     [move util, move main, move child]
-}
-
-priv fn rust_reference(mut file: StoredFile, from: u32, name: str, kind: u64, start: u64) {
-    fixture_call(mut file, from, name)
-    let last = file.references.len() - 1
-    file.references[last] = StoredReference { kind, start, end: start + 1, ..file.references[last] }
 }
 
 priv fn file_edge(mut file: StoredFile, from: u32, to: u32, kind: u64) {
@@ -79,7 +73,7 @@ priv fn resolved_calls(files: [Shared<StoredFile>], symbols: [FileRow], edges: [
 }
 
 test "Rust references bind across files and join the relations of each file" {
-    let files = fixture_share(rust_project())
+    let files = share_files(rust_project())
     let table = files.view_linear()
     let symbols = interleaved(table)
     let seen = 0u64
@@ -105,7 +99,7 @@ test "Rust references bind across files and join the relations of each file" {
 }
 
 test "a refusal or an interruption at any step yields no relations" {
-    let files = fixture_share(rust_project())
+    let files = share_files(rust_project())
     let table = files.view_linear()
     let symbols = interleaved(table)
     let steps = 0u64
@@ -139,10 +133,10 @@ test "a refusal or an interruption at any step yields no relations" {
 
 test "a file's own relation precedes an equal one between files" {
     let file = fixture_file("src/a.rs", "rust")
-    let _ = fixture_symbol(mut file, "a", "function")
-    let b = fixture_symbol(mut file, "b", "function")
+    let _ = fixture_symbol(mut file, "a", "a", "function")
+    let b = fixture_symbol(mut file, "b", "b", "function")
     file_edge(mut file, 0, b, RELATION_CALLS)
-    let files = fixture_share([move file])
+    let files = share_files([move file])
     let symbols = [FileRow { file: 0, row: 0 }, FileRow { file: 0, row: 1 }]
     let bound = [StoredEdge { from: 0, to: 1, kind: RELATION_CALLS, authority: NAME_RESOLVED, start: 0, end: 1 },
                  StoredEdge { from: 0, to: 0, kind: RELATION_CALLS, authority: NAME_RESOLVED, start: 0, end: 1 }]
@@ -152,7 +146,7 @@ test "a file's own relation precedes an equal one between files" {
 }
 
 test "import targets follow the order of the import table" {
-    let files = fixture_share(rust_project())
+    let files = share_files(rust_project())
     let table = files.view_linear()
     let symbols = interleaved(table)
     let imports = [FileRow { file: 2, row: 0 }, FileRow { file: 1, row: 2 }, FileRow { file: 1, row: 0 }]

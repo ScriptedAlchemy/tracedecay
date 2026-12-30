@@ -100,7 +100,7 @@ priv fn ts_import_answer(world: TsWorld, file: u64, row: u64, admit: u64 -> bool
 }
 
 priv fn typescript_bindings(files: [Shared<StoredFile>], imports: bool, admit: u64 -> bool) -> Option<BindingTable> {
-    let .Some(table) = binding_table(files, imports, { language => ts_language(language) }, admit) else { return .None }
+    let .Some(table) = binding_table(files, imports, { language => typescript_family(language) }, admit) else { return .None }
     if table.rows.is_empty() { return .Some(move table) }
     let base = binding_table_bytes(files.len(), table.rows.len())
     let .Some(scopes) = ts_module_scopes(files, imports, base, admit) else { return .None }
@@ -109,7 +109,7 @@ priv fn typescript_bindings(files: [Shared<StoredFile>], imports: bool, admit: u
     let held = add_charge(base, binding_bytes(files.len(), std.mem.size_of<TsScope>()))
     for i in 0..files.len() {
         if i % 64 == 0 && !admit(0) { return .None }
-        let covered = Shared.with(files[i], { file => ts_language(stored_word(file, file.language)) })
+        let covered = Shared.with(files[i], { file => typescript_family(stored_word(file, file.language)) })
         if !covered { continue }
         held = add_charge(held, Shared.with(files[i], { file => add_charge(ts_target_bytes(file), ts_scope_bytes(file)) }))
         if !admit(held) { return .None }

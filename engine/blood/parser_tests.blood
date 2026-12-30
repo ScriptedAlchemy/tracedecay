@@ -13,12 +13,11 @@ impl verify.Model<u64, u64> for ParseSignals {
     }
     fn step(_m: Self, state: u64, bit: u64) -> Option<u64> { .Some(state | bit) }
     fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
-        let actual = decide_parse(s & 1 != 0, s & 2 != 0, s & 4 != 0)
-        let valid = match actual {
-            .Accept => s == 1,
-            .Exhausted => s & 2 != 0,
-            .Refused => s & 6 == 4,
-            .Failed => s == 0,
+        let valid = match refuse_parse(s & 1 != 0, s & 2 != 0, s & 4 != 0) {
+            .None => s == 1,
+            .Some(PARSE_WORK_LIMIT) => s & 2 != 0,
+            .Some(PARSE_TIMED_OUT) => s & 6 == 4,
+            .Some(status) => status == PARSE_FAILED && s == 0,
         }
         if !valid {
             broken.push(verify.FailureId.invariant("parse", .Custom("unsafe parse outcome")))
@@ -39,9 +38,8 @@ test "a refusal names its cause, and the language when the grammar is at fault" 
         "Tree-sitter did not produce a syntax tree",
         "Tree-sitter parsing was stopped",
         "parser work limit exceeded",
-        "Blood syntax recovery failed (status 8, trap 0)",
+        "Tree-sitter rejected the bundled grammar for rust: invalid Blood parser status (8)",
         "Blood syntax depth walk failed (status 9, trap 0)",
-        "Tree-sitter rejected the bundled grammar for rust: invalid Blood parser status (10)",
     ]
     for i in 0..expected.len() {
         let refusal = ParseRefusal { status: PARSE_VERSION + i.to_u32(), detail: 9 }
@@ -56,7 +54,7 @@ test "a read stops at the end of the source and never exceeds one chunk" {
 }
 
 test "the last unit of fuel leaves the parse dry and it stays dry" {
-    let feed = ParseFeed { text: 0, length: 0, fuel: 2, deadline: 0, admit: 0, context: 0, refused: false }
+    let feed = ParseFeed { fuel: 2 }
     assert !spend_fuel(mut feed)
     assert spend_fuel(mut feed) && spend_fuel(mut feed)
 }

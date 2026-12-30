@@ -92,15 +92,12 @@ priv fn ts_search_configs(modules: TsModules, config: u64, probe: TsConfig -> Op
 priv fn ts_alias(modules: TsModules, config: u64, specifier: str) -> Option<u64> {
     ts_search_configs(modules, config) { current =>
         for rule in current.aliases {
-            if rule.pattern.contains("*") {
-                let .Some(matched) = ts_capture(rule.pattern, specifier) else { continue }
-                for target in rule.targets {
-                    if ts_probe(modules, ts_substitute(target, matched)) is .Some(found) { return .Some(found) }
-                }
-            } else if rule.pattern == specifier {
-                for target in rule.targets {
-                    if ts_probe(modules, target) is .Some(found) { return .Some(found) }
-                }
+            let .Some(matched) = ts_capture(rule.pattern, specifier) else { continue }
+            let wildcard = rule.pattern.contains("*")
+            for target in rule.targets {
+                // Only a wildcard pattern gives a star in its target a meaning.
+                let path = if wildcard { target.replace("*", matched) } else { target.clone() }
+                if ts_probe(modules, path) is .Some(found) { return .Some(found) }
             }
         }
         .None

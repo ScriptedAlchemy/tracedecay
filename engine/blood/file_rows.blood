@@ -4,7 +4,7 @@ namespace engine
 
 // Stored text is valid UTF-8 and its spans end at character boundaries.
 priv fn stored_word(file: StoredFile, key: FactText) -> str {
-    std.text.from_utf8_slice(fact_bytes(file.text, key)) ?? ""
+    std.text.from_utf8_lossy(fact_bytes(file.text, key))
 }
 
 priv fn stored_is(file: StoredFile, key: Option<FactText>, name: [u8]) -> bool {

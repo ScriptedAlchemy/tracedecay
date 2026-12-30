@@ -30,6 +30,13 @@ function indexWorkers() {
   });
 }
 
+/** Linux still lists a joined thread for a few milliseconds while it exits. */
+async function settledWorkers(count) {
+  const deadline = Date.now() + 5000;
+  while (indexWorkers().length > count && Date.now() < deadline) await delay(5);
+  return indexWorkers();
+}
+
 if (process.platform === 'linux') {
   test('supplied sources release the indexing thread before the engine becomes idle', async t => {
     const before = indexWorkers();
@@ -41,16 +48,14 @@ if (process.platform === 'linux') {
         samples.unopened.push(indexWorkers().length);
         assert.deepEqual(indexWorkers(), before);
         const indexed = await engine.index([file]);
-        const workers = indexWorkers();
+        const workers = await settledWorkers(before.length);
         samples.indexed.push(workers.length);
         assert.deepEqual(workers, before);
         assert.equal((await engine.impact(file.path, 'target')).generation, indexed.generation);
       } finally {
         engine.close();
       }
-      const deadline = Date.now() + 5000;
-      while (indexWorkers().length > before.length && Date.now() < deadline) await delay(10);
-      const closed = indexWorkers();
+      const closed = await settledWorkers(before.length);
       samples.closed.push(closed.length);
       assert.deepEqual(closed, before);
     }
@@ -87,11 +92,13 @@ test('a terminated worker releases an unsettled replacement and the next engine 
     const { parentPort, workerData } = require('node:worker_threads');
     const { CodeEngine } = require(workerData.addon);
     const { readFileSync, readdirSync } = require('node:fs');
+    const { setTimeout: delay } = require('node:timers/promises');
     ${indexWorkers.toString()}
+    ${settledWorkers.toString()}
     (async () => {
       const engine = new CodeEngine('fixture.worker-teardown', 'checkout');
       await engine.index([{ path: 'lib.rs', source: 'pub fn initial() {}' }]);
-      const idle = indexWorkers();
+      const idle = await settledWorkers(workerData.before);
       const pending = engine.index([{ path: 'lib.rs', source: 'pub fn replacement() {}' }]);
       if (!(pending instanceof Promise)) throw Error('replacement did not return a promise');
       // Keep settlement off the event loop until the parent terminates this worker.
@@ -102,7 +109,7 @@ test('a terminated worker releases an unsettled replacement and the next engine 
     })().catch(error => {
       setImmediate(() => { throw error; });
     });
-  `, { eval: true, workerData: { addon: resolve(addon), gate } });
+  `, { eval: true, workerData: { addon: resolve(addon), gate, before: before.length } });
   try {
     assert.deepEqual(
       await once(worker, 'message', { signal: AbortSignal.timeout(5000) }),
@@ -115,9 +122,7 @@ test('a terminated worker releases an unsettled replacement and the next engine 
     }
     await worker.terminate();
     if (process.platform === 'linux') {
-      const deadline = Date.now() + 5000;
-      while (indexWorkers().length > before.length && Date.now() < deadline) await delay(10);
-      assert.deepEqual(indexWorkers(), before);
+      assert.deepEqual(await settledWorkers(before.length), before);
     }
   } finally {
     await worker.terminate();
@@ -1967,6 +1972,36 @@ test('parallel name accounting keeps withheld files in request order', async t =
   }));
   const account = await engine.account('callers', 1, sources, 'unused', others, path, 'target', undefined, hosted);
   assert.deepEqual(account.unreadable, others.filter((_, i) => i % 2 === 1));
+});
+
+test('a file that ends inside a comment does not refuse the files beside it', async t => {
+  const engine = new CodeEngine('fixture.unterminated', 'checkout');
+  t.after(() => engine.close());
+  // The parser inserts the end of the file after `p`, a token whose name is a NUL byte.
+  const indexed = await engine.index([
+    { path: 'damaged.go', source: 'p /*\n\tB' },
+    { path: 'whole.go', source: 'package app\n\nfunc Whole() {}\n' },
+  ]);
+  assert.deepEqual(indexed.partialPaths, ['damaged.go']);
+  assert.equal((await engine.impact('whole.go', 'Whole')).selection, 'symbol');
+});
+
+test('an unfinished import does not refuse the files beside it', async t => {
+  const engine = new CodeEngine('fixture.unfinished-imports', 'checkout');
+  t.after(() => engine.close());
+  const files = [
+    ['side.ts', "import '';"],
+    ['default.ts', "import x from '';"],
+    ['forward.ts', "export * from '';"],
+    ['alias.ts', "import { a as } from './whole';"],
+    ['quoted.ts', "import { '' as b } from './whole';"],
+    ['require.js', "const q = require('');"],
+    ['pattern.js', "const { a: } = require('./whole');"],
+    ['path.go', 'package app\nimport "example.org/"'],
+  ].map(([path, source]) => ({ path, source: source + '\n' }));
+  const indexed = await engine.index([...files, { path: 'whole.ts', source: 'export function whole() {}\n' }]);
+  assert.equal(indexed.coverage.filesIndexed, files.length + 1);
+  assert.equal((await engine.impact('whole.ts', 'whole')).selection, 'symbol');
 });
 
 test('accounting clears declaration homes between files with identical default exports', async t => {

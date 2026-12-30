@@ -21,8 +21,8 @@ priv fn export_scopes(files: [Shared<StoredFile>]) -> Vec<TsScope> {
 test "TypeScript follows sixteen forwarding steps and keeps the first visit across branches" {
     let files = Vec.new<StoredFile>()
     for i in 0..18 { files.push(fixture_file("m$i.ts", "typescript")) }
-    let _ = fixture_symbol(mut files[17], "run", "const")
-    let shared = fixture_share(move files)
+    let _ = module_fixture_symbol(mut files[17], "run", "const")
+    let shared = share_files(move files)
     let scopes = export_scopes(shared.view_linear())
     for i in 0..17 { scopes[i].globs.push(i + 1) }
     let found = Vec.new<Option<str>>()
@@ -32,7 +32,7 @@ test "TypeScript follows sixteen forwarding steps and keeps the first visit acro
         scopes[0].globs.push(extra)
         found.push(exported(TsWorld { files: shared.view_linear(), scopes }, 0, "run"))
     }
-    fixture_release(move shared)
+    release_files(move shared)
     assert found[0] == .Some("17.0")
     assert found[1] == .None
     assert found[2] == .None
@@ -42,9 +42,9 @@ test "TypeScript follows sixteen forwarding steps and keeps the first visit acro
 test "TypeScript globs exclude default and bind only one distinct occurrence" {
     let first = fixture_file("m0.ts", "typescript")
     let second = fixture_file("m1.ts", "typescript")
-    for name in ["default", "run", "run", "two", "two"] { let _ = fixture_symbol(mut second, name, "const") }
+    for name in ["default", "run", "run", "two", "two"] { let _ = module_fixture_symbol(mut second, name, "const") }
     second.symbols[2].occurrence = second.symbols[1].occurrence
-    let files = fixture_share([move first, move second])
+    let files = share_files([move first, move second])
     let scopes = export_scopes(files.view_linear())
     scopes[0].globs.push(1)
     let world = TsWorld { files: files.view_linear(), scopes }
@@ -52,7 +52,7 @@ test "TypeScript globs exclude default and bind only one distinct occurrence" {
     let hidden = exported(world, 0, "default")
     let same = exported(world, 0, "run")
     let distinct = exported(world, 0, "two")
-    fixture_release(move files)
+    release_files(move files)
     assert own == .Some("1.0")
     assert hidden == .None
     assert same == .Some("1.1")
@@ -63,16 +63,16 @@ test "TypeScript globs exclude default and bind only one distinct occurrence" {
 // exports `tools` by the clauses of `middle`, and perhaps a constant `tools`.
 priv fn namespace_call(middle: [(str, Option<u64>)], constant: bool) -> Option<FileRow> {
     let caller = fixture_file("m0.ts", "typescript")
-    fixture_import(mut caller, "api", "*", "./m1")
+    module_fixture_import(mut caller, "api", "*", "./m1")
     let barrel = fixture_file("m1.ts", "typescript")
     for clause in middle {
-        fixture_import(mut barrel, "tools", clause.0, "./m2")
+        module_fixture_import(mut barrel, "tools", clause.0, "./m2")
         barrel.imports[barrel.imports.len() - 1].public = true
     }
-    if constant { let _ = fixture_symbol(mut barrel, "tools", "const") }
+    if constant { let _ = module_fixture_symbol(mut barrel, "tools", "const") }
     let leaf = fixture_file("m2.ts", "typescript")
-    let _ = fixture_symbol(mut leaf, "run", "const")
-    let files = fixture_share([move caller, move barrel, move leaf])
+    let _ = module_fixture_symbol(mut leaf, "run", "const")
+    let files = share_files([move caller, move barrel, move leaf])
     let scopes = Vec.new<TsScope>()
     for i in 0..3 {
         let scope = ts_scope()
@@ -85,7 +85,7 @@ priv fn namespace_call(middle: [(str, Option<u64>)], constant: bool) -> Option<F
     let found = ts_resolve_import(world, 0, 0, ".tools.run", RELATION_CALLS, { _ => true }) catch {
         BindingStop.Interrupted => .None,
     }
-    fixture_release(move files)
+    release_files(move files)
     found
 }
 
@@ -99,19 +99,19 @@ test "TypeScript namespace paths follow a project module and stop at a value or 
 
 test "TypeScript propagates cancellation through a wide namespace export to the receiver" {
     let caller = fixture_file("app.ts", "typescript")
-    fixture_import(mut caller, "api", "*", "./barrel")
-    let from = fixture_symbol(mut caller, "main", "function")
+    module_fixture_import(mut caller, "api", "*", "./barrel")
+    let from = module_fixture_symbol(mut caller, "main", "function")
     let name = fact_text(mut caller.text, "api.tools.Tool")
     caller.types.push(StoredType { symbol: from, kind: IT_TS_NAMED, flag: true, name, imported: name, start: 5, end: 9 })
     let barrel = fixture_file("barrel.ts", "typescript")
-    fixture_import(mut barrel, "tools", "*", "./lib")
+    module_fixture_import(mut barrel, "tools", "*", "./lib")
     barrel.imports[0].public = true
     let library = fixture_file("lib.ts", "typescript")
-    let _ = fixture_symbol(mut library, "Tool", "class")
-    let method = fixture_symbol(mut library, "Tool::run", "method")
+    let _ = module_fixture_symbol(mut library, "Tool", "class")
+    let method = module_fixture_symbol(mut library, "Tool::run", "method")
     library.types.push(StoredType { symbol: method, kind: IT_TS_INSTANCE, flag: false, name: FactText { at: 0, len: 0 },
                                     imported: FactText { at: 0, len: 0 }, start: 0, end: 0 })
-    let files = fixture_share([move caller, move barrel, move library])
+    let files = share_files([move caller, move barrel, move library])
     let scopes = Vec.new<TsScope>()
     for i in 0..3 {
         let scope = ts_scope()
@@ -132,7 +132,7 @@ test "TypeScript propagates cancellation through a wide namespace export to the 
             .None
         },
     }
-    fixture_release(move files)
+    release_files(move files)
     assert bound is .Some(method) && method.file == 2 && method.row == 1
     assert stopped
 }

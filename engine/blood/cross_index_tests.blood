@@ -13,13 +13,51 @@ test "Rust method aliases keep the implementing type and inline module" {
     assert rust_nominal_method("Cache<K, V>::read", .None) == "Cache::read"
 }
 
-// `use specifier::name`, where a star takes in the whole module.
-priv fn rust_import(mut file: StoredFile, specifier: str, name: str) {
+priv fn fixture_symbol(mut file: StoredFile, name: str, path: str, kind: str) -> u32 {
+    let none = FactText { at: 0, len: 0 }
+    let home = std.text.from_utf8_lossy(fact_bytes(file.text, file.path))
+    file.symbols.push(StoredSymbol {
+        occurrence: none, identity: none, qualified: fact_text(mut file.text, "$home::$path"),
+        name: fact_text(mut file.text, name), kind: fact_text(mut file.text, kind),
+        visibility: fact_text(mut file.text, "public"), signature: .None, line_span: 1, start_line: 0,
+        async_fn: false, start: 0, end: 1,
+    })
+    file.symbols.len().to_u32() - 1
+}
+
+priv fn fixture_import(mut file: StoredFile, specifier: str, name: str, relative: bool, public: bool) {
     let glob = name == "*"
-    fixture_import(mut file, if glob { "" } else { name }, name, specifier)
-    let last = file.imports.len() - 1
-    file.imports[last].glob = glob
-    file.imports[last].relative = true
+    let text = fact_text(mut file.text, name)
+    file.imports.push(StoredImport {
+        specifier: fact_text(mut file.text, specifier), imported: .Some(text), local: if glob { .None } else { .Some(text) },
+        scope: FactText { at: 0, len: 0 }, restriction: 0, space: 0, public, glob, relative, start: 0, end: 1,
+    })
+}
+
+priv fn fixture_reference(mut file: StoredFile, from: u32, name: str, kind: u64, start: u64) {
+    file.references.push(StoredReference {
+        from, name: fact_text(mut file.text, name), kind, start, end: start + 1, unmodeled: 0,
+        arguments: .None, ambiguous: false,
+    })
+}
+
+priv fn fixture_file(path: str, language: str) -> StoredFile {
+    let file = empty_file()
+    file.path = fact_text(mut file.text, path)
+    file.language = fact_text(mut file.text, language)
+    file
+}
+
+priv fn fixture_function(path: str, language: str, name: str) -> StoredFile {
+    let file = fixture_file(path, language)
+    let _ = fixture_symbol(mut file, name, name, "function")
+    file
+}
+
+priv fn share_files(move rows: Vec<StoredFile>) -> Vec<Shared<StoredFile>> {
+    let files = Vec.new_linear<Shared<StoredFile>>()
+    for file in move rows { files.push_linear(Shared.new(move file)) }
+    files
 }
 
 priv fn rust_index(files: [Shared<StoredFile>]) -> CrossIndex {
@@ -33,12 +71,8 @@ test "Rust crate identities exclude siblings, binary crates, and the other entry
     let paths = ["src/alpha/mod.rs", "src/outer/beta/mod.rs", "crates/one/src/alpha/mod.rs",
                  "crates/two/src/beta/mod.rs", "src/bin/tool.rs", "src/beta/mod.rs", "src/main.rs", "src/lib.rs"]
     let rows = Vec.new<StoredFile>()
-    for path in paths {
-        let file = fixture_file(path, "rust")
-        let _ = fixture_symbol(mut file, "run", "function")
-        rows.push(move file)
-    }
-    let files = fixture_share(move rows)
+    for path in paths { rows.push(fixture_function(path, "rust", "run")) }
+    let files = share_files(move rows)
     let index = rust_index(files.view_linear())
     let cases = [("outer::beta::run", 0u64, 1u64, true), ("beta::run", 2, 3, false), ("beta::run", 4, 5, false),
                  ("beta::run", 0, 5, true), ("run", 6, 7, false), ("run", 6, 6, true)]
@@ -57,7 +91,7 @@ test "a qualified name outside Rust starts with its file name" {
 }
 
 test "relative Rust imports ascend from the declaring module" {
-    let files = fixture_share([fixture_file("crates/code/src/feedback/mod.rs", "rust"),
+    let files = share_files([fixture_file("crates/code/src/feedback/mod.rs", "rust"),
                              fixture_file("crates/code/src/feedback/read.rs", "rust"),
                              fixture_file("src/feedback.rs", "rust")])
     let index = rust_index(files.view_linear())

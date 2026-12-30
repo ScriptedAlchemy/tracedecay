@@ -21,16 +21,13 @@ priv struct MdLink {
 
 priv enum MdEvent { Heading(u64), Direct(MdLink) }
 
+// Headings count from one. `owner` is the innermost open heading, or zero for the file.
 priv struct MdDocument {
     headings: Vec<MdHeading>
-    stack: Vec<u64>
+    owner: u64
     events: Vec<MdEvent>
     definitions: Map<str, str>
     pending_refs: Vec<MdLink>
-}
-
-priv fn md_owner(doc: MdDocument) -> u64 {
-    if doc.stack.is_empty() { 0 } else { doc.stack[doc.stack.len() - 1] }
 }
 
 priv fn md_emit_link(mut g: ItemGraph, link: MdLink, raw: str) {
@@ -48,9 +45,7 @@ priv fn md_emit_heading(mut g: ItemGraph, source: [u8], h: MdHeading) -> bool ne
     node.end = h.last
     node.end_column = h.column
     node.signed = true
-    let qualified = Vec.with_capacity<u8>(h.qualified.len())
-    item_append(mut qualified, h.qualified)
-    let ordinal = item_add(mut g, node, h.title, qualified, h.signature)
+    let ordinal = item_add(mut g, node, h.title, std.bytes.of_str(h.qualified), h.signature)
     item_edge(mut g, IT_CONTAINS, h.parent.to_u32(), node.line, item_known(ordinal), "")
     true
 }
@@ -58,9 +53,7 @@ priv fn md_emit_heading(mut g: ItemGraph, source: [u8], h: MdHeading) -> bool ne
 // Links resolve last, because a definition may follow its uses.
 priv fn md_document(mut g: ItemGraph, cursor: u64, source: [u8]) -> bool
 needs { std.Unsafe, HostTree } {
-    let doc = MdDocument { headings: Vec.new<MdHeading>(), stack: Vec.new<u64>(),
-                           events: Vec.new<MdEvent>(), definitions: Map.new<str, str>(),
-                           pending_refs: Vec.new<MdLink>() }
+    let doc = MdDocument { headings: [], owner: 0, events: [], definitions: Map.new(), pending_refs: [] }
     if !md_walk(cursor, source, mut g, mut doc) || !md_spans(source, mut doc) { return false }
     for event in doc.events {
         match event {

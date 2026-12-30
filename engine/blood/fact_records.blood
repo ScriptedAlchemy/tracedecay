@@ -15,7 +15,7 @@ pub struct SealedRecords {
     check: u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct FileRecord {
     path: ReportText
     digest: ReportText
@@ -23,7 +23,7 @@ pub struct FileRecord {
 }
 
 // The label table already holds the names, the kind and the first line.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct SymbolRecord {
     occurrence: ReportText
     identity: ReportText
@@ -33,7 +33,7 @@ pub struct SymbolRecord {
 }
 
 // Kinds are RELATION_* bits.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct RelationRecord {
     kind: u64
     start: u64
@@ -41,7 +41,7 @@ pub struct RelationRecord {
     authority: u32
 }
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct ReferenceRecord {
     name: ReportText
     kind: u64
@@ -51,7 +51,7 @@ pub struct ReferenceRecord {
 
 // File and symbol slots are one-based. Zero is no file or no symbol. The host
 // lends the enclosing statement and the language of a checked import only.
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Default)
 pub struct ImportRecord {
     specifier: ReportText
     name: ReportText
@@ -106,66 +106,40 @@ priv fn keep_alive(records: SealedRecords) needs { RecordCalls } fails { Stop } 
     if alive(records) == 0 { fail .Refused }
 }
 
+// The host fills a whole batch or refuses. An empty batch never reaches it.
+priv fn lend<T: Default>(ordinals: [u64], read: (mut [T]) -> u32) -> Vec<T> fails { Stop } {
+    let rows = Vec.from_fn(ordinals.len(), { _ => T.default() })
+    if ordinals.len() != 0 && read(mut rows) != 1 { fail .Refused }
+    rows
+}
+
 priv fn lend_files(records: SealedRecords, ordinals: [u64]) -> Vec<FileRecord>
 needs { RecordCalls } fails { Stop } {
-    let none = absent_text()
-    let rows = Vec.filled(ordinals.len(), FileRecord { path: none, digest: none, language: none })
-    if ordinals.len() != 0 && RecordCalls.files(records.files, records.context, ordinals, mut rows) != 1 {
-        fail .Refused
-    }
-    rows
+    lend(ordinals, { mut rows => RecordCalls.files(records.files, records.context, ordinals, mut rows) })?
 }
 
 priv fn lend_symbols(records: SealedRecords, ordinals: [u64]) -> Vec<SymbolRecord>
 needs { RecordCalls } fails { Stop } {
-    let none = absent_text()
-    let rows = Vec.filled(ordinals.len(), SymbolRecord {
-        occurrence: none, identity: none, signature: none, visibility: none, lines: 0
-    })
-    if ordinals.len() != 0 && RecordCalls.symbols(records.symbols, records.context, ordinals, mut rows) != 1 {
-        fail .Refused
-    }
-    rows
+    lend(ordinals, { mut rows => RecordCalls.symbols(records.symbols, records.context, ordinals, mut rows) })?
 }
 
 priv fn lend_relations(records: SealedRecords, ordinals: [u64]) -> Vec<RelationRecord>
 needs { RecordCalls } fails { Stop } {
-    let rows = Vec.filled(ordinals.len(), RelationRecord { kind: 0, start: 0, end: 0, authority: 0 })
-    if ordinals.len() != 0 && RecordCalls.relations(records.relations, records.context, ordinals, mut rows) != 1 {
-        fail .Refused
-    }
-    rows
+    lend(ordinals, { mut rows => RecordCalls.relations(records.relations, records.context, ordinals, mut rows) })?
 }
 
 // Ordinals must ascend. The host skips forward through its rows.
 priv fn lend_references(records: SealedRecords, ordinals: [u64]) -> Vec<ReferenceRecord>
 needs { RecordCalls } fails { Stop } {
-    let rows = Vec.filled(ordinals.len(), ReferenceRecord { name: absent_text(), kind: 0, start: 0, end: 0 })
-    if ordinals.len() != 0 && RecordCalls.references(records.references, records.context, ordinals, mut rows) != 1 {
-        fail .Refused
-    }
-    rows
-}
-
-priv fn try_references(records: SealedRecords, ordinals: [u64]) -> Option<Vec<ReferenceRecord>>
-needs { RecordCalls } {
-    let rows = lend_references(records, ordinals) catch { Stop.Refused => return .None }
-    .Some(move rows)
+    lend(ordinals, { mut rows => RecordCalls.references(records.references, records.context, ordinals, mut rows) })?
 }
 
 // The host resolves targets in sealed order, so a query reads every import
 // once, from the first.
 priv fn lend_imports(records: SealedRecords, ordinals: [u64]) -> Vec<ImportRecord>
 needs { RecordCalls, std.Unsafe } fails { Stop } {
-    let none = absent_text()
-    let rows = Vec.filled(ordinals.len(), ImportRecord {
-        specifier: none, name: none, language: none, target_path: none, target: none,
-        file: 0, target_file: 0, symbol: 0, start: 0, end: 0, statement_start: 0, statement_end: 0,
-        statement: false, side_effect: false, checked: false, public_binding: false, type_only: false,
-    })
-    if ordinals.len() != 0 && RecordCalls.imports(records.imports, records.context, ordinals, mut rows) != 1 {
-        fail .Refused
-    }
+    let rows: Vec<ImportRecord> = lend(ordinals,
+        { mut rows => RecordCalls.imports(records.imports, records.context, ordinals, mut rows) })?
     for row in mut rows { settle_statement(mut row) }
     rows
 }

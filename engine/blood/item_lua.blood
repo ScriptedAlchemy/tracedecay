@@ -7,11 +7,8 @@ needs { SyntaxWalkTree } {
     if !SyntaxWalkTree.first_child(cursor) { return true }
     loop {
         let child = SyntaxWalkTree.current_node(cursor)
-        if recovery_kind(child, "identifier") {
-            if SyntaxWalkTree.current_field_name(cursor) is .Some(field) {
-                let key = field.to_str() catch { std.Malformed { .. } => return false, }
-                if key == "name" { names.insert(cpp_text(source, child)) }
-            }
+        if recovery_kind(child, "identifier") && item_on_field(cursor, "name") {
+            names.insert(cpp_text(source, child))
         }
         if !SyntaxWalkTree.next_sibling(cursor) { break }
     }
@@ -26,10 +23,9 @@ needs { SyntaxWalkTree } {
     let start = cpp_start(root)
     let end = cpp_start(name)
     loop {
-        while end > start && token_ascii_space(source[end - 1]) { end -= 1 }
+        while end > start && std.text.is_ascii_space(source[end - 1]) { end -= 1 }
         if end <= start { return false }
-        let anchor = root
-        let token = SyntaxWalkTree.node_descendant(move anchor, (end - 1).to_u32(), end.to_u32())
+        let token = SyntaxWalkTree.node_descendant(root, (end - 1).to_u32(), end.to_u32())
         if token.id == 0 { return false }
         let parent = cpp_parent(token)
         if recovery_kind(token, "comment") {
@@ -105,14 +101,6 @@ priv fn lua_field_or_child(node: TSNode, key: str) -> TSNode needs { SyntaxWalkT
     if field.id == 0 { item_child(node, key) } else { field }
 }
 
-priv fn lua_unquote(text: str) -> str {
-    let start: u64 = 0
-    let end = text.len()
-    while start < end && (text.byte(start) == '"' || text.byte(start) == '\'') { start += 1 }
-    while end > start && (text.byte(end - 1) == '"' || text.byte(end - 1) == '\'') { end -= 1 }
-    text[start..end].clone()
-}
-
 priv fn lua_variable(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let assignment = item_child(node, "assignment_statement")
@@ -129,13 +117,11 @@ needs { SyntaxWalkTree } {
             let content = item_child(literal, "string_content")
             let name = if literal.id == 0 { cpp_text(source, ident) }
                        else if content.id != 0 { cpp_text(source, content) }
-                       else { lua_unquote(cpp_text(source, literal)) }
-            item_emit(s, node, IT_USE, flags, name, item_trim(cpp_text(source, node)), "")
+                       else { std.text.trim_matches(cpp_text(source, literal), "\"'") }
+            item_emit(s, node, IT_USE, flags, name, item_text(source, node), "")
         },
-        "number" | "string" | "true" | "false" | "nil" => {
-            item_emit(s, node, IT_CONST, flags, cpp_text(source, ident),
-                      item_trim(cpp_text(source, node)), "")
-        },
+        "number" | "string" | "true" | "false" | "nil" =>
+            item_emit(s, node, IT_CONST, flags, cpp_text(source, ident), item_text(source, node), ""),
         _ => true,
     }
 }
@@ -156,10 +142,4 @@ test "Lua local definitions hide every exact call and values hide only nested ca
     assert item_hides(bindings, [], "helper", false) && item_hides(bindings, [], "helper", true)
     assert !item_hides(bindings, [], "callback", false) && item_hides(bindings, [], "callback", true)
     assert !item_hides(bindings, [], "t.helper", true) && !item_hides(bindings, [], "t:callback", true)
-}
-
-test "Lua require fallback strips only edge quotes" {
-    assert lua_unquote("'\"工具.io\"'") == "工具.io"
-    assert lua_unquote("\" a'b \"") == " a'b "
-    assert lua_unquote("''") == ""
 }

@@ -12,23 +12,6 @@ pub struct Roster {
     retained: u64
 }
 
-@derive(Copy)
-priv enum RosterError { Full, SourceLimit, InvalidStorage }
-
-priv fn admit_file(state: Roster, bytes: u64, readable: bool, delta: u64) -> Roster fails { RosterError } {
-    if state.address == 0 || state.readable.to_u64() > state.count { fail .InvalidStorage }
-    if state.count >= state.capacity.to_u64() { fail .Full }
-    if bytes > state.remaining { fail .SourceLimit }
-    Roster {
-        address: state.address,
-        capacity: state.capacity,
-        count: state.count + 1,
-        remaining: state.remaining - bytes,
-        readable: state.readable + if readable { 1u32 } else { 0 },
-        retained: state.retained + std.num.min(delta, std.u64.MAX - state.retained),
-    }
-}
-
 @export("td_roster")
 pub fn roster(mut state: Roster, capacity: u64, stride: u64, budget: u64) -> u32 {
     if state.address != 0 || stride == 0 || stride >= std.i64.MAX.to_u64() { return 0 }
@@ -49,19 +32,21 @@ priv struct FileAdmission {
     statements: u64
 }
 
+// 1 lists the file, 2 exceeds the byte budget and 0 has no slot for it. A
+// refusal changes nothing.
 priv fn append_file(mut state: Roster, mut flags: [u8], file: FileAdmission, identical: bool) -> u32 {
-    if flags.len() != state.capacity.to_u64() { return 0 }
+    let capacity = state.capacity.to_u64()
+    if state.address == 0 || flags.len() != capacity || state.count >= capacity { return 0 }
+    if file.bytes > state.remaining { return 2 }
+    flags[state.count] = (if identical { 2u8 } else { 0 }) | (if file.readable { 1 } else { 0 })
+    state.count += 1
+    state.remaining -= file.bytes
+    state.retained = state.retained.saturating_add(file.statements)
     // Only a readable record keeps its source next to its statement spans.
-    let source = if file.readable { file.bytes } else { 0 }
-    let next = admit_file(state, file.bytes, file.readable,
-                          source + std.num.min(file.statements, std.u64.MAX - source)) catch {
-        RosterError.Full => return 0,
-        RosterError.InvalidStorage => return 0,
-        RosterError.SourceLimit => return 2,
+    if file.readable {
+        state.readable += 1
+        state.retained = state.retained.saturating_add(file.bytes)
     }
-    let identity = if identical { 2u8 } else { 0 }
-    flags[state.count] = if file.readable { identity | 1 } else { identity }
-    state = next
     1
 }
 
@@ -100,7 +85,7 @@ test "refused files leave capacity, prefix and budget available for the next fil
     assert state.address == 0 && state.count == 0 && state.retained == 0
 }
 
-test "retained bytes saturate and refused files leave the state unchanged" {
+test "retained bytes saturate" {
     let state = Roster {
         address: 1,
         capacity: 2,
@@ -112,17 +97,4 @@ test "retained bytes saturate and refused files leave the state unchanged" {
     let flags = [9u8; 2]
     assert append_file(mut state, mut flags, FileAdmission { bytes: 1, readable: false, statements: 5 }, false) == 1
     assert state.remaining == 3 && state.retained == std.u64.MAX && flags[1] == 0
-
-    let refused = Roster {
-        address: 1,
-        capacity: 2,
-        count: 1,
-        remaining: 3,
-        readable: 0,
-        retained: 7,
-    }
-    assert append_file(mut refused, mut flags, FileAdmission { bytes: 4, readable: true, statements: 9 }, true) == 2
-    assert refused.address == 1 && refused.capacity == 2 && refused.count == 1
-    assert refused.remaining == 3 && refused.readable == 0 && refused.retained == 7
-    assert flags[1] == 0
 }

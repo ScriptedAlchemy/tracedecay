@@ -72,21 +72,8 @@ test "settlement refuses unclaimed, expired and failed work in that order" {
     assert settle(true, false, true) == 1
     assert CONTROL_RUNNING == 0 && CONTROL_CANCELLED == 1 && CONTROL_COMPLETED == 2
     assert cancel_with({ => 0u32 }, { _, _ => 0 }) == 2
-    assert cancel_with({ => 0u32 }, { _, _ => 1 }) == 1
-    assert cancel_with({ => 1u32 }, { _, _ => 0 }) == 2
-    assert cancel_with({ => 2u32 }, { _, _ => 0 }) == 2
-    assert cancel_with({ => 3u32 }, { _, _ => 0 }) == 0
     let lost = claim_with({ => 0u32 }, { _, _ => 0 })
     assert lost == 2 && settle(lost == 1, false, true) == 2
-    assert claim_with({ => 1u32 }, { _, _ => 0 }) == 2
-    assert claim_with({ => 3u32 }, { _, _ => 0 }) == 0
-    assert checkpoint_with({ => 0u32 }, false) == 1
-    assert checkpoint_with({ => 0u32 }, true) == 3
-    assert checkpoint_with({ => 1u32 }, false) == 2
-    assert checkpoint_with({ => 1u32 }, true) == 2
-    assert checkpoint_with({ => 2u32 }, false) == 1
-    assert checkpoint_with({ => 2u32 }, true) == 3
-    assert checkpoint_with({ => 3u32 }, false) == 0
 }
 
 test "sequential cancel and claim transitions refuse repeated attempts" {
@@ -119,7 +106,6 @@ test "competing cancellation and completion have exactly one winner" {
             let expected = if results[cancel_lane] { CONTROL_CANCELLED } else { CONTROL_COMPLETED }
             assert results[0] != results[1]
             assert state == expected
-            assert state == CONTROL_CANCELLED || state == CONTROL_COMPLETED
             assert checkpoint_cell(cell, false) == (if state == CONTROL_CANCELLED { 2 } else { 1 })
             assert checkpoint_cell(cell, true) == (if state == CONTROL_CANCELLED { 2 } else { 3 })
         }

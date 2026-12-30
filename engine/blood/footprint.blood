@@ -7,13 +7,11 @@ pub struct OwnedBlock {
     stride: u64
 }
 
-priv fn owned_bytes(total: u64, blocks: [OwnedBlock]) -> u64
+@export("td_owned_bytes")
+pub fn owned_bytes(total: u64, blocks: [OwnedBlock]) -> u64
 ensures { bytes => bytes >= total }
 {
     let bytes = total
-    for block in blocks { bytes = add_charge(bytes, binding_bytes(block.count, block.stride)) }
+    for block in blocks { bytes = bytes.saturating_add(block.count.saturating_mul(block.stride)) }
     bytes
 }
-
-@export("td_owned_bytes")
-pub fn td_owned_bytes(total: u64, blocks: [OwnedBlock]) -> u64 { owned_bytes(total, blocks) }

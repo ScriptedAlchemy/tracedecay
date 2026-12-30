@@ -1,14 +1,8 @@
 namespace engine
 
-priv fn python_use_pair(s: ItemSink, node: TSNode, name: str, signature: str) -> bool
-needs { SyntaxWalkTree } {
-    item_emit(s, node, IT_USE, IT_PRIVATE | IT_SIGNATURE, name, signature, "") &&
-        item_emit(s, node, IT_USES, 0, name, "", "")
-}
-
 priv fn python_use(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let signature = item_trim(cpp_text(source, node))
+    let signature = item_text(source, node)
     let from = recovery_kind(node, "import_from_statement")
     let module = ""
     let aliases_only = false
@@ -17,7 +11,7 @@ needs { SyntaxWalkTree } {
         if path.id == 0 { path = item_find_child(s, node, ["relative_import"]) }
         module = cpp_text(source, path)
         if item_find_child(s, node, ["wildcard_import"]).id != 0 {
-            return python_use_pair(s, node, "${module}.*", signature)
+            return item_import(s, node, "${module}.*", signature)
         }
         aliases_only = item_find_child(s, node, ["aliased_import"]).id != 0
     }
@@ -38,7 +32,7 @@ needs { SyntaxWalkTree } {
         }
         let name = cpp_text(source, target)
         if !module.is_empty() { name = "${module}.$name" }
-        if !python_use_pair(s, node, name, signature) { return false }
+        if !item_import(s, node, name, signature) { return false }
     }
     true
 }
@@ -60,10 +54,7 @@ needs { SyntaxWalkTree } {
             return SyntaxWalkTree.parent(s.cursor) &&
                 item_emit(s, node, IT_IMPORT_GLOB, IT_VALUE, module, "", "")
         }
-        if SyntaxWalkTree.current_field_name(s.cursor) is .Some(field) {
-            let key = field.to_str() catch { std.Malformed { .. } => return false, }
-            if key == "name" { names.push(child) }
-        }
+        if item_on_field(s.cursor, "name") { names.push(child) }
         if !SyntaxWalkTree.next_sibling(s.cursor) { break }
     }
     if !SyntaxWalkTree.parent(s.cursor) { return false }
@@ -91,14 +82,11 @@ needs { SyntaxWalkTree } {
 
 priv fn python_imports(s: ItemSink, source: [u8], node: TSNode, mut imports: Set<str>) -> bool
 needs { SyntaxWalkTree } {
-    if node.id == 0 { return true }
     let local_end: u64 = 0
-    let root = node
-    SyntaxWalkTree.reset(s.cursor, move root)
+    SyntaxWalkTree.reset(s.cursor, node)
     loop {
         let site = SyntaxWalkTree.current_node(s.cursor)
-        let named = site
-        if site.id == node.id || SyntaxWalkTree.node_named(move named) {
+        if site.id == node.id || SyntaxWalkTree.node_named(site) {
             let kind = complexity_child_kind(site)
             // Retain import evidence from nested scopes without exporting local aliases.
             if kind == "function_definition" || kind == "class_definition" {
@@ -113,9 +101,6 @@ needs { SyntaxWalkTree } {
             } else if SyntaxWalkTree.first_child(s.cursor) { continue }
         }
         if site.id == node.id { return true }
-        while !SyntaxWalkTree.next_sibling(s.cursor) {
-            if !SyntaxWalkTree.parent(s.cursor) { return false }
-            if SyntaxWalkTree.current_node(s.cursor).id == node.id { return true }
-        }
+        if !item_advance(s.cursor, node) { return true }
     }
 }

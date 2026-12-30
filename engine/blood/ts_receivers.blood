@@ -107,11 +107,9 @@ priv fn ts_resolve_receiver(world: TsWorld, file: u64, row: u64, reference: str,
         let .Some(returned) = ts_receiver_declaration(world, home, result.0, RELATION_TYPE_OF, admit)? else { return .None }
         owner = returned
     }
-    let start = reference.len()
-    while start > 0 && reference.byte(start - 1) != '.' { start -= 1 }
-    if start == 0 { return .None }
+    let dot = std.text.rfind(reference, ".") catch { std.NotFound { .. } => return .None }
     let home = owner.file.to_u64()
     let .Some(class) = Shared.with(world.files[home], { source => ts_class(source, owner.row) }) else { return .None }
-    let method = reference[start..reference.len()].clone()
+    let method = reference[dot + 1..reference.len()].clone()
     ts_member(world, home, class, method, .None)
 }

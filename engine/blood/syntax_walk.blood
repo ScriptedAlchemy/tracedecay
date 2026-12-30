@@ -52,13 +52,7 @@ extern service SyntaxWalkTree {
 }
 
 priv fn recovery_kind(node: TSNode, expected: str) -> bool needs { SyntaxWalkTree } {
-    if node.id == 0 { return false }
-    let kind_node = node
-    let .Some(kind) = SyntaxWalkTree.node_type(move kind_node) else { return false }
-    let spelling = kind.to_str() catch {
-        std.Malformed { .. } => return false,
-    }
-    spelling == expected
+    node.id != 0 && complexity_child_kind(node) == expected
 }
 
 priv fn recovery_line_start(source: [u8], at: u64) -> u64 {
@@ -85,19 +79,12 @@ priv struct SyntaxTable {
 
 priv fn syntax_table() -> SyntaxTable {
     let ids = Map.new<str, u32>()
-    let empty: str = ""
-    ids.insert(move empty, 0u32)
+    ids.insert("", 0)
     SyntaxTable { ids, names: [], ends: [0], words: [] }
 }
 
 priv fn syntax_keep(named: bool, field_id: u16, first_kind_byte: u8) -> bool {
-    named || field_id != 0 ||
-        (first_kind_byte >= 65u8 && first_kind_byte <= 90u8) ||
-        (first_kind_byte >= 97u8 && first_kind_byte <= 122u8)
-}
-
-priv fn syntax_kind_spelling(missing: bool, move real_kind: std.ffi.CStr) -> std.ffi.CStr {
-    if missing { c"MISSING" } else { real_kind }
+    named || field_id != 0 || std.text.is_ascii_alpha(first_kind_byte)
 }
 
 priv fn syntax_name(mut table: SyntaxTable, spelling: std.ffi.CStr) -> Option<u32> {
@@ -108,19 +95,16 @@ priv fn syntax_name(mut table: SyntaxTable, spelling: std.ffi.CStr) -> Option<u3
     let next = table.ids.len()
     if next > std.u32.MAX.to_u64() { return .None }
     let id = next.to_u32()
-    for byte in std.bytes.of_str(text) { table.names.push(byte) }
+    table.names.push_bytes(text)
     table.ends.push(table.names.len())
     table.ids.insert(move text, id)
     .Some(id)
 }
 
 // A filtered node has no row to close.
-priv fn syntax_close_row(mut words: [u32], open_row: u64) -> bool {
-    if open_row == std.u64.MAX { return true }
-    let rows = words.len() / SYNTAX_COLUMNS
-    if open_row >= rows { return false }
-    words[open_row * SYNTAX_COLUMNS + 4] = rows.to_u32()
-    true
+priv fn syntax_close_row(mut words: [u32], open_row: u64) {
+    if open_row == std.u64.MAX { return }
+    words[open_row * SYNTAX_COLUMNS + 4] = (words.len() / SYNTAX_COLUMNS).to_u32()
 }
 
 // Preorder rows of the tree under `cursor`. Any outcome but `.Rows` leaves an
@@ -130,10 +114,8 @@ needs { std.Unsafe, SyntaxWalkTree, ParseHost } {
     let open = Vec.new<u64>()
     loop {
         let node = SyntaxWalkTree.current_node(cursor)
-        let named_node = node
-        let named = SyntaxWalkTree.node_named(move named_node)
-        let kind_node = node
-        let .Some(kind_cstr) = SyntaxWalkTree.node_type(move kind_node) else { return .Failed }
+        let named = SyntaxWalkTree.node_named(node)
+        let .Some(kind_cstr) = SyntaxWalkTree.node_type(node) else { return .Failed }
         let first_kind_byte = std.ffi.Ptr.from_raw<u8>(kind_cstr.as_ptr()).read_at(0)
         let field_id = SyntaxWalkTree.current_field_id(cursor)
 
@@ -145,9 +127,7 @@ needs { std.Unsafe, SyntaxWalkTree, ParseHost } {
                 if clock != .Running { return syntax_stop(clock) }
             }
 
-            let missing_node = node
-            let missing = SyntaxWalkTree.node_missing(move missing_node)
-            let kind_spelling = syntax_kind_spelling(missing, move kind_cstr)
+            let kind_spelling = if cpp_missing(node) { c"MISSING" } else { kind_cstr }
             let .Some(kind) = syntax_name(mut table, kind_spelling) else { return .Failed }
             let field = if field_id == 0 {
                 0u32
@@ -162,16 +142,11 @@ needs { std.Unsafe, SyntaxWalkTree, ParseHost } {
                     .None => 0u32,
                 }
             }
-            let start_node = node
-            let start = SyntaxWalkTree.node_start(move start_node)
-            let end_node = node
-            let end = SyntaxWalkTree.node_end(move end_node)
-            let named_bit = if named { 1u32 } else { 0u32 }
-            table.words.push(kind * 2 + named_bit)
+            table.words.push(kind * 2 + item_flag(named))
             table.words.push(field)
-            table.words.push(start)
-            table.words.push(end)
-            table.words.push(0u32)
+            table.words.push(cpp_start(node).to_u32())
+            table.words.push(cpp_end(node).to_u32())
+            table.words.push(0)
             row
         } else {
             std.u64.MAX
@@ -180,11 +155,8 @@ needs { std.Unsafe, SyntaxWalkTree, ParseHost } {
 
         if SyntaxWalkTree.first_child(cursor) { continue }
         loop {
-            if open.len() == 0 { return .Failed }
-            let top = open.len() - 1
-            let popped_row = open[top]
-            open.truncate(top)
-            if !syntax_close_row(mut table.words, popped_row) { return .Failed }
+            let closed = open.pop() catch { std.NotFound { .. } => return .Failed, }
+            syntax_close_row(mut table.words, closed)
             if SyntaxWalkTree.next_sibling(cursor) { break }
             if !SyntaxWalkTree.parent(cursor) { return .Rows }
         }
@@ -192,33 +164,20 @@ needs { std.Unsafe, SyntaxWalkTree, ParseHost } {
 }
 
 @derive(Copy, Eq)
-priv struct DepthSpan { start: u32, end: u32 }
+priv struct DepthSpan { start: u64, end: u64 }
 
-priv fn syntax_depth_owner_level(pass: u32, max_depth: u64) -> u64 {
-    if pass == 1 { max_depth } else if pass == 2 { 1u64 } else { 0u64 }
-}
-
-priv fn syntax_mask_owner(mut text: [u8], start: u32, end: u32,
+priv fn syntax_mask_owner(mut text: [u8], start: u64, end: u64,
                           replace_first: bool) -> bool {
-    let start64 = start.to_u64()
-    let end64 = end.to_u64()
-    if start64 > end64 || end64 > text.len() { return false }
-    let at = start64
-    while at < end64 {
-        let byte = text[at]
-        if byte != 13u8 && byte != 10u8 { text[at] = 32u8 }
-        at += 1
-    }
-    if replace_first && start64 < end64 && text[start64] == 32u8 {
-        text[start64] = 48u8
-    }
+    if start > end || end > text.len() { return false }
+    grammar_blank(mut text, start, end)
+    if replace_first && start < end && text[start] == ' ' { text[start] = '0' }
     true
 }
 
 // A walk that finds nothing too deep leaves the cursor back at its root.
 priv fn walk_syntax_depth(cursor: u64, max_depth: u64, pass: u32, mut text: [u8]) -> u32
 needs { SyntaxWalkTree } {
-    let owner_level = syntax_depth_owner_level(pass, max_depth)
+    let owner_level: u64 = if pass == 1 { max_depth } else if pass == 2 { 1 } else { 0 }
     let depth = 0u64
     let malformed: Option<TSNode> = .None
     let owner: Option<TSNode> = .None
@@ -226,10 +185,7 @@ needs { SyntaxWalkTree } {
     loop {
         if pass == 1 && depth == SYNTAX_MALFORMED_DEPTH {
             let node = SyntaxWalkTree.current_node(cursor)
-            let error_node = node
-            malformed = if SyntaxWalkTree.node_has_error(move error_node) {
-                .Some(node)
-            } else { .None }
+            malformed = if cpp_damaged(node) { .Some(node) } else { .None }
         }
         if pass != 0 && depth == owner_level {
             owner = .Some(malformed ?? SyntaxWalkTree.current_node(cursor))
@@ -239,30 +195,18 @@ needs { SyntaxWalkTree } {
                 depth += 1
                 continue
             }
-        } else {
-            let node = SyntaxWalkTree.current_node(cursor)
-            let count_node = node
-            if SyntaxWalkTree.node_child_count(move count_node) > 0 {
-                if pass == 0 { return 2 }
-                let .Some(selected) = owner else { return 0 }
-                let start_node = selected
-                let end_node = selected
-                let span = DepthSpan {
-                    start: SyntaxWalkTree.node_start(move start_node),
-                    end: SyntaxWalkTree.node_end(move end_node),
-                }
-                if last != .Some(span) {
-                    if !syntax_mask_owner(mut text, span.start, span.end, pass == 1) {
-                        return 0
-                    }
-                    last = .Some(span)
-                }
+        } else if cpp_count(SyntaxWalkTree.current_node(cursor)) > 0 {
+            if pass == 0 { return 2 }
+            let .Some(selected) = owner else { return 0 }
+            let span = DepthSpan { start: cpp_start(selected), end: cpp_end(selected) }
+            if last != .Some(span) {
+                if !syntax_mask_owner(mut text, span.start, span.end, pass == 1) { return 0 }
+                last = .Some(span)
             }
         }
         while !SyntaxWalkTree.next_sibling(cursor) {
             if !SyntaxWalkTree.parent(cursor) {
-                if last == .None { return 1 }
-                return 2
+                return if last == .None { 1 } else { 2 }
             }
             depth -= 1
         }
@@ -278,13 +222,10 @@ test "syntax walk keep policy uses the real kind before missing substitution" {
 
 test "syntax walk packs each spelling once across kinds and fields including MISSING" {
     let table = syntax_table()
-    let kind = c"identifier"
-    assert syntax_name(mut table, syntax_kind_spelling(false, move kind)) == .Some(1)
+    assert syntax_name(mut table, c"identifier") == .Some(1)
     assert syntax_name(mut table, c"identifier") == .Some(1)
     assert syntax_name(mut table, c"") == .Some(0)
     assert syntax_name(mut table, c"name") == .Some(2)
-    let inserted = c"identifier"
-    assert syntax_name(mut table, syntax_kind_spelling(true, move inserted)) == .Some(3)
     assert syntax_name(mut table, c"MISSING") == .Some(3)
     assert table.names == std.bytes.of_str("identifiernameMISSING")
     let ends = [0u64, 10, 14, 21]
@@ -294,13 +235,12 @@ test "syntax walk packs each spelling once across kinds and fields including MIS
 
 test "syntax walk finalizes exclusive subtree ends" {
     let words = [7u32; 15]
-    assert syntax_close_row(mut words, std.u64.MAX)
-    assert syntax_close_row(mut words, 0)
-    assert syntax_close_row(mut words, 2)
+    syntax_close_row(mut words, std.u64.MAX)
+    syntax_close_row(mut words, 0)
+    syntax_close_row(mut words, 2)
     for i in 0..15 {
         assert words[i] == if i == 4 || i == 14 { 3u32 } else { 7u32 }
     }
-    assert !syntax_close_row(mut words, 3)
 }
 
 test "syntax depth masks owner bytes while preserving line endings" {
@@ -322,10 +262,4 @@ test "syntax depth writes a zero literal and handles empty ranges" {
     let line = [13u8, 10, 97]
     assert syntax_mask_owner(mut line, 0, 3, true)
     assert line[0] == 13 && line[1] == 10 && line[2] == 32
-}
-
-test "syntax depth selects the owner level for each masking pass" {
-    assert syntax_depth_owner_level(1, 1_000) == 1_000
-    assert syntax_depth_owner_level(2, 1_000) == 1
-    assert syntax_depth_owner_level(3, 1_000) == 0
 }

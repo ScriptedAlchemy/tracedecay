@@ -4,7 +4,7 @@ priv fn fixture_manifest(path: str, pairs: [str]) -> StoredFile {
     let file = fixture_file(path, "json")
     for pair in pairs {
         let quote = std.bytes.find(pair, 1, pair.len(), "\"")
-        let row = fixture_symbol(mut file, pair[1..quote].clone(), "const").to_u64()
+        let row = module_fixture_symbol(mut file, pair[1..quote].clone(), "const").to_u64()
         file.symbols[row].signature = .Some(fact_text(mut file.text, pair))
     }
     file
@@ -12,12 +12,12 @@ priv fn fixture_manifest(path: str, pairs: [str]) -> StoredFile {
 
 test "module rows name project files by ordinal and miss absent files and dependencies" {
     let app = fixture_file("app.ts", "typescript")
-    for specifier in ["./lib.js?raw", "../missing#x", "react", "./lib.js"] { fixture_import(mut app, "x", "x", specifier) }
+    for specifier in ["./lib.js?raw", "../missing#x", "react", "./lib.js"] { module_fixture_import(mut app, "x", "x", specifier) }
     let nested = fixture_file("lib/b.ts", "typescript")
-    fixture_import(mut nested, "x", "x", "./lib.js")
-    let files = fixture_share([move app, move nested, fixture_file("lib.rs", "rust"), fixture_file("lib.ts", "typescript")])
+    module_fixture_import(mut nested, "x", "x", "./lib.js")
+    let files = share_files([move app, move nested, fixture_file("lib.rs", "rust"), fixture_file("lib.ts", "typescript")])
     let scopes = ts_module_scopes(files.view_linear(), true, 0, { _ => true })
-    fixture_release(move files)
+    release_files(move files)
     let .Some(found) = scopes else { assert false; return }
     let targets: [Option<u64>; 4] = [.Some(3), .None, .None, .Some(3)]
     assert std.slice.eq(found[0].targets, targets)
@@ -28,15 +28,15 @@ test "module rows name project files by ordinal and miss absent files and depend
 
 test "only named manifests configure modules and each pair comes from the first const" {
     let app = fixture_file("web/app.ts", "typescript")
-    for specifier in ["@lib/tool", "kit", "other"] { fixture_import(mut app, "x", "x", specifier) }
+    for specifier in ["@lib/tool", "kit", "other"] { module_fixture_import(mut app, "x", "x", specifier) }
     let options = r#""compilerOptions": { "baseUrl": ".", "paths": { "@lib/*": ["./src/*"] } }"#
     let config = fixture_manifest("web/tsconfig.app.json", [options, r#""compilerOptions": {}"#])
     let package = fixture_manifest("kit/package.json", [r#""main": "./src/kit.js""#, r#""name": "kit""#])
     let ignored = fixture_manifest("other/packages.json", [r#""name": "other""#])
-    let files = fixture_share([move app, move config, move package, move ignored, fixture_file("web/src/tool.ts", "typescript"),
+    let files = share_files([move app, move config, move package, move ignored, fixture_file("web/src/tool.ts", "typescript"),
                                fixture_file("kit/src/kit.ts", "typescript"), fixture_file("other/index.ts", "typescript")])
     let scopes = ts_module_scopes(files.view_linear(), true, 0, { _ => true })
-    fixture_release(move files)
+    release_files(move files)
     let .Some(found) = scopes else { assert false; return }
     let targets: [Option<u64>; 3] = [.Some(4), .Some(5), .None]
     assert std.slice.eq(found[0].targets, targets)
@@ -46,8 +46,8 @@ test "only named manifests configure modules and each pair comes from the first 
 
 test "workspace refusal and cancellation after admission leave no answers" {
     let app = fixture_file("a", "typescript")
-    fixture_import(mut app, "x", "x", "b")
-    let files = fixture_share([move app])
+    module_fixture_import(mut app, "x", "x", "b")
+    let files = share_files([move app])
     let refused = typescript_bindings(files.view_linear(), true, { bytes => bytes == 0 })
     let admitted = 0u64
     let cancelled = typescript_bindings(files.view_linear(), true, { bytes =>
@@ -55,6 +55,6 @@ test "workspace refusal and cancellation after admission leave no answers" {
         if bytes > 0 { admitted += 1 }
         true
     })
-    fixture_release(move files)
+    release_files(move files)
     assert refused.is_none() && cancelled.is_none() && admitted > 1
 }

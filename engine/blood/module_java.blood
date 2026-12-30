@@ -99,15 +99,11 @@ priv fn java_static_import(index: JavaIndex, world: ModuleWorld, file: u64,
 }
 
 priv fn java_module_call(index: JavaIndex, world: ModuleWorld, file: u64,
-                         segments: [str], arguments: Option<u32>) -> Option<FileRow> {
+                         segments: Vec<str>, arguments: Option<u32>) -> Option<FileRow> {
     if segments.len() == 0 { return .None }
     let last = segments.len() - 1
-    if last == 0 { return java_static_import(index, world, file, segments[last], arguments) }
-    if last == 1 { return java_method(world, java_simple_class(index, world, file, segments[0]), segments[last], arguments) }
-    let package = segments[0].clone()
-    for i in 1..(last - 1) {
-        package.push(".")
-        package.push(segments[i])
-    }
-    java_method(world, java_class(index, world, package, segments[last - 1]), segments[last], arguments)
+    if last == 0 { return java_static_import(index, world, file, segments[0], arguments) }
+    let class = if last == 1 { java_simple_class(index, world, file, segments[0]) }
+                else { java_class(index, world, std.text.join(segments.slice(0, last - 1), "."), segments[last - 1]) }
+    java_method(world, class, segments[last], arguments)
 }

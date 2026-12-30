@@ -34,10 +34,7 @@ priv fn adjacency_model_keys(state: u64) -> Vec<u64> {
 priv fn adjacency_model_correct(state: u64) -> bool {
     let keys = adjacency_model_keys(state)
     let checks = 0u64
-    let .Some(rows) = build_rows(4, { mut out =>
-        for i in 0..4 { out[i] = keys[i] }
-        1
-    }, { =>
+    let .Some(rows) = index_rows(keys, { =>
         checks += 1
         1
     }) else { return false }
@@ -67,16 +64,9 @@ priv fn adjacency_model_correct(state: u64) -> bool {
     if rows.offsets[extent] != 4 || expected_start != 4 { return false }
     for cut in 1..=checks {
         let successful = 0u64
-        let interrupted = build_rows(4, { mut out =>
-            for i in 0..4 { out[i] = keys[i] }
-            1
-        }, { =>
-            if successful + 1 == cut {
-                successful += 1
-                return 0
-            }
+        let interrupted = index_rows(keys, { =>
             successful += 1
-            1
+            if successful == cut { 0 } else { 1 }
         })
         let .None = interrupted else { return false }
         if successful != cut { return false }

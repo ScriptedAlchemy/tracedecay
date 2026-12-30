@@ -1,81 +1,40 @@
 namespace engine
 
-@derive(Copy, Eq)
-priv enum ImpactSelection { EmptyFile, File, Missing, Unique, Ambiguous }
+// Shared with the host.
+priv const IMPACT_EMPTY_FILE: u32 = 1
+priv const IMPACT_FILE: u32 = 2
+priv const IMPACT_MISSING: u32 = 3
+priv const IMPACT_UNIQUE: u32 = 4
+priv const IMPACT_AMBIGUOUS: u32 = 5
 
-// Only a nonempty unnamed file selection and a unique named selection may
-// walk incoming calls. Every matching occurrence still counts toward the
-// named selection.
-priv fn decide_impact(named: bool, count: u64) -> ImpactSelection
-ensures { result => (result == .Unique) == (named && count == 1) }
-ensures { result => (result == .Ambiguous) == (named && count > 1) }
+// Every matching occurrence counts toward a named selection. Only a nonempty
+// file or a unique name may walk incoming calls.
+priv fn decide_impact(named: bool, count: u64) -> u32 {
+    if !named { return if count == 0 { IMPACT_EMPTY_FILE } else { IMPACT_FILE } }
+    if count == 0 { IMPACT_MISSING } else if count == 1 { IMPACT_UNIQUE } else { IMPACT_AMBIGUOUS }
+}
+
+// The first distinct display keys in order, as one-based symbol slots. Nothing
+// is cut before the last row, since a later one can displace the largest key.
+// Duplicates at the exact limit do not imply missing evidence.
+priv struct Listing {
+    slots: Vec<u64>
+    limited: bool
+}
+
+priv fn no_entries() -> Listing { Listing { slots: [], limited: false } }
+
+priv fn list_slot(mut out: Listing, slot: u64, limit: u64, order: (u64, u64) -> Ordering)
+requires limit > 0 && out.slots.len() <= limit
 {
-    if !named {
-        if count == 0 { return .EmptyFile }
-        return .File
+    // Most rows of a long stream sort past a full list.
+    if out.slots.len() == limit && order(out.slots[limit - 1], slot) == .Less {
+        out.limited = true
+        return
     }
-    if count == 0 { return .Missing }
-    if count == 1 { return .Unique }
-    .Ambiguous
-}
-
-// A one-based symbol slot with its display key. The name stays in the host.
-@derive(Copy)
-priv struct DisplayRow {
-    slot: u64
-    file: u32
-    address: u64
-    length: u64
-    line: u64
-}
-
-priv fn unlabeled(slot: u64) -> DisplayRow {
-    DisplayRow { slot, file: 0, address: 0, length: 0, line: 0 }
-}
-
-// Keep the first distinct display keys. The stream is never truncated, since
-// a later row can displace the current largest key. Duplicate edges at the
-// exact limit do not imply missing evidence. Each streamed row loads its key
-// once and keeps it while listed, so comparisons never return to the host.
-// Loading slot zero refuses the stream.
-priv fn display_rows(mut rows: [DisplayRow], next: () -> u64, load: u64 -> DisplayRow,
-                     order: (DisplayRow, DisplayRow) -> u32) -> u64
-requires rows.len() > 0 && rows.len() < std.u64.MAX - 1
-ensures { count => count == std.u64.MAX || count <= rows.len() + 1 }
-{
-    let count = 0u64
-    let overflow = false
-    loop {
-        let id = next()
-        if id == std.u64.MAX { return std.u64.MAX }
-        if id == 0 { break }
-        let row = load(id)
-        if row.slot == 0 { return std.u64.MAX }
-        let lo = 0u64
-        let hi = count
-        let duplicate = false
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            match order(row, rows[mid]) {
-                1 => hi = mid,
-                2 => {
-                    duplicate = true
-                    break
-                },
-                3 => lo = mid + 1,
-                _ => return std.u64.MAX,
-            }
-        }
-        if duplicate { continue }
-        if count == rows.len() { overflow = true }
-        else { count += 1 }
-        if lo == rows.len() { continue }
-        let pos = count - 1
-        while pos > lo {
-            rows[pos] = rows[pos - 1]
-            pos -= 1
-        }
-        rows[lo] = row
-    }
-    if overflow { count + 1 } else { count }
+    let at = std.slice.partition_point(out.slots, { listed => order(listed, slot) == .Less })
+    if at < out.slots.len() && order(out.slots[at], slot) == .Equal { return }
+    if (try out.slots.insert_copy(at, slot)).is_err() || out.slots.len() <= limit { return }
+    out.limited = true
+    out.slots.truncate(limit)
 }

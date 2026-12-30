@@ -1,10 +1,10 @@
 use tracedecay_domain::*;
 
+include!("support/fixtures.rs");
+
 #[test]
 fn test_lua_call_sites() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
-    let result = crate::extract("sample.lua", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.lua");
 
     let call_refs: Vec<_> = result
         .unresolved_refs
@@ -78,9 +78,7 @@ fn a_deep_receiver_never_becomes_a_bare_call() {
 
 #[test]
 fn test_lua_local_function_is_private() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
-    let result = crate::extract("sample.lua", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.lua");
 
     let log_fn = result
         .nodes
@@ -96,9 +94,7 @@ fn test_lua_local_function_is_private() {
 
 #[test]
 fn test_lua_dot_function_qualified_name() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
-    let result = crate::extract("sample.lua", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.lua");
 
     let conn_new_fns: Vec<_> = result
         .nodes
@@ -119,9 +115,7 @@ fn test_lua_dot_function_qualified_name() {
 
 #[test]
 fn test_lua_signatures() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
-    let result = crate::extract("sample.lua", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let result = extract_fixture("sample.lua");
 
     let log_fn = result
         .nodes

@@ -58,6 +58,3 @@ pub(crate) fn index_file(
     drop(artifact);
     StoredFile::index(&facts.text, &facts.words, parsed, control)?.rows()
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

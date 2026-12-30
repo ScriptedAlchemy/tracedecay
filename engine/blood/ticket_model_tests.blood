@@ -18,50 +18,36 @@ impl verify.Model<u64, u64> for TicketHistories {
 
 // Actions 0 and 1 register ticket 0 or 1 with the fresh cell position + 1.
 // Actions 2..5 retire cells 1..4. The directory is serialized by the host, so
-// every history replay runs sequentially through register_ticket and
-// retire_ticket, and cleanup retires every possible cell before returning.
-priv fn correct_ticket_history(encoded: u64) -> bool
-needs { std.Unsafe, CancellationMemory } {
-    let actions = [0u64; 4]
-    let count = 0u64
-    let code = encoded
-    while code > 1 {
-        actions[count] = code % 6
-        count += 1
-        code = code / 6
-    }
-    let directory = RefreshDirectory { head: 0 }
-    let slots = [0u64; 2]
-    let ok = true
-    for position in 0..count {
-        let action = actions[count - 1 - position]
-        let cell = position + 1
-        if action < 2 {
-            let ticket = action
-            if !register_ticket(mut directory, ticket, cell) { ok = false }
-            slots[ticket] = cell
-        } else {
-            let retired = action - 1
-            retire_ticket(mut directory, retired)
-            if slots[0] == retired { slots[0] = 0 }
-            if slots[1] == retired { slots[1] = 0 }
-        }
-        if ticket_cell(directory.head, 0) != slots[0] { ok = false }
-        if ticket_cell(directory.head, 1) != slots[1] { ok = false }
-    }
-    for cell in 1..5 { retire_ticket(mut directory, cell) }
-    ok && directory.head == 0
-}
-
+// every history runs sequentially, and cleanup retires every possible cell.
 test "refresh histories up to four actions preserve both ticket cells" {
     let space = verify.spec<TicketHistories, u64, u64>(TicketHistories {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 1555
-    // The verifier is pure. Replay its complete state space here, where
-    // the test can provide the same allocator as the exported functions.
-    provide { std.Unsafe, CancellationMemory } {
-        for i in 0..space.states_len() {
-            let .Some(history) = space.get_cloned(i) else { assert false; return }
-            assert correct_ticket_history(history)
+    for i in 0..space.states_len() {
+        let .Some(code) = space.get_cloned(i) else { assert false; return }
+        let actions = [0u64; 4]
+        let count = 0u64
+        while code > 1 {
+            actions[count] = code % 6
+            count += 1
+            code = code / 6
         }
+        let head = 0u64
+        let slots = [0u64; 2]
+        for position in 0..count {
+            let action = actions[count - 1 - position]
+            if action < 2 {
+                assert register_refresh(mut head, action, position + 1)
+                slots[action] = position + 1
+            } else {
+                let retired = action - 1
+                retire_refresh(mut head, retired)
+                for ticket in 0..2 { if slots[ticket] == retired { slots[ticket] = 0 } }
+            }
+            provide { std.Unsafe } {
+                assert ticket_cell(head, 0) == slots[0] && ticket_cell(head, 1) == slots[1]
+            }
+        }
+        for cell in 1..5 { retire_refresh(mut head, cell) }
+        assert head == 0
     }
 }

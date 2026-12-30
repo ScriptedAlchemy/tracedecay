@@ -35,3 +35,31 @@ test "relations of all files are ordered by their sealed symbols" {
     assert kept == 2 && files.view_linear()[0].strong_count() == 1
     release_files(move files)
 }
+
+priv fn repeat_rows<T: std.Clone>(mut rows: Vec<T>) {
+    let count = rows.len()
+    while rows.len() < 1100 { rows.push(rows[rows.len() % count].clone()) }
+}
+
+// Admission trusts the charge, so a table that a file gains without one must
+// fail here. The runtime rounds blocks up to 4096 bytes to a size class. It
+// adds eight bytes to a larger one, so every table is made larger than that.
+test "a file is charged for every table it allocates" {
+    let file = bridge_file()
+    repeat_rows(mut file.symbols)
+    repeat_rows(mut file.edges)
+    repeat_rows(mut file.abstentions)
+    repeat_rows(mut file.imports)
+    repeat_rows(mut file.references)
+    repeat_rows(mut file.arities)
+    repeat_rows(mut file.methods)
+    repeat_rows(mut file.types)
+    repeat_rows(mut file.tokens)
+    for _ in 0..12 { let _ = fact_text(mut file.text, bridge_text()) }
+    let tokens = file.tokens.clone()
+    let before = std.perf.heap_bytes()
+    fit_file(mut file, move tokens)
+    let allocated = std.perf.heap_bytes() - before
+    let tables = 10u64
+    assert allocated - tables * 8 == stored_file_bytes(file) - SHARED_OVERHEAD - std.mem.size_of<StoredFile>()
+}

@@ -15,8 +15,7 @@ priv fn ts_package_pair(mut modules: TsModules, id: u64, key: str, value: std.js
         "name" => {
             let .Some(name) = value.as_str() else { return }
             ts_measure(mut modules, name)
-            let duplicate = modules.named.contains(name)
-            modules.named.insert(move name, if duplicate { .None } else { .Some(id) })
+            insert_unique(mut modules.named, move name, id)
         },
         "scripts" => {
             let dir = modules.packages[id].dir.clone()
@@ -79,8 +78,9 @@ priv fn ts_resolve_package(modules: TsModules, package: TsPackage, subpath: str)
     for rule in package.exports {
         let .Some(matched) = ts_capture(rule.pattern, key) else { continue }
         for target in rule.targets {
-            let entry = ts_substitute(target, matched)
-            if ts_package_path(modules, package.dir, entry) is .Some(found) { return .Some(found) }
+            if ts_package_path(modules, package.dir, target.replace("*", matched)) is .Some(found) {
+                return .Some(found)
+            }
         }
     }
     if ts_probe(modules, module_join(package.dir, subpath)) is .Some(found) { return .Some(found) }

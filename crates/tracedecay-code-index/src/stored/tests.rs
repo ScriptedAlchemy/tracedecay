@@ -1,7 +1,51 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use tracedecay_domain::test_fixtures::{id, repeated_sha256_text as digest};
+use tracedecay_domain::{CodeSnapshotFileV1, SnapshotFileDispositionV1};
+use tracedecay_process_resources::resident_memory::{
+    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
+};
 
 use super::*;
-use crate::chunks::tests::index_source;
+use crate::chunks::index_file;
+use crate::extract::{ExtractedCodeFileV1, TreeSitterExtractor};
+use crate::intake::content_digest;
+use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
+use crate::production::{
+    CodeIndexInterruptionV1, UninterruptibleCodeIndexControlV1, parse_for_indexing,
+};
+
+/// Index `source` as a Rust file after `change` has edited its parser rows.
+fn index_rust(
+    path: &str,
+    source: &str,
+    change: impl FnOnce(&mut ExtractedCodeFileV1),
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
+    let registry = StaticLanguageRegistry::try_new().unwrap();
+    let descriptor = registry.descriptor(&id::<LanguageId>("rust")).unwrap();
+    let file = CodeSnapshotFileV1 {
+        file_occurrence_id: id(&format!("file.{}", path.replace('/', "."))),
+        logical_path: path.to_owned(),
+        language: Some(descriptor.language.clone()),
+        content_digest: content_digest(source.as_bytes()),
+        disposition: SnapshotFileDispositionV1::Present,
+    };
+    let memory = Arc::new(ProcessResidentMemoryV1::new(
+        detected_process_resident_memory_limit_v1(),
+    ));
+    let mut extraction = parse_for_indexing(
+        &TreeSitterExtractor::new(),
+        &file,
+        source,
+        descriptor,
+        &memory.begin_operation(),
+        &UninterruptibleCodeIndexControlV1,
+    )?;
+    change(&mut extraction);
+    let repository = id("repo.fixture");
+    index_file(&repository, &file, source, extraction, descriptor, control)
+}
 
 fn span(start_byte: u64, end_byte: u64) -> SourceSpan {
     SourceSpan {
@@ -336,11 +380,65 @@ fn every_column_is_read_where_blood_writes_it() {
     assert_eq!(read(&[WORDS, &[0]].concat()), None);
 }
 
+fn whole_file(path: &str, source: &str) -> IndexedFileV1 {
+    index_rust(path, source, |_| {}, &UninterruptibleCodeIndexControlV1).unwrap()
+}
+
+/// Cancels at the check after this many.
+struct StopAfter(AtomicUsize);
+
+impl CodeIndexExecutionControlV1 for StopAfter {
+    fn is_cancelled(&self) -> bool {
+        let left = self.0.load(Ordering::Relaxed);
+        self.0.store(left.saturating_sub(1), Ordering::Relaxed);
+        left == 0
+    }
+
+    fn is_deadline_exceeded(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_stopped_or_refused_file_reports_why() {
+    let source = "use std::fmt::Debug;\nfn a() {}\n";
+    for checks in [0, 1, 2] {
+        let stopped = index_rust(
+            "src/lib.rs",
+            source,
+            |_| {},
+            &StopAfter(AtomicUsize::new(checks)),
+        );
+        assert!(matches!(
+            stopped,
+            Err(CodeIndexProductionErrorV1::Interrupted(
+                CodeIndexInterruptionV1::Cancelled
+            ))
+        ));
+    }
+    let unnamed = |parsed: &mut ExtractedCodeFileV1| {
+        parsed.artifact.imports[0].module_specifier.clear();
+    };
+    let refused = index_rust(
+        "src/lib.rs",
+        source,
+        unnamed,
+        &UninterruptibleCodeIndexControlV1,
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("file evidence is not canonical: import_empty_path_or_specifier"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_generation_keeps_its_files_after_their_owner_releases_them() {
     let source = "use crate::util::c;\nuse std::io::Write;\nfn a() { b(); c(); }\nfn b() {}\n";
-    let file = index_source("src/lib.rs", "rust", source);
-    let util = index_source("src/util.rs", "rust", "pub fn c() {}\n");
+    let [file, util] = [("src/lib.rs", source), ("src/util.rs", "pub fn c() {}\n")]
+        .map(|(path, source)| whole_file(path, source));
     assert!(file.stored.bytes() > source.len());
     let row = |name: &str| {
         let mut names = file.symbols.iter().map(|symbol| &symbol.simple_name);
@@ -404,9 +502,8 @@ fn a_generation_keeps_its_files_after_their_owner_releases_them() {
 
 #[test]
 fn a_refusal_ends_sealing_and_is_the_error() {
-    let files = [Arc::new(index_source(
+    let files = [Arc::new(whole_file(
         "src/lib.rs",
-        "rust",
         "fn a() { b(); }\nfn b() {}\n",
     ))];
     let order = order_symbols(&files, 2).unwrap();

@@ -124,6 +124,7 @@ priv fn python_glob_member(index: PythonIndex, world: ModuleWorld, file: u64, na
         if module is .External | .Missing { continue }
         let target = python_member(index, world, module, name, depth, mut steps, admit)?
         if target is .Missing { continue }
+        // A name re-exported from a dependency still competes.
         if !(found is .Missing) { return .Missing }
         found = move target
     }
@@ -188,13 +189,9 @@ priv fn python_walk(index: PythonIndex, world: ModuleWorld, move target: ModuleT
     target
 }
 
-priv fn python_module_call(index: PythonIndex, world: ModuleWorld, file: u64, segments: [str],
+priv fn python_module_call(index: PythonIndex, world: ModuleWorld, file: u64, segments: Vec<str>,
                            admit: u64 -> bool) -> ModuleTarget fails { BindingStop } {
-    let head = ""
-    for segment in segments {
-        if !head.is_empty() { head.push(".") }
-        head.push(segment)
-    }
+    let head = std.text.join(segments, ".")
     let steps = 0u64
     let end = head.len()
     let split = segments.len()

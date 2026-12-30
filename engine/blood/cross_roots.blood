@@ -129,10 +129,10 @@ priv fn cross_roots(mut index: CrossIndex, files: [Shared<StoredFile>], admit: u
         if module is .Some(name) && !name.is_empty() { index.files[i].prefix = "${name.replace("/", "::")}::" }
         if relative == "lib.rs" {
             if layout.binaries.contains(dir) { continue }
-            if cross_crate_name(layout, dir) is .Some(name) { cross_insert_unique(mut index.crates, move name, i) }
+            if cross_crate_name(layout, dir) is .Some(name) { insert_unique(mut index.crates, move name, i) }
         }
         if module is .Some(name) {
-            cross_insert_unique(mut index.modules, CrossModuleKey { root, module: name.clone() }, i)
+            insert_unique(mut index.modules, CrossModuleKey { root, module: name.clone() }, i)
         }
     }
     for i in 0..files.len() {

@@ -62,14 +62,18 @@ priv fn compare_text(text: ReportText, word: [u8]) -> Ordering needs { std.Unsaf
     text.length.cmp(word.len())
 }
 
+// The spelling at a zero-based place in the packed list.
+priv fn group_word(words: [u8], ends: [u64], at: u64) -> [u8] {
+    words[(if at == 0 { 0u64 } else { ends[at - 1] })..ends[at]]
+}
+
 // The one-based group with this spelling, or zero for a name not followed.
 priv fn account_group(words: [u8], ends: [u64], text: ReportText) -> u64 needs { std.Unsafe } {
     let low = 0u64
     let high = ends.len()
     while low < high {
         let middle = low + (high - low) / 2
-        let start = if middle == 0 { 0u64 } else { ends[middle - 1] }
-        let order = compare_text(text, words[start..ends[middle]])
+        let order = compare_text(text, group_word(words, ends, middle))
         if order == .Equal { return middle + 1 }
         if order == .Less { high = middle } else { low = middle + 1 }
     }
@@ -97,11 +101,6 @@ priv fn account_searchable(name: ReportText) -> bool needs { std.Unsafe } {
 }
 
 priv fn account_callable(kind: ReportText) -> bool needs { std.Unsafe } {
-    for word in ["function", "method"] {
-        if kind.length < word.len() { continue }
-        for i in 0..=(kind.length - word.len()) {
-            if same_tail(kind.address + i, word) { return true }
-        }
-    }
-    false
+    let word = copy_report_span(kind).to_str() ?? ""
+    word.contains("function") || word.contains("method")
 }

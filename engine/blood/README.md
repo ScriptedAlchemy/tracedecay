@@ -91,12 +91,10 @@ job and retires them when the last worker or abort listener releases its handle.
 Blood decides which transitions may compete and interprets the result.
 The caller supplies an atomic acquire load and an acquire-release
 compare-exchange, from Rust for engine jobs and the C host for ranking.
-Blood reads the monotonic clock itself for engine jobs and checks a queued
-job before its provider runs. The ranking host still supplies elapsed whole
-milliseconds. [Settlement](jobs.blood)
-claims completion before the final clock sample for both generation work
-and ranking. Blood refuses publication at 30,000 ms or later. Cancellation
-takes precedence over expiry. A failed compare-exchange refuses the operation. A bridge
+Blood reads the monotonic clock itself and checks a queued job before its
+provider runs. [Settlement](jobs.blood) claims completion before the final
+clock sample for both generation work and ranking. Blood refuses publication
+at 30,000 ms or later. Cancellation takes precedence over expiry. A failed compare-exchange refuses the operation. A bridge
 error prevents publication and is reported separately from cancellation.
 The decision model checks three job states and two invalid codes with and
 without expiry. The competing-task test uses Blood atomics. Node tests
@@ -328,8 +326,8 @@ word advances both logical lengths. Blood stores a hash and one-based ordinal
 in each occupied slot and compares the original UTF-8 bytes on hash matches.
 The table has no deletions and grows before occupancy exceeds three quarters.
 Merging a worker batch numbers its spellings in order and then frees them.
-Only the table of shared ordinals remains to translate its rows. Rust lowercases
-Unicode per identifier and pins shared rows across views with Arc. The
+Only the table of shared ordinals remains to translate its rows. Blood lowercases
+Unicode per identifier, and the C host counts the views that pin a shared row. The
 [word pool](word_pool.blood) follows collision chains and compares the packed
 words before sharing a row. Under capacity pressure it rebuilds the directory
 with only the rows pinned outside the pool. The eight-state model varies
@@ -439,21 +437,15 @@ bitmap then names potential tests, which select no route.
   all four-row streams over three keys with two slots; query tests cover
   ambiguity, duplicate callers, limits, walk interruption and rejection.
   Node covers duplicate calls at capacity and late insertions.
-- [Query dispatch](query.blood) validates bounded selectors and filters, checks
-  generation availability, resolves path endpoints in order and selects the
-  traversal view. [Selection](selector_execution.blood) handles candidates,
-  traversal plans and result limits. Ambiguous or missing endpoints stop
-  the search. A withheld candidate or incomplete route makes the result
-  unavailable. Rust supplies symbol evidence, graph rows and Node results.
-- [Result admission](render.blood) keeps membership in a Blood vector for
-  the life of one query. Sorted ranges distinguish file and declaration
-  citations, nodes, relations, direct callers, member sources and sites.
-  New edges require both endpoints. A visible source can still be returned
-  if the target does not fit. Starting a group clears only its caller range.
-  The bounded model compares all three-edge streams from five example edges
-  at limits one through three with independent sets. It checks emission flags,
-  hidden targets and duplicates. It assumes consistent edge identities and
-  serial access to the borrowed buffer.
+- [Queries](query.blood) validates bounded selectors and filters.
+  [Selection](selector_execution.blood) resolves path endpoints in order, picks
+  the traversal view and admits results. Ambiguous or missing endpoints stop
+  the search. A withheld candidate or an incomplete route makes the result
+  unavailable. Sets hold the admitted nodes, relations, citations and member
+  calls in the order of admission. New edges require both endpoints. A visible
+  source can still be returned if the target does not fit. The bounded model
+  compares all three-edge streams from five example edges at limits one through
+  three with independent sets.
 - [Reference selection](reference_budget.blood) emits member sites first,
   sorts borrowed record handles by source order and budgets related and
   supplemental evidence independently. Equal keys keep their extraction
@@ -559,14 +551,12 @@ bitmap then names potential tests, which select no route.
   before traversal. Grouped walks share the rows and each gets a fresh
   breadth-first queue. [Walk reporting](walk.blood) sorts each row using
   [source order](traversal_order.blood), selects endpoints from packed pairs
-  and import links, and stores requested visits, evidence and routes in Blood.
+  and import links, and returns what it visited and the evidence it collected.
   [Graph state](traversal.blood) owns projected relations and imports and
   releases them together. Blood allocates seeds and orders evidence by rank,
   path ordinal and span. Rust lends the names and kinds for bytewise tie breaking.
-  Routes share a contiguous step buffer. [Selection](selector_execution.blood)
-  admits edges, direct callers and routes from that report without leaving
-  Blood. Only the visits of a reach report are lent to Rust. The bridge can
-  also read adjacency rows directly.
+  [Selection](selector_execution.blood) admits edges, direct callers and routes
+  from that report without leaving Blood.
 - [Accounting names](account_names.blood) groups reached declarations by
   canonical spelling before source reads. A name counts as callable only
   when every declaration in its group is callable. Blood sorts home slots
@@ -689,7 +679,7 @@ unassigned file slots.
 
 The query model checks all 32 combinations of source and target outcomes
 (missing, unique, ambiguous or withheld) and route budget sufficiency.
-It exercises the production dispatcher with modeled provider replies. Node
+It runs the production selection over a small sealed view. Node
 tests cover actual name resolution, absent files and bounded route rendering.
 
 The parser model checks the production settlement decision for every combination

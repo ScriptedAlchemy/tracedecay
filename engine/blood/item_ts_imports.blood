@@ -1,17 +1,8 @@
 namespace engine
 
-priv fn ts_import_token(s: ItemSink, node: TSNode, kind: str) -> bool
-needs { SyntaxWalkTree } {
-    let token = item_find_child(s, node, [kind.clone()])
-    token.id != 0 && !SyntaxWalkTree.node_named(move token)
-}
-
 priv fn ts_import_space(s: ItemSink, node: TSNode, forwarded: bool) -> u32
 needs { SyntaxWalkTree } {
-    if ts_import_token(s, node, "type") || (!forwarded && ts_import_token(s, node, "typeof")) {
-        return 0
-    }
-    IT_VALUE
+    if ts_has(s, node, "type") || (!forwarded && ts_has(s, node, "typeof")) { 0 } else { IT_VALUE }
 }
 
 priv fn ts_binding_name(s: ItemSink, source: [u8], node: TSNode) -> Option<str>
@@ -23,16 +14,15 @@ needs { SyntaxWalkTree } {
 }
 
 priv fn ts_binding_pair(s: ItemSink, source: [u8], site: TSNode, name: TSNode, alias: TSNode,
-                        module: str, forwarded: bool, space: u32, mut ctx: TsState) -> bool
+                        module: str, flags: u32, mut ctx: TsState) -> bool
 needs { SyntaxWalkTree } {
     if name.id == 0 { return true }
-    let imported = ts_binding_name(s, source, name)
-    if alias.id == 0 {
-        return imported.is_none() || ts_binding(s, site, module, imported, imported, forwarded, false, space, mut ctx)
-    }
-    let local = ts_binding_name(s, source, alias)
-    if imported.is_none() || local.is_none() { return true }
-    ts_binding(s, site, module, imported, local, forwarded, false, space, mut ctx)
+    // Decode both names first, so each malformed one is reported.
+    let decoded = ts_binding_name(s, source, name)
+    let renamed = if alias.id == 0 { decoded.clone() } else { ts_binding_name(s, source, alias) }
+    let .Some(imported) = decoded else { return true }
+    let .Some(local) = renamed else { return true }
+    ts_binding(s, site, module, imported, local, flags, mut ctx)
 }
 
 priv fn ts_specifiers(s: ItemSink, source: [u8], node: TSNode, module: str, forwarded: bool,
@@ -40,19 +30,22 @@ priv fn ts_specifiers(s: ItemSink, source: [u8], node: TSNode, module: str, forw
     let tag = if forwarded { "export_specifier" } else { "import_specifier" }
     for site in item_children(s, node) {
         if !recovery_kind(site, tag) { continue }
-        let binding_space = if space == 0 { 0u32 } else { ts_import_space(s, site, forwarded) }
+        let flags = if space == 0 { 0u32 } else { ts_import_space(s, site, forwarded) }
+        if forwarded { flags |= 1 }
         if !ts_binding_pair(s, source, site, cpp_field(site, "name"), cpp_field(site, "alias"),
-                            module, forwarded, binding_space, mut ctx) { return false }
+                            module, flags, mut ctx) { return false }
     }
     true
 }
 
-priv fn ts_namespace_binding(s: ItemSink, source: [u8], node: TSNode, module: str,
-                             forwarded: bool, space: u32, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree } {
+priv fn ts_namespace_binding(s: ItemSink, source: [u8], node: TSNode, module: str, flags: u32,
+                             mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
     let name = item_find_child(s, node, ["identifier"])
-    name.id == 0 || ts_binding(s, node, module, .Some("*"), .Some(cpp_text(source, name)),
-                               forwarded, false, space, mut ctx)
+    name.id == 0 || ts_binding(s, node, module, "*", cpp_text(source, name), flags, mut ctx)
+}
+
+priv fn ts_side_effect(s: ItemSink, site: TSNode, module: str) -> bool needs { SyntaxWalkTree } {
+    item_emit(s, site, IT_IMPORT_SIDE_EFFECT, 0, module, "", "")
 }
 
 priv fn ts_import(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
@@ -60,31 +53,26 @@ needs { SyntaxWalkTree } {
     let equals = item_find_child(s, node, ["import_require_clause"])
     let literal = cpp_field(node, "source")
     if literal.id == 0 { literal = cpp_field(equals, "source") }
-    let decoded: Option<str> = if literal.id == 0 { .None } else { ts_literal(s, source, literal) }
+    let decoded = ts_literal(s, source, literal)
     let text = cpp_text(source, node)
     let valid = decoded.is_some()
     let module = decoded ?? text.clone()
-    let owner = ts_decl(s, source, node, IT_USE, IT_PRIVATE | IT_SIGNATURE, module,
-                        item_trim(text), "", .None, mut ctx)
+    let owner = ts_decl(s, IT_USE, IT_PRIVATE | IT_SIGNATURE, [node], module, item_trim(text), mut ctx)
     if owner == 0 || !ts_ref(s, node, owner, IT_USES, module, "") { return false }
     if !valid { return true }
 
     let space = ts_import_space(s, node, false)
     if equals.id != 0 {
         let name = item_find_child(s, equals, ["identifier"])
-        return name.id == 0 || ts_binding(s, name, module, .Some("default"), .Some(cpp_text(source, name)),
-                                         false, false, space, mut ctx)
+        return name.id == 0 || ts_binding(s, name, module, "default", cpp_text(source, name), space, mut ctx)
     }
     let clause = item_find_child(s, node, ["import_clause"])
-    if clause.id == 0 {
-        return ts_binding(s, node, module, .None, .None, false, false, IT_IMPORT_SIDE_EFFECT, mut ctx)
-    }
+    if clause.id == 0 { return ts_side_effect(s, node, module) }
     for child in item_children(s, clause) {
         let ok = match complexity_child_kind(child) {
-            "identifier" => ts_binding(s, child, module, .Some("default"), .Some(cpp_text(source, child)),
-                                       false, false, space, mut ctx),
+            "identifier" => ts_binding(s, child, module, "default", cpp_text(source, child), space, mut ctx),
             "named_imports" => ts_specifiers(s, source, child, module, false, space, mut ctx),
-            "namespace_import" => ts_namespace_binding(s, source, child, module, false, space, mut ctx),
+            "namespace_import" => ts_namespace_binding(s, source, child, module, space, mut ctx),
             _ => true,
         }
         if !ok { return false }
@@ -97,25 +85,22 @@ needs { SyntaxWalkTree } {
     let literal = cpp_field(node, "source")
     let same_file = literal.id == 0
     if same_file && ctx.basename.is_empty() { return true }
-    if !same_file || item_find_child(s, node, ["export_clause"]).id != 0 {
-        let module = if same_file {
-            "./${ctx.basename}"
-        } else {
-            let .Some(path) = ts_literal(s, source, literal) else { return true }
-            path
-        }
-        let space = ts_import_space(s, node, true)
-        for child in item_children(s, node) {
-            let ok = match complexity_child_kind(child) {
-                "export_clause" => ts_specifiers(s, source, child, module, true, space, mut ctx),
-                "namespace_export" => ts_namespace_binding(s, source, child, module, true, space, mut ctx),
-                "*" => ts_binding(s, node, module, .Some("*"), .None, true, true, space, mut ctx),
-                _ => true,
-            }
-            if !ok { return false }
-        }
+    let module = "./${ctx.basename}"
+    if !same_file {
+        let .Some(path) = ts_literal(s, source, literal) else { return true }
+        module = path
     }
-    if !same_file || !ts_import_token(s, node, "default") { return true }
+    let space = ts_import_space(s, node, true)
+    for child in item_children(s, node) {
+        let ok = match complexity_child_kind(child) {
+            "export_clause" => ts_specifiers(s, source, child, module, true, space, mut ctx),
+            "namespace_export" => ts_namespace_binding(s, source, child, module, space | 1, mut ctx),
+            "*" => item_emit(s, node, IT_IMPORT_GLOB, space | 1, module, "*", ""),
+            _ => true,
+        }
+        if !ok { return false }
+    }
+    if !same_file || !ts_has(s, node, "default") { return true }
     let declaration = cpp_field(node, "declaration")
     let name = if declaration.id != 0 {
         cpp_field(declaration, "name")
@@ -127,73 +112,52 @@ needs { SyntaxWalkTree } {
     if name.id == 0 { return true }
     let type_only = recovery_kind(declaration, "interface_declaration") ||
                     recovery_kind(declaration, "type_alias_declaration")
-    let module = "./${ctx.basename}"
-    ts_binding(s, name, module, .Some(cpp_text(source, name)), .Some("default"),
-               true, false, if type_only { 0u32 } else { IT_VALUE }, mut ctx)
+    ts_binding(s, name, module, cpp_text(source, name), "default", if type_only { 1u32 } else { IT_VALUE | 1 }, mut ctx)
 }
 
-priv fn ts_module_argument(s: ItemSink, source: [u8], node: TSNode, dynamic: bool) -> Option<str>
+// A tagged template has a string where a call has arguments.
+priv fn ts_module_argument(s: ItemSink, source: [u8], call: TSNode) -> Option<str>
 needs { SyntaxWalkTree } {
-    if !recovery_kind(node, "call_expression") { return .None }
-    let callee = cpp_field(node, "function")
-    let tag = if dynamic { "import" } else { "identifier" }
-    let text = if dynamic { "import" } else { "require" }
-    if !recovery_kind(callee, tag) || cpp_text(source, callee) != text { return .None }
-    let args = cpp_field(node, "arguments")
+    let args = cpp_field(call, "arguments")
     if !recovery_kind(args, "arguments") { return .None }
-    let root = args
-    SyntaxWalkTree.reset(s.cursor, move root)
-    if SyntaxWalkTree.first_child(s.cursor) {
-        loop {
-            let child = SyntaxWalkTree.current_node(s.cursor)
-            let named = child
-            let extra = child
-            if SyntaxWalkTree.node_named(move named) && !SyntaxWalkTree.node_extra(move extra) {
-                return ts_literal(s, source, child)
-            }
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+    for child in item_children(s, args) {
+        if SyntaxWalkTree.node_named(child) && !SyntaxWalkTree.node_extra(child) {
+            return ts_literal(s, source, child)
         }
     }
     .None
 }
 
-priv fn ts_dynamic(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree } {
-    let .Some(module) = ts_module_argument(s, source, node, true) else { return true }
-    module.is_empty() || ts_binding(s, node, module, .None, .None, false, false, IT_IMPORT_SIDE_EFFECT, mut ctx)
-}
-
-priv fn ts_import_field(node: TSNode, field: str, index: u32) -> TSNode
-needs { SyntaxWalkTree } {
-    let child = cpp_field(node, field)
-    if child.id == 0 { cpp_named(node, index) } else { child }
+priv fn ts_dynamic(s: ItemSink, source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } {
+    let .Some(module) = ts_module_argument(s, source, node) else { return true }
+    module.is_empty() || ts_side_effect(s, node, module)
 }
 
 priv fn ts_require(s: ItemSink, source: [u8], node: TSNode, test_local: bool, mut ctx: TsState) -> bool
 needs { SyntaxWalkTree } {
     if !test_local && ctx.depth != 0 { return true }
     let value = cpp_field(node, "value")
-    let .Some(module) = ts_module_argument(s, source, value, false) else { return true }
+    let callee = cpp_field(value, "function")
+    if !recovery_kind(callee, "identifier") || cpp_text(source, callee) != "require" { return true }
+    let .Some(module) = ts_module_argument(s, source, value) else { return true }
     let name = cpp_field(node, "name")
-    if name.id == 0 { return true }
     if test_local {
         if !recovery_kind(name, "object_pattern") || cpp_damaged(node) || module.is_empty() ||
            !ts_register_require(s, source, node, name, module, mut ctx.receivers) { return true }
-        return ts_binding(s, value, module, .None, .None, false, false, IT_IMPORT_SIDE_EFFECT, mut ctx)
+        return ts_side_effect(s, value, module)
     }
     if recovery_kind(name, "identifier") {
-        return ts_binding(s, name, module, .Some("default"), .Some(cpp_text(source, name)),
-                          false, false, IT_VALUE, mut ctx)
+        return ts_binding(s, name, module, "default", cpp_text(source, name), IT_VALUE, mut ctx)
     }
     if !recovery_kind(name, "object_pattern") { return true }
     for child in item_children(s, name) {
         let ok = match complexity_child_kind(child) {
-            "shorthand_property_identifier_pattern" | "shorthand_property_identifier" => {
-                let local: Option<str> = .Some(cpp_text(source, child))
-                ts_binding(s, child, module, local, local, false, false, IT_VALUE, mut ctx)
+            "shorthand_property_identifier_pattern" => {
+                let local = cpp_text(source, child)
+                ts_binding(s, child, module, local, local, IT_VALUE, mut ctx)
             },
-            "pair_pattern" | "pair" => ts_binding_pair(s, source, child, ts_import_field(child, "key", 0),
-                ts_import_field(child, "value", 1), module, false, IT_VALUE, mut ctx),
+            "pair_pattern" => ts_binding_pair(s, source, child, cpp_field(child, "key"), cpp_field(child, "value"),
+                                              module, IT_VALUE, mut ctx),
             _ => true,
         }
         if !ok { return false }
@@ -201,44 +165,18 @@ needs { SyntaxWalkTree } {
     true
 }
 
-priv fn ts_commonjs_target(source: [u8], left: TSNode) -> Option<str>
-needs { SyntaxWalkTree } {
-    if !recovery_kind(left, "member_expression") { return .None }
-    let object = ts_import_field(left, "object", 0)
-    let property = ts_import_field(left, "property", 1)
-    if object.id == 0 || property.id == 0 { return .None }
-    let receiver = cpp_text(source, object)
-    let name = cpp_text(source, property)
-    if receiver == "module" && name == "exports" { return .Some("default") }
-    if receiver != "exports" {
-        if !recovery_kind(object, "member_expression") ||
-           cpp_text(source, ts_import_field(object, "object", 0)) != "module" ||
-           cpp_text(source, ts_import_field(object, "property", 1)) != "exports" { return .None }
-    }
-    if name.is_empty() || name == "<invalid utf8>" { return .None }
-    .Some(move name)
-}
-
-priv fn ts_commonjs(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
+// `declared` is the name of the constant this assignment already produced.
+priv fn ts_commonjs(s: ItemSink, source: [u8], assignment: TSNode, declared: str, mut ctx: TsState) -> bool
 needs { SyntaxWalkTree } {
     if ctx.basename.is_empty() { return true }
-    let assignment = if recovery_kind(node, "assignment_expression") {
-        node
-    } else if recovery_kind(node, "expression_statement") {
-        item_find_child(s, node, ["assignment_expression"])
-    } else { return true }
-    let .Some(exported) = ts_commonjs_target(source, cpp_field(assignment, "left")) else { return true }
     let right = cpp_field(assignment, "right")
-    if right.id == 0 { return true }
     let name = match complexity_child_kind(right) {
         "identifier" => right,
-        "function_declaration" | "generator_function_declaration" | "class_declaration" |
-        "abstract_class_declaration" | "function_expression" | "generator_function" | "class" =>
-            cpp_field(right, "name"),
+        "function_expression" | "generator_function" | "class" => cpp_field(right, "name"),
         _ => return true,
     }
     if name.id == 0 { return true }
-    let module = "./${ctx.basename}"
-    ts_binding(s, right, module, .Some(cpp_text(source, name)), .Some(move exported),
-               true, false, IT_VALUE, mut ctx)
+    let exported = if declared == "module.exports" { "default" }
+                   else { cpp_text(source, cpp_field(cpp_field(assignment, "left"), "property")) }
+    ts_binding(s, right, "./${ctx.basename}", cpp_text(source, name), exported, IT_VALUE | 1, mut ctx)
 }

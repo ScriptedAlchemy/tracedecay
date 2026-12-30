@@ -103,12 +103,10 @@ ensures { left => (left ?? 0) <= remaining }
     .Some(remaining - bytes)
 }
 
-priv fn roster_fits(fresh: u64, retained: u64) -> bool {
+@export("td_roster_fits")
+pub fn roster_fits(fresh: u64, retained: u64) -> bool {
     fresh <= SOURCE_FILES && retained <= SOURCE_FILES - fresh
 }
-
-@export("td_roster_fits")
-pub fn td_roster_fits(fresh: u64, retained: u64) -> bool { roster_fits(fresh, retained) }
 
 // The slot that keeps the files in the byte order of their paths, or
 // std.u64.MAX for a path that is already listed. The host asks before it reads
@@ -162,7 +160,8 @@ priv fn hold_source(file: u64) {
     std.hot.with_box_mut<SourceFile, ()>(file, { mut row => row.owners += 1 })
 }
 
-priv fn release_source(file: u64) {
+@export("td_release_source")
+pub fn release_source(file: u64) {
     if file == 0 { return }
     let last = std.hot.with_box_mut<SourceFile, bool>(file, { mut row =>
         row.owners -= 1
@@ -170,6 +169,3 @@ priv fn release_source(file: u64) {
     })
     if last { std.hot.box_drop<SourceFile>(file) }
 }
-
-@export("td_release_source")
-pub fn td_release_source(file: u64) { release_source(file) }

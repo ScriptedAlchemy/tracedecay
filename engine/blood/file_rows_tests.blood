@@ -1,15 +1,8 @@
 namespace engine
 
-priv fn fixture_file(path: str, language: str) -> StoredFile {
-    let file = empty_file()
-    file.path = fact_text(mut file.text, path)
-    file.language = fact_text(mut file.text, language)
-    file
-}
-
 // Adds a symbol after the ones that the file has. `name` below the path is its
 // qualified name.
-priv fn fixture_symbol(mut file: StoredFile, name: str, kind: str) -> u32 {
+priv fn module_fixture_symbol(mut file: StoredFile, name: str, kind: str) -> u32 {
     let ordinal = file.symbols.len()
     let qualified = "${stored_word(file, file.path)}::$name"
     let scopes = name.split("::")
@@ -25,7 +18,7 @@ priv fn fixture_symbol(mut file: StoredFile, name: str, kind: str) -> u32 {
 }
 
 // `local` is empty for an import that binds no name.
-priv fn fixture_import(mut file: StoredFile, local: str, imported: str, specifier: str) {
+priv fn module_fixture_import(mut file: StoredFile, local: str, imported: str, specifier: str) {
     file.imports.push(StoredImport {
         specifier: fact_text(mut file.text, specifier), imported: .Some(fact_text(mut file.text, imported)),
         local: if local.is_empty() { .None } else { .Some(fact_text(mut file.text, local)) },
@@ -34,22 +27,12 @@ priv fn fixture_import(mut file: StoredFile, local: str, imported: str, specifie
     })
 }
 
-priv fn fixture_call(mut file: StoredFile, from: u32, name: str) {
+priv fn module_fixture_call(mut file: StoredFile, from: u32, name: str) {
     let start = file.references.len() * 100
     file.references.push(StoredReference {
         from, name: fact_text(mut file.text, name), kind: RELATION_CALLS, start, end: start + 1, unmodeled: 0,
         arguments: .None, ambiguous: false,
     })
-}
-
-priv fn fixture_share(move rows: Vec<StoredFile>) -> Vec<Shared<StoredFile>> {
-    let files = Vec.new_linear<Shared<StoredFile>>()
-    for file in move rows { files.push_linear(Shared.new<StoredFile>(move file)) }
-    files
-}
-
-priv fn fixture_release(move files: Vec<Shared<StoredFile>>) {
-    std.Vec.drain_with(move files, { move file => Shared.release<StoredFile>(move file) })
 }
 
 // "file:module symbol" of every row, and "?" where another lookup may bind it.
@@ -70,7 +53,7 @@ priv fn shown_table(table: Option<BindingTable>) -> str {
 
 test "a name finds its symbols in ordinal order" {
     let file = fixture_file("a.rs", "rust")
-    for name in ["b", "a", "b", "é", "ab"] { let _ = fixture_symbol(mut file, name, "function") }
+    for name in ["b", "a", "b", "é", "ab"] { let _ = module_fixture_symbol(mut file, name, "function") }
     let rows = symbols_by(file, { symbol => symbol.name })
     assert std.slice.eq(rows, [1u32, 4, 0, 2, 3])
     assert std.slice.eq(symbols_named(file, rows, "b", { symbol => symbol.name }), [0u32, 2])
@@ -81,15 +64,15 @@ test "a name finds its symbols in ordinal order" {
 test "a binding table has rows for the files it covers and charges them first" {
     let first = fixture_file("a.go", "go")
     let second = fixture_file("a.py", "python")
-    fixture_call(mut first, 0, "f")
-    fixture_call(mut second, 0, "f")
-    fixture_call(mut second, 0, "g")
-    fixture_import(mut second, "f", "f", "m")
-    let files = fixture_share([move first, move second])
+    module_fixture_call(mut first, 0, "f")
+    module_fixture_call(mut second, 0, "f")
+    module_fixture_call(mut second, 0, "g")
+    module_fixture_import(mut second, "f", "f", "m")
+    let files = share_files([move first, move second])
     let calls = binding_table(files.view_linear(), false, { language => language == "python" }, { _ => true })
     let imports = binding_table(files.view_linear(), true, { _ => true }, { _ => true })
     let refused = binding_table(files.view_linear(), false, { _ => true }, { bytes => bytes < binding_table_bytes(2, 3) })
-    fixture_release(move files)
+    release_files(move files)
     let .Some(called) = calls else { assert false; return }
     assert std.slice.eq(called.first, [0u64, 0, 2]) && called.rows.len() == 2
     let .Some(imported) = imports else { assert false; return }

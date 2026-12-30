@@ -23,14 +23,13 @@ priv fn haskell_instance_name(signature: str) -> str {
     "$first $second"
 }
 
-priv fn haskell_name(source: [u8], node: TSNode, function: bool) -> Option<str>
+priv fn haskell_name(s: ItemSink, source: [u8], node: TSNode, function: bool) -> Option<str>
 needs { SyntaxWalkTree } {
     if function {
         let ident = cpp_field(node, "name")
         if ident.id != 0 { return .Some(cpp_text(source, ident)) }
     }
-    for i in 0..cpp_count(node).to_u64() {
-        let child = cpp_child(node, i.to_u32())
+    for child in item_children(s, node) {
         match complexity_child_kind(child) {
             "variable" | "operator" | "prefix_id" if function => return .Some(cpp_text(source, child)),
             "constructor" | "type" | "name" if !function => {
@@ -60,16 +59,10 @@ needs { SyntaxWalkTree } {
             return item_qualified(s, node, IT_USE, IT_FILE | IT_SIGNATURE | IT_PRIVATE,
                                   haskell_import_name(text), item_trim(text), "", "import")
         },
-        _ => {
-            for i in 0..cpp_count(node).to_u64() {
-                if !item_haskell(s, source, cpp_child(node, i.to_u32())) { return false }
-            }
-            return true
-        },
+        _ => return item_each_child(node) { child => item_haskell(s, source, child) },
     }
-    let .Some(name) = haskell_name(source, node, kind == IT_FUNCTION) else { return true }
-    let flags: u32 = if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
-    item_emit(s, node, kind, flags, name, item_first_line(source, node), "")
+    let .Some(name) = haskell_name(s, source, node, kind == IT_FUNCTION) else { return true }
+    item_emit(s, node, kind, item_spelled(node), name, item_first_line(source, node), "")
 }
 
 test "Haskell instance names retain at most two words" {
