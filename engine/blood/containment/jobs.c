@@ -16,6 +16,7 @@
 
 int32_t blood_last_trap_code(void);
 uint32_t td_load_byte(uint64_t address);
+uint32_t td_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired);
 
 // The look at an end that gets a wrong answer, counted from one. Zero is none.
 static size_t looks, wrong;
@@ -146,11 +147,6 @@ static const engine_AnswerValues values = {
     .failure = (uint64_t)put_failure,
 };
 
-static uint32_t exchange(uint64_t address, uint32_t expected, uint32_t desired) {
-    uint8_t held = (uint8_t)expected;
-    return __atomic_compare_exchange_n((uint8_t *)address, &held, (uint8_t)desired, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-}
-
 typedef bool Entry(const engine_JobGrant *, const engine_EngineRequest *, uint64_t *);
 enum { READ = 1, INDEX = 2, CALLERS = 3, FINISHED = 1, REFUSED = 4 };
 
@@ -185,7 +181,7 @@ static Outcome run(Job job, uint32_t operation) {
     check(td_admit_job(owner, false, grant, 2) == 1, "the engine admits the next job", NULL);
     looks = trees = 0;
     uint32_t status = td_execute(grant[0], operation, 1, (uint64_t)&job, (uint64_t)work, grant[1],
-                                 (uint64_t)td_load_byte, (uint64_t)exchange, 0);
+                                 (uint64_t)td_load_byte, (uint64_t)td_exchange_byte, 0);
     check(status == FINISHED || status == REFUSED, "a job finishes or is refused", NULL);
     Value *value = NULL;
     bool rejected = false;
@@ -394,7 +390,7 @@ int main(void) {
     check(index && read && indexed && disk, "every place has a trap", NULL);
 
     enum { CLOSE = 1, FINALIZE = 2 };
-    td_signal_job(owner, CLOSE, (uint64_t)td_load_byte, (uint64_t)exchange, (uint64_t)td_memory_trim);
-    td_signal_job(owner, FINALIZE, (uint64_t)td_load_byte, (uint64_t)exchange, (uint64_t)td_memory_trim);
+    td_signal_job(owner, CLOSE, (uint64_t)td_load_byte, (uint64_t)td_exchange_byte, (uint64_t)td_memory_trim);
+    td_signal_job(owner, FINALIZE, (uint64_t)td_load_byte, (uint64_t)td_exchange_byte, (uint64_t)td_memory_trim);
     return 0;
 }

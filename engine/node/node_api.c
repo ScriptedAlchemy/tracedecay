@@ -3,7 +3,6 @@
 #endif
 
 #include "node_api_internal.h"
-#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -120,24 +119,22 @@ const void *td_node_values(void) { return &values; }
 const void *td_answer_values(void) { return &answers; }
 
 static bool load_functions(void) {
-  TdNodeApi loaded = {0};
 #define RESOLVE(name) \
-  if (!(loaded.name = (__typeof__(name) *)resolve(#name))) return false;
+  if (!(td_node_api.name = (__typeof__(name) *)resolve(#name))) return false;
   TD_NODE_API_FUNCTIONS(RESOLVE)
 #undef RESOLVE
-  td_node_api = loaded;
-  values.object = loaded.napi_create_object;
-  values.array = loaded.napi_create_array_with_length;
+  values.object = td_node_api.napi_create_object;
+  values.array = td_node_api.napi_create_array_with_length;
   values.define = define_value;
   values.typed = td_node_typed_array;
   answers.text = answer_text;
-  answers.number = loaded.napi_create_uint32;
-  answers.flag = loaded.napi_get_boolean;
+  answers.number = td_node_api.napi_create_uint32;
+  answers.flag = td_node_api.napi_get_boolean;
   answers.record = answer_record;
-  answers.list = loaded.napi_create_array_with_length;
+  answers.list = td_node_api.napi_create_array_with_length;
   answers.element = answer_element;
-  answers.open = loaded.napi_open_handle_scope;
-  answers.close = loaded.napi_close_handle_scope;
+  answers.open = td_node_api.napi_open_handle_scope;
+  answers.close = td_node_api.napi_close_handle_scope;
   answers.words = td_node_typed_array;
   answers.failure = answer_failure;
   return true;
@@ -172,26 +169,15 @@ napi_value td_node_register(napi_env env, napi_value exports) {
 #endif
   // Without the functions there is no way to report why.
   if (!loaded_functions) return NULL;
-  TdFailure failure = {0};
-  if (!engine_host_register(env, exports)) td_fail(&failure, TD_GENERIC, "cannot register CodeEngine");
-  else if (!words_host_register(env, exports)) td_fail(&failure, TD_GENERIC, "cannot register word classes");
-  else if (!rank_host_register(env, exports)) td_fail(&failure, TD_GENERIC, "cannot register rankBatch");
-  else return exports;
-  return td_throw(env, &failure);
-}
-
-uint32_t td_node_load_byte(uint64_t address) { return atomic_load((_Atomic uint8_t *)address); }
-
-uint32_t td_node_exchange_byte(uint64_t address, uint32_t expected, uint32_t desired) {
-  uint8_t before = (uint8_t)expected;
-  return atomic_compare_exchange_strong((_Atomic uint8_t *)address, &before, (uint8_t)desired);
+  if (!engine_host_register(env, exports)) return td_throw(env, TD_GENERIC, "cannot register CodeEngine");
+  if (!words_host_register(env, exports)) return td_throw(env, TD_GENERIC, "cannot register word classes");
+  if (!rank_host_register(env, exports)) return td_throw(env, TD_GENERIC, "cannot register rankBatch");
+  return exports;
 }
 
 typedef struct {
+  const TdTask *task;
   void *request;
-  void (*run)(void *);
-  uint32_t (*convert)(napi_env, void *, napi_value *);
-  void (*release)(void *);
   napi_deferred deferred;
   napi_async_work work;
 } QueuedTask;
@@ -218,78 +204,47 @@ napi_value td_node_error(napi_env env, const char *code, const char *message) {
   return error;
 }
 
-// Node frees a deferred only on settlement. The failed setup never exposed it.
-void td_node_discard_promise(napi_env env, napi_deferred deferred) {
-  napi_value undefined = NULL;
-  if (deferred && td_node_api.napi_get_undefined(env, &undefined) == napi_ok) {
-    (void)td_node_api.napi_resolve_deferred(env, deferred, undefined);
-  }
-}
-
 static void execute(napi_env env, void *data) {
   (void)env;
-  QueuedTask *task = data;
-  task->run(task->request);
+  QueuedTask *queued = data;
+  queued->task->run(queued->request);
 }
 
+// Only the owner of a request can cancel its work, so it tells from the request
+// whether the work ran.
 static void complete(napi_env env, napi_status status, void *data) {
-  QueuedTask *task = data;
-  napi_value value = NULL, error = NULL;
-  if (status == napi_ok) {
-    uint32_t converted = task->convert(env, task->request, &value);
-    if (value && (converted == 1 || converted == 2)) {
-      error = pending_exception(env);
-      if (!error && converted == 2) error = value;
-    } else {
-      value = NULL;
-      error = td_node_error(env, "GenericFailure", "async task conversion failed");
-    }
-  } else if (status == napi_cancelled) {
-    error = td_node_error(env, "Cancelled", "async task was cancelled");
-  } else {
-    error = td_node_error(env, "GenericFailure", "async task failed");
+  (void)status;
+  QueuedTask *queued = data;
+  napi_value value = NULL;
+  uint32_t converted = queued->task->convert(env, queued->request, &value);
+  if (!converted || !value) {
+    converted = 2;
+    value = td_node_error(env, TD_GENERIC, "async task conversion failed");
   }
-
-  if (error) {
-    td_node_api.napi_reject_deferred(env, task->deferred, error);
-  } else if (value) {
-    td_node_api.napi_resolve_deferred(env, task->deferred, value);
-  }
-  td_node_api.napi_delete_async_work(env, task->work);
-  task->release(task->request);
-  free(task);
+  if (value && converted == 1) td_node_api.napi_resolve_deferred(env, queued->deferred, value);
+  else if (value) td_node_api.napi_reject_deferred(env, queued->deferred, value);
+  td_node_api.napi_delete_async_work(env, queued->work);
+  queued->task->release(queued->request);
+  free(queued);
 }
 
-uint32_t td_node_queue(napi_env env, void *request, void (*run)(void *),
-                       uint32_t (*convert)(napi_env, void *, napi_value *),
-                       void (*release)(void *), napi_value *promise) {
-  if (promise) *promise = NULL;
-  if (!env || !run || !convert || !release || !promise || !td_node_api.napi_create_promise) {
-    if (release) release(request);
-    return 0;
+napi_async_work td_node_queue(TdCall *call, const TdTask *task, void *request, napi_value *promise) {
+  napi_env env = call->env;
+  napi_value name, undefined;
+  QueuedTask *queued = calloc(1, sizeof *queued);
+  if (queued) {
+    queued->task = task;
+    queued->request = request;
+    if (td_node_api.napi_create_string_utf8(env, task->name, NAPI_AUTO_LENGTH, &name) == napi_ok &&
+        td_node_api.napi_create_promise(env, &queued->deferred, promise) == napi_ok &&
+        td_node_api.napi_create_async_work(env, NULL, name, execute, complete, queued, &queued->work) == napi_ok &&
+        td_node_api.napi_queue_async_work(env, queued->work) == napi_ok) return queued->work;
+    // Node frees a deferred only on settlement. The failed setup never exposed it.
+    if (queued->deferred && td_node_api.napi_get_undefined(env, &undefined) == napi_ok)
+      td_node_api.napi_resolve_deferred(env, queued->deferred, undefined);
+    if (queued->work) td_node_api.napi_delete_async_work(env, queued->work);
+    free(queued);
   }
-
-  QueuedTask *task = calloc(1, sizeof *task);
-  if (!task) {
-    release(request);
-    return 0;
-  }
-  task->request = request;
-  task->run = run;
-  task->convert = convert;
-  task->release = release;
-
-  napi_value resource_name = NULL;
-  if (td_node_api.napi_create_string_utf8(env, "TraceDecay task", NAPI_AUTO_LENGTH, &resource_name) != napi_ok ||
-      td_node_api.napi_create_promise(env, &task->deferred, promise) != napi_ok ||
-      td_node_api.napi_create_async_work(env, NULL, resource_name, execute, complete, task, &task->work) != napi_ok ||
-      td_node_api.napi_queue_async_work(env, task->work) != napi_ok) {
-    *promise = NULL;
-    td_node_discard_promise(env, task->deferred);
-    if (task->work) td_node_api.napi_delete_async_work(env, task->work);
-    release(request);
-    free(task);
-    return 0;
-  }
-  return 1;
+  td_fail(&call->failure, TD_GENERIC, "Blood node queue could not schedule code engine work");
+  return NULL;
 }
