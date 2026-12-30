@@ -14,31 +14,7 @@ bazel build //engine/node:addon
 bazel test //engine/blood:containment_test --test_output=errors
 ```
 
-Bazel manages the Rust toolchain and dependencies from `rust-toolchain.toml`,
-the workspace manifests, and `Cargo.lock`. It is the workspace build, test,
-check, run, benchmark, and code-generation authority locally and in CI.
-
-To add, remove, or bump a Rust dependency, edit the manifests and refresh the
-lockfile and generated Bazel targets:
-
-```bash
-bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c
-bazel run //scripts:gen_builds
-```
-
-For a targeted dependency update, use `CARGO_BAZEL_REPIN=<crate>` instead.
-Review and commit `Cargo.lock` and any generated target changes together.
-Use `bazel run //scripts:gen_builds -- --check` to compare generated targets
-without writing. The generator uses Bazel-declared Cargo and rustc matching
-`rust-toolchain.toml`. Git and network credentials remain host prerequisites.
-
-`.cargo/acquisition.toml` configures Git acquisition for the generator
-and crate_universe. The generator passes it through Cargo's `--config`, which
-takes precedence over environment configuration. crate_universe copies it
-into its isolated splice, where environment configuration can override it.
-The splice receives only this acquisition file. Ordinary validation leaves
-`CARGO_BAZEL_REPIN` and `REPIN` unset. Investigate unexpected lockfile changes
-before repinning.
+Bazel builds, tests and packages the workspace, locally and in CI.
 
 ## Owners and checks
 
@@ -50,13 +26,7 @@ checkout, home directory, history and sessions in disposable fixtures.
 The Node-API addon in `engine/node` links every parser that
 `engine/grammars` pins.
 Use the [grammar guide](docs/GRAMMAR-PROFILE-QUALIFICATION.md) when changing
-a parser. Verify Rust changes with the owning test target and the workspace
-format and Clippy checks.
-
-```sh
-bazel build //:rustfmt_check
-bazel build --config=clippy //scripts/...
-```
+a parser.
 
 ## Adding a new language extractor
 

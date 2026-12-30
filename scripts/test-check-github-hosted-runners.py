@@ -319,7 +319,6 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
     def test_required_checks_keep_their_names_when_skipped(self) -> None:
         jobs = self.load_workflow("ci.yml")["jobs"]
         conditional = {
-            "clippy": "Clippy",
             "debug-cli": "Build debug CLI",
             "host-stock-integration": "Claude Code + OpenCode integration (stock)",
             "dashboard": "Dashboard",

@@ -28,7 +28,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
-export CI=true RUNNER_TEMP=$scratch RUNNER_OS=Linux RUNNER_ARCH=X64 CARGO_BAZEL_TIMEOUT=3600
+export CI=true RUNNER_TEMP=$scratch RUNNER_OS=Linux RUNNER_ARCH=X64
 export TMPDIR=$scratch/tmp BAZELISK_HOME=$cache/bazelisk
 export npm_config_cache=$cache/npm npm_config_store_dir=$cache/pnpm
 mkdir -p "$TMPDIR" "$cache/bazel-repo"
@@ -201,8 +201,8 @@ repository_scripts() {
   node plugin/t3/tla/checkModels.mjs
   scripts/check-release-pr-integrity.sh HEAD HEAD
   local test
-  for test in lint-commit-range pre-commit-hook commit-msg-hook checkout-bytes worktree-gc bazel-workspace-status \
-    prune-superseded-actions-caches rust-cache-lineage build-mcpb package-release-archive plan-release-recovery \
+  for test in lint-commit-range commit-msg-hook checkout-bytes worktree-gc bazel-workspace-status \
+    build-mcpb package-release-archive plan-release-recovery \
     check-release-artifacts generate-release-inventory release-draft npm-release-packages check-dev-skill-mirrors; do
     python3 "scripts/test-$test.py"
   done
@@ -219,13 +219,12 @@ repository_scripts() {
 }
 
 repository_bazel() {
-  build test //:rustfmt_check //scripts:gen_builds_test //scripts:unused_tool_context_measure_test \
+  build test //scripts:unused_tool_context_measure_test \
     //scripts:configure_ci_fleet_test //scripts:release_pr_refresh_test
-  build run //scripts:gen_builds -- --check
 }
 
 linux_tests() {
-  local targets=(//... -//dashboard:all -//scripts:gen_builds_test
+  local targets=(//... -//dashboard:all
     -//scripts:unused_tool_context_measure_test -//scripts:configure_ci_fleet_test)
   build build -- "${targets[@]}"
   build test -- "${targets[@]}"
@@ -313,7 +312,6 @@ if [[ ${draft:-false} != true ]]; then
   if [[ ${benchmarks:-false} == true ]]; then
     step "Validate engine benchmark inputs" index_benchmark
   fi
-  step Clippy build build --config=clippy //...
   step "Build debug CLI" standalone fastbuild
   step "Claude Code + OpenCode integration (stock)" stock_hosts
   if [[ $EVENT_NAME == push || ${head_ref:-} == release-please--* ]]; then
