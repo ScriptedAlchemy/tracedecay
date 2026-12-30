@@ -20,9 +20,6 @@ needs { std.Unsafe, HostTree } {
             },
             _ => true,
         }
-        if descend && SyntaxWalkTree.first_child(cursor) { continue }
-        while !SyntaxWalkTree.next_sibling(cursor) {
-            if !SyntaxWalkTree.parent(cursor) { return }
-        }
+        if !recovery_step(cursor, descend) { return }
     }
 }

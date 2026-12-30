@@ -7,7 +7,7 @@ priv struct PythonBindingNode {
 }
 
 priv fn python_binding_names(s: ItemSink, source: [u8], root: TSNode, pattern: bool,
-                             mut names: Set<str>) -> bool needs { SyntaxWalkTree } {
+                             mut names: Set<str>) needs { SyntaxWalkTree } {
     let pending = Vec.new<PythonBindingNode>()
     pending.push(PythonBindingNode { node: root, pattern })
     while pending.try_pop() is .Some(step) {
@@ -43,16 +43,13 @@ priv fn python_binding_names(s: ItemSink, source: [u8], root: TSNode, pattern: b
         }
         if cpp_named_count(node) == 0 { continue }
         SyntaxWalkTree.reset(s.cursor, node)
-        if !SyntaxWalkTree.first_child(s.cursor) { return false }
-        loop {
-            let child = SyntaxWalkTree.current_node(s.cursor)
+        let _ = item_scan(s.cursor) { child =>
             if SyntaxWalkTree.node_named(child) {
                 pending.push(PythonBindingNode { node: child, pattern: step.pattern })
             }
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+            true
         }
     }
-    true
 }
 
 priv fn python_bound(scopes: Vec<Set<str>>, name: str) -> bool {
@@ -115,15 +112,13 @@ priv fn python_calls(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>,
             },
             .Body(node, body) => {
                 let bound = Set.new<str>()
-                if !python_binding_names(s, source, body, false, mut bound) { return false }
+                python_binding_names(s, source, body, false, mut bound)
                 let parameters = cpp_field(node, "parameters")
                 let method = !owner_class.is_empty() && recovery_kind(node, "function_definition") &&
                     !bound.contains("self") && !python_bound(scopes, "self") &&
                     cpp_text(source, cpp_named(parameters, 0)) == "self" &&
                     recovery_kind(cpp_parent(cpp_parent(node)), "class_definition")
-                if parameters.id != 0 && !python_binding_names(s, source, parameters, true, mut bound) {
-                    return false
-                }
+                python_binding_names(s, source, parameters, true, mut bound)
                 scopes.push(move bound)
                 pending.push(.Leave)
                 pending.push(.Visit(body, method))

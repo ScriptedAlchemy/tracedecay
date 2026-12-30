@@ -51,7 +51,7 @@ priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: st
         },
         IT_CLOSE => if item_leave(mut g) { "" } else { FAULT_FILE_SCOPE },
         IT_FILE_USE | IT_STAGE_USE | IT_EXTERNAL_USE => item_use(mut g, e, source, name, signature),
-        IT_ANNOTATION | IT_ATTRIBUTE | IT_LOOSE_ATTRIBUTE | IT_DECORATOR | IT_LOOSE_DECORATOR | IT_RS_ANNOTATION =>
+        IT_ANNOTATION | IT_ATTRIBUTE | IT_LOOSE_ATTRIBUTE | IT_DECORATOR | IT_RS_ANNOTATION =>
             item_annotation(mut g, e, source, name, signature, suffix),
         IT_RS_USE => {
             let at = item_start(e.site)

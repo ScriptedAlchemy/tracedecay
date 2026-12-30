@@ -86,7 +86,7 @@ needs { SyntaxWalkTree } {
         if kind == IT_ALIAS || brace < end {
             flags |= IT_SIGNATURE
             let stop = if kind == IT_ALIAS { end } else { brace }
-            signature = item_trim_bytes(source[start..stop])
+            signature = item_trim(source[start..stop])
         }
         if !item_emit(s, node, kind, flags, name, signature, "") { return false }
         if kind == IT_INTERFACE_TYPE {

@@ -1,13 +1,9 @@
 namespace engine
 
-priv fn item_trim_bytes(bytes: [u8]) -> str {
+priv fn item_trim(bytes: [u8]) -> str {
     let start = token_trim_start(bytes, 0, bytes.len())
     let end = token_trim_end(bytes, start, bytes.len())
     std.text.from_utf8_slice(bytes[start..end]) ?? "<invalid utf8>"
-}
-
-priv fn item_trim(text: str) -> str {
-    item_trim_bytes(text)
 }
 
 priv fn item_member_name(source: [u8], receiver: TSNode, name: str) -> str needs { SyntaxWalkTree } {

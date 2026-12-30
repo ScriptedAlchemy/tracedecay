@@ -89,9 +89,9 @@ needs { SyntaxWalkTree } {
         let directive = token_trim_start(source, start, stop)
         let after = directive + keyword.len()
         if token_starts(source, directive, stop, keyword) && token_space_width(source, after, stop) > 0 {
-            let path = std.text.trim_matches(item_trim_bytes(source[after..stop]), "\"")
+            let path = std.text.trim_matches(item_trim(source[after..stop]), "\"")
             if !path.is_empty() {
-                let signature = item_trim_bytes(source[start..end])
+                let signature = item_trim(source[start..end])
                 return item_send(s, IT_GO_MANIFEST, line.to_u32(), (end - start).to_u32(),
                                        [root], path, signature, "", "", [])
             }

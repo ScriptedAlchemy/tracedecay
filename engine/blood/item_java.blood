@@ -140,7 +140,7 @@ needs { SyntaxWalkTree } {
     let flags = IT_ANNOTATED | IT_SIGNATURE | java_visibility(modifiers)
     let text = source[cpp_start(node)..cpp_end(node)]
     if kind == IT_FIELD {
-        let signature = item_trim_bytes(text)
+        let signature = item_trim(text)
         let start = item_after_annotations(s, node)
         for child in item_children(s, node) {
             if !recovery_kind(child, "variable_declarator") { continue }

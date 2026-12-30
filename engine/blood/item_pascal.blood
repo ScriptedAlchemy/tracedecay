@@ -45,7 +45,7 @@ needs { SyntaxWalkTree } {
         receiver = cpp_text(source, owner)
         if kind != IT_CONSTRUCTOR { kind = IT_METHOD }
     }
-    let signature = item_strip_semicolons(item_text(source, decl))
+    let signature = item_statement(source, decl)
     if !item_emit(s, node, kind, IT_SIGNATURE | visibility, item_name(source, ident), signature, "") { return false }
     if !definition { return true }
     if !receiver.is_empty() && !item_emit(s, node, IT_RECEIVES, 0, receiver, "", "") { return false }
@@ -55,8 +55,7 @@ needs { SyntaxWalkTree } {
 priv fn pascal_leaf(s: ItemSink, source: [u8], node: TSNode, kind: u32, visibility: u32) -> bool
 needs { SyntaxWalkTree } {
     let name = item_name(source, item_find_child(s, node, ["identifier"]))
-    let signature = item_strip_semicolons(item_text(source, node))
-    item_emit(s, node, kind, IT_SIGNATURE | visibility, name, signature, "")
+    item_emit(s, node, kind, IT_SIGNATURE | visibility, name, item_statement(source, node), "")
 }
 
 priv fn pascal_class_member(s: ItemSink, source: [u8], node: TSNode, tag: str, visibility: u32) -> bool

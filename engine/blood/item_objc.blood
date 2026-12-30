@@ -19,7 +19,7 @@ needs { SyntaxWalkTree } {
     let flags = IT_SCOPE
     let signature = if body.id != 0 || stop < end {
         flags |= IT_SIGNATURE
-        item_trim_bytes(source[start..stop])
+        item_trim(source[start..stop])
     } else { "" }
     if !item_emit(s, node, IT_ENUM, flags, objc_enum_name(s, source, spec), signature, "") { return false }
 
