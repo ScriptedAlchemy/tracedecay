@@ -1,0 +1,200 @@
+namespace engine
+
+priv fn nix_flake_output(name: str) -> bool {
+    match name {
+        "packages" | "devShells" | "apps" | "nixosModules" | "nixosConfigurations" |
+        "overlays" | "lib" | "checks" | "formatter" => true,
+        _ => false,
+    }
+}
+
+priv fn nix_builder_name(name: str) -> bool {
+    let start = name.len()
+    while start > 0 && name.byte(start - 1) != '.' { start -= 1 }
+    match name[start..name.len()] {
+        "mkDerivation" | "mkShell" | "buildPythonPackage" | "buildGoModule" |
+        "buildRustPackage" | "buildNpmPackage" => true,
+        _ => false,
+    }
+}
+
+priv fn nix_callee(site: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let callee = cpp_field(site, "function")
+    while recovery_kind(callee, "apply_expression") { callee = cpp_field(callee, "function") }
+    if recovery_kind(callee, "variable_expression") { return cpp_field(callee, "name") }
+    callee
+}
+
+priv fn nix_application(s: ItemSink, source: [u8], site: TSNode, calls: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let callee = nix_callee(site)
+    if callee.id == 0 { return true }
+    let name = cpp_text(source, callee)
+    if calls && !item_emit(s, site, IT_CALL, IT_RAW | IT_PARENT, name, "", "") { return false }
+    if name != "import" { return true }
+    let argument = cpp_field(site, "argument")
+    if !recovery_kind(argument, "path_expression") { return true }
+    let path = cpp_text(source, argument)
+    let flags = if calls { IT_OUTER_SCOPE } else { 0u32 }
+    item_emit(s, site, IT_USE, flags, path, "", "") &&
+        item_emit(s, site, IT_USES, 0, path, "", "")
+}
+
+priv fn nix_references(s: ItemSink, source: [u8], expr: TSNode, calls: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if recovery_kind(expr, "apply_expression") && !nix_application(s, source, expr, calls) {
+        return false
+    }
+    item_walk(s, expr, [], { site, kind =>
+        kind != "apply_expression" || nix_application(s, source, site, calls)
+    })
+}
+
+priv fn nix_inherit(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(node).to_u64() {
+        let attrs = cpp_child(node, i.to_u32())
+        if !recovery_kind(attrs, "inherited_attrs") { continue }
+        for j in 0..cpp_count(attrs).to_u64() {
+            let attr = cpp_child(attrs, j.to_u32())
+            if !recovery_kind(attr, "identifier") { continue }
+            let name = cpp_text(source, attr)
+            if !item_spanned(s, node, attr, IT_USE, 0, name, "", "") ||
+               !item_emit(s, node, IT_USES, 0, name, "", "") { return false }
+        }
+    }
+    true
+}
+
+priv fn nix_binding_kind(flake: bool, name: str, expr: TSNode) -> u32 needs { SyntaxWalkTree } {
+    if flake && nix_flake_output(name) { return IT_MODULE }
+    if recovery_kind(expr, "function_expression") { return IT_FUNCTION }
+    if recovery_kind(expr, "attrset_expression") {
+        for i in 0..cpp_count(expr).to_u64() {
+            let child = cpp_child(expr, i.to_u32())
+            if recovery_kind(child, "binding_set") && item_child(child, "binding").id != 0 {
+                return IT_MODULE
+            }
+        }
+    }
+    IT_CONST
+}
+
+@derive(Copy, Eq)
+priv enum NixMembers { Bindings, Fields, OuterFields }
+
+priv fn nix_attrset(s: ItemSink, source: [u8], node: TSNode, members: NixMembers) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(node).to_u64() {
+        let bindings = cpp_child(node, i.to_u32())
+        if !recovery_kind(bindings, "binding_set") { continue }
+        for j in 0..cpp_count(bindings).to_u64() {
+            let child = cpp_child(bindings, j.to_u32())
+            match complexity_child_kind(child) {
+                "binding" => {
+                    if !nix_binding(s, source, child, members) { return false }
+                },
+                "inherit" | "inherit_from" => {
+                    if members == .Bindings && !nix_inherit(s, source, child) { return false }
+                },
+                _ => (),
+            }
+        }
+    }
+    true
+}
+
+priv fn nix_binding(s: ItemSink, source: [u8], node: TSNode, members: NixMembers) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let ident = item_child(cpp_field(node, "attrpath"), "identifier")
+    if ident.id == 0 { return true }
+    let name = cpp_text(source, ident)
+    let signature = item_first_line(source, node)
+    let flags = if signature.is_empty() { 0u32 } else { IT_SIGNATURE }
+    if members != .Bindings {
+        if members == .OuterFields { flags |= IT_OUTER_NAME }
+        return item_emit(s, node, IT_FIELD, flags, name, signature, "")
+    }
+
+    let anchor = node
+    if item_prev_named(node).id == 0 {
+        let parent = cpp_parent(node)
+        if recovery_kind(parent, "binding_set") { anchor = parent }
+    }
+    let comments = item_doc_lines(source, anchor, "comment", "", "#", false)
+    if comments.is_some() { flags |= IT_DOC }
+    let doc = comments ?? ""
+    let expr = cpp_field(node, "expression")
+    let kind = nix_binding_kind(s.flake, name, expr)
+    if kind == IT_FUNCTION {
+        flags |= IT_SCOPE
+        let emitted = if cpp_count(expr) > 0 {
+            item_measured(s, source, node, kind, flags, name, signature, doc, expr, 19)
+        } else {
+            item_emit(s, node, kind, flags, name, signature, doc)
+        }
+        return emitted && nix_references(s, source, expr, true) &&
+            nix_visit(s, source, expr, true) && item_close(s, node)
+    }
+    if kind == IT_MODULE && recovery_kind(expr, "attrset_expression") {
+        return item_emit(s, node, kind, flags | IT_SCOPE, name, signature, doc) &&
+            nix_attrset(s, source, expr, .Bindings) && item_close(s, node)
+    }
+    if recovery_kind(expr, "apply_expression") {
+        let argument = cpp_field(expr, "argument")
+        if recovery_kind(argument, "attrset_expression") &&
+           nix_builder_name(cpp_text(source, nix_callee(expr))) {
+            let fields: NixMembers = if kind == IT_MODULE { .Fields } else { .OuterFields }
+            return item_emit(s, node, kind, flags | IT_SCOPE, name, signature, doc) &&
+                nix_attrset(s, source, argument, fields) && item_close(s, node)
+        }
+    }
+    item_emit(s, node, kind, flags, name, signature, doc) &&
+        (kind == IT_MODULE || nix_references(s, source, expr, false))
+}
+
+priv fn nix_visit(s: ItemSink, source: [u8], node: TSNode, body: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    match complexity_child_kind(node) {
+        "let_expression" => {
+            for i in 0..cpp_count(node).to_u64() {
+                let child = cpp_child(node, i.to_u32())
+                if recovery_kind(child, "binding_set") && !item_nix(s, source, child) {
+                    return false
+                }
+            }
+            let result = cpp_field(node, "body")
+            !recovery_kind(result, "attrset_expression") || nix_attrset(s, source, result, .Bindings)
+        },
+        "attrset_expression" => nix_attrset(s, source, node, .Bindings),
+        "binding" => body || nix_binding(s, source, node, .Bindings),
+        "inherit" | "inherit_from" => body || nix_inherit(s, source, node),
+        "function_expression" | "apply_expression" | "parenthesized_expression" | "binding_set" => {
+            if body && recovery_kind(node, "binding_set") { return true }
+            for i in 0..cpp_count(node).to_u64() {
+                if !nix_visit(s, source, cpp_child(node, i.to_u32()), body) { return false }
+            }
+            true
+        },
+        _ => true,
+    }
+}
+
+priv fn item_nix(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    nix_visit(s, source, node, false)
+}
+
+test "Nix derivation builders match only the final dotted component" {
+    assert nix_builder_name("mkShell")
+    assert nix_builder_name("pkgs.stdenv.mkDerivation")
+    assert nix_builder_name("λ.buildRustPackage")
+    assert !nix_builder_name("notmkShell")
+    assert !nix_builder_name("pkgs.mkShell.override")
+    assert !nix_builder_name("pkgs.")
+}
+
+test "Nix flake outputs distinguish module names from ordinary bindings" {
+    assert nix_flake_output("devShells") && nix_flake_output("nixosConfigurations")
+    assert !nix_flake_output("outputs") && !nix_flake_output("devshells")
+}

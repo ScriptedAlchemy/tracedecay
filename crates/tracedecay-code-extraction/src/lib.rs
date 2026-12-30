@@ -44,14 +44,8 @@ pub mod ts_provider;
 mod bash_extractor;
 
 // Medium
-#[cfg(feature = "lang-dart")]
-mod dart_extractor;
-#[cfg(feature = "lang-nix")]
-mod nix_extractor;
 #[cfg(feature = "lang-pascal")]
 mod pascal_extractor;
-#[cfg(feature = "lang-php")]
-mod php_extractor;
 #[cfg(feature = "lang-protobuf")]
 mod proto_extractor;
 #[cfg(feature = "lang-ruby")]
@@ -70,6 +64,7 @@ mod dockerfile_extractor;
 mod gwbasic_extractor;
 #[cfg(any(
     feature = "lang-clojure",
+    feature = "lang-dart",
     feature = "lang-elixir",
     feature = "lang-erlang",
     feature = "lang-fortran",
@@ -78,7 +73,11 @@ mod gwbasic_extractor;
     feature = "lang-haskell",
     feature = "lang-hlsl",
     feature = "lang-julia",
+    feature = "lang-lua",
+    feature = "lang-nix",
+    feature = "lang-objc",
     feature = "lang-ocaml",
+    feature = "lang-php",
     feature = "lang-powershell",
     feature = "lang-r",
     feature = "lang-wgsl",
@@ -89,16 +88,12 @@ mod item_extraction;
 mod json_extractor;
 #[cfg(feature = "lang-lean")]
 mod lean_extractor;
-#[cfg(feature = "lang-lua")]
-mod lua_extractor;
 #[cfg(feature = "lang-markdown")]
 mod markdown_extractor;
 #[cfg(feature = "lang-metal")]
 mod metal_extractor;
 #[cfg(feature = "lang-msbasic2")]
 mod msbasic2_extractor;
-#[cfg(feature = "lang-objc")]
-mod objc_extractor;
 #[cfg(feature = "lang-perl")]
 mod perl_extractor;
 #[cfg(feature = "lang-qbasic")]
@@ -141,15 +136,15 @@ pub use typescript_extractor::{
 #[cfg(feature = "lang-bash")]
 pub use bash_extractor::BashExtractor;
 #[cfg(feature = "lang-dart")]
-pub use dart_extractor::DartExtractor;
+pub use item_extraction::DartExtractor;
+#[cfg(feature = "lang-nix")]
+pub use item_extraction::NixExtractor;
+#[cfg(feature = "lang-php")]
+pub use item_extraction::PhpExtractor;
 #[cfg(feature = "lang-powershell")]
 pub use item_extraction::PowerShellExtractor;
-#[cfg(feature = "lang-nix")]
-pub use nix_extractor::NixExtractor;
 #[cfg(feature = "lang-pascal")]
 pub use pascal_extractor::PascalExtractor;
-#[cfg(feature = "lang-php")]
-pub use php_extractor::PhpExtractor;
 #[cfg(feature = "lang-protobuf")]
 pub use proto_extractor::ProtoExtractor;
 #[cfg(feature = "lang-ruby")]
@@ -184,6 +179,10 @@ pub use item_extraction::HaskellExtractor;
 pub use item_extraction::HlslExtractor;
 #[cfg(feature = "lang-julia")]
 pub use item_extraction::JuliaExtractor;
+#[cfg(feature = "lang-lua")]
+pub use item_extraction::LuaExtractor;
+#[cfg(feature = "lang-objc")]
+pub use item_extraction::ObjcExtractor;
 #[cfg(feature = "lang-ocaml")]
 pub use item_extraction::OcamlExtractor;
 #[cfg(feature = "lang-r")]
@@ -196,16 +195,12 @@ pub use item_extraction::ZigExtractor;
 pub use json_extractor::JsonExtractor;
 #[cfg(feature = "lang-lean")]
 pub use lean_extractor::LeanExtractor;
-#[cfg(feature = "lang-lua")]
-pub use lua_extractor::LuaExtractor;
 #[cfg(feature = "lang-markdown")]
 pub use markdown_extractor::{HEADING_PATH_SEPARATOR, MarkdownExtractor};
 #[cfg(feature = "lang-metal")]
 pub use metal_extractor::MetalExtractor;
 #[cfg(feature = "lang-msbasic2")]
 pub use msbasic2_extractor::MsBasic2Extractor;
-#[cfg(feature = "lang-objc")]
-pub use objc_extractor::ObjcExtractor;
 #[cfg(feature = "lang-perl")]
 pub use perl_extractor::PerlExtractor;
 #[cfg(feature = "lang-qbasic")]

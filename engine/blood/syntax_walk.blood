@@ -27,6 +27,7 @@ extern service SyntaxWalkTree {
     priv fn first_child(cursor: u64) -> bool = "ts_tree_cursor_goto_first_child";
     priv fn next_sibling(cursor: u64) -> bool = "ts_tree_cursor_goto_next_sibling";
     priv fn parent(cursor: u64) -> bool = "ts_tree_cursor_goto_parent";
+    priv fn node_extra(move node: TSNode) -> bool = "ts_node_is_extra";
     priv fn node_named(move node: TSNode) -> bool = "ts_node_is_named";
     priv fn node_missing(move node: TSNode) -> bool = "ts_node_is_missing";
     priv fn node_type(move node: TSNode) -> Option<std.ffi.CStr> = "ts_node_type";

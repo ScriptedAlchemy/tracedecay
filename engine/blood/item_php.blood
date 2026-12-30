@@ -1,0 +1,323 @@
+namespace engine
+
+priv fn php_doc_text(text: str) -> Option<str> {
+    let trimmed = item_trim(text)
+    if !trimmed.starts_with("/**") { return .None }
+    let closed = trimmed.len() >= 5 && trimmed.ends_with("*/")
+    let start: u64 = if closed { 3 } else { 0 }
+    let end = if closed { trimmed.len() - 2 } else { trimmed.len() }
+    let doc = ""
+    for line in trimmed[start..end].clone().split("\n") {
+        let clean = item_trim(line)
+        let at: u64 = 0
+        while at < clean.len() && clean.byte(at) == '*' { at += 1 }
+        let content = item_trim(clean[at..clean.len()])
+        if content.is_empty() { continue }
+        if !doc.is_empty() { doc.push("\n") }
+        doc.push(content)
+    }
+    .Some(move doc)
+}
+
+priv fn php_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
+    let prev = cpp_prev(node)
+    while prev.id != 0 {
+        if recovery_kind(prev, "comment") { return php_doc_text(cpp_text(source, prev)) }
+        let sibling = prev
+        if !SyntaxWalkTree.node_extra(move sibling) { break }
+        prev = cpp_prev(prev)
+    }
+    .None
+}
+
+priv fn php_visibility(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree } {
+    match item_trim(cpp_text(source, item_child(node, "visibility_modifier"))) {
+        "private" | "protected" => IT_PRIVATE,
+        _ => 0,
+    }
+}
+
+priv fn php_signature(source: [u8], node: TSNode, body: TSNode) -> str needs { SyntaxWalkTree } {
+    let end = if body.id == 0 { cpp_end(node) } else { cpp_start(body) }
+    item_trim_bytes(source[cpp_start(node)..end])
+}
+
+priv fn php_name_node(node: TSNode, qualified_first: bool) -> TSNode needs { SyntaxWalkTree } {
+    let first = item_child(node, if qualified_first { "qualified_name" } else { "name" })
+    if first.id != 0 { return first }
+    item_child(node, if qualified_first { "name" } else { "qualified_name" })
+}
+
+priv fn php_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(node).to_u64() {
+        let list = cpp_child(node, i.to_u32())
+        if !recovery_kind(list, "attribute_list") { continue }
+        for j in 0..cpp_count(list).to_u64() {
+            let group = cpp_child(list, j.to_u32())
+            if !recovery_kind(group, "attribute_group") { continue }
+            for k in 0..cpp_count(group).to_u64() {
+                let attribute = cpp_child(group, k.to_u32())
+                if !recovery_kind(attribute, "attribute") { continue }
+                let ident = php_name_node(attribute, false)
+                let text = item_trim(cpp_text(source, attribute))
+                let name = if ident.id == 0 {
+                    let end = std.text.find_byte_in(text, 0, text.len(), '(')
+                    item_trim(text[0..end])
+                } else { cpp_text(source, ident) }
+                if !item_emit(s, attribute, IT_ANNOTATION, IT_SIGNATURE, name, "#[$text]", "") {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+// A local function shadows bare calls even before its declaration. Its body
+// still contributes calls to the enclosing graph symbol.
+priv fn php_locals(cursor: u64, source: [u8], mut names: Set<str>) -> bool needs { SyntaxWalkTree } {
+    if !SyntaxWalkTree.first_child(cursor) { return true }
+    loop {
+        let child = SyntaxWalkTree.current_node(cursor)
+        let candidate = child
+        if SyntaxWalkTree.node_named(move candidate) {
+            if recovery_kind(child, "function_definition") {
+                let name = cpp_field(child, "name")
+                if name.id != 0 { names.insert(std.text.ascii_lower_str(cpp_text(source, name))) }
+            }
+            if !php_locals(cursor, source, mut names) { return false }
+        }
+        if !SyntaxWalkTree.next_sibling(cursor) { break }
+    }
+    SyntaxWalkTree.parent(cursor)
+}
+
+priv fn php_is_local(names: Set<str>, kind: str, name: str) -> bool {
+    kind == "name" && !names.is_empty() && names.contains(std.text.ascii_lower_str(name))
+}
+
+priv fn php_calls(s: ItemSink, source: [u8], names: Set<str>, only_body: u64) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if !SyntaxWalkTree.first_child(s.cursor) { return true }
+    if only_body != 0 {
+        while SyntaxWalkTree.current_node(s.cursor).id != only_body {
+            if !SyntaxWalkTree.next_sibling(s.cursor) { return false }
+        }
+        return php_calls(s, source, names, 0) && SyntaxWalkTree.parent(s.cursor)
+    }
+    loop {
+        let child = SyntaxWalkTree.current_node(s.cursor)
+        let kind = complexity_child_kind(child)
+        match kind {
+            "function_call_expression" => {
+                let callee = cpp_named(child, 0)
+                if callee.id != 0 {
+                    let name = cpp_text(source, callee)
+                    if !php_is_local(names, complexity_child_kind(callee), name) &&
+                       !item_call(s, child, name) { return false }
+                }
+            },
+            "method_call_expression" | "nullsafe_method_call_expression" | "static_call_expression" => {
+                let callee = cpp_field(child, "name")
+                if callee.id != 0 && !item_call(s, child, cpp_text(source, callee)) { return false }
+            },
+            _ => {},
+        }
+        if kind == "function_definition" {
+            let body = cpp_field(child, "body")
+            if body.id != 0 && !php_calls(s, source, names, body.id) { return false }
+        } else if kind != "class_declaration" && !php_calls(s, source, names, 0) { return false }
+        if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+    }
+    SyntaxWalkTree.parent(s.cursor)
+}
+
+priv fn php_function(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = item_name(source, item_child(node, "name"))
+    let body = item_child(node, "compound_statement")
+    let signature = php_signature(source, node, body)
+    let doc = php_doc(source, node)
+    let flags = IT_SIGNATURE
+    if kind == IT_METHOD { flags |= php_visibility(source, node) }
+    if doc.is_some() { flags |= IT_DOC }
+    if !item_measured(s, source, node, kind, flags, name, signature, doc ?? "", node, 13) {
+        return false
+    }
+    if !php_annotations(s, source, node) { return false }
+    if body.id == 0 { return true }
+    let root = body
+    ItemOutput.reset(s.cursor, move root)
+    let names = Set.new<str>()
+    php_locals(s.cursor, source, mut names) && php_calls(s, source, names, 0)
+}
+
+priv fn php_use(s: ItemSink, node: TSNode, name: str, signature: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_emit(s, node, IT_USE, IT_SIGNATURE | IT_PRIVATE, name, signature, "") &&
+        item_emit(s, node, IT_USES, 0, name, "", "")
+}
+
+priv fn php_use_clause(source: [u8], clause: TSNode, grouped: bool) -> str needs { SyntaxWalkTree } {
+    let ident = php_name_node(clause, !grouped)
+    cpp_text(source, if ident.id == 0 { clause } else { ident })
+}
+
+priv fn php_uses(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let signature = item_trim(cpp_text(source, node))
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        match complexity_child_kind(child) {
+            "namespace_use_clause" => {
+                if !php_use(s, node, php_use_clause(source, child, false), signature) { return false }
+            },
+            "namespace_use_group" => {
+                let prefix = cpp_text(source, item_child(child, "namespace_name"))
+                for j in 0..cpp_count(child).to_u64() {
+                    let clause = cpp_child(child, j.to_u32())
+                    if !recovery_kind(clause, "namespace_use_clause") { continue }
+                    let item = php_use_clause(source, clause, true)
+                    let name = if prefix.is_empty() { item } else { "$prefix\\$item" }
+                    if !php_use(s, node, name, signature) { return false }
+                }
+            },
+            "qualified_name" | "name" => {
+                if !php_use(s, node, cpp_text(source, child), signature) { return false }
+            },
+            _ => {},
+        }
+    }
+    true
+}
+
+priv fn php_properties(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let flags = IT_SIGNATURE | php_visibility(source, node)
+    let signature = item_trim(cpp_text(source, node))
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        let ident = child
+        if recovery_kind(child, "property_element") {
+            let variable = item_child(child, "variable_name")
+            if variable.id != 0 { ident = variable }
+        } else if !recovery_kind(child, "variable_name") { continue }
+        let text = cpp_text(source, ident)
+        let start: u64 = 0
+        while start < text.len() && text.byte(start) == '$' { start += 1 }
+        if !item_emit(s, child, IT_FIELD, flags, text[start..text.len()].clone(), signature, "") ||
+           !php_annotations(s, source, node) { return false }
+    }
+    true
+}
+
+priv fn php_leaf(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = item_name(source, item_child(node, "name"))
+    item_emit(s, node, kind, IT_SIGNATURE, name, item_trim(cpp_text(source, node)), "")
+}
+
+priv fn php_inheritance(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let base = item_child(node, "base_clause")
+    let ident = php_name_node(base, true)
+    if ident.id != 0 && !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, ident), "", "") {
+        return false
+    }
+    let interfaces = item_child(node, "class_implements")
+    for i in 0..cpp_count(interfaces).to_u64() {
+        let child = cpp_child(interfaces, i.to_u32())
+        if recovery_kind(child, "qualified_name") || recovery_kind(child, "name") {
+            if !item_emit(s, child, IT_IMPLEMENTS, 0, cpp_text(source, child), "", "") { return false }
+        }
+    }
+    true
+}
+
+priv fn php_type(s: ItemSink, source: [u8], node: TSNode, tag: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = item_name(source, item_child(node, "name"))
+    let doc = php_doc(source, node)
+    let flags = if doc.is_some() { IT_SIGNATURE | IT_DOC } else { IT_SIGNATURE }
+    let is_enum = tag == "enum_declaration"
+    let body = item_child(node, if is_enum { "enum_declaration_list" } else { "declaration_list" })
+    if tag == "class_declaration" {
+        if !item_emit(s, node, IT_CLASS, flags, name, php_signature(source, node, body), doc ?? "") ||
+           !php_annotations(s, source, node) || !php_inheritance(s, source, node) ||
+           !item_open(s, node) { return false }
+    } else {
+        let keyword = if is_enum { "enum" } else if tag == "trait_declaration" { "trait" } else { "interface" }
+        let kind = if is_enum { IT_ENUM } else { IT_TRAIT }
+        if !item_emit(s, node, kind, flags | IT_SCOPE, name, "$keyword $name", doc ?? "") { return false }
+    }
+    for i in 0..cpp_count(body).to_u64() {
+        let child = cpp_child(body, i.to_u32())
+        match complexity_child_kind(child) {
+            "enum_case" if is_enum => {
+                if !php_leaf(s, source, child, IT_VARIANT) { return false }
+            },
+            "method_declaration" | "const_declaration" => {
+                if !item_php(s, source, child) { return false }
+            },
+            "property_declaration" | "use_declaration" if !is_enum => {
+                if !item_php(s, source, child) { return false }
+            },
+            _ => {},
+        }
+    }
+    item_close(s, node)
+}
+
+priv fn php_children(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(node).to_u64() {
+        if !item_php(s, source, cpp_child(node, i.to_u32())) { return false }
+    }
+    true
+}
+
+priv fn item_php(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let kind = complexity_child_kind(node)
+    match kind {
+        "function_definition" => php_function(s, source, node, IT_FUNCTION),
+        "method_declaration" => php_function(s, source, node, IT_METHOD),
+        "class_declaration" | "interface_declaration" | "trait_declaration" | "enum_declaration" =>
+            php_type(s, source, node, kind),
+        "namespace_definition" => {
+            let name = item_name(source, item_child(node, "namespace_name"))
+            item_emit(s, node, IT_MODULE, IT_SCOPE | IT_SIGNATURE, name, "namespace $name", "") &&
+                php_children(s, source, item_child(node, "compound_statement")) && item_close(s, node)
+        },
+        "use_declaration" => php_uses(s, source, node),
+        "const_declaration" => {
+            for i in 0..cpp_count(node).to_u64() {
+                let child = cpp_child(node, i.to_u32())
+                if recovery_kind(child, "const_element") && !php_leaf(s, source, child, IT_CONST) {
+                    return false
+                }
+            }
+            true
+        },
+        "property_declaration" => php_properties(s, source, node),
+        _ => php_children(s, source, node),
+    }
+}
+
+test "PHPDoc keeps nonempty lines and distinguishes empty documentation from ordinary comments" {
+    assert (php_doc_text(" /**\r\n * A\n **\u{2003}B\n *\n */ ") ?? "absent") == "A\nB"
+    assert (php_doc_text("/** */") ?? "absent") == ""
+    assert (php_doc_text("/**/") ?? "") == "/**/"
+    assert php_doc_text("/* normal */") is .None
+}
+
+test "PHP hides only bare local calls and compares ASCII without case" {
+    let names = Set.new<str>()
+    names.insert("local")
+    names.insert("étude")
+    assert php_is_local(names, "name", "Local")
+    assert !php_is_local(names, "qualified_name", "Local")
+    assert !php_is_local(names, "variable_name", "local")
+    assert !php_is_local(names, "name", "Étude")
+}

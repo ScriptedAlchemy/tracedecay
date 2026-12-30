@@ -1,0 +1,378 @@
+namespace engine
+
+priv fn dart_import_path(text: str) -> str {
+    for quote in ["'", "\""] {
+        let start = std.bytes.find(text, 0, text.len(), quote)
+        if start == text.len() { continue }
+        let end = std.bytes.find(text, start + 1, text.len(), quote)
+        if end < text.len() { return text[start + 1..end].clone() }
+    }
+    item_trim(text)
+}
+
+priv fn dart_signature_flags(name: str) -> u32 {
+    if name.starts_with("_") { IT_SIGNATURE | IT_PRIVATE } else { IT_SIGNATURE }
+}
+
+priv fn dart_clean_doc(comment: str) -> str {
+    let text = item_trim(comment)
+    let line_style = text.contains("///")
+    let prefix = if line_style { "///" } else { "*" }
+    let start: u64 = 0
+    let end = text.len()
+    if !line_style {
+        if !text.starts_with("/**") || !text.ends_with("*/") { return text }
+        if end < 5 { return "" }
+        start = 3
+        end -= 2
+    }
+    let result = ""
+    for raw in text[start..end].lines() {
+        let line = item_trim(raw)
+        let offset: u64 = 0
+        if line.starts_with(prefix) {
+            offset = prefix.len()
+            if offset < line.len() && line.byte(offset) == ' ' { offset += 1 }
+        }
+        result.push(line[offset..line.len()])
+        result.push("\n")
+    }
+    item_trim(result)
+}
+
+priv fn dart_doc(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let comments = Vec.new<str>()
+    let prev = item_prev_named(node)
+    while recovery_kind(prev, "documentation_comment") || recovery_kind(prev, "comment") {
+        let text = cpp_text(source, prev)
+        if recovery_kind(prev, "comment") && !item_trim(text).starts_with("///") { break }
+        comments.push(dart_clean_doc(text))
+        prev = item_prev_named(prev)
+    }
+    let doc = ""
+    for i in 0..comments.len() {
+        doc.push(comments[comments.len() - 1 - i])
+        doc.push("\n")
+    }
+    item_trim(doc)
+}
+
+priv fn dart_before_paren(text: str, start: u64) -> str {
+    let end = std.bytes.find_byte(text, start, text.len(), '(')
+    item_trim(text[start..end])
+}
+
+priv fn dart_annotation(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let signature = item_trim(cpp_text(source, node))
+    let ident = item_child(node, "identifier")
+    let name = if ident.id != 0 { cpp_text(source, ident) }
+               else { dart_before_paren(signature, if signature.starts_with("@") { 1 } else { 0 }) }
+    item_emit(s, node, IT_ANNOTATION, IT_SIGNATURE, name, signature, "")
+}
+
+priv fn dart_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let prev = item_prev_named(node)
+    while prev.id != 0 {
+        match complexity_child_kind(prev) {
+            "annotation" | "marker_annotation" => {
+                if !dart_annotation(s, source, prev) { return false }
+            },
+            "comment" | "documentation_comment" => (),
+            _ => break,
+        }
+        prev = item_prev_named(prev)
+    }
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        if recovery_kind(child, "annotation") || recovery_kind(child, "marker_annotation") {
+            if !dart_annotation(s, source, child) { return false }
+        }
+    }
+    true
+}
+
+priv fn dart_next_named(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let current = node
+    SyntaxWalkTree.node_next_named(move current)
+}
+
+priv fn dart_following_body(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let body = dart_next_named(node)
+    if !recovery_kind(body, "function_body") { body.id = 0 }
+    body
+}
+
+priv fn dart_arguments(node: TSNode) -> bool needs { SyntaxWalkTree } {
+    item_child(node, "argument_part").id != 0 || item_child(node, "arguments").id != 0
+}
+
+priv fn dart_calls(s: ItemSink, source: [u8], body: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_walk(s, body, [], { site, kind =>
+        match kind {
+            "call_expression" => {
+                let ident = item_child(site, "identifier")
+                ident.id == 0 || item_call(s, ident, cpp_text(source, ident))
+            },
+            "identifier" => {
+                let next = dart_next_named(site)
+                !recovery_kind(next, "selector") || !dart_arguments(next) ||
+                    item_call(s, site, cpp_text(source, site))
+            },
+            "selector" => {
+                if dart_arguments(site) {
+                    let selector = item_child(site, "unconditional_assignable_selector")
+                    let ident = item_child(selector, "identifier")
+                    ident.id == 0 || item_call(s, site, cpp_text(source, ident))
+                } else { true }
+            },
+            _ => true,
+        }
+    })
+}
+
+priv fn dart_function(s: ItemSink, source: [u8], sig: TSNode, body: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if sig.id == 0 { return true }
+    let name = item_name(source, cpp_field(sig, "name"))
+    let parent = cpp_parent(sig)
+    let anchor = if kind == IT_FUNCTION && recovery_kind(parent, "function_declaration") {
+        parent
+    } else { sig }
+    let doc = dart_doc(source, anchor)
+    let signature = item_trim(cpp_text(source, sig))
+    let flags = dart_signature_flags(name)
+    if body.id != 0 {
+        if token_starts(source, cpp_start(body), cpp_end(body), "async") { flags |= IT_ASYNC }
+        if !item_measured(s, source, sig, kind, flags | IT_END_BODY, name, signature, doc, body, 10) {
+            return false
+        }
+        if !dart_calls(s, source, body) { return false }
+    } else if !item_emit(s, sig, kind, flags, name, signature, doc) {
+        return false
+    }
+    if !dart_annotations(s, source, sig) { return false }
+    kind != IT_METHOD || parent.id == 0 || dart_annotations(s, source, parent)
+}
+
+priv fn dart_header(source: [u8], node: TSNode, accessor: bool) -> str needs { SyntaxWalkTree } {
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    let body = cpp_field(node, "body")
+    if body.id != 0 { return item_trim_bytes(source[start..cpp_start(body)]) }
+    let stop = std.bytes.find_byte(source, start, end, '{')
+    if accessor && stop == end { stop = std.bytes.find(source, start, end, "=>") }
+    item_trim_bytes(source[start..stop])
+}
+
+priv fn dart_strip_semicolons(trimmed: str) -> str {
+    let end = trimmed.len()
+    while end > 0 && trimmed.byte(end - 1) == ';' { end -= 1 }
+    item_trim(trimmed[0..end])
+}
+
+priv fn dart_constructor_name(source: [u8], sig: TSNode) -> str needs { SyntaxWalkTree } {
+    let parts = Vec.new<str>()
+    for i in 0..cpp_count(sig).to_u64() {
+        let child = cpp_child(sig, i.to_u32())
+        if recovery_kind(child, "identifier") { parts.push(cpp_text(source, child)) }
+    }
+    if parts.is_empty() { "<constructor>" } else { std.text.join(parts, ".") }
+}
+
+priv fn dart_operator_name(text: str) -> str {
+    let start = std.bytes.find(text, 0, text.len(), "operator")
+    if start == text.len() { return "operator operator" }
+    let symbol = dart_before_paren(text, start + 8)
+    "operator $symbol"
+}
+
+priv fn dart_field(s: ItemSink, source: [u8], node: TSNode, ident: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = item_name(source, ident)
+    let signature = dart_strip_semicolons(item_trim(cpp_text(source, node)))
+    item_emit(s, node, IT_FIELD, dart_signature_flags(name), name, signature, dart_doc(source, node))
+}
+
+priv fn dart_fields(s: ItemSink, source: [u8], node: TSNode, list: TSNode, entry: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(list).to_u64() {
+        let child = cpp_child(list, i.to_u32())
+        if !recovery_kind(child, entry) { continue }
+        let ident = item_child(child, "identifier")
+        if ident.id != 0 && !dart_field(s, source, node, ident) { return false }
+    }
+    true
+}
+
+@derive(Copy)
+priv enum DartDeclaration { TopLevel, Member, MethodSignature(TSNode) }
+
+priv fn dart_declaration(s: ItemSink, source: [u8], node: TSNode, context: DartDeclaration) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let sig = node
+    sig.id = 0
+    let body = sig
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        match complexity_child_kind(child) {
+            "function_signature" => {
+                if context is .MethodSignature(external_body) {
+                    return dart_function(s, source, child, external_body, IT_METHOD)
+                }
+                sig = child
+            },
+            "constructor_signature" | "constant_constructor_signature" |
+            "factory_constructor_signature" | "redirecting_factory_constructor_signature" => {
+                let name = dart_constructor_name(source, child)
+                let signature = dart_strip_semicolons(dart_header(source, node, false))
+                return item_measured(s, source, node, IT_CONSTRUCTOR, IT_SIGNATURE,
+                                     name, signature, dart_doc(source, node), node, 10)
+            },
+            "getter_signature" | "setter_signature" => {
+                let name = item_name(source, item_child(child, "identifier"))
+                return item_measured(s, source, node, IT_METHOD, dart_signature_flags(name), name,
+                                     dart_header(source, node, true), dart_doc(source, node), node, 10)
+            },
+            "operator_signature" => {
+                let name = dart_operator_name(cpp_text(source, node))
+                return item_measured(s, source, node, IT_METHOD, IT_SIGNATURE, name,
+                                     dart_header(source, node, false), dart_doc(source, node), node, 10)
+            },
+            _ if context is .MethodSignature(_) => (),
+            "function_body" | "block" => body = child,
+            "initialized_variable_definition" => {
+                let ident = cpp_field(child, "name")
+                if ident.id == 0 { ident = item_child(child, "identifier") }
+                return dart_field(s, source, node, ident)
+            },
+            "initialized_identifier_list" => {
+                return dart_fields(s, source, node, child, "initialized_identifier")
+            },
+            "static_final_declaration_list" => {
+                return dart_fields(s, source, node, child, "static_final_declaration")
+            },
+            _ => (),
+        }
+    }
+    let kind = if context is .TopLevel { IT_FUNCTION } else { IT_METHOD }
+    dart_function(s, source, sig, body, kind)
+}
+
+priv fn dart_members(s: ItemSink, source: [u8], body: TSNode, is_enum: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..cpp_count(body).to_u64() {
+        let child = cpp_child(body, i.to_u32())
+        let ok = match complexity_child_kind(child) {
+            "declaration" => dart_declaration(s, source, child, .Member),
+            "method_signature" => {
+                dart_declaration(s, source, child, .MethodSignature(dart_following_body(child)))
+            },
+            "enum_constant" if is_enum => {
+                let name = item_name(source, cpp_field(child, "name"))
+                item_emit(s, child, IT_VARIANT, IT_SIGNATURE, name, cpp_text(source, child), "")
+            },
+            "class_member" if !is_enum => dart_members(s, source, child, false),
+            "method_declaration" if !is_enum => {
+                let sig = cpp_field(child, "signature")
+                if sig.id == 0 { sig = item_child(child, "method_signature") }
+                let method_body = cpp_field(child, "body")
+                if method_body.id == 0 { method_body = item_child(child, "function_body") }
+                dart_declaration(s, source, sig, .MethodSignature(method_body))
+            },
+            "function_signature" if !is_enum => {
+                dart_function(s, source, child, dart_following_body(child), IT_METHOD)
+            },
+            _ => true,
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn dart_type(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let ident = if kind == IT_MIXIN || kind == IT_EXTENSION { item_child(node, "identifier") }
+                else { cpp_field(node, "name") }
+    let name = item_name(source, ident)
+    if !item_emit(s, node, kind, dart_signature_flags(name), name,
+                  dart_header(source, node, false), dart_doc(source, node)) { return false }
+    if kind == IT_CLASS || kind == IT_INTERFACE {
+        let superclass = cpp_field(node, "superclass")
+        let base = item_child(superclass, "type_identifier")
+        if base.id != 0 &&
+           !item_emit(s, superclass, IT_EXTENDS, 0, cpp_text(source, base), "", "") { return false }
+    }
+    if kind != IT_EXTENSION && !dart_annotations(s, source, node) { return false }
+    let body = if kind == IT_MIXIN { item_child(node, "class_body") } else { cpp_field(node, "body") }
+    if body.id == 0 { return true }
+    item_open(s, node) && dart_members(s, source, body, kind == IT_ENUM) && item_close(s, node)
+}
+
+priv fn item_dart(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    match complexity_child_kind(node) {
+        "library_name" => {
+            let ident = item_child(node, "dotted_identifier_list")
+            let text = cpp_text(source, node)
+            let name = if ident.id == 0 { item_trim(text) } else { cpp_text(source, ident) }
+            item_emit(s, node, IT_LIBRARY, IT_SIGNATURE, name, text, "")
+        },
+        "top_level_variable_declaration" => {
+            let type_id = item_child(item_child(node, "type"), "type_identifier")
+            if cpp_text(source, type_id) != "library" { return true }
+            let list = item_child(node, "initialized_identifier_list")
+            let ident = item_child(item_child(list, "initialized_identifier"), "identifier")
+            ident.id == 0 || item_emit(s, node, IT_LIBRARY, IT_SIGNATURE,
+                                       cpp_text(source, ident), cpp_text(source, node), "")
+        },
+        "import_or_export" => {
+            let text = cpp_text(source, node)
+            let path = dart_import_path(text)
+            item_emit(s, node, IT_USE, IT_PRIVATE | IT_SIGNATURE, path, item_trim(text), "") &&
+                item_emit(s, node, IT_USES, 0, path, "", "")
+        },
+        "class_definition" | "class_declaration" => {
+            let kind = if item_child(node, "abstract").id != 0 { IT_INTERFACE } else { IT_CLASS }
+            dart_type(s, source, node, kind)
+        },
+        "mixin_declaration" => dart_type(s, source, node, IT_MIXIN),
+        "extension_declaration" => dart_type(s, source, node, IT_EXTENSION),
+        "enum_declaration" => dart_type(s, source, node, IT_ENUM),
+        "type_alias" => {
+            let ident = item_child(node, "type_identifier")
+            if ident.id == 0 { ident = item_child(node, "identifier") }
+            let name = item_name(source, ident)
+            item_emit(s, node, IT_ALIAS, dart_signature_flags(name), name,
+                      item_trim(cpp_text(source, node)), dart_doc(source, node))
+        },
+        "function_signature" => dart_function(s, source, node, dart_following_body(node), IT_FUNCTION),
+        "function_declaration" => {
+            dart_function(s, source, item_child(node, "function_signature"),
+                          item_child(node, "function_body"), IT_FUNCTION)
+        },
+        "declaration" => dart_declaration(s, source, node, .TopLevel),
+        _ => true,
+    }
+}
+
+test "Dart import paths prefer paired single quotes and preserve the unquoted directive" {
+    assert dart_import_path("import 'dart:core' as core;") == "dart:core"
+    assert dart_import_path("export \"pkg/π.dart\";") == "pkg/π.dart"
+    assert dart_import_path("import \"a\" if (enabled) 'b';") == "b"
+    assert dart_import_path("  export 'incomplete;  ") == "export 'incomplete;"
+}
+
+test "Dart docs remove one marker per line and keep interior indentation" {
+    assert dart_clean_doc("/// First\r\n ///   second\n//// third") == "First\n  second\n/ third"
+    assert dart_clean_doc("/**\n * One\n *\n * Two\n */") == "One\n\nTwo"
+    assert dart_clean_doc("///   ") == ""
+}
+
+test "Dart operators and constructor signatures retain their spelling" {
+    assert dart_operator_name("bool operator ==(Object other)") == "operator =="
+    assert dart_operator_name("void operator []=(int i, T value)") == "operator []="
+    assert dart_strip_semicolons("const Point.named() ;;") == "const Point.named()"
+}

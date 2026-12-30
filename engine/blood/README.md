@@ -486,10 +486,11 @@ lifetimes and unbounded cases.
   When the traversal budget runs out, the counters are lower bounds.
 - [Item extraction](item_extraction.blood) borrows a cursor for each selected
   root child. Blood visits GLSL, HLSL, WGSL, F#, OCaml, Haskell, Elixir,
-  Erlang, Clojure, Julia, R, PowerShell, Fortran and Zig. It emits scopes,
-  declarations, documentation, metrics and references. Rust assigns canonical
-  graph IDs, attaches shared C comments and checks balanced scopes. Haskell
-  uses Rust’s Unicode uppercase predicate for non-ASCII initials.
+  Erlang, Clojure, Julia, R, PowerShell, Fortran, Zig, Dart, PHP, Objective-C,
+  Lua and Nix. It emits scopes, declarations, documentation, annotations,
+  metrics and references. Rust assigns canonical graph IDs, attaches shared
+  C comments and checks balanced scopes. Haskell uses Rust’s Unicode
+  uppercase predicate for non-ASCII initials.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.
 - [Inheritance](inheritance.blood) selects owners, base links and same-name
   candidates from sealed endpoint pairs. Structural flags share the class

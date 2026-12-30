@@ -1,0 +1,178 @@
+namespace engine
+
+priv struct LuaBindings {
+    definitions: Set<str>
+    values: Set<str>
+}
+
+priv fn lua_hides(bindings: LuaBindings, name: str, nested: bool) -> bool {
+    bindings.definitions.contains(name) || (nested && bindings.values.contains(name))
+}
+
+// The same field can occur more than once in a parameter or variable list.
+// Return the shared cursor to the binding before item_walk descends.
+priv fn lua_record_names(cursor: u64, source: [u8], mut names: Set<str>) -> bool
+needs { SyntaxWalkTree } {
+    if !SyntaxWalkTree.first_child(cursor) { return true }
+    loop {
+        let child = SyntaxWalkTree.current_node(cursor)
+        if recovery_kind(child, "identifier") {
+            if SyntaxWalkTree.current_field_name(cursor) is .Some(field) {
+                let key = field.to_str() catch { std.Malformed { .. } => return false, }
+                if key == "name" { names.insert(cpp_text(source, child)) }
+            }
+        }
+        if !SyntaxWalkTree.next_sibling(cursor) { break }
+    }
+    SyntaxWalkTree.parent(cursor)
+}
+
+// After recovery a cut receiver and its separator can be an ERROR before
+// a bare identifier, with comments between the two.
+priv fn lua_lost_receiver(source: [u8], root: TSNode, name: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    if !cpp_damaged(root) || !recovery_kind(name, "identifier") { return false }
+    let start = cpp_start(root)
+    let end = cpp_start(name)
+    loop {
+        while end > start && token_ascii_space(source[end - 1]) { end -= 1 }
+        if end <= start { return false }
+        let anchor = root
+        let token = SyntaxWalkTree.node_descendant(move anchor, (end - 1).to_u32(), end.to_u32())
+        if token.id == 0 { return false }
+        let parent = cpp_parent(token)
+        if recovery_kind(token, "comment") {
+            end = cpp_start(token)
+        } else if recovery_kind(parent, "comment") {
+            end = cpp_start(parent)
+        } else {
+            return cpp_error(token) || cpp_error(parent)
+        }
+    }
+}
+
+priv fn lua_calls(s: ItemSink, source: [u8], root: TSNode, body: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if body.id == 0 { return true }
+    let bindings = LuaBindings { definitions: Set.new<str>(), values: Set.new<str>() }
+    let collected = item_walk(s, root, [], { _site, kind =>
+        match kind {
+            "function_declaration" => lua_record_names(s.cursor, source, mut bindings.definitions),
+            "parameters" | "variable_list" | "for_numeric_clause" =>
+                lua_record_names(s.cursor, source, mut bindings.values),
+            _ => true,
+        }
+    })
+    if !collected { return false }
+
+    // In preorder, nested declarations cannot shorten their outer declaration's span.
+    let local_end: u64 = 0
+    item_walk(s, body, [], { site, kind =>
+        if kind == "function_declaration" {
+            local_end = std.num.max(local_end, cpp_end(site))
+            true
+        } else if kind == "function_call" {
+            let callee = cpp_field(site, "name")
+            let name = cpp_text(source, callee)
+            callee.id == 0 || lua_hides(bindings, name, cpp_start(site) < local_end) ||
+                lua_lost_receiver(source, root, callee) || item_call(s, site, name)
+        } else { true }
+    })
+}
+
+priv fn lua_function(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let ident = cpp_field(node, "name")
+    if ident.id == 0 { return true }
+    let flags: u32 = 0
+    let kind = IT_FUNCTION
+    let suffix = ""
+    let name = match complexity_child_kind(ident) {
+        "identifier" => {
+            if recovery_kind(cpp_child(node, 0), "local") { flags |= IT_PRIVATE }
+            cpp_text(source, ident)
+        },
+        "dot_index_expression" | "method_index_expression" => {
+            let method = recovery_kind(ident, "method_index_expression")
+            if method { kind = IT_METHOD }
+            let field = if method { "method" } else { "field" }
+            let member = item_name(source, cpp_field(ident, field))
+            let table = cpp_field(ident, "table")
+            if table.id != 0 { suffix = "${cpp_text(source, table)}::$member" }
+            member
+        },
+        _ => return true,
+    }
+    let doc = item_doc_lines(source, node, "comment", "", "-", false)
+    let signature = item_first_line(source, node)
+    if doc.is_some() { flags |= IT_DOC }
+    if !signature.is_empty() { flags |= IT_SIGNATURE }
+    item_measured_as(s, source, node, kind, flags, name, signature, doc ?? "", node, 17, suffix) &&
+        lua_calls(s, source, node, cpp_field(node, "body"))
+}
+
+priv fn lua_field_or_child(node: TSNode, key: str) -> TSNode needs { SyntaxWalkTree } {
+    let field = cpp_field(node, key)
+    if field.id == 0 { item_child(node, key) } else { field }
+}
+
+priv fn lua_unquote(text: str) -> str {
+    let start: u64 = 0
+    let end = text.len()
+    while start < end && (text.byte(start) == '"' || text.byte(start) == '\'') { start += 1 }
+    while end > start && (text.byte(end - 1) == '"' || text.byte(end - 1) == '\'') { end -= 1 }
+    text[start..end].clone()
+}
+
+priv fn lua_variable(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let assignment = item_child(node, "assignment_statement")
+    let ident = item_child(lua_field_or_child(assignment, "variable_list"), "identifier")
+    if ident.id == 0 { return true }
+    let value = cpp_named(lua_field_or_child(assignment, "expression_list"), 0)
+    if value.id == 0 { return true }
+    let flags = IT_PRIVATE | IT_SIGNATURE
+    match complexity_child_kind(value) {
+        "function_call" => {
+            if cpp_text(source, cpp_field(value, "name")) != "require" { return true }
+            let args = lua_field_or_child(value, "arguments")
+            let literal = item_child(args, "string")
+            let content = item_child(literal, "string_content")
+            let name = if literal.id == 0 { cpp_text(source, ident) }
+                       else if content.id != 0 { cpp_text(source, content) }
+                       else { lua_unquote(cpp_text(source, literal)) }
+            item_emit(s, node, IT_USE, flags, name, item_trim(cpp_text(source, node)), "")
+        },
+        "number" | "string" | "true" | "false" | "nil" => {
+            let doc = item_doc_lines(source, node, "comment", "", "-", false)
+            if doc.is_some() { flags |= IT_DOC }
+            item_emit(s, node, IT_CONST, flags, cpp_text(source, ident),
+                      item_trim(cpp_text(source, node)), doc ?? "")
+        },
+        _ => true,
+    }
+}
+
+priv fn item_lua(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    match complexity_child_kind(node) {
+        "function_declaration" => lua_function(s, source, node),
+        "variable_declaration" => lua_variable(s, source, node),
+        _ => true,
+    }
+}
+
+test "Lua local definitions hide every exact call and values hide only nested calls" {
+    let bindings = LuaBindings { definitions: Set.new<str>(), values: Set.new<str>() }
+    bindings.definitions.insert("helper")
+    bindings.values.insert("callback")
+    assert lua_hides(bindings, "helper", false) && lua_hides(bindings, "helper", true)
+    assert !lua_hides(bindings, "callback", false) && lua_hides(bindings, "callback", true)
+    assert !lua_hides(bindings, "t.helper", true) && !lua_hides(bindings, "t:callback", true)
+}
+
+test "Lua require fallback strips only edge quotes" {
+    assert lua_unquote("'\"工具.io\"'") == "工具.io"
+    assert lua_unquote("\" a'b \"") == " a'b "
+    assert lua_unquote("''") == ""
+}

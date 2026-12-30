@@ -234,7 +234,7 @@ function hello() {}
 #[Override]
 class MyController {
     #[AllowDynamicProperties]
-    public function handle() {}
+    public function handle() { dispatch(); }
 }
 "#;
         let extractor = PhpExtractor;
@@ -265,6 +265,25 @@ class MyController {
             .filter(|e| e.kind == EdgeKind::Annotates)
             .collect();
         assert_eq!(annotates_edges.len(), 4, "expected 4 Annotates edges");
+
+        let id = |name: &str| &result.nodes.iter().find(|n| n.name == name).unwrap().id;
+        for (annotation, target) in [
+            ("Route", "hello"),
+            ("Deprecated", "hello"),
+            ("Override", "MyController"),
+            ("AllowDynamicProperties", "handle"),
+        ] {
+            assert!(
+                annotates_edges
+                    .iter()
+                    .any(|edge| { &edge.source == id(annotation) && &edge.target == id(target) })
+            );
+        }
+        assert!(result.unresolved_refs.iter().any(|reference| {
+            reference.reference_kind == EdgeKind::Calls
+                && reference.reference_name == "dispatch"
+                && &reference.from_node_id == id("handle")
+        }));
 
         // Should have Annotates unresolved refs.
         let annot_refs: Vec<_> = result

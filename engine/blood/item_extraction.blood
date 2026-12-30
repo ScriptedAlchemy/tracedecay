@@ -18,6 +18,20 @@ priv const IT_VARIANT: u32 = 15
 priv const IT_INTERFACE: u32 = 16
 priv const IT_EXTENDS: u32 = 17
 priv const IT_CLOSE: u32 = 18
+priv const IT_CONSTRUCTOR: u32 = 19
+priv const IT_LIBRARY: u32 = 20
+priv const IT_EXTENSION: u32 = 21
+priv const IT_MIXIN: u32 = 22
+priv const IT_TRAIT: u32 = 23
+priv const IT_IMPL: u32 = 24
+priv const IT_INCLUDE_DECL: u32 = 25
+priv const IT_PREPROCESSOR_DEF: u32 = 26
+priv const IT_PROPERTY: u32 = 27
+priv const IT_TYPEDEF: u32 = 28
+priv const IT_USES: u32 = 29
+priv const IT_IMPLEMENTS: u32 = 30
+priv const IT_ANNOTATION: u32 = 31
+priv const IT_OPEN: u32 = 32
 
 priv const IT_PRIVATE: u32 = 1
 priv const IT_SCOPE: u32 = 2
@@ -30,6 +44,12 @@ priv const IT_SELF_PARENT: u32 = 128
 priv const IT_OWNER_NAME: u32 = 256
 priv const IT_PARENT: u32 = 512
 priv const IT_DOC: u32 = 1024
+priv const IT_ASYNC: u32 = 2048
+priv const IT_OWNER_LINE: u32 = 4096
+priv const IT_END_BODY: u32 = 8192
+priv const IT_OUTER_NAME: u32 = 16384
+priv const IT_PARENT_COMMENT: u32 = 32768
+priv const IT_OUTER_SCOPE: u32 = 65536
 
 @derive(Copy)
 priv struct ItemSink {
@@ -37,6 +57,7 @@ priv struct ItemSink {
     context: u64
     emit: u64
     budget: u64
+    flake: bool
 }
 
 extern service ItemOutput {
@@ -49,14 +70,15 @@ extern service ItemOutput {
 }
 
 @export("td_extract_item")
-pub fn td_extract_item(cursor: u64, dialect: u32, source: [u8], budget: u64,
+pub fn td_extract_item(cursor: u64, dialect: u32, source: [u8], path: [u8], budget: u64,
                       context: u64, uppercase: u64, emit: u64) -> u32 {
     if cursor == 0 || context == 0 || uppercase == 0 || emit == 0 { return 0 }
     provide { std.Unsafe } {
         provide { SyntaxWalkTree, ItemOutput } {
             let node = SyntaxWalkTree.current_node(cursor)
             if node.id == 0 || node.tree == 0 || cpp_end(node) > source.len() { return 0 }
-            let s = ItemSink { cursor, context, emit, budget }
+            let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
+            let s = ItemSink { cursor, context, emit, budget, flake }
             let ok = match dialect {
                 1 => shader_glsl(s, source, node),
                 2 => shader_hlsl(s, source, node),
@@ -72,6 +94,11 @@ pub fn td_extract_item(cursor: u64, dialect: u32, source: [u8], budget: u64,
                 12 => item_powershell(s, source, node),
                 13 => item_fortran(s, source, node),
                 14 => item_zig(s, source, node),
+                15 => item_dart(s, source, node),
+                16 => item_php(s, source, node),
+                17 => item_objc(s, source, node),
+                18 => item_lua(s, source, node),
+                19 => item_nix(s, source, node),
                 _ => false,
             }
             if ok { 1 } else { 0 }
@@ -118,6 +145,12 @@ needs { SyntaxWalkTree, ItemOutput } {
     ItemOutput.send(s.emit, s.context, kind, flags, [node], name, signature, doc, suffix, []) == 1
 }
 
+priv fn item_spanned(s: ItemSink, node: TSNode, span: TSNode, kind: u32, flags: u32,
+                     name: str, signature: str, doc: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 || span.id == 0 { return false }
+    ItemOutput.send(s.emit, s.context, kind, flags, [node, span], name, signature, doc, "", []) == 1
+}
+
 priv fn item_emit(s: ItemSink, node: TSNode, kind: u32, flags: u32,
                   name: str, signature: str, doc: str) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
@@ -134,6 +167,10 @@ needs { SyntaxWalkTree, ItemOutput } {
     let status = walk_complexity(s.cursor, profile, source, s.budget, mut metrics[0..7])
     if status != 1 && status != 2 { return false }
     metrics[7] = status
+    if flags & IT_END_BODY != 0 {
+        return ItemOutput.send(s.emit, s.context, kind, flags, [node, measured],
+                               name, signature, doc, suffix, metrics) == 1
+    }
     ItemOutput.send(s.emit, s.context, kind, flags, [node], name, signature, doc, suffix, metrics) == 1
 }
 
@@ -141,6 +178,10 @@ priv fn item_measured(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags:
                       signature: str, doc: str, measured: TSNode, profile: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     item_measured_as(s, source, node, kind, flags, name, signature, doc, measured, profile, "")
+}
+
+priv fn item_open(s: ItemSink, node: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    item_emit(s, node, IT_OPEN, 0, "", "", "")
 }
 
 priv fn item_close(s: ItemSink, node: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {

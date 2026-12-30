@@ -33,6 +33,20 @@ const IT_VARIANT: u32 = 15;
 const IT_INTERFACE: u32 = 16;
 const IT_EXTENDS: u32 = 17;
 const IT_CLOSE: u32 = 18;
+const IT_CONSTRUCTOR: u32 = 19;
+const IT_LIBRARY: u32 = 20;
+const IT_EXTENSION: u32 = 21;
+const IT_MIXIN: u32 = 22;
+const IT_TRAIT: u32 = 23;
+const IT_IMPL: u32 = 24;
+const IT_INCLUDE_DECL: u32 = 25;
+const IT_PREPROCESSOR_DEF: u32 = 26;
+const IT_PROPERTY: u32 = 27;
+const IT_TYPEDEF: u32 = 28;
+const IT_USES: u32 = 29;
+const IT_IMPLEMENTS: u32 = 30;
+const IT_ANNOTATION: u32 = 31;
+const IT_OPEN: u32 = 32;
 
 const IT_PRIVATE: u32 = 1;
 const IT_SCOPE: u32 = 2;
@@ -45,6 +59,12 @@ const IT_SELF_PARENT: u32 = 128;
 const IT_OWNER_NAME: u32 = 256;
 const IT_PARENT: u32 = 512;
 const IT_DOC: u32 = 1024;
+const IT_ASYNC: u32 = 2048;
+const IT_OWNER_LINE: u32 = 4096;
+const IT_END_BODY: u32 = 8192;
+const IT_OUTER_NAME: u32 = 16384;
+const IT_PARENT_COMMENT: u32 = 32768;
+const IT_OUTER_SCOPE: u32 = 65536;
 
 unsafe extern "C" {
     fn td_extract_item(
@@ -52,6 +72,8 @@ unsafe extern "C" {
         dialect: u32,
         source: *const u8,
         source_len: usize,
+        path: *const u8,
+        path_len: usize,
         budget: u64,
         context: *mut c_void,
         uppercase: extern "C" fn(u32) -> u32,
@@ -91,6 +113,7 @@ enum ItemError {
 struct Sink<'a, 's> {
     state: &'a mut ExtractionState<'s>,
     tree: *const TSTree,
+    latest: Option<usize>,
     failure: Option<ItemError>,
 }
 
@@ -100,10 +123,25 @@ impl Sink<'_, '_> {
         kind: u32,
         flags: u32,
         site: TsNode<'_>,
+        span: Option<TsNode<'_>>,
         [name, signature, doc, suffix]: [&str; 4],
         metrics: Option<ComplexityMetrics>,
     ) -> Result<(), ItemError> {
         let state = &mut *self.state;
+        let latest = self.latest.and_then(|index| state.nodes.get(index));
+        if kind == IT_OPEN {
+            let owner = latest.ok_or(ItemError::Invalid("scope without a declaration"))?;
+            state
+                .node_stack
+                .push((owner.name.clone(), owner.id.clone()));
+            return Ok(());
+        }
+        if kind == IT_ANNOTATION {
+            let target = latest.ok_or(ItemError::Invalid("annotation without a declaration"))?;
+            let id = target.id.clone();
+            state.push_annotation(name.to_owned(), signature.to_owned(), site, &id);
+            return Ok(());
+        }
         if kind == IT_CLOSE {
             if state.node_stack.len() <= 1 {
                 return Err(ItemError::Invalid("cannot close the file scope"));
@@ -111,23 +149,23 @@ impl Sink<'_, '_> {
             state.node_stack.pop();
             return Ok(());
         }
-        if matches!(kind, IT_CALL | IT_INCLUDE | IT_EXTENDS) {
-            if flags & !(IT_RAW | IT_PARENT | IT_ZERO_COLUMNS) != 0 {
+        if matches!(
+            kind,
+            IT_CALL | IT_INCLUDE | IT_EXTENDS | IT_USES | IT_IMPLEMENTS
+        ) {
+            if flags & !(IT_RAW | IT_PARENT | IT_ZERO_COLUMNS | IT_OWNER_LINE) != 0 {
                 return Err(ItemError::Invalid("reference flags"));
             }
             let owner = if kind == IT_INCLUDE || flags & IT_PARENT != 0 {
                 state.parent_node_id()
             } else {
-                state
-                    .nodes
-                    .last()
-                    .filter(|n| n.kind != NodeKind::File)
-                    .map(|n| n.id.as_str())
+                latest.map(|n| n.id.as_str())
             }
             .ok_or(ItemError::Invalid("reference without an owner"))?
             .to_owned();
             let edge = match kind {
-                IT_INCLUDE => EdgeKind::Uses,
+                IT_INCLUDE | IT_USES => EdgeKind::Uses,
+                IT_IMPLEMENTS => EdgeKind::Implements,
                 IT_EXTENDS => EdgeKind::Extends,
                 _ => EdgeKind::Calls,
             };
@@ -142,7 +180,14 @@ impl Sink<'_, '_> {
             } else {
                 start.column as u32
             };
-            state.push_reference_at(owner, name, edge, start.row as u32, column);
+            let line = if flags & IT_OWNER_LINE != 0 {
+                latest
+                    .ok_or(ItemError::Invalid("missing reference line"))?
+                    .start_line
+            } else {
+                start.row as u32
+            };
+            state.push_reference_at(owner, name, edge, line, column);
             return Ok(());
         }
         let kind = match kind {
@@ -160,6 +205,16 @@ impl Sink<'_, '_> {
             IT_ENUM => NodeKind::Enum,
             IT_VARIANT => NodeKind::EnumVariant,
             IT_INTERFACE => NodeKind::Interface,
+            IT_CONSTRUCTOR => NodeKind::Constructor,
+            IT_LIBRARY => NodeKind::Library,
+            IT_EXTENSION => NodeKind::Extension,
+            IT_MIXIN => NodeKind::Mixin,
+            IT_TRAIT => NodeKind::Trait,
+            IT_IMPL => NodeKind::Impl,
+            IT_INCLUDE_DECL => NodeKind::Include,
+            IT_PREPROCESSOR_DEF => NodeKind::PreprocessorDef,
+            IT_PROPERTY => NodeKind::Property,
+            IT_TYPEDEF => NodeKind::Typedef,
             _ => return Err(ItemError::Invalid("declaration kind")),
         };
         if flags
@@ -171,6 +226,11 @@ impl Sink<'_, '_> {
                 | IT_ZERO_COLUMNS
                 | IT_SELF_PARENT
                 | IT_OWNER_NAME
+                | IT_ASYNC
+                | IT_OUTER_SCOPE
+                | IT_PARENT_COMMENT
+                | IT_OUTER_NAME
+                | IT_END_BODY
                 | IT_DOC)
             != 0
             || flags & IT_SIGNATURE == 0 && !signature.is_empty()
@@ -192,6 +252,18 @@ impl Sink<'_, '_> {
             Some(metrics) => state.measured_declaration(kind, name, site, metrics),
             None => state.declaration(kind, name, site),
         };
+        node.is_async = flags & IT_ASYNC != 0;
+        if let Some(span) = span {
+            if flags & IT_END_BODY == 0 {
+                let start = span.start_position();
+                node.start_line = start.row as u32;
+                node.attrs_start_line = node.start_line;
+                node.start_column = start.column as u32;
+            }
+            let end = span.end_position();
+            node.end_line = end.row as u32;
+            node.end_column = end.column as u32;
+        }
         if flags & IT_ZERO_COLUMNS != 0 {
             node.start_column = 0;
             node.end_column = 0;
@@ -199,6 +271,17 @@ impl Sink<'_, '_> {
         if flags & IT_FILE != 0 {
             let local = if suffix.is_empty() { name } else { suffix };
             node.qualified_name = format!("{}::{local}", state.file_path);
+        } else if flags & (IT_OUTER_NAME | IT_OUTER_SCOPE) != 0 {
+            let (_, outer) = state
+                .node_stack
+                .split_last()
+                .ok_or(ItemError::Invalid("missing parent scope"))?;
+            let prefix = outer
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
+            node.qualified_name = format!("{prefix}::{name}");
         } else if !suffix.is_empty() {
             node.qualified_name = format!("{}::{suffix}", state.qualified_prefix());
         }
@@ -209,11 +292,25 @@ impl Sink<'_, '_> {
             node.signature = Some(signature.to_owned());
         }
         node.docstring = if flags & IT_COMMENT != 0 {
-            docstring_from_preceding_comments(state.source, site, clean_c_comment)
+            let anchor = if flags & IT_PARENT_COMMENT != 0 {
+                site.parent()
+                    .ok_or(ItemError::Invalid("missing comment wrapper"))?
+            } else {
+                site
+            };
+            docstring_from_preceding_comments(state.source, anchor, clean_c_comment)
         } else {
             (flags & IT_DOC != 0 || !doc.is_empty()).then(|| doc.to_owned())
         };
-        if flags & IT_SELF_PARENT != 0 {
+        self.latest = Some(state.nodes.len());
+        if flags & IT_OUTER_SCOPE != 0 {
+            let frame = state
+                .node_stack
+                .pop()
+                .ok_or(ItemError::Invalid("missing outer scope"))?;
+            state.push_declaration(node);
+            state.node_stack.push(frame);
+        } else if flags & IT_SELF_PARENT != 0 {
             state.node_stack.push((node.name.clone(), node.id.clone()));
             state.push_declaration(node);
             state.node_stack.pop();
@@ -264,20 +361,24 @@ unsafe extern "C" fn emit(
     if sink.failure.is_some() {
         return 0;
     }
-    // SAFETY: Blood borrows one live node and initialized slices from this walk.
+    // SAFETY: Blood lends live nodes and initialized slices from this walk.
     // Only owned graph data survives this callback.
     let result = catch_unwind(AssertUnwindSafe(|| unsafe {
-        if site_count != 1 || sites.is_null() || !sites.is_aligned() {
+        if !(1..=2).contains(&site_count) || sites.is_null() || !sites.is_aligned() {
             return Err(ItemError::Invalid("site slice"));
         }
-        let site = *sites;
-        if site.id.is_null() || site.tree != sink.tree {
+        let sites = std::slice::from_raw_parts(sites, site_count);
+        if sites.iter().any(|s| s.id.is_null() || s.tree != sink.tree) {
             return Err(ItemError::Invalid("foreign or missing site"));
         }
-        let site = TsNode::from_raw(site);
+        let site = TsNode::from_raw(sites[0]);
+        let span = sites.get(1).map(|s| TsNode::from_raw(*s));
+        if flags & IT_END_BODY != 0 && span.is_none() {
+            return Err(ItemError::Invalid("missing body span"));
+        }
         let metrics = match metrics_len {
             0 => None,
-            8 if matches!(kind, IT_FUNCTION | IT_METHOD)
+            8 if matches!(kind, IT_FUNCTION | IT_METHOD | IT_CONSTRUCTOR)
                 && !metrics.is_null()
                 && metrics.is_aligned() =>
             {
@@ -290,6 +391,7 @@ unsafe extern "C" fn emit(
             kind,
             flags,
             site,
+            span,
             [
                 text(name, name_len)?,
                 text(signature, signature_len)?,
@@ -321,6 +423,7 @@ fn visit(state: &mut ExtractionState<'_>, item: TsNode<'_>, dialect: u32) {
     let mut sink = Sink {
         state,
         tree: item.into_raw().tree,
+        latest: None,
         failure: None,
     };
     // SAFETY: The item, source and sink outlive the synchronous export. Rust
@@ -331,6 +434,8 @@ fn visit(state: &mut ExtractionState<'_>, item: TsNode<'_>, dialect: u32) {
             dialect,
             source.as_ptr(),
             source.len(),
+            sink.state.file_path.as_ptr(),
+            sink.state.file_path.len(),
             TRAVERSAL_BUDGET as u64,
             std::ptr::from_mut(&mut sink).cast(),
             unicode_uppercase,
@@ -434,3 +539,18 @@ item_extractor!(
 
 #[cfg(feature = "lang-zig")]
 item_extractor!(ZigExtractor, 14, "Zig", &["zig"]);
+
+#[cfg(feature = "lang-dart")]
+item_extractor!(DartExtractor, 15, "Dart", &["dart"]);
+
+#[cfg(feature = "lang-php")]
+item_extractor!(PhpExtractor, 16, "PHP", &["php"]);
+
+#[cfg(feature = "lang-objc")]
+item_extractor!(ObjcExtractor, 17, "Objective-C", &["m", "mm"]);
+
+#[cfg(feature = "lang-lua")]
+item_extractor!(LuaExtractor, 18, "Lua", &["lua"]);
+
+#[cfg(feature = "lang-nix")]
+item_extractor!(NixExtractor, 19, "Nix", &["nix"]);
