@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 const vb = source => extract('test.vb', source);
 
@@ -164,20 +164,9 @@ test('test_fixture_vbnet', async () => {
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'Class Tiny : End Class\n');
-  const file = await extract('region.vb', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.vb', 'region.vb', 'public', `0:0-${lines}:0`, null],
-      ['class', 'region.vb::Tiny', 'Tiny', 'public', `${lines}:0-${lines + 1}:0`, 'Class Tiny : End Class'],
-    ],
-    edges: [
-      ['contains', 'region.vb', 'region.vb::Tiny', lines],
-    ],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.vb', 'Class Tiny : End Class\n', line =>
+    ['class', 'region.vb::Tiny', 'Tiny', 'public', `${line}:0-${line + 1}:0`, 'Class Tiny : End Class']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('Box.vb', `Imports System

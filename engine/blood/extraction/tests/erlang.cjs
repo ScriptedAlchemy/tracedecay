@@ -1,19 +1,10 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded } = require('../support.cjs');
+const { extract, readsInPlace } = require('../support.cjs');
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'tiny() -> ok.\n');
-  const file = await extract('region.erl', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.erl', 'region.erl', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.erl::tiny/0', 'tiny/0', 'public', `${lines}:0-${lines}:13`, 'tiny() -> ok.'],
-    ],
-    edges: [['contains', 'region.erl', 'region.erl::tiny/0', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.erl', 'tiny() -> ok.\n', line =>
+    ['function', 'region.erl::tiny/0', 'tiny/0', 'public', `${line}:0-${line}:13`, 'tiny() -> ok.']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.erl', `-module(kit).

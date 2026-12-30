@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 const csharp = source => extract('test.cs', source);
 
@@ -275,7 +275,7 @@ public string Name() { return "c"; }
 
 test('test_fixture_csharp', async () => {
   const file = await fixture('sample.cs');
-  const kinds = {
+  file.assertNames({
     namespace: ['SampleApp.Models'],
     use: ['System', 'System.Collections.Generic', 'System.Threading.Tasks'],
     enum: ['LogLevel'],
@@ -294,8 +294,7 @@ test('test_fixture_csharp', async () => {
     event: ['StatusChanged'],
     field: ['_email', '_instanceCount'],
     struct: ['Point'],
-  };
-  for (const [kind, names] of Object.entries(kinds)) assert.deepEqual(file.names(kind), names, kind);
+  });
   assert.deepEqual(file.all('field').map(node => node.visibility), ['private', 'private']);
   assert.deepEqual(file.nodes.filter(node => node.visibility === 'pub_crate').map(node => node.name), ['Level']);
   assert.equal(file.node('FetchProfileAsync', 'method').async, true);
@@ -307,20 +306,9 @@ test('test_fixture_csharp', async () => {
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'public class Tiny {}\n');
-  const file = await extract('region.cs', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.cs', 'region.cs', 'public', `0:0-${lines}:0`, null],
-      ['class', 'region.cs::Tiny', 'Tiny', 'public', `${lines}:0-${lines}:20`, 'public class Tiny'],
-    ],
-    edges: [
-      ['contains', 'region.cs', 'region.cs::Tiny', lines],
-    ],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.cs', 'public class Tiny {}\n', line =>
+    ['class', 'region.cs::Tiny', 'Tiny', 'public', `${line}:0-${line}:20`, 'public class Tiny']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('Box.cs', `using System;

@@ -1,21 +1,10 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded } = require('../support.cjs');
+const { extract, readsInPlace } = require('../support.cjs');
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'let tiny () = 1\n');
-  const file = await extract('region.fs', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.fs', 'region.fs', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.fs::tiny', 'tiny', 'public', `${lines}:0-${lines}:15`, 'let tiny () = 1'],
-    ],
-    edges: [
-      ['contains', 'region.fs', 'region.fs::tiny', lines],
-    ],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.fs', 'let tiny () = 1\n', line =>
+    ['function', 'region.fs::tiny', 'tiny', 'public', `${line}:0-${line}:15`, 'let tiny () = 1']));
 
 // Opened modules, values, operators, types and their members have no rows.
 test('a file of every declaration has these rows and no others', async () => {

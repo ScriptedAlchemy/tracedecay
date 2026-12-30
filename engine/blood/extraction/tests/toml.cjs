@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded, read } = require('../support.cjs');
+const { extract, read, readsInPlace } = require('../support.cjs');
 
 test('dotted_table_keeps_dotted_name', async () => {
   const file = await read('Cargo.toml', '[profile.release]\nopt-level = 3\n');
@@ -37,18 +37,9 @@ test('inline_table_value_is_one_pair', async () => {
   assert.deepEqual(file.names('const'), ['clap']);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'tiny = 1\n');
-  const file = await extract('region.toml', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.toml', 'region.toml', 'public', `0:0-${lines}:0`, null],
-      ['const', 'region.toml::tiny', 'tiny', 'public', `${lines}:0-${lines}:8`, 'tiny = 1'],
-    ],
-    edges: [['contains', 'region.toml', 'region.toml::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.toml', 'tiny = 1\n', line =>
+    ['const', 'region.toml::tiny', 'tiny', 'public', `${line}:0-${line}:8`, 'tiny = 1']));
 
 test('a file of every table and pair has these rows and no others', async () => {
   const file = await extract('kit/Kit.toml', `# The kit.

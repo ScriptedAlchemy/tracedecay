@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded } = require('../support.cjs');
+const { extract, readsInPlace } = require('../support.cjs');
 
 test('clojure_sibling_declarations_own_their_calls', async () => {
   const file = await extract('example.clj', '(defn hello [] 1)\n(defn greet "Greeting" [] (hello))\n');
@@ -14,18 +14,9 @@ test('closing_a_nested_namespace_restores_the_enclosing_path', async () => {
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', '(defn tiny [] 1)\n');
-  const file = await extract('region.clj', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.clj', 'region.clj', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.clj::tiny', 'tiny', 'public', `${lines}:0-${lines}:16`, '(defn tiny [] 1)'],
-    ],
-    edges: [['contains', 'region.clj', 'region.clj::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.clj', '(defn tiny [] 1)\n', line =>
+    ['function', 'region.clj::tiny', 'tiny', 'public', `${line}:0-${line}:16`, '(defn tiny [] 1)']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.clj', `(ns kit.box "Boxes."

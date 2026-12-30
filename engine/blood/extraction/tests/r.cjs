@@ -1,19 +1,10 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded } = require('../support.cjs');
+const { extract, readsInPlace } = require('../support.cjs');
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'tiny <- function() 1\n');
-  const file = await extract('region.r', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.r', 'region.r', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.r::tiny', 'tiny', 'public', `${lines}:0-${lines}:20`, 'function()'],
-    ],
-    edges: [['contains', 'region.r', 'region.r::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.r', 'tiny <- function() 1\n', line =>
+    ['function', 'region.r::tiny', 'tiny', 'public', `${line}:0-${line}:20`, 'function()']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.R', `library(stats)

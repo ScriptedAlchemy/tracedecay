@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded, read } = require('../support.cjs');
+const { extract, read, readsInPlace } = require('../support.cjs');
 
 const scala = source => extract('test.scala', source);
 
@@ -174,20 +174,9 @@ test('a_long_scala_line_after_an_outdent_keeps_its_siblings', async () => {
   for (const name of ['helper', 'wide', 'after']) assert.ok(names.includes(name), `${name}: ${file.errors}`);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'def tiny(x: Int): Int = x + 1\n');
-  const file = await extract('region.scala', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.scala', 'region.scala', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.scala::tiny', 'tiny', 'public', `${lines}:0-${lines}:29`, 'def tiny(x: Int): Int'],
-    ],
-    edges: [
-      ['contains', 'region.scala', 'region.scala::tiny', lines],
-    ],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.scala', 'def tiny(x: Int): Int = x + 1\n', line =>
+    ['function', 'region.scala::tiny', 'tiny', 'public', `${line}:0-${line}:29`, 'def tiny(x: Int): Int']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('Box.scala', `package com.example.kit

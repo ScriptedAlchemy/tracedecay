@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded, read } = require('../support.cjs');
+const { extract, fixture, read, readsInPlace } = require('../support.cjs');
 
 test('test_lua_call_sites', async () => {
   const file = await fixture('sample.lua');
@@ -87,18 +87,9 @@ test('test_fixture_lua', async () => {
   ].map(name => ['sample.lua', name]));
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'function tiny() return 1 end\n');
-  const file = await extract('region.lua', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.lua', 'region.lua', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.lua::tiny', 'tiny', 'public', `${lines}:0-${lines}:28`, 'function tiny() return 1 end'],
-    ],
-    edges: [['contains', 'region.lua', 'region.lua::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.lua', 'function tiny() return 1 end\n', line =>
+    ['function', 'region.lua::tiny', 'tiny', 'public', `${line}:0-${line}:28`, 'function tiny() return 1 end']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.lua', `local codec = require("json")

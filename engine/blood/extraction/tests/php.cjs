@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_php_function', async () => {
   const file = await extract('math.php', `<?php
@@ -36,7 +36,7 @@ class User {
     ['method', 'getName', 'public'],
     ['method', 'validate', 'private'],
   ]);
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'User').map(([, member]) => member),
+  assert.deepEqual(file.members('User'),
     ['name', '__construct', 'getName', 'validate']);
 });
 
@@ -168,7 +168,7 @@ test('test_fixture_php', async () => {
   assert.deepEqual(file.names('use'), ['Timestamps', 'Loggable']);
   assert.deepEqual(file.names('trait'), ['ConnectionInterface', 'Timestamps', 'Loggable']);
   assert.deepEqual(file.names('class'), ['Connection', 'Pool']);
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'Connection').map(([, child]) => child), [
+  assert.deepEqual(file.members('Connection'), [
     'Timestamps', 'host', 'port', 'connected', '__construct', 'connect', 'disconnect', 'validatePort',
   ]);
   assert.deepEqual(file.names('enum'), ['ConnectionState']);
@@ -179,18 +179,9 @@ test('test_fixture_php', async () => {
   assert.deepEqual(file.calls(), ['error_log', 'log_message', 'log_message']);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', '<?php function tiny() {}\n');
-  const file = await extract('region.php', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.php', 'region.php', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.php::tiny', 'tiny', 'public', `${lines}:6-${lines}:24`, 'function tiny()'],
-    ],
-    edges: [['contains', 'region.php', 'region.php::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.php', '<?php function tiny() {}\n', line =>
+    ['function', 'region.php::tiny', 'tiny', 'public', `${line}:6-${line}:24`, 'function tiny()']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.php', String.raw`<?php

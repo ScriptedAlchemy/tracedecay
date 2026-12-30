@@ -227,7 +227,7 @@ export class MyClass {
   assert.deepEqual(visible(file, 'method'), [['getName', 'public'], ['helper', 'private']]);
   assert.equal(file.all('constructor').length, 1);
   assert.deepEqual(visible(file, 'field'), [['name', 'private'], ['age', 'public']]);
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'MyClass').map(([, member]) => member).sort(),
+  assert.deepEqual(file.members('MyClass').sort(),
     ['age', 'constructor', 'getName', 'helper', 'name']);
 });
 
@@ -1257,7 +1257,7 @@ test('test_fixture_typescript', async () => {
   assert.deepEqual(file.names('enum'), ['Role']);
   assert.deepEqual(file.names('function'), ['log', 'LogMethod', 'validate']);
   assert.equal(file.node('UserService', 'class').visibility, 'public');
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'UserService').map(([, member]) => member),
+  assert.deepEqual(file.members('UserService'),
     ['id', 'name', '_cache', 'settings', 'constructor', 'getDisplayName', 'fetchProfile', 'resetCache']);
   assert.deepEqual(file.names('method'), ['getDisplayName', 'getDisplayName', 'fetchProfile', 'resetCache', 'addToken']);
   assert.equal(file.node('fetchProfile', 'method').async, true);

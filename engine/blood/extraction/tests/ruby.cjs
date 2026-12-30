@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_ruby_top_level_method', async () => {
   const file = await extract('greet.rb', `
@@ -92,11 +92,10 @@ test('test_fixture_ruby', async () => {
   file.node('MAX_CONNECTIONS', 'const');
   file.node('DEFAULT_TIMEOUT', 'const');
   for (const name of ['Base', 'Connection', 'Pool', 'Config']) file.node(name, 'class');
-  const children = owner => file.pairs('contains').filter(([parent]) => parent === owner).map(([, child]) => child);
   // `log` is defined in a module, so it is a method of Networking.
-  assert.deepEqual(children('Networking'), ['MAX_CONNECTIONS', 'DEFAULT_TIMEOUT', 'log', 'Base', 'Connection', 'Pool']);
-  assert.deepEqual(children('Connection'), ['initialize', 'connect', 'disconnect', 'connected?', 'Config']);
-  assert.deepEqual(children('Config'), ['initialize', 'valid?']);
+  assert.deepEqual(file.members('Networking'), ['MAX_CONNECTIONS', 'DEFAULT_TIMEOUT', 'log', 'Base', 'Connection', 'Pool']);
+  assert.deepEqual(file.members('Connection'), ['initialize', 'connect', 'disconnect', 'connected?', 'Config']);
+  assert.deepEqual(file.members('Config'), ['initialize', 'valid?']);
   assert.deepEqual(file.refs('extends'), ['Base', 'Connection']);
   assert.deepEqual(file.calls(), [
     'puts', 'class', 'self.class.name', 'raise', 'super', 'log', 'super', '@connections.empty?', 'Connection.new',
@@ -104,18 +103,9 @@ test('test_fixture_ruby', async () => {
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'def tiny; 1; end\n');
-  const file = await extract('region.rb', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.rb', 'region.rb', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.rb::tiny', 'tiny', 'public', `${lines}:0-${lines}:16`, 'def tiny; 1; end'],
-    ],
-    edges: [['contains', 'region.rb', 'region.rb::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.rb', 'def tiny; 1; end\n', line =>
+    ['function', 'region.rb::tiny', 'tiny', 'public', `${line}:0-${line}:16`, 'def tiny; 1; end']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.rb', `require 'json'

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_batch_call_sites', async () => {
   const file = await fixture('sample.bat');
@@ -20,18 +20,9 @@ test('test_fixture_batch', async () => {
   ].map(name => ['sample.bat', name]));
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', ':tiny\n');
-  const file = await extract('region.bat', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.bat', 'region.bat', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.bat::tiny', 'tiny', 'public', `${lines}:0-${lines}:5`, ':tiny'],
-    ],
-    edges: [['contains', 'region.bat', 'region.bat::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.bat', ':tiny\n', line =>
+    ['function', 'region.bat::tiny', 'tiny', 'public', `${line}:0-${line}:5`, ':tiny']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.bat', `@echo off

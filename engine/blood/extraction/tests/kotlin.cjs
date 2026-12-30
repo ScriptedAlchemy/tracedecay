@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded, read } = require('../support.cjs');
+const { extract, fixture, read, readsInPlace } = require('../support.cjs');
 
 const kotlin = source => extract('test.kt', source);
 
@@ -170,7 +170,7 @@ fun name(): String = "c"
 
 test('test_fixture_kotlin', async () => {
   const file = await fixture('sample.kt');
-  const kinds = {
+  file.assertNames({
     kotlin_package: ['com.example.app'],
     use: ['kotlin.math.sqrt', 'java.time.Instant'],
     data_class: ['Point', 'Success', 'Failure'],
@@ -184,8 +184,7 @@ test('test_fixture_kotlin', async () => {
     enum: ['Role'],
     kotlin_object: ['Loading', 'Logger'],
     function: ['toSlug', 'processUser', 'helperFunction'],
-  };
-  for (const [kind, names] of Object.entries(kinds)) assert.deepEqual(file.names(kind), names, kind);
+  });
   assert.equal(file.node('helperFunction').visibility, 'pub_super');
   assert.deepEqual(file.calls(), [
     'sqrt', 'name.isNotBlank', 'email.contains', 'println', 'mapOf', 'User', 'println', 'println', 'this.lowercase',
@@ -256,20 +255,9 @@ test('kotlin_string_templates_past_the_grammar_stack_keep_the_process', async ()
   }
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'fun tiny() {}\n');
-  const file = await extract('region.kt', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.kt', 'region.kt', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.kt::tiny', 'tiny', 'public', `${lines}:0-${lines}:13`, 'fun tiny()'],
-    ],
-    edges: [
-      ['contains', 'region.kt', 'region.kt::tiny', lines],
-    ],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.kt', 'fun tiny() {}\n', line =>
+    ['function', 'region.kt::tiny', 'tiny', 'public', `${line}:0-${line}:13`, 'fun tiny()']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('Box.kt', `package com.example.kit

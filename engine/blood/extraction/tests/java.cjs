@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded } = require('../support.cjs');
+const { extract, readsInPlace } = require('../support.cjs');
 
 test('java_records_call_argument_counts_and_declared_parameter_lists', async () => {
   const file = await extract('Validate.java', `
@@ -296,20 +296,9 @@ return "c";
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'public class Tiny {}\n');
-  const file = await extract('region.java', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.java', 'region.java', 'public', `0:0-${lines}:0`, null],
-      ['class', 'region.java::Tiny', 'Tiny', 'public', `${lines}:0-${lines}:20`, 'public class Tiny'],
-    ],
-    edges: [
-      ['contains', 'region.java', 'region.java::Tiny', lines],
-    ],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.java', 'public class Tiny {}\n', line =>
+    ['class', 'region.java::Tiny', 'Tiny', 'public', `${line}:0-${line}:20`, 'public class Tiny']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('Box.java', `package com.example.kit;

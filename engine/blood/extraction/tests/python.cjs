@@ -298,10 +298,9 @@ test('test_fixture_python', async () => {
   assert.equal(file.node('log', 'function').signature, 'def log(message: str) -> None');
   assert.deepEqual(file.names('decorator'), ['retry', 'property']);
   for (const name of ['Base', 'Connection', 'Pool']) file.node(name, 'class');
-  const children = owner => file.pairs('contains').filter(([parent]) => parent === owner).map(([, child]) => child);
-  assert.deepEqual(children('Base'), ['__init__', '__repr__', '_internal_method']);
-  assert.deepEqual(children('Connection'), ['__init__', 'connect', 'disconnect', 'is_connected', 'Config']);
-  assert.deepEqual(children('Pool'), ['__init__', 'acquire', 'release']);
+  assert.deepEqual(file.members('Base'), ['__init__', '__repr__', '_internal_method']);
+  assert.deepEqual(file.members('Connection'), ['__init__', 'connect', 'disconnect', 'is_connected', 'Config']);
+  assert.deepEqual(file.members('Pool'), ['__init__', 'acquire', 'release']);
   assert.equal(file.node('connect', 'method').async, true);
   assert.equal(file.node('_internal_method', 'method').visibility, 'private');
   assert.deepEqual(file.refs('extends'), ['Base', 'Connection']);

@@ -30,7 +30,7 @@ test('test_fixture_bash', async () => {
   // Only a readonly variable is a constant.
   assert.deepEqual(file.names('const'), ['MAX_RETRIES', 'DEFAULT_PORT']);
   assert.deepEqual(file.names('use'), ['./utils.sh']);
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'sample').map(([, child]) => child), [
+  assert.deepEqual(file.members('sample'), [
     'MAX_RETRIES', 'DEFAULT_PORT', './utils.sh', 'log', 'validate_config', 'connect', 'disconnect', 'main',
   ]);
 });

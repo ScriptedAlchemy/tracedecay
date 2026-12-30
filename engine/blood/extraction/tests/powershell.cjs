@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_powershell_call_sites', async () => {
   const file = await fixture('sample.ps1');
@@ -23,18 +23,9 @@ test('test_fixture_powershell', async () => {
   ].map(name => ['sample.ps1', name]));
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'function tiny { return 1 }\n');
-  const file = await extract('region.ps1', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.ps1', 'region.ps1', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.ps1::tiny', 'tiny', 'public', `${lines}:0-${lines}:26`, 'function tiny { return 1 }'],
-    ],
-    edges: [['contains', 'region.ps1', 'region.ps1::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.ps1', 'function tiny { return 1 }\n', line =>
+    ['function', 'region.ps1::tiny', 'tiny', 'public', `${line}:0-${line}:26`, 'function tiny { return 1 }']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.ps1', String.raw`Import-Module ActiveDirectory

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_perl_call_sites', async () => {
   const file = await fixture('sample.pl');
@@ -24,23 +24,13 @@ test('test_fixture_perl', async () => {
   assert.deepEqual(file.names('module'), ['Connection', 'Pool']);
   assert.deepEqual(file.names('function'), ['log_message', 'validate_config']);
   assert.deepEqual(file.names('method'), ['new', 'connect', 'disconnect', 'is_connected', 'new', 'acquire', 'release']);
-  const children = owner => file.pairs('contains').filter(([parent]) => parent === owner).map(([, child]) => child);
-  assert.deepEqual(children('Connection'), ['new', 'connect', 'disconnect', 'is_connected']);
-  assert.deepEqual(children('Pool'), ['new', 'acquire', 'release']);
+  assert.deepEqual(file.members('Connection'), ['new', 'connect', 'disconnect', 'is_connected']);
+  assert.deepEqual(file.members('Pool'), ['new', 'acquire', 'release']);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'sub tiny { return 1; }\n');
-  const file = await extract('region.pl', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.pl', 'region.pl', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.pl::tiny', 'tiny', 'public', `${lines}:0-${lines + 1}:0`, 'sub tiny { return 1; }'],
-    ],
-    edges: [['contains', 'region.pl', 'region.pl::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.pl', 'sub tiny { return 1; }\n', line =>
+    ['function', 'region.pl::tiny', 'tiny', 'public', `${line}:0-${line + 1}:0`, 'sub tiny { return 1; }']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.pl', `use strict;
