@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded, read } = require('../support.cjs');
+const { extract, fixture, read, readsInPlace } = require('../support.cjs');
 
 const PROCEDURES = ['log_message', 'create_endpoint', 'connect_endpoint', 'disconnect_endpoint', 'is_connected'];
 
@@ -76,18 +76,9 @@ subroutine after()\ncall b()\nend subroutine after\n`);
   }
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'program tiny; end program tiny\n');
-  const file = await extract('region.f90', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.f90', 'region.f90', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.f90::tiny', 'tiny', 'public', `${lines}:0-${lines + 1}:0`, 'program tiny; end program tiny'],
-    ],
-    edges: [['contains', 'region.f90', 'region.f90::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.f90', 'program tiny; end program tiny\n', line =>
+    ['function', 'region.f90::tiny', 'tiny', 'public', `${line}:0-${line + 1}:0`, 'program tiny; end program tiny']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit.f90', `module kit

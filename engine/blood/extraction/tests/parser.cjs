@@ -1,10 +1,9 @@
 // Rules of the parse, the document walk and the file node, which hold for every language.
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const { readdirSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { FIXTURES, extract, languages, read, syntax } = require('../support.cjs');
+const { FIXTURES, extract, fileId, languages, read, syntax } = require('../support.cjs');
 
 // The program reads on a quarter of the stack that indexing gives a worker, so
 // a visitor that recurses too far ends it, and with it every test.
@@ -19,9 +18,11 @@ const nested = (open, middle, close, levels) => open.repeat(levels) + middle + c
 const parenthesized = levels => nested('(', '1', ' + 1)', levels);
 const lost = async (source, path = 'src/deep.rs') => (await read(path, source)).lost;
 
-/** Lines as Rust, Git and editors count them. The last one needs no newline. */
-const lines = source => source.split('\n').length - (source === '' || source.endsWith('\n') ? 1 : 0);
-const lastLine = source => Math.max(0, lines(source) - 1);
+/** The last line, counted as Rust, Git and editors do: a newline at the end starts no other line. */
+const lastLine = source => source.replace(/\n$/, '').split('\n').length - 1;
+
+/** Waits for a read that the work limit may refuse, but nothing else. */
+const allowed = (reading, what) => reading.catch(error => assert.equal(error.message, WORK_LIMIT.message, what));
 
 test('a_deep_expression_costs_its_own_part_and_nothing_else', async () => {
   for (const [extension, before, after] of [
@@ -97,11 +98,7 @@ test('no_shape_of_nesting_overflows_any_extractor', async () => {
   const extensions = (await languages()).flatMap(language => language.extensions);
   await Promise.all(extensions.flatMap(extension => shapes.map(async ([open, close]) => {
     const source = nested(open, '1', close, MAX_TREE_DEPTH + 500) + '\n';
-    try {
-      await read(`deep.${extension}`, source);
-    } catch (error) {
-      assert.equal(error.message, WORK_LIMIT.message, `${extension} ${open}`);
-    }
+    await allowed(read(`deep.${extension}`, source), `${extension} ${open}`);
   })));
 });
 
@@ -128,14 +125,7 @@ test('no_file_overruns_the_state_of_its_scanner', async () => {
 // Repairs read a tree before it is cut.
 test('a_repair_never_climbs_a_tree_past_the_limit', async () => {
   const source = `function deep() { return ${nested('<a>', 'x', '</a>', 20_000)}; }\nfunction after() { b(; }\n`;
-  for (const language of ['javascript', 'typescript', 'tsx']) {
-    // The work limit may refuse such a file, but nothing else.
-    try {
-      await syntax(language, source);
-    } catch (error) {
-      assert.equal(error.message, WORK_LIMIT.message, language);
-    }
-  }
+  for (const language of ['javascript', 'typescript', 'tsx']) await allowed(syntax(language, source), language);
 });
 
 // A macro body is one flat token tree to the file's parse and is parsed again
@@ -268,8 +258,7 @@ test('file_node_preserves_identity_span_and_defaults', async () => {
   const file = await extract('root.rs', 'fn first() {}\r\nfn second() {}\r\n');
   assert.equal(file.nodes.length, 3);
   assert.deepEqual(file.nodes[0], {
-    id: `file:${createHash('sha256').update('root.rs:file:root.rs:0').digest('hex').slice(0, 32)}`,
-    kind: 'file', name: 'root.rs', qualifiedName: 'root.rs', signature: null, parent: null,
+    id: fileId('root.rs'), kind: 'file', name: 'root.rs', qualifiedName: 'root.rs', signature: null, parent: null,
     visibility: 'public', async: false, startLine: 0, startColumn: 0, endLine: 1, endColumn: 0, attrsLine: 0,
   });
 });
@@ -280,9 +269,7 @@ test('document_walk_preserves_file_ownership_and_containment', async () => {
   assert.deepEqual([root.kind, root.parent], ['file', null]);
   assert.deepEqual(declarations.map(node => [node.name, node.qualifiedName]),
     [['first', 'root.cpp::first'], ['second', 'root.cpp::second']]);
-  for (const node of declarations) {
-    assert.ok(file.edges.some(edge => edge.kind === 'contains' && edge.source === root.id && edge.target === node.id));
-  }
+  assert.deepEqual(file.pairs('contains'), [['root.cpp', 'first'], ['root.cpp', 'second']]);
 });
 
 test('blank_document_has_only_the_file_root', async () => {

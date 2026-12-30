@@ -2,9 +2,6 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { extract, fixture, padded, read } = require('../support.cjs');
 
-/** Names of the nodes that the node `name` directly contains, in order. */
-const children = (file, name) => file.pairs('contains').filter(([owner]) => owner === name).map(([, child]) => child);
-
 const MESSAGES = [
   'Endpoint', 'ConnectionConfig', 'AuthConfig', 'ConnectionStatus', 'DisconnectRequest', 'HealthCheckRequest',
   'HealthCheckResponse',
@@ -29,7 +26,7 @@ test('test_proto_declarations_by_kind', async () => {
 test('test_proto_nested_message', async () => {
   const file = await fixture('sample.proto');
   assert.ok(file.node('AuthConfig', 'proto_message'));
-  assert.ok(children(file, 'ConnectionConfig').includes('AuthConfig'));
+  assert.ok(file.members('ConnectionConfig').includes('AuthConfig'));
 });
 
 // The visitor recurses once for each nested message.
@@ -51,7 +48,7 @@ test('test_proto_field_signature', async () => {
 test('test_proto_service_contains_rpcs', async () => {
   const file = await fixture('sample.proto');
   assert.ok(file.node('ConnectionService', 'proto_service'));
-  assert.deepEqual(children(file, 'ConnectionService'), file.names('proto_rpc'));
+  assert.deepEqual(file.members('ConnectionService'), file.names('proto_rpc'));
 });
 
 test('test_fixture_proto', async () => {
@@ -64,12 +61,12 @@ test('test_fixture_proto', async () => {
   assert.equal(file.all('enum_variant').length, 5);
   assert.deepEqual(file.names('proto_service'), ['ConnectionService']);
   assert.deepEqual([...file.names('proto_rpc')].sort(), ['Connect', 'Disconnect', 'HealthCheck']);
-  assert.deepEqual(children(file, 'Endpoint'), ['host', 'port', 'tls']);
-  assert.deepEqual(children(file, 'ConnectionConfig'), [
+  assert.deepEqual(file.members('Endpoint'), ['host', 'port', 'tls']);
+  assert.deepEqual(file.members('ConnectionConfig'), [
     'endpoint', 'max_retries', 'timeout_ms', 'log_level', 'AuthConfig', 'auth', 'round_robin', 'least_connections',
   ]);
-  assert.deepEqual(children(file, 'AuthConfig'), ['token', 'username']);
-  assert.deepEqual(children(file, 'ConnectionService'), ['Connect', 'Disconnect', 'HealthCheck']);
+  assert.deepEqual(file.members('AuthConfig'), ['token', 'username']);
+  assert.deepEqual(file.members('ConnectionService'), ['Connect', 'Disconnect', 'HealthCheck']);
 });
 
 test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
@@ -89,7 +86,6 @@ test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
   file.assertBorrowed();
 });
 
-// Every row that a small file has.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/box.proto', `syntax = "proto3";
 package kit.v1;

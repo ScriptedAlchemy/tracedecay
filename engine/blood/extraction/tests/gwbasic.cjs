@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 const FUNCTIONS = ['FNLOG', 'VALIDATE_CONFIGURATION', 'CONNECT_TO_SERVER', 'DISCONNECT'];
 
@@ -33,18 +33,9 @@ test('test_gwbasic_let_name_keeps_underscores', async () => {
   assert.deepEqual(file.names('const'), ['MAX_RETRIES', 'MR']);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', '10 DEF FNTINY(X)=X\n');
-  const file = await extract('region.gw', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.gw', 'region.gw', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.gw::FNTINY', 'FNTINY', 'public', `${lines}:0-${lines + 1}:0`, '10 DEF FNTINY(X)=X'],
-    ],
-    edges: [['contains', 'region.gw', 'region.gw::FNTINY', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.gw', '10 DEF FNTINY(X)=X\n', line =>
+    ['function', 'region.gw::FNTINY', 'FNTINY', 'public', `${line}:0-${line + 1}:0`, '10 DEF FNTINY(X)=X']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit.gw', `10 REM KIT

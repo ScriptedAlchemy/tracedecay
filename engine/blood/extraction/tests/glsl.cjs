@@ -1,18 +1,11 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
-
-/** What `sample.glsl` declares at its top level, in order. */
-const TOP_LEVEL = [
-  'MAX_LIGHTS', 'aPosition', 'aNormal', 'aTexCoord', 'vWorldPos', 'vNormal', 'vTexCoord', 'uModelMatrix', 'uViewMatrix',
-  'uProjectionMatrix', 'uTime', 'PointLight', 'Material', 'uLights', 'uNumLights', 'uMaterial', 'PI', 'fresnelSchlick',
-  'distributionGGX', 'geometrySchlickGGX', 'calculatePointLight', 'main',
-];
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 // Uniforms, defines and global constants are constants. Stage inputs and outputs are fields beside the struct members.
 test('test_glsl_declarations_by_kind', async () => {
   const file = await fixture('sample.glsl');
-  const names = {
+  file.assertNames({
     file: ['sample.glsl'],
     function: ['fresnelSchlick', 'distributionGGX', 'geometrySchlickGGX', 'calculatePointLight', 'main'],
     struct: ['PointLight', 'Material'],
@@ -23,8 +16,7 @@ test('test_glsl_declarations_by_kind', async () => {
     const: [
       'MAX_LIGHTS', 'uModelMatrix', 'uViewMatrix', 'uProjectionMatrix', 'uTime', 'uLights', 'uNumLights', 'uMaterial', 'PI',
     ],
-  };
-  for (const [kind, expected] of Object.entries(names)) assert.deepEqual(file.names(kind), expected, kind);
+  });
 });
 
 test('test_glsl_function_signatures', async () => {
@@ -33,12 +25,16 @@ test('test_glsl_function_signatures', async () => {
 });
 
 test('test_glsl_contains_edges', async () => {
-  const contains = (await fixture('sample.glsl')).pairs('contains');
-  assert.deepEqual(contains.filter(([owner]) => owner !== 'sample.glsl'), [
+  const file = await fixture('sample.glsl');
+  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner !== 'sample.glsl'), [
     ['PointLight', 'position'], ['PointLight', 'color'], ['PointLight', 'intensity'], ['PointLight', 'radius'],
     ['Material', 'albedo'], ['Material', 'metallic'], ['Material', 'roughness'],
   ]);
-  assert.deepEqual(contains.filter(([owner]) => owner === 'sample.glsl').map(([, name]) => name), TOP_LEVEL);
+  assert.deepEqual(file.members('sample.glsl'), [
+    'MAX_LIGHTS', 'aPosition', 'aNormal', 'aTexCoord', 'vWorldPos', 'vNormal', 'vTexCoord', 'uModelMatrix', 'uViewMatrix',
+    'uProjectionMatrix', 'uTime', 'PointLight', 'Material', 'uLights', 'uNumLights', 'uMaterial', 'PI', 'fresnelSchlick',
+    'distributionGGX', 'geometrySchlickGGX', 'calculatePointLight', 'main',
+  ]);
 });
 
 test('test_glsl_call_sites', async () => {
@@ -48,20 +44,10 @@ test('test_glsl_call_sites', async () => {
   }
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'float tiny() { return 1.0; }\n');
-  const file = await extract('region.glsl', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.glsl', 'region.glsl', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.glsl::tiny', 'tiny', 'public', `${lines}:0-${lines}:28`, 'float tiny()'],
-    ],
-    edges: [['contains', 'region.glsl', 'region.glsl::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.glsl', 'float tiny() { return 1.0; }\n', line =>
+    ['function', 'region.glsl::tiny', 'tiny', 'public', `${line}:0-${line}:28`, 'float tiny()']));
 
-// Every row that a small file has.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.glsl', `#version 450
 #include "common.glsl"

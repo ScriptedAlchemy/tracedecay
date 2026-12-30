@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded, read } = require('../support.cjs');
+const { extract, fixture, parsesOf, readsInPlace } = require('../support.cjs');
 
 const seen = nodes => nodes.map(node => [node.name, node.visibility]);
 
@@ -211,7 +211,7 @@ public:
 };
 `);
   assert.ok(file.node('Rect', 'class'));
-  assert.equal(file.pairs('contains').filter(([owner]) => owner === 'Rect').length, 3);
+  assert.deepEqual(file.members('Rect'), ['width', 'height', 'area']);
 });
 
 test('test_cpp_static_function_private', async () => {
@@ -311,7 +311,7 @@ test('test_fixture_cpp', async () => {
   assert.ok(file.node('Vec2', 'struct'));
   for (const name of ['Shape', 'Circle', 'Rectangle']) assert.ok(file.node(name, 'class'));
   assert.ok(file.node('DEFAULT_CAPACITY', 'preprocessor_def'));
-  const names = {
+  file.assertNames({
     template: ['FixedBuffer'],
     method: [
       'length', '~Shape', 'name', 'area', 'perimeter', 'center', 'radius', '~Rectangle', 'area', 'perimeter', 'push', 'size',
@@ -321,8 +321,7 @@ test('test_fixture_cpp', async () => {
     union: ['Number'],
     typedef: ['EntityId'],
     include: ['iostream', 'string', 'vector', 'memory'],
-  };
-  for (const [kind, expected] of Object.entries(names)) assert.deepEqual(file.names(kind), expected, kind);
+  });
   assert.equal(file.node('internal_helper', 'function').visibility, 'private');
   assert.deepEqual(file.refs('extends'), ['Shape', 'Shape']);
   assert.deepEqual(file.calls(), [
@@ -331,34 +330,7 @@ test('test_fixture_cpp', async () => {
   ]);
 });
 
-/** Calls as `name line:column`, each with the only declaration of `owner` around it. */
-function owned(file, owner) {
-  return file.references.filter(row => row.kind === 'calls').flatMap(row => {
-    const around = file.nodes.filter(node => node.name === owner && node.startLine <= row.line && row.line <= node.endLine);
-    if (around.length === 0) return [];
-    assert.deepEqual(around.map(node => node.id), [row.source], `${row.name} belongs to ${owner}`);
-    return [`${row.name} ${row.line}:${row.column}`];
-  });
-}
-
-/** `[first line, name]` of every node but the file. */
-const lines = file => file.nodes.slice(1).map(node => [node.startLine, node.name]);
-
-/** Reads a file that must parse as a whole. */
-async function complete(source) {
-  const file = await read('example.cc', source);
-  assert.equal(file.lost, null, source);
-  return file;
-}
-
-const PARTIAL = 'retained parse incomplete: [SyntaxErrors]; first ';
-
-/** The first site that a partial parse names, and its file. */
-async function partial(source) {
-  const file = await read('example.cc', source);
-  assert.ok(file.lost?.startsWith(PARTIAL), `${file.lost} for ${source}`);
-  return { file, site: file.lost.slice(PARTIAL.length) };
-}
+const { complete, partial } = parsesOf('example.cc');
 
 test('namespace_and_exception_wrappers_preserve_call_owners', async () => {
   const file = await complete(`LIB_BEGIN_NAMESPACE
@@ -372,12 +344,12 @@ void run() {
 #endif
 LIB_END_NAMESPACE
 `.replaceAll('\n', '\r\n'));
-  assert.deepEqual(lines(file), [[2, 'get'], [3, 'run']]);
-  assert.deepEqual(owned(file, 'get'), ['readCategory 2:53']);
-  assert.deepEqual(owned(file, 'run'), ['load 4:12', 'recover 5:19', 'after 6:2']);
+  assert.deepEqual(file.starts(), [[2, 'get'], [3, 'run']]);
+  assert.deepEqual(file.callsWithin('get'), ['readCategory 2:53']);
+  assert.deepEqual(file.callsWithin('run'), ['load 4:12', 'recover 5:19', 'after 6:2']);
   const adjacent = await complete(
     'LIB_BEGIN_NAMESPACE\nLIB_API const std::category& get() noexcept { return readCategory(); }\nLIB_END_NAMESPACE\n');
-  assert.deepEqual(owned(adjacent, 'get'), ['readCategory 1:53']);
+  assert.deepEqual(adjacent.callsWithin('get'), ['readCategory 1:53']);
 });
 
 test('specialization_preserves_following_test_and_its_call', async () => {
@@ -387,16 +359,16 @@ LIB_END_NAMESPACE
 
 CASE(suite, example) { verify(); }
 `);
-  assert.deepEqual(lines(file), [[1, 'box<int>'], [1, 'print'], [4, 'CASE']]);
-  assert.deepEqual(owned(file, 'print'), ['write 1:45']);
-  assert.deepEqual(owned(file, 'CASE'), ['verify 4:23']);
+  assert.deepEqual(file.starts(), [[1, 'box<int>'], [1, 'print'], [4, 'CASE']]);
+  assert.deepEqual(file.callsWithin('print'), ['write 1:45']);
+  assert.deepEqual(file.callsWithin('CASE'), ['verify 4:23']);
 });
 
 test('closing_namespace_marker_leaves_static_function_at_its_own_location', async () => {
   const file = await complete(
     'LIB_BEGIN_NAMESPACE\nvoid wrapped() { work(); }\nLIB_END_NAMESPACE\nstatic void local() { step(); }\n');
-  assert.deepEqual(lines(file).filter(([line]) => line === 3), [[3, 'local']]);
-  assert.deepEqual(owned(file, 'local'), ['step 3:22']);
+  assert.deepEqual(file.starts().filter(([line]) => line === 3), [[3, 'local']]);
+  assert.deepEqual(file.callsWithin('local'), ['step 3:22']);
   assert.equal(file.node('local').visibility, 'private');
 });
 
@@ -404,15 +376,15 @@ test('later_damage_keeps_the_correct_function_range_and_diagnostic', async () =>
   const { file, site } = await partial(
     'LIB_BEGIN_NAMESPACE\nvoid wrapped() { work(); }\nLIB_END_NAMESPACE\nstatic void local() { step(); }\nint broken( {\n');
   assert.ok(site.endsWith(' at 5:1'), site);
-  assert.deepEqual(lines(file).filter(([line]) => line === 3), [[3, 'local']]);
-  assert.deepEqual(owned(file, 'local'), ['step 3:22']);
+  assert.deepEqual(file.starts().filter(([line]) => line === 3), [[3, 'local']]);
+  assert.deepEqual(file.callsWithin('local'), ['step 3:22']);
 });
 
 test('conditional_header_checks_preserve_branch_declarations', async () => {
   const included = await complete('#if V > 1 && LIB_HAS_INCLUDE(<version>)\n#  include <version>\n#endif\nint a;\n');
-  assert.deepEqual(lines(included), [[1, 'version'], [3, 'a']]);
+  assert.deepEqual(included.starts(), [[1, 'version'], [3, 'a']]);
   const branches = await complete('#if __has_include(<sys/a-b.h>)\nint b;\n#elif __has_include( <2d> )\nint c;\n#endif\n');
-  assert.deepEqual(lines(branches), [[1, 'b'], [3, 'c']]);
+  assert.deepEqual(branches.starts(), [[1, 'b'], [3, 'c']]);
 });
 
 test('dependent_using_preserves_class_extent', async () => {
@@ -424,17 +396,17 @@ class sized : public Alloc {
 };
 `);
   assert.deepEqual(file.all('template').map(node => [node.name, node.startLine, node.endLine]), [['sized', 0, 5]]);
-  assert.deepEqual(lines(file).filter(([line]) => line === 0 || line === 4), [[0, 'sized'], [4, 'get']]);
-  assert.deepEqual(owned(file, 'get'), ['load 4:29']);
+  assert.deepEqual(file.starts().filter(([line]) => line === 0 || line === 4), [[0, 'sized'], [4, 'get']]);
+  assert.deepEqual(file.callsWithin('get'), ['load 4:29']);
   const box = await complete('template <class Base> struct box : Base {\n  using typename Base::value_type;\n};\n');
-  assert.deepEqual(lines(box).filter(([line]) => line === 0), [[0, 'box']]);
+  assert.deepEqual(box.starts().filter(([line]) => line === 0), [[0, 'box']]);
 });
 
 test('test_macros_with_keyword_arguments_keep_their_bodies', async () => {
   const file = await complete(
     'TEST(suite, enum) { EXPECT_EQ(format("{}", value), "0"); }\r\nTEST(suite, class) { check(); }\r\n');
-  assert.deepEqual(lines(file), [[0, 'TEST'], [1, 'TEST']]);
-  assert.deepEqual(owned(file, 'TEST'), ['EXPECT_EQ 0:20', 'format 0:30', 'check 1:21']);
+  assert.deepEqual(file.starts(), [[0, 'TEST'], [1, 'TEST']]);
+  assert.deepEqual(file.callsWithin('TEST'), ['EXPECT_EQ 0:20', 'format 0:30', 'check 1:21']);
 });
 
 test('deleted_templates_are_discoverable', async () => {
@@ -443,7 +415,7 @@ template <typename, typename Out> void write(Out, foo) = delete;
 template <typename... T> void make(const T&...) = delete;
 }
 `);
-  assert.deepEqual(lines(file), [[0, 'adl'], [1, 'write'], [2, 'make']]);
+  assert.deepEqual(file.starts(), [[0, 'adl'], [1, 'write'], [2, 'make']]);
 });
 
 test('negated_template_constraint_keeps_operator', async () => {
@@ -453,13 +425,13 @@ test('negated_template_constraint_keeps_operator', async () => {
 };
 `);
   assert.deepEqual(file.all('template').map(node => [node.name, node.startLine, node.endLine]), [['operator()', 1, 2]]);
-  assert.deepEqual(owned(file, 'operator()'), ['accept 2:38']);
+  assert.deepEqual(file.callsWithin('operator()'), ['accept 2:38']);
 });
 
 test('diagnostic_pragma_preserves_following_test', async () => {
   const file = await complete(
     '#if USE_BITINT\nLIB_PRAGMA_CLANG(diagnostic ignored "-Wbit-int-extension")\n\nTEST(suite, bitint) { check(); }\n#endif\n');
-  assert.deepEqual(owned(file, 'TEST'), ['check 3:22']);
+  assert.deepEqual(file.callsWithin('TEST'), ['check 3:22']);
 });
 
 test('unsupported_cpp_expressions_are_reported', async () => {
@@ -491,23 +463,14 @@ test('unmatched_wrappers_are_reported', async () => {
   ]) await partial(source);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'int tiny() { return 1; }\n');
-  const file = await extract('region.cpp', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.cpp', 'region.cpp', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.cpp::tiny', 'tiny', 'public', `${lines}:0-${lines}:24`, 'int tiny()'],
-    ],
-    edges: [['contains', 'region.cpp', 'region.cpp::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.cpp', 'int tiny() { return 1; }\n', line =>
+    ['function', 'region.cpp::tiny', 'tiny', 'public', `${line}:0-${line}:24`, 'int tiny()']));
 
 test('a partial parse names the first of several errors', async () => {
   const { file, site } = await partial('int f(void) { return ) 1; }\nint g(void) { return ) 2; }\n');
   assert.equal(site, 'Error at 1:22');
-  assert.deepEqual(lines(file), [[0, 'f'], [1, 'g']]);
+  assert.deepEqual(file.starts(), [[0, 'f'], [1, 'g']]);
 });
 
 // The rest of the file is one error then, and only whole definitions in it survive.
@@ -516,8 +479,8 @@ test('a conditional that never closes keeps its complete definitions', async () 
     '#ifdef FAST\nint fast() { return run(); }\nint odd(int a b) { return 1; }\nint broken( {\n' +
     'int later() { return stop(); }\nint half() {\n');
   assert.equal(site, 'Error at 1:1');
-  assert.deepEqual(lines(file), [[1, 'fast'], [4, 'later']]);
-  assert.deepEqual([...owned(file, 'fast'), ...owned(file, 'later')], ['run 1:20', 'stop 4:21']);
+  assert.deepEqual(file.starts(), [[1, 'fast'], [4, 'later']]);
+  assert.deepEqual([...file.callsWithin('fast'), ...file.callsWithin('later')], ['run 1:20', 'stop 4:21']);
 });
 
 // `unsupported_cpp_expressions_are_reported` has such lines too, but with a flag that the grammar reads differently.
@@ -529,7 +492,6 @@ test('only a pragma macro alone on its line becomes a pragma', async () => {
   assert.equal((await partial(around(`int a; LIB_PRAGMA_CLANG${warning}`))).site, 'Error at 2:8');
 });
 
-// Every row that a small file has.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.cpp', `#include <vector>
 #define LIMIT 8

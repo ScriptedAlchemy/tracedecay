@@ -1,14 +1,6 @@
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const { test } = require('node:test');
-const { extract, padded, read } = require('../support.cjs');
-
-/** The ID of the file node of `path`, which is what an import of that module points at. */
-const fileId = path => `file:${createHash('sha256').update(`${path}:file:${path}:0`).digest('hex').slice(0, 32)}`;
-
-/** `[name of the owner, target ID]` of every import, in order. */
-const uses = file => file.edges.filter(edge => edge.kind === 'uses')
-  .map(edge => [file.owner(edge.source).name, edge.target]);
+const { extract, fileId, read, readsInPlace } = require('../support.cjs');
 
 test('extracts_top_level_module', async () => {
   const file = await extract('spec.qnt', 'module Counter {\n  val x = 0\n}\n');
@@ -94,23 +86,23 @@ test('empty_file_produces_only_file_node', async () => {
 test('import_from_clause_terminates_path', async () => {
   // The path ends at `from`. Its star is dropped.
   const file = await read('spec.qnt', 'import basicSpells.* from "spells/basicSpells"\n\nmodule M { }\n');
-  assert.deepEqual(uses(file), [['spec.qnt', fileId('basicSpells')]]);
+  assert.deepEqual(file.uses(), [['spec.qnt', fileId('basicSpells')]]);
 });
 
 test('multiple_imports_produce_multiple_edges', async () => {
   const file = await read('spec.qnt', 'import a\nimport b.c\nimport d as e\n\nmodule M { }\n');
-  assert.deepEqual(uses(file), ['a', 'b.c', 'd'].map(path => ['spec.qnt', fileId(path)]));
+  assert.deepEqual(file.uses(), ['a', 'b.c', 'd'].map(path => ['spec.qnt', fileId(path)]));
 });
 
 test('import_inside_module_attributes_to_module', async () => {
   const file = await read('spec.qnt', 'module M {\n  import Helpers\n  val x = 1\n}\n');
-  assert.deepEqual(uses(file), [['M', fileId('Helpers')]]);
+  assert.deepEqual(file.uses(), [['M', fileId('Helpers')]]);
 });
 
 test('bare_import_keyword_with_no_path_emits_nothing', async () => {
-  assert.deepEqual(uses(await read('spec.qnt', 'import\n\nmodule M { }\n')), []);
+  assert.deepEqual((await read('spec.qnt', 'import\n\nmodule M { }\n')).uses(), []);
   // The same line with a path.
-  assert.deepEqual(uses(await read('spec.qnt', 'import Helpers\n\nmodule M { }\n')), [['spec.qnt', fileId('Helpers')]]);
+  assert.deepEqual((await read('spec.qnt', 'import Helpers\n\nmodule M { }\n')).uses(), [['spec.qnt', fileId('Helpers')]]);
 });
 
 test('late_module_brace_keeps_the_declaration_path', async () => {
@@ -119,20 +111,10 @@ test('late_module_brace_keeps_the_declaration_path', async () => {
   assert.ok(file.pairs('contains').some(([owner, member]) => owner === 'B' && member === 'x'));
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'module Tiny {}\n');
-  const file = await extract('region.qnt', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.qnt', 'region.qnt', 'public', `0:0-${lines}:0`, null],
-      ['module', 'region.qnt::Tiny', 'Tiny', 'public', `${lines}:7-${lines}:11`, null],
-    ],
-    edges: [['contains', 'region.qnt', 'region.qnt::Tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.qnt', 'module Tiny {}\n', line =>
+    ['module', 'region.qnt::Tiny', 'Tiny', 'public', `${line}:7-${line}:11`, null]));
 
-// Every row that a small file has.
 test('a file of every definition has these rows and no others', async () => {
   const file = await extract('kit/kit.qnt', `// The kit.
 import basics.shapes.* from "./basics"

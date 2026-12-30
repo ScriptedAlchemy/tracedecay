@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded } = require('../support.cjs');
+const { extract, readsInPlace } = require('../support.cjs');
 
 test('hlsl_keeps_struct_fields_and_body_calls_with_their_owners', async () => {
   const file = await extract('light.hlsl', `struct Light { float3 tint; float weights[2]; };
@@ -24,20 +24,10 @@ void main() { shade(1.0); }
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'float tiny() { return 1.0; }\n');
-  const file = await extract('region.hlsl', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.hlsl', 'region.hlsl', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.hlsl::tiny', 'tiny', 'public', `${lines}:0-${lines}:28`, 'float tiny()'],
-    ],
-    edges: [['contains', 'region.hlsl', 'region.hlsl::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.hlsl', 'float tiny() { return 1.0; }\n', line =>
+    ['function', 'region.hlsl::tiny', 'tiny', 'public', `${line}:0-${line}:28`, 'float tiny()']));
 
-// Every row that a small file has.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.hlsl', `#include "common.hlsl"
 #include COMMON

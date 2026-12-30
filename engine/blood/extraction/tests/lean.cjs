@@ -1,10 +1,6 @@
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const { test } = require('node:test');
-const { extract, padded, read } = require('../support.cjs');
-
-/** The ID of the file node of `path`, which is what an import of that module points at. */
-const fileId = path => `file:${createHash('sha256').update(`${path}:file:${path}:0`).digest('hex').slice(0, 32)}`;
+const { extract, fileId, read, readsInPlace } = require('../support.cjs');
 
 test('def_is_function', async () => {
   const file = await extract('Demo.lean', 'def square (n : Nat) : Nat := n * n\n');
@@ -48,8 +44,7 @@ end Outer
 
 test('import_emits_uses_edge', async () => {
   const file = await read('Demo.lean', 'import Mathlib.Data.Nat.Basic\n\ndef x : Nat := 1\n');
-  assert.deepEqual(file.edges.filter(edge => edge.kind === 'uses').map(edge => [file.owner(edge.source).kind, edge.target]),
-    [['file', fileId('Mathlib.Data.Nat.Basic')]]);
+  assert.deepEqual(file.uses(), [['Demo.lean', fileId('Mathlib.Data.Nat.Basic')]]);
 });
 
 test('empty_file_produces_only_file_node', async () => {
@@ -94,20 +89,10 @@ end N
   assert.deepEqual(file.pairs('contains'), [['Demo.lean', 'N'], ['N', 'inSection'], ['N', 'outsideSection']]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'def tiny : Nat := 1\n');
-  const file = await extract('region.lean', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.lean', 'region.lean', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.lean::tiny', 'tiny', 'public', `${lines}:0-${lines}:19`, 'def tiny : Nat := 1'],
-    ],
-    edges: [['contains', 'region.lean', 'region.lean::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.lean', 'def tiny : Nat := 1\n', line =>
+    ['function', 'region.lean::tiny', 'tiny', 'public', `${line}:0-${line}:19`, 'def tiny : Nat := 1']));
 
-// Every row that a small file has.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('Kit/Main.lean', `import Kit.Box
 import Lean

@@ -16,23 +16,12 @@ class Program {
 
   constructor() {
     this.child = spawn(resolve(program), { stdio: ['pipe', 'pipe', 'inherit'] });
-    let chunks = [];
-    let size = 0;
-    let end = 0;
-    this.child.stdout.on('data', chunk => {
-      chunks.push(chunk);
-      size += chunk.length;
-      while (size > 0 && size >= end) {
-        const held = Buffer.concat(chunks);
-        const line = held.indexOf('\n');
-        end = line < 0 ? 0 : line + 1 + Number(held.subarray(0, line));
-        chunks = [held];
-        if (line < 0 || size < end) break;
-        this.waiting.shift().resolve(held.toString('utf8', line + 1, end));
-        chunks = [held.subarray(end)];
-        size -= end;
-        end = 0;
-      }
+    let text = '';
+    this.child.stdout.setEncoding('utf8').on('data', chunk => {
+      const lines = chunk.split('\n');
+      lines[0] = text + lines[0];
+      text = lines.pop();
+      for (const line of lines) this.waiting.shift().resolve(line);
       if (this.waiting.length === 0) this.child.unref();
     });
     this.child.on('exit', (code, signal) => {
@@ -60,13 +49,11 @@ function idle() {
   return first && (first.waiting.length === 0 || programs.size >= PROGRAMS) ? first : new Program();
 }
 
-const MODES = { rows: 0, declarations: 1, syntax: 2, languages: 3 };
-
-async function ask(mode, path, source) {
-  const [name, text] = [Buffer.from(path), Buffer.from(source)];
-  const request = Buffer.concat([Buffer.from(`${MODES[mode]} ${name.length} ${text.length}\n`), name, text]);
-  const answer = JSON.parse(await idle().ask(request));
-  assert.equal(answer.trap, undefined, `reading ${path} trapped`);
+/** Sends one request, see `td_extraction`. */
+async function ask(mode, name, source) {
+  const answer = JSON.parse(await idle().ask(
+    `${mode} ${Buffer.byteLength(name)} ${Buffer.byteLength(source)}\n${name}${source}`));
+  assert.equal(answer.trap, undefined, `reading ${name} trapped`);
   if (answer.refused) throw new Error(answer.refused);
   return answer;
 }
@@ -114,7 +101,7 @@ function method(row) {
   return kind === 'receiver' ? { node, kind, type: row.receiver, ...shape, generic: row.generic } : { node, kind, ...shape };
 }
 
-function type({ node, kind, name, imported, flag, start_byte: startByte, end_byte: endByte }) {
+function type({ node, kind, name, imported, flag, startByte, endByte }) {
   switch (kind) {
     case 109: return { node, kind: 'instance_method' };
     case 110: return { node, kind: 'returns', name, promise: flag };
@@ -125,42 +112,39 @@ function type({ node, kind, name, imported, flag, start_byte: startByte, end_byt
   }
 }
 
+function binding({ space: code, restriction, scope, ...row }) {
+  const space = named(SPACES, code);
+  if (space === 'side_effect') row.imported = null;
+  if (space === 'side_effect' || row.glob) row.local = null;
+  return { ...row, space, scope: restriction === 5 ? { module: scope } : named(SCOPES, restriction) };
+}
+
 const position = (line, column) => `${line}:${column}`;
 
-/** What the parser and the visitors found in one file, before anything is resolved. */
+/** The `ExtractionRows` of one file, with words for the codes in them. */
 class Extraction {
   constructor(path, rows) {
-    this.path = path;
-    this.language = rows.language;
-    this.nodes = rows.nodes.map(row => ({
-      id: row.id, kind: row.kind, name: row.name, qualifiedName: row.qualified_name, signature: row.signature,
-      parent: row.parent, visibility: row.visibility, async: row.async_fn, startLine: row.start_line,
-      startColumn: row.start_column, endLine: row.end_line, endColumn: row.end_column, attrsLine: row.attrs_line,
-    }));
-    this.edges = rows.edges;
-    this.references = rows.references.map(row => ({ ...row, glob: named(GLOBS, row.glob) }));
-    this.imports = rows.imports.map(row => {
-      const space = named(SPACES, row.space);
-      return {
-        module: row.module, imported: space === 'side_effect' ? null : row.imported,
-        local: space === 'side_effect' || row.glob ? null : row.local, space, relative: row.relative, public: row.public,
-        glob: row.glob, scope: row.restriction === 5 ? { module: row.scope } : named(SCOPES, row.restriction),
-        startByte: row.start_byte, endByte: row.end_byte, line: row.line, column: row.column,
-      };
+    Object.assign(this, rows, {
+      path,
+      references: rows.references.map(row => ({ ...row, glob: named(GLOBS, row.glob) })),
+      imports: rows.imports.map(binding),
+      methods: rows.methods.map(method),
+      types: rows.types.map(type),
     });
-    this.arities = rows.arities;
-    this.methods = rows.methods.map(method);
-    this.types = rows.types.map(type);
-    this.errors = rows.errors;
-    this.lost = rows.lost;
-    this.visits = rows.visits;
-    this.heapBytes = rows.heap_bytes;
   }
 
   /** The nodes of these kinds, in order. */
   all(...kinds) { return this.nodes.filter(node => kinds.includes(node.kind)); }
 
   names(...kinds) { return this.all(...kinds).map(node => node.name); }
+
+  /** Compares the names of several kinds, given as `{ kind: names }`. */
+  assertNames(kinds) {
+    for (const [kind, names] of Object.entries(kinds)) assert.deepEqual(this.names(kind), names, kind);
+  }
+
+  /** `[first line, name]` of every node but the file. */
+  starts() { return this.nodes.slice(1).map(node => [node.startLine, node.name]); }
 
   /** The first node with this name. A misspelled name fails. */
   node(name, kind) {
@@ -182,12 +166,31 @@ class Extraction {
       .map(edge => [this.owner(edge.source).name, this.owner(edge.target).name]);
   }
 
+  /** Names of what the nodes named `owner` contain, in order. */
+  members(owner) { return this.pairs('contains').filter(([from]) => from === owner).map(([, name]) => name); }
+
+  /** `[name of the owner, target ID]` of every link and import between files, in order. */
+  uses() {
+    return this.edges.filter(edge => edge.kind === 'uses').map(edge => [this.owner(edge.source).name, edge.target]);
+  }
+
   /** Names that references of `kind` state, optionally those of one owner. */
   refs(kind, owner) {
     return this.references.filter(row => row.kind === kind && (!owner || row.source === owner.id)).map(row => row.name);
   }
 
   calls(owner) { return this.refs('calls', owner); }
+
+  /** Calls inside the declarations named `owner`, as `name line:column`. The one around a call must own it. */
+  callsWithin(owner) {
+    return this.references.filter(row => row.kind === 'calls').flatMap(row => {
+      const around = this.nodes.filter(node =>
+        node.name === owner && node.startLine <= row.line && row.line <= node.endLine);
+      if (around.length === 0) return [];
+      assert.deepEqual(around.map(node => node.id), [row.source], `${row.name} belongs to ${owner}`);
+      return [`${row.name} ${position(row.line, row.column)}`];
+    });
+  }
 
   /** `[kind, name, first line, calls]` of every node that owns calls, by line. */
   callsByOwner() {
@@ -248,15 +251,17 @@ class Extraction {
   }
 }
 
-/**
- * The IDs that a node may have. One that follows other text on its line has its
- * column in the ID. An attribute above it gives the ID its line.
- */
+/** The ID of a node at `place`: its line, with `:column` where other text comes before it on that line. */
+const nodeId = (path, kind, text, place) =>
+  `${kind}:${createHash('sha256').update(`${path}:${kind}:${text}:${place}`).digest('hex').slice(0, 32)}`;
+
+/** The ID of the file node of `path`, which is what an import of it or a link to it points at. */
+const fileId = path => nodeId(path, 'file', path, 0);
+
+/** The IDs that a node may have. An attribute above it gives the ID its line. */
 function ids(path, { kind, name, signature, startLine, startColumn, attrsLine }) {
-  const file = kind === 'file' ? name : path;
   const places = [startLine, `${startLine}:${startColumn}`, attrsLine];
-  return [name, signature].flatMap(text => places.map(place =>
-    `${kind}:${createHash('sha256').update(`${file}:${kind}:${text}:${place}`).digest('hex').slice(0, 32)}`));
+  return [name, signature].flatMap(text => places.map(place => nodeId(path, kind, text, place)));
 }
 
 /** Reads a file. `declarations` leaves out the calls of TypeScript. A refused parse rejects with its reason. */
@@ -284,6 +289,22 @@ async function extract(path, source, options) {
   return file;
 }
 
+const PARTIAL = 'retained parse incomplete: [SyntaxErrors]; first ';
+
+/** Readers of sources at `path` whose parse must be complete, or must name a first error. */
+const parsesOf = path => ({
+  async complete(source) {
+    const file = await read(path, source);
+    assert.equal(file.lost, null, source);
+    return file;
+  },
+  async partial(source) {
+    const file = await read(path, source);
+    assert.ok(file.lost?.startsWith(PARTIAL), `${file.lost} for ${source}`);
+    return { file, site: file.lost.slice(PARTIAL.length) };
+  },
+});
+
 // A small declaration after 1.5 MB of padding took 1.5 to 3.2 KB. This is 2.5 times the most.
 const HEAP_LIMIT = 8 * 1024;
 
@@ -294,12 +315,28 @@ function padded(prefix, item) {
 }
 
 /**
+ * Reads `item`, one line, after 1.5 MB of padding. The file must have the node that `row` gives for the line of the
+ * item and nothing else, and Blood must read it in place.
+ */
+async function readsInPlace(path, item, row, prefix = ' ') {
+  const { source, lines } = padded(prefix, item);
+  const file = await extract(path, source);
+  const node = row(lines);
+  assert.deepEqual(file.everything(), {
+    nodes: [['file', path, path, 'public', `0:0-${lines}:0`, null], node],
+    edges: [['contains', path, node[1], lines]],
+  });
+  file.assertBorrowed();
+  return file;
+}
+
+/**
  * The path starts at the working directory, like that of the program: on Windows, Node resolves Bazel's links, so
  * `__dirname` is outside the runfiles.
  */
 const FIXTURES = resolve('tests/fixtures');
 
-/** Extracts `tests/fixtures/<name>`. */
-const fixture = name => extract(name, readFileSync(join(FIXTURES, name), 'utf8'));
+/** Extracts `tests/fixtures/<name>`, as if it were at `path`. */
+const fixture = (name, path = name) => extract(path, readFileSync(join(FIXTURES, name), 'utf8'));
 
-module.exports = { FIXTURES, extract, fixture, languages, padded, read, syntax };
+module.exports = { FIXTURES, extract, fileId, fixture, languages, nodeId, padded, parsesOf, read, readsInPlace, syntax };

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded, read } = require('../support.cjs');
+const { extract, read, readsInPlace } = require('../support.cjs');
 
 test('test_go_extract_package', async () => {
   const file = await extract('main.go', `package main
@@ -258,9 +258,7 @@ func (c Circle) Area() float64 { return c.R }
     ['abstract_method', 'shapes/shapes.go::Shape::Scale', 5, 'Scale(factor float64) Shape'],
     ['struct_method', 'shapes/shapes.go::Area', 10, 'func (c Circle) Area() float64'],
   ]);
-  const members = file.pairs('contains').filter(([owner]) => owner === 'Shape').map(([, member]) => member);
-  assert.ok(members.includes('Area'));
-  assert.ok(members.includes('Scale'));
+  assert.deepEqual(file.members('Shape'), ['Area', 'Scale']);
 });
 
 /** The method-set rows of a file with the names of their nodes, in an order of their own. */
@@ -461,20 +459,10 @@ type Writer interface { Write(${parameters}) }
   assert.deepEqual(refused.everything(), { errors: refused.errors });
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'func tiny() int { return 1 }\n');
-  const file = await extract('region.go', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.go', 'region.go', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.go::tiny', 'tiny', 'private', `${lines}:0-${lines}:28`, 'func tiny() int'],
-    ],
-    edges: [['contains', 'region.go', 'region.go::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.go', 'func tiny() int { return 1 }\n', line =>
+    ['function', 'region.go::tiny', 'tiny', 'private', `${line}:0-${line}:28`, 'func tiny() int']));
 
-// Every row that small files have.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.go', `package kit
 

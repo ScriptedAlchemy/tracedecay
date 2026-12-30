@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_quickbasic_file_node', async () => {
   const file = await fixture('sample.bi');
@@ -21,8 +21,7 @@ test('test_quickbasic_type_as_struct', async () => {
 
 test('test_quickbasic_type_fields', async () => {
   const file = await fixture('sample.bi');
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'Config').map(([, field]) => field),
-    ['name', 'value', 'active']);
+  assert.deepEqual(file.members('Config'), ['name', 'value', 'active']);
 });
 
 test('test_quickbasic_const_nodes', async () => {
@@ -56,30 +55,14 @@ END SUB
   assert.deepEqual(file.names('function'), ['Test']);
 });
 
-/** The rows of a constant after `lines` lines of padding. */
-const region = (path, lines) => ({
-  nodes: [
-    ['file', path, path, 'public', `0:0-${lines}:0`, null],
-    ['const', `${path}::TINY`, 'TINY', 'public', `${lines}:0-${lines + 1}:0`, 'CONST TINY = 1'],
-  ],
-  edges: [['contains', path, `${path}::TINY`, lines]],
-});
+/** Reads a constant after padding. */
+const region = path => readsInPlace(path, 'CONST TINY = 1\n', line =>
+  ['const', `${path}::TINY`, 'TINY', 'public', `${line}:0-${line + 1}:0`, 'CONST TINY = 1']);
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'CONST TINY = 1\n');
-  const file = await extract('region.qb', source);
-  assert.deepEqual(file.everything(), region('region.qb', lines));
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () => region('region.qb'));
 
 test('QuickBASIC files have the rows of QBasic', async () => {
-  const { source, lines } = padded(' ', 'CONST TINY = 1\n');
-  for (const path of ['region.bi', 'region.bm']) {
-    const file = await extract(path, source);
-    assert.equal(file.language, 'QuickBASIC');
-    assert.deepEqual(file.everything(), region(path, lines));
-    file.assertBorrowed();
-  }
+  for (const path of ['region.bi', 'region.bm']) assert.equal((await region(path)).language, 'QuickBASIC');
 });
 
 test('a file of every declaration has these rows and no others', async () => {

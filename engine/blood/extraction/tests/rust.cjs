@@ -1,7 +1,6 @@
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const { test } = require('node:test');
-const { extract, read, syntax } = require('../support.cjs');
+const { extract, nodeId, read, syntax } = require('../support.cjs');
 
 /** The first function or method with this name or qualified name. */
 function callable(file, name) {
@@ -9,9 +8,6 @@ function callable(file, name) {
   assert.ok(found, `missing ${name}`);
   return found;
 }
-
-/** Calls of one function, each name once and in order. */
-const callNames = (file, name) => [...new Set(file.calls(file.node(name, 'function')))].sort();
 
 test('test_rust_cfg_attribute_in_struct_pattern_field', async () => {
   const file = await read('test.rs', `
@@ -407,7 +403,8 @@ fn run() {
     each();
 }
 `);
-  assert.deepEqual(callNames(file, 'run'), ['inner', 'job', 'lane', 'pool']);
+  // Each name once, in alphabetical order.
+  assert.deepEqual([...new Set(file.calls(file.node('run', 'function')))].sort(), ['inner', 'job', 'lane', 'pool']);
 });
 
 test('test_rust_trait_impl', async () => {
@@ -880,10 +877,6 @@ mod server {
   assert.deepEqual(file.all('function').map(node => node.qualifiedName), ['src/lib.rs::server::handle_request']);
 });
 
-/** The ID of a declaration that is the first on its line. */
-const lineId = (path, kind, name, line) =>
-  `${kind}:${createHash('sha256').update(`${path}:${kind}:${name}:${line}`).digest('hex').slice(0, 32)}`;
-
 const SAME_LINE = 'struct A; struct B; fn alpha() {} fn beta() {} ' +
   'impl A { fn run() { alpha(); } } impl B { fn run() { beta(); } }\n';
 
@@ -909,14 +902,14 @@ test('line_leading_constructs_keep_line_keyed_ids_regardless_of_indentation', as
     extract('test.rs', `impl A {\n${indent}fn run() {}\n}\n`)));
   const nodeIds = file => file.nodes.map(node => node.id);
   assert.deepEqual(nodeIds(indented), nodeIds(compact), 'indentation must not move IDs');
-  assert.equal(indented.node('run', 'method').id, lineId('test.rs', 'method', 'run', 1));
+  assert.equal(indented.node('run', 'method').id, nodeId('test.rs', 'method', 'run', 1));
 });
 
 test('only_constructs_sharing_a_line_with_earlier_source_carry_a_column', async () => {
   const file = await read('test.rs', SAME_LINE);
-  assert.equal(file.node('A', 'struct').id, lineId('test.rs', 'struct', 'A', 0));
+  assert.equal(file.node('A', 'struct').id, nodeId('test.rs', 'struct', 'A', 0));
   // The second declaration of a line has its column in the ID.
-  assert.equal(file.node('B', 'struct').id, lineId('test.rs', 'struct', 'B', '0:10'));
+  assert.equal(file.node('B', 'struct').id, nodeId('test.rs', 'struct', 'B', '0:10'));
 });
 
 test('rust_safe_modifiers_preserve_foreign_signatures_and_byte_offsets', async () => {
@@ -957,7 +950,6 @@ test('rust_hot_walk_owns_only_signature_prefixes', async () => {
   file.assertBorrowed(1_000_000);
 });
 
-// Every row that a small file has.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.rs', `//! The kit.
 pub(crate) mod shelf;
