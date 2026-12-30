@@ -256,7 +256,7 @@ needs { WordHost, IndexMemory, WordPins, PoolPins, std.Unsafe, std.tasks.Tasks }
     // Every handle is taken back exactly once, whatever the readers answered.
     let lanes = Vec.new<WordLane>()
     for handle in buffers {
-        if std.hot.try_box_take<WordLane>(handle) is .Some(lane) { lanes.push(lane) }
+        if std.hot.try_box_into_inner<WordLane>(handle) is .Some(lane) { lanes.push(lane) }
     }
     let merged: Result<WordBatch, u32> = if read && lanes.len() == n { merge_lanes(mut lanes, host.vocabulary) } else { .Err(0) }
     // A lane that was not merged still holds its spellings.

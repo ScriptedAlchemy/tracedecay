@@ -22,6 +22,15 @@ test "word budget and unavailable vocabulary refuse incomplete rows" {
     assert rank_words(1, { _ => 8u32 }, [WordMark { score: 1, parts: 1 }], 1, false) is .None
 }
 
+test "a dropped pool gives its slot in the process back" {
+    // The process has 65,536 slots.
+    for i in 0..65537 {
+        let pool = pool_open()
+        assert pool != 0
+        pool_drop(pool, 0)
+    }
+}
+
 test "word translation preserves flags and keeps duplicate entries sorted" {
     let numbers = [7u32, 2u32, 0u32]
     let words = [1u32 << 3 | 5, 2 << 3 | 3, 0 << 3 | 7, 2 << 3 | 1, 1 << 3 | 5]

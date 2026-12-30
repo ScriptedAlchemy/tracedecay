@@ -168,6 +168,14 @@ test('a stopped refresh hides cached words until their files are checked again',
   assert.deepEqual([...resumed.holders(['updated'])[0].files], paths.map((_, i) => i));
 });
 
+test('an index keeps refreshing after the process has given out all its slots once', async () => {
+  // Each reader of a refresh holds one of the 65,536 slots of the process while it reads.
+  const index = new WordIndex(), files = [{ path: 'a.ts', text: 'alpha' }];
+  for (let ticket = 1; ticket <= 65_537; ticket++) await index.refresh('slots', ['a.ts'], ticket, files);
+  const view = await index.refresh('slots', ['a.ts'], 65_538, files);
+  assert.equal(view.holders(['alpha']).length, 1);
+});
+
 test('retained word queries survive replacement and clearing shared rows', async t => {
   const root = mkdtempSync(join(tmpdir(), 'td-words-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
