@@ -1,6 +1,6 @@
 # Agent Notes
 
-TraceDecay is an Effect v4 application with a native Blood and Rust code-intelligence engine.
+TraceDecay is an Effect v4 application with a native Blood and C code-intelligence engine.
 It serves T3, a standalone CLI, MCP, hooks, LSP, a TypeScript SDK and an
 optional npm dashboard package.
 
@@ -70,14 +70,14 @@ pedestrian routes, recorded execution and agent activity distinct.
 
 ## Layout
 
-- The repository root is a **virtual workspace**. It has no package of its
-  own. Every crate lives under `crates/`.
+- The Cargo workspace at the repository root has no members. Only an agent
+  evaluation and a script test still compile Rust, through Bazel.
 - `plugin/t3/` owns the shared Effect application, hosted integration and
   standalone entry point. See `plugin/t3/OWNERSHIP.md` for data boundaries.
 - `engine/node/` builds the Node-API addon, `//engine/node:addon`, from the
   Blood engine in `engine/blood/` and the parsers in `engine/grammars/`.
-  `crates/tracedecay-code-extraction` tests the extraction. Check each suite's
-  required features in its crate's `Cargo.toml`.
+  `//engine/blood:extraction_test` tests the extraction and `engine/node/tests`
+  the addon.
 - `dashboard/` builds the optional npm package `@tracedecay/dashboard`
   (`//dashboard:npm_package`). See `docs/dashboard.md` for installation.
   T3 also consumes React components from this tree.
@@ -85,8 +85,7 @@ pedestrian routes, recorded execution and agent activity distinct.
   declarations in `src/standalone.d.ts`.
 - `plugin/`, host bundles (Claude, Codex, Cursor, Kimi, opencode).
 - `tests/`, shared fixtures, distribution suites, and shell/Python gates that
-  no single crate owns; crate-level integration suites and criterion benches
-  live under that crate's own `tests/` and `benches/`.
+  no single package owns.
 - `benchmark_data/`, engine benchmark fixtures and provenance.
 - `evals/agent_adoption/`, installed MCP comparisons.
 - `docs/`, architecture decisions and guides.
@@ -99,25 +98,14 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
 ## Build & test
 
 - Bazel is the sole workspace build, test, check, run, benchmark, and
-  code-generation authority. Run `bazel build //...`,
-  `bazel test //... --test_output=errors`, `bazel run //crates/...`, and
-  `bazel test //crates/<crate>:<benchmark> --test_arg=--bench` for an explicit
-  benchmark target. Benchmarks with Cargo `test = false` remain compiled by
-  default builds but run only when selected explicitly. Edition 2024,
-  resolver 3, and the toolchain pinned in `rust-toolchain.toml` remain
-  canonical inputs. Never invoke `cargo` directly; route every build, test,
-  check, run, bench, and codegen through Bazel.
+  code-generation authority. Run `bazel build //...` and
+  `bazel test //... --test_output=errors`. Never invoke `cargo` directly; route
+  every build, test, check, run, bench, and codegen through Bazel.
 - For remote-brain retirement and unused tool context, run `bazel test` on
   `//scripts:remote_brain_retirement_check_test` and
   `//scripts:unused_tool_context_measure_test`.
 - pnpm (pinned by `packageManager`) manages JavaScript packages only. Run
-  `pnpm install` after cloning and after `pnpm-lock.yaml` changes. Bazel
-  resolves Rust dependencies from the workspace manifests and `Cargo.lock`.
-- After changing Rust dependencies, run
-  `bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c`.
-  Then run `bazel run //scripts:gen_builds`.
-  Use `CARGO_BAZEL_REPIN=<crate>` for a targeted dependency update. Check
-  `git diff` and commit the refreshed lockfile and generated targets together.
+  `pnpm install` after cloning and after `pnpm-lock.yaml` changes.
 - Regenerate SDK declarations with
   `pnpm --dir dashboard run contracts:generate`.
   Verify with `pnpm --dir dashboard run contracts:check`.
@@ -132,7 +120,7 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
 - Before pushing Rust changes, confirm `git config core.hooksPath` points to
   `.githooks` for staged formatting. Set it up with `scripts/install-git-hooks.sh`
   if needed. Run `bazel build //:rustfmt_check` and
-  `bazel build --config=clippy //crates/<crate>/...` for each affected crate.
+  `bazel build --config=clippy //...`.
 - The standalone CLI runs without the dashboard. Verify dashboard consumers
   with the standalone package and `//dashboard:npm_package` installed
   together in a disposable directory. Never point a test at the operator's
