@@ -173,7 +173,7 @@ test "only open calls keep receivers, in the order of their symbols" {
     type_fact(mut f, open, IT_TS_NAMED, "Worker", "", 1, 4)
     type_fact(mut f, open, IT_TS_NAMED, "Worker", "", 0, 4)
     f.order.clear()
-    order_facts(mut f, true)
+    order_facts(mut f)
     let file = stored(f, "src/main.ts", "typescript", source)?
     assert edge_rows(file) == ["work calls work 0..4"]
     assert open_rows(file) == ["other calls Worker::work 0..4", "work uses Worker::work 0..4"]

@@ -4,12 +4,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
-use napi::Result;
-
-use super::{Entry, Generation, Impact};
+use super::{Coverage, Generation};
 use crate::declarations::{Anchor, Declaration, QueryWindow, SymbolLabel};
 use crate::selector::GenerationIndex;
-use crate::{Control, blood, native_error};
+use crate::tape::{Answer as Published, Rows, Shape, Tape, number, record};
+use crate::{Control, Result, blood, native_error};
 
 unsafe extern "C" {
     fn td_impact(
@@ -33,10 +32,19 @@ unsafe extern "C" {
     ) -> u32;
 }
 
+struct Impact {
+    tape: Tape,
+    coverage: Coverage,
+    selection: &'static str,
+    symbols: Rows,
+    callers: Rows,
+    tests: Rows,
+}
+
 struct Answer<'a> {
     index: &'a GenerationIndex,
     result: &'a mut Impact,
-    error: Option<napi::Error>,
+    error: Option<crate::Error>,
 }
 
 /// The path, name and line that identify a listed declaration. Blood lends
@@ -54,7 +62,12 @@ fn key(index: &GenerationIndex, slot: usize) -> Option<(&str, &str, u32)> {
 
 /// # Safety
 /// A nonempty list must be initialized and live for this call.
-unsafe fn entries(index: &GenerationIndex, slots: *const usize, len: usize) -> Result<Vec<Entry>> {
+unsafe fn entries(
+    index: &GenerationIndex,
+    tape: &mut Tape,
+    slots: *const usize,
+    len: usize,
+) -> Result<Rows> {
     let slots = if len == 0 {
         // Empty Blood vectors may use null pointers.
         &[]
@@ -62,18 +75,14 @@ unsafe fn entries(index: &GenerationIndex, slots: *const usize, len: usize) -> R
         // SAFETY: guaranteed by the caller.
         unsafe { slice::from_raw_parts(slots, len) }
     };
-    slots
-        .iter()
-        .map(|&slot| {
-            let (path, name, line) =
-                key(index, slot).ok_or_else(|| native_error("invalid Blood impact ordinal"))?;
-            Ok(Entry {
-                path: path.to_owned(),
-                name: name.to_owned(),
-                line,
-            })
-        })
-        .collect()
+    let mut rows = Rows::default();
+    for &slot in slots {
+        let (path, name, line) =
+            key(index, slot).ok_or_else(|| native_error("invalid Blood impact ordinal"))?;
+        let cells = [tape.text(path), tape.text(name), number(line)];
+        rows.push(&record(Shape::Entry, &cells));
+    }
+    Ok(rows)
 }
 
 unsafe extern "C" fn emit(
@@ -101,14 +110,13 @@ unsafe extern "C" fn emit(
             4 => "symbol",
             5 => "symbol_ambiguous",
             _ => return Err(native_error("invalid Blood impact selection")),
-        }
-        .to_owned();
+        };
         result.coverage.result_limit_reached |= limited;
         // SAFETY: Blood lends its completed lists until this callback returns.
         unsafe {
-            result.symbols = entries(index, symbols, symbols_len)?;
-            result.callers = entries(index, callers, callers_len)?;
-            result.tests = entries(index, tests, tests_len)?;
+            result.symbols = entries(index, &mut result.tape, symbols, symbols_len)?;
+            result.callers = entries(index, &mut result.tape, callers, callers_len)?;
+            result.tests = entries(index, &mut result.tape, tests, tests_len)?;
         }
         Ok(())
     }))
@@ -184,30 +192,40 @@ impl Generation {
         path: &str,
         name: Option<&str>,
         control: &Control,
-    ) -> Result<Impact> {
+    ) -> Result<Published> {
         let (generation, coverage) = self.report.coverage()?;
         let mut result = Impact {
-            generation,
-            path: path.to_owned(),
-            source_digest: None,
-            selection: "file_not_indexed".to_owned(),
-            symbols: Vec::new(),
-            callers: Vec::new(),
-            tests: Vec::new(),
+            tape: Tape::default(),
             coverage,
+            selection: "file_not_indexed",
+            symbols: Rows::default(),
+            callers: Rows::default(),
+            tests: Rows::default(),
         };
-        let Some(index) = self.sealed.as_index() else {
-            return Ok(result);
-        };
-        let Some(file) = index.file(path).filter(|&id| index.admitted_file(id)) else {
-            return Ok(result);
-        };
-        let Some(row) = self.prepared.get(path) else {
-            return Ok(result);
-        };
-        result.source_digest = Some(row.file.content_digest.to_string());
-        let window = QueryWindow::new(u32::try_from(file).map_err(native_error)?, 0, name, false);
-        answer(index, &window, control, &mut result)?;
-        Ok(result)
+        let mut digest = None;
+        if let Some(index) = self.sealed.as_index()
+            && let Some(file) = index.file(path).filter(|&id| index.admitted_file(id))
+            && let Some(row) = self.prepared.get(path)
+        {
+            digest = Some(row.file.content_digest.as_str());
+            let file = u32::try_from(file).map_err(native_error)?;
+            let window = QueryWindow::new(file, 0, name, false);
+            answer(index, &window, control, &mut result)?;
+        }
+        let Impact { mut tape, .. } = result;
+        let cells = [
+            vec![
+                tape.text(&generation),
+                tape.text(path),
+                tape.text(result.selection),
+                tape.list(&result.symbols),
+                tape.list(&result.callers),
+                tape.list(&result.tests),
+            ],
+            result.coverage.cells(&mut tape),
+            vec![tape.optional(digest)],
+        ]
+        .concat();
+        tape.publish(&record(Shape::Impact, &cells))
     }
 }

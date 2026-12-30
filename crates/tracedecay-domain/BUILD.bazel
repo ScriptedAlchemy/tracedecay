@@ -43,21 +43,6 @@ rust_library(
 )
 
 rust_test(
-    name = "canonical_scratch_release",
-    srcs = glob(["tests/**/*.rs"], exclude = ["tests/fixtures/**"]),
-    crate_root = "tests/canonical_scratch_release.rs",
-    edition = crate_edition(),
-    version = "0.1.0",
-    deps = all_crate_deps(normal = True, normal_dev = True) + ["//crates/tracedecay-domain:tracedecay-domain__dev"],
-    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
-    aliases = aliases(normal = True, normal_dev = True),
-    rustc_flags = perf_rustc_flags(2),
-    crate_features = [],
-    compile_data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/**", "tests/fixtures/**", "vendor/**"], allow_empty = True),
-    data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/**", "tests/fixtures/**", "vendor/**"], allow_empty = True),
-)
-
-rust_test(
     name = "domain_suite",
     srcs = glob(["tests/domain_suite/**/*.rs"]),
     crate_root = "tests/domain_suite/main.rs",
@@ -88,7 +73,7 @@ rust_test(
 
 filegroup(
     name = "rustfmt_sources_2024",
-    srcs = depset(glob(["src/**/*.rs"]) + glob(["tests/**/*.rs"], exclude = ["tests/fixtures/**"]) + glob(["tests/domain_suite/**/*.rs"])).to_list(),
+    srcs = depset(glob(["src/**/*.rs"]) + glob(["tests/domain_suite/**/*.rs"])).to_list(),
     tags = ["manual"],
 )
 

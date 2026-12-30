@@ -56,7 +56,7 @@ priv fn csharp_using_path(signature: str) -> str {
 }
 
 priv fn csharp_ident(s: ItemSink, node: TSNode, kinds: [str]) -> TSNode
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = cpp_field(node, "name")
     if name.id != 0 { name } else { item_find_child(s, node, kinds) }
 }
@@ -72,7 +72,7 @@ priv fn csharp_event_fallback(text: str) -> str {
 }
 
 priv fn csharp_variables(s: ItemSink, source: [u8], node: TSNode, children: Vec<TSNode>,
-                         kind: u32, flags: u32) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                         kind: u32, flags: u32) -> bool needs { SyntaxWalkTree } {
     let signature = item_trim(cpp_text(source, node))
     if kind == IT_EVENT {
         let name = cpp_field(node, "name")
@@ -116,7 +116,7 @@ priv fn csharp_next_target(node: TSNode, nested: bool) -> CSharpTarget needs { S
 }
 
 priv fn csharp_attribute_list(s: ItemSink, source: [u8], list: TSNode, target: CSharpTarget) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let children = item_children(s, list)
     for i in 0..children.len() {
         let child = children[i]
@@ -137,7 +137,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn csharp_attributes(s: ItemSink, source: [u8], children: Vec<TSNode>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let pending = Vec.new<TSNode>()
     for i in 0..children.len() { pending.push(children[children.len() - i - 1]) }
     while !pending.is_empty() {
@@ -165,7 +165,7 @@ priv fn csharp_type_name(node: TSNode) -> bool needs { SyntaxWalkTree } {
 }
 
 priv fn csharp_bases(s: ItemSink, source: [u8], children: Vec<TSNode>, is_class: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..children.len() {
         let child = children[i]
         if !recovery_kind(child, "base_list") { continue }
@@ -182,7 +182,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn csharp_creation(s: ItemSink, source: [u8], site: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let ident = cpp_field(site, "type")
     if ident.id == 0 && SyntaxWalkTree.first_child(s.cursor) {
         loop {
@@ -200,7 +200,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn csharp_calls(s: ItemSink, source: [u8], body: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let boundaries = ["method_declaration", "constructor_declaration", "class_declaration"]
     item_walk(s, body, boundaries, { site, tag =>
         match tag {
@@ -219,7 +219,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn csharp_variants(s: ItemSink, source: [u8], body: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let members = item_children(s, body)
     for i in 0..members.len() {
         let member = members[i]
@@ -237,7 +237,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 priv enum CSharpStep { Visit(TSNode, bool), Close(TSNode) }
 
 priv fn csharp_children(s: ItemSink, node: TSNode, nested: bool, mut pending: Vec<CSharpStep>)
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if cpp_count(node) == 0 { return }
     let children = item_children(s, node)
     for i in 0..children.len() {
@@ -246,7 +246,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn csharp_declaration(s: ItemSink, source: [u8], node: TSNode, kind: u32,
-                           mut pending: Vec<CSharpStep>) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                           mut pending: Vec<CSharpStep>) -> bool needs { SyntaxWalkTree } {
     let children = item_children(s, node)
     let flags = csharp_flags(source, children, kind)
     if kind == IT_FIELD || kind == IT_EVENT {
@@ -282,7 +282,7 @@ priv fn csharp_declaration(s: ItemSink, source: [u8], node: TSNode, kind: u32,
 }
 
 priv fn csharp_visit(s: ItemSink, source: [u8], node: TSNode, nested: bool,
-                     mut pending: Vec<CSharpStep>) -> bool needs { SyntaxWalkTree, ItemOutput } {
+                     mut pending: Vec<CSharpStep>) -> bool needs { SyntaxWalkTree } {
     let tag = complexity_child_kind(node)
     match tag {
         "namespace_declaration" | "file_scoped_namespace_declaration" => {
@@ -312,7 +312,7 @@ priv fn csharp_visit(s: ItemSink, source: [u8], node: TSNode, nested: bool,
     }
 }
 
-priv fn item_csharp(s: ItemSink, source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn item_csharp(s: ItemSink, source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } {
     let pending = Vec.new<CSharpStep>()
     pending.push(.Visit(node, false))
     while !pending.is_empty() {

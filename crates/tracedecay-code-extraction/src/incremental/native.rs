@@ -30,18 +30,6 @@ unsafe extern "C" {
         context: *mut c_void,
         answer: *mut ParseAnswer,
     ) -> u32;
-    fn td_parse_fragment(
-        entry: u64,
-        source: *const u8,
-        source_len: usize,
-        start: u32,
-        start_row: u32,
-        start_column: u32,
-        end: u32,
-        end_row: u32,
-        end_column: u32,
-        answer: *mut ParseAnswer,
-    ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
 
@@ -147,38 +135,6 @@ pub(crate) fn parse(
         _ => None,
     };
     Ok((tree, cut))
-}
-
-/// Parse part of a file with an embedded grammar. `None` is a fragment nested
-/// past the limit, which no recursive extractor may walk.
-pub(crate) fn parse_embedded(
-    grammar: Grammar<'_>,
-    source: &[u8],
-    range: tree_sitter::Range,
-) -> Result<Option<Tree>, ParseError> {
-    let mut answer = ParseAnswer::default();
-    // SAFETY: as in `parse`. Blood checks the range against the source.
-    let (status, trap) = unsafe {
-        let status = td_parse_fragment(
-            entry(grammar.language),
-            source.as_ptr(),
-            source.len(),
-            range.start_byte as u32,
-            range.start_point.row as u32,
-            range.start_point.column as u32,
-            range.end_byte as u32,
-            range.end_point.row as u32,
-            range.end_point.column as u32,
-            &mut answer,
-        );
-        (status, blood_last_trap_code())
-    };
-    match (status, trap) {
-        // SAFETY: Blood gave up exactly one live tree with this answer.
-        (1, 0) => Ok(Some(unsafe { Tree::from_raw(answer.tree as *mut TSTree) })),
-        (10, 0) => Ok(None),
-        _ => Err(refusal(grammar.label, status, answer.detail, trap)),
-    }
 }
 
 #[cfg(all(test, any(feature = "medium-grammars", feature = "large-grammars")))]

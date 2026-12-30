@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tracedecay_domain::test_fixtures::id;
-use tracedecay_domain::{CodeSnapshotFileV1, ContentDigest, UtcMicros};
+use tracedecay_domain::{CodeSnapshotFileV1, ContentDigest};
 
 use super::*;
 use crate::production::{CodeIndexInterruptionV1, UninterruptibleCodeIndexControlV1};
@@ -28,12 +28,10 @@ fn snapshot(files: Vec<CodeSnapshotFileV1>) -> CodeSnapshotV1 {
     CodeSnapshotV1 {
         repository: id("repository.fixture"),
         worktree: None,
-        reference: None,
         source_revision: None,
         content_identity: ContentDigest::of_bytes(b"fixture"),
-        captured_at: UtcMicros(1_000),
+        captured_at: 1_000,
         files,
-        omitted_sources: Vec::new(),
     }
 }
 
@@ -111,7 +109,7 @@ fn the_registry_holds_only_present_languages() {
     let available = StaticLanguageRegistry::try_new().unwrap();
     let mut files = two_files();
     files.push(CodeSnapshotFileV1 {
-        disposition: SnapshotFileDispositionV1::Deleted,
+        disposition: SnapshotFileDispositionV1::UnsupportedLanguage,
         ..file("src/c.go", "go")
     });
     let selected = registry_for_snapshot(

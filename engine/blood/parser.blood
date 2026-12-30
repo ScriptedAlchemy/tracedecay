@@ -106,7 +106,6 @@ priv const PARSE_TIMED_OUT: u32 = 6
 priv const PARSE_WORK_LIMIT: u32 = 7
 priv const PARSE_REPAIR_FAILED: u32 = 8
 priv const PARSE_DEPTH_FAILED: u32 = 9
-priv const PARSE_TOO_DEEP: u32 = 10
 
 @derive(Copy, Eq)
 priv struct ParseRefusal {

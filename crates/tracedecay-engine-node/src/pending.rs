@@ -6,7 +6,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use napi::bindgen_prelude::ToNapiValue;
 use napi::{Error, Result, Status, sys};
 
-use crate::blood::Job;
+use crate::blood::{self, Job};
+use crate::native_error;
+use crate::tape::Answer;
 
 type Operation<T> = Box<dyn FnOnce(&mut Job) -> Result<T> + Send + 'static>;
 type RunCallback = unsafe extern "C" fn(*mut c_void);
@@ -15,6 +17,14 @@ type ConvertCallback =
 type ReleaseCallback = unsafe extern "C" fn(*mut c_void);
 
 unsafe extern "C" {
+    fn td_answer_values() -> *const c_void;
+    fn td_answer_value(
+        api: *const c_void,
+        env: sys::napi_env,
+        tape: u64,
+        out: *mut sys::napi_value,
+    ) -> i32;
+    fn td_release_answer(tape: u64);
     fn td_node_queue(
         env: sys::napi_env,
         request: *mut c_void,
@@ -164,5 +174,29 @@ impl<T: ToNapiValue + Send + 'static> ToNapiValue for Pending<T> {
             ));
         }
         Ok(promise)
+    }
+}
+
+impl ToNapiValue for Answer {
+    unsafe fn to_napi_value(env: sys::napi_env, answer: Self) -> Result<sys::napi_value> {
+        let mut out = std::ptr::null_mut();
+        let tape = answer.into_raw();
+        // SAFETY: the bridge converts on the JavaScript thread that owns
+        // `env`. Blood borrows the tape and the handles for this call, and the
+        // tape has no other owner.
+        let status = unsafe {
+            let status = td_answer_value(td_answer_values(), env, tape, &mut out);
+            let status = blood::checked(status);
+            td_release_answer(tape);
+            status
+        };
+        match status? {
+            0 if !out.is_null() => Ok(out),
+            code if code > 0 => Err(Error::new(
+                Status::from(code),
+                "cannot construct code engine answer",
+            )),
+            _ => Err(native_error("invalid code engine answer")),
+        }
     }
 }

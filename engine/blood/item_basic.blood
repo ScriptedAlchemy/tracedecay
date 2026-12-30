@@ -7,20 +7,20 @@ priv struct BasicLine {
     comment: str
 }
 
-priv fn basic_statement(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree, ItemOutput } {
+priv fn basic_statement(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
     let list = item_find_child(s, node, ["statement_list"])
     item_find_child(s, list, ["statement"])
 }
 
 priv fn basic_declaration(s: ItemSink, source: [u8], node: TSNode, ident: TSNode, kind: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if ident.id == 0 { return true }
     let signature = item_trim_bytes(source[cpp_start(node)..cpp_end(node)])
     item_emit(s, node, kind, IT_SIGNATURE, qbasic_name(source, ident), signature, "")
 }
 
 priv fn basic_line(s: ItemSink, source: [u8], node: TSNode, mut lines: Vec<BasicLine>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !recovery_kind(node, "line") { return true }
     let label = item_find_child(s, node, ["line_number"])
     if label.id == 0 { return true }
@@ -49,7 +49,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn basic_top(s: ItemSink, source: [u8], node: TSNode, kind: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if kind != "let_statement" { return true }
     let assignment = cpp_child(basic_statement(s, node), 0)
     let variable = item_find_child(s, assignment, ["variable"])
@@ -58,7 +58,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn basic_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     item_walk(s, node, [], { site, kind =>
         match kind {
             "gosub_statement" | "goto_statement" => {

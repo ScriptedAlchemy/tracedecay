@@ -3,11 +3,9 @@ use std::ptr;
 use std::slice;
 use std::str;
 
-use napi::Result;
-
 use super::report::{Counts, Row};
 use super::{Coverage, NotRead};
-use crate::{blood, native_error};
+use crate::{Result, blood, native_error};
 
 unsafe extern "C" {
     fn td_render_report(
