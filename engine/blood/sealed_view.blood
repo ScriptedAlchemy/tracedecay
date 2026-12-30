@@ -86,7 +86,3 @@ priv fn text_units(text: [u8]) -> u64 {
 priv fn units_fit(text: [u8], limit: u64) -> bool {
     text.len() <= limit || (text.len() <= limit * 3 && text_units(text) <= limit)
 }
-
-priv fn optional_bytes(text: [u8], span: Option<FactText>) -> [u8] {
-    if span is .Some(at) { fact_bytes(text, at) } else { text[0..0] }
-}

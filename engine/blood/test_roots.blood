@@ -102,8 +102,7 @@ priv fn test_roots(generation: StoredGeneration, limit: u64, check: () -> bool) 
 // Whether some evidence of an indexed file is missing.
 priv fn incomplete_generation(generation: StoredGeneration) -> bool {
     if generation.abstentions != 0 { return true }
-    for i in 0..generation.files.view_linear().len() {
-        if Shared.with(generation.files.view_linear()[i], { file => file.truncated || file.outcome == FILE_PARTIAL }) { return true }
-    }
-    false
+    generation.files.view_linear().any({ file =>
+        Shared.with(file, { row => row.truncated || row.outcome == FILE_PARTIAL })
+    })
 }

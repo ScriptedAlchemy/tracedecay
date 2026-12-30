@@ -1,50 +1,34 @@
 namespace engine
 
-// Compare bytes[start..end] with a lowercase ASCII word. Folding only the
+// Whether the bytes spell a lowercase ASCII word in any case. Folding only the
 // input is exact because no word contains an uppercase letter.
-priv fn word_matches(bytes: [u8], start: u64, end: u64, word: str, fold: bool) -> bool
-requires start <= end && end <= bytes.len()
-{
-    if end - start != word.len() { return false }
+priv fn folds_to(bytes: [u8], word: str) -> bool {
+    if bytes.len() != word.len() { return false }
     for i in 0..word.len() {
-        let b = bytes[start + i]
-        let folded = if fold && b >= 65 && b <= 90 { b + 32 } else { b }
-        if folded != word.byte(i) { return false }
+        if std.text.ascii_lower(bytes[i]) != word.byte(i) { return false }
     }
     true
 }
 
-priv fn test_directory(path: [u8], start: u64, end: u64) -> bool
-requires start <= end && end <= path.len()
-{
-    word_matches(path, start, end, "test", true) ||
-        word_matches(path, start, end, "tests", true) ||
-        word_matches(path, start, end, "__tests__", true) ||
-        word_matches(path, start, end, "spec", true) ||
-        word_matches(path, start, end, "e2e", true)
+priv fn test_directory(name: [u8]) -> bool {
+    folds_to(name, "test") || folds_to(name, "tests") || folds_to(name, "__tests__") || folds_to(name, "spec") ||
+        folds_to(name, "e2e")
 }
 
 // Every filename marker is six bytes: ".test.", ".spec.", "_test.", "_spec.".
-priv fn marked_filename(path: [u8], start: u64) -> bool
-requires start <= path.len()
-{
-    let at = start
-    while path.len() - at >= 6 {
-        if (path[at] == 46 || path[at] == 95) &&
-            (word_matches(path, at + 1, at + 6, "test.", true) ||
-             word_matches(path, at + 1, at + 6, "spec.", true)) { return true }
-        at += 1
+priv fn marked_filename(name: [u8]) -> bool {
+    for end in 6..=name.len() {
+        let mark = name[end - 6..end]
+        if (mark[0] == '.' || mark[0] == '_') && (folds_to(mark[1..], "test.") || folds_to(mark[1..], "spec.")) {
+            return true
+        }
     }
     false
 }
 
 // Pytest discovery is case-sensitive, unlike directories and markers.
-priv fn pytest_filename(path: [u8], start: u64) -> bool
-requires start <= path.len()
-{
-    path.len() - start >= 8 &&
-        word_matches(path, start, start + 5, "test_", false) &&
-        word_matches(path, path.len() - 3, path.len(), ".py", false)
+priv fn pytest_filename(name: [u8]) -> bool {
+    name.len() >= 8 && std.bytes.starts_with(name, "test_") && std.bytes.ends_with(name, ".py")
 }
 
 // Logical paths are separated by '/'. The final component is the filename,
@@ -52,22 +36,17 @@ requires start <= path.len()
 priv fn test_file(path: [u8]) -> bool {
     let start = 0u64
     for i in 0..path.len() {
-        if path[i] == 47 {
-            if test_directory(path, start, i) { return true }
+        if path[i] == '/' {
+            if test_directory(path[start..i]) { return true }
             start = i + 1
         }
     }
-    pytest_filename(path, start) || marked_filename(path, start)
+    pytest_filename(path[start..]) || marked_filename(path[start..])
 }
 
 // Only the segment after the last "::" names the annotation.
 priv fn test_annotation(name: [u8]) -> bool {
-    let start = 0u64
-    for i in 1..name.len() {
-        if name[i - 1] == 58 && name[i] == 58 { start = i + 1 }
-    }
-    word_matches(name, start, name.len(), "test", false) ||
-        word_matches(name, start, name.len(), "wasm_bindgen_test", false) ||
-        word_matches(name, start, name.len(), "rstest", false) ||
-        word_matches(name, start, name.len(), "parameterized", false)
+    let last = name[after_last(name, "::")..]
+    std.bytes.eq(last, "test") || std.bytes.eq(last, "wasm_bindgen_test") || std.bytes.eq(last, "rstest") ||
+        std.bytes.eq(last, "parameterized")
 }

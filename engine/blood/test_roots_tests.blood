@@ -3,21 +3,14 @@ namespace engine
 // A symbol of the production file, or of the test file when `tested` is set.
 priv struct RootSymbol { kind: str, name: str, tested: bool }
 
-priv fn root_edge(from: u32, to: u32, kind: u64) -> StoredEdge {
-    StoredEdge { from, to, kind, authority: 1, start: 0, end: 1 }
-}
-
 // Symbols keep their order as generation ordinals. Edges must arrive ordered.
 priv fn root_generation(symbols: [RootSymbol], edges: [StoredEdge]) -> StoredGeneration {
-    let none = FactText { at: 0, len: 0 }
     let files = [named_file("src/lib.rs"), named_file("tests/lib.rs")]
     let generation = empty_generation("roots")
     for symbol in symbols {
         let at = if symbol.tested { 1u64 } else { 0u64 }
         generation.symbols.push(FileRow { file: at.to_u32(), row: files[at].symbols.len().to_u32() })
-        files[at].symbols.push(StoredSymbol { occurrence: none, identity: none, qualified: none,
-            name: fact_text(mut files[at].text, symbol.name), kind: fact_text(mut files[at].text, symbol.kind),
-            visibility: none, signature: .None, line_span: 1, start_line: 0, async_fn: false, start: 0, end: 0 })
+        bare_symbol(mut files[at], symbol.kind, symbol.name)
     }
     for file in move files { generation.files.push_linear(Shared.new(move file)) }
     generation.edges = std.slice.to_vec(edges)
@@ -53,7 +46,7 @@ test "every mix of test files, markers and annotations selects the right symbols
             let confirmed = 0u64
             for i in 0..4 {
                 let annotates = mask & (1u64 << i) != 0
-                edges.push(root_edge(ends[i * 2], ends[i * 2 + 1], if annotates { RELATION_ANNOTATES } else { RELATION_CALLS }))
+                edges.push(sample_edge(ends[i * 2], ends[i * 2 + 1], if annotates { RELATION_ANNOTATES } else { RELATION_CALLS }))
                 if annotates && symbols[ends[i * 2].to_u64()].kind == "annotation_usage" { potential |= 1u64 << ends[i * 2 + 1].to_u64() }
             }
             for i in 0..3 {
@@ -78,8 +71,8 @@ test "the tests of every three-symbol graph fit exactly the limit they reach" {
         for i in 0..6 {
             if graph & (1u64 << i) == 0 { continue }
             // Repeated relations between two symbols count the target once.
-            edges.push(root_edge(ends[i * 2], ends[i * 2 + 1], RELATION_CALLS))
-            edges.push(root_edge(ends[i * 2], ends[i * 2 + 1], RELATION_USES))
+            edges.push(sample_edge(ends[i * 2], ends[i * 2 + 1], RELATION_CALLS))
+            edges.push(sample_edge(ends[i * 2], ends[i * 2 + 1], RELATION_USES))
             linked[(ends[i * 2] * 3 + ends[i * 2 + 1]).to_u64()] = true
         }
         let reach = 0u64
@@ -101,7 +94,7 @@ test "the tests of every three-symbol graph fit exactly the limit they reach" {
 priv fn marked_generation() -> StoredGeneration {
     let symbols = Vec.filled(4, RootSymbol { kind: "function", name: "f", tested: false })
     symbols[3] = RootSymbol { kind: "annotation_usage", name: "tokio::test", tested: false }
-    root_generation(symbols, [root_edge(0, 1, RELATION_CALLS), root_edge(2, 0, RELATION_CALLS), root_edge(3, 2, RELATION_ANNOTATES)])
+    root_generation(symbols, [sample_edge(0, 1, RELATION_CALLS), sample_edge(2, 0, RELATION_CALLS), sample_edge(3, 2, RELATION_ANNOTATES)])
 }
 
 test "a marked function is a test and what it reaches must fit the limit" {

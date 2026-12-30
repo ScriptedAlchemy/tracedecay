@@ -17,14 +17,6 @@ priv fn evidence_link(id: u64, edges: [StoredEdge], selected: [u32], imports: [I
     Dependency { source: link.source, target: link.target, module: link.target & 1 != 0, forwards: link.forwards }
 }
 
-// The evidence from the seed to a node, in order. The seed's own route is empty.
-priv fn route_to(seen: Map<u64, Discovery>, node: u64) -> Vec<u64> fails { Stop } {
-    let .Some(step) = seen.lookup(node) else { fail .Refused }
-    let steps = Vec.filled(step.hops.to_u64(), 0u64)
-    if !route(seen, node, mut steps) { fail .Refused }
-    steps
-}
-
 priv struct WalkResult {
     seen: Map<u64, Discovery>
     edges: Vec<u64>
@@ -39,24 +31,20 @@ priv const VISIT_LIMIT: u64 = 2000
 priv fn run_walk(report: Report, seeds: [u64], stop: u64, depth: u32, view: SealedView, graph: QueryGraph,
                  mut rows: Adjacency, check: () -> bool) -> WalkResult fails { Stop } {
     let edges = Vec.new<u64>()
-    let seen = Map.new<u64, Discovery>()
-    let state = traverse(seeds, depth, VISIT_LIMIT, stop, rows.base, rows.offsets, mut rows.ids,
-        { mut row, alive => if order_row(mut row, view, graph, alive) { 1 } else { 0 } },
-        { id, mut evidence =>
-            if id >= graph.selected.len() && !graph.dependencies { return 2 }
+    let Walked { seen, cut } = traverse(seeds, depth, VISIT_LIMIT, stop, mut rows,
+        { mut row, alive => order_row(mut row, view, graph, alive) },
+        { id =>
+            if id >= graph.selected.len() && !graph.dependencies { return .None }
             let link = evidence_link(id, view.edges, graph.selected, graph.imports)
             if report != .Nothing { edges.push(id) }
-            evidence[0] = if graph.incoming { link.source } else { link.target }
-            evidence[1] = id
-            3
-        }, check, mut seen)
-    if state == 0 { fail .Refused }
+            .Some(if graph.incoming { link.source } else { link.target })
+        }, check)?
     if report == .Dependencies {
         let links = Vec.with_capacity<Dependency>(edges.len())
         for id in edges { links.push(evidence_link(id, view.edges, graph.selected, graph.imports)) }
         if !dependency_order(seeds[0], links, view.anchors, mut edges, check) { fail .Refused }
     }
-    WalkResult { seen: move seen, edges: move edges, cut: state == 2 }
+    WalkResult { seen: move seen, edges: move edges, cut }
 }
 
 priv struct Reached {

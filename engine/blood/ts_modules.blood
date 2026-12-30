@@ -23,8 +23,7 @@ priv struct TsCompile { source: str, output: str }
 priv enum TsManifest { Package(u64), Config(u64) }
 
 priv fn ts_modules() -> TsModules {
-    TsModules { sources: Map.new(), packages: Vec.new(), named: Map.new(), configs: Vec.new(),
-                directories: Map.new(), mappings: Vec.new(),
+    TsModules { sources: Map.new(), packages: [], named: Map.new(), configs: [], directories: Map.new(), mappings: [],
                 bytes: std.mem.size_of<TsModules>(), longest: 0, stars: 0 }
 }
 
@@ -41,18 +40,8 @@ priv fn ts_capture(pattern: str, value: str) -> Option<str> {
     .Some(captured.to_owned())
 }
 
-priv fn ts_mapping_path(dir: str, path: str) -> str {
-    let start = 0u64
-    while start + 2 <= path.len() && path.byte(start) == '.' && path.byte(start + 1) == '/' {
-        start += 2
-    }
-    if start == path.len() || path[start..path.len()] == "." { return dir.clone() }
-    module_join(dir, path[start..path.len()].clone())
-}
-
 priv fn ts_add_mapping(mut modules: TsModules, dir: str, source: str, output: str) {
-    let mapping = TsMapping { dir: dir.clone(), source: ts_mapping_path(dir, source),
-                              output: ts_mapping_path(dir, output) }
+    let mapping = TsMapping { dir: dir.clone(), source: module_join(dir, source), output: module_join(dir, output) }
     ts_measure(mut modules, dir)
     ts_measure(mut modules, mapping.source)
     ts_measure(mut modules, mapping.output)
@@ -81,14 +70,7 @@ priv fn ts_resolve_path(modules: TsModules, path: str, specifier: str) -> Option
 priv fn ts_measure(mut modules: TsModules, text: str) {
     modules.bytes = add_charge(modules.bytes, 4 * std.mem.size_of<TsMapping>() + text.len())
     modules.longest = std.num.max(modules.longest, text.len())
-    let stars = 0u64
-    for byte in std.bytes.of_str(text) { if byte == '*' { stars += 1 } }
-    modules.stars = std.num.max(modules.stars, stars)
-}
-
-priv fn ts_add_source(mut modules: TsModules, move path: str, file: u64) {
-    ts_measure(mut modules, path)
-    modules.sources.insert(move path, file)
+    modules.stars = std.num.max(modules.stars, std.bytes.count_byte(text, '*'))
 }
 
 priv fn ts_add_manifest(mut modules: TsModules, dir: str, package: bool) -> TsManifest {
@@ -111,12 +93,6 @@ priv fn ts_manifest_pair(mut modules: TsModules, manifest: TsManifest, dir: str,
     admit(modules.bytes)
 }
 
-// Tries the longest output first. The sort is stable, so equally long outputs
-// keep their declaration order.
-priv fn ts_order_mappings(mut modules: TsModules) {
-    modules.mappings.sort_by { a, b => b.output.len().cmp(a.output.len()) }
-}
-
 // Whether a JSON file at `path` is a package, a compiler configuration or
 // neither.
 priv fn ts_manifest_kind(path: str) -> Option<bool> {
@@ -132,7 +108,8 @@ priv fn ts_add_file(mut modules: TsModules, file: StoredFile, id: u64, admit: u6
     let language = stored_word(file, file.language)
     let path = stored_word(file, file.path)
     if typescript_family(language) {
-        ts_add_source(mut modules, move path, id)
+        ts_measure(mut modules, path)
+        modules.sources.insert(move path, id)
         return true
     }
     if language != "json" { return true }
@@ -163,9 +140,7 @@ priv fn ts_requires(row: StoredType) -> bool { row.kind == IT_TS_MODULE }
 priv fn ts_names_module(file: StoredFile, imports: bool) -> bool {
     if !typescript_family(stored_word(file, file.language)) { return false }
     if !file.imports.is_empty() { return true }
-    if imports { return false }
-    for row in file.types { if ts_requires(row) { return true } }
-    false
+    !imports && file.types.any({ row => ts_requires(row) })
 }
 
 // The most that the queries of one file hold: its resolved specifiers and the
@@ -224,7 +199,9 @@ priv fn ts_module_tables(files: [Shared<StoredFile>], base: u64, admit: u64 -> b
         if i % 64 == 0 && !(admit(0) && admit(modules.bytes)) { return .None }
         if !Shared.with(files[i], { file => ts_add_file(mut modules, file, i, admit) }) { return .None }
     }
-    ts_order_mappings(mut modules)
+    // The longest output is tried first. The sort is stable, so equally long
+    // outputs keep their declaration order.
+    modules.mappings.sort_by { a, b => b.output.len().cmp(a.output.len()) }
     .Some(move modules)
 }
 

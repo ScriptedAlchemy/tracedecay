@@ -1,8 +1,10 @@
 namespace engine
 
-priv fn module_parent(path: str) -> str {
-    let slash = std.text.rfind(path, "/") catch { std.NotFound { .. } => return "", }
-    path[0..slash].clone()
+priv fn module_parent(path: str) -> str { path[0..std.bytes.rfind_byte(path, '/') ?? 0].clone() }
+
+// Whether `path` is `dir` or below it. The empty directory holds every path.
+priv fn path_within(dir: str, path: str) -> bool {
+    dir.is_empty() || (path.starts_with(dir) && (path.len() == dir.len() || path.byte(dir.len()) == '/'))
 }
 
 priv fn module_join(base: str, relative: str) -> str {
@@ -22,10 +24,7 @@ priv fn module_join(base: str, relative: str) -> str {
     std.text.join(parts, "/")
 }
 
-priv fn binding_bytes(count: u64, width: u64) -> u64 {
-    if count != 0 && width > std.u64.MAX / count { return std.u64.MAX }
-    count * width
-}
+priv fn binding_bytes(count: u64, width: u64) -> u64 { std.u64.saturating_mul(count, width) }
 
 // A repeated key names nothing.
 priv fn insert_unique<K: std.Eq + std.Hash, V>(mut map: Map<K, Option<V>>, move key: K, move value: V) {
@@ -78,16 +77,28 @@ priv fn module_import(world: ModuleWorld, file: u64, row: u64) -> StoredImport {
     Shared.with(world.files[file], { source => source.imports[row] })
 }
 
-// The import rows that bind `name` in the file.
-priv fn module_named(world: ModuleWorld, file: u64, name: str) -> Vec<u64> {
-    Shared.with(world.files[file], { source =>
-        let rows = Vec.new<u64>()
-        for i in 0..source.imports.len() {
-            let row = source.imports[i]
-            if !row.public && !row.glob && stored_is(source, row.local, name) { rows.push(i) }
-        }
-        rows
-    })
+// The import rows of a file that bind one name.
+@derive(Copy)
+priv enum NamedImport { Absent, Unique(u64), Ambiguous }
+
+// Only rows that `counts` accepts take part. A glob and a side effect bind no
+// name.
+priv fn named_import(file: StoredFile, name: str, counts: StoredImport -> bool) -> NamedImport {
+    let found: NamedImport = .Absent
+    for i in 0..file.imports.len() {
+        if !stored_is(file, file.imports[i].local, name) || !counts(file.imports[i]) { continue }
+        if found is .Unique(_) { return .Ambiguous }
+        found = .Unique(i)
+    }
+    found
+}
+
+priv fn unique_import(file: StoredFile, name: str, counts: StoredImport -> bool) -> Option<u64> {
+    if named_import(file, name, counts) is .Unique(row) { .Some(row) } else { .None }
+}
+
+priv fn module_named(world: ModuleWorld, file: u64, name: str) -> NamedImport {
+    Shared.with(world.files[file], { source => named_import(source, name, { row => !row.public }) })
 }
 
 priv fn accepts_arguments(arity: u64, variadic: bool, arguments: u64) -> bool {
@@ -153,7 +164,7 @@ priv fn module_query(index: ModuleIndex, world: ModuleWorld, file: u64, row: Sto
     let name = module_text(world, file, row.name)
     let language = world.scopes[file].language
     let absolute = language == MODULE_RUBY && name.starts_with("::")
-    if absolute { name = name[2..name.len()].clone() }
+    if absolute { name = name[2..].clone() }
     let segments = if language == MODULE_RUBY { name.replace("::", ".").split(".") } else { name.split(".") }
     for segment in segments { if !module_identifier(segment) { return .None } }
     let target = match language {

@@ -6,7 +6,7 @@ priv const TS_PACKAGE_PAIRS: [str; 9] =
 
 priv fn ts_add_package(mut modules: TsModules, dir: str) -> u64 {
     let id = modules.packages.len()
-    modules.packages.push(TsPackage { dir: dir.clone(), entries: Vec.new(), exports: Vec.new() })
+    modules.packages.push(TsPackage { dir: dir.clone(), entries: [], exports: [] })
     id
 }
 
@@ -70,21 +70,19 @@ priv fn ts_resolve_package(modules: TsModules, package: TsPackage, subpath: str)
         for entry in package.entries {
             if ts_package_path(modules, package.dir, entry) is .Some(found) { return .Some(found) }
         }
-        if ts_probe(modules, package.dir) is .Some(found) { return .Some(found) }
-        return ts_probe(modules, module_join(package.dir, "src"))
-    }
-
-    let key = "./$subpath"
-    for rule in package.exports {
-        let .Some(matched) = ts_capture(rule.pattern, key) else { continue }
-        for target in rule.targets {
-            if ts_package_path(modules, package.dir, target.replace("*", matched)) is .Some(found) {
-                return .Some(found)
+    } else {
+        let key = "./$subpath"
+        for rule in package.exports {
+            let .Some(matched) = ts_capture(rule.pattern, key) else { continue }
+            for target in rule.targets {
+                if ts_package_path(modules, package.dir, target.replace("*", matched)) is .Some(found) {
+                    return .Some(found)
+                }
             }
         }
     }
     if ts_probe(modules, module_join(package.dir, subpath)) is .Some(found) { return .Some(found) }
-    ts_probe(modules, module_join(module_join(package.dir, "src"), subpath))
+    ts_probe(modules, module_join(package.dir, "src/$subpath"))
 }
 
 priv fn ts_workspace(modules: TsModules, specifier: str) -> Option<u64> {
@@ -95,9 +93,7 @@ priv fn ts_workspace(modules: TsModules, specifier: str) -> Option<u64> {
             while end < specifier.len() && specifier.byte(end) == '/' { end += 1 }
             return ts_resolve_package(modules, modules.packages[index], specifier[end..specifier.len()])
         }
-        while end > 0 && specifier.byte(end - 1) != '/' { end -= 1 }
-        if end == 0 { break }
-        end -= 1
+        let .Some(slash) = std.bytes.rfind_byte(specifier[0..end], '/') else { return .None }
+        end = slash
     }
-    .None
 }

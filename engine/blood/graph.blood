@@ -1,38 +1,35 @@
 namespace engine
 
 // Each key's position is its evidence ID. Scatter backwards to preserve
-// insertion order while turning cumulative ends into row starts.
+// insertion order while turning cumulative ends into row starts. `offsets`
+// arrives zeroed.
 priv fn construct(keys: [u64], base: u64, mut offsets: [u64], mut ids: [u64],
-                  check: () -> bool) -> u32 {
-    if offsets.len() == 0 || keys.len() != ids.len() { return 0 }
-    for i in 0..offsets.len() {
-        if i % 1024 == 0 && !check() { return 0 }
-        offsets[i] = 0
-    }
+                  check: () -> bool) -> bool {
+    if offsets.len() == 0 || keys.len() != ids.len() { return false }
     for i in 0..keys.len() {
-        if i % 1024 == 0 && !check() { return 0 }
+        if i % 1024 == 0 && !check() { return false }
         let key = keys[i]
-        if key < base || key - base >= offsets.len() - 1 { return 0 }
+        if key < base || key - base >= offsets.len() - 1 { return false }
         offsets[key - base + 1] += 1
     }
     for row in 1..offsets.len() {
-        if row % 1024 == 0 && !check() { return 0 }
+        if row % 1024 == 0 && !check() { return false }
         offsets[row] += offsets[row - 1]
     }
     let i = keys.len()
     while i > 0 {
         i -= 1
-        if i % 1024 == 0 && !check() { return 0 }
+        if i % 1024 == 0 && !check() { return false }
         let end = keys[i] - base + 1
         offsets[end] -= 1
         ids[offsets[end]] = i
     }
     for row in 1..offsets.len() {
-        if row % 1024 == 0 && !check() { return 0 }
+        if row % 1024 == 0 && !check() { return false }
         offsets[row - 1] = offsets[row]
     }
     offsets[offsets.len() - 1] = ids.len()
-    1
+    true
 }
 
 priv struct Adjacency {
@@ -56,7 +53,7 @@ priv fn index_rows(keys: [u64], check: () -> bool) -> Option<Adjacency> {
     let size = if count == 0 { 1u64 } else { last - base + 2 }
     let offsets = Vec.filled(size, 0u64)
     let ids = Vec.filled(count, 0u64)
-    if construct(keys, base, mut offsets, mut ids, check) != 1 { return .None }
+    if !construct(keys, base, mut offsets, mut ids, check) { return .None }
     .Some(Adjacency { base, offsets: move offsets, ids: move ids })
 }
 
@@ -64,20 +61,9 @@ priv fn index_rows(keys: [u64], check: () -> bool) -> Option<Adjacency> {
 priv struct RowSpan { start: u64, end: u64 }
 
 // A node outside the directory has no evidence.
-priv fn row_span(node: u64, base: u64, offsets: [u64]) -> Option<RowSpan> {
-    if offsets.len() == 0 || node < base || node - base >= offsets.len() - 1 { return .None }
-    .Some(RowSpan { start: offsets[node - base], end: offsets[node - base + 1] })
-}
-
-priv fn relation_rows(incoming: bool, edges: [StoredEdge], selected: [u32], imports: [ImportLink],
-                      check: () -> bool) -> Option<Adjacency> {
-    let keys = Vec.filled(selected.len() + imports.len(), 0u64)
-    for i in 0..keys.len() {
-        if i % 1024 == 0 && !check() { return .None }
-        let link = evidence_link(i, edges, selected, imports)
-        keys[i] = if incoming { link.target } else { link.source }
-    }
-    index_rows(keys, check)
+priv fn row_span(rows: Adjacency, node: u64) -> RowSpan {
+    if node < rows.base || node - rows.base >= rows.offsets.len() - 1 { return RowSpan { start: 0, end: 0 } }
+    RowSpan { start: rows.offsets[node - rows.base], end: rows.offsets[node - rows.base + 1] }
 }
 
 @derive(Copy)
@@ -87,64 +73,61 @@ priv struct Discovery {
     hops: u32
 }
 
-// Fill from the target backwards. Each parent must be exactly one layer
-// earlier, so a corrupt chain cannot loop or emit a partial path.
-priv fn route(seen: Map<u64, Discovery>, target: u64, mut ids: [u64]) -> bool {
-    let node = target
-    let remaining = ids.len()
-    loop {
-        let .Some(step) = seen.lookup(node) else { return false }
-        if step.hops.to_u64() != remaining { return false }
-        if remaining == 0 { return true }
+// The evidence from the seed to a node, in order. The seed's own route is
+// empty. Each parent must be exactly one layer earlier, so a corrupt chain
+// cannot loop or emit a partial path.
+priv fn route_to(seen: Map<u64, Discovery>, node: u64) -> Vec<u64> fails { Stop } {
+    let .Some(step) = seen.lookup(node) else { fail .Refused }
+    let remaining = step.hops.to_u64()
+    let steps = Vec.filled(remaining, 0u64)
+    while remaining > 0 {
         remaining -= 1
-        ids[remaining] = step.edge
-        node = step.parent
+        steps[remaining] = step.edge
+        let .Some(parent) = seen.lookup(step.parent) else { fail .Refused }
+        if parent.hops.to_u64() != remaining { fail .Refused }
+        step = parent
     }
+    steps
 }
 
-priv fn traverse(seeds: [u64], depth: u32, budget: u64, stop: u64,
-                 base: u64, offsets: [u64], mut ids: [u64], order: (mut [u64], () -> bool) -> u32,
-                 edge: (u64, mut [u64]) -> u32, check: () -> bool,
-                 mut seen: Map<u64, Discovery>) -> u32
-requires seen.len() == 0
-ensures { r => r <= 2 }
-{
+// What a walk discovered, and whether its budget cut it short.
+priv struct Walked { seen: Map<u64, Discovery>, cut: bool }
+
+// Breadth first over the evidence of `rows`. `order` settles a row when the
+// walk first reaches it, and `leads` names the node that one piece of evidence
+// leads to, or none to pass over it. Reaching `stop` ends the walk.
+priv fn traverse(seeds: [u64], depth: u32, budget: u64, stop: u64, mut rows: Adjacency,
+                 order: (mut [u64], () -> bool) -> bool, leads: u64 -> Option<u64>,
+                 check: () -> bool) -> Walked fails { Stop } {
     // Map insertion order doubles as the breadth-first queue.
+    let seen = Map.new<u64, Discovery>()
     for i in 0..seeds.len() {
-        if i % 1024 == 0 && !check() { return 0 }
+        if i % 1024 == 0 && !check() { fail .Refused }
         let seed = seeds[i]
         if !seen.contains(seed) { seen.insert(seed, Discovery { parent: seed, edge: std.u64.MAX, hops: 0 }) }
     }
-    if seen.contains(stop) { return 1 }
-    let evidence = [0u64; 2]
+    if seen.contains(stop) { return Walked { seen: move seen, cut: false } }
     let start: u64 = 0
     for layer in 0..depth.to_u64() {
         let end = seen.len()
         if start == end { break }
         for i in start..end {
-            if i % 1024 == 0 && !check() { return 0 }
+            if i % 1024 == 0 && !check() { fail .Refused }
             let near = seen.keys_view()[i]
-            let .Some(row) = row_span(near, base, offsets) else {
-                if !check() { return 0 }
-                continue
-            }
-            let first = row.start
-            let last = row.end
-            if first > last || last > ids.len() || order(mut ids[first..last], check) == 0 { return 0 }
-            for position in first..last {
-                if position > first && (position - first) % 1024 == 0 && !check() { return 0 }
-                let state = edge(ids[position], mut evidence)
-                if state == 2 { continue }
-                if state != 3 { return 0 }
-                let node = evidence[0]
+            let row = row_span(rows, near)
+            if !order(mut rows.ids[row.start..row.end], check) { fail .Refused }
+            for position in row.start..row.end {
+                if position > row.start && (position - row.start) % 1024 == 0 && !check() { fail .Refused }
+                let edge = rows.ids[position]
+                let .Some(node) = leads(edge) else { continue }
                 if seen.contains(node) { continue }
-                if seen.len() >= budget { return 2 }
-                seen.insert(node, Discovery { parent: near, edge: evidence[1], hops: layer.to_u32() + 1 })
-                if node == stop { return 1 }
+                if seen.len() >= budget { return Walked { seen: move seen, cut: true } }
+                seen.insert(node, Discovery { parent: near, edge, hops: layer.to_u32() + 1 })
+                if node == stop { return Walked { seen: move seen, cut: false } }
             }
-            if first != last && !check() { return 0 }
+            if row.start != row.end && !check() { fail .Refused }
         }
         start = end
     }
-    1
+    Walked { seen: move seen, cut: false }
 }

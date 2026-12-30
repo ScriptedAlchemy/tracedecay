@@ -11,11 +11,7 @@ priv struct GoImplementors {
 }
 
 priv fn go_implementors(world: GoWorld, expansions: [Vec<u64>]) -> GoImplementors {
-    let index = GoImplementors {
-        candidates: Vec.new<GoCandidate>(),
-        holders: Vec.with_capacity<Vec<u64>>(world.selectors.len()),
-    }
-    while index.holders.len() < world.selectors.len() { index.holders.push(Vec.new<u64>()) }
+    let index = GoImplementors { candidates: [], holders: Vec.filled<Vec<u64>>(world.selectors.len(), []) }
     for owner in 0..world.owners.len() {
         if world.owners[owner].own.len() == 0 && world.owners[owner].promotes.is_empty() { continue }
         let slot = index.candidates.len()
@@ -26,19 +22,11 @@ priv fn go_implementors(world: GoWorld, expansions: [Vec<u64>]) -> GoImplementor
     index
 }
 
-priv fn go_covers(methods: Set<u64>, required: [u64]) -> bool {
-    for method in required {
-        if !methods.contains(method) { return false }
-    }
-    true
-}
-
 // Every type that carries all methods of an interface implements it.
 priv fn go_satisfy(world: GoWorld, expansions: [Vec<u64>], held: u64, admit: u64 -> bool) -> Option<Vec<StoredEdge>> {
     let edges = Vec.new<StoredEdge>()
     if expansions.is_empty() { return .Some(move edges) }
     let index = go_implementors(world, expansions)
-    let room = 0u64
     for i in 0..expansions.len() {
         if i % 64 == 0 && !admit(0) { return .None }
         if expansions[i].is_empty() { continue }
@@ -47,17 +35,11 @@ priv fn go_satisfy(world: GoWorld, expansions: [Vec<u64>], held: u64, admit: u64
             if index.holders[method].len() < index.holders[rarest].len() { rarest = method }
         }
         for slot in index.holders[rarest] {
-            if !go_covers(index.candidates[slot].methods, expansions[i]) { continue }
+            if !expansions[i].all({ method => index.candidates[slot].methods.contains(method) }) { continue }
             for site in world.owners[index.candidates[slot].owner].sites {
-                if edges.len() == room {
-                    // The rows being replaced live until the wider ones are filled.
-                    let wider = std.num.max(4u64, room * 2)
-                    if !admit(held + (room + wider) * std.mem.size_of<StoredEdge>()) { return .None }
-                    edges.reserve(wider - room)
-                    room = wider
-                }
-                edges.push(StoredEdge { from: site.symbol, to: world.interfaces[i].symbol, kind: RELATION_IMPLEMENTS,
-                                        authority: 2, start: site.start, end: site.end })
+                let edge = StoredEdge { from: site.symbol, to: world.interfaces[i].symbol, kind: RELATION_IMPLEMENTS,
+                                        authority: NAME_RESOLVED, start: site.start, end: site.end }
+                if !push_edge(mut edges, edge, held, admit) { return .None }
             }
         }
     }
