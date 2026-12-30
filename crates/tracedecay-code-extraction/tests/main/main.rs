@@ -80,6 +80,8 @@ mod ruby;
 mod rust;
 mod same_line_identity;
 mod scala;
+#[cfg(any(feature = "lang-hlsl", feature = "lang-wgsl"))]
+mod shaders;
 #[cfg(feature = "lang-sql")]
 mod sql;
 mod svelte;

@@ -78,14 +78,10 @@ mod erlang_extractor;
 mod fortran_extractor;
 #[cfg(feature = "lang-fsharp")]
 mod fsharp_extractor;
-#[cfg(feature = "lang-glsl")]
-mod glsl_extractor;
 #[cfg(feature = "lang-gwbasic")]
 mod gwbasic_extractor;
 #[cfg(feature = "lang-haskell")]
 mod haskell_extractor;
-#[cfg(feature = "lang-hlsl")]
-mod hlsl_extractor;
 #[cfg(feature = "lang-json")]
 mod json_extractor;
 #[cfg(feature = "lang-julia")]
@@ -114,12 +110,12 @@ mod quickbasic_extractor;
 mod quint_extractor;
 #[cfg(feature = "lang-r")]
 mod r_extractor;
+#[cfg(any(feature = "lang-glsl", feature = "lang-hlsl", feature = "lang-wgsl"))]
+mod shader;
 #[cfg(feature = "lang-sql")]
 mod sql_extractor;
 #[cfg(feature = "lang-toml")]
 mod toml_extractor;
-#[cfg(feature = "lang-wgsl")]
-mod wgsl_extractor;
 #[cfg(feature = "lang-zig")]
 mod zig_extractor;
 
@@ -185,14 +181,10 @@ pub use erlang_extractor::ErlangExtractor;
 pub use fortran_extractor::FortranExtractor;
 #[cfg(feature = "lang-fsharp")]
 pub use fsharp_extractor::FSharpExtractor;
-#[cfg(feature = "lang-glsl")]
-pub use glsl_extractor::GlslExtractor;
 #[cfg(feature = "lang-gwbasic")]
 pub use gwbasic_extractor::GwBasicExtractor;
 #[cfg(feature = "lang-haskell")]
 pub use haskell_extractor::HaskellExtractor;
-#[cfg(feature = "lang-hlsl")]
-pub use hlsl_extractor::HlslExtractor;
 #[cfg(feature = "lang-json")]
 pub use json_extractor::JsonExtractor;
 #[cfg(feature = "lang-julia")]
@@ -221,12 +213,16 @@ pub use quickbasic_extractor::QuickBasicExtractor;
 pub use quint_extractor::QuintExtractor;
 #[cfg(feature = "lang-r")]
 pub use r_extractor::RExtractor;
+#[cfg(feature = "lang-glsl")]
+pub use shader::GlslExtractor;
+#[cfg(feature = "lang-hlsl")]
+pub use shader::HlslExtractor;
+#[cfg(feature = "lang-wgsl")]
+pub use shader::WgslExtractor;
 #[cfg(feature = "lang-sql")]
 pub use sql_extractor::SqlExtractor;
 #[cfg(feature = "lang-toml")]
 pub use toml_extractor::TomlExtractor;
-#[cfg(feature = "lang-wgsl")]
-pub use wgsl_extractor::WgslExtractor;
 #[cfg(feature = "lang-zig")]
 pub use zig_extractor::ZigExtractor;
 

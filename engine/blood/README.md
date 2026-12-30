@@ -481,6 +481,13 @@ lifetimes and unbounded cases.
   the first row after each subtree. Rust lends the cursor, validates each
   page and checks subtree nesting before returning the completed table.
   A failed or interrupted walk discards the entire table.
+- [Complexity analysis](complexity.blood) visits each body with a borrowed
+  Tree-sitter cursor. Language profiles select counters and nesting rules.
+  When the traversal budget runs out, the counters are lower bounds.
+- [Shader extraction](shader.blood) reads each selected GLSL, HLSL or WGSL
+  item and emits declarations, signatures, attributes and references. Rust
+  assigns canonical graph IDs and attaches shared comment documentation.
+  C and C++ share the [iterative call walk](shader_calls.blood) with shaders.
 - [Inheritance](inheritance.blood) selects owners, base links and same-name
   candidates from sealed endpoint pairs. Structural flags share the class
   byte with the public traversal mask but never authorize a public edge.

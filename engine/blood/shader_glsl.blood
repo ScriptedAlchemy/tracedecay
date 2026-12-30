@@ -1,0 +1,106 @@
+namespace engine
+
+priv fn glsl_identifier(node: TSNode, member: bool) -> TSNode needs { SyntaxWalkTree } {
+    if member {
+        let field = shader_child(node, "field_identifier")
+        if field.id != 0 { return field }
+    }
+    shader_child(node, "identifier")
+}
+
+priv fn glsl_declarator(node: TSNode, member: bool) -> TSNode needs { SyntaxWalkTree } {
+    let direct = glsl_identifier(node, member)
+    if direct.id != 0 { return direct }
+    glsl_identifier(shader_child(node, "array_declarator"), member)
+}
+
+priv fn glsl_public_kind(node: TSNode) -> Option<u32> needs { SyntaxWalkTree } {
+    let kind: Option<u32> = .None
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        let wrapped = recovery_kind(child, "type_qualifier")
+        let token = if wrapped { cpp_child(child, 0) } else { child }
+        while token.id != 0 {
+            match complexity_child_kind(token) {
+                "uniform" => return .Some(SH_CONST),
+                "in" | "varying" | "attribute" | "out" => kind = .Some(SH_FIELD),
+                _ => (),
+            }
+            if !wrapped { break }
+            token = cpp_next(token)
+        }
+    }
+    kind
+}
+
+priv fn glsl_global(s: ShaderSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ShaderOutput } {
+    let ident = glsl_declarator(shader_child(node, "init_declarator"), false)
+    if ident.id == 0 { ident = glsl_declarator(node, false) }
+    if ident.id == 0 { return true }
+
+    let flags = SH_SIGNATURE | SH_COMMENT
+    let kind = if glsl_public_kind(node) is .Some(public_kind) {
+        public_kind
+    } else {
+        flags = flags | SH_PRIVATE
+        let text = shader_signature(source, node, .Whole)
+        if text.starts_with("const ") || text.contains(" const ") { SH_CONST } else { SH_STATIC }
+    }
+    shader_emit(s, node, kind, flags, cpp_text(source, ident), shader_signature(source, node, .Declaration), "")
+}
+
+priv fn glsl_struct(s: ShaderSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ShaderOutput } {
+    let fields = shader_child(node, "field_declaration_list")
+    if fields.id == 0 { return true }
+    let name = shader_name(source, shader_child(node, "type_identifier"))
+    if !shader_emit(s, node, SH_STRUCT, SH_SIGNATURE | SH_COMMENT, name,
+                    shader_signature(source, node, .Whole), "") { return false }
+
+    for i in 0..cpp_count(fields).to_u64() {
+        let field = cpp_child(fields, i.to_u32())
+        if !recovery_kind(field, "field_declaration") { continue }
+        let ident = glsl_declarator(field, true)
+        if ident.id == 0 { continue }
+        if !shader_emit(s, field, SH_FIELD, SH_SIGNATURE | SH_MEMBER, cpp_text(source, ident),
+                        shader_signature(source, field, .Declaration), "") { return false }
+    }
+    true
+}
+
+priv fn shader_glsl(s: ShaderSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ShaderOutput } {
+    let kind = complexity_child_kind(node)
+    match kind {
+        "function_definition" | "declaration" => {
+            let declarator = shader_descendant(s.cursor, node, "function_declarator")
+            let definition = kind == "function_definition"
+            if definition || declarator.id != 0 {
+                let name = shader_name(source, shader_child(declarator, "identifier"))
+                if definition {
+                    let body = shader_child(node, "compound_statement")
+                    return shader_function(s, source, node, name, shader_signature(source, node, .Function),
+                                           "", 1, body)
+                }
+                return shader_emit(s, node, SH_FUNCTION, SH_SIGNATURE | SH_COMMENT, name,
+                                   shader_signature(source, node, .Declaration), "")
+            }
+            if shader_child(node, "struct_specifier").id == 0 {
+                return glsl_global(s, source, node)
+            }
+            for i in 0..cpp_count(node).to_u64() {
+                if !shader_glsl(s, source, cpp_child(node, i.to_u32())) { return false }
+            }
+            true
+        },
+        "struct_specifier" => glsl_struct(s, source, node),
+        "preproc_def" => {
+            let name = shader_name(source, shader_child(node, "identifier"))
+            shader_emit(s, node, SH_CONST, SH_SIGNATURE | SH_COMMENT, name,
+                        shader_signature(source, node, .Whole), "")
+        },
+        "preproc_include" => shader_include(s, source, node),
+        _ => true,
+    }
+}

@@ -4,12 +4,11 @@
 /// Handles `.c` and `.h` files.
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::common::ExtractionState;
-use crate::types::{Node, NodeKind, Visibility};
 use crate::{
-    common::{clean_c_comment, docstring_from_preceding_comments, extract_call_expression_sites},
+    common::{ExtractionState, clean_c_comment, docstring_from_preceding_comments},
     complexity::body_complexity,
     traversal::{find_descendant_by_kind, find_direct_child_by_kind, has_direct_child_kind},
+    types::{Node, NodeKind, Visibility},
 };
 
 /// Extracts code graph nodes and edges from C source files using tree-sitter.
@@ -77,7 +76,7 @@ impl CExtractor {
         state.push_declaration(graph_node);
 
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
-            Self::extract_call_sites(state, body, &id);
+            state.extract_call_expression_sites(body, &id);
         }
     }
 
@@ -469,17 +468,6 @@ impl CExtractor {
                 }
             }
         }
-    }
-
-    /// Recursively find `call_expression` nodes and create unresolved Calls references.
-    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
-        extract_call_expression_sites(
-            state.source,
-            &state.file_path,
-            &mut state.unresolved_refs,
-            node,
-            fn_node_id,
-        );
     }
 
     /// Extract docstrings from preceding comment nodes.

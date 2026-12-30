@@ -57,7 +57,7 @@ impl CppExtractor {
         state.push_declaration(graph_node);
         Self::extract_annotations(state, node, &id);
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
-            Self::extract_call_sites(state, body, &id);
+            state.extract_call_expression_sites(body, &id);
         }
     }
 
@@ -98,7 +98,7 @@ impl CppExtractor {
         let id = graph_node.id.clone();
         state.push_declaration(graph_node);
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
-            Self::extract_call_sites(state, body, &id);
+            state.extract_call_expression_sites(body, &id);
         }
     }
 
@@ -123,7 +123,7 @@ impl CppExtractor {
         let id = graph_node.id.clone();
         state.push_declaration(graph_node);
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
-            Self::extract_call_sites(state, body, &id);
+            state.extract_call_expression_sites(body, &id);
         }
     }
 

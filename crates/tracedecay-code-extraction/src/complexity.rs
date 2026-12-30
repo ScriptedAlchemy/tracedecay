@@ -121,6 +121,13 @@ pub fn count_complexity_bounded(
     if trap != 0 {
         return Err(ComplexityError::Trap(trap));
     }
+    decode_metrics(output, status)
+}
+
+pub(crate) fn decode_metrics(
+    output: [u32; 7],
+    status: u32,
+) -> Result<ComplexityMetrics, ComplexityError> {
     let analysis = match status {
         1 => ComplexityAnalysisV1::Complete,
         2 => ComplexityAnalysisV1::TraversalBudgetExhausted,

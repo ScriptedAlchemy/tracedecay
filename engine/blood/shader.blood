@@ -1,0 +1,131 @@
+namespace engine
+
+priv const SH_FUNCTION: u32 = 1
+priv const SH_STRUCT: u32 = 2
+priv const SH_FIELD: u32 = 3
+priv const SH_CONST: u32 = 4
+priv const SH_STATIC: u32 = 5
+priv const SH_ALIAS: u32 = 6
+priv const SH_INCLUDE: u32 = 7
+priv const SH_CALL: u32 = 8
+
+priv const SH_PRIVATE: u32 = 1
+priv const SH_MEMBER: u32 = 2
+priv const SH_SIGNATURE: u32 = 4
+priv const SH_COMMENT: u32 = 8
+priv const SH_RAW: u32 = 16
+
+@derive(Copy)
+priv struct ShaderSink {
+    cursor: u64
+    context: u64
+    emit: u64
+    budget: u64
+}
+
+extern service ShaderOutput {
+    @indirect priv fn send(callback: u64, context: u64, kind: u32, flags: u32, sites: [TSNode],
+                           name: [u8], signature: [u8], doc: [u8], metrics: [u32]) -> u32;
+    @indirect priv fn call(callback: u64, context: u64, line: u32, column: u32,
+                           start: u32, end: u32) -> u32;
+    priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";
+}
+
+@export("td_shader_item")
+pub fn td_shader_item(cursor: u64, dialect: u32, source: [u8], budget: u64,
+                      context: u64, emit: u64) -> u32 {
+    if cursor == 0 || context == 0 || emit == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree, ShaderOutput } {
+            let node = SyntaxWalkTree.current_node(cursor)
+            if node.id == 0 || node.tree == 0 || cpp_end(node) > source.len() { return 0 }
+            let s = ShaderSink { cursor, context, emit, budget }
+            let ok = match dialect {
+                1 => shader_glsl(s, source, node),
+                2 => shader_hlsl(s, source, node),
+                3 => shader_wgsl(s, source, node),
+                _ => false,
+            }
+            if ok { 1 } else { 0 }
+        }
+    }
+}
+
+priv fn shader_child(node: TSNode, kind: str) -> TSNode needs { SyntaxWalkTree } {
+    let index: u32 = 0
+    loop {
+        let child = cpp_child(node, index)
+        if child.id == 0 || recovery_kind(child, kind) { return child }
+        index += 1
+    }
+}
+
+priv fn shader_descendant(cursor: u64, node: TSNode, kind: str) -> TSNode
+needs { SyntaxWalkTree, ShaderOutput } {
+    let root = node
+    ShaderOutput.reset(cursor, move root)
+    let absent = node
+    absent.id = 0
+    if !SyntaxWalkTree.first_child(cursor) { return absent }
+    loop {
+        let child = SyntaxWalkTree.current_node(cursor)
+        if recovery_kind(child, kind) { return child }
+        if SyntaxWalkTree.first_child(cursor) { continue }
+        while !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return absent }
+            if SyntaxWalkTree.current_node(cursor).id == node.id { return absent }
+        }
+    }
+}
+
+priv fn shader_include(s: ShaderSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ShaderOutput } {
+    let path = shader_child(node, "string_literal")
+    if path.id == 0 { path = shader_child(node, "system_lib_string") }
+    let name = if path.id == 0 { "<unknown>" } else { cpp_text(source, path) }
+    shader_emit(s, node, SH_INCLUDE, 0, name, "", "")
+}
+
+priv fn shader_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    if node.id == 0 { "<anonymous>" } else { cpp_text(source, node) }
+}
+
+@derive(Copy)
+priv enum ShaderSignature { Whole, Declaration, Member, Function, WgslFunction }
+
+priv fn shader_signature_text(text: [u8], style: ShaderSignature) -> str {
+    let end = text.len()
+    if style is .Function || style is .WgslFunction { end = std.bytes.find_byte(text, 0, end, '{') }
+    let strip = style is .Declaration || style is .Member ||
+                (style is .Function && end == text.len())
+    let start = token_trim_start(text, 0, end)
+    end = token_trim_end(text, start, end)
+    if strip {
+        let suffix: u8 = if style is .Member { ',' } else { ';' }
+        while end > start && text[end - 1] == suffix { end -= 1 }
+        end = token_trim_end(text, start, end)
+    }
+    std.text.from_utf8_slice(text[start..end]) ?? "<invalid utf8>"
+}
+
+priv fn shader_signature(source: [u8], node: TSNode, style: ShaderSignature) -> str needs { SyntaxWalkTree } {
+    shader_signature_text(source[cpp_start(node)..cpp_end(node)], style)
+}
+
+priv fn shader_emit(s: ShaderSink, node: TSNode, kind: u32, flags: u32,
+                    name: str, signature: str, doc: str) -> bool
+needs { SyntaxWalkTree, ShaderOutput } {
+    if node.id == 0 || node.tree == 0 { return false }
+    ShaderOutput.send(s.emit, s.context, kind, flags, [node], name, signature, doc, []) == 1
+}
+
+test "shader signatures preserve the dialect's punctuation and trim Unicode whitespace" {
+    assert shader_signature_text(" \u{2003}#define X 1;\n", .Whole) == "#define X 1;"
+    assert shader_signature_text("\tfloat x \u{2003};;;\n", .Declaration) == "float x"
+    assert shader_signature_text(" value: i32 ,, ", .Member) == "value: i32"
+    assert shader_signature_text(" void f() ; ", .Function) == "void f()"
+    assert shader_signature_text(" void f() ; { body }", .Function) == "void f() ;"
+    assert shader_signature_text(" fn f() ; ", .WgslFunction) == "fn f() ;"
+    assert shader_signature_text(" fn f() { { } }", .WgslFunction) == "fn f()"
+    assert shader_signature_text(" ;;; ", .Declaration) == ""
+}

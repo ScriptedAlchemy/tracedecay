@@ -1232,6 +1232,41 @@ test('retained nested symbol spans follow Unicode whitespace edits', async t => 
   }
 });
 
+test('retained shader edits rebind callers and match a fresh index', async t => {
+  const engine = new CodeEngine('fixture.shaders', 'fixture.worktree');
+  const cold = new CodeEngine('fixture.shaders', 'fixture.worktree');
+  t.after(() => { engine.close(); cold.close(); });
+  const stable = [
+    { path: 'light.glsl', source: 'void light() {}\nvoid main() { light(); }\n' },
+    { path: 'shade.hlsl', source: 'void shade() {}\nvoid main() { shade(); }\n' },
+  ];
+  const path = 'pass.wgsl';
+  const source = 'fn blur() {}\nfn sharpen() {}\n@compute @workgroup_size(1) fn main() { blur(); }\n';
+  const initial = await engine.index([...stable, { path, source }]);
+  assert.deepEqual((await engine.impact(path, 'blur')).callers, [{ path, name: 'main', line: 3 }]);
+
+  const edit = { path, source: source.replace('{ blur(); }', '{\n  /* détail */ sharpen();\n}') };
+  const updated = await engine.indexRetained([edit], stable.map(file => ({
+    path: file.path, digest: digest(file.source),
+  })));
+  assert.notEqual(updated.generation, initial.generation);
+  const previous = await engine.impact(path, 'blur');
+  assert.equal(previous.selection, 'symbol');
+  assert.deepEqual(previous.callers, []);
+  const impact = await engine.impact(path, 'sharpen');
+  assert.equal(impact.generation, updated.generation);
+  assert.deepEqual(impact.callers, [{ path, name: 'main', line: 3 }]);
+  for (const [file, name] of [['light.glsl', 'light'], ['shade.hlsl', 'shade']]) {
+    assert.deepEqual((await engine.impact(file, name)).callers, [{ path: file, name: 'main', line: 2 }]);
+  }
+  const facts = await engine.facts(true);
+  const target = facts.symbols.find(row => row.name === 'sharpen');
+  const call = facts.relations.find(row => row.kind === 'calls' && row.target === target.id);
+  assert.equal(Buffer.from(edit.source).subarray(call.startByte, call.endByte).toString(), 'sharpen');
+  await cold.index([...stable, edit]);
+  assert.deepEqual(facts, await cold.facts(true));
+});
+
 test('retained edits rebind calls and import evidence to the current roster', async t => {
   const retain = ({ path, source }) => ({ path, digest: digest(source) });
   const withoutGeneration = ({ generation, ...result }) => result;

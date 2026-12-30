@@ -293,7 +293,7 @@ impl CppExtractor {
                 };
                 Self::visit_record_members(state, body, name, id, access);
             } else {
-                Self::extract_call_sites(state, body, &id);
+                state.extract_call_expression_sites(body, &id);
             }
         }
     }

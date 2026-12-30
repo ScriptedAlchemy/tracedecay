@@ -2,7 +2,7 @@ use tree_sitter::Node as TsNode;
 
 use super::{CppExtractor, ExtractionState};
 use crate::{
-    common::{clean_c_comment, docstring_from_preceding_comments, extract_call_expression_sites},
+    common::{clean_c_comment, docstring_from_preceding_comments},
     traversal::{find_descendant_by_kind, find_direct_child_by_kind},
     types::{EdgeKind, Node, NodeKind},
 };
@@ -74,20 +74,6 @@ impl CppExtractor {
                 }
             }
         }
-    }
-
-    pub(super) fn extract_call_sites(
-        state: &mut ExtractionState,
-        node: TsNode<'_>,
-        fn_node_id: &str,
-    ) {
-        extract_call_expression_sites(
-            state.source,
-            &state.file_path,
-            &mut state.unresolved_refs,
-            node,
-            fn_node_id,
-        );
     }
 
     pub(super) fn extract_docstring(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
