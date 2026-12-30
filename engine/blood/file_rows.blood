@@ -1,11 +1,34 @@
 namespace engine
 
-// The text of a span, owned.
+// Lookups in the tables of one stored file.
+
+// Stored text is valid UTF-8 and its spans end at character boundaries.
 priv fn stored_word(file: StoredFile, key: FactText) -> str {
-    std.text.from_utf8_lossy(fact_bytes(file.text, key))
+    std.text.from_utf8_slice(fact_bytes(file.text, key)) ?? ""
 }
 
 priv fn stored_is(file: StoredFile, key: Option<FactText>, name: [u8]) -> bool {
     let .Some(text) = key else { return false }
     std.bytes.eq(fact_bytes(file.text, text), name)
+}
+
+// Symbol ordinals in the order of the text that `key` selects. Equal texts keep
+// the order of their symbols.
+priv fn symbols_by(file: StoredFile, key: StoredSymbol -> FactText) -> Vec<u32> {
+    let rows = Vec.with_capacity<u32>(file.symbols.len())
+    for row in 0..file.symbols.len() { rows.push(row.to_u32()) }
+    rows.sort_by { a, b =>
+        fact_compare(file.text, key(file.symbols[a.to_u64()]), key(file.symbols[b.to_u64()]))
+    }
+    rows
+}
+
+// The symbols of `rows`, ordered by the same `key`, whose text is `name`.
+priv fn symbols_named(file: StoredFile, rows: [u32], name: [u8], key: StoredSymbol -> FactText) -> [u32] from { rows } {
+    let start = std.slice.partition_point(rows, { row =>
+        std.bytes.cmp(fact_bytes(file.text, key(file.symbols[row.to_u64()])), name) is .Less
+    })
+    let end = start
+    while end < rows.len() && stored_is(file, .Some(key(file.symbols[rows[end].to_u64()])), name) { end += 1 }
+    rows[start..end]
 }

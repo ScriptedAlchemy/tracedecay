@@ -232,9 +232,9 @@ impl<'a> Input<'a> {
                     continue;
                 };
                 reserve_resolution_vec(&mut input.imports, 1, charge)?;
-                let target = modules.import(file_index, ordinal)?.target;
-                let project = files
-                    .get(target as usize)
+                let project = modules
+                    .row(file_index, ordinal)?
+                    .module(files)
                     .map(|file| split_parent(&file.logical_path).0);
                 let path = project.unwrap_or(&import.module_specifier);
                 input.imports.push(GoImport {

@@ -21,7 +21,7 @@ priv fn python_roots(mut index: PythonIndex, packages: Set<str>, path: str, file
     loop {
         let end = if start == 0 { 0 } else { start - 1 }
         if !packages.contains(path[0..end]) {
-            module_push(mut index.modules, path[start..path.len()].clone(), ordinal)
+            index.modules.push_entry(path[start..path.len()].clone(), ordinal)
         }
         let slash = std.bytes.find(path, start, path.len(), "/")
         if slash == path.len() { break }
@@ -33,18 +33,18 @@ priv fn python_init(path: str) -> bool {
     path == "__init__.py" || path.ends_with("/__init__.py")
 }
 
-priv fn python_index(files: [ModuleFile], admit: u64 -> bool) -> Option<PythonIndex> {
+priv fn python_index(files: [ModuleScope], admit: u64 -> bool) -> Option<PythonIndex> {
     let index = PythonIndex { sources: Map.new(), namespaces: Set.new(), candidates: Vec.new(), modules: Map.new() }
     let packages = Set.new<str>()
     for i in 0..files.len() {
         if i % 64 == 0 && !admit(0) { return .None }
-        if files[i].language != 1 || !files[i].path.ends_with(".py") { continue }
+        if files[i].language != MODULE_PYTHON || !files[i].path.ends_with(".py") { continue }
         index.sources.insert(files[i].path.clone(), i)
         if python_init(files[i].path) { let _ = packages.insert(files[i].dir.clone()) }
     }
     for i in 0..files.len() {
         if i % 64 == 0 && !admit(0) { return .None }
-        if files[i].language != 1 { continue }
+        if files[i].language != MODULE_PYTHON { continue }
         let path = files[i].path
         if path == "__init__.py" || (index.sources.lookup_str(path) ?? std.u64.MAX) != i { continue }
         if python_init(path) {
@@ -64,18 +64,18 @@ priv fn python_index(files: [ModuleFile], admit: u64 -> bool) -> Option<PythonIn
     .Some(move index)
 }
 
-priv fn python_exact_module(index: PythonIndex, path: str) -> Option<ModuleTarget> {
-    if index.sources.lookup_str("${path}.py") is .Some(file) { return .Some(.File(file)) }
+priv fn python_exact_module(index: PythonIndex, path: str) -> ModuleTarget {
+    if index.sources.lookup_str("${path}.py") is .Some(file) { return .File(file) }
     let init = if path.is_empty() { "__init__.py" } else { "$path/__init__.py" }
-    if index.sources.lookup_str(init) is .Some(file) { return .Some(.File(file)) }
-    if index.namespaces.contains(path) { return .Some(.Dir(path.clone())) }
-    .None
+    if index.sources.lookup_str(init) is .Some(file) { return .File(file) }
+    if index.namespaces.contains(path) { return .Dir(path.clone()) }
+    .Missing
 }
 
 priv fn python_absolute_module(index: PythonIndex, from: str, path: str) -> ModuleTarget {
     let .Some(ids) = index.modules.get_view_str(path) else {
         let slash = std.bytes.find(path, 0, path.len(), "/")
-        if slash < path.len() && index.modules.contains(path[0..slash]) { return .Unresolved }
+        if slash < path.len() && index.modules.contains(path[0..slash]) { return .Missing }
         return .External
     }
     let chosen: Option<u64> = .None
@@ -91,16 +91,18 @@ priv fn python_absolute_module(index: PythonIndex, from: str, path: str) -> Modu
         longest = .Some(root)
         chosen = .Some(id)
     }
-    let .Some(id) = chosen else { return .Unresolved }
+    let .Some(id) = chosen else { return .Missing }
     if index.candidates[id].file is .Some(file) { return .File(file) }
     .Dir(index.candidates[id].path.clone())
 }
 
-priv fn python_module(index: PythonIndex, source: ModuleFile, specifier: str) -> ModuleTarget {
+// The module that the import `row` of `file` names.
+priv fn python_module(index: PythonIndex, world: ModuleWorld, file: u64, row: u64) -> ModuleTarget {
+    let specifier = module_text(world, file, module_import(world, file, row).specifier)
     if !specifier.starts_with(".") {
-        return python_absolute_module(index, source.path, specifier.replace(".", "/"))
+        return python_absolute_module(index, world.scopes[file].path, specifier.replace(".", "/"))
     }
-    let base = source.dir.clone()
+    let base = world.scopes[file].dir.clone()
     let dots = 1u64
     while dots < specifier.len() && specifier.byte(dots) == '.' {
         base = module_parent(base)
@@ -109,93 +111,85 @@ priv fn python_module(index: PythonIndex, source: ModuleFile, specifier: str) ->
     if dots < specifier.len() {
         base = module_join(base, specifier[dots..specifier.len()].clone().replace(".", "/"))
     }
-    python_exact_module(index, base) ?? .Unresolved
+    python_exact_module(index, base)
 }
 
-priv fn python_glob_member(index: PythonIndex, files: [ModuleFile], file: u64, name: str,
-                           depth: u64, mut steps: u64, admit: u64 -> bool) -> Option<ModuleTarget> {
-    let found: Option<ModuleTarget> = .None
-    let unresolved = false
-    for row in files[file].imports {
-        steps += 1
-        if steps % 64 == 0 && !admit(0) { return .Some(.Interrupted) }
-        if !row.glob { continue }
-        let module = python_module(index, files[file], row.specifier)
-        if module is .External { continue }
-        if module is .Unresolved {
-            unresolved = true
-            continue
-        }
-        let target = python_member(index, files, module, name, depth, mut steps, admit)
-        if target is .Interrupted { return .Some(.Interrupted) }
-        if target is .Unresolved { continue }
-        if found.is_some() { return .Some(.Unresolved) }
-        found = .Some(move target)
+// The one star import that brings in `name`.
+priv fn python_glob_member(index: PythonIndex, world: ModuleWorld, file: u64, name: str, depth: u64,
+                           mut steps: u64, admit: u64 -> bool) -> ModuleTarget fails { BindingStop } {
+    let found: ModuleTarget = .Missing
+    for row in world.scopes[file].globs {
+        binding_step(mut steps, admit)?
+        let module = python_module(index, world, file, row.to_u64())
+        if module is .External | .Missing { continue }
+        let target = python_member(index, world, module, name, depth, mut steps, admit)?
+        if target is .Missing { continue }
+        if !(found is .Missing) { return .Missing }
+        found = move target
     }
-    if found.is_none() && unresolved { return .Some(.Unresolved) }
     found
 }
 
-priv fn python_member(index: PythonIndex, files: [ModuleFile], module: ModuleTarget, name: str,
-                      depth: u64, mut steps: u64, admit: u64 -> bool) -> ModuleTarget {
-    if depth > PYTHON_FORWARDING_DEPTH { return .Unresolved }
-    if module is .Dir(dir) { return python_exact_module(index, module_join(dir, name)) ?? .Unresolved }
+priv fn python_member(index: PythonIndex, world: ModuleWorld, module: ModuleTarget, name: str, depth: u64,
+                      mut steps: u64, admit: u64 -> bool) -> ModuleTarget fails { BindingStop } {
+    if depth > PYTHON_FORWARDING_DEPTH { return .Missing }
+    if module is .Dir(dir) { return python_exact_module(index, module_join(dir, name)) }
     let .File(file) = module else { return module.clone() }
-    let source = files[file]
-    if module_member(files, file, source.path, name, std.u64.MAX) is .Some(found) { return found }
-    let rows = module_named(source, name)
-    if rows.len() > 1 { return .Unresolved }
-    if rows.len() == 1 {
-        let row = source.imports[rows[0]]
-        let next = python_module(index, source, row.specifier)
-        return python_row_target(index, files, move next, row, depth, mut steps, admit)
+    let source = world.scopes[file]
+    if module_member(world, file, source.path, name, .None) is .Some(found) { return found }
+    let rows = module_named(world, file, name)
+    if rows.len() > 1 { return .Missing }
+    if rows.len() == 1 { return python_row_target(index, world, file, rows[0], depth, mut steps, admit)? }
+    if python_init(source.path) {
+        let child = python_exact_module(index, module_join(source.dir, name))
+        if !(child is .Missing) { return child }
     }
-    if python_init(source.path) && python_exact_module(index, module_join(source.dir, name)) is .Some(child) {
-        return child
-    }
-    python_glob_member(index, files, file, name, depth + 1, mut steps, admit) ?? .Unresolved
+    python_glob_member(index, world, file, name, depth + 1, mut steps, admit)?
 }
 
-priv fn python_row_target(index: PythonIndex, files: [ModuleFile], move module: ModuleTarget, row: ModuleImport,
-                          depth: u64, mut steps: u64, admit: u64 -> bool) -> ModuleTarget {
-    if row.imported is .Some(name) && name != "*" {
-        return python_member(index, files, module, name, depth + 1, mut steps, admit)
+// What one import row brings in: a member of its module, or the module.
+priv fn python_row_target(index: PythonIndex, world: ModuleWorld, file: u64, row: u64, depth: u64,
+                          mut steps: u64, admit: u64 -> bool) -> ModuleTarget fails { BindingStop } {
+    let module = python_module(index, world, file, row)
+    if module_import(world, file, row).imported is .Some(key) {
+        let name = module_text(world, file, key)
+        if name != "*" { return python_member(index, world, module, name, depth + 1, mut steps, admit)? }
     }
     module
 }
 
-priv fn python_dependency(index: PythonIndex, files: [ModuleFile], file: u64, row: ModuleImport,
-                          admit: u64 -> bool) -> ModuleDependency {
-    let module = python_module(index, files[file], row.specifier)
-    let direct = if module is .File(id) { id } else { std.u64.MAX }
-    let steps = 0u64
-    let target = python_row_target(index, files, move module, row, 0, mut steps, admit)
-    ModuleDependency { direct, target: move target }
+// Every import of a Python file, with the module file that it names and the
+// symbol that it brings in.
+priv fn python_dependencies(index: PythonIndex, world: ModuleWorld, mut answers: BindingTable,
+                            admit: u64 -> bool) fails { BindingStop } {
+    for file in 0..world.files.len() {
+        for at in answers.first[file]..answers.first[file + 1] {
+            if at % 64 == 0 && !admit(0) { fail .Interrupted }
+            let row = at - answers.first[file]
+            let steps = 0u64
+            let target = python_row_target(index, world, file, row, 0, mut steps, admit)?
+            if target is .Symbol(bound) { answers.rows[at].symbol = .Some(bound) }
+            if python_module(index, world, file, row) is .File(direct) { answers.rows[at].module = .Some(direct.to_u32()) }
+            else if target is .File(member) { answers.rows[at].module = .Some(member.to_u32()) }
+        }
+    }
 }
 
-priv fn python_walk(index: PythonIndex, files: [ModuleFile], move target: ModuleTarget, rest: [str],
-                    mut steps: u64, admit: u64 -> bool) -> ModuleTarget {
+priv fn python_walk(index: PythonIndex, world: ModuleWorld, move target: ModuleTarget, rest: [str],
+                    mut steps: u64, admit: u64 -> bool) -> ModuleTarget fails { BindingStop } {
     for name in rest {
-        if target is .File(_) || target is .Dir(_) {
-            target = python_member(index, files, target, name, 0, mut steps, admit)
-        } else if target is .Symbol(file, ordinal) {
-            let symbol = files[file].symbols[ordinal]
-            if symbol.kind != "class" { return .Opaque }
-            target = module_member(files, file, symbol.qualified, name, std.u64.MAX) ?? .Unresolved
+        if target is .Symbol(owner) {
+            if module_kind(world, owner) != "class" { return .Missing }
+            target = module_member(world, owner.file.to_u64(), module_qualified(world, owner), name, .None) ?? .Missing
         } else {
-            return target
+            target = python_member(index, world, target, name, 0, mut steps, admit)?
         }
     }
     target
 }
 
-priv fn python_call_outcome(move target: ModuleTarget) -> Option<ModuleTarget> {
-    if target is .File(_) || target is .Dir(_) { return .Some(.Opaque) }
-    .Some(move target)
-}
-
-priv fn python_module_call(index: PythonIndex, files: [ModuleFile], file: u64, segments: [str],
-                           admit: u64 -> bool) -> Option<ModuleTarget> {
+priv fn python_module_call(index: PythonIndex, world: ModuleWorld, file: u64, segments: [str],
+                           admit: u64 -> bool) -> ModuleTarget fails { BindingStop } {
     let head = ""
     for segment in segments {
         if !head.is_empty() { head.push(".") }
@@ -205,19 +199,16 @@ priv fn python_module_call(index: PythonIndex, files: [ModuleFile], file: u64, s
     let end = head.len()
     let split = segments.len()
     while split > 0 {
-        let rows = module_named(files[file], head[0..end])
-        if rows.len() > 1 { return .Some(.Unresolved) }
+        let bound = head[0..end].clone()
+        let rows = module_named(world, file, bound)
+        if rows.len() > 1 { return .Missing }
         if rows.len() == 1 {
-            let row = files[file].imports[rows[0]]
-            let module = python_module(index, files[file], row.specifier)
-            let start = python_row_target(index, files, move module, row, 0, mut steps, admit)
-            let target = python_walk(index, files, move start, segments[split..segments.len()], mut steps, admit)
-            return python_call_outcome(move target)
+            let start = python_row_target(index, world, file, rows[0], 0, mut steps, admit)?
+            return python_walk(index, world, move start, segments[split..segments.len()], mut steps, admit)?
         }
         split -= 1
         if split > 0 { end -= segments[split].len() + 1 }
     }
-    if segments.len() != 1 { return .None }
-    let .Some(target) = python_glob_member(index, files, file, segments[0], 0, mut steps, admit) else { return .None }
-    python_call_outcome(move target)
+    if segments.len() != 1 { return .Missing }
+    python_glob_member(index, world, file, segments[0], 0, mut steps, admit)?
 }

@@ -1,101 +1,106 @@
-//! Index sealed module answers by the originating file and row.
-//! File and row ordinals address the same buffer Blood fills.
+//! Module answers that Blood resolves over the stored files, kept by file and
+//! row until the relations are built.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::slice;
 use std::sync::Arc;
 
 use tracedecay_domain::SymbolOccurrenceId;
 
-use super::binding_facts::{
-    BindingFact, BindingRequest, Charge, checkpoint_at, is_module_import_language,
-    pack_typescript_facts, push_fact, split_parent,
-};
-use super::module_facts::{needs_import_answers, pack_module_facts};
+use super::binding_facts::Charge;
 use super::resolution_view::{ResolutionMemoryChangeV1, reserve_resolution_vec};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error, checkpoint};
-use crate::chunks::{IndexedFileV1, is_typescript_family};
+use crate::chunks::IndexedFileV1;
+use crate::stored::stored_handles;
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub(super) struct BindingAnswer {
-    status: u64,
-    pub(super) target: u64,
-    pub(super) file: u64,
-    symbol: u64,
-}
-
-impl BindingAnswer {
-    pub(super) fn occurrence(
-        &self,
-        files: &[Arc<IndexedFileV1>],
-    ) -> Result<Option<SymbolOccurrenceId>, Error> {
-        // The complete table is validated against this immutable file set before publication.
-        if !matches!(self.status, 1 | 5) {
-            return Ok(None);
-        }
-        Ok(Some(
-            files[self.file as usize].symbols[self.symbol as usize]
-                .occurrence
-                .clone(),
-        ))
-    }
-
-    pub(super) fn is_receiver(&self) -> bool {
-        self.status >= 5
-    }
-}
+type Check = unsafe extern "C" fn(usize, u64) -> u32;
+type Publish = unsafe extern "C" fn(usize, *const u64, usize, *const BindingAnswer, usize) -> u32;
 
 unsafe extern "C" {
-    fn td_ts_bindings(
-        manifest_words: *const u8,
-        manifest_words_len: usize,
-        manifests: *const BindingFact,
-        manifests_len: usize,
-        words: *const u8,
-        words_len: usize,
-        facts: *const BindingFact,
-        facts_len: usize,
-        answers: *mut BindingAnswer,
-        answers_len: usize,
+    fn td_resolve_modules(
+        files: *const u64,
+        files_len: usize,
+        group: u32,
         context: usize,
-        check: unsafe extern "C" fn(usize, u64) -> u32,
-    ) -> u32;
-    fn td_module_bindings(
-        words: *const u8,
-        words_len: usize,
-        facts: *const BindingFact,
-        facts_len: usize,
-        answers: *mut BindingAnswer,
-        answers_len: usize,
-        context: usize,
-        check: unsafe extern "C" fn(usize, u64) -> u32,
-    ) -> u32;
+        check: Check,
+        publish: Publish,
+    ) -> bool;
     fn blood_last_trap_code() -> i32;
 }
 
-const EXTERNAL: u64 = u64::MAX;
-const UNRESOLVED: u64 = u64::MAX - 1;
-const UNWRITTEN: BindingAnswer = BindingAnswer {
-    status: u64::MAX,
-    target: u64::MAX,
-    file: u64::MAX,
-    symbol: u64::MAX,
-};
+/// `u32::MAX` stands for an absent module or symbol.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BindingAnswer {
+    module: u32,
+    file: u32,
+    symbol: u32,
+    settled: u32,
+}
+
+impl BindingAnswer {
+    /// The project file that an import names.
+    pub(super) fn module<'a>(
+        &self,
+        files: &'a [Arc<IndexedFileV1>],
+    ) -> Option<&'a Arc<IndexedFileV1>> {
+        files.get(self.module as usize)
+    }
+
+    pub(super) fn occurrence(&self, files: &[Arc<IndexedFileV1>]) -> Option<SymbolOccurrenceId> {
+        let file = files.get(self.file as usize)?;
+        Some(file.symbols[self.symbol as usize].occurrence.clone())
+    }
+
+    /// Whether no other lookup may bind the row.
+    pub(super) fn is_settled(&self) -> bool {
+        self.settled != 0
+    }
+}
+
+/// The rows that one table answers. Blood knows the groups by these numbers.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Group {
+    TypeScriptReferences = 0,
+    TypeScriptImports = 1,
+    ModuleReferences = 2,
+    PythonImports = 3,
+    GoImports = 4,
+}
+
+/// The rows of file `f` are `rows[first[f]..first[f + 1]]`.
+#[derive(Default)]
+pub(super) struct BindingIndex {
+    first: Vec<u64>,
+    rows: Vec<BindingAnswer>,
+}
 
 struct ResolutionContext<'a> {
     charge: &'a mut Charge<'a>,
     control: &'a dyn CodeIndexExecutionControlV1,
     peak_bytes: usize,
+    table: BindingIndex,
     failure: Option<Error>,
 }
 
+impl ResolutionContext<'_> {
+    fn guard(&mut self, work: impl FnOnce(&mut Self) -> Result<(), Error>) -> u32 {
+        if self.failure.is_some() {
+            return 0;
+        }
+        self.failure = match catch_unwind(AssertUnwindSafe(|| work(self))) {
+            Ok(result) => result.err(),
+            Err(_) => Some(Error::Contract("module binding callback panicked".into())),
+        };
+        u32::from(self.failure.is_none())
+    }
+}
+
+/// Zero bytes ask whether to go on. Any other number is what Blood holds now.
 unsafe extern "C" fn check(context: usize, bytes: u64) -> u32 {
     // SAFETY: Blood calls serially with the context borrowed for this resolution.
     let context = unsafe { &mut *(context as *mut ResolutionContext<'_>) };
-    if context.failure.is_some() {
-        return 0;
-    }
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    context.guard(|context| {
         let bytes = bytes as usize;
         if bytes == 0 {
             return checkpoint(context.control);
@@ -105,349 +110,89 @@ unsafe extern "C" fn check(context: usize, bytes: u64) -> u32 {
             context.peak_bytes = bytes;
         }
         Ok(())
-    }));
-    context.failure = match result {
-        Ok(result) => result.err(),
-        Err(_) => Some(Error::Contract("module binding callback panicked".into())),
+    })
+}
+
+unsafe extern "C" fn publish(
+    context: usize,
+    first: *const u64,
+    files: usize,
+    rows: *const BindingAnswer,
+    count: usize,
+) -> u32 {
+    // SAFETY: As for check. Blood lends both complete tables for this call.
+    let (context, first, rows) = unsafe {
+        (
+            &mut *(context as *mut ResolutionContext<'_>),
+            slice::from_raw_parts(first, files),
+            slice::from_raw_parts(rows, count),
+        )
     };
-    u32::from(context.failure.is_none())
-}
-
-/// Run one synchronous Blood export with the callback context it borrows.
-fn call_blood(
-    operation: &str,
-    charge: &mut Charge<'_>,
-    control: &dyn CodeIndexExecutionControlV1,
-    export: impl FnOnce(usize) -> u32,
-) -> Result<(), Error> {
-    const { assert!(size_of::<usize>() == size_of::<u64>()) };
-    let mut context = ResolutionContext {
-        charge,
-        control,
-        peak_bytes: 0,
-        failure: None,
-    };
-    let status = export(std::ptr::from_mut(&mut context) as usize);
-    // SAFETY: This reads the trap of the export that just returned on this thread.
-    let trap = unsafe { blood_last_trap_code() };
-    if let Some(error) = context.failure {
-        return Err(error);
-    }
-    if status != 1 || trap != 0 {
-        return Err(Error::Contract(format!(
-            "{operation} failed (status {status}, trap {trap})"
-        )));
-    }
-    Ok(())
-}
-
-/// Top-level pairs that Blood reads from a compiler configuration and a
-/// package manifest. Entry points keep this order when Blood probes them.
-const SETTING_KEYS: [&[&str]; 2] = [
-    &["extends", "compilerOptions"],
-    &[
-        "name", "exports", "main", "module", "types", "typings", "source", "browser", "scripts",
-    ],
-];
-
-/// One path row per manifest, then the source text of each pair it declares.
-/// The extractor records a top-level pair as the signature of a const.
-fn pack_manifests(
-    files: &[Arc<IndexedFileV1>],
-    words: &mut Vec<u8>,
-    facts: &mut Vec<BindingFact>,
-    charge: &mut Charge<'_>,
-    control: &dyn CodeIndexExecutionControlV1,
-) -> Result<(), Error> {
-    let mut push = |tag, fields: [&str; 4], package| {
-        push_fact(words, facts, tag, fields, [package, 0, 0], charge, control)
-    };
-    for (index, file) in files.iter().enumerate() {
-        checkpoint_at(index, control)?;
-        if file.language.as_str() != "json" {
-            continue;
-        }
-        let path = file.logical_path.as_str();
-        let package = match split_parent(path).1 {
-            "package.json" => 1,
-            "jsconfig.json" => 0,
-            name if name.starts_with("tsconfig") && name.ends_with(".json") => 0,
-            _ => continue,
-        };
-        push(0, [path, "", "", ""], package)?;
-        for key in SETTING_KEYS[package as usize] {
-            let pair = file
-                .symbols
-                .iter()
-                .find(|symbol| symbol.kind == "const" && symbol.simple_name == *key)
-                .and_then(|symbol| symbol.signature.as_deref());
-            if let Some(pair) = pair {
-                push(1, [key, pair, "", ""], 0)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Group {
-    TypeScript,
-    Modules,
-}
-
-struct FileAnswers {
-    file: usize,
-    start: usize,
-    references: usize,
-    end: usize,
-}
-
-pub(super) struct BindingIndex {
-    offsets: Vec<FileAnswers>,
-    answers: Vec<BindingAnswer>,
+    context.guard(|context| {
+        reserve_resolution_vec(&mut context.table.first, files, context.charge)?;
+        reserve_resolution_vec(&mut context.table.rows, count, context.charge)?;
+        context.table.first.extend_from_slice(first);
+        context.table.rows.extend_from_slice(rows);
+        Ok(())
+    })
 }
 
 impl BindingIndex {
-    pub(super) fn references(
+    pub(super) fn resolve(
         files: &[Arc<IndexedFileV1>],
         group: Group,
         charge: &mut Charge<'_>,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, Error> {
-        Self::resolve(files, group, BindingRequest::References, charge, control)
-    }
-    pub(super) fn imports(
-        files: &[Arc<IndexedFileV1>],
-        group: Group,
-        control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<Self, Error> {
-        Self::resolve(
-            files,
-            group,
-            BindingRequest::Imports,
-            &mut |_| Ok(()),
+        let handles = stored_handles(files);
+        let mut context = ResolutionContext {
+            charge,
             control,
-        )
-    }
-
-    fn resolve(
-        files: &[Arc<IndexedFileV1>],
-        group: Group,
-        request: BindingRequest,
-        charge: &mut Charge<'_>,
-        control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<Self, Error> {
-        let mut offsets = Vec::new();
-        let mut count = 0_usize;
-        for (index, file) in files.iter().enumerate() {
-            checkpoint_at(index, control)?;
-            let language = file.language.as_str();
-            let included = match group {
-                Group::TypeScript => is_typescript_family(language),
-                Group::Modules if request == BindingRequest::Imports => language == "python",
-                Group::Modules => is_module_import_language(language),
-            };
-            if !included {
-                continue;
-            }
-            // Interface matching consumes Go imports even in files without calls.
-            let imports = if needs_import_answers(file, request == BindingRequest::Imports) {
-                file.imports.len()
-            } else {
-                0
-            };
-            let length = if request == BindingRequest::References {
-                file.unresolved_references.len()
-            } else {
-                0
-            };
-            if imports == 0 && length == 0 {
-                continue;
-            }
-            let overflow = || Error::Contract("module answer count overflowed".into());
-            let references = count.checked_add(imports).ok_or_else(overflow)?;
-            let end = references.checked_add(length).ok_or_else(overflow)?;
-            reserve_resolution_vec(&mut offsets, 1, charge)?;
-            offsets.push(FileAnswers {
-                file: index,
-                start: count,
-                references,
-                end,
-            });
-            count = end;
-        }
-        let mut answers = Vec::new();
-        if count == 0 {
-            return Ok(Self { offsets, answers });
-        }
-        reserve_resolution_vec(&mut answers, count, charge)?;
-        answers.resize(count, UNWRITTEN);
-        let mut temporary = 0;
-        let result = {
-            let mut charge_temp = |change: ResolutionMemoryChangeV1| {
-                change.apply_with(&mut temporary, |_| charge(change))
-            };
-            match group {
-                Group::TypeScript => {
-                    resolve_typescript(files, request, &mut answers, &mut charge_temp, control)
-                }
-                Group::Modules => (|| {
-                    let mut words = Vec::new();
-                    let mut facts = Vec::new();
-                    pack_module_facts(
-                        files,
-                        request == BindingRequest::Imports,
-                        &mut words,
-                        &mut facts,
-                        &mut charge_temp,
-                        control,
-                    )?;
-                    call_blood("module binding", &mut charge_temp, control, |context| {
-                        // SAFETY: Blood borrows the repr(C) tables synchronously
-                        // and writes only to the disjoint answer slice.
-                        unsafe {
-                            td_module_bindings(
-                                words.as_ptr(),
-                                words.len(),
-                                facts.as_ptr(),
-                                facts.len(),
-                                answers.as_mut_ptr(),
-                                answers.len(),
-                                context,
-                                check,
-                            )
-                        }
-                    })
-                })(),
-            }
+            peak_bytes: 0,
+            table: Self::default(),
+            failure: None,
         };
-        let released = if temporary == 0 {
-            Ok(())
-        } else {
-            charge(ResolutionMemoryChangeV1::Release(temporary))
-        };
-        result?;
-        released?;
-        let index = Self { offsets, answers };
-        index.validate(files, group, control)?;
-        Ok(index)
-    }
-
-    fn validate(
-        &self,
-        files: &[Arc<IndexedFileV1>],
-        group: Group,
-        control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<(), Error> {
-        for rows in &self.offsets {
-            let file = rows.file;
-            let compatible = |id: u64| {
-                files.get(id as usize).filter(|candidate| match group {
-                    Group::TypeScript => is_typescript_family(candidate.language.as_str()),
-                    Group::Modules => candidate.language.as_str() == files[file].language.as_str(),
-                })
-            };
-            for (ordinal, answer) in self.answers[rows.start..rows.end].iter().enumerate() {
-                let index = rows.start + ordinal;
-                checkpoint_at(index, control)?;
-                let valid_target = if group == Group::Modules {
-                    if index < rows.references {
-                        matches!(answer.status, 1 | 3)
-                            && (answer.target == UNRESOLVED || compatible(answer.target).is_some())
-                            && (files[file].language.as_str() != "go" || answer.status == 3)
-                    } else {
-                        answer.status <= 1 && answer.target == UNRESOLVED
-                    }
-                } else if index < rows.references {
-                    match answer.target {
-                        EXTERNAL => matches!(answer.status, 2 | 3),
-                        UNRESOLVED => answer.status == 3,
-                        target => matches!(answer.status, 1 | 3) && compatible(target).is_some(),
-                    }
-                } else {
-                    answer.status <= 8 && answer.target == UNRESOLVED
-                };
-                let valid_symbol = if matches!(answer.status, 1 | 5) {
-                    match compatible(answer.file) {
-                        Some(file) => (answer.symbol as usize) < file.symbols.len(),
-                        None => false,
-                    }
-                } else {
-                    answer.file == u64::MAX && answer.symbol == u64::MAX
-                };
-                if !valid_target || !valid_symbol {
-                    return Err(Error::Contract(format!(
-                        "invalid {group:?} answer {answer:?} at slot {index} for file {file}"
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn import(&self, file: usize, ordinal: usize) -> Result<BindingAnswer, Error> {
-        self.answer(file, ordinal, |rows| rows.start..rows.references)
-    }
-    pub(super) fn reference(&self, file: usize, ordinal: usize) -> Result<BindingAnswer, Error> {
-        self.answer(file, ordinal, |rows| rows.references..rows.end)
-    }
-    fn answer(
-        &self,
-        file: usize,
-        ordinal: usize,
-        range: impl FnOnce(&FileAnswers) -> std::ops::Range<usize>,
-    ) -> Result<BindingAnswer, Error> {
-        self.offsets
-            .binary_search_by_key(&file, |rows| rows.file)
-            .ok()
-            .and_then(|i| self.answers[range(&self.offsets[i])].get(ordinal))
-            .copied()
-            .ok_or_else(|| {
-                Error::Contract(format!("missing module answer {ordinal} for file {file}"))
-            })
-    }
-}
-
-fn resolve_typescript(
-    files: &[Arc<IndexedFileV1>],
-    request: BindingRequest,
-    answers: &mut [BindingAnswer],
-    charge: &mut Charge<'_>,
-    control: &dyn CodeIndexExecutionControlV1,
-) -> Result<(), Error> {
-    let mut words = Vec::new();
-    let mut facts = Vec::new();
-    // Manifests matter only when some row names a module.
-    let mut manifest_words = Vec::new();
-    let mut manifests = Vec::new();
-    if pack_typescript_facts(files, request, &mut words, &mut facts, charge, control)? {
-        pack_manifests(files, &mut manifest_words, &mut manifests, charge, control)?;
-    }
-    call_blood("TypeScript binding", charge, control, |context| {
-        // SAFETY: Blood borrows the repr(C) tables synchronously and writes
-        // only to the disjoint answer slice.
-        unsafe {
-            td_ts_bindings(
-                manifest_words.as_ptr(),
-                manifest_words.len(),
-                manifests.as_ptr(),
-                manifests.len(),
-                words.as_ptr(),
-                words.len(),
-                facts.as_ptr(),
-                facts.len(),
-                answers.as_mut_ptr(),
-                answers.len(),
-                context,
+        let address = std::ptr::from_mut(&mut context) as usize;
+        // SAFETY: Blood borrows the handles and the context for this call only,
+        // and the trap is the one of the export that just returned.
+        let (resolved, trap) = unsafe {
+            let resolved = td_resolve_modules(
+                handles.as_ptr(),
+                handles.len(),
+                group as u32,
+                address,
                 check,
-            )
+                publish,
+            );
+            (resolved, blood_last_trap_code())
+        };
+        let released = match context.peak_bytes {
+            0 => Ok(()),
+            bytes => (context.charge)(ResolutionMemoryChangeV1::Release(bytes)),
+        };
+        if let Some(error) = context.failure {
+            return Err(error);
         }
-    })
+        if !resolved || trap != 0 {
+            return Err(Error::Contract(format!(
+                "{group:?} binding failed (trap {trap})"
+            )));
+        }
+        released?;
+        Ok(context.table)
+    }
+
+    pub(super) fn row(&self, file: usize, ordinal: usize) -> Result<BindingAnswer, Error> {
+        let rows = self.first[file] as usize..self.first[file + 1] as usize;
+        self.rows[rows].get(ordinal).copied().ok_or_else(|| {
+            Error::Contract(format!("missing module answer {ordinal} for file {file}"))
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, ResolutionContext, ResolutionMemoryChangeV1, check};
+    use super::{BindingIndex, Error, ResolutionContext, ResolutionMemoryChangeV1, check};
     use crate::production::UninterruptibleCodeIndexControlV1;
 
     #[test]
@@ -465,6 +210,7 @@ mod tests {
             charge: &mut charge,
             control: &UninterruptibleCodeIndexControlV1,
             peak_bytes: 0,
+            table: BindingIndex::default(),
             failure: None,
         };
         let address = std::ptr::from_mut(&mut context) as usize;

@@ -2,113 +2,112 @@ namespace engine
 
 priv struct JavaIndex { packages: Map<str, Vec<u64>> }
 
-priv fn java_index(files: [ModuleFile], admit: u64 -> bool) -> Option<JavaIndex> {
+priv fn java_index(world: ModuleWorld, admit: u64 -> bool) -> Option<JavaIndex> {
     let index = JavaIndex { packages: Map.new() }
-    for file in 0..files.len() {
+    for file in 0..world.files.len() {
         if file % 64 == 0 && !admit(0) { return .None }
-        if files[file].language != 3 { continue }
-        for symbol in files[file].symbols {
-            if symbol.kind == "package" { module_push(mut index.packages, symbol.name, file) }
+        if world.scopes[file].language != MODULE_JAVA { continue }
+        if world.scopes[file].package.is_none() {
+            index.packages.push_entry("", file)
+            continue
         }
-        if files[file].package.is_none() { module_push(mut index.packages, "", file) }
+        Shared.with(world.files[file], { source =>
+            for symbol in source.symbols {
+                if stored_is(source, .Some(symbol.kind), "package") {
+                    index.packages.push_entry(stored_word(source, symbol.name), file)
+                }
+            }
+        })
     }
     .Some(move index)
 }
 
-priv fn java_class(index: JavaIndex, files: [ModuleFile], package: str, simple: str) -> ModuleTarget {
-    let .Some(candidates) = index.packages.get_view_str(package) else { return .External }
+priv fn java_class(index: JavaIndex, world: ModuleWorld, package: str, simple: str) -> Option<FileRow> {
+    let .Some(candidates) = index.packages.get_view_str(package) else { return .None }
     for file in candidates {
-        if module_member(files, file, files[file].path, simple, std.u64.MAX) is .Some(target) &&
-           target is .Symbol(owner, symbol) {
-            return .Symbol(owner, symbol)
-        }
-    }
-    .Unresolved
-}
-
-priv fn java_named_import(source: ModuleFile, space: u64, name: str) -> Option<u64> {
-    for i in 0..source.imports.len() {
-        let row = source.imports[i]
-        if row.space == space && !row.glob && row.local is .Some(local) && local == name {
-            return .Some(i)
-        }
+        if module_member(world, file, world.scopes[file].path, simple, .None) is .Some(.Symbol(class)) { return .Some(class) }
     }
     .None
 }
 
-priv fn java_simple_class(index: JavaIndex, files: [ModuleFile], file: u64, simple: str) -> Option<ModuleTarget> {
-    if java_named_import(files[file], 1, simple) is .Some(row) {
-        return .Some(java_class(index, files, files[file].imports[row].specifier, simple))
-    }
-    let own = if files[file].package is .Some(symbol) {
-        java_class(index, files, files[file].symbols[symbol].name, simple)
-    } else { java_class(index, files, "", simple) }
-    if own is .Symbol(_, _) { return .Some(move own) }
-
-    let found: Option<ModuleTarget> = .None
-    for row in files[file].imports {
-        if row.space != 1 || !row.glob { continue }
-        let candidate = java_class(index, files, row.specifier, simple)
-        if candidate is .Symbol(_, _) {
-            if found.is_some() { return .None }
-            found = .Some(move candidate)
+// The specifier of the first import of `name`, a class for space 1 and a
+// static member for space 0.
+priv fn java_named_import(world: ModuleWorld, file: u64, space: u32, name: str) -> Option<str> {
+    Shared.with(world.files[file], { source =>
+        for row in source.imports {
+            if row.space == space && !row.glob && stored_is(source, row.local, name) {
+                return .Some(stored_word(source, row.specifier))
+            }
         }
+        .None
+    })
+}
+
+priv fn java_glob_imports(world: ModuleWorld, file: u64, space: u32) -> Vec<str> {
+    Shared.with(world.files[file], { source =>
+        let found = Vec.new<str>()
+        for row in world.scopes[file].globs {
+            let binding = source.imports[row.to_u64()]
+            if binding.space == space { found.push(stored_word(source, binding.specifier)) }
+        }
+        found
+    })
+}
+
+priv fn java_simple_class(index: JavaIndex, world: ModuleWorld, file: u64, simple: str) -> Option<FileRow> {
+    if java_named_import(world, file, 1, simple) is .Some(package) { return java_class(index, world, package, simple) }
+    let own = java_class(index, world, module_package(world, file) ?? "", simple)
+    if own.is_some() { return own }
+
+    let found: Option<FileRow> = .None
+    for package in java_glob_imports(world, file, 1) {
+        let candidate = java_class(index, world, package, simple)
+        if candidate.is_none() { continue }
+        if found.is_some() { return .None }
+        found = candidate
     }
     found
 }
 
-priv fn java_method(files: [ModuleFile], class: ModuleTarget, method: str, arguments: u64) -> ModuleTarget {
-    if class is .External { return .External }
-    let .Symbol(file, symbol) = class else { return .Unresolved }
-    module_member(files, file, files[file].symbols[symbol].qualified, method, arguments) ?? .Unresolved
+priv fn java_method(world: ModuleWorld, class: Option<FileRow>, method: str, arguments: Option<u32>) -> Option<FileRow> {
+    let .Some(owner) = class else { return .None }
+    module_bound(module_member(world, owner.file.to_u64(), module_qualified(world, owner), method, arguments))
 }
 
-priv fn java_static_member(index: JavaIndex, files: [ModuleFile], qualified: str,
-                           method: str, arguments: u64) -> ModuleTarget {
+priv fn java_static_member(index: JavaIndex, world: ModuleWorld, qualified: str,
+                           method: str, arguments: Option<u32>) -> Option<FileRow> {
     let split = qualified.len()
     while split > 0 && qualified.byte(split - 1) != '.' { split -= 1 }
-    let class = if split == 0 { java_class(index, files, "", qualified) }
-                else { java_class(index, files, qualified[0..split - 1], qualified[split..qualified.len()]) }
-    java_method(files, class, method, arguments)
+    let class = if split == 0 { java_class(index, world, "", qualified) }
+                else { java_class(index, world, qualified[0..split - 1], qualified[split..qualified.len()]) }
+    java_method(world, class, method, arguments)
 }
 
-priv fn java_static_import(index: JavaIndex, files: [ModuleFile], file: u64,
-                           method: str, arguments: u64) -> Option<ModuleTarget> {
-    if java_named_import(files[file], 0, method) is .Some(row) {
-        return .Some(java_static_member(index, files, files[file].imports[row].specifier, method, arguments))
+priv fn java_static_import(index: JavaIndex, world: ModuleWorld, file: u64,
+                           method: str, arguments: Option<u32>) -> Option<FileRow> {
+    if java_named_import(world, file, 0, method) is .Some(member) {
+        return java_static_member(index, world, member, method, arguments)
     }
-    let found: Option<ModuleTarget> = .None
-    let project_glob = false
-    for row in files[file].imports {
-        if row.space != 0 || !row.glob { continue }
-        match java_static_member(index, files, row.specifier, method, arguments) {
-            .External => (),
-            .Symbol(owner, symbol) => {
-                if found.is_some() { return .Some(.Unresolved) }
-                found = .Some(.Symbol(owner, symbol))
-            },
-            _ => project_glob = true,
-        }
+    let found: Option<FileRow> = .None
+    for class in java_glob_imports(world, file, 0) {
+        let candidate = java_static_member(index, world, class, method, arguments)
+        if candidate.is_none() { continue }
+        if found.is_some() { return .None }
+        found = candidate
     }
-    if found.is_none() && project_glob { return .Some(.Unresolved) }
     found
 }
 
-priv fn java_module_call(index: JavaIndex, files: [ModuleFile], file: u64,
-                         segments: [str], arguments: u64) -> Option<ModuleTarget> {
+priv fn java_module_call(index: JavaIndex, world: ModuleWorld, file: u64,
+                         segments: [str], arguments: Option<u32>) -> Option<FileRow> {
     if segments.len() == 0 { return .None }
     let last = segments.len() - 1
-    if last == 0 { return java_static_import(index, files, file, segments[last], arguments) }
-    if last == 1 {
-        let .Some(class) = java_simple_class(index, files, file, segments[0]) else { return .None }
-        return .Some(java_method(files, class, segments[last], arguments))
-    }
+    if last == 0 { return java_static_import(index, world, file, segments[last], arguments) }
+    if last == 1 { return java_method(world, java_simple_class(index, world, file, segments[0]), segments[last], arguments) }
     let package = segments[0].clone()
     for i in 1..(last - 1) {
         package.push(".")
         package.push(segments[i])
     }
-    let class = java_class(index, files, package, segments[last - 1])
-    if !(class is .Symbol(_, _)) { return .None }
-    .Some(java_method(files, class, segments[last], arguments))
+    java_method(world, java_class(index, world, package, segments[last - 1]), segments[last], arguments)
 }

@@ -22,9 +22,6 @@ priv struct TsCompile { source: str, output: str }
 @derive(Copy)
 priv enum TsManifest { Package(u64), Config(u64) }
 
-priv const TS_EXTERNAL: u64 = std.u64.MAX
-priv const TS_UNRESOLVED: u64 = std.u64.MAX - 1
-
 priv fn ts_modules() -> TsModules {
     TsModules { sources: Map.new(), packages: Vec.new(), named: Map.new(), configs: Vec.new(),
                 directories: Map.new(), mappings: Vec.new(),
@@ -67,20 +64,20 @@ priv fn ts_add_mapping(mut modules: TsModules, dir: str, source: str, output: st
     modules.mappings.push(move mapping)
 }
 
-priv fn ts_resolve_path(modules: TsModules, path: str, specifier: str) -> u64 {
-    if specifier.is_empty() { return TS_UNRESOLVED }
+// The project file that `specifier` names in the file at `path`.
+priv fn ts_resolve_path(modules: TsModules, path: str, specifier: str) -> Option<u64> {
+    if specifier.is_empty() { return .None }
     let dir = module_parent(path)
     if specifier == "." || specifier == ".." || specifier.starts_with("./") || specifier.starts_with("../") {
         let published = module_join(dir, specifier)
-        if ts_probe(modules, published) is .Some(index) { return index }
-        return ts_declared_source(modules, published) ?? TS_UNRESOLVED
+        let found = ts_probe(modules, published)
+        return if found.is_some() { found } else { ts_declared_source(modules, published) }
     }
-    let project = false
     let config = ts_nearest(modules, dir)
-    if config is .Some(id) && ts_alias(modules, id, specifier, mut project) is .Some(index) { return index }
-    if ts_workspace(modules, specifier, mut project) is .Some(index) { return index }
-    if config is .Some(id) && ts_base(modules, id, specifier) is .Some(index) { return index }
-    if project { TS_UNRESOLVED } else { TS_EXTERNAL }
+    if config is .Some(id) && ts_alias(modules, id, specifier) is .Some(file) { return .Some(file) }
+    if ts_workspace(modules, specifier) is .Some(file) { return .Some(file) }
+    let .Some(id) = config else { return .None }
+    ts_base(modules, id, specifier)
 }
 
 // Every text that the tables keep is measured here, so the size of a probe is
@@ -127,110 +124,146 @@ priv fn ts_order_mappings(mut modules: TsModules) {
     }
 }
 
-// Imports and module receivers carry their specifier in the third word.
-priv fn ts_names_module(row: BindingFact) -> bool { row.tag == 2 || row.tag == 6 }
-
-// A header row holds a manifest path and tells packages from configurations.
-// Each following row holds the name and source of one pair.
-priv fn ts_module_tables(manifest_words: [u8], manifests: [BindingFact], words: [u8], facts: [BindingFact],
-                         admit: u64 -> bool) -> Option<TsModules> {
-    let modules = ts_modules()
-    let at = 0u64
-    for i in 0..facts.len() {
-        if i % 64 == 0 && !(admit(0) && admit(modules.bytes)) { return .None }
-        if facts[i].tag == 0 {
-            let .Some(path) = file_word(words, mut at, facts[i].a) else { return .None }
-            ts_add_source(mut modules, move path, facts[i].x)
-        }
-        at = facts[i].d
+priv fn ts_language(language: str) -> bool {
+    match language {
+        "typescript" | "tsx" | "javascript" | "astro" | "svelte" => true,
+        _ => false,
     }
-    at = 0
-    let dir = ""
-    let manifest: Option<TsManifest> = .None
-    for row in manifests {
-        if !admit(0) { return .None }
-        let .Some(name) = file_word(manifest_words, mut at, row.a) else { return .None }
-        if row.tag == 0 {
-            dir = module_parent(name)
-            ts_measure(mut modules, dir)
-            manifest = .Some(ts_add_manifest(mut modules, dir, row.x != 0))
-        } else {
-            let .Some(open) = manifest else { return .None }
-            if row.b < at || row.b > manifest_words.len() { return .None }
-            if !ts_manifest_pair(mut modules, open, dir, name, manifest_words[at..row.b], admit) { return .None }
+}
+
+// Whether a JSON file at `path` is a package, a compiler configuration or
+// neither.
+priv fn ts_manifest_kind(path: str) -> Option<bool> {
+    let name = std.path.file_name(path) catch { std.NotFound { .. } => return .None }
+    if name == "package.json" { return .Some(true) }
+    if name == "jsconfig.json" || (name.starts_with("tsconfig") && name.ends_with(".json")) { return .Some(false) }
+    .None
+}
+
+// The extractor records a top-level pair as a const. Its signature is the
+// source text.
+priv fn ts_add_file(mut modules: TsModules, file: StoredFile, id: u64, admit: u64 -> bool) -> bool {
+    let language = stored_word(file, file.language)
+    let path = stored_word(file, file.path)
+    if ts_language(language) {
+        ts_add_source(mut modules, move path, id)
+        return true
+    }
+    if language != "json" { return true }
+    let .Some(package) = ts_manifest_kind(path) else { return true }
+    let dir = module_parent(path)
+    ts_measure(mut modules, dir)
+    let manifest = ts_add_manifest(mut modules, dir, package)
+    for key in if package { TS_PACKAGE_PAIRS[..] } else { TS_CONFIG_PAIRS[..] } {
+        for symbol in file.symbols {
+            if !stored_is(file, .Some(symbol.kind), "const") || !stored_is(file, .Some(symbol.name), key) { continue }
+            if symbol.signature is .Some(pair) &&
+               !ts_manifest_pair(mut modules, manifest, dir, key, fact_bytes(file.text, pair), admit) { return false }
+            break
         }
-        at = row.d
+    }
+    true
+}
+
+// A query or a fragment does not take part in resolution.
+priv fn ts_specifier(file: StoredFile, key: FactText) -> str {
+    let text = fact_bytes(file.text, key)
+    let end = 0u64
+    while end < text.len() && text[end] != '?' && text[end] != '#' { end += 1 }
+    stored_word(file, FactText { at: key.at, len: end })
+}
+
+priv fn ts_requires(row: StoredType) -> bool { row.kind == IT_TS_MODULE }
+
+priv fn ts_names_module(file: StoredFile, imports: bool) -> bool {
+    if !ts_language(stored_word(file, file.language)) { return false }
+    if !file.imports.is_empty() { return true }
+    if imports { return false }
+    for row in file.types { if ts_requires(row) { return true } }
+    false
+}
+
+// The most that the queries of one file hold: its resolved specifiers and the
+// widest probe.
+priv fn ts_query_bytes(modules: TsModules, file: StoredFile) -> u64 {
+    let entry = std.mem.size_of<str>() + std.mem.size_of<Option<u64>>() + 64
+    let memo = 0u64
+    let widest = 0u64
+    for row in file.imports {
+        memo = add_charge(memo, entry + row.specifier.len)
+        widest = std.num.max(widest, row.specifier.len)
+    }
+    for row in file.types {
+        if !ts_requires(row) { continue }
+        memo = add_charge(memo, entry + row.name.len)
+        widest = std.num.max(widest, row.name.len)
+    }
+    // Only one probe is live. Its join can split every other byte into
+    // a separate path component, with doubled capacity during growth.
+    let probe = add_charge(binding_bytes(modules.stars + 1, file.path.len + widest), binding_bytes(3, modules.longest))
+    add_charge(memo, binding_bytes(probe, std.mem.size_of<str>() + 4))
+}
+
+// A file often names a module more than once, so it remembers the specifiers
+// it resolved.
+priv fn ts_module_targets(modules: TsModules, file: StoredFile, imports: bool) -> TsScope {
+    let scope = ts_scope()
+    let path = stored_word(file, file.path)
+    let resolved = Map.new<str, Option<u64>>()
+    scope.targets.reserve(file.imports.len())
+    for row in file.imports {
+        scope.targets.push(ts_resolve_once(modules, mut resolved, path, ts_specifier(file, row.specifier)))
+    }
+    if imports { return scope }
+    for i in 0..file.types.len() {
+        if !ts_requires(file.types[i]) { continue }
+        let specifier = ts_specifier(file, file.types[i].name)
+        scope.required.insert(i.to_u32(), ts_resolve_once(modules, mut resolved, path, move specifier))
+    }
+    scope
+}
+
+priv fn ts_resolve_once(modules: TsModules, mut resolved: Map<str, Option<u64>>, path: str,
+                        move specifier: str) -> Option<u64> {
+    if resolved.lookup_str(specifier) is .Some(target) { return target }
+    let target = ts_resolve_path(modules, path, specifier)
+    resolved.insert(move specifier, target)
+    target
+}
+
+// The caller already holds `base` bytes, which the tables add to their own.
+priv fn ts_module_tables(files: [Shared<StoredFile>], base: u64, admit: u64 -> bool) -> Option<TsModules> {
+    let modules = ts_modules()
+    modules.bytes = add_charge(modules.bytes, base)
+    for i in 0..files.len() {
+        if i % 64 == 0 && !(admit(0) && admit(modules.bytes)) { return .None }
+        if !Shared.with(files[i], { file => ts_add_file(mut modules, file, i, admit) }) { return .None }
     }
     ts_order_mappings(mut modules)
     .Some(move modules)
 }
 
-// The most that the queries of `facts` can hold beside the tables.
-priv fn ts_query_bytes(modules: TsModules, words: [u8], facts: [BindingFact], queries: u64, admit: u64 -> bool) -> u64 {
-    let entry = std.mem.size_of<str>() + std.mem.size_of<Option<u64>>() + 64
-    let query = 0u64
-    let path = 0u64
-    let memo = 0u64
-    let widest = 0u64
-    let count = 0u64
-    let word = 0u64
-    for i in 0..facts.len() {
-        if i % 64 == 0 && !admit(0) { return 0 }
-        let row = facts[i]
-        if row.a < word || row.b < row.a || row.c < row.b || row.d < row.c || row.d > words.len() { return 0 }
-        if row.tag == 0 {
-            path = row.a - word
-            memo = 0
-        }
-        if ts_names_module(row) {
-            let length = row.c - row.b
-            query = std.num.max(query, path + length)
-            memo = add_charge(memo, entry + length)
-            widest = std.num.max(widest, memo)
-            count += 1
-        }
-        word = row.d
+// One scope per file, empty where no module is named. The module tables are
+// gone when this returns.
+priv fn ts_module_scopes(files: [Shared<StoredFile>], imports: bool, base: u64,
+                         admit: u64 -> bool) -> Option<Vec<TsScope>> {
+    let held = add_charge(base, binding_bytes(files.len(), std.mem.size_of<TsScope>()))
+    if !admit(held) { return .None }
+    let named = Vec.with_capacity<bool>(files.len())
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        named.push(Shared.with(files[i], { file => ts_names_module(file, imports) }))
     }
-    if count != queries || word != words.len() { return 0 }
-    // Only one probe is live. Its join can split every other byte into
-    // a separate path component, with doubled capacity during growth.
-    let probe = add_charge(binding_bytes(modules.stars + 1, query), binding_bytes(3, modules.longest))
-    let probe_bytes = binding_bytes(probe, std.mem.size_of<str>() + 4)
-    // Only the current file's specifiers are remembered.
-    add_charge(add_charge(modules.bytes, binding_bytes(queries, 8)), add_charge(widest, probe_bytes))
-}
-
-// Answers follow the module rows in fact order. A file often names a module
-// more than once, so each file remembers the specifiers it resolved.
-priv fn ts_module_batch(manifest_words: [u8], manifests: [BindingFact], words: [u8], facts: [BindingFact],
-                        mut answers: [u64], admit: u64 -> bool) -> u32 {
-    let .Some(modules) = ts_module_tables(manifest_words, manifests, words, facts, admit) else { return 0 }
-    let bytes = ts_query_bytes(modules, words, facts, answers.len(), admit)
-    if bytes == 0 || bytes == std.u64.MAX || !admit(bytes) { return 0 }
-    let path = ""
-    let resolved = Map.new<str, u64>()
-    let query = 0u64
-    for i in 0..facts.len() {
-        if i % 64 == 0 && !admit(0) { return 0 }
-        let row = facts[i]
-        if row.tag == 0 {
-            let start = if i == 0 { 0 } else { facts[i - 1].d }
-            let .Some(name) = file_word(words, mut start, row.a) else { return 0 }
-            path = move name
-            resolved = Map.new<str, u64>()
-        }
-        if !ts_names_module(row) { continue }
-        let start = row.b
-        let .Some(specifier) = file_word(words, mut start, row.c) else { return 0 }
-        let end = 0u64
-        while end < specifier.len() && specifier.byte(end) != '?' && specifier.byte(end) != '#' { end += 1 }
-        if end < specifier.len() { specifier = specifier[0..end].clone() }
-        if resolved.lookup_str(specifier) is .Some(target) { answers[query] = target }
-        else {
-            answers[query] = ts_resolve_path(modules, path, specifier)
-            resolved.insert(move specifier, answers[query])
-        }
-        query += 1
+    let scopes = Vec.filled(files.len(), ts_scope())
+    if !named.contains(true) { return .Some(move scopes) }
+    let .Some(modules) = ts_module_tables(files, held, admit) else { return .None }
+    held = modules.bytes
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        if !named[i] { continue }
+        held = add_charge(held, Shared.with(files[i], { file => ts_target_bytes(file) }))
+        if !admit(add_charge(held, Shared.with(files[i], { file => ts_query_bytes(modules, file) }))) { return .None }
+        scopes[i] = Shared.with(files[i], { file => ts_module_targets(modules, file, imports) })
     }
-    1
+    .Some(move scopes)
 }

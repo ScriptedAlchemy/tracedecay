@@ -1,72 +1,138 @@
 namespace engine
 
-priv fn ts_export_glob(target: u64) -> TsImport {
-    TsImport { local: .None, imported: .None, target, forwarded: true, glob: true, space: 0 }
+priv fn exported(world: TsWorld, file: u64, name: str) -> Option<str> {
+    let found = ts_export_value(world, .Some(file), name, RELATION_CALLS, { _ => true }) catch {
+        BindingStop.Interrupted => return .Some("interrupted"),
+    }
+    let .Some(row) = found else { return .None }
+    .Some("${row.file}.${row.row}")
 }
 
-priv fn ts_export_constant(mut scope: TsScope, name: str, occurrence: str) {
-    ts_declare(mut scope, TsSymbol { occurrence: occurrence.clone(), name: name.clone(),
-                                    qualified: "lib.ts::$name", kind: "constant", compatible: 2,
-                                    constant: true, asynchronous: false })
+priv fn export_scopes(files: [Shared<StoredFile>]) -> Vec<TsScope> {
+    let scopes = Vec.new<TsScope>()
+    for i in 0..files.len() {
+        let scope = ts_scope()
+        Shared.with(files[i], { file => ts_fill_scope(mut scope, file) })
+        scopes.push(move scope)
+    }
+    scopes
 }
 
 test "TypeScript follows sixteen forwarding steps and keeps the first visit across branches" {
-    let world = Vec.filled(18, ts_scope())
-    for file in 0..17 { world[file].imports.push(ts_export_glob(file + 1)) }
-    ts_export_constant(mut world[17], "run", "leaf")
-    assert ts_resolve_export(world, 1, "run", REFERENCE_CALL, { _ => true }) is .Bound(17, 0)
-    assert ts_resolve_export(world, 0, "run", REFERENCE_CALL, { _ => true }) is .Missing
-    world[0].imports.push(ts_export_glob(16))
-    assert ts_resolve_export(world, 0, "run", REFERENCE_CALL, { _ => true }) is .Missing
-    world[0].imports.push(ts_export_glob(17))
-    assert ts_resolve_export(world, 0, "run", REFERENCE_CALL, { _ => true }) is .Bound(17, 0)
+    let files = Vec.new<StoredFile>()
+    for i in 0..18 { files.push(fixture_file("m$i.ts", "typescript")) }
+    let _ = fixture_symbol(mut files[17], "run", "const")
+    let shared = fixture_share(move files)
+    let scopes = export_scopes(shared.view_linear())
+    for i in 0..17 { scopes[i].globs.push(i + 1) }
+    let found = Vec.new<Option<str>>()
+    found.push(exported(TsWorld { files: shared.view_linear(), scopes }, 1, "run"))
+    found.push(exported(TsWorld { files: shared.view_linear(), scopes }, 0, "run"))
+    for extra in [16u64, 17] {
+        scopes[0].globs.push(extra)
+        found.push(exported(TsWorld { files: shared.view_linear(), scopes }, 0, "run"))
+    }
+    fixture_release(move shared)
+    assert found[0] == .Some("17.0")
+    assert found[1] == .None
+    assert found[2] == .None
+    assert found[3] == .Some("17.0")
 }
 
 test "TypeScript globs exclude default and bind only one distinct occurrence" {
-    let world = Vec.filled(2, ts_scope())
-    world[0].imports.push(ts_export_glob(1))
-    ts_export_constant(mut world[1], "default", "primary")
-    ts_export_constant(mut world[1], "run", "one")
-    ts_export_constant(mut world[1], "run", "one")
-    assert ts_resolve_export(world, 1, "default", REFERENCE_CALL, { _ => true }) is .Bound(1, 0)
-    assert ts_resolve_export(world, 0, "default", REFERENCE_CALL, { _ => true }) is .Missing
-    assert ts_resolve_export(world, 0, "run", REFERENCE_CALL, { _ => true }) is .Bound(1, 1)
-    ts_export_constant(mut world[1], "run", "two")
-    assert ts_resolve_export(world, 0, "run", REFERENCE_CALL, { _ => true }) is .Missing
+    let first = fixture_file("m0.ts", "typescript")
+    let second = fixture_file("m1.ts", "typescript")
+    for name in ["default", "run", "run", "two", "two"] { let _ = fixture_symbol(mut second, name, "const") }
+    second.symbols[2].occurrence = second.symbols[1].occurrence
+    let files = fixture_share([move first, move second])
+    let scopes = export_scopes(files.view_linear())
+    scopes[0].globs.push(1)
+    let world = TsWorld { files: files.view_linear(), scopes }
+    let own = exported(world, 1, "default")
+    let hidden = exported(world, 0, "default")
+    let same = exported(world, 0, "run")
+    let distinct = exported(world, 0, "two")
+    fixture_release(move files)
+    assert own == .Some("1.0")
+    assert hidden == .None
+    assert same == .Some("1.1")
+    assert distinct == .None
 }
 
-test "TypeScript namespace paths prefer project modules and stop at a shadowing value" {
-    let world = Vec.filled(3, ts_scope())
-    let binding = TsImport { local: .Some("api"), imported: .Some("*"), target: 0,
-                             forwarded: false, glob: false, space: 0 }
-    world[0].imports.push(ts_export_glob(TS_EXTERNAL))
-    world[0].imports.push(ts_export_glob(1))
-    ts_export_constant(mut world[2], "run", "leaf")
-    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .External
-    world[1].imports.push(TsImport { local: .Some("tools"), imported: .Some("*"), target: 2,
-                                     forwarded: true, glob: false, space: 0 })
-    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .Bound(2, 0)
-    ts_export_constant(mut world[0], "tools", "object")
-    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .ValueMember
-    world[0].imports.push(TsImport { local: .Some("tools"), imported: .Some("missing"),
-                                     target: TS_UNRESOLVED, forwarded: true, glob: false, space: 0 })
-    assert ts_resolve_import(world, binding, .Some("tools.run"), REFERENCE_CALL, { _ => true }) is .Missing
+// File 0 calls `api.tools.run` through a namespace import of file 1. That file
+// exports `tools` by the clauses of `middle`, and perhaps a constant `tools`.
+priv fn namespace_call(middle: [(str, Option<u64>)], constant: bool) -> Option<FileRow> {
+    let caller = fixture_file("m0.ts", "typescript")
+    fixture_import(mut caller, "api", "*", "./m1")
+    let barrel = fixture_file("m1.ts", "typescript")
+    for clause in middle {
+        fixture_import(mut barrel, "tools", clause.0, "./m2")
+        barrel.imports[barrel.imports.len() - 1].public = true
+    }
+    if constant { let _ = fixture_symbol(mut barrel, "tools", "const") }
+    let leaf = fixture_file("m2.ts", "typescript")
+    let _ = fixture_symbol(mut leaf, "run", "const")
+    let files = fixture_share([move caller, move barrel, move leaf])
+    let scopes = Vec.new<TsScope>()
+    for i in 0..3 {
+        let scope = ts_scope()
+        if i == 0 { scope.targets.push(.Some(1)) }
+        if i == 1 { for clause in middle { scope.targets.push(clause.1) } }
+        Shared.with(files.view_linear()[i], { file => ts_fill_scope(mut scope, file) })
+        scopes.push(move scope)
+    }
+    let world = TsWorld { files: files.view_linear(), scopes }
+    let found = ts_resolve_import(world, 0, 0, ".tools.run", RELATION_CALLS, { _ => true }) catch {
+        BindingStop.Interrupted => .None,
+    }
+    fixture_release(move files)
+    found
+}
+
+test "TypeScript namespace paths follow a project module and stop at a value or a missing one" {
+    assert namespace_call([("*", .Some(2))], false) is .Some(bound) && bound.file == 2 && bound.row == 0
+    assert namespace_call([("*", .Some(2))], true).is_some()
+    assert namespace_call([], true).is_none()
+    assert namespace_call([], false).is_none()
+    assert namespace_call([("missing", .None)], true).is_none()
 }
 
 test "TypeScript propagates cancellation through a wide namespace export to the receiver" {
-    let world = Vec.filled(3, ts_scope())
-    world[0].imports.push(TsImport { local: .Some("api"), imported: .Some("*"), target: 1,
-                                     forwarded: false, glob: false, space: 0 })
-    for _ in 0..64 { world[1].imports.push(ts_export_glob(TS_EXTERNAL)) }
-    world[1].imports.push(TsImport { local: .Some("tools"), imported: .Some("*"), target: 2,
-                                     forwarded: true, glob: false, space: 0 })
-    world[2].path = "lib.ts"
-    ts_declare(mut world[2], TsSymbol { occurrence: "owner", name: "Tool", qualified: "lib.ts::Tool",
-                                        kind: "class", compatible: 1, constant: false, asynchronous: false })
-    ts_declare(mut world[2], TsSymbol { occurrence: "method", name: "run", qualified: "lib.ts::Tool::run",
-                                        kind: "method", compatible: 1, constant: false, asynchronous: false })
-    world[2].methods.insert("method")
-    let receiver = TsReceiver { kind: 3, name: "api.tools.Tool", target: TS_UNRESOLVED }
-    assert ts_resolve_receiver(world, 0, receiver, "instance.run", { _ => true }) is .Bound(2, 1)
-    assert ts_resolve_receiver(world, 0, receiver, "instance.run", { _ => false }) is .Interrupted
+    let caller = fixture_file("app.ts", "typescript")
+    fixture_import(mut caller, "api", "*", "./barrel")
+    let from = fixture_symbol(mut caller, "main", "function")
+    let name = fact_text(mut caller.text, "api.tools.Tool")
+    caller.types.push(StoredType { symbol: from, kind: IT_TS_NAMED, flag: true, name, imported: name, start: 5, end: 9 })
+    let barrel = fixture_file("barrel.ts", "typescript")
+    fixture_import(mut barrel, "tools", "*", "./lib")
+    barrel.imports[0].public = true
+    let library = fixture_file("lib.ts", "typescript")
+    let _ = fixture_symbol(mut library, "Tool", "class")
+    let method = fixture_symbol(mut library, "Tool::run", "method")
+    library.types.push(StoredType { symbol: method, kind: IT_TS_INSTANCE, flag: false, name: FactText { at: 0, len: 0 },
+                                    imported: FactText { at: 0, len: 0 }, start: 0, end: 0 })
+    let files = fixture_share([move caller, move barrel, move library])
+    let scopes = Vec.new<TsScope>()
+    for i in 0..3 {
+        let scope = ts_scope()
+        if i < 2 { scope.targets.push(.Some(i + 1)) }
+        Shared.with(files.view_linear()[i], { file => ts_fill_scope(mut scope, file) })
+        scopes.push(move scope)
+    }
+    let world = TsWorld { files: files.view_linear(), scopes }
+    let bound = ts_resolve_receiver(world, 0, 0, "instance.run", { _ => true }) catch { BindingStop.Interrupted => .None }
+    // Without its clause the barrel is searched through 64 globs.
+    scopes[1].exports = Vec.new<u32>()
+    for _ in 0..64 { scopes[1].globs.push(1) }
+    let stopped = false
+    let wide = TsWorld { files: files.view_linear(), scopes }
+    let _ = ts_resolve_receiver(wide, 0, 0, "instance.run", { _ => false }) catch {
+        BindingStop.Interrupted => {
+            stopped = true
+            .None
+        },
+    }
+    fixture_release(move files)
+    assert bound is .Some(method) && method.file == 2 && method.row == 1
+    assert stopped
 }
