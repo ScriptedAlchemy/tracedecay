@@ -283,7 +283,7 @@ priv fn publish_facts(mut f: FileFacts, canonical_edges: bool, callback: u64, co
 
 // Each callee in a chain contains all the earlier links. Scan only the
 // trailing member and its separator once the 1024-byte spelling limit is hit.
-priv fn fact_call(mut text: Vec<u8>, name: [u8], properties: u64) -> FactText needs { ItemHost } {
+priv fn fact_call(mut text: Vec<u8>, name: [u8]) -> FactText {
     if name.len() <= 1024 { return fact_text(mut text, name) }
     let start = name.len()
     while start > 0 {
@@ -296,7 +296,7 @@ priv fn fact_call(mut text: Vec<u8>, name: [u8], properties: u64) -> FactText ne
             let ch = std.text.from_utf8_slice(name[at..start]) catch {
                 std.Malformed { .. } => return fact_text(mut text, "…"),
             }
-            if ItemHost.properties(properties, std.text.decode_char(ch, 0).c) & 2 == 0 { break }
+            if !std.text.is_alphanumeric(std.text.decode_char(ch, 0).c) { break }
         }
         start = at
         if name.len() - start > 512 { return fact_text(mut text, "…") }
