@@ -31,3 +31,9 @@ test "parser settlement covers every combination of scanner and admission signal
     let space = verify.spec<ParseSignals, u64, u64>(ParseSignals {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 32
 }
+
+test "only a controlled parse with a usable quantum outlives its first deadline" {
+    assert admits_parse(true, false, false) && admits_parse(true, true, true)
+    assert !admits_parse(true, false, true)
+    assert !admits_parse(false, true, false) && !admits_parse(false, false, false)
+}

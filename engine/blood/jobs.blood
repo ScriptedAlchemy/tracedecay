@@ -1,12 +1,58 @@
 namespace engine
 
-// The host supplies elapsed whole milliseconds from its monotonic clock.
-// MAX reports a failed extraction or abort probe and must forbid publication.
+// Hosts exchange only the byte at the cell's address, the low byte of `state`
+// on every supported little-endian target. `started` is written before the
+// address is shared and never changes, so workers may read it without a claim.
+@repr(C) @derive(Copy)
+priv struct JobControl {
+    priv state: u64
+    priv started: u64
+}
+
+priv fn new_job_control() -> u64 needs { std.Unsafe, CancellationMemory } {
+    let address = CancellationMemory.zeroed(1, std.mem.size_of<JobControl>())
+    if address != 0 {
+        std.ffi.MutPtr.from_raw<JobControl>(address).write(JobControl {
+            state: CONTROL_RUNNING.to_u64(),
+            started: std.perf.now_ns(),
+        })
+    }
+    address
+}
+
+priv fn elapsed_ms(started: u64, now: u64) -> u64 {
+    std.u64.saturating_sub(now, started) / 1000000
+}
+
+// Reads the second word alone. The first belongs to the atomic callbacks.
+priv fn job_elapsed(address: u64) -> u64 needs { std.Unsafe } {
+    let started = std.ffi.Ptr.from_raw<u64>(address).read_at(1)
+    elapsed_ms(started, std.perf.now_ns())
+}
+
+// Whole milliseconds since admission.
 priv fn expired(elapsed: u64) -> bool { elapsed >= 30000 }
 
 @export("td_job_expired")
-pub fn deadline_reached(elapsed: u64) -> bool { expired(elapsed) }
+pub fn job_expired(address: u64) -> bool {
+    if address == 0 { return true }
+    provide { std.Unsafe } { expired(job_elapsed(address)) }
+}
 
+priv fn job_checkpoint(address: u64, load: u64) -> u32 needs { ControlAtomics, std.Unsafe } {
+    if address == 0 { return 0 }
+    checkpoint_with({ => ControlAtomics.load(load, address) }, expired(job_elapsed(address)))
+}
+
+@export("td_job_checkpoint")
+pub fn checkpoint_job(address: u64, load: u64) -> u32 {
+    provide { std.Unsafe } {
+        provide { ControlAtomics } { job_checkpoint(address, load) }
+    }
+}
+
+// MAX reports a failed abort listener in the ranking host and must forbid
+// publication. Engine jobs refuse their candidate before settlement instead.
 priv fn complete(claim: u32, elapsed: u64, succeeded: bool) -> u32
 ensures { status => (status == 1) == (claim == 1 && elapsed < 30000 && succeeded) }
 {
@@ -16,19 +62,19 @@ ensures { status => (status == 1) == (claim == 1 && elapsed < 30000 && succeeded
 
 // The compare-exchange linearizes completion before the last clock read.
 // Both engine publication and ranking use this same ordering.
-priv fn finish_control(address: u64, load: u64, cas: u64, clock: u64, control: u64,
-                       succeeded: bool) -> u32 needs { ControlAtomics, std.Unsafe } {
+priv fn finish_control(address: u64, load: u64, cas: u64, succeeded: bool,
+                       elapsed: () -> u64) -> u32 needs { ControlAtomics, std.Unsafe } {
     if address == 0 { return 0 }
     let claim = claim_with({ => ControlAtomics.load(load, address) },
         { expected, desired => ControlAtomics.cas(cas, address, expected, desired) })
-    complete(claim, ControlAtomics.elapsed(clock, control), succeeded)
+    complete(claim, elapsed(), succeeded)
 }
 
 @export("td_finish_ranking")
 pub fn finish_ranking(address: u64, load: u64, cas: u64, clock: u64, control: u64) -> u32 {
     provide { std.Unsafe } {
         provide { ControlAtomics } {
-            finish_control(address, load, cas, clock, control, true)
+            finish_control(address, load, cas, true, { => ControlAtomics.elapsed(clock, control) })
         }
     }
 }
@@ -40,4 +86,27 @@ test "publication samples the deadline after claim and refuses faulty probes" {
     assert complete(2, 30000, false) == 2
     assert complete(1, std.u64.MAX, true) == 0
     assert complete(0, 0, true) == 0
+}
+
+test "elapsed time counts whole milliseconds and never runs backwards" {
+    assert elapsed_ms(5, 5) == 0 && elapsed_ms(5, 1000004) == 0
+    assert elapsed_ms(5, 1000005) == 1 && elapsed_ms(9, 5) == 0
+    assert !expired(elapsed_ms(7, 7 + 29999999999))
+    assert expired(elapsed_ms(7, 7 + 30000000000))
+}
+
+test "a new job control is running and carries its own start" {
+    provide { std.Unsafe, CancellationMemory } {
+        let before = std.perf.now_ns()
+        let address = new_job_control()
+        assert address != 0
+        let control = std.ffi.Ptr.from_raw<JobControl>(address).read()
+        assert control.state == CONTROL_RUNNING.to_u64()
+        assert control.started >= before && control.started <= std.perf.now_ns()
+        assert !expired(job_elapsed(address))
+        let late = std.u64.saturating_sub(control.started, 30000000000)
+        std.ffi.MutPtr.from_raw<JobControl>(address).write(JobControl { state: control.state, started: late })
+        assert job_elapsed(address) >= elapsed_ms(late, control.started)
+        CancellationMemory.release(address)
+    }
 }

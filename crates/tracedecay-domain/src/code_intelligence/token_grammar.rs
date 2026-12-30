@@ -1,281 +1,168 @@
-//! The one technical token grammar shared by extraction and retrieval.
+//! Typed surface over Blood's technical token grammar.
 //!
-//! Code-index extraction, the lexical projection's document tokenizer, and
-//! the query-side parsers all consume these primitives, so a term the
-//! indexer keeps whole (`foo-bar`, `a::b`, `p/q.rs`) can never be split
-//! differently by the query that searches for it, and exact admission can
-//! never accept a term shape the extractor would not mint.
-//! `ExactTechnicalTermV1` minting validates against the same per-kind
-//! recognizers (see `search::validate_self_authenticating_technical_term`).
+//! `engine/blood/technical_tokens.blood` owns the grammar. Extraction scans
+//! with it and `ExactTechnicalTermV1` minting validates against it, so exact
+//! admission can never accept a term shape the extractor would not mint.
 
 use super::search::ExactTechnicalTermKindV1;
+use crate::research::DomainError;
+use crate::text::{NativeScanErrorV1, settle_scan};
 
-/// Characters that extend one maximal technical token: identifiers plus the
-/// path, qualifier, key, and flag separators the extractor keeps whole.
-pub fn is_technical_token_char(character: char) -> bool {
-    character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | ':' | '.' | '/')
+unsafe extern "C" {
+    fn td_technical_tokens(text: *const u8, text_len: usize, context: usize, emit: usize) -> u32;
+    fn td_technical_kind(text: *const u8, text_len: usize) -> u32;
+    fn blood_last_trap_code() -> i32;
 }
 
-/// Maximal technical tokens of `text` with their starting byte offsets.
-pub fn technical_tokens(text: &str) -> impl Iterator<Item = (usize, &str)> + '_ {
-    let mut chars = text.char_indices().peekable();
-    std::iter::from_fn(move || {
-        while chars
-            .peek()
-            .is_some_and(|(_, character)| !is_technical_token_char(*character))
-        {
-            chars.next();
+const SCAN: &str = "technical token scan";
+
+/// The technical evidence in one text.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TechnicalTokensV1<'a> {
+    /// Whole terms with their starting byte offsets, in source order.
+    pub terms: Vec<(ExactTechnicalTermKindV1, usize, &'a str)>,
+    /// Distinct lowercase subtokens in order of first appearance.
+    pub subtokens: Vec<String>,
+}
+
+struct Sink<'a> {
+    text: &'a str,
+    found: TechnicalTokensV1<'a>,
+    invalid: Option<&'static str>,
+}
+
+impl Sink<'_> {
+    fn accept(&mut self, kind: u32, start: u64, end: u64) -> Result<(), &'static str> {
+        let start = usize::try_from(start).map_err(|_| "start offset")?;
+        let end = usize::try_from(end).map_err(|_| "end offset")?;
+        let token = self
+            .text
+            .get(start..end)
+            .filter(|token| !token.is_empty())
+            .ok_or("span")?;
+        if kind == 0 {
+            self.found.subtokens.push(token.to_ascii_lowercase());
+        } else {
+            let kind = term_kind(kind).ok_or("term kind")?;
+            self.found.terms.push((kind, start, token));
         }
-        let (start, _) = *chars.peek()?;
-        let mut end = start;
-        while let Some((index, character)) = chars.peek().copied() {
-            if !is_technical_token_char(character) {
-                break;
-            }
-            end = index + character.len_utf8();
-            chars.next();
-        }
-        Some((start, &text[start..end]))
-    })
+        Ok(())
+    }
 }
 
-/// Split one token into lowercase language-profiled subtokens: path,
-/// qualifier, and key separators first, then snake/camel/digit boundaries.
-pub fn split_subtokens(token: &str) -> Vec<String> {
-    let mut subtokens = Vec::new();
-    for segment in token.split([':', '.', '/', '-']) {
-        let mut current = String::new();
-        let mut prev: Option<char> = None;
-        for c in segment.chars() {
-            let boundary = match (prev, c) {
-                (Some('_'), _) => false,
-                (_, '_') => true,
-                (Some(p), c) if p.is_lowercase() && c.is_uppercase() => true,
-                (Some(p), c) if p.is_ascii_digit() != c.is_ascii_digit() => true,
-                _ => false,
-            };
-            if boundary && !current.is_empty() {
-                subtokens.push(current.to_lowercase());
-                current.clear();
-            }
-            if c != '_' {
-                current.push(c);
-            }
-            prev = Some(c);
-        }
-        if !current.is_empty() {
-            subtokens.push(current.to_lowercase());
+/// Blood numbers kinds by their position in `ORDER`. Zero, which is
+/// `WholeSymbol` there, means the token is only subtoken evidence.
+fn term_kind(code: u32) -> Option<ExactTechnicalTermKindV1> {
+    let index = usize::try_from(code).ok().filter(|index| *index != 0)?;
+    ExactTechnicalTermKindV1::ORDER.get(index).copied()
+}
+
+unsafe extern "C" fn emit(context: usize, kind: u32, start: u64, end: u64) -> u32 {
+    // SAFETY: Blood serializes callbacks over the sink borrowed by technical_tokens.
+    let sink = unsafe { &mut *(context as *mut Sink<'_>) };
+    match sink.accept(kind, start, end) {
+        Ok(()) => 1,
+        Err(detail) => {
+            sink.invalid = Some(detail);
+            0
         }
     }
-    subtokens
 }
 
-/// Classify one maximal token as a whole exact technical term kind, or
-/// `None` when the token is only subtoken evidence.
-pub fn classify_technical_token(token: &str) -> Option<ExactTechnicalTermKindV1> {
-    if is_cli_flag_token(token) {
-        return Some(ExactTechnicalTermKindV1::CliFlag);
+/// Scan `text` for whole technical terms and subtokens.
+pub fn technical_tokens(text: &str) -> Result<TechnicalTokensV1<'_>, NativeScanErrorV1> {
+    let mut sink = Sink {
+        text,
+        found: TechnicalTokensV1::default(),
+        invalid: None,
+    };
+    let context = &mut sink as *mut Sink<'_> as usize;
+    let emit = emit as *const () as usize;
+    // SAFETY: `text` and `sink` remain live until Blood returns. Blood retains
+    // neither pointer nor callback after the call.
+    let (status, trap) = unsafe {
+        let status = td_technical_tokens(text.as_ptr(), text.len(), context, emit);
+        (status, blood_last_trap_code())
+    };
+    if let Some(detail) = sink.invalid {
+        return Err(NativeScanErrorV1::Invalid { scan: SCAN, detail });
     }
-    if is_compiler_error_code_token(token) {
-        return Some(ExactTechnicalTermKindV1::CompilerErrorCode);
-    }
-    if is_runtime_error_code_token(token) {
-        return Some(ExactTechnicalTermKindV1::RuntimeErrorCode);
-    }
-    if is_commit_identifier_token(token) {
-        return Some(ExactTechnicalTermKindV1::CommitIdentifier);
-    }
-    if is_tool_name_token(token) {
-        return Some(ExactTechnicalTermKindV1::ToolName);
-    }
-    if is_qualified_name_token(token) {
-        return Some(ExactTechnicalTermKindV1::QualifiedName);
-    }
-    if is_path_token(token) {
-        return Some(ExactTechnicalTermKindV1::Path);
-    }
-    if is_configuration_key_token(token) {
-        return Some(ExactTechnicalTermKindV1::ConfigurationKey);
-    }
-    None
+    settle_scan(SCAN, status, trap)?;
+    Ok(sink.found)
 }
 
-/// ASCII identifier: leading alphabetic or underscore, then alphanumerics
-/// and underscores.
-pub fn is_identifier_token(value: &str) -> bool {
-    let mut chars = value.chars();
-    chars
-        .next()
-        .is_some_and(|character| character.is_ascii_alphabetic() || character == '_')
-        && chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
-}
-
-/// `::`-qualified chain of identifiers.
-pub fn is_qualified_name_token(value: &str) -> bool {
-    value.contains("::") && value.split("::").all(is_identifier_token)
-}
-
-/// Slash-separated non-empty segments of identifier, hyphen, and dot
-/// characters, the segment shape shared by the extraction Path grammar and
-/// query-side logical-path matching (which additionally admits extensionless
-/// files because every chunk's logical path is a posting).
-pub fn is_path_shape(value: &str) -> bool {
-    value.split('/').all(|segment| {
-        !segment.is_empty()
-            && segment.chars().all(|character| {
-                character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
-            })
-    })
-}
-
-/// Extraction Path grammar: slash-separated shape whose filename carries an
-/// extension dot, so bare prose ratios like `docs/readme` stay subtokens.
-pub fn is_path_token(value: &str) -> bool {
-    value.contains('/')
-        && is_path_shape(value)
-        && value
-            .rsplit('/')
-            .next()
-            .is_some_and(|filename| filename.contains('.'))
-}
-
-/// Long-form CLI flag: `--` prefix, leading alphabetic, lowercase
-/// alphanumerics and hyphens, no trailing hyphen.
-pub fn is_cli_flag_token(value: &str) -> bool {
-    value.strip_prefix("--").is_some_and(|flag| {
-        !flag.is_empty()
-            && !flag.ends_with('-')
-            && flag
-                .chars()
-                .next()
-                .is_some_and(|character| character.is_ascii_alphabetic())
-            && flag.chars().all(|character| {
-                character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
-            })
-    })
-}
-
-/// Compiler diagnostic code: `E`, `TS`, or `CS` followed by exactly four
-/// digits.
-pub fn is_compiler_error_code_token(value: &str) -> bool {
-    ["E", "TS", "CS"].into_iter().any(|prefix| {
-        value.strip_prefix(prefix).is_some_and(|digits| {
-            digits.len() == 4 && digits.chars().all(|character| character.is_ascii_digit())
+/// Accept `text` only if the grammar recognizes it as exactly `kind`.
+/// Contextual kinds are never self-authenticating.
+pub fn validate_technical_token(
+    kind: ExactTechnicalTermKindV1,
+    text: &str,
+) -> Result<(), DomainError> {
+    // SAFETY: Blood reads `text` only during the call.
+    let (code, trap) = unsafe {
+        let code = td_technical_kind(text.as_ptr(), text.len());
+        (code, blood_last_trap_code())
+    };
+    if trap != 0 {
+        return Err(DomainError::NonCanonical {
+            field: "exact technical term grammar",
+        });
+    }
+    if term_kind(code) == Some(kind) {
+        Ok(())
+    } else {
+        Err(DomainError::NonCanonical {
+            field: "exact technical term kind",
         })
-    })
-}
-
-/// Runtime error code: `ERR_` followed by uppercase alphanumerics and
-/// underscores.
-pub fn is_runtime_error_code_token(value: &str) -> bool {
-    value.strip_prefix("ERR_").is_some_and(|suffix| {
-        !suffix.is_empty()
-            && suffix.chars().all(|character| {
-                character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
-            })
-    })
-}
-
-/// Configuration key: three or more non-empty dotted segments of lowercase
-/// alphanumerics and underscores.
-pub fn is_configuration_key_token(value: &str) -> bool {
-    value.split('.').count() >= 3
-        && value.split('.').all(|segment| {
-            !segment.is_empty()
-                && segment.chars().all(|character| {
-                    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
-                })
-        })
-}
-
-/// Known tool names recognized case-insensitively.
-pub fn is_tool_name_token(value: &str) -> bool {
-    matches!(
-        value.to_ascii_lowercase().as_str(),
-        "cargo" | "rustc" | "tracedecay" | "pytest" | "kubectl" | "ast-grep"
-    )
-}
-
-/// Bare git object hash in the mintable abbreviation range (7..=40 hex):
-/// the identifier part of a `commit:`-prefixed extraction term and the
-/// query-side bare form (the exact projection strips the prefix from
-/// posting keys).
-pub fn is_commit_hash(value: &str) -> bool {
-    (7..=40).contains(&value.len()) && value.chars().all(|character| character.is_ascii_hexdigit())
-}
-
-/// Extraction commit-identifier grammar: `commit:` plus a mintable hash.
-pub fn is_commit_identifier_token(value: &str) -> bool {
-    value.strip_prefix("commit:").is_some_and(is_commit_hash)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ExactTechnicalTermKindV1 as Kind;
 
     #[test]
-    fn separator_terms_stay_single_tokens() {
-        let text = "use foo-bar, a::b and p/q.rs (--flag) E0308 TS1234 ERR_X!";
-        let tokens: Vec<&str> = technical_tokens(text).map(|(_, token)| token).collect();
+    fn scan_returns_typed_terms_offsets_and_distinct_subtokens() {
+        let text = "é foo-bar, a::B and p/q.rs (--flag) E0308 ERR_X cargo a.b.c commit:deadbee!";
+        let found = technical_tokens(text).expect("scan");
         assert_eq!(
-            tokens,
+            found.terms,
             [
-                "use", "foo-bar", "a::b", "and", "p/q.rs", "--flag", "E0308", "TS1234", "ERR_X"
+                (Kind::QualifiedName, 12, "a::B"),
+                (Kind::Path, 21, "p/q.rs"),
+                (Kind::CliFlag, 29, "--flag"),
+                (Kind::CompilerErrorCode, 37, "E0308"),
+                (Kind::RuntimeErrorCode, 43, "ERR_X"),
+                (Kind::ToolName, 49, "cargo"),
+                (Kind::ConfigurationKey, 55, "a.b.c"),
+                (Kind::CommitIdentifier, 61, "commit:deadbee"),
             ]
         );
-        for (offset, token) in technical_tokens(text) {
-            assert_eq!(&text[offset..offset + token.len()], token);
+        assert_eq!(
+            found.subtokens,
+            [
+                "foo", "bar", "a", "b", "and", "p", "q", "rs", "flag", "e", "0308", "err", "x",
+                "cargo", "c", "commit", "deadbee"
+            ]
+        );
+        assert_eq!(technical_tokens(""), Ok(TechnicalTokensV1::default()));
+    }
+
+    #[test]
+    fn validation_accepts_only_the_recognized_kind() {
+        assert_eq!(validate_technical_token(Kind::Path, "p/q.rs"), Ok(()));
+        for (kind, text) in [
+            (Kind::QualifiedName, "p/q.rs"),
+            (Kind::Path, "docs/readme"),
+            (Kind::WholeSymbol, "foo"),
+            (Kind::ToolName, ""),
+        ] {
+            assert_eq!(
+                validate_technical_token(kind, text),
+                Err(DomainError::NonCanonical {
+                    field: "exact technical term kind"
+                })
+            );
         }
-    }
-
-    #[test]
-    fn classification_matches_extraction_grammar() {
-        assert_eq!(classify_technical_token("foo-bar"), None);
-        assert_eq!(
-            classify_technical_token("a::b"),
-            Some(ExactTechnicalTermKindV1::QualifiedName)
-        );
-        assert_eq!(
-            classify_technical_token("p/q.rs"),
-            Some(ExactTechnicalTermKindV1::Path)
-        );
-        assert_eq!(
-            classify_technical_token("--flag"),
-            Some(ExactTechnicalTermKindV1::CliFlag)
-        );
-        assert_eq!(
-            classify_technical_token("E0308"),
-            Some(ExactTechnicalTermKindV1::CompilerErrorCode)
-        );
-        assert_eq!(
-            classify_technical_token("TS1234"),
-            Some(ExactTechnicalTermKindV1::CompilerErrorCode)
-        );
-        assert_eq!(
-            classify_technical_token("ERR_X"),
-            Some(ExactTechnicalTermKindV1::RuntimeErrorCode)
-        );
-        // Lookalikes stay subtoken-only evidence.
-        assert_eq!(classify_technical_token("-v"), None);
-        assert_eq!(classify_technical_token("E123"), None);
-        assert_eq!(classify_technical_token("TS12345"), None);
-        assert_eq!(classify_technical_token("err_x"), None);
-        assert_eq!(classify_technical_token("docs/readme"), None);
-        assert_eq!(classify_technical_token("a.b"), None);
-        assert_eq!(classify_technical_token("deadbeef"), None);
-        assert_eq!(
-            classify_technical_token("commit:deadbee"),
-            Some(ExactTechnicalTermKindV1::CommitIdentifier)
-        );
-    }
-
-    #[test]
-    fn subtokens_split_separators_snake_camel_and_digit_boundaries() {
-        assert_eq!(
-            split_subtokens("VectorWatermark::merge_max"),
-            ["vector", "watermark", "merge", "max"]
-        );
-        assert_eq!(split_subtokens("p/q.rs"), ["p", "q", "rs"]);
-        assert_eq!(split_subtokens("foo-bar2"), ["foo", "bar", "2"]);
     }
 }

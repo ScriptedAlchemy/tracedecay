@@ -66,20 +66,6 @@ pub(super) fn pack_module_facts<T: ResolutionFileV1>(
             continue;
         }
         for reference in rows.unresolved_references() {
-            let name = reference.reference_name.as_str();
-            let path = if ruby {
-                name.strip_prefix("::")
-                    .unwrap_or(name)
-                    .split('.')
-                    .flat_map(|part| part.split("::"))
-                    .all(identifier)
-            } else {
-                name.split('.').all(identifier)
-            };
-            let bare_gap = matches!(language, "java" | "ruby") && name.split("::").all(identifier);
-            let flags = u64::from(reference.kind == RelationEdgeKindV1::Calls)
-                | (u64::from(path) << 1)
-                | (u64::from(bare_gap) << 2);
             push(
                 3,
                 [
@@ -88,23 +74,17 @@ pub(super) fn pack_module_facts<T: ResolutionFileV1>(
                     } else {
                         ""
                     },
-                    name,
+                    &reference.reference_name,
                     "",
                     "",
                 ],
                 [
                     reference.argument_count.map_or(u64::MAX, u64::from),
-                    flags,
+                    u64::from(reference.kind == RelationEdgeKindV1::Calls),
                     0,
                 ],
             )?;
         }
     }
     Ok(())
-}
-
-fn identifier(segment: &str) -> bool {
-    let body = segment.strip_suffix(['?', '!']).unwrap_or(segment);
-    body.starts_with(|c: char| c.is_alphabetic() || c == '_')
-        && body.chars().all(|c| c.is_alphanumeric() || c == '_')
 }

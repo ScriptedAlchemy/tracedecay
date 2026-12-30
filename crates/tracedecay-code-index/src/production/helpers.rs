@@ -1,12 +1,12 @@
 use super::resolution_view::ResolutionMemoryChangeV1;
 use super::*;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use tracedecay_domain::{CodeSourceOmissionReasonV1, EdgeAuthorityV1, RelationEdgeKindV1};
+use std::collections::{BTreeMap, BTreeSet};
+use tracedecay_domain::{CodeSourceOmissionReasonV1, EdgeAuthorityV1};
 
 use crate::chunks::is_typescript_family;
 use crate::production::binding_facts::is_module_import_language;
-use crate::production::resolution_view::{ResolutionFileV1, SymbolNames, reserve_resolution_vec};
+use crate::production::resolution_view::{ResolutionFileV1, reserve_resolution_vec};
 
 /// Pin one descriptor registry to the languages this generation can actually
 /// index. The same registry instance shape is used by intake, generation
@@ -252,21 +252,6 @@ pub(super) fn edge_evidence<T: ResolutionFileV1>(
     Ok(RelationTables { edges, abstentions })
 }
 
-pub(super) fn resolution_hash_capacity(entries: usize) -> usize {
-    if entries == 0 {
-        0
-    } else if entries < 4 {
-        3
-    } else {
-        let buckets = entries
-            .saturating_mul(8)
-            .div_ceil(7)
-            .checked_next_power_of_two()
-            .unwrap_or(usize::MAX);
-        buckets.saturating_sub(buckets / 8)
-    }
-}
-
 /// Resolution admits
 /// every retained output before growing or cloning it. The callback receives
 /// cumulative live bytes in addition to the caller's retained files.
@@ -292,21 +277,15 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
     let cross = CrossBindings::resolve(files, false, &mut charge, control)?;
     let index_bytes = retained;
     let mut edges = Vec::new();
-    let mut gaps = Vec::new();
     let mut ambiguous_name_drops = 0_u64;
     for index in 0..files.len() {
         let output_bytes = super::resident_bytes::vec_bytes(
             &edges,
             edges.capacity(),
             super::resident_bytes::edge_heap_bytes,
-        )
-        .saturating_add(super::resident_bytes::vec_bytes(
-            &gaps,
-            gaps.capacity(),
-            super::resident_bytes::unresolved_heap_bytes,
-        ));
+        );
         let mut file_bytes = 0_usize;
-        let (file_edges, file_gaps, drops) = resolve_one_file_cross_file_references(
+        let (file_edges, drops) = resolve_one_file_cross_file_references(
             files,
             &modules,
             &cross,
@@ -342,9 +321,7 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
             })
         };
         reserve_resolution_vec(&mut edges, file_edges.len(), &mut reserve)?;
-        reserve_resolution_vec(&mut gaps, file_gaps.len(), &mut reserve)?;
         edges.extend(file_edges);
-        gaps.extend(file_gaps);
         // A real file's cross-reference decisions and their admitted output
         // are complete.
         observe_file()?;
@@ -357,17 +334,11 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
         }
     }
     if has_go {
-        let mut cumulative = index_bytes
-            .saturating_add(super::resident_bytes::vec_bytes(
-                &edges,
-                edges.capacity(),
-                super::resident_bytes::edge_heap_bytes,
-            ))
-            .saturating_add(super::resident_bytes::vec_bytes(
-                &gaps,
-                gaps.capacity(),
-                super::resident_bytes::unresolved_heap_bytes,
-            ));
+        let mut cumulative = index_bytes.saturating_add(super::resident_bytes::vec_bytes(
+            &edges,
+            edges.capacity(),
+            super::resident_bytes::edge_heap_bytes,
+        ));
         let mut charge = |bytes: ResolutionMemoryChangeV1| {
             bytes.apply_with(&mut cumulative, |cumulative| {
                 retain_output(u64::try_from(cumulative).map_err(|_| {
@@ -379,21 +350,14 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
         };
         let satisfaction =
             super::go_satisfaction::go_satisfaction_charged(files, &modules.modules, &mut charge)?;
-        reserve_resolution_vec(&mut edges, satisfaction.edges.len(), &mut charge)?;
-        reserve_resolution_vec(&mut gaps, satisfaction.gaps.len(), &mut charge)?;
-        edges.extend(satisfaction.edges);
-        gaps.extend(satisfaction.gaps);
+        reserve_resolution_vec(&mut edges, satisfaction.len(), &mut charge)?;
+        edges.extend(satisfaction);
     }
     let sort_bytes = index_bytes
         .saturating_add(super::resident_bytes::vec_bytes(
             &edges,
             edges.capacity(),
             super::resident_bytes::edge_heap_bytes,
-        ))
-        .saturating_add(super::resident_bytes::vec_bytes(
-            &gaps,
-            gaps.capacity(),
-            super::resident_bytes::unresolved_heap_bytes,
         ))
         .saturating_add(
             edges
@@ -409,81 +373,34 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
     drop(modules);
     drop(cross);
     retain_output(
-        u64::try_from(
-            super::resident_bytes::vec_bytes(
-                &edges,
-                edges.capacity(),
-                super::resident_bytes::edge_heap_bytes,
-            )
-            .saturating_add(super::resident_bytes::vec_bytes(
-                &gaps,
-                gaps.capacity(),
-                super::resident_bytes::unresolved_heap_bytes,
-            )),
-        )
+        u64::try_from(super::resident_bytes::vec_bytes(
+            &edges,
+            edges.capacity(),
+            super::resident_bytes::edge_heap_bytes,
+        ))
         .map_err(|_| {
             CodeIndexProductionErrorV1::Contract("resolution output charge exceeds u64".to_owned())
         })?,
     )?;
     Ok(CrossFileResolutionV1 {
         edges,
-        gaps,
         ambiguous_name_drops,
     })
 }
 
-/// The retained references a resolution pass decides: per file index, the
-/// indices of its references to decide, ascending.
-pub(crate) type ReferenceSelectionV1 = [(usize, Vec<usize>)];
-
-/// A resolution: the cross-file edges, and the references the seal cannot
-/// decide, each a disclosed gap: calls with more than one candidate, and, for
-/// a whole-set pass, one row per interface whose implementors it cannot
-/// decide.
+/// The cross-file edges, and how many references had more than one candidate.
 pub(crate) struct CrossFileResolutionV1 {
     pub(crate) edges: Vec<CanonicalRelationEdgeV1>,
-    pub(crate) gaps: Vec<CodeIndexUnresolvedReferenceV1>,
     pub(crate) ambiguous_name_drops: u64,
 }
 
-/// Preserve original file and reference ordinals across sparse selections.
-fn selected_references<'f, T>(
-    files: &'f [T],
-    selection: Option<&ReferenceSelectionV1>,
-) -> Result<Vec<(usize, usize, &'f CodeIndexUnresolvedReferenceV1)>, CodeIndexProductionErrorV1>
-where
-    T: ResolutionFileV1,
-{
-    let mut selected = Vec::new();
-    match selection {
-        None => {
-            for (index, file) in files.iter().enumerate() {
-                selected.extend(
-                    file.binding()?
-                        .unresolved_references()
-                        .iter()
-                        .enumerate()
-                        .map(|(ordinal, reference)| (index, ordinal, reference)),
-                );
-            }
-        }
-        Some(selection) => {
-            for (index, picks) in selection {
-                let references = files[*index].binding()?.unresolved_references();
-                selected.extend(picks.iter().map(|&pick| (*index, pick, &references[pick])));
-            }
-        }
-    }
-    Ok(selected)
-}
-
-pub(crate) struct ResolutionModulesV1 {
+struct ResolutionModulesV1 {
     typescript: BindingIndex,
     modules: BindingIndex,
 }
 
 impl ResolutionModulesV1 {
-    pub(super) fn new_charged<T: ResolutionFileV1>(
+    fn new_charged<T: ResolutionFileV1>(
         files: &[T],
         charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
         control: &dyn CodeIndexExecutionControlV1,
@@ -495,110 +412,20 @@ impl ResolutionModulesV1 {
     }
 }
 
-/// Retained call sites whose import binding names project code the seal
-/// could not bind. TypeScript-family: a relative, aliased, or
-/// workspace-package specifier that reaches no indexed file, or a module that
-/// does not define the imported name (a default import, an `export { x }` of
-/// a name the module neither declares nor imports from project code).
-/// Other languages report their gaps directly with each call decision.
-/// These are the sites `callers` and `file_dependents` must disclose as gaps;
-/// an import of an external dependency is not one of them.
-/// `selection`, when given, limits the sites decided to its references.
-pub(crate) fn unresolved_import_calls<T>(
-    files: &[T],
-    by_simple_name: &SymbolNames<'_>,
-    selection: Option<&ReferenceSelectionV1>,
-) -> Result<Vec<CodeIndexUnresolvedReferenceV1>, CodeIndexProductionErrorV1>
-where
-    T: ResolutionFileV1,
-{
-    let modules = ResolutionModulesV1::new_charged(
-        files,
-        &mut |_| Ok(()),
-        &UninterruptibleCodeIndexControlV1,
-    )?;
-    unresolved_import_calls_with_modules(
-        files,
-        by_simple_name,
-        &modules,
-        selection,
-        &mut |_| Ok(()),
-    )
-}
-
-pub(super) fn unresolved_import_calls_with_modules<T: ResolutionFileV1>(
-    files: &[T],
-    by_simple_name: &SymbolNames<'_>,
-    modules: &ResolutionModulesV1,
-    selection: Option<&ReferenceSelectionV1>,
-    charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<Vec<CodeIndexUnresolvedReferenceV1>, CodeIndexProductionErrorV1> {
-    let selected = selected_references(files, selection)?;
-    let mut unresolved = Vec::new();
-    for &(index, ordinal, reference) in &selected {
-        if is_module_import_language(files[index].language())
-            && modules.modules.reference(index, ordinal)?.missing_import()
-        {
-            reserve_resolution_vec(&mut unresolved, 1, charge)?;
-            charge(ResolutionMemoryChangeV1::Retain(
-                super::resident_bytes::unresolved_heap_bytes(reference),
-            ))?;
-            unresolved.push(reference.clone());
-        }
-    }
-    let mut receiver_gaps = HashSet::new();
-    for (index, ordinal, reference) in selected {
-        if !is_typescript_family(files[index].language())
-            || reference.kind != RelationEdgeKindV1::Calls
-            || reference.reference_name.contains("::")
-        {
-            continue;
-        }
-        let answer = modules.typescript.reference(index, ordinal)?;
-        // A missing import is always a gap. An unproven receiver is disclosed
-        // once per caller and member when the project contains that name.
-        let missing = if answer.possible_receiver_gap()
-            && let Some((_, member)) = reference.reference_name.rsplit_once('.')
-            && by_simple_name.contains(member)
-        {
-            receiver_gaps.insert((&reference.from_occurrence, member))
-        } else {
-            answer.missing_import()
-        };
-        if missing {
-            reserve_resolution_vec(&mut unresolved, 1, charge)?;
-            charge(ResolutionMemoryChangeV1::Retain(
-                super::resident_bytes::unresolved_heap_bytes(reference),
-            ))?;
-            unresolved.push(reference.clone());
-        }
-    }
-    Ok(unresolved)
-}
-
 /// Resolve one file's retained unresolved references against the whole staged
-/// file set: the edges they bind, and the calls left ambiguous.
-///
+/// file set: the edges they bind, and how many had more than one candidate.
 fn resolve_one_file_cross_file_references<T>(
     files: &[T],
     modules: &ResolutionModulesV1,
     cross: &CrossBindings,
     index: usize,
     charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<
-    (
-        Vec<CanonicalRelationEdgeV1>,
-        Vec<CodeIndexUnresolvedReferenceV1>,
-        u64,
-    ),
-    CodeIndexProductionErrorV1,
->
+) -> Result<(Vec<CanonicalRelationEdgeV1>, u64), CodeIndexProductionErrorV1>
 where
     T: ResolutionFileV1,
 {
     let language = files[index].language();
     let mut edges = Vec::new();
-    let mut gaps = Vec::new();
     let mut ambiguous_name_drops = 0u64;
     for (ordinal, reference) in files[index]
         .binding()?
@@ -606,6 +433,9 @@ where
         .iter()
         .enumerate()
     {
+        if reference.ambiguous_local {
+            continue;
+        }
         let mut bind=|target: tracedecay_domain::SymbolOccurrenceId| -> Result<(), CodeIndexProductionErrorV1>{
             reserve_resolution_vec(&mut edges,1,charge)?;
             charge(ResolutionMemoryChangeV1::Retain(super::resident_bytes::edge_endpoint_heap_bytes(&reference.from_occurrence,&target)))?;
@@ -618,52 +448,39 @@ where
             });
             Ok(())
         };
-        let mut ambiguous = reference.ambiguous_local;
-        if !ambiguous {
-            if is_module_import_language(language) {
-                if let Some(id) = modules
-                    .modules
-                    .reference(index, ordinal)?
-                    .occurrence(files)?
+        if is_module_import_language(language) {
+            if let Some(id) = modules
+                .modules
+                .reference(index, ordinal)?
+                .occurrence(files)?
+            {
+                bind(id)?;
+            }
+            continue;
+        }
+        if is_typescript_family(language) {
+            let answer = modules.typescript.reference(index, ordinal)?;
+            if answer.is_receiver() || !reference.reference_name.contains("::") {
+                if (answer.is_receiver() || answer.file as usize != index)
+                    && let Some(id) = answer.occurrence(files)?
                 {
                     bind(id)?;
                 }
                 continue;
             }
-            if is_typescript_family(language) {
-                let answer = modules.typescript.reference(index, ordinal)?;
-                if answer.is_receiver() || !reference.reference_name.contains("::") {
-                    if (answer.is_receiver() || answer.file as usize != index)
-                        && let Some(id) = answer.occurrence(files)?
-                    {
-                        bind(id)?;
-                    }
-                    continue;
-                }
-            }
-            for hit in cross.targets(index, ordinal) {
-                match hit {
-                    Some((target, symbol)) => bind(
-                        files[target].binding()?.symbols()[symbol]
-                            .occurrence
-                            .clone(),
-                    )?,
-                    None => {
-                        ambiguous_name_drops = ambiguous_name_drops.saturating_add(1);
-                        ambiguous = true;
-                    }
-                }
-            }
         }
-        if ambiguous && reference.kind == RelationEdgeKindV1::Calls {
-            reserve_resolution_vec(&mut gaps, 1, charge)?;
-            charge(ResolutionMemoryChangeV1::Retain(
-                super::resident_bytes::unresolved_heap_bytes(reference),
-            ))?;
-            gaps.push(reference.clone());
+        for hit in cross.targets(index, ordinal) {
+            match hit {
+                Some((target, symbol)) => bind(
+                    files[target].binding()?.symbols()[symbol]
+                        .occurrence
+                        .clone(),
+                )?,
+                None => ambiguous_name_drops = ambiguous_name_drops.saturating_add(1),
+            }
         }
     }
-    Ok((edges, gaps, ambiguous_name_drops))
+    Ok((edges, ambiguous_name_drops))
 }
 
 #[cfg(test)]

@@ -3,17 +3,18 @@
 //! Every project-code operation follows edges through this module, so they
 //! agree on which evidence is verified and in what order it is visited.
 //! Blood selects, stores, orders and walks the graph. This side names the
-//! view to open and hydrates the evidence IDs a walk returns.
+//! view to open and hydrates the evidence IDs that Blood asks about.
 
 mod bridge;
 
 use napi::Result;
 use tracedecay_domain::CanonicalRelationEdgeV1;
 
-use crate::selector::GenerationIndex;
+use crate::selector::{GenerationIndex, SelectionHost};
 use crate::{Control, blood, native_error};
 use bridge::{
-    Checkpoint, Cursor, GraphState, GraphView, ImportSource, Query, Route, Visit, WalkInput,
+    Checkpoint, Cursor, GraphState, GraphView, ImportSource, Query, ReachCursor, SelectionWalk,
+    Visit, WalkInput,
 };
 
 // Blood's graph arrays use 64-bit words on every supported native target.
@@ -91,37 +92,31 @@ pub(crate) struct Rows<'g, 'a> {
     ids: &'g mut [usize],
 }
 
+/// What a selection takes from a walk that starts at one symbol.
 #[derive(Clone, Copy)]
 pub(crate) enum Report<'a> {
     Edges,
     Dependencies,
     To(Node),
-    Reached { accounting: bool, total: usize },
-    Tests(&'a [u64]),
+    /// Every attributed test reached and, when asked, the direct callers.
+    Tests {
+        attributed: &'a [u64],
+        direct: bool,
+    },
 }
 
-impl<'a> Report<'a> {
-    // The report code, its one scalar argument and the attribution bitmap.
-    fn encode(self) -> (u32, u64, &'a [u64]) {
-        match self {
-            Self::Edges => (0, 0, &[]),
-            Self::Reached { accounting, total } => (1 + u32::from(accounting), total as u64, &[]),
-            Self::Tests(bits) => (3, 0, bits),
-            Self::To(node) => (4, node.key(), &[]),
-            Self::Dependencies => (6, 0, &[]),
-        }
-    }
+/// Which visits a reach report returns. `total` counts the seeds before any
+/// limit shortened their list.
+#[derive(Clone, Copy)]
+pub(crate) struct Reach {
+    pub accounting: bool,
+    pub total: usize,
 }
 
-/// Slices are valid only inside the synchronous Blood completion callback.
+/// The visits are valid only inside the synchronous completion callback.
 pub(crate) struct Walk<'w> {
     pub truncated: bool,
-    pub count: usize,
-    pub edges: &'w [usize],
-    pub direct: &'w [usize],
     visits: &'w [Visit],
-    routes: &'w [Route],
-    steps: &'w [usize],
 }
 
 impl Walk<'_> {
@@ -129,12 +124,6 @@ impl Walk<'_> {
         self.visits
             .iter()
             .map(|row| (Node::from_key(row.key), row.hops as u32))
-    }
-
-    pub(crate) fn routes(&self) -> impl Iterator<Item = (Node, &[usize])> {
-        self.routes
-            .iter()
-            .map(|path| (Node::from_key(path.key), &self.steps[path.start..path.end]))
     }
 }
 
@@ -336,14 +325,13 @@ impl Rows<'_, '_> {
         row.iter().copied()
     }
 
-    /// Visit nodes breadth first. A predecessor is kept only for the first
-    /// visit, so routes are shortest within the visit budget.
+    /// Visit nodes breadth first and lend the visits to `run`.
     pub(crate) fn with_walk<I, T>(
         &mut self,
         seeds: I,
         depth: u32,
         budget: usize,
-        report: Report<'_>,
+        reach: Reach,
         control: &Control,
         run: impl FnOnce(Walk<'_>) -> Result<T>,
     ) -> Result<T>
@@ -353,21 +341,22 @@ impl Rows<'_, '_> {
     {
         let mut seeds = seeds.into_iter();
         let graph = self.graph;
-        let (report, argument, tests) = report.encode();
         let input = WalkInput {
-            report,
+            report: 1 + u32::from(reach.accounting),
             depth,
             budget,
             seeds: seeds.len(),
-            argument,
+            argument: reach.total as u64,
             incoming: graph.state.incoming,
             dependencies: graph.state.dependencies,
         };
         let mut result = None;
         let mut run = Some(run);
-        let mut cursor = Cursor {
-            graph,
-            checkpoint: Checkpoint::new(control),
+        let mut lent = ReachCursor {
+            cursor: Cursor {
+                graph,
+                checkpoint: Checkpoint::new(control),
+            },
             seeds: &mut seeds,
             complete: &mut |walk| {
                 let consume = run
@@ -384,6 +373,78 @@ impl Rows<'_, '_> {
         let state = blood::checked(unsafe {
             bridge::td_walk(
                 &input,
+                self.base,
+                self.offsets.as_ptr(),
+                self.offsets.len(),
+                self.ids.as_mut_ptr(),
+                self.ids.len(),
+                graph.pairs.as_ptr(),
+                graph.pairs.len(),
+                selected.as_ptr(),
+                selected.len(),
+                imports.as_ptr(),
+                imports.len(),
+                anchors.as_ptr(),
+                anchors.len(),
+                std::ptr::from_mut(&mut lent) as u64,
+                bridge::fill_seeds as *const () as u64,
+                bridge::describe as *const () as u64,
+                bridge::titles as *const () as u64,
+                bridge::check_walk as *const () as u64,
+                bridge::finish as *const () as u64,
+            )
+        })?;
+        if let Some(error) = lent.cursor.checkpoint.error {
+            return Err(error);
+        }
+        result
+            .filter(|_| state == 1)
+            .ok_or_else(|| native_error("Blood graph walk failed"))
+    }
+
+    /// Walk from one symbol and let Blood admit the report into `storage`. A
+    /// predecessor is kept only for the first visit, so routes are shortest
+    /// within the visit budget. Returns Blood's status. The host keeps any
+    /// failure of its own.
+    pub(crate) fn select(
+        &mut self,
+        host: &SelectionHost,
+        seed: usize,
+        budget: usize,
+        report: Report<'_>,
+        control: &Control,
+        storage: &mut [u64],
+    ) -> Result<u32> {
+        let graph = self.graph;
+        // Codes 1 and 2 belong to reach reports.
+        let (report, argument, tests, direct): (_, _, &[u64], _) = match report {
+            Report::Edges => (0, 0, &[], false),
+            Report::Tests { attributed, direct } => (3, 0, attributed, direct),
+            Report::To(node) => (4, node.key(), &[], false),
+            Report::Dependencies => (6, 0, &[], false),
+        };
+        let step = SelectionWalk {
+            seed,
+            argument,
+            budget,
+            report,
+            direct,
+            incoming: graph.state.incoming,
+            dependencies: graph.state.dependencies,
+        };
+        let mut cursor = Cursor {
+            graph,
+            checkpoint: Checkpoint::new(control),
+        };
+        let (_, _, anchors) = graph.index.graph_inputs();
+        let (selected, imports) = (graph.state.selected(), graph.state.imports());
+        // SAFETY: the ID permutation and the result storage are disjoint from
+        // each other and from the immutable evidence. Every callback is serial
+        // and ends with this call.
+        let status = blood::checked(unsafe {
+            bridge::td_selection_report(
+                host,
+                &step,
                 tests.as_ptr(),
                 tests.len(),
                 self.base,
@@ -400,19 +461,17 @@ impl Rows<'_, '_> {
                 anchors.as_ptr(),
                 anchors.len(),
                 std::ptr::from_mut(&mut cursor) as u64,
-                bridge::fill_seeds as *const () as u64,
                 bridge::describe as *const () as u64,
                 bridge::titles as *const () as u64,
                 bridge::check_walk as *const () as u64,
-                bridge::finish as *const () as u64,
+                storage.as_mut_ptr(),
+                storage.len(),
             )
         })?;
-        if let Some(error) = cursor.checkpoint.error {
-            return Err(error);
+        match cursor.checkpoint.error {
+            Some(error) => Err(error),
+            None => Ok(status),
         }
-        result
-            .filter(|_| state == 1)
-            .ok_or_else(|| native_error("Blood graph walk failed"))
     }
 }
 

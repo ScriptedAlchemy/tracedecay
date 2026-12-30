@@ -3,12 +3,14 @@
 
 use std::cmp::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use rayon::prelude::*;
-use tracedecay_domain::{ChangedCodeChunkV1, CodeSearchChunkId, CodeSearchChunkV1, ContentDigest};
+use tracedecay_domain::{
+    ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeSearchChunkId, CodeSearchChunkV1, ContentDigest,
+    DomainError, code_reused_partition_digest,
+};
 
-use super::{ChunkIncrementErrorV1, GenerationChunkManifestV1};
+use super::{ChunkIncrementErrorV1, GenerationChunkManifestV1, noncanonical};
 use crate::chunks::CodeFileChunksV1;
 use crate::production::{
     CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as ProductionError, checkpoint,
@@ -210,7 +212,7 @@ pub(super) fn prepare_manifest(
     order(files, control, |context| unsafe {
         td_plan_chunk_manifest(
             files.len(),
-            rayon::current_num_threads(),
+            crate::parallelism::indexing_workers(),
             context,
             chunk_count as *const () as usize,
             &mut layout,
@@ -275,7 +277,13 @@ pub(super) fn order_chunks(
     let width = layout.width;
     if layout.run_bytes != 0 {
         with_scratch(charge, layout.run_bytes, || {
-            chunks.par_chunks_mut(width).try_for_each(|run| {
+            // Borrow disjoint runs without a second table of pointers. The
+            // lock only covers splitting the slice, never the sort.
+            let runs = Mutex::new(chunks.chunks_mut(width));
+            let error = crate::parallelism::find_first(count.div_ceil(width), |_| {
+                let Some(run) = runs.lock().unwrap_or_else(PoisonError::into_inner).next() else {
+                    return Some(ProductionError::Contract("missing chunk run".into()));
+                };
                 let len = run.len();
                 // SAFETY: parallel runs use disjoint slices until every call returns.
                 order(run, control, |context| unsafe {
@@ -286,7 +294,9 @@ pub(super) fn order_chunks(
                         swap_chunks as *const () as usize,
                     )
                 })
-            })
+                .err()
+            })?;
+            error.map_or(Ok(()), Err)
         })?;
     }
     checkpoint(control)?;
@@ -399,5 +409,172 @@ pub(super) fn partition(
         added_or_changed: rows.added_or_changed,
         deleted: rows.deleted,
         reuse,
+    })
+}
+
+/// The sealed change rows as one ascending table, without building it. Both
+/// partitions are sorted and disjoint, and the merge visits rows in order, so
+/// two shrinking slices are enough.
+struct Affected<'a> {
+    added: &'a [ChangedCodeChunkV1],
+    deleted: &'a [ChangedCodeChunkV1],
+    head: Option<&'a ChangedCodeChunkV1>,
+    taken: usize,
+}
+
+impl<'a> Affected<'a> {
+    /// Row `i`, or `None` past the end or behind the current row.
+    fn at(&mut self, i: usize) -> Option<&'a ChangedCodeChunkV1> {
+        while self.taken <= i {
+            let source = match (self.added.first(), self.deleted.first()) {
+                (Some(added), Some(deleted)) if deleted.chunk_id < added.chunk_id => {
+                    &mut self.deleted
+                }
+                (None, _) => &mut self.deleted,
+                _ => &mut self.added,
+            };
+            let (head, rest) = source.split_first()?;
+            *source = rest;
+            self.head = Some(head);
+            self.taken += 1;
+        }
+        self.head.filter(|_| self.taken == i + 1)
+    }
+}
+
+struct Complement<'a> {
+    affected: Affected<'a>,
+    current: &'a [Chunk],
+    reused: u64,
+    /// Filled only up to the capacity that was charged for it.
+    listed: Vec<(&'a CodeSearchChunkId, &'a ContentDigest)>,
+    refusal: Option<DomainError>,
+}
+
+unsafe extern "C" fn compare_affected(context: usize, i: usize, j: usize) -> u32 {
+    // SAFETY: the synchronous merge exclusively borrows its context.
+    let ctx = unsafe { &mut *(context as *mut OrderContext<'_, &mut Complement<'_>>) };
+    if !ctx.proceed() {
+        return 0;
+    }
+    let (Some(change), Some(chunk)) = (ctx.rows.affected.at(i), ctx.rows.current.get(j)) else {
+        return 0;
+    };
+    let order = order_code(change.chunk_id.cmp(&chunk.id));
+    let same = change.current_digest.as_ref() == Some(&chunk.content_digest);
+    order | (u32::from(order == 3 && same) << 2)
+}
+
+unsafe extern "C" fn check_affected(context: usize, kind: u32, i: usize, j: usize) -> u32 {
+    // SAFETY: same exclusive context as compare_affected, between comparisons.
+    let ctx = unsafe { &mut *(context as *mut OrderContext<'_, &mut Complement<'_>>) };
+    if !ctx.proceed() {
+        return 0;
+    }
+    let rows = &mut *ctx.rows;
+    match kind {
+        1 | 4 => {
+            let Some(change) = rows.affected.at(i) else {
+                return 0;
+            };
+            rows.refusal = match (kind, change.current_digest.is_none()) {
+                (1, true) => None,
+                (1, false) => Some(DomainError::NonCanonical {
+                    field: "added or changed chunk missing from current corpus",
+                }),
+                (_, true) => Some(DomainError::NonCanonical {
+                    field: "deleted chunk still present in current corpus",
+                }),
+                (_, false) => Some(DomainError::DigestMismatch),
+            };
+        }
+        2 => {
+            let Some(chunk) = rows.current.get(j) else {
+                return 0;
+            };
+            rows.reused += 1;
+            // Rows past the claimed count already disprove the seal.
+            if rows.listed.len() < rows.listed.capacity() {
+                rows.listed.push((&chunk.id, &chunk.content_digest));
+            }
+        }
+        3 => {}
+        _ => return 0,
+    }
+    u32::from(rows.refusal.is_none())
+}
+
+/// Whether the chunks that `changes` leaves unaffected in `current` match its
+/// reused count and, when `list` is set, its pair digest. `changes` must
+/// already be validated. Only the listed pairs need scratch, which is charged
+/// before it is allocated and released after it is hashed.
+pub(super) fn proves_reused_complement(
+    changes: &ChangedCodeChunkSetV1,
+    current: &GenerationChunkManifestV1,
+    list: bool,
+    charge: &mut Charge<'_>,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<bool, ProductionError> {
+    let current = current.chunks();
+    // A forged count cannot reserve more than the manifest could fill.
+    let pairs = if list {
+        usize::try_from(changes.reused_count)
+            .unwrap_or(usize::MAX)
+            .min(current.len())
+    } else {
+        0
+    };
+    let bytes = pairs.saturating_mul(size_of::<(&CodeSearchChunkId, &ContentDigest)>());
+    with_scratch(charge, bytes as u64, || {
+        let mut listed = Vec::new();
+        listed.try_reserve_exact(pairs).map_err(|error| {
+            ProductionError::Increment(ChunkIncrementErrorV1::Table(error.to_string()))
+        })?;
+        let mut rows = Complement {
+            affected: Affected {
+                added: &changes.added_or_changed,
+                deleted: &changes.deleted,
+                head: None,
+                taken: 0,
+            },
+            current,
+            reused: 0,
+            listed,
+            refusal: None,
+        };
+        let mut matched = 0;
+        // The affected rows stand in for the prior manifest, so a chunk only
+        // the current manifest holds is one the increment claims to reuse.
+        // SAFETY: the planner borrows the context synchronously, writes one
+        // count, and retains no row pointers after the callbacks return.
+        let planned = order(&mut rows, control, |context| unsafe {
+            td_plan_increment(
+                true,
+                false,
+                changes.added_or_changed.len() + changes.deleted.len(),
+                current.len(),
+                0,
+                context,
+                compare_affected as *const () as usize,
+                check_affected as *const () as usize,
+                &mut matched,
+                1,
+            )
+        });
+        if let Some(refusal) = rows.refusal {
+            return Err(ProductionError::Increment(noncanonical(refusal)));
+        }
+        planned?;
+        if rows.reused != changes.reused_count {
+            return Ok(false);
+        }
+        if !list {
+            return Ok(true);
+        }
+        checkpoint(control)?;
+        let digest = code_reused_partition_digest(&rows.listed)
+            .map_err(|error| ProductionError::Increment(noncanonical(error)))?;
+        checkpoint(control)?;
+        Ok(digest == changes.reused_digest)
     })
 }

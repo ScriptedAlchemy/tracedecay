@@ -29,45 +29,42 @@ priv fn correct_binding(state: u64) -> bool {
         Site { source: 0, kind: 1, start: 5, end: 8 },
         Site { source: 0, kind: 1, start: 4, end: 9 }
     ]
-    let edges = Vec.new<RelationInput>()
-    let missing = 0u64
+    let explained = Set.new<Site>()
     for i in 0..6 {
-        if present(state, i) {
-            edges.push(RelationInput { site: sites[i], target: 1, authority: 1, role: 1 })
-            edges.push(RelationInput { site: sites[i], target: 2, authority: 4, role: 1 })
-        } else { missing += 1 }
+        if !present(state, i) { continue }
+        let slot = if i == 1 || i == 2 { 0u64 } else { 1u64 }
+        let near = RelationInput { site: sites[i], target: 1, authority: 1, role: 1 }
+        let far = RelationInput { site: sites[i], target: 2, authority: 4, role: 1 }
+        if bind_relation(near, 2, mut explained) != (2u64 << 32) + slot { return false }
+        if bind_relation(far, 2, mut explained) != slot { return false }
     }
-    let rows = Vec.filled(edges.len() + 6, 0u64)
-    let classes = Vec.filled(edges.len(), 0u8)
-    let count = bind_sites(2, edges, sites, mut rows, mut classes, { => 1u32 }) catch { BindingError.InvalidShape => return false, BindingError.Interrupted => return false }
-    if count != missing { return false }
-    let at = 0u64
     for i in 0..6 {
         let slot = if i == 1 || i == 2 { 0u64 } else { 1u64 }
-        let reference = rows[edges.len() + i]
-        if present(state, i) {
-            if reference != std.u64.MAX || rows[at] != (2u64 << 32) + slot || rows[at + 1] != slot { return false }
-            if classes[at] != 1 || classes[at + 1] != 0 { return false }
-            at += 2
-        } else if reference != slot { return false }
+        let expected = if present(state, i) { std.u64.MAX } else { slot }
+        if bind_reference(sites[i], 2, explained) != expected { return false }
     }
     true
 }
 
-test "all subsets of six sites preserve identity and canonical order" {
+test "all subsets of six sites preserve identity" {
     let space = verify.spec<Bindings, u64, u64>(Bindings {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 64
 }
 
-test "interruption rejects an incomplete join" {
-    let site = Site { source: 0, kind: 1, start: 4, end: 8 }
-    let rows = [0u64; 1]
-    let classes = Vec.new<u8>()
-    let stopped = bind_sites(1, [], [site], mut rows, mut classes, { => 0u32 }) catch {
-        BindingError.Interrupted => 2u64,
-        BindingError.InvalidShape => 3u64,
+test "relation kinds and authority decide which walks a relation may join" {
+    let kinds = [RELATION_CALLS, RELATION_USES, RELATION_TYPE_OF, RELATION_CONTAINS, RELATION_IMPLEMENTS,
+        RELATION_EXTENDS, RELATION_ANNOTATES, RELATION_RETURNS, RELATION_RECEIVES]
+    let roles = [1u32, 4, 4, 2, 5, 5, 3, 4, 4]
+    let exact = [1u8, 2, 2, 12, 18, 18, 0, 2, 2]
+    let inexact = [0u8, 0, 0, 8, 16, 16, 0, 0, 0]
+    for i in 0..9 {
+        assert relation_role(kinds[i]) == roles[i]
+        for authority in 1..7 {
+            let expected = if authority <= 3 { exact[i] } else { inexact[i] }
+            assert evidence_class(authority.to_u32(), roles[i]) == expected
+        }
     }
-    assert stopped == 2
+    assert relation_role(0) == 0 && relation_role(3) == 0 && relation_role(512) == 0
 }
 
 test "diamond inheritance joins once, stops at cycles and excludes unrelated owners" {

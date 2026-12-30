@@ -20,8 +20,6 @@ priv struct TsCompile { source: str, output: str }
 pub struct TsUnit { index: u64, kind: u64, path: u64, values: u64 }
 @repr(C) @derive(Copy)
 pub struct TsValue { kind: u64, key: u64, value: u64 }
-@repr(C) @derive(Copy)
-pub struct TsQuery { path: u64, specifier: u64 }
 
 priv const TS_EXTERNAL: u64 = std.u64.MAX
 priv const TS_UNRESOLVED: u64 = std.u64.MAX - 1
@@ -108,9 +106,9 @@ priv fn ts_register(mut modules: TsModules, file: TsUnit, text: [u8], mut at: u6
 
 // Charge the tables before building them. A config may repeat its directory
 // and baseUrl in every alias, even when the input encodes them only once.
-priv fn ts_workspace_bytes(text: [u8], files: [TsUnit], values: [TsValue], queries: [TsQuery],
-                           admit: u64 -> bool) -> u64 {
-    let bytes = add_charge(std.mem.size_of<TsModules>(), binding_bytes(queries.len(), 8))
+priv fn ts_workspace_bytes(text: [u8], files: [TsUnit], values: [TsValue], words: [u8],
+                           facts: [BindingFact], queries: u64, admit: u64 -> bool) -> u64 {
+    let bytes = add_charge(std.mem.size_of<TsModules>(), binding_bytes(queries, 8))
     let at = 0u64
     let first = 0u64
     let stars = 0u64
@@ -156,30 +154,51 @@ priv fn ts_workspace_bytes(text: [u8], files: [TsUnit], values: [TsValue], queri
         bytes = add_charge(bytes, binding_bytes(aliases, base))
         first = file.values
     }
-    if first != values.len() { return 0 }
+    if first != values.len() || at != text.len() { return 0 }
     // Settings and nested vectors coexist during registration. Push grows
     // a new vector to at least four slots, even for a single fallback.
     bytes = add_charge(bytes, binding_bytes(at, 4))
     bytes = add_charge(bytes, binding_bytes(values.len(), std.mem.size_of<TsSetting>() + 4 * std.mem.size_of<str>()))
     let query = 0u64
-    for i in 0..queries.len() {
+    let path = 0u64
+    let memo = 0u64
+    let widest = 0u64
+    let count = 0u64
+    let word = 0u64
+    for i in 0..facts.len() {
         if i % 64 == 0 && !admit(0) { return 0 }
-        let row = queries[i]
-        if row.path < at || row.specifier < row.path || row.specifier > text.len() { return 0 }
-        query = std.num.max(query, row.specifier - at)
-        at = row.specifier
+        let row = facts[i]
+        if row.a < word || row.b < row.a || row.c < row.b || row.d < row.c || row.d > words.len() { return 0 }
+        if row.tag == 0 {
+            path = row.a - word
+            memo = 0
+        }
+        if ts_names_module(row) {
+            let length = row.c - row.b
+            query = std.num.max(query, path + length)
+            memo = add_charge(memo, entry + length)
+            widest = std.num.max(widest, memo)
+            count += 1
+        }
+        word = row.d
     }
-    if at != text.len() { return 0 }
+    if count != queries || word != words.len() { return 0 }
+    // Only the current file's specifiers are remembered.
+    bytes = add_charge(bytes, widest)
     // Only one probe is live. Its join can split every other byte into
     // a separate path component, with doubled capacity during growth.
     let probe = add_charge(binding_bytes(stars + 1, query), binding_bytes(3, longest))
     add_charge(bytes, binding_bytes(probe, std.mem.size_of<str>() + 4))
 }
 
-priv fn ts_module_batch(text: [u8], files: [TsUnit], values: [TsValue], queries: [TsQuery],
+// Imports and module receivers carry their specifier in the third word.
+priv fn ts_names_module(row: BindingFact) -> bool { row.tag == 2 || row.tag == 6 }
+
+// Answers follow the module rows in fact order. A file often names a module
+// more than once, so each file remembers the specifiers it resolved.
+priv fn ts_module_batch(text: [u8], files: [TsUnit], values: [TsValue], words: [u8], facts: [BindingFact],
                         mut answers: [u64], admit: u64 -> bool) -> u32 {
-    if queries.len() != answers.len() { return 0 }
-    let bytes = ts_workspace_bytes(text, files, values, queries, admit)
+    let bytes = ts_workspace_bytes(text, files, values, words, facts, answers.len(), admit)
     if bytes == 0 || bytes == std.u64.MAX || !admit(bytes) { return 0 }
     let at = 0u64
     let first = 0u64
@@ -194,14 +213,30 @@ priv fn ts_module_batch(text: [u8], files: [TsUnit], values: [TsValue], queries:
         if a.output.len() != b.output.len() { b.output.len().cmp(a.output.len()) }
         else { a.ordinal.cmp(b.ordinal) }
     }
-    for i in 0..queries.len() {
+    let path = ""
+    let resolved = Map.new<str, u64>()
+    let query = 0u64
+    for i in 0..facts.len() {
         if i % 64 == 0 && !admit(0) { return 0 }
-        let .Some(path) = file_word(text, mut at, queries[i].path) else { return 0 }
-        let .Some(specifier) = file_word(text, mut at, queries[i].specifier) else { return 0 }
+        let row = facts[i]
+        if row.tag == 0 {
+            let start = if i == 0 { 0 } else { facts[i - 1].d }
+            let .Some(name) = file_word(words, mut start, row.a) else { return 0 }
+            path = move name
+            resolved = Map.new<str, u64>()
+        }
+        if !ts_names_module(row) { continue }
+        let start = row.b
+        let .Some(specifier) = file_word(words, mut start, row.c) else { return 0 }
         let end = 0u64
         while end < specifier.len() && specifier.byte(end) != '?' && specifier.byte(end) != '#' { end += 1 }
         if end < specifier.len() { specifier = specifier[0..end].clone() }
-        answers[i] = ts_resolve_path(modules, path, specifier)
+        if resolved.lookup_str(specifier) is .Some(target) { answers[query] = target }
+        else {
+            answers[query] = ts_resolve_path(modules, path, specifier)
+            resolved.insert(move specifier, answers[query])
+        }
+        query += 1
     }
-    if at == text.len() { 1 } else { 0 }
+    1
 }

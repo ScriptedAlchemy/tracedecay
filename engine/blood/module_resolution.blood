@@ -47,6 +47,7 @@ priv struct ModuleFile {
     symbols: Vec<ModuleSymbol>
     imports: Vec<ModuleImport>
     names: Map<str, Vec<u64>>
+    package: Option<u64>
 }
 
 priv struct ModuleSymbol {
@@ -117,9 +118,24 @@ priv struct ModuleIndex {
     ruby: RubyIndex
 }
 
+// Ruby names may end in ? or !. Every segment must otherwise be one Unicode
+// identifier, so subscripts and call chains never reach a module lookup.
+priv fn module_identifier(segment: str) -> bool {
+    let end = segment.len()
+    if end > 0 && (segment.byte(end - 1) == '?' || segment.byte(end - 1) == '!') { end -= 1 }
+    let body = segment[0..end].clone()
+    let first = true
+    for ch in std.text.chars(body) {
+        let accepted = if first { std.text.is_alphabetic(ch) } else { std.text.is_alphanumeric(ch) }
+        if ch != 95 && !accepted { return false }
+        first = false
+    }
+    !first
+}
+
 priv fn module_query(index: ModuleIndex, files: [ModuleFile], file: u64, caller: str, name: str,
                      row: BindingFact, mut loaded: Option<RubyLoaded>, admit: u64 -> bool) -> Option<ModuleTarget> {
-    if row.y & 3 != 3 { return .None }
+    if row.y == 0 { return .None }
     let absolute = files[file].language == 4 && name.starts_with("::")
     let segments = Vec.new<str>()
     if files[file].language == 4 {
@@ -130,6 +146,7 @@ priv fn module_query(index: ModuleIndex, files: [ModuleFile], file: u64, caller:
     } else {
         for word in name.split(".") { segments.push(word.clone()) }
     }
+    for segment in segments { if !module_identifier(segment) { return .None } }
     match files[file].language {
         1 => python_module_call(index.python, files, file, segments, admit),
         2 => go_module_call(index.go, files, file, segments),
@@ -138,17 +155,14 @@ priv fn module_query(index: ModuleIndex, files: [ModuleFile], file: u64, caller:
     }
 }
 
-priv fn module_answer(files: [ModuleFile], target: Option<ModuleTarget>, direct: u64, dependency: bool,
-                      gap: bool) -> Option<BindingAnswer> {
+priv fn module_answer(files: [ModuleFile], target: Option<ModuleTarget>, direct: u64,
+                      dependency: bool) -> Option<BindingAnswer> {
     let answer = BindingAnswer { status: 0, target: TS_UNRESOLVED, file: std.u64.MAX, symbol: std.u64.MAX }
     if dependency {
         answer.status = 3
         if direct != std.u64.MAX { answer.target = files[direct].original }
     }
-    let .Some(result) = target else {
-        if gap { answer.status = 3 }
-        return .Some(answer)
-    }
+    let .Some(result) = target else { return .Some(answer) }
     match result {
         .Symbol(file, ordinal) => {
             if dependency || files[file].symbols[ordinal].callable {
@@ -160,7 +174,6 @@ priv fn module_answer(files: [ModuleFile], target: Option<ModuleTarget>, direct:
         .File(file) => {
             if dependency && direct == std.u64.MAX { answer.target = files[file].original }
         },
-        .Unresolved => answer.status = 3,
         .Interrupted => return .None,
         _ => {},
     }
@@ -200,7 +213,7 @@ priv fn module_shape(words: [u8], facts: [BindingFact], slots: u64, admit: u64 -
                 if row.x & 32 != 0 { expected += 1 }
             },
             3 => {
-                if row.y > 7 || row.b != row.d { return .None }
+                if row.y > 1 || row.b != row.d { return .None }
                 expected += 1
             },
             _ => return .None,
@@ -228,16 +241,15 @@ priv fn module_files(words: [u8], facts: [BindingFact], count: u64, admit: u64 -
             if !files.is_empty() && row.x <= files[files.len() - 1].original { return .None }
             let dir = module_parent(a)
             files.push(ModuleFile { original: row.x, language: row.y, path: move a, dir: move dir,
-                                    symbols: Vec.new(), imports: Vec.new(), names: Map.new() })
+                                    symbols: Vec.new(), imports: Vec.new(), names: Map.new(), package: .None })
             continue
         }
         let file = files.len() - 1
         if row.tag == 1 {
             // Package clauses can share a qualified name with a callable.
-            if d != "package" && d != "go_package" {
-                let id = files[file].symbols.len()
-                module_push(mut files[file].names, c, id)
-            }
+            let id = files[file].symbols.len()
+            if d == "package" || d == "go_package" { files[file].package = .Some(id) }
+            else { module_push(mut files[file].names, c, id) }
             let callable = relation_mask(d) & RELATION_CALLS != 0
             files[file].symbols.push(ModuleSymbol { occurrence: move a, name: move b,
                 qualified: move c, kind: move d, callable, arity: row.y, variadic: row.z != 0 })
@@ -281,7 +293,7 @@ priv fn module_batch(words: [u8], facts: [BindingFact], mut answers: [BindingAns
                     ModuleDependency { direct: go_import_source(index.go, binding.specifier), target: .Opaque }
                 }
                 let .Some(answer) = module_answer(files, .Some(dependency.target.clone()), dependency.direct,
-                                                  true, false) else { return 0 }
+                                                  true) else { return 0 }
                 answers[slot] = answer
                 slot += 1
             }
@@ -291,8 +303,7 @@ priv fn module_batch(words: [u8], facts: [BindingFact], mut answers: [BindingAns
             let .Some(caller) = file_word(words, mut at, row.a) else { return 0 }
             let .Some(name) = file_word(words, mut at, row.b) else { return 0 }
             let target = module_query(index, files, file, caller, name, row, mut loaded, admit)
-            let gap = row.y & 1 != 0 && (name.contains(".") || row.y & 4 != 0)
-            let .Some(answer) = module_answer(files, target, std.u64.MAX, false, gap) else { return 0 }
+            let .Some(answer) = module_answer(files, target, std.u64.MAX, false) else { return 0 }
             answers[slot] = answer
             slot += 1
         }

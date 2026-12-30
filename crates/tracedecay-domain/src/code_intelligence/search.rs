@@ -4,7 +4,8 @@
 //! table or vendor index. Chunks are the replayable source for lexical and
 //! graph projections; a projection never becomes source or symbol authority.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Borrow;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -441,34 +442,7 @@ fn validate_self_authenticating_technical_term(
     let text = std::str::from_utf8(bytes).map_err(|_| DomainError::NonCanonical {
         field: "exact technical term UTF-8",
     })?;
-    let valid = match kind {
-        ExactTechnicalTermKindV1::QualifiedName => token_grammar::is_qualified_name_token(text),
-        ExactTechnicalTermKindV1::Path => token_grammar::is_path_token(text),
-        ExactTechnicalTermKindV1::CompilerErrorCode => {
-            token_grammar::is_compiler_error_code_token(text)
-        }
-        ExactTechnicalTermKindV1::RuntimeErrorCode => {
-            token_grammar::is_runtime_error_code_token(text)
-        }
-        ExactTechnicalTermKindV1::CliFlag => token_grammar::is_cli_flag_token(text),
-        ExactTechnicalTermKindV1::ToolName => token_grammar::is_tool_name_token(text),
-        ExactTechnicalTermKindV1::ConfigurationKey => {
-            token_grammar::is_configuration_key_token(text)
-        }
-        ExactTechnicalTermKindV1::CommitIdentifier => {
-            token_grammar::is_commit_identifier_token(text)
-        }
-        ExactTechnicalTermKindV1::WholeSymbol
-        | ExactTechnicalTermKindV1::CompilerErrorText
-        | ExactTechnicalTermKindV1::RuntimeErrorText => false,
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err(DomainError::NonCanonical {
-            field: "exact technical term kind",
-        })
-    }
+    token_grammar::validate_technical_token(kind, text)
 }
 
 impl<'de> Deserialize<'de> for ExactTechnicalTermV1 {
@@ -688,28 +662,36 @@ struct ChangedCodeChunkSetDigestInput<'a> {
     to_generation: &'a CodeGenerationId,
 }
 
+// Canonical field order lets the corpus-sized row list stream into the digest.
 #[derive(Serialize)]
-struct CodeReusedPartitionDigestInput<'a> {
+#[serde(rename = "$tracedecay::canonical::ordered_object")]
+struct CodeReusedPartitionDigestInput<'a, I, D> {
+    chunks: &'a [(I, D)],
     domain: &'static str,
-    chunks: &'a [(CodeSearchChunkId, ContentDigest)],
 }
 
-/// Digest an ordered reused partition without retaining the rows.
-pub fn code_reused_partition_digest(
-    chunks: &[(CodeSearchChunkId, ContentDigest)],
-) -> Result<ManifestDigest, DomainError> {
+/// Digest an ordered reused partition without retaining the rows. Owned and
+/// borrowed pairs have the same canonical bytes.
+pub fn code_reused_partition_digest<I, D>(chunks: &[(I, D)]) -> Result<ManifestDigest, DomainError>
+where
+    I: Borrow<CodeSearchChunkId> + Serialize,
+    D: Borrow<ContentDigest> + Serialize,
+{
     for (chunk, digest) in chunks {
-        chunk.validate()?;
-        digest.validate()?;
+        Borrow::<CodeSearchChunkId>::borrow(chunk).validate()?;
+        Borrow::<ContentDigest>::borrow(digest).validate()?;
     }
-    if chunks.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+    if chunks.windows(2).any(|pair| {
+        Borrow::<CodeSearchChunkId>::borrow(&pair[0].0)
+            >= Borrow::<CodeSearchChunkId>::borrow(&pair[1].0)
+    }) {
         return Err(DomainError::NonCanonical {
             field: "reused partition chunk order",
         });
     }
     canonical_sha256(&CodeReusedPartitionDigestInput {
-        domain: CODE_REUSED_PARTITION_DIGEST_DOMAIN,
         chunks,
+        domain: CODE_REUSED_PARTITION_DIGEST_DOMAIN,
     })
 }
 
@@ -917,8 +899,8 @@ impl ChangedCodeChunkSetV1 {
 
     /// Structural request checks only. `reused_count` / `reused_digest` are
     /// sealed into `manifest_digest`, but this does not reconstruct the
-    /// complement, call [`Self::validate_reused_complement`] at the
-    /// publication or restore boundary that holds the current corpus.
+    /// complement. The code index proves it at publication, where the current
+    /// chunk manifest is available.
     pub fn validate(&self) -> Result<(), DomainError> {
         self.validate_partitions()?;
         self.manifest_digest.validate()?;
@@ -967,188 +949,6 @@ impl ChangedCodeChunkSetV1 {
                     field: "changed chunk partitions",
                 });
             }
-        }
-        Ok(())
-    }
-
-    /// Prove `reused_count` / `reused_digest` against the current corpus.
-    ///
-    /// Always reconstructs the unchanged partition as the ordered complement of
-    /// `added_or_changed` inside `current` (and refuses deleted ids that are
-    /// still present). When `prior` is supplied, also recomputes the transition
-    /// complement from both manifests independently and requires the same seal.
-    /// The supplied seal is not self-authenticating: a producer that forges
-    /// count+digest and recomputes public digests still fails here.
-    pub fn validate_reused_complement(
-        &self,
-        prior: Option<&[(CodeSearchChunkId, ContentDigest)]>,
-        current: &[(CodeSearchChunkId, ContentDigest)],
-    ) -> Result<(), DomainError> {
-        self.validate()?;
-        for (chunk_id, digest) in current {
-            chunk_id.validate()?;
-            digest.validate()?;
-        }
-        if current.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
-            return Err(DomainError::NonCanonical {
-                field: "reused complement current chunk order",
-            });
-        }
-        if let Some(prior) = prior {
-            for (chunk_id, digest) in prior {
-                chunk_id.validate()?;
-                digest.validate()?;
-            }
-            if prior.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
-                return Err(DomainError::NonCanonical {
-                    field: "reused complement prior chunk order",
-                });
-            }
-            let mut previous = prior.iter().peekable();
-            let mut expected = Vec::new();
-            for (chunk_id, digest) in current {
-                while previous.next_if(|prior| prior.0 < *chunk_id).is_some() {}
-                let prior_digest = previous
-                    .next_if(|prior| prior.0 == *chunk_id)
-                    .map(|prior| &prior.1);
-                if prior_digest == Some(digest) {
-                    expected.push((chunk_id.clone(), digest.clone()));
-                }
-            }
-            let (reused_count, reused_digest) = Self::seal_reused_partition(&expected)?;
-            if reused_count != self.reused_count || reused_digest != self.reused_digest {
-                return Err(DomainError::DigestMismatch);
-            }
-        }
-
-        let mut added = BTreeMap::new();
-        for change in &self.added_or_changed {
-            let Some(current_digest) = change.current_digest.as_ref() else {
-                return Err(DomainError::NonCanonical {
-                    field: "added or changed current digest",
-                });
-            };
-            if added.insert(&change.chunk_id, current_digest).is_some() {
-                return Err(DomainError::DuplicateId {
-                    field: "added or changed chunk partitions",
-                });
-            }
-        }
-        let deleted = self
-            .deleted
-            .iter()
-            .map(|change| &change.chunk_id)
-            .collect::<BTreeSet<_>>();
-
-        let mut reused = Vec::with_capacity(current.len().saturating_sub(added.len()));
-        for (chunk_id, digest) in current {
-            if deleted.contains(chunk_id) {
-                return Err(DomainError::NonCanonical {
-                    field: "deleted chunk still present in current corpus",
-                });
-            }
-            match added.remove(chunk_id) {
-                Some(expected) if expected == digest => {}
-                Some(_) => return Err(DomainError::DigestMismatch),
-                None => reused.push((chunk_id.clone(), digest.clone())),
-            }
-        }
-        if !added.is_empty() {
-            return Err(DomainError::NonCanonical {
-                field: "added or changed chunk missing from current corpus",
-            });
-        }
-
-        let (reused_count, reused_digest) = Self::seal_reused_partition(&reused)?;
-        if reused_count != self.reused_count || reused_digest != self.reused_digest {
-            return Err(DomainError::DigestMismatch);
-        }
-        Ok(())
-    }
-
-    /// Prove `reused_count` / `reused_digest` on a parentless restore path.
-    ///
-    /// When the persisted seal matches the Arc-share domain under
-    /// `parent_full_replay`, authenticate cardinality and the changed
-    /// partitions against `current` without rehashing a pair-list complement
-    /// (live parent pages are unavailable after restart). Otherwise fall
-    /// through to [`Self::validate_reused_complement`].
-    pub fn validate_reused_complement_for_restore(
-        &self,
-        parent_full_replay: Option<&ManifestDigest>,
-        current: &[(CodeSearchChunkId, ContentDigest)],
-    ) -> Result<(), DomainError> {
-        if let (Some(parent), Some(from_generation)) =
-            (parent_full_replay, self.from_generation.as_ref())
-        {
-            let arc_share = code_reused_partition_arc_share_digest(
-                parent,
-                from_generation,
-                &self.to_generation,
-                self.reused_count,
-            )?;
-            if arc_share == self.reused_digest {
-                return self.validate_arc_shared_reused_corpus(current);
-            }
-        }
-        self.validate_reused_complement(None, current)
-    }
-
-    /// Corpus membership proof for an Arc-share reused seal (no pair-list).
-    fn validate_arc_shared_reused_corpus(
-        &self,
-        current: &[(CodeSearchChunkId, ContentDigest)],
-    ) -> Result<(), DomainError> {
-        self.validate()?;
-        for (chunk_id, digest) in current {
-            chunk_id.validate()?;
-            digest.validate()?;
-        }
-        if current.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
-            return Err(DomainError::NonCanonical {
-                field: "reused complement current chunk order",
-            });
-        }
-
-        let mut added = BTreeMap::new();
-        for change in &self.added_or_changed {
-            let Some(current_digest) = change.current_digest.as_ref() else {
-                return Err(DomainError::NonCanonical {
-                    field: "added or changed current digest",
-                });
-            };
-            if added.insert(&change.chunk_id, current_digest).is_some() {
-                return Err(DomainError::DuplicateId {
-                    field: "added or changed chunk partitions",
-                });
-            }
-        }
-        let deleted = self
-            .deleted
-            .iter()
-            .map(|change| &change.chunk_id)
-            .collect::<BTreeSet<_>>();
-
-        let mut reused = 0_u64;
-        for (chunk_id, digest) in current {
-            if deleted.contains(chunk_id) {
-                return Err(DomainError::NonCanonical {
-                    field: "deleted chunk still present in current corpus",
-                });
-            }
-            match added.remove(chunk_id) {
-                Some(expected) if expected == digest => {}
-                Some(_) => return Err(DomainError::DigestMismatch),
-                None => reused = reused.saturating_add(1),
-            }
-        }
-        if !added.is_empty() {
-            return Err(DomainError::NonCanonical {
-                field: "added or changed chunk missing from current corpus",
-            });
-        }
-        if reused != self.reused_count {
-            return Err(DomainError::DigestMismatch);
         }
         Ok(())
     }
@@ -1473,49 +1273,38 @@ mod tests {
     }
 
     #[test]
-    fn arc_share_reused_complement_restores_without_pair_list() {
-        let parent = id::<ManifestDigest>(&digest('a'));
-        let prior = id::<CodeGenerationId>("generation.1");
-        let current_gen = id::<CodeGenerationId>("generation.2");
-        let reused_chunk = id::<CodeSearchChunkId>("chunk.reused");
-        let reused_digest_content = id::<ContentDigest>(&digest('c'));
-        let (reused_count, reused_digest) =
-            ChangedCodeChunkSetV1::seal_arc_shared_reused_partition(
-                &parent,
-                &prior,
-                &current_gen,
-                1,
-                1,
-            )
-            .expect("arc-share seal");
-        let mut changes = ChangedCodeChunkSetV1 {
-            from_generation: Some(prior),
-            to_generation: current_gen,
-            manifest_digest: id(&digest('0')),
-            added_or_changed: vec![change("chunk.added", None, Some('a'))],
-            deleted: Vec::new(),
-            reused_count,
-            reused_digest,
-        };
-        changes.manifest_digest = changes.compute_digest().expect("digest");
-        let current = [
+    fn streamed_reused_rows_keep_their_canonical_digest() {
+        let row = |name: &str, byte| {
             (
-                id::<CodeSearchChunkId>("chunk.added"),
-                id::<ContentDigest>(&digest('a')),
-            ),
-            (reused_chunk, reused_digest_content),
-        ];
-        changes
-            .validate_reused_complement_for_restore(Some(&parent), &current)
-            .expect("arc-share restore proves corpus without pair-list");
-        assert_eq!(
-            changes
-                .validate_reused_complement(None, &current)
-                .unwrap_err()
-                .to_string(),
-            "manifest digest does not match its canonical domain-separated payload",
-            "pair-list path must still reject an arc-share seal"
-        );
+                id::<CodeSearchChunkId>(name),
+                id::<ContentDigest>(&digest(byte)),
+            )
+        };
+        let rows = [row("chunk.a", 'a'), row("chunk.b", 'b')];
+        for count in 0..=rows.len() {
+            let pairs = rows[..count]
+                .iter()
+                .map(|(id, digest)| serde_json::json!([id, digest]))
+                .collect::<Vec<_>>();
+            let expected = canonical_sha256(&serde_json::json!({
+                "domain": "tracedecay.code-reused-partition.v1",
+                "chunks": pairs,
+            }))
+            .expect("canonical rows");
+            assert_eq!(
+                ChangedCodeChunkSetV1::seal_reused_partition(&rows[..count]),
+                Ok((count as u64, expected))
+            );
+        }
+        let [first, second] = rows;
+        for unordered in [[second, first.clone()], [first.clone(), first]] {
+            assert_eq!(
+                ChangedCodeChunkSetV1::seal_reused_partition(&unordered),
+                Err(DomainError::NonCanonical {
+                    field: "reused partition chunk order",
+                })
+            );
+        }
     }
 
     fn changed_set() -> ChangedCodeChunkSetV1 {
@@ -1860,41 +1649,8 @@ mod tests {
         malformed_reuse.manifest_digest = malformed_reuse.compute_digest().unwrap();
         // Structural validate only seals the supplied fields; it does not
         // reconstruct the complement. A forged seal that recomputes the public
-        // digest still looks well-formed until the current corpus proves it.
+        // digest still looks well-formed until the current corpus disproves it.
         assert!(malformed_reuse.validate().is_ok());
-        let current = [
-            (id("chunk.added"), id(&digest('a'))),
-            (id("chunk.reused"), id(&digest('c'))),
-        ];
-        assert!(valid.validate_reused_complement(None, &current).is_ok());
-        assert!(matches!(
-            malformed_reuse.validate_reused_complement(None, &current),
-            Err(DomainError::DigestMismatch)
-        ));
-
-        let mut wrong_count = valid.clone();
-        wrong_count.reused_count = 0;
-        wrong_count.reused_digest = ChangedCodeChunkSetV1::seal_reused_partition(&[]).unwrap().1;
-        wrong_count.manifest_digest = wrong_count.compute_digest().unwrap();
-        assert!(wrong_count.validate().is_ok());
-        assert!(matches!(
-            wrong_count.validate_reused_complement(None, &current),
-            Err(DomainError::DigestMismatch)
-        ));
-
-        let prior = [
-            (id("chunk.deleted"), id(&digest('b'))),
-            (id("chunk.reused"), id(&digest('c'))),
-        ];
-        assert!(
-            valid
-                .validate_reused_complement(Some(&prior), &current)
-                .is_ok()
-        );
-        assert!(matches!(
-            malformed_reuse.validate_reused_complement(Some(&prior), &current),
-            Err(DomainError::DigestMismatch)
-        ));
 
         let mut mixed_generation = valid.clone();
         mixed_generation.from_generation = Some(mixed_generation.to_generation.clone());

@@ -1,0 +1,68 @@
+namespace engine
+
+priv fn empty_index() -> SealedIndex {
+    SealedIndex { layout: 0, files: 0, symbols: 0, declarations: 0, declared: 0,
+        evidence: 0, edges: 0, references: 0, pending: 0, present: 0 }
+}
+
+test "sealed relations explain references, keep unpublished sites apart and count the rest" {
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            let a = c"a"
+            let b = c"b"
+            let x = c"x"
+            let y = c"y"
+            let published = [ReportText { address: a.as_ptr(), length: 1 }, ReportText { address: b.as_ptr(), length: 1 }]
+            let hidden = ReportText { address: x.as_ptr(), length: 1 }
+            let unseen = ReportText { address: y.as_ptr(), length: 1 }
+            let known = no_occurrences()
+            for text in published { assert intern_occurrence(mut known, text).is_some() }
+            let relations = [
+                SealedRelation { source: published[0], target: published[1], kind: RELATION_CALLS, start: 1, end: 2, authority: 1 },
+                SealedRelation { source: hidden, target: published[0], kind: RELATION_ANNOTATES, start: 3, end: 4, authority: 1 },
+            ]
+            let references = [
+                SealedReference { source: published[0], kind: RELATION_CALLS, start: 1, end: 2 },
+                SealedReference { source: hidden, kind: RELATION_ANNOTATES, start: 3, end: 4 },
+                SealedReference { source: unseen, kind: RELATION_ANNOTATES, start: 3, end: 4 },
+                SealedReference { source: published[1], kind: RELATION_CALLS, start: 1, end: 2 },
+            ]
+            let index = empty_index()
+            index.evidence = allocate_evidence(2, 4)
+            assert index.evidence != 0
+            index.symbols = 2
+            index.edges = 2
+            index.references = 4
+            let sites = Set.new<Site>()
+            let annotations = Vec.new<RelationInput>()
+            join_relations(index, true, mut known, mut sites, mut annotations, { mut rows =>
+                for i in 0..2 { rows[i] = relations[i] }
+                2u64
+            }, { => 1u32 })?
+            let pending = join_references(index, known, sites, { mut rows =>
+                for i in 0..4 { rows[i] = references[i] }
+                4u64
+            }, { => 1u32 })?
+            let words = std.ffi.Ptr.from_raw<u64>(index.evidence)
+            let expected = [1u64 | (2u64 << 32), 1u64 << 32, std.u64.MAX, std.u64.MAX, 0, 2]
+            for i in 0..6 { assert words.read_at(i) == expected[i] }
+            let classes = std.ffi.Ptr.from_raw<u8>(index.evidence + 48)
+            assert classes.read_at(0) == 1 && classes.read_at(1) == 0
+            assert pending == 2 && annotations.len() == 1 && annotations[0].target == 0
+            IndexMemory.release(index.evidence)
+        }
+    }
+}
+
+test "an interrupted seal releases once and records no table it did not build" {
+    let index = empty_index()
+    release_sealed_index(mut index)
+    let address = provide { IndexMemory } { allocate_layout(2, 3) }
+    index.layout = address
+    assert index.layout != 0
+    release_sealed_index(mut index)
+    assert index.layout == 0 && index.files == 0
+    release_sealed_index(mut index)
+    let refused = provide { IndexMemory } { allocate_layout(0, 3) }
+    assert refused == 0
+}

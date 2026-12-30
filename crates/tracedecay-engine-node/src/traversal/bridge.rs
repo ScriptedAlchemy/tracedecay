@@ -1,7 +1,7 @@
 //! The synchronous boundary between a Blood graph and its sealed rows.
 //!
 //! Blood owns every table and scratch buffer. Callbacks fill lent storage
-//! with sealed evidence, lend declaration text and consume a finished walk.
+//! with sealed evidence, lend declaration text and consume a reach report.
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
@@ -9,6 +9,7 @@ use napi::Result;
 
 use super::{Graph, ImportFact, Node, Rows, Walk};
 use crate::declarations::Anchor;
+use crate::selector::SelectionHost;
 use crate::{Control, native_error};
 
 unsafe extern "C" {
@@ -50,8 +51,6 @@ unsafe extern "C" {
     ) -> u32;
     pub(super) fn td_walk(
         input: *const WalkInput,
-        tests: *const u64,
-        tests_len: usize,
         base: u64,
         offsets: *const usize,
         offsets_len: usize,
@@ -71,6 +70,31 @@ unsafe extern "C" {
         titles: u64,
         check: u64,
         finish: u64,
+    ) -> u32;
+    pub(super) fn td_selection_report(
+        host: &SelectionHost,
+        step: *const SelectionWalk,
+        tests: *const u64,
+        tests_len: usize,
+        base: u64,
+        offsets: *const usize,
+        offsets_len: usize,
+        ids: *mut usize,
+        ids_len: usize,
+        pairs: *const u64,
+        pairs_len: usize,
+        selected: *const u32,
+        selected_len: usize,
+        imports: *const ImportLink,
+        imports_len: usize,
+        anchors: *const Anchor,
+        anchors_len: usize,
+        context: u64,
+        describe: u64,
+        titles: u64,
+        check: u64,
+        storage: *mut u64,
+        storage_len: usize,
     ) -> u32;
 }
 
@@ -143,6 +167,18 @@ pub(super) struct WalkInput {
     pub(super) dependencies: bool,
 }
 
+/// One walk from a single symbol that Blood admits into a selection.
+#[repr(C)]
+pub(super) struct SelectionWalk {
+    pub(super) seed: usize,
+    pub(super) argument: u64,
+    pub(super) budget: usize,
+    pub(super) report: u32,
+    pub(super) direct: bool,
+    pub(super) incoming: bool,
+    pub(super) dependencies: bool,
+}
+
 /// Blood supplies the varying endpoint and its file key for this row.
 #[repr(C)]
 pub(super) struct EdgeKey {
@@ -169,13 +205,6 @@ pub(super) struct Visit {
     pub(super) hops: u64,
 }
 
-#[repr(C)]
-pub(super) struct Route {
-    pub(super) key: u64,
-    pub(super) start: usize,
-    pub(super) end: usize,
-}
-
 pub(super) struct ImportSource<'a> {
     pub(super) rows: &'a mut dyn Iterator<Item = Result<ImportFact>>,
     pub(super) error: Option<napi::Error>,
@@ -188,9 +217,17 @@ pub(super) struct Query<'g, 'a, F, T> {
     pub(super) result: Option<Result<T>>,
 }
 
+/// The sealed evidence any walk may ask about.
 pub(super) struct Cursor<'g, 'a> {
     pub(super) graph: &'g Graph<'a>,
     pub(super) checkpoint: Checkpoint<'g>,
+}
+
+/// A reach report also borrows its seeds and hands the visits back. The
+/// cursor comes first so that evidence callbacks can share its address.
+#[repr(C)]
+pub(super) struct ReachCursor<'g, 'a> {
+    pub(super) cursor: Cursor<'g, 'a>,
     pub(super) seeds: &'g mut dyn Iterator<Item = Node>,
     pub(super) complete: &'g mut dyn FnMut(Walk<'_>) -> Result<()>,
 }
@@ -322,21 +359,22 @@ where
 }
 
 pub(super) unsafe extern "C" fn fill_seeds(context: u64, keys: *mut u64, len: usize) -> u32 {
-    // SAFETY: the active walk lends its cursor and one initialized buffer.
-    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
+    // SAFETY: only td_walk calls this, with the reach cursor it was lent and
+    // one initialized buffer.
+    let reach = unsafe { &mut *(context as *mut ReachCursor<'_, '_>) };
     settle(
-        &mut cursor.checkpoint.error,
+        &mut reach.cursor.checkpoint.error,
         "traversal seed provider panicked",
         || {
             // ExactSizeIterator is safe to implement, so its length is only a claim.
             for key in unsafe { lent_mut(keys, len) }? {
-                *key = cursor
+                *key = reach
                     .seeds
                     .next()
                     .ok_or_else(|| native_error("missing traversal seed"))?
                     .key();
             }
-            if cursor.seeds.next().is_some() {
+            if reach.seeds.next().is_some() {
                 return Err(native_error("unexpected traversal seed"));
             }
             Ok(())
@@ -420,44 +458,18 @@ pub(super) unsafe extern "C" fn titles(
 pub(super) unsafe extern "C" fn finish(
     context: u64,
     truncated: bool,
-    count: usize,
     visits: *const Visit,
     visit_count: usize,
-    edges: *const usize,
-    edge_count: usize,
-    routes: *const Route,
-    route_count: usize,
-    steps: *const usize,
-    step_count: usize,
-    direct: *const usize,
-    direct_count: usize,
 ) -> u32 {
-    // SAFETY: the walk lends its initialized slices until this function returns.
-    let cursor = unsafe { &mut *(context as *mut Cursor<'_, '_>) };
+    // SAFETY: only td_walk calls this, with the reach cursor it was lent. The
+    // visits stay initialized until this function returns.
+    let reach = unsafe { &mut *(context as *mut ReachCursor<'_, '_>) };
     settle(
-        &mut cursor.checkpoint.error,
+        &mut reach.cursor.checkpoint.error,
         "graph result provider panicked",
         || {
-            let walk = unsafe {
-                Walk {
-                    truncated,
-                    count,
-                    visits: lent(visits, visit_count)?,
-                    edges: lent(edges, edge_count)?,
-                    routes: lent(routes, route_count)?,
-                    steps: lent(steps, step_count)?,
-                    direct: lent(direct, direct_count)?,
-                }
-            };
-            if walk
-                .routes
-                .iter()
-                .any(|r| r.start > r.end || r.end > step_count)
-                || walk.steps.iter().any(|&id| id >= cursor.graph.len())
-            {
-                return Err(native_error("invalid Blood route"));
-            }
-            (cursor.complete)(walk)
+            let visits = unsafe { lent(visits, visit_count) }?;
+            (reach.complete)(Walk { truncated, visits })
         },
     )
 }

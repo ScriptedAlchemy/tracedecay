@@ -20,7 +20,7 @@ use std::time::Instant;
 use sha2::{Digest, Sha256};
 use tracedecay_code_extraction::incremental::{ParseChangedRange, ParsePoint};
 use tracedecay_code_extraction::parsed_extraction::{
-    ParsedExtraction, ParsedExtractionDisposition, ParsedExtractionResetReason,
+    ParsedExtractionArtifactV1, ParsedExtractionDisposition, ParsedExtractionResetReason,
     ParsedExtractionScope,
 };
 use tracedecay_code_extraction::{
@@ -194,13 +194,8 @@ fn extract_parsed(
     source: &str,
     tree: &Tree,
     scope: ParsedExtractionScope<'_>,
-) -> ParsedExtraction {
-    let parsed = extractor.extract_parsed_artifact_prepared(file_path, source, source, tree, scope);
-    ParsedExtraction {
-        result: parsed.artifact.result,
-        disposition: parsed.disposition,
-        metrics: parsed.metrics,
-    }
+) -> ParsedExtractionArtifactV1 {
+    extractor.extract_parsed_artifact_prepared(file_path, source, source, tree, scope)
 }
 
 fn parse_with_grammar(key: &str, source: &str) -> Tree {
@@ -293,7 +288,7 @@ fn extract_both_and_compare(
     file_path: &str,
     source: &str,
     grammar_key: &str,
-) -> (ParsedExtraction, usize) {
+) -> (ParsedExtractionArtifactV1, usize) {
     let full = extractor.extract_artifact(file_path, source).result;
     assert!(full.errors.is_empty(), "extract errors: {:?}", full.errors);
 
@@ -308,13 +303,13 @@ fn extract_both_and_compare(
         )
     });
     assert!(
-        parsed.result.errors.is_empty(),
+        parsed.artifact.result.errors.is_empty(),
         "extract_parsed errors: {:?}",
-        parsed.result.errors
+        parsed.artifact.result.errors
     );
     assert_eq!(
         signature_rows(&full),
-        signature_rows(&parsed.result),
+        signature_rows(&parsed.artifact.result),
         "extract and extract_parsed must emit identical signature strings"
     );
     (parsed, walk_bytes)
@@ -326,14 +321,15 @@ fn rust_hot_walk_owns_only_signature_prefixes() {
     let (parsed, walk_bytes) = extract_both_and_compare(&RustExtractor, "hot.rs", &source, "rust");
 
     assert_eq!(
-        signature_of(&parsed.result, NodeKind::Function, "hot_path"),
+        signature_of(&parsed.artifact.result, NodeKind::Function, "hot_path"),
         "pub fn hot_path(seed: u64) -> u64"
     );
     assert_eq!(
-        signature_of(&parsed.result, NodeKind::Struct, "Marker"),
+        signature_of(&parsed.artifact.result, NodeKind::Struct, "Marker"),
         "pub struct Marker;"
     );
     let hot = parsed
+        .artifact
         .result
         .nodes
         .iter()
@@ -360,22 +356,23 @@ fn typescript_hot_walk_owns_only_signature_prefixes() {
         extract_both_and_compare(&TypeScriptExtractor, "hot.ts", &source, "typescript");
 
     assert_eq!(
-        signature_of(&parsed.result, NodeKind::Function, "hotPath"),
+        signature_of(&parsed.artifact.result, NodeKind::Function, "hotPath"),
         "function hotPath(seed: number): number"
     );
     assert_eq!(
-        signature_of(&parsed.result, NodeKind::ArrowFunction, "hotArrow"),
+        signature_of(&parsed.artifact.result, NodeKind::ArrowFunction, "hotArrow"),
         "hotArrow = (seed: number): number =>"
     );
     assert_eq!(
-        signature_of(&parsed.result, NodeKind::ArrowFunction, "hotExpr"),
+        signature_of(&parsed.artifact.result, NodeKind::ArrowFunction, "hotExpr"),
         "hotExpr = (seed: number): string =>"
     );
     assert_eq!(
-        signature_of(&parsed.result, NodeKind::TypeAlias, "MarkerAlias"),
+        signature_of(&parsed.artifact.result, NodeKind::TypeAlias, "MarkerAlias"),
         "type MarkerAlias = number;"
     );
     let hot = parsed
+        .artifact
         .result
         .nodes
         .iter()
@@ -401,22 +398,23 @@ fn python_hot_walk_owns_only_signature_prefixes() {
         extract_both_and_compare(&PythonExtractor, "hot.py", &source, "python");
 
     assert_eq!(
-        signature_of(&parsed.result, NodeKind::Function, "hot_path"),
+        signature_of(&parsed.artifact.result, NodeKind::Function, "hot_path"),
         "def hot_path(seed)"
     );
     assert_eq!(
-        signature_of(&parsed.result, NodeKind::Function, "hot_inline"),
+        signature_of(&parsed.artifact.result, NodeKind::Function, "hot_inline"),
         "def hot_inline(seed)"
     );
     assert_eq!(
-        signature_of(&parsed.result, NodeKind::Class, "Marker"),
+        signature_of(&parsed.artifact.result, NodeKind::Class, "Marker"),
         "class Marker"
     );
     assert_eq!(
-        signature_of(&parsed.result, NodeKind::Method, "tiny"),
+        signature_of(&parsed.artifact.result, NodeKind::Method, "tiny"),
         "def tiny(self)"
     );
     let hot = parsed
+        .artifact
         .result
         .nodes
         .iter()
@@ -476,7 +474,7 @@ fn incremental_walk_of_tiny_item_pays_only_for_that_item() {
         let tree = parse_with_grammar(case.grammar_key, &case.source);
         let region = trailing_region(&case.source, case.needle);
         let regions = [region];
-        let (artifact, walk_bytes) = measure_allocation(|| {
+        let (parsed, walk_bytes) = measure_allocation(|| {
             case.extractor.extract_parsed_artifact_prepared(
                 case.file_path,
                 &case.source,
@@ -485,24 +483,23 @@ fn incremental_walk_of_tiny_item_pays_only_for_that_item() {
                 ParsedExtractionScope::ChangedRegions(&regions),
             )
         });
-        let parsed = ParsedExtraction {
-            result: artifact.artifact.result,
-            disposition: artifact.disposition,
-            metrics: artifact.metrics,
-        };
         println!(
             "{}: incremental walk allocated {walk_bytes} bytes for a {} byte source",
             case.file_path,
             case.source.len()
         );
         assert!(
-            parsed.result.errors.is_empty(),
+            parsed.artifact.result.errors.is_empty(),
             "{}: errors {:?}",
             case.file_path,
-            parsed.result.errors
+            parsed.artifact.result.errors
         );
         assert_eq!(
-            signature_of(&parsed.result, case.expected_kind, case.expected_name),
+            signature_of(
+                &parsed.artifact.result,
+                case.expected_kind,
+                case.expected_name
+            ),
             case.expected_signature,
             "{}",
             case.file_path
@@ -636,10 +633,10 @@ fn representative_language_walks_allocate_by_changed_region() {
             )
         });
         assert!(
-            incremental.result.errors.is_empty(),
+            incremental.artifact.result.errors.is_empty(),
             "{} incremental errors: {:?}",
             case.file_path,
-            incremental.result.errors
+            incremental.artifact.result.errors
         );
 
         // Informational timing: best of a few repeat walks smooths scheduler
@@ -656,14 +653,14 @@ fn representative_language_walks_allocate_by_changed_region() {
                     ParsedExtractionScope::ChangedRegions(&regions),
                 );
                 let elapsed = started.elapsed();
-                assert!(repeat.result.errors.is_empty());
+                assert!(repeat.artifact.result.errors.is_empty());
                 elapsed
             })
             .min()
             .expect("at least one timed walk");
 
         let cold_digest = canonical_digest(&cold);
-        let incremental_digest = canonical_digest(&incremental.result);
+        let incremental_digest = canonical_digest(&incremental.artifact.result);
         println!(
             "{} ({}): source={} visited={} allocated={} best region walk {best_walk_time:?} digest={cold_digest}",
             case.file_path,
@@ -731,13 +728,14 @@ fn bash_changed_region_reset_walk_does_not_copy_source() {
     );
     assert!(
         incremental
+            .artifact
             .result
             .nodes
             .iter()
             .any(|node| node.kind == NodeKind::Function && node.name == "kept"),
         "reset walk must re-extract kept, which sits outside the selected region"
     );
-    let mut calls = call_bindings(&incremental.result);
+    let mut calls = call_bindings(&incremental.artifact.result);
     calls.sort_unstable();
     assert_eq!(
         calls,
@@ -745,7 +743,7 @@ fn bash_changed_region_reset_walk_does_not_copy_source() {
     );
     assert_eq!(
         canonical_digest(&cold),
-        canonical_digest(&incremental.result)
+        canonical_digest(&incremental.artifact.result)
     );
     assert_eq!(
         canonical_digest(&cold),
@@ -1176,7 +1174,7 @@ fn every_migrated_language_walk_allocates_by_changed_region() {
             )
         });
         let cold_digest = canonical_digest(&cold);
-        let incremental_digest = canonical_digest(&incremental.result);
+        let incremental_digest = canonical_digest(&incremental.artifact.result);
         // Grammars that expose the whole file as one node make `visited`
         // equal the source, so the walk must also stay under half the source
         // or a full-file copy would pass on the visited allowance alone.
@@ -1192,10 +1190,10 @@ fn every_migrated_language_walk_allocates_by_changed_region() {
         if !cold.errors.is_empty() {
             failures.push(format!("{} cold errors: {:?}", case.file_path, cold.errors));
         }
-        if !incremental.result.errors.is_empty() {
+        if !incremental.artifact.result.errors.is_empty() {
             failures.push(format!(
                 "{} incremental errors: {:?}",
-                case.file_path, incremental.result.errors
+                case.file_path, incremental.artifact.result.errors
             ));
         }
         if cold_digest != incremental_digest {

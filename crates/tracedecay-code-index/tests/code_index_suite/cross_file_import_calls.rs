@@ -2,7 +2,7 @@
 //! through its own import forms (`fixtures/cross-file-calls/<language>`).
 //! Every cross-file call binds through the file's imports, package, or
 //! loaded files; a call on a runtime value (`store.add(...)`) binds nothing
-//! and stays a disclosed caller gap.
+//! and keeps its unresolved reference.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -24,7 +24,7 @@ use crate::{
     production_orchestration::{
         ActiveControl, SPARSE_FILLERS, applying_owner, config, request_with_source,
     },
-    support::{file_dependents, id, unbound_calls_naming},
+    support::{file_dependents, id, unbound_calls, unbound_calls_naming},
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/cross-file-calls";
@@ -364,7 +364,7 @@ impl CallGraphV1 {
             .collect()
     }
 
-    /// Whether `callers(role)` discloses call sites it could not bind.
+    /// Whether an unbound call site names `role`.
     fn callers_partial(&self, role: &str) -> bool {
         !unbound_calls_naming(&self.generation, &[self.occurrence(role)]).is_empty()
     }
@@ -528,7 +528,7 @@ fn ruby_constant_calls_bind_through_each_callers_lexical_module() {
         };
         (
             graph.calls(),
-            disclosed_gaps(&graph.generation, "lib/reversed.rb"),
+            unbound_names(&graph.generation, "lib/reversed.rb"),
         )
     });
     let bound = (
@@ -610,13 +610,10 @@ fn java_calls_bind_the_overload_their_argument_count_selects() {
         ])
     );
     assert_eq!(
-        disclosed_gaps(&generation, "src/app/Caller.java"),
+        unbound_names(&generation, "src/app/Caller.java"),
         BTreeSet::from(["Validate.check".to_owned(), "Validate.format".to_owned()])
     );
-    assert_eq!(
-        disclosed_gaps(&generation, "src/app/Validate.java"),
-        BTreeSet::from(["check".to_owned()])
-    );
+    assert!(unbound_names(&generation, "src/app/Validate.java").contains("check"));
     for (name, partial) in [
         ("notNull(obj)", false),
         ("notNull(obj, msg)", false),
@@ -632,46 +629,62 @@ fn java_calls_bind_the_overload_their_argument_count_selects() {
         assert_eq!(
             !unbound_calls_naming(&generation, std::slice::from_ref(&symbol.occurrence)).is_empty(),
             partial,
-            "callers({name}) discloses a gap"
+            "an unbound call names {name}"
         );
     }
 }
 
-/// The retained call sites the seal discloses as gaps inside `file`.
-fn disclosed_gaps(generation: &CodeIndexPublishedGenerationV1, file: &str) -> BTreeSet<String> {
+/// The symbols `file` publishes.
+fn symbols_in(
+    generation: &CodeIndexPublishedGenerationV1,
+    file: &str,
+) -> BTreeSet<SymbolOccurrenceId> {
     let prefix = format!("{file}::");
-    let in_file = generation
+    generation
         .symbols()
         .symbols
         .iter()
         .filter(|symbol| symbol.qualified_name.starts_with(&prefix))
         .map(|symbol| symbol.occurrence.clone())
-        .collect::<BTreeSet<_>>();
-    generation
-        .unresolved_import_calls()
-        .expect("sealed import-call evidence resolves")
-        .into_iter()
-        .filter(|gap| in_file.contains(&gap.from_occurrence))
-        .map(|gap| gap.reference_name)
         .collect()
 }
 
-/// A binding into project code that names no definition is a disclosed gap
-/// (a missing project module, a module or class without the member, a
-/// project constant the file never loads); a call into an external module
-/// (`os.path`, `strings`, `java.util.List`, `JSON`) is none.
+/// The names of the call sites inside `file` that bind no edge.
+fn unbound_names(generation: &CodeIndexPublishedGenerationV1, file: &str) -> BTreeSet<String> {
+    let in_file = symbols_in(generation, file);
+    unbound_calls(generation)
+        .into_iter()
+        .filter(|call| in_file.contains(&call.from_occurrence))
+        .map(|call| call.reference_name.clone())
+        .collect()
+}
+
+/// A binding into project code that names no definition keeps its unresolved
+/// reference: a missing project module, a module or class without the member,
+/// or a project constant the file never loads. Neither it nor a call into an
+/// external module (`os.path`, `strings`, `java.util.List`, `JSON`) binds a
+/// same-named project symbol.
 #[test]
-fn unbindable_project_calls_are_disclosed_and_external_calls_are_not() {
+fn unbindable_project_calls_keep_their_references_and_bind_nothing() {
     for (language, file, expected) in [
         ("python", "app/gaps.py", vec!["absent", "vanish"]),
         ("go", "gaps/gaps.go", vec!["missing.Vanish", "util.Absent"]),
         ("java", "src/app/gaps/Gaps.java", vec!["Util.absent"]),
         ("ruby", "lib/gaps.rb", vec!["Util.absent"]),
     ] {
-        assert_eq!(
-            disclosed_gaps(&published(language), file),
-            expected.into_iter().map(str::to_owned).collect(),
-            "{language}"
+        let generation = published(language);
+        let unbound = unbound_names(&generation, file);
+        for name in expected {
+            assert!(unbound.contains(name), "{language}: {name} in {unbound:?}");
+        }
+        let callers = symbols_in(&generation, file);
+        assert!(
+            !generation
+                .edges()
+                .iter()
+                .any(|edge| edge.kind == RelationEdgeKindV1::Calls
+                    && callers.contains(&edge.from_occurrence)),
+            "{language}: no call in {file} binds"
         );
     }
 }

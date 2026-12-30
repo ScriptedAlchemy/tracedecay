@@ -1,12 +1,11 @@
 namespace engine
 
-@export("td_prepared_shape")
-pub fn td_prepared_shape(source: [u8], prepared: [u8]) -> u32 {
-    if source.len() != prepared.len() { return 2 }
+priv fn prepared_shape_matches(source: [u8], prepared: [u8]) -> bool {
+    if source.len() != prepared.len() { return false }
     for i in 0..source.len() {
-        if (source[i] == '\n') != (prepared[i] == '\n') { return 2 }
+        if (source[i] == '\n') != (prepared[i] == '\n') { return false }
     }
-    1
+    true
 }
 
 // Recovery must preserve UTF-8 boundaries and both bytes of CRLF.
@@ -29,10 +28,10 @@ priv fn last_substitution(source: [u8], candidate: [u8]) -> Option<u64> {
 
 test "preparation preserves byte length and LF offsets only" {
     let source = std.bytes.of_str("é\r\n")
-    assert td_prepared_shape(source, std.bytes.of_str("abc\n")) == 1
-    assert td_prepared_shape(source, std.bytes.of_str("abc\nx")) == 2
-    assert td_prepared_shape(source, std.bytes.of_str("ab\nc")) == 2
-    assert td_prepared_shape(source, std.bytes.of_str("abcd")) == 2
+    assert prepared_shape_matches(source, std.bytes.of_str("abc\n"))
+    assert !prepared_shape_matches(source, std.bytes.of_str("abc\nx"))
+    assert !prepared_shape_matches(source, std.bytes.of_str("ab\nc"))
+    assert !prepared_shape_matches(source, std.bytes.of_str("abcd"))
 }
 
 test "recovery reports the last changed byte before the unchanged suffix" {

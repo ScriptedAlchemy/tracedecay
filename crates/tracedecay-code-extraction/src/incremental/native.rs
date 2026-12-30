@@ -23,6 +23,7 @@ unsafe extern "C" {
         progress: unsafe extern "C" fn(*mut TSParseState) -> bool,
         begin: unsafe extern "C" fn(*mut c_void, bool) -> bool,
         observe: unsafe extern "C" fn(*mut c_void) -> u32,
+        quantum: bool,
         controlled: bool,
         result: *mut u64,
         len: usize,
@@ -34,7 +35,7 @@ unsafe extern "C" {
 pub(crate) struct Grammar<'a> {
     label: &'a str,
     language: LanguageFn,
-    pub(super) range: Option<TSRange>,
+    pub(crate) range: Option<TSRange>,
 }
 
 impl<'a> Grammar<'a> {
@@ -117,22 +118,12 @@ unsafe extern "C" fn observe(ctx: *mut c_void) -> u32 {
 /// An embedded grammar can produce a deeper tree than its containing file.
 /// Only lend recursive extractors fragments within the same nesting limit.
 pub(crate) fn parse_embedded(
-    grammar: Grammar<'_>,
+    mut grammar: Grammar<'_>,
     source: &[u8],
     range: tree_sitter::Range,
 ) -> Result<Option<Tree>, ParseError> {
-    let tree = parse_fragment(grammar, source, Some(range), None)?;
-    Ok((!crate::depth::is_too_deep(&tree)?).then_some(tree))
-}
-
-pub(crate) fn parse_fragment(
-    mut grammar: Grammar<'_>,
-    source: &[u8],
-    range: Option<tree_sitter::Range>,
-    control: Option<&dyn Fn() -> bool>,
-) -> Result<Tree, ParseError> {
-    grammar.range = range.map(Into::into);
-    parse(
+    grammar.range = Some(range.into());
+    let tree = parse(
         grammar,
         source,
         None,
@@ -140,13 +131,14 @@ pub(crate) fn parse_fragment(
             max_parse_time: std::time::Duration::MAX,
             ..ParseLimits::default()
         },
-        control,
+        None,
         Instant::now(),
         &Cell::new(usize::MAX),
-    )
+    )?;
+    Ok((!crate::depth::is_too_deep(&tree)?).then_some(tree))
 }
 
-pub(super) fn parse(
+pub(crate) fn parse(
     grammar: Grammar<'_>,
     source: &[u8],
     old_tree: Option<&Tree>,
@@ -158,11 +150,6 @@ pub(super) fn parse(
     let timeout = ParseError::TimedOut {
         limit: limits.max_parse_time,
     };
-    if limits.max_parse_time.is_zero()
-        || (control.is_none() && started.elapsed() >= limits.max_parse_time)
-    {
-        return Err(timeout);
-    }
     let mut input = Input {
         bytes: source,
         fuel,
@@ -170,7 +157,7 @@ pub(super) fn parse(
         started,
         limits,
         interrupted: false,
-        expired: false,
+        expired: started.elapsed() >= limits.max_parse_time,
     };
     let mut result = 0;
     let ranges = grammar.range.as_slice();
@@ -190,6 +177,7 @@ pub(super) fn parse(
             progress,
             begin,
             observe,
+            !limits.max_parse_time.is_zero(),
             control.is_some(),
             &mut result,
             1,

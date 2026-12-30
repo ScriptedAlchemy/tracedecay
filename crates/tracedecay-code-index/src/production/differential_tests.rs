@@ -147,7 +147,11 @@ fn assert_seals_like_cold(
         )
         .unwrap();
     assert_eq!(edited.edges(), cold.edges());
-    assert_eq!(edited.unresolved_calls(), cold.unresolved_calls());
+    assert!(
+        edited
+            .unresolved_references()
+            .eq(cold.unresolved_references())
+    );
     assert_eq!(edited.statistics, cold.statistics);
     assert_eq!(edited.coverage, cold.coverage);
     assert_eq!(edited.imports(), cold.imports());
@@ -162,7 +166,7 @@ fn assert_seals_like_cold(
         }
     }
     counts.edits += 1;
-    if edited.edges() != parent.edges() || edited.unresolved_calls() != parent.unresolved_calls() {
+    if edited.edges() != parent.edges() {
         counts.moved += 1;
     }
 }

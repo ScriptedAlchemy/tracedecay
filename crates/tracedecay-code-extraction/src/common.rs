@@ -5,11 +5,11 @@
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use tree_sitter::{Node as TsNode, Tree};
+use tree_sitter::Tree;
 
 use crate::types::{
     ComplexityAnalysisV1, Edge, ExtractionResult, Node, NodeKind, UnresolvedRef, Visibility,
-    generate_node_id, generate_node_id_at,
+    generate_node_id,
 };
 
 /// Seconds since the Unix epoch, stamped on every emitted node as `updated_at`.
@@ -20,73 +20,26 @@ pub(crate) fn unix_timestamp_secs() -> u64 {
         .as_secs()
 }
 
-pub(crate) struct ExtractionState<'s> {
+pub(crate) struct ExtractionState {
     pub(crate) nodes: Vec<Node>,
     pub(crate) edges: Vec<Edge>,
     pub(crate) unresolved_refs: Vec<UnresolvedRef>,
     pub(crate) errors: Vec<String>,
     pub(crate) file_path: String,
-    /// Borrowed for the whole walk. Copying it made every changed-region walk
-    /// of one small item pay for the full file.
-    pub(crate) source: &'s [u8],
     pub(crate) timestamp: u64,
 }
 
-impl<'s> ExtractionState<'s> {
-    pub(crate) fn new(file_path: &str, source: &'s str) -> Self {
+impl ExtractionState {
+    /// Starts with the file root as node zero, the parent of top-level items.
+    pub(crate) fn new(file_path: &str, source: &str, tree: &Tree) -> Self {
+        let timestamp = unix_timestamp_secs();
         Self {
-            nodes: Vec::new(),
+            nodes: vec![file_node(file_path, source, tree, timestamp)],
             edges: Vec::new(),
             unresolved_refs: Vec::new(),
             errors: Vec::new(),
             file_path: file_path.to_string(),
-            source: source.as_bytes(),
-            timestamp: unix_timestamp_secs(),
-        }
-    }
-
-    /// Adds the file root as node zero, the parent of top-level items.
-    pub(crate) fn open_file(&mut self, source: &str, tree: &Tree) {
-        let file_node = file_node(&self.file_path, source, tree, self.timestamp);
-        self.nodes.push(file_node);
-    }
-
-    /// A public top-level declaration spanning `node`, with no signature,
-    /// docstring or complexity. Callers override what differs.
-    pub(crate) fn declaration(
-        &self,
-        kind: NodeKind,
-        name: impl Into<String>,
-        node: TsNode<'_>,
-    ) -> Node {
-        let name = name.into();
-        let start = node.start_position();
-        let end = node.end_position();
-        Node {
-            id: local_node_id(&self.file_path, self.source, &kind, &name, node),
-            kind,
-            qualified_name: format!("{}::{}", self.file_path, name),
-            name,
-            file_path: self.file_path.clone(),
-            start_line: start.row as u32,
-            attrs_start_line: start.row as u32,
-            end_line: end.row as u32,
-            start_column: start.column as u32,
-            end_column: end.column as u32,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: self.timestamp,
-            parent_id: None,
+            timestamp,
         }
     }
 
@@ -108,32 +61,16 @@ impl<'s> ExtractionState<'s> {
 /// `str::lines` row convention as every language extractor. `updated_at` is
 /// the timestamp already minted for the traversal state so the root and all
 /// nodes emitted in one extraction share one observation time.
-pub(crate) fn file_node(file_path: &str, source: &str, tree: &Tree, updated_at: u64) -> Node {
-    file_node_with_id_and_end_line(
-        file_path,
-        generate_node_id(file_path, &NodeKind::File, file_path, 0),
-        file_end_line(source, tree),
-        updated_at,
-    )
-}
-
-/// Adapters can reuse the line-zero ID already computed for containment
-/// edges. An unparsed document can supply its span without a tree.
-pub(crate) fn file_node_with_id_and_end_line(
-    file_path: &str,
-    id: String,
-    end_line: u32,
-    updated_at: u64,
-) -> Node {
+fn file_node(file_path: &str, source: &str, tree: &Tree, updated_at: u64) -> Node {
     Node {
-        id,
+        id: generate_node_id(file_path, &NodeKind::File, file_path, 0),
         kind: NodeKind::File,
         name: file_path.to_string(),
         qualified_name: file_path.to_string(),
         file_path: file_path.to_string(),
         start_line: 0,
         attrs_start_line: 0,
-        end_line,
+        end_line: file_end_line(source, tree),
         start_column: 0,
         end_column: 0,
         signature: None,
@@ -183,50 +120,13 @@ pub(crate) fn unparsed_file_end_line(source: &str) -> u32 {
     source.lines().count().saturating_sub(1) as u32
 }
 
-/// Mints the extraction-local ID for the construct rooted at `node`.
-///
-/// Every edge and unresolved reference an extractor emits while visiting the
-/// construct is keyed by this ID, so two constructs must never share one. A
-/// construct that begins its line (only blanks precede it) keeps the line-keyed
-/// [`generate_node_id`], leaving indentation and one-construct lines
-/// identity-neutral; a construct preceded by other source on its line also
-/// carries its start column, which distinguishes `impl A { fn run() {} } impl
-/// B { fn run() {} }` before relation endpoints are bound.
-fn local_node_id(
-    file_path: &str,
-    source: &[u8],
-    kind: &NodeKind,
-    name: &str,
-    node: TsNode<'_>,
-) -> String {
-    let start = node.start_position();
-    let line = start.row as u32;
-    if begins_line(source, node) {
-        generate_node_id(file_path, kind, name, line)
-    } else {
-        generate_node_id_at(file_path, kind, name, line, start.column as u32)
-    }
-}
-
-/// Whether only blanks precede `node` on its first line.
-fn begins_line(source: &[u8], node: TsNode<'_>) -> bool {
-    let start_byte = node.start_byte().min(source.len());
-    let line_start = source[..start_byte]
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |newline| newline + 1);
-    source[line_start..start_byte]
-        .iter()
-        .all(|byte| matches!(byte, b' ' | b'\t' | b'\r'))
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
     use tree_sitter::{Parser, Tree};
 
-    use super::{file_end_line, file_node, file_node_with_id_and_end_line, unparsed_file_end_line};
+    use super::{file_end_line, file_node, unparsed_file_end_line};
     use crate::{
         CppExtractor, LanguageExtractor, LanguageRegistry,
         incremental::ParseChangedRange,
@@ -326,17 +226,6 @@ mod tests {
         assert_eq!(node.updated_at, 123_456);
         assert_eq!(node.parent_id, None);
         assert_eq!(node.complexity_analysis, ComplexityAnalysisV1::Complete);
-    }
-
-    #[test]
-    fn precomputed_file_root_preserves_the_supplied_edge_key_and_span() {
-        let source = "fn first() {}\r\nfn second() {}\r\n";
-        let tree = parse("rust", source);
-        let mut expected = file_node("root.rs", source, &tree, 123_456);
-        expected.id = "precomputed-edge-key".to_owned();
-        expected.end_line = 42;
-        let root = file_node_with_id_and_end_line("root.rs", expected.id.clone(), 42, 123_456);
-        assert_eq!(root, expected);
     }
 
     #[test]
@@ -465,7 +354,7 @@ mod tests {
                     continue;
                 }
                 let source = std::fs::read_to_string(&path).expect("read fixture");
-                let mask = extractor.prepare_parse_source(&source);
+                let mask = extractor.prepare_parse_source(&source).expect("mask");
                 let tree = parse(&key, &mask);
                 let expected = unparsed_file_end_line(&source);
                 assert_eq!(

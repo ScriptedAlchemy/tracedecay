@@ -7,11 +7,13 @@ use tracedecay_domain::{CodeGenerationId, ProjectId, WorktreeId};
 
 use super::{
     CgroupMemoryCeilingV1, DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
-    ProcessResidentSampleV1, RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1,
-    ResidentMemoryAdmissionFailureV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
-    ResidentMemoryPressureV1, cgroup_service_ceiling_bytes, cgroup_v2_memory_ceiling_v1,
-    resident_memory_authority_v1,
+    ProcessResidentSampleV1, ResidentMemoryAdjustmentFailureV1, ResidentMemoryAdmissionFailureV1,
+    ResidentMemoryComponentIdV1, ResidentMemoryKeyV1, ResidentMemoryPressureV1,
+    cgroup_v2_memory_ceiling_v1, resident_memory_authority_v1,
 };
+
+/// Requests up to this size are admitted while the process is over budget.
+const ADMISSION_FLOOR_BYTES: u64 = 8 * 1024 * 1024;
 
 fn bytes(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).expect("test byte count is non-zero")
@@ -29,6 +31,21 @@ impl ResidentMemoryPressureV1 {
             cgroup_headroom_bytes: None,
         })
     }
+
+    fn high_watermark_bytes(&self) -> u64 {
+        self.lock_cell().high_watermark_bytes
+    }
+
+    fn low_watermark_bytes(&self) -> u64 {
+        self.lock_cell().low_watermark_bytes
+    }
+}
+
+/// The admission charge of one sample against an otherwise idle budget.
+fn admission_bytes(sample: ProcessResidentSampleV1, limit: u64) -> Option<u64> {
+    ResidentMemoryPressureV1::with_sampler(bytes(limit), Arc::new(|| None))
+        .publish_sample(sample)
+        .observed_bytes()
 }
 
 impl ResidentMemoryAdmissionFailureV1 {
@@ -40,6 +57,7 @@ impl ResidentMemoryAdmissionFailureV1 {
             | Self::ObservedOverBudget {
                 requested_bytes, ..
             } => *requested_bytes,
+            Self::LedgerFailed { .. } => panic!("{self}"),
         }
     }
 
@@ -91,8 +109,13 @@ fn shared_guard_growth_is_atomic_and_isolated_from_other_operations() {
     );
     owned.shrink_to(30).unwrap();
     assert_eq!(authority.snapshot().used_bytes, 65);
-    let error = owned.shrink_to(31).unwrap_err();
-    assert_eq!((error.reserved_bytes, error.measured_bytes), (30, 31));
+    assert_eq!(
+        owned.shrink_to(31),
+        Err(ResidentMemoryAdjustmentFailureV1::Growth {
+            reserved_bytes: 30,
+            measured_bytes: 31,
+        })
+    );
     drop(owned);
     assert_eq!(authority.snapshot().used_bytes, 35);
     drop(related);
@@ -158,7 +181,7 @@ fn operation_growth_checks_nominal_rss_headroom_only_for_additional_bytes() {
 
 #[test]
 fn shared_guard_tiny_growth_samples_pressure_and_names_the_whole_operation() {
-    let unit = RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1;
+    let unit = ADMISSION_FLOOR_BYTES;
     let sampled = Arc::new(AtomicU64::new(0));
     let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(bytes(100 * unit), {
         let sampled = Arc::clone(&sampled);
@@ -231,7 +254,7 @@ fn concurrent_operations_share_component_reporting_without_sharing_identity() {
     drop(second_guard);
     assert_eq!(authority.snapshot().process_shared_charge_for(component), 5);
     drop(related_guard);
-    assert!(authority.lock_state().process_shared_charges.is_empty());
+    assert!(authority.lock_ledger().charges.is_empty());
 }
 
 #[test]
@@ -244,7 +267,6 @@ fn dropped_operations_leave_no_attributed_charges() {
         .unwrap();
     for _ in 0..32 {
         let operation = authority.begin_operation();
-        let identity = Arc::downgrade(&operation.identity.0);
         let guard = operation
             .reserve_process_shared(component, bytes(70))
             .unwrap();
@@ -254,21 +276,17 @@ fn dropped_operations_leave_no_attributed_charges() {
                 .is_err()
         );
         drop((operation, guard));
-        assert!(
-            identity.upgrade().is_none(),
-            "cancellation releases the exact operation identity"
-        );
         assert_eq!(authority.snapshot().used_bytes, 20);
-        assert_eq!(authority.lock_state().process_shared_charges.len(), 1);
+        assert_eq!(authority.lock_ledger().charges.len(), 1);
     }
     drop(outside);
-    assert!(authority.lock_state().process_shared_charges.is_empty());
+    assert!(authority.lock_ledger().charges.is_empty());
 }
 
 #[test]
 fn observed_growth_refuses_tiny_large_operation_growth_and_preserves_independent_small_admissions()
 {
-    let unit = RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1;
+    let unit = ADMISSION_FLOOR_BYTES;
     let authority = operation_authority(100 * unit);
     let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
     let operation = authority.begin_operation();
@@ -355,8 +373,11 @@ fn service_ceiling_bytes(
     proc_self_cgroup: &std::path::Path,
     cgroup_root: &std::path::Path,
 ) -> Option<u64> {
-    cgroup_v2_memory_ceiling_v1(proc_self_cgroup, cgroup_root)
-        .and_then(cgroup_service_ceiling_bytes)
+    let ceiling = cgroup_v2_memory_ceiling_v1(proc_self_cgroup, cgroup_root);
+    // Without a host size or an override, only a finite ceiling displaces the
+    // default.
+    Some(resident_memory_authority_v1(0, ceiling, None).limit_bytes)
+        .filter(|limit| *limit != DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1.get())
 }
 
 #[test]
@@ -426,19 +447,14 @@ fn hard_ceiling(max_bytes: u64) -> CgroupMemoryCeilingV1 {
 fn missing_host_size_uses_the_hard_ceiling_or_default() {
     let ceiling = DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1.get() * 2;
     assert_eq!(
-        resident_memory_authority_v1(0, Some(hard_ceiling(ceiling)), None)
-            .limit_bytes
-            .get(),
+        resident_memory_authority_v1(0, Some(hard_ceiling(ceiling)), None).limit_bytes,
         ceiling
     );
     assert_eq!(
         resident_memory_authority_v1(0, None, None).limit_bytes,
-        DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1
+        DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1.get()
     );
-    assert_eq!(
-        resident_memory_authority_v1(1, None, None).limit_bytes,
-        bytes(1)
-    );
+    assert_eq!(resident_memory_authority_v1(1, None, None).limit_bytes, 1);
 }
 
 #[test]
@@ -454,11 +470,11 @@ fn configured_override_cannot_exceed_the_cgroup_ceiling() {
     );
 
     assert_eq!(
-        capped.limit_bytes.get(),
+        capped.limit_bytes,
         30 * gib,
         "an override is capped by memory.max, not by the reclaim line"
     );
-    assert_eq!(capped.reclaim_watermark_bytes, Some(26 * gib));
+    assert_eq!(capped.high_watermark_bytes, 26 * gib);
 }
 
 #[test]
@@ -473,19 +489,23 @@ fn cgroup_service_allowance_is_not_discounted_twice() {
         None,
     );
     assert_eq!(
-        only_high.limit_bytes.get(),
+        only_high.limit_bytes,
         26 * gib,
         "a lone memory.high is the service ceiling and is not quartered again"
     );
-    assert_eq!(only_high.reclaim_watermark_bytes, None);
+    assert_eq!(
+        only_high.high_watermark_bytes,
+        26 * gib * 9 / 10,
+        "a reclaim line at the ceiling leaves the percentage watermark"
+    );
 
     let small_host = resident_memory_authority_v1(16 * gib, Some(hard_ceiling(30 * gib)), None);
     assert_eq!(
-        small_host.limit_bytes.get(),
+        small_host.limit_bytes,
         12 * gib,
         "a larger cgroup must not erase the physical-host reserve"
     );
-    assert_eq!(small_host.reclaim_watermark_bytes, None);
+    assert_eq!(small_host.high_watermark_bytes, 12 * gib * 9 / 10);
 }
 
 #[test]
@@ -513,8 +533,8 @@ fn memory_high_does_not_replace_memory_max_as_the_hard_capacity() {
     );
     let ceiling = cgroup_v2_memory_ceiling_v1(&proc_self_cgroup, &cgroup_root).expect("cgroup");
     let authority = resident_memory_authority_v1(88 * gib, Some(ceiling), None);
-    assert_eq!(authority.limit_bytes.get(), 30 * gib);
-    assert_eq!(authority.reclaim_watermark_bytes, Some(24 * gib));
+    assert_eq!(authority.limit_bytes, 30 * gib);
+    assert_eq!(authority.high_watermark_bytes, 24 * gib);
 }
 
 #[test]
@@ -560,20 +580,20 @@ fn slice_max_and_service_high_keep_the_reclaim_band_usable() {
 
     let ceiling = cgroup_v2_memory_ceiling_v1(&proc_self_cgroup, &cgroup_root).expect("cgroup");
     let detected = resident_memory_authority_v1(128 * gib, Some(ceiling), None);
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_reclaim_line(
-        detected.limit_bytes,
-        detected.reclaim_watermark_bytes,
+    let pressure = Arc::new(ResidentMemoryPressureV1::with_authority(
+        detected,
         Arc::new(|| None),
     ));
     let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        detected.limit_bytes,
+        bytes(detected.limit_bytes),
         Arc::clone(&pressure),
     ));
 
-    assert_eq!(detected.limit_bytes.get(), 30 * gib);
+    assert_eq!(detected.limit_bytes, 30 * gib);
     assert_eq!(pressure.high_watermark_bytes(), 26 * gib);
     assert_eq!(
-        pressure.low_watermark_bytes, 23_264_406_186,
+        pressure.low_watermark_bytes(),
+        23_264_406_186,
         "hysteresis stays at 750/900 of memory.high, not 75% of memory.max"
     );
     assert!(
@@ -602,11 +622,9 @@ fn slice_max_and_service_high_keep_the_reclaim_band_usable() {
     // deadlocked the replacement build.
     let headroom = detected
         .limit_bytes
-        .get()
         .saturating_sub(pressure.high_watermark_bytes());
     let available_for_growth = detected
         .limit_bytes
-        .get()
         .saturating_sub(24 * gib)
         .saturating_sub(headroom);
     assert_eq!(available_for_growth, 2 * gib);
@@ -630,19 +648,18 @@ fn low_effective_cgroup_ceiling_engages_measured_pressure_before_the_cap() {
     );
     let ceiling = cgroup_v2_memory_ceiling_v1(&proc_self_cgroup, &cgroup_root).expect("cgroup");
     let detected = resident_memory_authority_v1(8 * 1024 * mib, Some(ceiling), None);
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_reclaim_line(
-        detected.limit_bytes,
-        detected.reclaim_watermark_bytes,
+    let pressure = Arc::new(ResidentMemoryPressureV1::with_authority(
+        detected,
         Arc::new(|| None),
     ));
     let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
-        detected.limit_bytes,
+        bytes(detected.limit_bytes),
         Arc::clone(&pressure),
     ));
 
-    assert_eq!(detected.limit_bytes.get(), 128 * mib);
+    assert_eq!(detected.limit_bytes, 128 * mib);
     assert_eq!(pressure.high_watermark_bytes(), 96 * mib);
-    assert!(pressure.high_watermark_bytes() < detected.limit_bytes.get());
+    assert!(pressure.high_watermark_bytes() < detected.limit_bytes);
     assert!(
         !pressure
             .publish_observed_resident_bytes(95 * mib)
@@ -905,7 +922,7 @@ fn pressure_authority() -> (Arc<ProcessResidentMemoryV1>, Arc<ResidentMemoryPres
 /// Comfortably above the admission floor, so refusal is about pressure rather
 /// than about the request being small enough to always let through.
 fn growth_request() -> NonZeroU64 {
-    bytes(RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1 * 2)
+    bytes(ADMISSION_FLOOR_BYTES * 2)
 }
 
 #[test]
@@ -923,7 +940,7 @@ fn unobserved_rss_leaves_admission_on_the_reservation_ceiling_alone() {
 fn nominal_rss_refuses_growth_that_would_cross_the_limit() {
     let (authority, pressure) = pressure_authority();
     let requested = bytes(PRESSURE_TEST_LIMIT_BYTES / 4);
-    let observed = pressure.limit_bytes() - requested.get() + 1;
+    let observed = PRESSURE_TEST_LIMIT_BYTES - requested.get() + 1;
     assert!(
         !pressure
             .publish_observed_resident_bytes(observed)
@@ -980,7 +997,7 @@ fn measured_rss_above_the_high_watermark_refuses_growth_with_a_typed_state() {
             limit_bytes: PRESSURE_TEST_LIMIT_BYTES,
             high_watermark_bytes: pressure.high_watermark_bytes(),
             requested_bytes: growth_request().get(),
-            floor_bytes: RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1,
+            floor_bytes: ADMISSION_FLOOR_BYTES,
         }
     );
     assert!(failure.is_observed_over_budget());
@@ -1016,7 +1033,7 @@ fn admissions_at_or_below_the_floor_survive_measured_pressure() {
     authority
         .reserve(
             key("project-a", "worktree-a", "generation-a", "canonical"),
-            bytes(RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1),
+            bytes(ADMISSION_FLOOR_BYTES),
         )
         .expect("floor-sized admissions keep the daemon serving under pressure");
 }
@@ -1036,7 +1053,6 @@ fn already_admitted_reservations_are_never_revoked_by_measured_pressure() {
         growth_request().get(),
         "pressure refuses new growth; it does not revoke live work"
     );
-    assert_eq!(reservation.reserved_bytes, growth_request().get());
     drop(reservation);
     assert_eq!(authority.snapshot().used_bytes, 0);
 }
@@ -1057,10 +1073,10 @@ fn measured_pressure_holds_between_watermarks_then_clears_at_the_low_watermark()
     // Hysteresis: between the watermarks the previous verdict stands, so a
     // sample that merely dips below high does not resume admitting.
     let between = u64::midpoint(
-        pressure.low_watermark_bytes,
+        pressure.low_watermark_bytes(),
         pressure.high_watermark_bytes(),
     );
-    assert!(between > pressure.low_watermark_bytes);
+    assert!(between > pressure.low_watermark_bytes());
     assert!(between < pressure.high_watermark_bytes());
     for _ in 0..4 {
         assert!(
@@ -1080,7 +1096,7 @@ fn measured_pressure_holds_between_watermarks_then_clears_at_the_low_watermark()
     // Falling to the low watermark clears the latch and re-admits.
     assert!(
         !pressure
-            .publish_observed_resident_bytes(pressure.low_watermark_bytes)
+            .publish_observed_resident_bytes(pressure.low_watermark_bytes())
             .is_over_budget()
     );
     let readmitted = authority
@@ -1119,7 +1135,7 @@ fn process_status_splits_clean_file_pages_from_unreclaimable_bytes() {
         })
     );
     assert_eq!(
-        sample.map(|sample| sample.admission_bytes(u64::MAX)),
+        sample.and_then(|sample| admission_bytes(sample, u64::MAX)),
         Some((2_548_172 + 491_520) * 1024),
         "swapped anonymous pages are the daemon's heap and count toward admission"
     );
@@ -1150,8 +1166,8 @@ fn macos_phys_footprint_is_the_admission_charge() {
     assert_eq!(sample.resident_bytes, 6_400 * 1024 * 1024);
     assert_eq!(sample.unreclaimable_bytes, 5_200 * 1024 * 1024);
     assert_eq!(
-        sample.admission_bytes(u64::MAX),
-        5_200 * 1024 * 1024,
+        admission_bytes(sample, u64::MAX),
+        Some(5_200 * 1024 * 1024),
         "jetsam charges phys_footprint, not the larger resident_size"
     );
     assert_eq!(
@@ -1162,7 +1178,7 @@ fn macos_phys_footprint_is_the_admission_charge() {
     let internal_only = super::process_resident_sample_from_macos_vm_info_v1(8, 0, 5)
         .expect("internal is the fallback when footprint is missing");
     assert_eq!(internal_only.unreclaimable_bytes, 5);
-    assert_eq!(internal_only.admission_bytes(u64::MAX), 5);
+    assert_eq!(admission_bytes(internal_only, u64::MAX), Some(5));
 }
 
 #[cfg(target_os = "linux")]
@@ -1304,7 +1320,7 @@ fn admission_counts_swapped_anonymous_pages() {
             limit_bytes,
             high_watermark_bytes: 90 * 1024 * 1024,
             requested_bytes: 32 * 1024 * 1024,
-            floor_bytes: super::RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1,
+            floor_bytes: ADMISSION_FLOOR_BYTES,
         })
     );
     assert!(

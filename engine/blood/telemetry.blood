@@ -1,0 +1,142 @@
+namespace engine
+
+// Process telemetry. Blood decides whether timings are on and which hot-loop
+// passes to measure. It reads the clock, totals each span and writes the
+// operator log. The host reads the setting and serializes the handle.
+//
+// A span opens and closes in separate exports, so its state cannot live in a
+// std.log.Span, which must end inside the call that opened it.
+
+priv const HOT_LOOP_PERIOD: u64 = 32
+
+// Span names are source literals. More than this means a caller is minting
+// names from paths or generations.
+priv const TELEMETRY_NAMES: u64 = 128
+
+@repr(C) @derive(Copy, Eq)
+pub struct SpanTotals {
+    closed: u64
+    busy: u64
+    longest: u64
+}
+
+priv struct Telemetry {
+    offered: u64
+    spans: Map<str, SpanTotals>
+}
+
+priv fn new_telemetry() -> Telemetry { Telemetry { offered: 0, spans: Map.new() } }
+
+// One pass in 32 is measured, counted across every hot loop together.
+priv fn sample_pass(mut telemetry: Telemetry) -> bool {
+    let measured = telemetry.offered == 0
+    telemetry.offered = (telemetry.offered + 1) % HOT_LOOP_PERIOD
+    measured
+}
+
+priv fn close_span(mut telemetry: Telemetry, move name: str, nanos: u64) -> Option<SpanTotals> {
+    let totals = SpanTotals { closed: 0, busy: 0, longest: 0 }
+    if telemetry.spans.lookup(name) is .Some(prior) {
+        totals = prior
+    } else if telemetry.spans.len() >= TELEMETRY_NAMES {
+        return .None
+    }
+    totals.closed = std.u64.saturating_add(totals.closed, 1)
+    totals.busy = std.u64.saturating_add(totals.busy, nanos)
+    totals.longest = std.num.max(totals.longest, nanos)
+    telemetry.spans.insert(move name, totals)
+    .Some(totals)
+}
+
+// Three significant digits, truncated.
+priv fn scaled_duration(nanos: u64, unit: u64, suffix: str) -> str
+requires unit >= 100
+{
+    let whole = nanos / unit
+    if whole >= 100 { return "$whole$suffix" }
+    let hundredths = nanos % unit / (unit / 100)
+    let tenth = hundredths / 10
+    if whole >= 10 { return "${whole}.${tenth}${suffix}" }
+    let hundredth = hundredths % 10
+    "${whole}.${tenth}${hundredth}${suffix}"
+}
+
+priv fn duration_text(nanos: u64) -> str {
+    if nanos < 1000 { return "${nanos}ns" }
+    if nanos < 1000000 { return scaled_duration(nanos, 1000, "µs") }
+    if nanos < 1000000000 { return scaled_duration(nanos, 1000000, "ms") }
+    scaled_duration(nanos, 1000000000, "s")
+}
+
+priv fn close_text(name: str, nanos: u64, totals: SpanTotals, sampled: bool) -> str {
+    let time = duration_text(nanos)
+    let busy = duration_text(totals.busy)
+    let longest = duration_text(totals.longest)
+    let rate = if sampled { " sampled=1/$HOT_LOOP_PERIOD" } else { "" }
+    "TRACE $name: close time.busy=$time closed=${totals.closed} busy.total=$busy busy.max=$longest$rate"
+}
+
+priv fn event_text(failed: bool, name: str, message: str) -> str {
+    let level = if failed { "ERROR" } else { "TRACE" }
+    "$level $name: $message"
+}
+
+// 1 opened a handle, 2 leaves timings off, 0 is a fault.
+@export("td_telemetry_open")
+pub fn telemetry_open(setting: [u8], mut handle: [u64]) -> u32 {
+    if handle.len() != 1 { return 0 }
+    if setting.len() != 1 || setting[0] != 49 { return 2 }
+    match std.hot.try_box_new_shared<Telemetry>(new_telemetry()) {
+        .Ok(id) => {
+            handle[0] = id
+            1
+        },
+        .Err(_) => 0,
+    }
+}
+
+// 1 measures this pass, 2 skips it, 0 is a fault.
+@export("td_telemetry_sample")
+pub fn telemetry_sample(handle: u64) -> u32 {
+    std.hot.try_with_box_mut<Telemetry, u32>(handle, { mut telemetry =>
+        if sample_pass(mut telemetry) { 1 } else { 2 }
+    }) ?? 0
+}
+
+@export("td_telemetry_now")
+pub fn telemetry_now() -> u64 { std.perf.now_ns() }
+
+// Adds one close to its span. The host releases its lock before it asks
+// td_telemetry_report to write the returned totals.
+@export("td_telemetry_close")
+pub fn telemetry_close(handle: u64, name: [u8], nanos: u64, mut totals: SpanTotals) -> u32 {
+    let label = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return 0 }
+    if label.is_empty() { return 0 }
+    let recorded = std.hot.try_with_box_mut<Telemetry, Option<SpanTotals>>(handle, { mut telemetry =>
+        close_span(mut telemetry, label.clone(), nanos)
+    }) ?? .None
+    let .Some(latest) = recorded else { return 0 }
+    totals = latest
+    1
+}
+
+@export("td_telemetry_report")
+pub fn telemetry_report(name: [u8], nanos: u64, totals: SpanTotals, sampled: bool) -> u32 {
+    let label = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return 0 }
+    provide { std.sys.SystemStdio } {
+        std.sys.Stdio.eprintln(close_text(label, nanos, totals, sampled))
+    }
+    1
+}
+
+// Events need no handle, so an error reaches the log with timings off.
+@export("td_telemetry_event")
+pub fn telemetry_event(failed: bool, name: [u8], message: [u8]) -> u32 {
+    let label = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return 0 }
+    let text = std.text.from_utf8_slice(message) catch { std.Malformed { .. } => return 0 }
+    if label.is_empty() { return 0 }
+    provide { std.sys.SystemStdio } {
+        std.sys.Stdio.eprintln(event_text(failed, label, text))
+    }
+    1
+}

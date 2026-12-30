@@ -10,10 +10,6 @@ mod recovery;
 
 pub use recovery::syntax_recovery;
 
-use std::collections::HashMap;
-
-use tracedecay_domain::{ExtractionResult, NodeKind};
-
 use crate::ExtractionArtifactV1;
 use crate::incremental::{ParseChangedRange, ParsePoint};
 
@@ -46,13 +42,6 @@ pub enum ParsedExtractionDisposition {
 pub struct ParsedTraversalMetrics {
     pub visited_top_level_nodes: usize,
     pub visited_bytes: usize,
-}
-
-#[derive(Debug)]
-pub struct ParsedExtraction {
-    pub result: ExtractionResult,
-    pub disposition: ParsedExtractionDisposition,
-    pub metrics: ParsedTraversalMetrics,
 }
 
 /// Structured artifact extracted from one parser-owned tree traversal.
@@ -96,73 +85,6 @@ impl ParsedExtractionArtifactV1 {
             },
         }
     }
-}
-
-impl ParsedExtraction {
-    pub fn complete(
-        mut result: ExtractionResult,
-        scope: ParsedExtractionScope<'_>,
-        metrics: ParsedTraversalMetrics,
-    ) -> Self {
-        let disposition = match scope {
-            ParsedExtractionScope::FullDocument => ParsedExtractionDisposition::FullDocument,
-            ParsedExtractionScope::ChangedRegions(_) => ParsedExtractionDisposition::ChangedRegions,
-        };
-        crate::observe::measure_emit(|| result.canonicalize_order());
-        Self {
-            result,
-            disposition,
-            metrics,
-        }
-    }
-
-    pub fn reset(
-        mut result: ExtractionResult,
-        reason: ParsedExtractionResetReason,
-        source_bytes: usize,
-    ) -> Self {
-        crate::observe::measure_emit(|| result.canonicalize_order());
-        Self {
-            result,
-            disposition: ParsedExtractionDisposition::Reset { reason },
-            metrics: ParsedTraversalMetrics {
-                visited_top_level_nodes: 0,
-                visited_bytes: source_bytes,
-            },
-        }
-    }
-}
-
-pub(crate) fn merge_changed_extraction(
-    previous: &ExtractionResult,
-    mut delta: ExtractionResult,
-    removed: &HashMap<&str, usize>,
-) -> Option<ExtractionResult> {
-    if !previous.errors.is_empty() || !delta.errors.is_empty() {
-        return None;
-    }
-
-    let mut merged = previous.clone();
-    merged
-        .nodes
-        .retain(|node| node.kind != NodeKind::File && !removed.contains_key(node.id.as_str()));
-    merged.edges.retain(|edge| {
-        !removed.contains_key(edge.source.as_str()) && !removed.contains_key(edge.target.as_str())
-    });
-    merged
-        .unresolved_refs
-        .retain(|reference| !removed.contains_key(reference.from_node_id.as_str()));
-    merged.errors.clear();
-
-    merged.nodes.append(&mut delta.nodes);
-    merged.edges.append(&mut delta.edges);
-    merged.unresolved_refs.append(&mut delta.unresolved_refs);
-    merged.errors.append(&mut delta.errors);
-    merged.duration_ms = delta.duration_ms;
-    // `ParsedExtraction::complete` canonicalizes row order for every
-    // extraction path, so the merge only restores set membership here.
-    merged.sanitize();
-    Some(merged)
 }
 
 /// One place where a parser-owned tree departs from its grammar.

@@ -5,7 +5,6 @@ priv struct GoModuleRoot { path: str, dir: str }
 priv struct GoPackageIndex {
     modules: Vec<GoModuleRoot>
     dirs: Map<str, Vec<u64>>
-    packages: Map<u64, str>
     tails: Set<str>
 }
 
@@ -15,7 +14,7 @@ priv fn go_last_component(path: str) -> str {
 }
 
 priv fn go_package_index(files: [ModuleFile], admit: u64 -> bool) -> Option<GoPackageIndex> {
-    let index = GoPackageIndex { modules: Vec.new(), dirs: Map.new(), packages: Map.new(), tails: Set.new() }
+    let index = GoPackageIndex { modules: Vec.new(), dirs: Map.new(), tails: Set.new() }
     for i in 0..files.len() {
         if i % 64 == 0 && !admit(0) { return .None }
         if files[i].language != 2 { continue }
@@ -28,9 +27,6 @@ priv fn go_package_index(files: [ModuleFile], admit: u64 -> bool) -> Option<GoPa
             continue
         }
         module_push(mut index.dirs, files[i].dir, i)
-        for symbol in files[i].symbols {
-            if symbol.kind == "go_package" { index.packages.insert(i, symbol.name.clone()) }
-        }
     }
     if index.modules.is_empty() {
         // Two paths share a slash-delimited suffix exactly when their last components match.
@@ -76,8 +72,8 @@ priv fn go_package_function(index: GoPackageIndex, files: [ModuleFile], dir: str
     let found: Option<ModuleTarget> = .None
     for source in sources {
         if package is .Some(expected) {
-            let .Some(actual) = index.packages.get_view(source) else { continue }
-            if actual != expected { continue }
+            let .Some(actual) = files[source].package else { continue }
+            if files[source].symbols[actual].name != expected { continue }
         }
         let .Some(member) = module_member(files, source, files[source].path, name, std.u64.MAX) else { continue }
         let .Symbol(home, ordinal) = member else { continue }
@@ -91,7 +87,8 @@ priv fn go_package_function(index: GoPackageIndex, files: [ModuleFile], dir: str
 priv fn go_module_call(index: GoPackageIndex, files: [ModuleFile], file: u64,
                        segments: [str]) -> Option<ModuleTarget> {
     if segments.len() == 1 {
-        let package = index.packages.lookup(file)
+        let package: Option<str> = .None
+        if files[file].package is .Some(id) { package = .Some(files[file].symbols[id].name.clone()) }
         let found = go_package_function(index, files, files[file].dir, package, segments[0])
         for row in files[file].imports {
             if !row.glob { continue }

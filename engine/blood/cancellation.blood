@@ -1,8 +1,9 @@
 namespace engine
 
-// Job cancellation state machine. Blood owns the one-byte state cell
-// (calloc/free) and every transition decision. The host supplies only narrow
-// atomic load/CAS primitives because Atomic cannot cross its C ABI.
+// Job cancellation state machine. Blood owns the control block (calloc/free),
+// whose first byte is the state cell, and every transition decision. The host
+// supplies only narrow atomic load/CAS primitives because Atomic cannot cross
+// its C ABI.
 
 priv const CONTROL_RUNNING: u32 = 0
 priv const CONTROL_CANCELLED: u32 = 1
@@ -100,9 +101,7 @@ priv fn settle(claimed: bool, expired: bool, succeeded: bool) -> u32 {
 
 @export("td_control_open")
 pub fn open_control() -> u64 {
-    provide { CancellationMemory } {
-        CancellationMemory.zeroed(1, 1)
-    }
+    provide { std.Unsafe, CancellationMemory } { new_job_control() }
 }
 
 @export("td_control_close")

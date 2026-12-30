@@ -2,9 +2,13 @@
 //! Substitute tokens only for parsing. Extractors still read the author's bytes.
 use std::ffi::c_void;
 
-use tree_sitter::{Tree, TreeCursor, ffi::TSTreeCursor};
+use tree_sitter::{
+    Tree, TreeCursor,
+    ffi::{TSPoint, TSRange, TSTreeCursor},
+};
 
-use crate::incremental::ParseError;
+use crate::depth::MAX_TREE_DEPTH;
+use crate::incremental::{ParseError, ParsePartialReason};
 
 unsafe extern "C" {
     fn td_recover(
@@ -12,10 +16,24 @@ unsafe extern "C" {
         cursor: *mut TSTreeCursor,
         source: *const u8,
         source_len: usize,
-        candidate: *mut u8,
-        candidate_len: usize,
+        max_depth: u64,
         reparse: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *mut TSTreeCursor,
         context: *mut c_void,
+    ) -> u32;
+    fn td_plan_parse(
+        grammar: u32,
+        source: *const u8,
+        source_len: usize,
+        max_depth: u64,
+        plan: *mut u64,
+        plan_len: usize,
+    ) -> u32;
+    fn td_settle_parse(
+        grammar: u32,
+        repaired: bool,
+        fitted: bool,
+        incomplete: bool,
+        nested: bool,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -55,14 +73,16 @@ unsafe extern "C" fn reparse<F: FnOnce(&str) -> Result<Tree, ParseError>>(
     }
 }
 
+/// Blood gives the first six a repair or a parse plan of their own.
 #[derive(Clone, Copy)]
+#[repr(u32)]
 pub(crate) enum Grammar {
-    C,
-    Cpp,
-    Elixir,
-    ObjectiveC,
-    TypeScript,
-    Fortran,
+    C = 1,
+    Cpp = 2,
+    Fortran = 3,
+    TypeScript = 4,
+    ObjectiveC = 5,
+    Elixir = 6,
     Kotlin,
     Markdown,
     Perl,
@@ -89,41 +109,94 @@ impl Grammar {
         }
     }
 
+    /// Work the document may spend, and the range to parse when not all of it.
+    pub(crate) fn plan(self, source: &str) -> Result<(usize, Option<TSRange>), ParseError> {
+        let mut plan = [0u64; 5];
+        // SAFETY: Blood borrows the source and the exclusive plan for this call.
+        let (status, trap) = unsafe {
+            let status = td_plan_parse(
+                self as u32,
+                source.as_ptr(),
+                source.len(),
+                MAX_TREE_DEPTH as u64,
+                plan.as_mut_ptr(),
+                plan.len(),
+            );
+            (status, blood_last_trap_code())
+        };
+        let [fuel, start, row, end_row, end_column] = plan;
+        match (status, trap) {
+            (1, 0) => Ok((fuel as usize, None)),
+            // Blood plans a range only when every offset fits in 32 bits.
+            (2, 0) => Ok((
+                fuel as usize,
+                Some(TSRange {
+                    start_point: TSPoint {
+                        row: row as u32,
+                        column: 0,
+                    },
+                    end_point: TSPoint {
+                        row: end_row as u32,
+                        column: end_column as u32,
+                    },
+                    start_byte: start as u32,
+                    end_byte: source.len() as u32,
+                }),
+            )),
+            (3, 0) => Err(ParseError::WorkLimit),
+            _ => Err(ParseError::GrammarFitFailed { status, trap }),
+        }
+    }
+
+    /// Whether the tree came from substituted bytes, and what it leaves out.
+    /// `fitted` holds the fitted text's `incomplete` flag.
+    pub(super) fn settle(
+        self,
+        repaired: bool,
+        fitted: Option<bool>,
+        nested: bool,
+    ) -> Result<(bool, Option<ParsePartialReason>), ParseError> {
+        // SAFETY: Blood receives only scalars.
+        let (status, trap) = unsafe {
+            let status = td_settle_parse(
+                self as u32,
+                repaired,
+                fitted.is_some(),
+                fitted.unwrap_or(false),
+                nested,
+            );
+            (status, blood_last_trap_code())
+        };
+        match (status, trap) {
+            (1, 0) => Ok((false, None)),
+            (2, 0) => Ok((true, None)),
+            (3, 0) => Ok((true, Some(ParsePartialReason::NestedTooDeeply))),
+            (4, 0) => Ok((true, Some(ParsePartialReason::SyntaxErrors))),
+            _ => Err(ParseError::RecoveryFailed { status, trap }),
+        }
+    }
+
     pub(crate) fn retry<F: FnOnce(&str) -> Result<Tree, ParseError>>(
         self,
         source: &str,
         tree: Tree,
         parse: F,
     ) -> Result<(Tree, bool), ParseError> {
-        let grammar = match self {
-            Self::C => 1,
-            Self::Cpp => 2,
-            Self::Fortran => 3,
-            Self::TypeScript => 4,
-            _ => return Ok((tree, false)),
-        };
-        // Finding a node's parent recurses once per level above it, so a repair
-        // may only read a tree within the limit.
-        if !tree.root_node().has_error() || crate::depth::is_too_deep(&tree)? {
-            return Ok((tree, false));
-        }
-        let mut candidate = source.as_bytes().to_vec();
         let mut retry = Retry {
             parse: Some(parse),
             outcome: None,
         };
         let mut cursor = tree.walk().into_raw();
-        // SAFETY: Blood borrows both cursors, the disjoint buffers and the
-        // context synchronously. Rust reclaims each cursor before its tree and
-        // before interpreting any status or trap.
+        // SAFETY: Blood borrows both cursors, the source and the context
+        // synchronously. Rust reclaims each cursor before its tree and before
+        // interpreting any status or trap.
         let (status, trap) = unsafe {
             let status = td_recover(
-                grammar,
+                self as u32,
                 &mut cursor,
                 source.as_ptr(),
                 source.len(),
-                candidate.as_mut_ptr(),
-                candidate.len(),
+                MAX_TREE_DEPTH as u64,
                 reparse::<F>,
                 std::ptr::from_mut(&mut retry).cast(),
             );

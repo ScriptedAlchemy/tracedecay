@@ -36,6 +36,8 @@ pub fn td_fit_grammar(kind: u32, source: [u8], mut output: [u8]) -> u32 {
         3 => fit_python(source, mut output),
         4 => fit_ruby(source, mut output),
         5 => fit_perl(source, mut output),
+        6 => fit_component(source, mut output, false),
+        7 => fit_component(source, mut output, true),
         _ => return 0,
     }
     if changed { 2 } else { 1 }
@@ -47,7 +49,7 @@ test "grammar fitting rejects unknown kinds and partial or oversized buffers" {
     let short = [62u8; 200]
     let long = [62u8; 202]
     assert td_fit_grammar(0, source, mut probe) == 0
-    assert td_fit_grammar(6, source, mut probe) == 0
+    assert td_fit_grammar(8, source, mut probe) == 0
     assert td_fit_grammar(1, source, mut short) == 0
     assert td_fit_grammar(1, source, mut long) == 0
     assert short[0] == '>' && long[0] == '>'

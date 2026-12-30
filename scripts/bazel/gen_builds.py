@@ -99,7 +99,7 @@ NO_DEFAULT_FEATURES = "!no-default-features"
 PRODUCTION_ROOT = "tracedecay-engine-node"
 # Libraries that Bazel builds outside Cargo, by the crate that calls them.
 NATIVE_LIBRARIES = {
-    "tracedecay-code-extraction": "//engine/blood:engine",
+    "tracedecay-domain": "//engine/blood:engine",
     PRODUCTION_ROOT: "//engine/node:host",
 }
 PRODUCTION_CONTEXT = (PRODUCTION_ROOT, "normal,build", frozenset())

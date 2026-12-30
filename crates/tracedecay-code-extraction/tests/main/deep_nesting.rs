@@ -4,9 +4,10 @@
 use tracedecay_code_extraction::LanguageRegistry;
 use tracedecay_code_extraction::depth::{EXTRACTION_STACK_BYTES, MAX_TREE_DEPTH};
 use tracedecay_code_extraction::incremental::{
-    ParseCompleteness, ParseDocumentIdentity, ParseLimits, ParsePartialReason,
+    ParseCompleteness, ParseDocumentIdentity, ParseError, ParseLimits, ParsePartialReason,
     RetainedParseDocument,
 };
+use tracedecay_code_extraction::syntax::{SyntaxFailure, read_syntax};
 use tracedecay_domain::RepositoryDirtyStateV1;
 use tracedecay_domain::test_fixtures::id;
 
@@ -367,8 +368,11 @@ fn a_repair_never_climbs_a_tree_past_the_limit() {
     for language in ["javascript", "typescript", "tsx"] {
         let source = tags(20_000);
         on_a_quarter_of_a_worker_stack(language, move || {
-            tracedecay_code_extraction::syntax::syntax_rows(language, &source, 1_000_000, &|| true)
-                .expect("syntax");
+            let file = Some((language, source.as_str()));
+            // The document's work limit may refuse such a file, but nothing else.
+            if let Err(error) = read_syntax(file, &|| true) {
+                assert_eq!(error, SyntaxFailure::Parse(ParseError::WorkLimit));
+            }
         });
     }
 }

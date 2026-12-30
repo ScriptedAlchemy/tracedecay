@@ -6,9 +6,7 @@ extern service Graph {
     @indirect priv fn titles(callback: u64, context: u64, left: u64, right: u64, mut fields: [ReportText]) -> u32;
     @indirect priv fn describe(callback: u64, context: u64, mut rows: [EdgeKey]) -> u32;
     @indirect priv fn check(callback: u64, context: u64) -> u32;
-    @indirect priv fn finish(callback: u64, context: u64, truncated: bool, count: u64,
-                             visits: [WalkVisit], edges: [u64], routes: [WalkRoute],
-                             steps: [u64], direct: [u64]) -> u32;
+    @indirect priv fn finish(callback: u64, context: u64, truncated: bool, visits: [WalkVisit]) -> u32;
 }
 
 // Each key's position is its evidence ID. Scatter backwards to preserve

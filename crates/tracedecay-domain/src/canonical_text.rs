@@ -8,8 +8,6 @@
 //! Only the predicate is shared, never the error, so no contract's
 //! accept/reject reporting changes by reusing it.
 
-use sha2::{Digest, Sha256};
-
 use crate::research::DomainError;
 
 /// Byte bound shared by canonical identities and labels across the contracts.
@@ -62,13 +60,6 @@ pub fn encode_tagged_lowercase_hex(tag: &str, bytes: &[u8]) -> String {
         encoded.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
     }
     encoded
-}
-
-/// Lowercase-hex SHA-256 of `bytes`, the one digest-to-text encoding every
-/// surface shares, so no call site re-rolls its own nibble table.
-#[must_use]
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    encode_lowercase_hex(&Sha256::digest(bytes))
 }
 
 /// Canonical bounded string that reports an empty value distinctly from a

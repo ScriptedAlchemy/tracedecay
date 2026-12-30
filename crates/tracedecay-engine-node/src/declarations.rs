@@ -1,15 +1,24 @@
-//! The sealed declaration directory is allocated, ordered and queried by Blood.
-//! Source bytes and chunk spans are borrowed during sealing. Queries borrow names by ordinal.
+//! Blood builds, owns and queries the tables derived from a sealed generation.
+//! This side streams sealed rows by address and copies out what survives.
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::slice;
 use std::sync::Arc;
+use std::{ptr, slice};
 
 use napi::Result;
-use tracedecay_code_index::extract::is_declaration_kind;
+use tracedecay_code_index::extract::{ParseOutcomeV1, is_declaration_kind};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
-use tracedecay_domain::SourceSpan;
+use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
+use tracedecay_code_index::test_attribution::{
+    GenerationTestJoinDispositionV1, GenerationTestJoinRecordV1,
+};
+use tracedecay_code_index::{is_test_file, is_test_marker};
+use tracedecay_domain::{
+    EdgeAuthorityV1, RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan,
+};
 
-use crate::selector::LineRange;
+use crate::blood::OrdinalSet;
+use crate::capture::Roster;
+use crate::selector::{LineRange, TestRoots};
 use crate::{Control, blood, native_error};
 
 #[repr(C)]
@@ -50,219 +59,492 @@ impl Anchor {
     }
 }
 
+/// A borrowed span. Blood reads a zero address as an absent text.
 #[repr(C)]
-pub(crate) struct SymbolInfo {
+#[derive(Clone, Copy)]
+struct Text {
+    address: usize,
+    length: usize,
+}
+
+impl From<&[u8]> for Text {
+    fn from(bytes: &[u8]) -> Self {
+        Self {
+            address: bytes.as_ptr() as usize,
+            length: bytes.len(),
+        }
+    }
+}
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Self {
+        text.as_bytes().into()
+    }
+}
+
+impl<T: Into<Text>> From<Option<T>> for Text {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(
+            Self {
+                address: 0,
+                length: 0,
+            },
+            Into::into,
+        )
+    }
+}
+
+#[repr(C)]
+struct SealedFile {
+    path: Text,
+    occurrence: Text,
+    language: Text,
+    source: Text,
+    rank: u32,
+    matches: bool,
+    present: bool,
+    test: bool,
+}
+
+#[repr(C)]
+struct SealedCoverage {
+    path: Text,
+    unread: bool,
+}
+
+#[repr(C)]
+struct SealedSymbol {
+    occurrence: Text,
+    simple: Text,
+    qualified: Text,
     start: u32,
     span: u32,
-    simple_units: u32,
-    qualified_units: u32,
     declaration: bool,
+    marker: bool,
 }
 
-impl From<&LineageSymbolRecordV1> for SymbolInfo {
-    fn from(row: &LineageSymbolRecordV1) -> Self {
+#[repr(C)]
+struct SealedChunk {
+    file: Text,
+    symbol: Text,
+    start: u64,
+    end: u64,
+}
+
+#[repr(C)]
+struct SealedRelation {
+    source: Text,
+    target: Text,
+    kind: u64,
+    start: u64,
+    end: u64,
+    authority: u32,
+}
+
+#[repr(C)]
+struct SealedReference {
+    source: Text,
+    kind: u64,
+    start: u64,
+    end: u64,
+}
+
+#[repr(C)]
+struct SealedTest {
+    occurrence: Text,
+    current: bool,
+}
+
+/// The `RELATION_*` bit that names a kind in Blood.
+fn kind_bit(kind: RelationEdgeKindV1) -> u64 {
+    match kind {
+        RelationEdgeKindV1::Calls => 1,
+        RelationEdgeKindV1::Uses => 2,
+        RelationEdgeKindV1::TypeOf => 4,
+        RelationEdgeKindV1::Contains => 8,
+        RelationEdgeKindV1::Implements => 16,
+        RelationEdgeKindV1::Extends => 32,
+        RelationEdgeKindV1::Annotates => 64,
+        RelationEdgeKindV1::Returns => 128,
+        RelationEdgeKindV1::Receives => 256,
+    }
+}
+
+fn authority_code(authority: EdgeAuthorityV1) -> u32 {
+    match authority {
+        EdgeAuthorityV1::SyntaxExact => 1,
+        EdgeAuthorityV1::NameResolved => 2,
+        EdgeAuthorityV1::CompilerOrLspResolved => 3,
+        EdgeAuthorityV1::DynamicObserved => 4,
+        EdgeAuthorityV1::HeuristicCandidate => 5,
+        EdgeAuthorityV1::UnknownUnsupported => 6,
+    }
+}
+
+/// One pass over sealed rows, drained a batch at a time.
+#[repr(C)]
+struct RowStream {
+    context: usize,
+    fill: usize,
+}
+
+impl RowStream {
+    fn new<T, I: Iterator<Item = T>>(rows: &mut I) -> Self {
         Self {
-            start: row.start_line,
-            span: row.line_span,
-            simple_units: row.simple_name.encode_utf16().take(513).count() as u32,
-            qualified_units: row.qualified_name.encode_utf16().take(2049).count() as u32,
-            declaration: is_declaration_kind(&row.kind),
+            context: ptr::from_mut(rows) as usize,
+            fill: fill::<T, I> as *const () as usize,
         }
     }
 }
 
-#[repr(C)]
-pub(crate) struct Chunk {
-    id: u32,
-    start: u32,
-    end: u32,
-}
-
-impl Chunk {
-    pub(crate) fn new(id: usize, span: SourceSpan) -> Result<Self> {
-        Ok(Self {
-            id: u32::try_from(id).map_err(native_error)?,
-            start: u32::try_from(span.start_byte).map_err(native_error)?,
-            end: u32::try_from(span.end_byte).map_err(native_error)?,
-        })
+unsafe extern "C" fn fill<T, I: Iterator<Item = T>>(
+    context: usize,
+    out: *mut T,
+    len: usize,
+) -> usize {
+    if out.is_null() {
+        return usize::MAX;
     }
+    // SAFETY: `Store::seal` pins the iterator. Blood lends an exclusive
+    // initialized batch of the same C layout and calls back serially.
+    let (rows, out) = unsafe {
+        (
+            &mut *(context as *mut I),
+            slice::from_raw_parts_mut(out, len),
+        )
+    };
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut count = 0;
+        for (slot, row) in out.iter_mut().zip(rows) {
+            *slot = row;
+            count += 1;
+        }
+        count
+    }))
+    .unwrap_or(usize::MAX)
 }
 
-pub(crate) struct Layout {
-    address: usize,
+#[repr(C)]
+struct SealPlan {
     files: usize,
     symbols: usize,
+    edges: usize,
+    references: usize,
+    file_rows: RowStream,
+    coverage_rows: RowStream,
+    symbol_rows: RowStream,
+    chunk_rows: RowStream,
+    relation_rows: RowStream,
+    reference_rows: RowStream,
+    test_rows: RowStream,
+    context: usize,
+    finish: usize,
+    control: usize,
+    check: usize,
+    limited: bool,
 }
 
-impl Layout {
-    pub(crate) fn new(files: usize, symbols: usize) -> Result<Self> {
-        // SAFETY: Blood validates the counts and returns one zeroed allocation.
-        let address = blood::checked(unsafe { td_layout(files, symbols) })?;
-        if address == 0 {
-            return Err(native_error("cannot allocate generation layout"));
-        }
-        Ok(Self {
-            address,
-            files,
-            symbols,
+/// What a seal leaves outside Blood's tables.
+pub(crate) struct Census {
+    pub tests: TestRoots,
+    pub indexed_languages: Vec<String>,
+}
+
+struct Finish<'a> {
+    sealed: &'a CodeIndexPublishedGenerationV1,
+    limited: bool,
+    control: &'a Control,
+    census: Option<Result<Census>>,
+}
+
+impl Finish<'_> {
+    fn census(
+        &self,
+        languages: &[usize],
+        flags: &[u8],
+        annotations: &[RelationInput],
+        tests: &[usize],
+    ) -> Result<Census> {
+        let symbols = self.sealed.symbols().symbols.len();
+        Ok(Census {
+            tests: if self.limited {
+                TestRoots::Limited(OrdinalSet::limited(flags, annotations, self.control)?)
+            } else {
+                TestRoots::Current(OrdinalSet::new(symbols, tests)?)
+            },
+            indexed_languages: languages
+                .iter()
+                .filter_map(|&file| self.sealed.snapshot().files.get(file)?.language.as_ref())
+                .map(ToString::to_string)
+                .collect(),
         })
     }
+}
 
-    fn entries(&self) -> *mut FileEntry {
-        self.address as *mut FileEntry
-    }
-    fn anchors(&self) -> *mut Anchor {
-        self.entries().wrapping_add(self.files).cast()
-    }
-
-    pub(crate) fn bytes(&self) -> usize {
-        self.files * size_of::<FileEntry>() + self.symbols * size_of::<Anchor>()
-    }
-
-    pub(crate) fn source(
-        &mut self,
-        file: usize,
-        rank: u32,
-        bytes: Option<&[u8]>,
-        chunks: &[Chunk],
-        symbols: &[SymbolInfo],
-    ) -> Result<()> {
-        let source = bytes.unwrap_or_default();
-        // SAFETY: exclusive construction access, with disjoint file and anchor
-        // regions. No source, chunk or symbol pointer survives the call.
-        let status = blood::checked(unsafe {
-            td_source(
-                self.entries(),
-                self.files,
-                self.anchors(),
-                self.symbols,
-                file,
-                rank,
-                bytes.is_some(),
-                source.as_ptr(),
-                source.len(),
-                chunks.as_ptr(),
-                chunks.len(),
-                symbols.as_ptr(),
-                symbols.len(),
-            )
-        })?;
-        if status != 1 {
-            return Err(native_error("invalid sealed source anchors"));
-        }
-        Ok(())
-    }
-
-    fn file(&self, id: usize) -> &FileEntry {
-        // SAFETY: the file prefix has exactly self.files initialized entries.
-        &(unsafe { slice::from_raw_parts(self.entries(), self.files) })[id]
-    }
-    pub(crate) fn rank(&self, id: usize) -> u32 {
-        self.file(id).rank
-    }
-    pub(crate) fn admitted(&self, id: usize) -> bool {
-        self.file(id).admitted == 1
-    }
-
-    pub(crate) fn anchor_slots(&self) -> &[Anchor] {
-        // SAFETY: the zeroed suffix contains one slot per symbol, including missing anchors.
-        unsafe { slice::from_raw_parts(self.anchors(), self.symbols) }
-    }
-
-    pub(crate) fn anchor(&self, id: usize) -> Option<&Anchor> {
-        self.anchor_slots().get(id).filter(|row| row.file_slot != 0)
+/// # Safety
+/// A nonempty list must be initialized and live for the returned borrow.
+unsafe fn lent<'a, T>(rows: *const T, len: usize) -> &'a [T] {
+    if len == 0 {
+        // Empty Blood vectors may use null pointers.
+        &[]
+    } else {
+        // SAFETY: guaranteed by the caller.
+        unsafe { slice::from_raw_parts(rows, len) }
     }
 }
 
-impl Drop for Layout {
-    fn drop(&mut self) {
-        // SAFETY: a unique generation drops its layout after its last read.
-        unsafe { td_release_layout(self.address) }
-    }
-}
-
-#[repr(C)]
-pub(crate) struct QueryWindow {
-    pub file: u32,
-    pub line: u32,
-    pub limit: usize,
-    pub restricted: bool,
+unsafe extern "C" fn finish(
+    context: usize,
+    languages: *const usize,
+    languages_len: usize,
+    flags: *const u8,
+    flags_len: usize,
+    annotations: *const RelationInput,
+    annotations_len: usize,
+    tests: *const usize,
+    tests_len: usize,
+) -> u32 {
+    // SAFETY: `Store::seal` pins this context, and Blood lends its completed
+    // lists until this one call returns.
+    let (finish, languages, flags, annotations, tests) = unsafe {
+        (
+            &mut *(context as *mut Finish<'_>),
+            lent(languages, languages_len),
+            lent(flags, flags_len),
+            lent(annotations, annotations_len),
+            lent(tests, tests_len),
+        )
+    };
+    let census = catch_unwind(AssertUnwindSafe(|| {
+        finish.census(languages, flags, annotations, tests)
+    }))
+    .unwrap_or_else(|_| Err(native_error("generation index provider panicked")));
+    let done = census.is_ok();
+    finish.census = Some(census);
+    u32::from(done)
 }
 
 unsafe extern "C" {
-    fn td_layout(files: usize, symbols: usize) -> usize;
-    fn td_release_layout(address: usize);
-    fn td_source(
-        files: *mut FileEntry,
-        file_count: usize,
-        anchors: *mut Anchor,
-        anchor_count: usize,
-        file: usize,
-        rank: u32,
-        admitted: bool,
-        source: *const u8,
-        source_len: usize,
-        chunks: *const Chunk,
-        chunk_count: usize,
-        symbols: *const SymbolInfo,
-        count: usize,
-    ) -> u32;
-    fn td_declarations(
-        files: *const FileEntry,
-        file_count: usize,
-        anchors: *const Anchor,
-        anchor_count: usize,
-        symbols: *const SymbolInfo,
-        count: usize,
-        result: *mut usize,
-        len: usize,
-    ) -> u32;
-    fn td_release_declarations(table: *mut Declaration);
-    fn td_groups(ids: *mut u32, len: usize, context: usize, visit: usize) -> bool;
-    fn td_candidates(
-        rows: *const Declaration,
-        count: usize,
-        query: &QueryWindow,
-        ranges: *const LineRange,
-        len: usize,
-        context: usize,
-        names: usize,
-        emit: usize,
-    ) -> u32;
+    fn td_seal_index(plan: &SealPlan, store: &mut Store) -> u32;
+    fn td_release_sealed_index(store: &mut Store);
 }
 
-pub(crate) struct Directory {
-    address: usize,
-    count: usize,
+/// Blood allocates every table and records it here before filling it, so
+/// dropping a partial store releases exactly what was built.
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct Store {
+    layout: usize,
+    files: usize,
+    symbols: usize,
+    declarations: usize,
+    declared: usize,
+    evidence: usize,
+    edges: usize,
+    references: usize,
+    pending: usize,
+    present: usize,
 }
 
-impl Directory {
-    pub(crate) fn seal(layout: &Layout, symbols: &[SymbolInfo]) -> Result<Self> {
-        let mut result = [0; 2];
-        // SAFETY: Blood borrows the completed layout and returns a separate directory.
-        let status = blood::checked(unsafe {
-            td_declarations(
-                layout.entries(),
-                layout.files,
-                layout.anchors(),
-                layout.symbols,
-                symbols.as_ptr(),
-                symbols.len(),
-                result.as_mut_ptr(),
-                result.len(),
-            )
-        })?;
-        let [address, count] = result;
-        if status != 1 || count > symbols.len() || (address == 0) != (count == 0) {
-            return Err(native_error("invalid declaration directory"));
+impl Store {
+    /// Index a sealed generation. Without `records` the tests are limited to
+    /// marked declarations and test files.
+    pub(crate) fn seal(
+        sealed: &CodeIndexPublishedGenerationV1,
+        prepared: &Roster,
+        records: Option<&[GenerationTestJoinRecordV1]>,
+        control: &Control,
+    ) -> Result<(Self, Census)> {
+        let snapshot = &sealed.snapshot().files;
+        if snapshot.len() != prepared.len() {
+            return Err(native_error(
+                "sealed file count differs from the prepared roster",
+            ));
         }
-        Ok(Self { address, count })
+        let limited = records.is_none();
+        let symbols = &sealed.symbols().symbols;
+        let mut files = snapshot.iter().zip(prepared.rows()).map(|(row, view)| {
+            let present = row.disposition == SnapshotFileDispositionV1::Present;
+            SealedFile {
+                path: row.logical_path.as_str().into(),
+                occurrence: row.file_occurrence_id.as_str().into(),
+                language: row.language.as_ref().map(|name| name.as_str()).into(),
+                source: view
+                    .captured
+                    .as_ref()
+                    .map(|captured| &captured.source_bytes[..])
+                    .into(),
+                rank: view.rank,
+                matches: view.file == *row,
+                present,
+                test: limited && present && is_test_file(&row.logical_path),
+            }
+        });
+        let mut coverage = sealed
+            .analysis_coverage()
+            .map(|(path, batch)| SealedCoverage {
+                path: path.into(),
+                unread: matches!(batch.parse_outcome, ParseOutcomeV1::NotRead { .. }),
+            });
+        let mut symbol_rows = symbols.iter().map(|row| SealedSymbol {
+            occurrence: row.occurrence.as_str().into(),
+            simple: row.simple_name.as_str().into(),
+            qualified: row.qualified_name.as_str().into(),
+            start: row.start_line,
+            span: row.line_span,
+            declaration: is_declaration_kind(&row.kind),
+            marker: limited && is_test_marker(row),
+        });
+        let mut chunks = sealed.chunks().chunks().iter().map(|chunk| {
+            let anchor = &chunk.anchor;
+            SealedChunk {
+                file: anchor.file_occurrence_id.as_str().into(),
+                symbol: anchor
+                    .symbol_occurrence_id
+                    .as_ref()
+                    .map(|id| id.as_str())
+                    .into(),
+                start: anchor.source_span.start_byte,
+                end: anchor.source_span.end_byte,
+            }
+        });
+        let mut relations = sealed.edges().iter().map(|edge| SealedRelation {
+            source: edge.from_occurrence.as_str().into(),
+            target: edge.to_occurrence.as_str().into(),
+            kind: kind_bit(edge.kind),
+            start: edge.evidence_span.start_byte,
+            end: edge.evidence_span.end_byte,
+            authority: authority_code(edge.authority),
+        });
+        let mut references = sealed
+            .unresolved_references()
+            .map(|(_, row)| SealedReference {
+                source: row.from_occurrence.as_str().into(),
+                kind: kind_bit(row.kind),
+                start: row.evidence_span.start_byte,
+                end: row.evidence_span.end_byte,
+            });
+        let mut tests = records.unwrap_or_default().iter().map(|record| SealedTest {
+            occurrence: record.attribution.test_occurrence.as_str().into(),
+            current: matches!(
+                record.disposition,
+                GenerationTestJoinDispositionV1::Current { .. }
+            ),
+        });
+        let mut census = Finish {
+            sealed,
+            limited,
+            control,
+            census: None,
+        };
+        let plan = SealPlan {
+            files: snapshot.len(),
+            symbols: symbols.len(),
+            edges: sealed.edges().len(),
+            references: sealed.unresolved_references().count(),
+            file_rows: RowStream::new(&mut files),
+            coverage_rows: RowStream::new(&mut coverage),
+            symbol_rows: RowStream::new(&mut symbol_rows),
+            chunk_rows: RowStream::new(&mut chunks),
+            relation_rows: RowStream::new(&mut relations),
+            reference_rows: RowStream::new(&mut references),
+            test_rows: RowStream::new(&mut tests),
+            context: ptr::from_mut(&mut census) as usize,
+            finish: finish as *const () as usize,
+            control: ptr::from_ref(control) as usize,
+            check: blood::check_control as *const () as usize,
+            limited,
+        };
+        let mut store = Self::default();
+        // SAFETY: every stream and the finish context outlive this call, which
+        // is the only user of their addresses. The texts belong to the borrowed
+        // generation and roster. A trap still leaves its tables in the store.
+        let status = blood::checked(unsafe { td_seal_index(&plan, &mut store) })?;
+        let reason = match (status, census.census) {
+            (1, Some(Ok(census))) => return Ok((store, census)),
+            (_, Some(Err(error))) => return Err(error),
+            (2, _) => {
+                control.checkpoint()?;
+                "interrupted generation index"
+            }
+            (3, _) => "sealed file differs from the prepared roster",
+            (4, _) => "missing file language",
+            (5, _) => "missing captured source",
+            (6, _) => "missing sealed file",
+            (7, _) => "invalid sealed source anchors",
+            (8, _) => "invalid generation evidence join",
+            (9, _) => "test attribution names a missing symbol",
+            (10, _) => "cannot allocate generation index",
+            _ => "invalid Blood generation index",
+        };
+        Err(native_error(reason))
+    }
+
+    pub(crate) fn present(&self) -> usize {
+        self.present
+    }
+
+    pub(crate) fn pending(&self) -> usize {
+        self.pending
+    }
+
+    fn words(&self) -> usize {
+        self.edges + self.references
     }
 
     pub(crate) fn bytes(&self) -> usize {
-        self.count * size_of::<Declaration>()
+        self.files * size_of::<FileEntry>()
+            + self.symbols * size_of::<Anchor>()
+            + self.declared * size_of::<Declaration>()
+            + self.words().max(1) * size_of::<u64>()
+            + self.edges
     }
 
+    fn entries(&self) -> &[FileEntry] {
+        // SAFETY: a sealed layout starts with one initialized entry per file.
+        unsafe { slice::from_raw_parts(self.layout as *const FileEntry, self.files) }
+    }
+
+    pub(crate) fn rank(&self, file: usize) -> u32 {
+        self.entries()[file].rank
+    }
+
+    pub(crate) fn admitted(&self, file: usize) -> bool {
+        self.entries()[file].admitted == 1
+    }
+
+    pub(crate) fn anchor_slots(&self) -> &[Anchor] {
+        let anchors = (self.layout as *const FileEntry).wrapping_add(self.files);
+        // SAFETY: the zeroed suffix has one slot per symbol, including missing anchors.
+        unsafe { slice::from_raw_parts(anchors.cast(), self.symbols) }
+    }
+
+    pub(crate) fn anchor(&self, symbol: usize) -> Option<&Anchor> {
+        self.anchor_slots()
+            .get(symbol)
+            .filter(|row| row.file_slot != 0)
+    }
+
+    fn rows(&self) -> &[u64] {
+        // SAFETY: sealing wrote one word per relation and then per reference.
+        unsafe { slice::from_raw_parts(self.evidence as *const u64, self.words()) }
+    }
+
+    pub(crate) fn pairs(&self) -> &[u64] {
+        &self.rows()[..self.edges]
+    }
+
+    pub(crate) fn reference_slots(&self) -> &[u64] {
+        &self.rows()[self.edges..]
+    }
+
+    pub(crate) fn classes(&self) -> &[u8] {
+        let classes = (self.evidence as *const u64).wrapping_add(self.words().max(1));
+        // SAFETY: sealing wrote one trailing class byte per relation.
+        unsafe { slice::from_raw_parts(classes.cast(), self.edges) }
+    }
+
+    /// Lend the first matching declarations in source order, and the total.
     pub(crate) fn select<T, F: FnOnce(&mut [u32], usize) -> Result<T>>(
         &self,
         symbols: &[Arc<LineageSymbolRecordV1>],
@@ -275,43 +557,68 @@ impl Directory {
         control.checkpoint()?;
         let mut search = Search::<T, F> {
             symbols,
-            name,
-            control,
-            error: None,
             consume: Some(consume),
             result: None,
         };
-        // SAFETY: the generation owns the immutable table and all callbacks
-        // finish on this stack before the search or range slice expires.
+        // SAFETY: the store owns the immutable table and all callbacks finish
+        // on this stack before the search, name or range slice expires.
         let status = blood::checked(unsafe {
             td_candidates(
-                self.address as *const Declaration,
-                self.count,
+                self.declarations as *const Declaration,
+                self.declared,
                 &window,
                 ranges.as_ptr(),
                 ranges.len(),
-                std::ptr::from_mut(&mut search) as usize,
+                &name.into(),
+                ptr::from_ref(control) as usize,
+                blood::check_control as *const () as usize,
+                ptr::from_mut(&mut search) as usize,
                 names::<T, F> as *const () as usize,
                 emit::<T, F> as *const () as usize,
             )
         })?;
-        if let Some(error) = search.error {
-            return Err(error);
-        }
         match (status, search.result) {
-            (1, Some(result)) => Ok(result),
-            _ => Err(native_error("invalid Blood declaration selection")),
+            (1, Some(Ok(value))) => Ok(value),
+            (_, Some(Err(error))) => Err(error),
+            _ => {
+                control.checkpoint()?;
+                Err(native_error("invalid Blood declaration selection"))
+            }
         }
     }
 }
 
-impl Drop for Directory {
+impl Drop for Store {
     fn drop(&mut self) {
-        if self.address != 0 {
-            // SAFETY: this unique handle outlives every query borrowing its table.
-            unsafe { td_release_declarations(self.address as *mut Declaration) }
-        }
+        // SAFETY: the generation's last borrow ended before its destructor.
+        // Releasing a store that never sealed finds no table.
+        unsafe { td_release_sealed_index(self) }
     }
+}
+
+#[repr(C)]
+pub(crate) struct QueryWindow {
+    pub file: u32,
+    pub line: u32,
+    pub limit: usize,
+    pub restricted: bool,
+}
+
+unsafe extern "C" {
+    fn td_groups(ids: *mut u32, len: usize, context: usize, visit: usize) -> bool;
+    fn td_candidates(
+        rows: *const Declaration,
+        count: usize,
+        query: &QueryWindow,
+        ranges: *const LineRange,
+        len: usize,
+        name: &Text,
+        control: usize,
+        check: usize,
+        context: usize,
+        names: usize,
+        emit: usize,
+    ) -> u32;
 }
 
 pub(crate) enum GroupAction {
@@ -372,36 +679,35 @@ pub(crate) fn groups(
 
 struct Search<'a, T, F> {
     symbols: &'a [Arc<LineageSymbolRecordV1>],
-    name: Option<&'a str>,
-    control: &'a Control,
-    error: Option<napi::Error>,
     consume: Option<F>,
-    result: Option<T>,
+    result: Option<Result<T>>,
 }
 
-unsafe extern "C" fn names<T, F>(context: usize, ids: *mut u32, len: usize) -> u32 {
-    // SAFETY: the synchronous callback has exclusive access to this search.
-    let search = unsafe { &mut *(context as *mut Search<'_, T, F>) };
-    if let Err(error) = search.control.checkpoint() {
-        search.error = Some(error);
+#[repr(C)]
+struct CandidateName {
+    id: usize,
+    simple: Text,
+    qualified: Text,
+}
+
+unsafe extern "C" fn names<T, F>(context: usize, rows: *mut CandidateName, len: usize) -> u32 {
+    if rows.is_null() {
         return 0;
     }
-    if len == 0 {
-        return 1;
-    }
-    if ids.is_null() || len > 256 {
-        return 0;
-    }
-    if let Some(name) = search.name {
-        // SAFETY: Blood lends the initialized prefix of its scratch batch.
-        for id in unsafe { slice::from_raw_parts_mut(ids, len) } {
-            let Some(row) = search.symbols.get(*id as usize) else {
-                return 0;
-            };
-            if row.simple_name != name && row.qualified_name != name {
-                *id = u32::MAX;
-            }
-        }
+    // SAFETY: the synchronous callback has exclusive access to this search and
+    // to the initialized prefix of Blood's scratch batch.
+    let (search, rows) = unsafe {
+        (
+            &*(context as *const Search<'_, T, F>),
+            slice::from_raw_parts_mut(rows, len),
+        )
+    };
+    for row in rows {
+        let Some(symbol) = search.symbols.get(row.id) else {
+            return 0;
+        };
+        row.simple = symbol.simple_name.as_str().into();
+        row.qualified = symbol.qualified_name.as_str().into();
     }
     1
 }
@@ -414,7 +720,7 @@ unsafe extern "C" fn emit<T, F: FnOnce(&mut [u32], usize) -> Result<T>>(
 ) -> u32 {
     // SAFETY: Blood lends the final prefix only for the duration of this call.
     let search = unsafe { &mut *(context as *mut Search<'_, T, F>) };
-    if len > total || total > search.symbols.len() || (len != 0 && ids.is_null()) {
+    if len > total || (len != 0 && ids.is_null()) {
         return 0;
     }
     let ids = if len == 0 {
@@ -423,149 +729,29 @@ unsafe extern "C" fn emit<T, F: FnOnce(&mut [u32], usize) -> Result<T>>(
         // SAFETY: the final prefix is exclusively borrowed until emit returns.
         unsafe { slice::from_raw_parts_mut(ids, len) }
     };
-    if ids.iter().any(|&id| id as usize >= search.symbols.len()) {
-        return 0;
-    }
     let Some(consume) = search.consume.take() else {
         return 0;
     };
-    match catch_unwind(AssertUnwindSafe(|| consume(ids, total)))
-        .unwrap_or_else(|_| Err(native_error("declaration consumer panicked")))
-    {
-        Ok(value) => {
-            search.result = Some(value);
-            1
-        }
-        Err(error) => {
-            search.error = Some(error);
-            0
-        }
-    }
+    let result = catch_unwind(AssertUnwindSafe(|| consume(ids, total)))
+        .unwrap_or_else(|_| Err(native_error("declaration consumer panicked")));
+    let done = result.is_ok();
+    search.result = Some(result);
+    u32::from(done)
 }
 
 #[repr(C)]
-pub(crate) struct Site {
-    pub source: usize,
-    pub kind: u64,
-    pub start: u64,
-    pub end: u64,
+struct Site {
+    source: usize,
+    kind: u64,
+    start: u64,
+    end: u64,
 }
 
+/// An annotation that Blood lends back to choose the limited test roots.
 #[repr(C)]
 pub(crate) struct RelationInput {
-    pub site: Site,
-    pub target: usize,
-    pub authority: u32,
-    pub role: u32,
-}
-
-unsafe extern "C" {
-    fn td_evidence_storage(edges: usize, references: usize) -> usize;
-    fn td_bind_sites(
-        symbols: usize,
-        edges: *const RelationInput,
-        edges_len: usize,
-        references: *const Site,
-        references_len: usize,
-        rows: *mut u64,
-        rows_len: usize,
-        classes: *mut u8,
-        classes_len: usize,
-        context: u64,
-        check: u64,
-        pending: *mut usize,
-        pending_len: usize,
-    ) -> u32;
-}
-
-pub(crate) struct EvidenceTable {
-    address: usize,
-    edges: usize,
-    len: usize,
-}
-
-impl EvidenceTable {
-    pub(crate) fn bind(
-        symbols: usize,
-        edges: &[RelationInput],
-        references: &[Site],
-        control: &Control,
-    ) -> Result<(Self, u32)> {
-        let len = edges
-            .len()
-            .checked_add(references.len())
-            .filter(|n| *n <= (isize::MAX as usize - edges.len()) / size_of::<u64>())
-            .ok_or_else(|| native_error("evidence table too large"))?;
-        // SAFETY: Blood allocates the word prefix and a class byte per edge.
-        let address =
-            blood::checked(unsafe { td_evidence_storage(edges.len(), references.len()) })?;
-        if address == 0 {
-            return Err(native_error("cannot allocate generation evidence"));
-        }
-        let table = Self {
-            address,
-            edges: edges.len(),
-            len,
-        };
-        let mut pending = 0;
-        // SAFETY: only the join can write the new allocation. All inputs remain
-        // borrowed through the callback and Drop retires even a partial result.
-        let status = blood::checked(unsafe {
-            td_bind_sites(
-                symbols,
-                edges.as_ptr(),
-                edges.len(),
-                references.as_ptr(),
-                references.len(),
-                address as *mut u64,
-                len,
-                table.classes_ptr(),
-                edges.len(),
-                control as *const Control as u64,
-                blood::check_control as *const () as u64,
-                &mut pending,
-                1,
-            )
-        })?;
-        control.checkpoint()?;
-        if status != 1 || pending > references.len() {
-            return Err(native_error("invalid generation evidence join"));
-        }
-        Ok((table, u32::try_from(pending).map_err(native_error)?))
-    }
-
-    pub(crate) fn bytes(&self) -> usize {
-        self.len.max(1) * size_of::<u64>() + self.edges
-    }
-
-    fn classes_ptr(&self) -> *mut u8 {
-        (self.address as *mut u64)
-            .wrapping_add(self.len.max(1))
-            .cast()
-    }
-
-    pub(crate) fn classes(&self) -> &[u8] {
-        // SAFETY: binding wrote the trailing class byte for each canonical edge.
-        unsafe { slice::from_raw_parts(self.classes_ptr(), self.edges) }
-    }
-
-    pub(crate) fn pairs(&self) -> &[u64] {
-        &self.rows()[..self.edges]
-    }
-
-    fn rows(&self) -> &[u64] {
-        // SAFETY: the completed table is immutable for this generation's lifetime.
-        unsafe { slice::from_raw_parts(self.address as *const u64, self.len) }
-    }
-
-    pub(crate) fn reference_slots(&self) -> &[u64] {
-        &self.rows()[self.edges..]
-    }
-}
-
-impl Drop for EvidenceTable {
-    fn drop(&mut self) {
-        // SAFETY: both tables use Blood's IndexMemory allocator.
-        unsafe { td_release_layout(self.address) }
-    }
+    site: Site,
+    target: usize,
+    authority: u32,
+    role: u32,
 }

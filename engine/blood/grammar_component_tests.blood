@@ -1,0 +1,30 @@
+namespace engine
+
+priv fn component_reads(kind: u32, text: str, expected: str) -> bool {
+    let source = std.bytes.of_str(text)
+    let output = std.bytes.of_str(text)
+    fit_component(source, mut output, kind == 7) && output == std.bytes.of_str(expected)
+}
+
+test "Astro keeps only a fence that opens on the first line" {
+    assert component_reads(6, "\u{2003}---\r\nlet é\r\n ---\t\r\n<b>é</b>\r\n---\r\nx",
+                           "      \r\nlet é\r\n     \r\n         \r\n   \r\n ")
+    assert component_reads(6, "---\nlet a\n--- b\nc", "   \nlet a\n--- b\nc")
+    assert component_reads(6, "\n---\nlet a\n---\n", "\n   \n     \n   \n")
+}
+
+test "Svelte keeps every script body and blanks its tags and markup" {
+    assert component_reads(7, "<script module>\r\nlet é\r\n</script>\r\n<b>é</b>\n  <script>\nb\n</script>",
+                           "               \r\nlet é\r\n         \r\n         \n          \nb\n         ")
+    assert component_reads(7, "<script>a</script>\nb\n</script>\nc", "                  \nb\n         \n ")
+    assert component_reads(7, "<script\n>\na\n<script>\nb", "       \n \n \n        \nb")
+}
+
+test "a component probe reports markup without an output buffer" {
+    let probe = Vec.new<u8>()
+    let blank = std.bytes.of_str("\n\n")
+    let markup = std.bytes.of_str("\n<b>")
+    assert td_fit_grammar(6, [], mut probe) == 1 && td_fit_grammar(7, [], mut probe) == 1
+    assert td_fit_grammar(6, blank, mut probe) == 1 && td_fit_grammar(7, blank, mut probe) == 1
+    assert td_fit_grammar(6, markup, mut probe) == 2 && td_fit_grammar(7, markup, mut probe) == 2
+}

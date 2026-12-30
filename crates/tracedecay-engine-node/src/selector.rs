@@ -1,25 +1,16 @@
 //! Bounded project-code reads over the retained sealed generation.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-
 use napi::Result;
 use napi_derive::napi;
-use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::production::{
     CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1,
 };
-use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
-use tracedecay_code_index::{is_test_file, is_test_marker};
-use tracedecay_domain::{
-    EdgeAuthorityV1, RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId,
-};
+use tracedecay_domain::{SourceSpan, SymbolOccurrenceId};
 
 use crate::capture::Roster;
-use crate::declarations::{
-    Anchor, Chunk, Directory, EvidenceTable, Layout, QueryWindow, RelationInput, Site, SymbolInfo,
-};
+use crate::declarations::{Anchor, Census, QueryWindow, Store};
 use crate::facts::{File, Reference, Relation, Symbol};
-use crate::traversal::{Direction, Follow, Graph, Node, Report, Walk};
+use crate::traversal::{Direction, Follow, Graph, Node, Reach, Walk};
 use crate::{
     Control,
     blood::{self, OrdinalSet},
@@ -35,6 +26,8 @@ unsafe extern "C" {
 mod dependencies;
 mod dispatch;
 mod execution;
+
+pub(crate) use execution::SelectionHost;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -172,9 +165,7 @@ pub(crate) struct GenerationIndex {
     // Keep file, symbol and reference ordinals with the generation they address.
     pub(crate) sealed: CodeIndexPublishedGenerationV1,
     pub(crate) tests: TestRoots,
-    layout: Layout,
-    declarations: Directory,
-    evidence: EvidenceTable,
+    store: Store,
     summary: Summary,
 }
 
@@ -219,200 +210,48 @@ impl GenerationIndex {
         prepared: &Roster,
         control: &Control,
     ) -> Result<Self> {
-        let snapshot = &sealed.snapshot().files;
-        if snapshot.len() != prepared.len() {
-            return Err(native_error(
-                "sealed file count differs from the prepared roster",
-            ));
-        }
-        // Finish attribution before allocating per-line source offsets.
+        // Finish attribution before allocating the index and its line tables.
         let limited = match sealed.prepare_test_attribution(control) {
             Ok(_) => false,
             Err(CodeIndexProductionErrorV1::TestAttributionLimit) => true,
             Err(error) => return Err(production_error(error)),
         };
-        let mut paths = HashMap::new();
-        let mut sources = Vec::with_capacity(snapshot.len());
-        let mut indexed_languages = BTreeSet::new();
-        let unread: HashSet<_> = sealed
-            .analysis_coverage()
-            .filter(|(_, batch)| matches!(batch.parse_outcome, ParseOutcomeV1::NotRead { .. }))
-            .map(|(path, _)| path)
-            .collect();
-        let mut present = 0;
-        for (index, row) in snapshot.iter().enumerate() {
-            control.checkpoint()?;
-            let view = prepared
-                .get(&row.logical_path)
-                .filter(|view| &view.file == row)
-                .ok_or_else(|| native_error("sealed file differs from the prepared roster"))?;
-            let mut source = None;
-            if row.disposition == SnapshotFileDispositionV1::Present
-                && !unread.contains(row.logical_path.as_str())
-            {
-                present += 1;
-                let language = row
-                    .language
-                    .as_ref()
-                    .ok_or_else(|| native_error("missing file language"))?;
-                indexed_languages.insert(language.to_string());
-                paths.insert(
-                    &row.file_occurrence_id,
-                    (index, limited && is_test_file(&row.logical_path)),
-                );
-                let bytes = view
-                    .captured
-                    .as_ref()
-                    .ok_or_else(|| native_error("missing captured source"))?
-                    .source_bytes
-                    .as_ref();
-                source = Some(bytes);
-            }
-            sources.push((view.rank, source, Vec::new()));
-        }
-        let symbols = &sealed.symbols().symbols;
-        let mut flags = if limited {
-            vec![0; symbols.len()]
+        let read = sealed.test_attribution_read();
+        let records = if limited {
+            None
         } else {
-            Vec::new()
-        };
-        let mut ordinals = HashMap::with_capacity(symbols.len());
-        let mut metadata = Vec::with_capacity(symbols.len());
-        for (id, symbol) in symbols.iter().enumerate() {
-            control.checkpoint()?;
-            if limited && is_test_marker(symbol) {
-                flags[id] = 1;
-            }
-            ordinals.insert(&symbol.occurrence, id);
-            metadata.push(SymbolInfo::from(symbol.as_ref()));
-        }
-        for chunk in sealed.chunks().chunks() {
-            control.checkpoint()?;
-            let anchor = &chunk.anchor;
-            if let Some(id) = &anchor.symbol_occurrence_id {
-                let &(file, test_file) = paths
-                    .get(&anchor.file_occurrence_id)
-                    .ok_or_else(|| native_error("missing sealed file"))?;
-                // Only published symbols have ordinals in this generation.
-                if let Some(&ordinal) = ordinals.get(id) {
-                    if test_file {
-                        flags[ordinal] |= 2;
-                    }
-                    sources[file]
-                        .2
-                        .push(Chunk::new(ordinal, anchor.source_span)?);
-                }
-            }
-        }
-        drop(paths);
-        let mut layout = Layout::new(snapshot.len(), symbols.len())?;
-        for (file, (rank, source, chunks)) in sources.into_iter().enumerate() {
-            control.checkpoint()?;
-            layout.source(file, rank, source, &chunks, &metadata)?;
-        }
-        control.checkpoint()?;
-        let declarations = Directory::seal(&layout, &metadata)?;
-        drop(metadata);
-        control.checkpoint()?;
-        // Intern even non-published occurrences. Missing endpoints can still
-        // distinguish otherwise identical reference sites during the join.
-        let mut intern = |id| {
-            let next = ordinals.len();
-            *ordinals.entry(id).or_insert(next)
-        };
-        let site = |source, kind: RelationEdgeKindV1, span: SourceSpan| Site {
-            source,
-            kind: kind as u64,
-            start: span.start_byte,
-            end: span.end_byte,
-        };
-        let mut edges = Vec::with_capacity(sealed.edges().len());
-        for edge in sealed.edges() {
-            control.checkpoint()?;
-            edges.push(RelationInput {
-                site: site(intern(&edge.from_occurrence), edge.kind, edge.evidence_span),
-                target: intern(&edge.to_occurrence),
-                authority: match edge.authority {
-                    EdgeAuthorityV1::SyntaxExact => 1,
-                    EdgeAuthorityV1::NameResolved => 2,
-                    EdgeAuthorityV1::CompilerOrLspResolved => 3,
-                    EdgeAuthorityV1::DynamicObserved => 4,
-                    EdgeAuthorityV1::HeuristicCandidate => 5,
-                    EdgeAuthorityV1::UnknownUnsupported => 6,
-                },
-                role: match edge.kind {
-                    RelationEdgeKindV1::Calls => 1,
-                    RelationEdgeKindV1::Contains => 2,
-                    RelationEdgeKindV1::Annotates => 3,
-                    RelationEdgeKindV1::Uses
-                    | RelationEdgeKindV1::TypeOf
-                    | RelationEdgeKindV1::Returns
-                    | RelationEdgeKindV1::Receives => 4,
-                    RelationEdgeKindV1::Implements | RelationEdgeKindV1::Extends => 5,
-                },
-            });
-        }
-        let mut references = Vec::new();
-        for (_, row) in sealed.unresolved_references() {
-            control.checkpoint()?;
-            references.push(site(
-                intern(&row.from_occurrence),
-                row.kind,
-                row.evidence_span,
-            ));
-        }
-        drop(ordinals);
-        let (evidence, pending) = EvidenceTable::bind(symbols.len(), &edges, &references, control)?;
-        drop(references);
-        let tests = if limited {
-            TestRoots::Limited(OrdinalSet::limited(&flags, &edges, control)?)
-        } else {
-            let mut ids = Vec::new();
-            let read = sealed.test_attribution_read();
             let evidence = read
                 .evidence
                 .as_ref()
                 .ok_or_else(|| native_error("generation test attribution unavailable"))?;
-            for record in &evidence.records {
-                control.checkpoint()?;
-                if matches!(
-                    record.disposition,
-                    GenerationTestJoinDispositionV1::Current { .. }
-                ) {
-                    ids.push(
-                        symbols
-                            .binary_search_by(|row| {
-                                row.occurrence.cmp(&record.attribution.test_occurrence)
-                            })
-                            .map_err(|_| native_error("test attribution names a missing symbol"))?,
-                    );
-                }
-            }
-            TestRoots::Current(OrdinalSet::new(symbols.len(), &ids)?)
+            Some(evidence.records.as_slice())
         };
-        drop(edges);
+        let (
+            store,
+            Census {
+                tests,
+                indexed_languages,
+            },
+        ) = Store::seal(&sealed, prepared, records, control)?;
+        let count = |rows: usize| u32::try_from(rows).map_err(native_error);
         let summary = Summary {
-            nodes: u32::try_from(symbols.len()).map_err(native_error)?,
-            edges: u32::try_from(sealed.edges().len()).map_err(native_error)?,
-            files: present,
-            pending,
-            indexed_languages: indexed_languages.into_iter().collect(),
+            nodes: count(sealed.symbols().symbols.len())?,
+            edges: count(sealed.edges().len())?,
+            files: count(store.present())?,
+            pending: count(store.pending())?,
+            indexed_languages,
         };
         Ok(Self {
-            tests,
             sealed,
-            layout,
-            declarations,
-            evidence,
+            tests,
+            store,
             summary,
         })
     }
 
     pub(crate) fn retained_bytes(&self) -> u64 {
         self.sealed.retained_bytes().saturating_add(
-            (self.layout.bytes()
-                + self.declarations.bytes()
-                + self.evidence.bytes()
+            (self.store.bytes()
                 + self.tests.bytes()
                 + self.summary.indexed_languages.capacity() * std::mem::size_of::<String>()
                 + self
@@ -425,7 +264,7 @@ impl GenerationIndex {
     }
 
     pub(crate) fn location(&self, index: usize) -> Option<(&str, SourceSpan)> {
-        let anchor = self.layout.anchor(index)?;
+        let anchor = self.store.anchor(index)?;
         Some((
             &self
                 .sealed
@@ -438,19 +277,19 @@ impl GenerationIndex {
     }
 
     fn selectable(&self, index: usize) -> Option<&Anchor> {
-        self.layout.anchor(index)
+        self.store.anchor(index)
     }
 
     pub(crate) fn graph_inputs(&self) -> (&[u64], &[u8], &[Anchor]) {
         (
-            self.evidence.pairs(),
-            self.evidence.classes(),
-            self.layout.anchor_slots(),
+            self.store.pairs(),
+            self.store.classes(),
+            self.store.anchor_slots(),
         )
     }
 
     pub(crate) fn reference_slots(&self) -> &[u64] {
-        self.evidence.reference_slots()
+        self.store.reference_slots()
     }
 
     pub(crate) fn ordinal(&self, id: &SymbolOccurrenceId) -> Option<usize> {
@@ -465,10 +304,10 @@ impl GenerationIndex {
     pub(crate) fn place(&self, node: Node) -> Option<(u32, &str)> {
         let file = match node {
             Node::File(file) => file,
-            Node::Symbol(id) => self.layout.anchor(id)?.file(),
+            Node::Symbol(id) => self.store.anchor(id)?.file(),
         };
         Some((
-            self.layout.rank(file),
+            self.store.rank(file),
             &self.sealed.snapshot().files[file].logical_path,
         ))
     }
@@ -479,7 +318,7 @@ impl GenerationIndex {
         };
         let row = &self.sealed.symbols().symbols[id];
         Some((
-            self.layout.anchor(id)?.span(),
+            self.store.anchor(id)?.span(),
             &row.qualified_name,
             &row.kind,
         ))
@@ -494,11 +333,11 @@ impl GenerationIndex {
     }
 
     pub(crate) fn admitted_file(&self, file: usize) -> bool {
-        self.layout.admitted(file)
+        self.store.admitted(file)
     }
 
     pub(crate) fn file_of(&self, symbol: usize) -> Option<usize> {
-        Some(self.layout.anchor(symbol)?.file())
+        Some(self.store.anchor(symbol)?.file())
     }
 
     pub(crate) fn file(&self, path: &str) -> Option<usize> {
@@ -547,7 +386,7 @@ impl GenerationIndex {
                         seeds.iter().map(|&id| Node::Symbol(id as usize)),
                         query.depth,
                         VISIT_LIMIT,
-                        Report::Reached {
+                        Reach {
                             accounting,
                             total: seeds_total,
                         },
@@ -601,7 +440,7 @@ impl GenerationIndex {
             }
             None => u32::MAX,
         };
-        self.declarations.select(
+        self.store.select(
             &self.sealed.symbols().symbols,
             selector.name.as_deref(),
             QueryWindow {

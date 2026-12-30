@@ -1,9 +1,13 @@
-use crate::ExtractionArtifactV1;
+use std::borrow::Cow;
+
+use crate::grammar_limits::{Component, component_script};
+use crate::incremental::ParseError;
 use crate::item_extraction::extract_items;
 use crate::parsed_extraction::{
     ParsedExtractionArtifactV1, ParsedExtractionDisposition, ParsedExtractionResetReason,
     ParsedExtractionScope,
 };
+use crate::{ExtractionArtifactV1, LanguageExtractor, ts_provider};
 use tree_sitter::Tree;
 
 unsafe extern "C" {
@@ -20,32 +24,21 @@ pub struct TypeScriptExtractor;
 impl TypeScriptExtractor {
     /// Parse with the same grammar policy as graph and retained extraction.
     /// Grammar failures remain errors; callers must also inspect syntax errors
-    /// on the returned tree when complete coverage is required.
-    pub fn parse_source(source: &str, extension: &str) -> Result<Tree, String> {
-        let (key, label) = Self::grammar_for_extension(extension);
-        crate::ts_provider::parse_extractor_source_with_labeled_lookup(key, label, source)
-    }
-
-    pub(crate) fn grammar_for_extension(extension: &str) -> (&str, &str) {
-        if extension.eq_ignore_ascii_case("tsx") {
-            ("tsx", "TSX")
-        } else if ["ts", "mts", "cts", "astro", "svelte"]
-            .iter()
-            .any(|candidate| extension.eq_ignore_ascii_case(candidate))
-        {
-            ("typescript", "TypeScript")
-        } else if ["js", "jsx", "mjs", "cjs"]
-            .iter()
-            .any(|candidate| extension.eq_ignore_ascii_case(candidate))
-        {
-            ("javascript", "JavaScript")
-        } else {
-            (extension, extension)
-        }
+    /// on the returned tree when complete coverage is required. `path` may be
+    /// a bare extension.
+    pub fn parse_source(source: &str, path: &str) -> Result<Tree, String> {
+        let key = ts_provider::grammar_key("TypeScript", path);
+        let label = match key.as_str() {
+            "tsx" => "TSX",
+            "typescript" => "TypeScript",
+            "javascript" => "JavaScript",
+            other => other,
+        };
+        ts_provider::parse_extractor_source_with_labeled_lookup(&key, label, source)
     }
 }
 
-impl crate::LanguageExtractor for TypeScriptExtractor {
+impl LanguageExtractor for TypeScriptExtractor {
     fn extensions(&self) -> &[&str] {
         &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
     }
@@ -79,8 +72,7 @@ impl crate::LanguageExtractor for TypeScriptExtractor {
     }
 
     fn extract_declarations(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        let extension = file_path.rsplit('.').next().unwrap_or("ts");
-        let Ok(tree) = Self::parse_source(source, extension) else {
+        let Ok(tree) = Self::parse_source(source, file_path) else {
             return self.extract_artifact(file_path, source);
         };
         extract_items(
@@ -91,6 +83,78 @@ impl crate::LanguageExtractor for TypeScriptExtractor {
             48,
         )
         .artifact
+    }
+}
+
+macro_rules! component_extractor {
+    ($extractor:ident, $component:ident, $extension:literal) => {
+        /// Reads the TypeScript that a component embeds in its markup.
+        pub struct $extractor;
+
+        impl LanguageExtractor for $extractor {
+            fn extensions(&self) -> &[&str] {
+                &[$extension]
+            }
+
+            fn language_name(&self) -> &'static str {
+                stringify!($component)
+            }
+
+            fn prepare_parse_source<'a>(
+                &self,
+                source: &'a str,
+            ) -> Result<Cow<'a, str>, ParseError> {
+                crate::observe::measure_language(|| component_script(Component::$component, source))
+            }
+
+            /// Only the script may supply text, so markup never reaches a row.
+            fn extract_parsed_artifact_prepared(
+                &self,
+                file_path: &str,
+                _source: &str,
+                parsed_source: &str,
+                tree: &Tree,
+                scope: ParsedExtractionScope<'_>,
+            ) -> ParsedExtractionArtifactV1 {
+                TypeScriptExtractor.extract_parsed_artifact_prepared(
+                    file_path,
+                    parsed_source,
+                    parsed_source,
+                    tree,
+                    scope,
+                )
+            }
+        }
+    };
+}
+
+component_extractor!(AstroExtractor, Astro, "astro");
+component_extractor!(SvelteExtractor, Svelte, "svelte");
+
+#[cfg(test)]
+mod component_tests {
+    use super::{AstroExtractor, SvelteExtractor};
+    use crate::LanguageExtractor;
+
+    #[test]
+    fn a_component_keeps_its_script_at_the_original_bytes() {
+        let script = "const résumé = \"界\";";
+        let astro = format!("---\r\n{script}\r\n---\r\n<h1>界</h1>\r\n");
+        let svelte = format!("<script lang=\"ts\">\r\n{script}\r\n</script>\r\n<h1>界</h1>\r\n");
+        let cases: [(&dyn LanguageExtractor, &str); 2] =
+            [(&AstroExtractor, &astro), (&SvelteExtractor, &svelte)];
+        for (extractor, source) in cases {
+            let prepared = extractor.prepare_parse_source(source).unwrap();
+            assert_eq!(prepared.trim(), script);
+            assert_eq!(prepared.find(script), source.find(script));
+            assert_eq!(prepared.len(), source.len());
+            let breaks = |text: &str| {
+                text.match_indices(['\r', '\n'])
+                    .map(|(at, _)| at)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(breaks(&prepared), breaks(source));
+        }
     }
 }
 

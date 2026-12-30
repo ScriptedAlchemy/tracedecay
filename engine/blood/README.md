@@ -85,12 +85,14 @@ admission and eventual worker retirement. It checks detachment decisions,
 excluding the actual destructors and pointer lifetimes. Node exercises
 repeated close during a replacement with both generation slots occupied.
 
-[Job control](cancellation.blood) allocates a zeroed byte per job and
-retires it when the last worker or abort listener releases its handle.
+[Job control](cancellation.blood) allocates a state byte and a start time per
+job and retires them when the last worker or abort listener releases its handle.
 Blood decides which transitions may compete and interprets the result.
 The caller supplies an atomic acquire load and an acquire-release
-compare-exchange, plus elapsed whole milliseconds from a monotonic clock. That
-is Rust for engine jobs and the C host for ranking. [Settlement](jobs.blood)
+compare-exchange, from Rust for engine jobs and the C host for ranking.
+Blood reads the monotonic clock itself for engine jobs and checks a queued
+job before its provider runs. The ranking host still supplies elapsed whole
+milliseconds. [Settlement](jobs.blood)
 claims completion before the final clock sample for both generation work
 and ranking. Blood refuses publication at 30,000 ms or later. Cancellation
 takes precedence over expiry. A failed compare-exchange refuses the operation. A bridge
@@ -198,17 +200,10 @@ queries keep the direct file and the defining symbol separate.
 bound method sets. Blood qualifies type tokens by package, expands interface
 embeddings and walks promoted selectors by depth. Multiple paths to a shared
 interface at the same depth tie. The [implementor index](go_satisfaction.blood)
-checks every required signature before emitting an edge. It can also report
-a gap when an embedding or generic signature leaves another owner undecided.
+checks every required signature before emitting an edge. A generic or empty
+interface, or one that embeds a type outside the project, gains no edge.
 The host charges the output and binds each row to its canonical occurrence
 and span.
-
-[Call-site evidence](call_sites.blood) combines references and bound calls
-at the same caller and byte span. A receiver requires one qualified
-candidate with the same member and a name-resolved edge at the exact
-token. A second candidate makes the site ambiguous even when both
-spellings match. Rust validates the references, assigns per-file ordinals
-and combines the reported gaps with those from the module resolvers.
 
 [Lineage](lineage.blood) resolves a generation in canonical occurrence order.
 Rust lends symbol text to Blood, which ranks each field across both generations and
@@ -233,15 +228,48 @@ document and byte limits hold. Rust pins the Tree-sitter documents and
 releases evicted pins under the pool lock. A late completion cannot replace a
 newer tree for the same path.
 
+[Index tasks](index_tasks.blood) start a joined root thread with the
+extractor's stack allowance. Blood's shared task pool claims file ordinals
+and joins all lanes before returning borrowed rows. Each active unit holds
+a [CPU permit](cpu_permits.blood) from its owner's semaphore. Nested work
+yields its unit while joining. A settled generation keeps its admission
+budget and no dedicated indexing thread. File results are consumed in input
+order, including contained parser failures.
+
+[Resident memory](resident_memory.blood) sets the pressure thresholds and
+admits or refuses changes to the reservation ledger. [Footprint](footprint.blood)
+totals retained allocations using element layouts from the host.
+
+[Telemetry](telemetry.blood) serves every native crate through the
+[domain host](../../crates/tracedecay-domain/src/telemetry.rs). Set
+`TRACEDECAY_SPAN_TIMINGS=1` to log each span close and state event to stderr.
+A close line carries its own time plus the count, total and longest close for
+that name. With any other value Blood allocates no state and only errors are
+logged. Blood reads the monotonic clock, measures one in 32 hot-loop passes
+and writes each line whole. The sampling count is shared by every hot loop.
+Rust reads the setting once and holds a lock only while Blood updates the
+totals or the sampling count. Lines from concurrent spans can therefore appear
+out of order. Names must be source literals. Blood refuses new names after 128
+and Rust reports the refusal.
+
 [Chunk planning](chunk_plan.blood) borrows the parsed UTF-8 prefix and its
 line starts. Blood splits oversized bodies at stable member boundaries,
 places overlapping windows on character boundaries and emits the signature,
-preamble and gap pieces. Rust classifies Unicode whitespace. Blood
-[folds contiguous whitespace windows](chunk_fold.blood) into an abutting
-piece when the result fits the byte cap, preferring the preceding piece.
-Rust computes each canonical ID once and links children to the first body
-or member piece.
+preamble and gap pieces. It [folds contiguous whitespace windows](chunk_fold.blood)
+into an abutting piece when the result fits the byte cap, preferring the
+preceding piece. [Binding](chunk_binding.blood) links children to the first
+body or member piece and publishes each symbol's folded span. Rust computes
+each canonical ID once, and Blood orders the rows by span, grain and ID.
+Folding, binding and ordering check for cancellation in bounded intervals, and
+a stopped pass publishes nothing.
 The split path used for identity survives any widening of the display span.
+
+[Technical token scanning](technical_tokens.blood) finds whole terms such as
+paths, flags and error codes, and splits every token into subtokens. Blood
+reports each lowercase subtoken once, at its first appearance. Rust checks
+the spans, lowercases the subtokens and mints typed terms. Term validation
+asks the same classifier, so it accepts only shapes the scan can produce.
+The same file blanks JSON comments without changing any byte offset.
 
 [Diagnostic scanning](error_terms.blood) recognizes compiler errors,
 runtime errors and panics in that priority order within each line. Blood
@@ -413,14 +441,18 @@ lends no confirmed roots to route selection.
 [Root selection](coverage_roots.blood) combines callable flags with test paths
 and annotation edges. An annotation outside the chunk table can mark a
 callable but cannot itself become a traversal root.
-[Coverage traversal](coverage_walk.blood) builds its graph from canonical Rust
+[Attribution planning](attribution_plan.blood) reads borrowed identities from the
+sealed generation, places every occurrence that owns a chunk and resolves
+symbols and edges to those ordinals.
+[Coverage traversal](coverage_walk.blood) builds its graph from the resolved
 ordinal pairs and emits unique reachability for each root, including the root,
 in sorted order. It checks cancellation. Blood refuses output beyond the
 cumulative 128 Ki occurrence limit supplied by Rust. For a limited generation,
 [limited roots](limited_roots.blood) uses fallback annotations and test paths
 only to mark potential roots. The three-node model covers all 64 directed
 graphs and checks reachability and ordering. It excludes storage, pointer
-lifetimes and unbounded cases.
+lifetimes and unbounded cases. The [attribution join](attribution_join.blood)
+indexes the canonical evidence and decides what each record still proves.
 
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
@@ -480,19 +512,33 @@ lifetimes and unbounded cases.
   range, resumes admitted quanta and discards rejected trees. Rust supplies
   source bytes, fuel and clock observations, cancellation and the borrowed
   prior tree. Only an accepted tree transfers to the extraction provider.
+  The [parse plan](parse_policy.blood) sets the fuel, skips complete leading
+  blank lines in Elixir and refuses Objective-C past its block limit.
+  Settlement decides whether the finished tree may accept later edits and
+  which cuts leave coverage partial.
 - [Scanner limits](grammar_fit.blood) check Markdown, Kotlin, Python, Ruby
   and Perl before parsing. Rust copies the input only when Blood requests
   a rewrite. The second pass preserves byte offsets and line endings.
   The [Objective-C guard](grammar_objc.blood) rejects excessive block depth
   before the scanner runs.
+- [Components](grammar_component.blood) use the same rewrite to blank all of
+  an Astro or Svelte file except its script, so TypeScript positions are those
+  of the component. A failed rewrite is the file's parse error.
 - [Incremental edits](minimal_edit.blood) stop at UTF-8 boundaries and
-  report byte columns. Blood checks the [ordered edits](edit_validation.blood)
-  against the evolving length and verifies [prepared source](source_shape.blood)
-  before Rust edits a copy of the retained tree. After reparsing, Blood
+  report byte columns. Blood checks the document limit and
+  [prepared source](source_shape.blood), then [chooses](parse_policy.blood)
+  between the unchanged tree, a fresh parse and one minimal edit. When the prepared
+  edit encloses the source edit, the parser and extraction use that wider
+  range while the public report retains the exact source edit. A displaced
+  script mask requires a fresh parse. After reparsing, Blood
   expands the edit and structural changes into [extraction ranges](extraction_ranges.blood),
   including attached comments, annotations and same-line siblings. Rust
   publishes the updated document only after range planning succeeds.
-- [Incremental extraction](extraction_delta.blood) maps the new spans back
+- [Incremental extraction](extraction_delta.blood) chooses a full, retained
+  or changed-region extraction for each parse report and names the reason
+  for every reset. A partial parse, a missing prior extraction, a changed
+  row count or a recorded error requires full extraction. For a changed
+  region, Blood maps the new spans back
   to the prior source and selects replaced nodes by edit overlap, matching
   identity or inclusion in a re-extracted region. Blood follows parent
   links to include descendants. Rust interns the prior IDs once and uses
@@ -521,11 +567,16 @@ lifetimes and unbounded cases.
 - [Syntax traversal](syntax_walk.blood) walks the recovered Tree-sitter tree
   in preorder. Blood filters punctuation, checks the row limit before
   polling for cancellation and interns kind and field names by spelling in
-  first-seen order. It sends each new spelling once and streams five-column
-  rows in pages of up to 256. Once the last page is delivered, Blood supplies
-  the first row after each subtree. Rust lends the cursor, validates each
-  page and checks subtree nesting before returning the completed table.
-  A failed or interrupted walk discards the entire table.
+  first-seen order. It sends each new spelling once and keeps the
+  five-column rows until every subtree is closed.
+- [Syntax queries](syntax_query.blood) decide whether a file can be read,
+  choose its grammar key, limit the read to 400,000 rows and five seconds
+  and name the resulting state. Rust looks up the grammar, parses under the
+  document's [plan](parse_policy.blood) with its one repair, reports the clock
+  and job, and copies the completed table. The nesting cut does not apply
+  because the walk is not recursive. A cancelled job or a failed check of the
+  job outranks a finished walk, and neither replaces a parse failure. Only a
+  completed walk returns rows.
 - [Complexity analysis](complexity.blood) visits each body with a borrowed
   Tree-sitter cursor. Language profiles select counters and nesting rules.
   When the traversal budget runs out, the counters are lower bounds.
@@ -580,8 +631,10 @@ lifetimes and unbounded cases.
   [Graph state](traversal.blood) owns projected relations and imports and
   releases them together. Blood allocates seeds and orders evidence by rank,
   path ordinal and span. Rust lends the names and kinds for bytewise tie breaking.
-  Routes share a contiguous step buffer. The bridge borrows the completed
-  report for synchronous rendering and can read adjacency rows directly.
+  Routes share a contiguous step buffer. [Selection](selector_execution.blood)
+  admits edges, direct callers and routes from that report without leaving
+  Blood. Only the visits of a reach report are lent to Rust. The bridge can
+  also read adjacency rows directly.
 - [Accounting names](account_names.blood) groups reached declarations by
   canonical spelling before source reads. A name counts as callable only
   when every declaration in its group is callable. Blood sorts home slots

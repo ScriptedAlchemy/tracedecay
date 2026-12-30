@@ -365,10 +365,10 @@ priv fn perform_step(action: u32, first: u64, second: u64, host: SelectionHost, 
 
 // Direct callers come first, then each admitted route to a test.
 priv fn open_group(seed: u64, direct: bool, truncated: bool, callers: [u64], mut storage: [u64],
-                   ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+                   ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
     if truncated { write(WRITE_TRUNCATED, 0, 0, ask)? }
     write(WRITE_GROUP, seed, 0, ask)?
-    if !direct { return 1 }
+    if !direct { return }
     if apply_result(mut storage, 5, 0, 0, 0, 0) != 1 { reject(BAD_GROUP, ask)? }
     for edge in callers {
         let ends = edge_ends(edge, ask)?
@@ -377,7 +377,6 @@ priv fn open_group(seed: u64, direct: bool, truncated: bool, callers: [u64], mut
             write(WRITE_CALLER, ends.source >> 1, 0, ask)?
         }
     }
-    1
 }
 
 // Never split a route to fit the requested bounds.
@@ -424,14 +423,13 @@ pub fn selection_candidates(host: SelectionHost, purpose: u32, limit: u64, ids: 
 }
 
 priv fn connect_walk(truncated: bool, edges: [u64], mut storage: [u64],
-                     ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+                     ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
     if truncated { write(WRITE_TRUNCATED, 0, 0, ask)? }
     // A capped edge does not end the report: later ones can join nodes that
     // are already admitted.
     for edge in edges {
         let _complete = connect(edge, mut storage, ask)?
     }
-    1
 }
 
 priv fn connect_evidence(edge: u64, imports_only: bool, mut storage: [u64],
@@ -444,9 +442,8 @@ priv fn connect_evidence(edge: u64, imports_only: bool, mut storage: [u64],
 
 // A test is listed only when its whole route was admitted.
 priv fn admit_test(node: u64, route: [u64], mut storage: [u64],
-                   ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+                   ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
     if connect_all(route, mut storage, ask)? { write(WRITE_TEST, node >> 1, node & 1, ask)? }
-    1
 }
 
 priv fn admit_seed(symbol: u64, mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
@@ -464,16 +461,6 @@ pub fn selection_admit(host: SelectionHost, symbol: u64, mut storage: [u64]) -> 
     }
 }
 
-@export("td_selection_walk")
-pub fn selection_walk(host: SelectionHost, truncated: bool, edges: [u64], mut storage: [u64]) -> u32 {
-    provide { std.Unsafe } {
-        provide { SelectionCalls } {
-            connect_walk(truncated, edges, mut storage,
-                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
-        }
-    }
-}
-
 @export("td_selection_edge")
 pub fn selection_edge(host: SelectionHost, edge: u64, imports_only: bool, mut storage: [u64]) -> u32 {
     provide { std.Unsafe } {
@@ -484,34 +471,65 @@ pub fn selection_edge(host: SelectionHost, edge: u64, imports_only: bool, mut st
     }
 }
 
-@export("td_selection_group")
-pub fn selection_group(host: SelectionHost, seed: u64, direct: bool, truncated: bool,
-                       callers: [u64], mut storage: [u64]) -> u32 {
-    provide { std.Unsafe } {
-        provide { SelectionCalls } {
-            open_group(seed, direct, truncated, callers, mut storage,
-                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
-        }
-    }
+// One walk from a single symbol. The argument is the target key of a path.
+// Only a group of tests can also ask for the direct callers.
+@repr(C) @derive(Copy)
+pub struct SelectionWalk {
+    seed: u64
+    argument: u64
+    budget: u64
+    report: u32
+    direct: bool
+    incoming: bool
+    dependencies: bool
 }
 
-@export("td_selection_test")
-pub fn selection_test(host: SelectionHost, node: u64, route: [u64], mut storage: [u64]) -> u32 {
-    provide { std.Unsafe } {
-        provide { SelectionCalls } {
-            admit_test(node, route, mut storage,
-                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
-        }
+// Admit a finished walk while its slices are live.
+priv fn admit_walk(kind: Report, seed: u64, direct: bool, truncated: bool, visited: u64, edges: [u64],
+                   routes: [WalkRoute], steps: [u64], callers: [u64], mut storage: [u64],
+                   ask: (u32, u64, u64, mut [u64]) -> u32) -> u32 fails { Stop } {
+    match kind {
+        .Edges | .Dependencies => connect_walk(truncated, edges, mut storage, ask)?,
+        .Tests => {
+            open_group(seed, direct, truncated, callers, mut storage, ask)?
+            for path in routes { admit_test(path.key, steps[path.start..path.end], mut storage, ask)? }
+        },
+        .Path => {
+            let found = routes.len() != 0
+            let span = if found { RowSpan { start: routes[0].start, end: routes[0].end } } else { RowSpan { start: 0, end: 0 } }
+            return admit_path(seed, truncated, visited, found, steps[span.start..span.end], mut storage, ask)?
+        },
+        .Reach | .Names => reject(BAD_MODE, ask)?,
     }
+    1
 }
 
-@export("td_selection_path")
-pub fn selection_path(host: SelectionHost, seed: u64, truncated: bool, visited: u64, found: bool,
-                      route: [u64], mut storage: [u64]) -> u32 {
+priv fn selection_report(host: SelectionHost, kind: Report, seed: u64, direct: bool, truncated: bool, visited: u64,
+                         edges: [u64], routes: [WalkRoute], steps: [u64], callers: [u64],
+                         mut storage: [u64]) -> u32 needs { SelectionCalls } {
+    admit_walk(kind, seed, direct, truncated, visited, edges, routes, steps, callers, mut storage,
+        { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
+}
+
+// The walk callbacks share `context`, which is not the selection host's.
+@export("td_selection_report")
+pub fn walk_selection(host: SelectionHost, step: SelectionWalk, tests: [u64], base: u64, offsets: [u64], mut ids: [u64],
+                      pairs: [u64], selected: [u32], imports: [ImportLink], anchors: [Anchor],
+                      context: u64, describe: u64, titles: u64, check: u64, mut storage: [u64]) -> u32 {
+    let .Some(kind) = report_kind(step.report) else { return 0 }
+    if kind == .Reach || kind == .Names { return 0 }
+    let input = WalkInput { report: step.report, depth: host.depth, budget: step.budget, seeds: 1,
+        argument: step.argument, incoming: step.incoming, dependencies: step.dependencies }
+    let .Some(q) = plan_walk(kind, input) else { return 0 }
     provide { std.Unsafe } {
-        provide { SelectionCalls } {
-            admit_path(seed, truncated, visited, found, route, mut storage,
-                { question, a, b, mut words => SelectionCalls.ask(host.ask, host.context, question, a, b, mut words) }) catch { Stop.Refused => 0 }
+        provide { Graph, SelectionCalls } {
+            let .Some(result) = run_walk(kind, q, [step.seed * 2], base, offsets, mut ids, pairs, selected, imports,
+                anchors, context, describe, titles, check) else { return 0 }
+            report_walk(kind, q, result.seen, result.cut, tests, result.edges[0..result.kept],
+                ids[result.direct.start..result.direct.end], { => Graph.check(check, context) },
+                { cut, count, _visits, edges, routes, steps, callers =>
+                    selection_report(host, kind, step.seed, step.direct, cut, count, edges, routes, steps, callers, mut storage)
+                })
         }
     }
 }

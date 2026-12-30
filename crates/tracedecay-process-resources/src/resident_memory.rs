@@ -1,11 +1,14 @@
 //! Process-wide admission for structurally measured resident allocations.
+//!
+//! Blood owns the limits, the pressure latch and the ledger arithmetic. Rust
+//! samples the process, names the owners and serializes each transition.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::{Component, Path};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 #[cfg(target_os = "macos")]
 use mach2::{
@@ -21,6 +24,75 @@ use tracedecay_domain::{CodeGenerationId, ProjectId, WorktreeId};
 
 #[cfg(target_os = "linux")]
 mod linux;
+
+unsafe extern "C" {
+    fn td_resident_open(host: *const HostMemoryV1, pressure: *mut PressureCellV1);
+    fn td_resident_publish(
+        pressure: *mut PressureCellV1,
+        unreclaimable: u64,
+        swapped: u64,
+        room: u64,
+    );
+    fn td_resident_admit(
+        ledger: *mut LedgerTotalsV1,
+        charges: *mut LedgerChargeV1,
+        charges_len: usize,
+        slot: usize,
+        pressure: *const PressureCellV1,
+        request: *mut LedgerRequestV1,
+    ) -> u32;
+    fn td_resident_settle(
+        ledger: *mut LedgerTotalsV1,
+        charges: *mut LedgerChargeV1,
+        charges_len: usize,
+        slot: usize,
+        reserved: u64,
+        measured: u64,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
+
+/// Zero marks a figure that is unobserved or has no finite limit.
+#[repr(C)]
+struct HostMemoryV1 {
+    physical_bytes: u64,
+    hard_bytes: u64,
+    reclaim_bytes: u64,
+    configured_bytes: u64,
+    fallback_bytes: u64,
+}
+
+/// A zero limit marks a cell that Blood could not open or update. Admission
+/// against it fails instead of trusting the reservations alone.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct PressureCellV1 {
+    limit_bytes: u64,
+    high_watermark_bytes: u64,
+    low_watermark_bytes: u64,
+    observed_bytes: u64,
+    status: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct LedgerTotalsV1 {
+    used_bytes: u64,
+    limit_bytes: u64,
+}
+
+#[repr(C)]
+struct LedgerChargeV1 {
+    operation: u64,
+    bytes: u64,
+}
+
+#[repr(C)]
+struct LedgerRequestV1 {
+    held_bytes: u64,
+    requested_bytes: u64,
+    floor_bytes: u64,
+}
 
 /// Conservative fallback when the host cannot report physical memory.
 ///
@@ -109,14 +181,6 @@ struct CgroupMemoryCeilingV1 {
     high_bytes: Option<u64>,
 }
 
-/// Hard service ceiling: `memory.max` when it is finite, otherwise `memory.high`.
-///
-/// A lone `memory.high` is the ceiling because the operator left no band above
-/// the reclaim line. When both are finite, high is pressure, not a tighter max.
-fn cgroup_service_ceiling_bytes(ceiling: CgroupMemoryCeilingV1) -> Option<u64> {
-    ceiling.max_bytes.or(ceiling.high_bytes)
-}
-
 fn tighten(bound: Option<u64>, limit: u64) -> u64 {
     bound.map_or(limit, |current| current.min(limit))
 }
@@ -150,45 +214,33 @@ fn cgroup_v2_memory_ceiling_v1(
     })
 }
 
-struct ResidentMemoryAuthorityV1 {
-    limit_bytes: NonZeroU64,
-    /// `memory.high` when it sits strictly below the hard admission ceiling.
-    reclaim_watermark_bytes: Option<u64>,
-}
-
-/// Admission ceiling for one host and one cgroup reading.
-///
-/// Host reserve (one quarter of physical RAM) and the cgroup service ceiling
-/// are alternative protections, not stacked discounts. The reserve applies
-/// when the process can otherwise spend the machine. A finite cgroup already
-/// reserved the rest of the machine, so the hard ceiling is
-/// `min(host allowance, memory.max)`, or `memory.high` only when max is
-/// unlimited. `memory.high` below that ceiling is the reclaim watermark, not
-/// a second cut. An explicit override replaces the host reserve and is still
-/// capped by the hard ceiling.
+/// Admission ceiling and pressure lines for one host and one cgroup reading.
 fn resident_memory_authority_v1(
     total_memory_bytes: u64,
     cgroup: Option<CgroupMemoryCeilingV1>,
     override_limit: Option<NonZeroU64>,
-) -> ResidentMemoryAuthorityV1 {
-    let cgroup = cgroup.unwrap_or(CgroupMemoryCeilingV1 {
-        max_bytes: None,
-        high_bytes: None,
-    });
-    let service_ceiling = cgroup_service_ceiling_bytes(cgroup);
-    let preferred_limit = override_limit
-        .map(NonZeroU64::get)
-        .or_else(|| (total_memory_bytes != 0).then(|| total_memory_bytes - total_memory_bytes / 4));
-    let limit_bytes = service_ceiling
-        .map(|ceiling| tighten(preferred_limit, ceiling))
-        .or(preferred_limit)
-        .and_then(NonZeroU64::new)
-        .unwrap_or(DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1);
-    let reclaim_watermark_bytes = cgroup.high_bytes.filter(|high| *high < limit_bytes.get());
-    ResidentMemoryAuthorityV1 {
-        limit_bytes,
-        reclaim_watermark_bytes,
+) -> PressureCellV1 {
+    let host = HostMemoryV1 {
+        physical_bytes: total_memory_bytes,
+        hard_bytes: cgroup.and_then(|ceiling| ceiling.max_bytes).unwrap_or(0),
+        reclaim_bytes: cgroup.and_then(|ceiling| ceiling.high_bytes).unwrap_or(0),
+        configured_bytes: override_limit.map_or(0, NonZeroU64::get),
+        fallback_bytes: DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1.get(),
+    };
+    let mut pressure = PressureCellV1::default();
+    // SAFETY: Blood borrows both local records for this call only.
+    let trap = unsafe {
+        td_resident_open(&host, &mut pressure);
+        blood_last_trap_code()
+    };
+    if trap != 0 {
+        tracedecay_domain::telemetry::error(
+            "resident_memory",
+            format_args!("resident-memory limits could not be derived (trap {trap})"),
+        );
+        return PressureCellV1::default();
     }
+    pressure
 }
 
 /// Size the shared resident-allocation authority for this process.
@@ -203,7 +255,8 @@ fn resident_memory_authority_v1(
 /// limits repository bytes on disk.
 #[must_use]
 pub fn detected_process_resident_memory_limit_v1() -> NonZeroU64 {
-    read_resident_memory_authority_v1().limit_bytes
+    NonZeroU64::new(read_resident_memory_authority_v1().limit_bytes)
+        .unwrap_or(DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1)
 }
 
 /// Physical RAM of this host, or `None` when the platform does not report it.
@@ -215,7 +268,7 @@ fn physical_memory_bytes_v1() -> Option<u64> {
     Some(system.total_memory()).filter(|bytes| *bytes != 0)
 }
 
-fn read_resident_memory_authority_v1() -> ResidentMemoryAuthorityV1 {
+fn read_resident_memory_authority_v1() -> PressureCellV1 {
     let total_memory_bytes = physical_memory_bytes_v1().unwrap_or(0);
     let proc_self_cgroup = Path::new(PROC_SELF_CGROUP_V1);
     let cgroup_root = Path::new(CGROUP_V2_ROOT_V1);
@@ -224,40 +277,6 @@ fn read_resident_memory_authority_v1() -> ResidentMemoryAuthorityV1 {
         cgroup_v2_memory_ceiling_v1(proc_self_cgroup, cgroup_root),
         process_resident_memory_limit_override_v1(),
     )
-}
-
-/// Fraction of the configured limit, in permille, at or above which *measured*
-/// process RSS is treated as over budget.
-///
-/// Reservations model what `TraceDecay` knows it is about to allocate. They do
-/// not see decoded generations or publish transients, so a process can sit far inside its reservation ceiling
-/// while real RSS runs several times past the configured limit. This watermark
-/// is where the admission decision stops trusting the model and starts
-/// trusting the measurement.
-pub const RESIDENT_MEMORY_PRESSURE_HIGH_WATERMARK_PERMILLE_V1: u64 = 900;
-
-/// Fraction of the configured limit, in permille, at or below which measured
-/// RSS clears the over-budget latch.
-///
-/// Strictly below the high watermark so a process hovering at the boundary
-/// does not alternate admit/refuse on consecutive samples. Between the two
-/// watermarks the previous verdict stands.
-pub const RESIDENT_MEMORY_PRESSURE_LOW_WATERMARK_PERMILLE_V1: u64 = 750;
-
-/// Largest request still admitted while measured RSS is over budget.
-///
-/// Over-budget is a refusal of *growth*, not a process-wide stop: small
-/// bookkeeping reservations still complete so the process can keep serving,
-/// retiring, and releasing. Anything larger than this floor is exactly the
-/// class of admission that turned a 16GiB configured limit into a 42GiB
-/// resident process, so it waits for pressure to fall.
-pub const RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1: u64 = 8 * 1024 * 1024;
-
-/// Resolve one watermark in bytes from a permille fraction of the limit.
-#[must_use]
-fn resident_memory_watermark_bytes_v1(limit_bytes: NonZeroU64, permille: u64) -> u64 {
-    let scaled = u128::from(limit_bytes.get()) * u128::from(permille) / 1_000;
-    u64::try_from(scaled).unwrap_or(u64::MAX)
 }
 
 /// One kernel reading of this process's resident set, split by whether the
@@ -274,21 +293,6 @@ pub struct ProcessResidentSampleV1 {
     /// Committed bytes include swap and exclude reclaimable inactive file pages.
     /// `None` means no finite cgroup ceiling was observed.
     pub cgroup_headroom_bytes: Option<u64>,
-}
-
-impl ProcessResidentSampleV1 {
-    /// Occupancy against a process budget, constrained by shared cgroup room.
-    /// Peers consume shared capacity without spending this process's budget.
-    /// Swapped anonymous pages remain live process allocations.
-    #[must_use]
-    pub fn admission_bytes(self, limit_bytes: u64) -> u64 {
-        self.unreclaimable_bytes
-            .saturating_add(self.swapped_bytes)
-            .max(
-                self.cgroup_headroom_bytes
-                    .map_or(0, |room| limit_bytes.saturating_sub(room)),
-            )
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -386,7 +390,7 @@ fn cgroup_headroom_bytes_v1(
 /// `WorkingSetSize` is every resident page (`resident_bytes`), and
 /// `PrivateUsage` is the private commit charge: resident and paged-out
 /// private pages together. That is the kernel figure a memory kill line
-/// would count. It fills `unreclaimable_bytes` so `admission_bytes` compares
+/// would count. It fills `unreclaimable_bytes` so admission compares
 /// the same quantity `/proc` reports as `RssAnon + RssShmem + VmSwap`.
 ///
 /// macOS reads `TASK_VM_INFO`: `resident_size` is every resident page, and
@@ -507,8 +511,8 @@ fn process_resident_sample_from_counters_v1() -> Option<ProcessResidentSampleV1>
     })
 }
 
-/// Unreclaimable bytes, for growth measurement. Admission publishes
-/// [`ProcessResidentSampleV1::admission_bytes`] instead.
+/// Unreclaimable bytes, for growth measurement. Admission also counts swap
+/// and shared cgroup pressure.
 #[must_use]
 fn sampled_process_resident_bytes_v1() -> Option<u64> {
     sampled_process_resident_v1().map(|sample| sample.unreclaimable_bytes)
@@ -565,12 +569,9 @@ impl ResidentMemoryPressureStateV1 {
 /// and its shared cgroup room. Admission re-measures through the same sampler;
 /// there is no second parser or publisher.
 pub struct ResidentMemoryPressureV1 {
-    limit_bytes: NonZeroU64,
-    high_watermark_bytes: u64,
-    low_watermark_bytes: u64,
-    /// The last kernel measurement. A failed sample leaves it standing.
-    observation: Mutex<Option<ProcessResidentSampleV1>>,
-    over_budget: AtomicBool,
+    /// Watermarks, the last measurement and its latch, updated together. A
+    /// failed sample leaves them standing.
+    cell: Mutex<PressureCellV1>,
     sampler: Arc<ProcessResidentSamplerV1>,
 }
 
@@ -578,10 +579,7 @@ impl fmt::Debug for ResidentMemoryPressureV1 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ResidentMemoryPressureV1")
-            .field("limit_bytes", &self.limit_bytes)
-            .field("high_watermark_bytes", &self.high_watermark_bytes)
-            .field("low_watermark_bytes", &self.low_watermark_bytes)
-            .field("state", &self.state())
+            .field("cell", &*self.lock_cell())
             .finish_non_exhaustive()
     }
 }
@@ -590,48 +588,21 @@ impl ResidentMemoryPressureV1 {
     /// A cell that reads the process through `sampler` instead of the kernel.
     #[must_use]
     pub fn with_sampler(limit_bytes: NonZeroU64, sampler: Arc<ProcessResidentSamplerV1>) -> Self {
-        Self::with_reclaim_line(limit_bytes, None, sampler)
+        Self::with_authority(
+            resident_memory_authority_v1(0, None, Some(limit_bytes)),
+            sampler,
+        )
     }
 
-    /// `reclaim_watermark_bytes` is a cgroup `memory.high` that sits strictly
-    /// below `limit_bytes`. It replaces the percentage high watermark so the
-    /// operator's band down to `memory.max` is not discounted again. Absent,
-    /// zero, or not strictly below the ceiling, the percentage watermarks stand.
-    fn with_reclaim_line(
-        limit_bytes: NonZeroU64,
-        reclaim_watermark_bytes: Option<u64>,
-        sampler: Arc<ProcessResidentSamplerV1>,
-    ) -> Self {
-        let percentage_high = resident_memory_watermark_bytes_v1(
-            limit_bytes,
-            RESIDENT_MEMORY_PRESSURE_HIGH_WATERMARK_PERMILLE_V1,
-        );
-        let percentage_low = resident_memory_watermark_bytes_v1(
-            limit_bytes,
-            RESIDENT_MEMORY_PRESSURE_LOW_WATERMARK_PERMILLE_V1,
-        )
-        .min(percentage_high);
-        let (high_watermark_bytes, low_watermark_bytes) = match reclaim_watermark_bytes {
-            Some(reclaim) if reclaim > 0 && reclaim < limit_bytes.get() => {
-                let low = u64::try_from(
-                    u128::from(reclaim)
-                        * u128::from(RESIDENT_MEMORY_PRESSURE_LOW_WATERMARK_PERMILLE_V1)
-                        / u128::from(RESIDENT_MEMORY_PRESSURE_HIGH_WATERMARK_PERMILLE_V1),
-                )
-                .unwrap_or(u64::MAX)
-                .min(reclaim);
-                (reclaim, low)
-            }
-            _ => (percentage_high, percentage_low),
-        };
+    fn with_authority(cell: PressureCellV1, sampler: Arc<ProcessResidentSamplerV1>) -> Self {
         Self {
-            limit_bytes,
-            high_watermark_bytes,
-            low_watermark_bytes,
-            observation: Mutex::new(None),
-            over_budget: AtomicBool::new(false),
+            cell: Mutex::new(cell),
             sampler,
         }
+    }
+
+    fn lock_cell(&self) -> MutexGuard<'_, PressureCellV1> {
+        self.cell.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Read the process and publish its admission bytes. `None` when the
@@ -643,57 +614,49 @@ impl ResidentMemoryPressureV1 {
         Some((sample, self.publish_sample(sample)))
     }
 
-    #[must_use]
-    pub const fn limit_bytes(&self) -> u64 {
-        self.limit_bytes.get()
-    }
-
-    #[must_use]
-    pub const fn high_watermark_bytes(&self) -> u64 {
-        self.high_watermark_bytes
-    }
-
     fn publish_sample(&self, sample: ProcessResidentSampleV1) -> ResidentMemoryPressureStateV1 {
-        self.publish_observation(sample);
-        self.state()
-    }
-
-    fn publish_observation(&self, sample: ProcessResidentSampleV1) {
-        let observed_bytes = sample.admission_bytes(self.limit_bytes());
-        *self
-            .observation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sample);
-        if observed_bytes >= self.high_watermark_bytes {
-            self.over_budget.store(true, Ordering::Release);
-        } else if observed_bytes <= self.low_watermark_bytes {
-            self.over_budget.store(false, Ordering::Release);
+        let mut cell = self.lock_cell();
+        // SAFETY: the lock grants exclusive access to the cell for this call.
+        let trap = unsafe {
+            td_resident_publish(
+                &mut *cell,
+                sample.unreclaimable_bytes,
+                sample.swapped_bytes,
+                sample.cgroup_headroom_bytes.unwrap_or(u64::MAX),
+            );
+            blood_last_trap_code()
+        };
+        if trap != 0 {
+            tracedecay_domain::telemetry::error(
+                "resident_memory",
+                format_args!("resident-memory pressure could not be published (trap {trap})"),
+            );
+            *cell = PressureCellV1::default();
         }
+        cell.state()
     }
 
     #[must_use]
     pub fn state(&self) -> ResidentMemoryPressureStateV1 {
-        let observation = *self
-            .observation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(observed_bytes) =
-            observation.map(|sample| sample.admission_bytes(self.limit_bytes()))
-        else {
-            return ResidentMemoryPressureStateV1::Unobserved;
-        };
-        if self.over_budget.load(Ordering::Acquire) {
-            return ResidentMemoryPressureStateV1::OverBudget {
-                observed_bytes,
-                limit_bytes: self.limit_bytes.get(),
+        self.lock_cell().state()
+    }
+}
+
+impl PressureCellV1 {
+    fn state(self) -> ResidentMemoryPressureStateV1 {
+        match self.status {
+            1 => ResidentMemoryPressureStateV1::Nominal {
+                observed_bytes: self.observed_bytes,
+                limit_bytes: self.limit_bytes,
+                high_watermark_bytes: self.high_watermark_bytes,
+            },
+            2 => ResidentMemoryPressureStateV1::OverBudget {
+                observed_bytes: self.observed_bytes,
+                limit_bytes: self.limit_bytes,
                 high_watermark_bytes: self.high_watermark_bytes,
                 low_watermark_bytes: self.low_watermark_bytes,
-            };
-        }
-        ResidentMemoryPressureStateV1::Nominal {
-            observed_bytes,
-            limit_bytes: self.limit_bytes.get(),
-            high_watermark_bytes: self.high_watermark_bytes,
+            },
+            _ => ResidentMemoryPressureStateV1::Unobserved,
         }
     }
 }
@@ -711,10 +674,8 @@ static PROCESS_RESIDENT_MEMORY_PRESSURE_V1: OnceLock<Arc<ResidentMemoryPressureV
 #[must_use]
 fn process_resident_memory_pressure_v1() -> &'static Arc<ResidentMemoryPressureV1> {
     PROCESS_RESIDENT_MEMORY_PRESSURE_V1.get_or_init(|| {
-        let authority = read_resident_memory_authority_v1();
-        Arc::new(ResidentMemoryPressureV1::with_reclaim_line(
-            authority.limit_bytes,
-            authority.reclaim_watermark_bytes,
+        Arc::new(ResidentMemoryPressureV1::with_authority(
+            read_resident_memory_authority_v1(),
             Arc::new(sampled_process_resident_v1),
         ))
     })
@@ -825,15 +786,22 @@ pub enum ResidentMemoryAdmissionFailureV1 {
         requested_bytes: u64,
         floor_bytes: u64,
     },
+    /// Blood could not decide. No charge changed.
+    #[error("resident-memory ledger failed: status={status} trap={trap}")]
+    LedgerFailed { status: u32, trap: i32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "resident-memory reservation cannot grow after allocation: reserved={reserved_bytes} measured={measured_bytes}"
-)]
-pub struct ResidentMemoryAdjustmentFailureV1 {
-    pub reserved_bytes: u64,
-    pub measured_bytes: u64,
+pub enum ResidentMemoryAdjustmentFailureV1 {
+    #[error(
+        "resident-memory reservation cannot grow after allocation: reserved={reserved_bytes} measured={measured_bytes}"
+    )]
+    Growth {
+        reserved_bytes: u64,
+        measured_bytes: u64,
+    },
+    #[error("resident-memory ledger failed: status={status} trap={trap}")]
+    LedgerFailed { status: u32, trap: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -872,57 +840,47 @@ impl ResidentMemorySnapshotV1 {
     }
 }
 
+/// Who holds a charge. Regions of one operation share its number, which is
+/// process-local and never part of a persisted owner or wire DTO.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ResidentMemoryOwnerV1 {
+    Keyed(ResidentMemoryKeyV1),
+    ProcessShared {
+        component: ResidentMemoryComponentIdV1,
+        operation: u64,
+    },
+}
+
+/// Owner and charge rows share positions. Only an owner with live bytes keeps
+/// its row.
 #[derive(Default)]
-struct ResidentMemoryStateV1 {
-    used_bytes: u64,
-    charges: BTreeMap<ResidentMemoryKeyV1, u64>,
-    process_shared_charges: BTreeMap<
-        (
-            ResidentMemoryComponentIdV1,
-            ResidentMemoryOperationIdentityV1,
-        ),
-        u64,
-    >,
+struct ResidentMemoryLedgerV1 {
+    totals: LedgerTotalsV1,
+    owners: Vec<ResidentMemoryOwnerV1>,
+    charges: Vec<LedgerChargeV1>,
 }
 
-#[derive(Clone)]
-struct ResidentMemoryOperationIdentityV1(Arc<()>);
+impl ResidentMemoryLedgerV1 {
+    fn slot(&self, owner: &ResidentMemoryOwnerV1) -> usize {
+        self.owners
+            .iter()
+            .position(|held| held == owner)
+            .unwrap_or(self.owners.len())
+    }
 
-impl PartialEq for ResidentMemoryOperationIdentityV1 {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+    fn retire_empty(&mut self, slot: usize) {
+        if self.charges.get(slot).is_some_and(|row| row.bytes == 0) {
+            self.owners.swap_remove(slot);
+            self.charges.swap_remove(slot);
+        }
     }
 }
 
-impl Eq for ResidentMemoryOperationIdentityV1 {}
-
-impl PartialOrd for ResidentMemoryOperationIdentityV1 {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for ResidentMemoryOperationIdentityV1 {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        Arc::as_ptr(&self.0).cmp(&Arc::as_ptr(&other.0))
-    }
-}
-
-/// Related construction regions sharing one exact allocation identity.
-/// The identity is process-local and never part of a persisted owner or wire DTO.
-#[derive(Clone)]
+/// Related construction regions admitted against one combined total.
+#[derive(Clone, Debug)]
 pub struct ResidentMemoryOperationV1 {
     authority: Arc<ProcessResidentMemoryV1>,
-    identity: ResidentMemoryOperationIdentityV1,
-}
-
-impl fmt::Debug for ResidentMemoryOperationV1 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ResidentMemoryOperationV1")
-            .field("authority", &self.authority)
-            .finish_non_exhaustive()
-    }
+    operation: u64,
 }
 
 impl ResidentMemoryOperationV1 {
@@ -934,26 +892,31 @@ impl ResidentMemoryOperationV1 {
         requested_bytes: NonZeroU64,
     ) -> Result<ProcessSharedMemoryReservationV1, ResidentMemoryAdmissionFailureV1> {
         self.authority.pressure.sample_and_publish();
-        self.authority
-            .reserve_for_operation(component, requested_bytes, &self.identity)
+        let owner = ResidentMemoryOwnerV1::ProcessShared {
+            component,
+            operation: self.operation,
+        };
+        ResidentMemoryLeaseV1::admit(&self.authority, owner, requested_bytes)
+            .map(ProcessSharedMemoryReservationV1)
     }
 }
 
 /// The single process ceiling. Callers share one pointer-identical `Arc`.
 pub struct ProcessResidentMemoryV1 {
     limit_bytes: NonZeroU64,
-    state: Mutex<ResidentMemoryStateV1>,
+    ledger: Mutex<ResidentMemoryLedgerV1>,
+    /// The last operation number issued. Zero marks a keyed charge.
+    operations: AtomicU64,
     /// Measured RSS this admission consults before trusting its own model.
     pressure: Arc<ResidentMemoryPressureV1>,
 }
 
 impl fmt::Debug for ProcessResidentMemoryV1 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let snapshot = self.snapshot();
         formatter
             .debug_struct("ProcessResidentMemoryV1")
-            .field("used_bytes", &snapshot.used_bytes)
-            .field("limit_bytes", &snapshot.limit_bytes)
+            .field("used_bytes", &self.lock_ledger().totals.used_bytes)
+            .field("limit_bytes", &self.limit_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -965,7 +928,7 @@ impl ProcessResidentMemoryV1 {
     pub fn begin_operation(self: &Arc<Self>) -> ResidentMemoryOperationV1 {
         ResidentMemoryOperationV1 {
             authority: Arc::clone(self),
-            identity: ResidentMemoryOperationIdentityV1(Arc::new(())),
+            operation: self.operations.fetch_add(1, Ordering::Relaxed) + 1,
         }
     }
 
@@ -979,12 +942,20 @@ impl ProcessResidentMemoryV1 {
 
     /// Bind an explicit measured-RSS cell instead of the process singleton.
     ///
-    /// Production always uses [`Self::new`], whose cell samples the process. Tests use this to inject a fake RSS series
-    /// without a `/proc` read and without leaking pressure between cases.
+    /// Production always uses [`Self::new`], whose cell samples the process.
+    /// Tests use this to inject a fake RSS series without a `/proc` read and
+    /// without leaking pressure between cases.
     pub fn with_pressure(limit_bytes: NonZeroU64, pressure: Arc<ResidentMemoryPressureV1>) -> Self {
         Self {
             limit_bytes,
-            state: Mutex::new(ResidentMemoryStateV1::default()),
+            ledger: Mutex::new(ResidentMemoryLedgerV1 {
+                totals: LedgerTotalsV1 {
+                    used_bytes: 0,
+                    limit_bytes: limit_bytes.get(),
+                },
+                ..ResidentMemoryLedgerV1::default()
+            }),
+            operations: AtomicU64::new(0),
             pressure,
         }
     }
@@ -994,79 +965,36 @@ impl ProcessResidentMemoryV1 {
         self.limit_bytes.get()
     }
 
-    #[tracing::instrument(name = "runtime_core.resident.reserve", level = "trace", skip_all)]
     pub fn reserve(
         self: &Arc<Self>,
         key: ResidentMemoryKeyV1,
         requested_bytes: NonZeroU64,
     ) -> Result<ResidentMemoryReservationV1, ResidentMemoryAdmissionFailureV1> {
-        if let Some(failure) = self.observed_over_budget_refusal(requested_bytes, requested_bytes) {
-            return Err(failure);
-        }
-        if let Some(reservation) = self.try_reserve(&key, requested_bytes) {
-            return Ok(reservation);
-        }
-
-        Err(self.admission_failure(requested_bytes))
-    }
-
-    /// Admission is decided on the whole live operation, so growing it a byte
-    /// at a time cannot stay below the pressure floor.
-    fn reserve_for_operation(
-        self: &Arc<Self>,
-        component: ResidentMemoryComponentIdV1,
-        requested_bytes: NonZeroU64,
-        operation: &ResidentMemoryOperationIdentityV1,
-    ) -> Result<ProcessSharedMemoryReservationV1, ResidentMemoryAdmissionFailureV1> {
-        let mut state = self.lock_state();
-        // Bounded by `used_bytes`, so the sum cannot overflow.
-        let live_bytes = state
-            .process_shared_charges
-            .iter()
-            .filter(|((_, identity), _)| identity == operation)
-            .map(|(_, bytes)| *bytes)
-            .sum::<u64>();
-        // An operation total past `u64` also overflows the ledger check below.
-        if let Some(failure) = requested_bytes
-            .checked_add(live_bytes)
-            .and_then(|total| self.observed_over_budget_refusal(total, requested_bytes))
-        {
-            return Err(failure);
-        }
-        state.used_bytes = state
-            .used_bytes
-            .checked_add(requested_bytes.get())
-            .filter(|next_used| *next_used <= self.limit_bytes.get())
-            .ok_or_else(|| self.admission_failure_from_used(state.used_bytes, requested_bytes))?;
-        *state
-            .process_shared_charges
-            .entry((component, operation.clone()))
-            .or_default() += requested_bytes.get();
-        Ok(ProcessSharedMemoryReservationV1 {
-            authority: Arc::clone(self),
-            component,
-            operation: operation.clone(),
-            reserved_bytes: requested_bytes.get(),
-        })
+        let _span = tracedecay_domain::telemetry::span("runtime_core.resident.reserve");
+        ResidentMemoryLeaseV1::admit(self, ResidentMemoryOwnerV1::Keyed(key), requested_bytes)
+            .map(|lease| ResidentMemoryReservationV1 { _lease: lease })
     }
 
     pub fn snapshot(&self) -> ResidentMemorySnapshotV1 {
-        let state = self.lock_state();
+        let ledger = self.lock_ledger();
+        let mut charges = Vec::new();
         let mut shared = BTreeMap::<ResidentMemoryComponentIdV1, u64>::new();
-        for ((component, _), bytes) in &state.process_shared_charges {
-            *shared.entry(*component).or_default() += *bytes;
-        }
-        ResidentMemorySnapshotV1 {
-            used_bytes: state.used_bytes,
-            limit_bytes: self.limit_bytes.get(),
-            charges: state
-                .charges
-                .iter()
-                .map(|(key, bytes)| ResidentMemoryChargeV1 {
+        for (owner, row) in ledger.owners.iter().zip(&ledger.charges) {
+            match owner {
+                ResidentMemoryOwnerV1::Keyed(key) => charges.push(ResidentMemoryChargeV1 {
                     key: key.clone(),
-                    bytes: *bytes,
-                })
-                .collect(),
+                    bytes: row.bytes,
+                }),
+                ResidentMemoryOwnerV1::ProcessShared { component, .. } => {
+                    *shared.entry(*component).or_default() += row.bytes;
+                }
+            }
+        }
+        charges.sort_by(|left, right| left.key.cmp(&right.key));
+        ResidentMemorySnapshotV1 {
+            used_bytes: ledger.totals.used_bytes,
+            limit_bytes: self.limit_bytes.get(),
+            charges,
             process_shared_charges: shared
                 .into_iter()
                 .map(|(component, bytes)| ProcessSharedMemoryChargeV1 { component, bytes })
@@ -1074,229 +1002,164 @@ impl ProcessResidentMemoryV1 {
         }
     }
 
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, ResidentMemoryStateV1> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock_ledger(&self) -> MutexGuard<'_, ResidentMemoryLedgerV1> {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One owner's reservation, released on drop. Pressure refuses new growth and
+/// never revokes, shrinks or releases a live lease.
+#[derive(Debug)]
+struct ResidentMemoryLeaseV1 {
+    authority: Arc<ProcessResidentMemoryV1>,
+    owner: ResidentMemoryOwnerV1,
+    reserved_bytes: u64,
+}
+
+impl ResidentMemoryLeaseV1 {
+    fn admit(
+        authority: &Arc<ProcessResidentMemoryV1>,
+        owner: ResidentMemoryOwnerV1,
+        requested: NonZeroU64,
+    ) -> Result<Self, ResidentMemoryAdmissionFailureV1> {
+        let mut lease = Self {
+            authority: Arc::clone(authority),
+            owner,
+            reserved_bytes: 0,
+        };
+        lease.grow(requested)?;
+        Ok(lease)
     }
 
-    fn try_reserve(
-        self: &Arc<Self>,
-        key: &ResidentMemoryKeyV1,
-        requested_bytes: NonZeroU64,
-    ) -> Option<ResidentMemoryReservationV1> {
-        let mut state = self.lock_state();
-        let next_used = state.used_bytes.checked_add(requested_bytes.get())?;
-        if next_used > self.limit_bytes.get() {
-            return None;
-        }
-        state.used_bytes = next_used;
-        *state.charges.entry(key.clone()).or_default() += requested_bytes.get();
-        Some(ResidentMemoryReservationV1 {
-            authority: Arc::clone(self),
-            key: key.clone(),
-            reserved_bytes: requested_bytes.get(),
-        })
-    }
-
-    /// Refuse growth that exceeds measured RSS headroom or its pressure latch.
-    ///
-    /// Only *new* admissions are refused. Nothing already reserved is revoked,
-    /// shrunk, or released by this path: the reservation guards outlive
-    /// pressure exactly as before. Nominal RSS must leave room under the hard
-    /// limit for the additional allocation: live operation bytes are already
-    /// represented by RSS. The full request controls floor eligibility and
-    /// names the refused work; an existing pressure latch still clears when a
-    /// later sample falls to the low watermark.
-    fn observed_over_budget_refusal(
-        &self,
-        requested_bytes: NonZeroU64,
-        additional_bytes: NonZeroU64,
-    ) -> Option<ResidentMemoryAdmissionFailureV1> {
-        let pressure = self.pressure.state();
-        let observed_bytes = pressure.observed_bytes()?;
-        let high_watermark_bytes = self.pressure.high_watermark_bytes();
-        if requested_bytes.get() <= RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1
-            || (!pressure.is_over_budget()
-                && additional_bytes.get()
-                    <= self.pressure.limit_bytes().saturating_sub(observed_bytes))
-        {
-            return None;
-        }
-        Some(ResidentMemoryAdmissionFailureV1::ObservedOverBudget {
-            observed_bytes,
-            limit_bytes: self.pressure.limit_bytes(),
-            high_watermark_bytes,
-            requested_bytes: requested_bytes.get(),
-            floor_bytes: RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1,
-        })
-    }
-
-    fn admission_failure(&self, requested_bytes: NonZeroU64) -> ResidentMemoryAdmissionFailureV1 {
-        self.admission_failure_from_used(self.lock_state().used_bytes, requested_bytes)
-    }
-
-    fn admission_failure_from_used(
-        &self,
-        used_bytes: u64,
-        requested_bytes: NonZeroU64,
-    ) -> ResidentMemoryAdmissionFailureV1 {
-        ResidentMemoryAdmissionFailureV1::ReservationCeiling {
-            used_bytes,
-            requested_bytes: requested_bytes.get(),
-            limit_bytes: self.limit_bytes.get(),
-        }
-    }
-
-    fn release(&self, key: &ResidentMemoryKeyV1, reserved_bytes: u64) {
-        if reserved_bytes == 0 {
-            return;
-        }
-        let mut state = self.lock_state();
-        state.used_bytes -= reserved_bytes;
-        if let Some(charge) = state.charges.get_mut(key) {
-            *charge -= reserved_bytes;
-            if *charge == 0 {
-                state.charges.remove(key);
-            }
-        }
-    }
-
-    fn shrink_process_shared(
-        &self,
-        component: ResidentMemoryComponentIdV1,
-        operation: &ResidentMemoryOperationIdentityV1,
-        reserved_bytes: u64,
-        measured_bytes: u64,
-    ) -> Result<(), ResidentMemoryAdjustmentFailureV1> {
-        if measured_bytes > reserved_bytes {
-            return Err(ResidentMemoryAdjustmentFailureV1 {
-                reserved_bytes,
-                measured_bytes,
+    fn grow(&mut self, additional: NonZeroU64) -> Result<(), ResidentMemoryAdmissionFailureV1> {
+        let mut guard = self.authority.lock_ledger();
+        let ledger = &mut *guard;
+        let pressure = *self.authority.pressure.lock_cell();
+        let slot = ledger.slot(&self.owner);
+        if slot == ledger.owners.len() {
+            ledger.owners.push(self.owner.clone());
+            ledger.charges.push(LedgerChargeV1 {
+                operation: match self.owner {
+                    ResidentMemoryOwnerV1::Keyed(_) => 0,
+                    ResidentMemoryOwnerV1::ProcessShared { operation, .. } => operation,
+                },
+                bytes: 0,
             });
         }
-        let released_bytes = reserved_bytes - measured_bytes;
-        if released_bytes == 0 {
-            return Ok(());
-        }
-        let mut state = self.lock_state();
-        state.used_bytes -= released_bytes;
-        let key = (component, operation.clone());
-        if let Some(charge) = state.process_shared_charges.get_mut(&key) {
-            *charge -= released_bytes;
-            if *charge == 0 {
-                state.process_shared_charges.remove(&key);
+        let mut request = LedgerRequestV1 {
+            held_bytes: self.reserved_bytes,
+            requested_bytes: additional.get(),
+            floor_bytes: 0,
+        };
+        // SAFETY: the ledger lock grants exclusive access to the totals and
+        // rows. The other records are disjoint locals.
+        let (status, trap) = unsafe {
+            let status = td_resident_admit(
+                &mut ledger.totals,
+                ledger.charges.as_mut_ptr(),
+                ledger.charges.len(),
+                slot,
+                &pressure,
+                &mut request,
+            );
+            (status, blood_last_trap_code())
+        };
+        ledger.retire_empty(slot);
+        match (status, trap) {
+            (1, 0) => {
+                self.reserved_bytes = request.held_bytes;
+                Ok(())
             }
+            (2, 0) => Err(ResidentMemoryAdmissionFailureV1::ReservationCeiling {
+                used_bytes: ledger.totals.used_bytes,
+                requested_bytes: request.requested_bytes,
+                limit_bytes: ledger.totals.limit_bytes,
+            }),
+            (3, 0) => Err(ResidentMemoryAdmissionFailureV1::ObservedOverBudget {
+                observed_bytes: pressure.observed_bytes,
+                limit_bytes: pressure.limit_bytes,
+                high_watermark_bytes: pressure.high_watermark_bytes,
+                requested_bytes: request.requested_bytes,
+                floor_bytes: request.floor_bytes,
+            }),
+            _ => Err(ResidentMemoryAdmissionFailureV1::LedgerFailed { status, trap }),
         }
-        Ok(())
     }
 
-    fn release_process_shared(
-        &self,
-        component: ResidentMemoryComponentIdV1,
-        operation: &ResidentMemoryOperationIdentityV1,
-        reserved_bytes: u64,
-    ) {
-        if reserved_bytes == 0 {
+    fn settle(&mut self, measured_bytes: u64) -> Result<(), ResidentMemoryAdjustmentFailureV1> {
+        let mut guard = self.authority.lock_ledger();
+        let ledger = &mut *guard;
+        let slot = ledger.slot(&self.owner);
+        // SAFETY: the ledger lock grants exclusive access to the totals and
+        // rows for this call.
+        let (status, trap) = unsafe {
+            let status = td_resident_settle(
+                &mut ledger.totals,
+                ledger.charges.as_mut_ptr(),
+                ledger.charges.len(),
+                slot,
+                self.reserved_bytes,
+                measured_bytes,
+            );
+            (status, blood_last_trap_code())
+        };
+        match (status, trap) {
+            (1, 0) => {
+                ledger.retire_empty(slot);
+                self.reserved_bytes = measured_bytes;
+                Ok(())
+            }
+            (2, 0) => Err(ResidentMemoryAdjustmentFailureV1::Growth {
+                reserved_bytes: self.reserved_bytes,
+                measured_bytes,
+            }),
+            _ => Err(ResidentMemoryAdjustmentFailureV1::LedgerFailed { status, trap }),
+        }
+    }
+}
+
+impl Drop for ResidentMemoryLeaseV1 {
+    fn drop(&mut self) {
+        if self.reserved_bytes == 0 {
             return;
         }
-        let mut state = self.lock_state();
-        state.used_bytes -= reserved_bytes;
-        let key = (component, operation.clone());
-        if let Some(charge) = state.process_shared_charges.get_mut(&key) {
-            *charge -= reserved_bytes;
-            if *charge == 0 {
-                state.process_shared_charges.remove(&key);
-            }
+        if let Err(error) = self.settle(0) {
+            tracedecay_domain::telemetry::error(
+                "resident_memory",
+                format_args!("resident-memory release left its charge standing ({error})"),
+            );
         }
     }
 }
 
+#[derive(Debug)]
 pub struct ResidentMemoryReservationV1 {
-    authority: Arc<ProcessResidentMemoryV1>,
-    key: ResidentMemoryKeyV1,
-    reserved_bytes: u64,
+    _lease: ResidentMemoryLeaseV1,
 }
 
-impl fmt::Debug for ResidentMemoryReservationV1 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ResidentMemoryReservationV1")
-            .field("key", &self.key)
-            .field("reserved_bytes", &self.reserved_bytes)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for ResidentMemoryReservationV1 {
-    fn drop(&mut self) {
-        self.authority.release(&self.key, self.reserved_bytes);
-    }
-}
-
-pub struct ProcessSharedMemoryReservationV1 {
-    authority: Arc<ProcessResidentMemoryV1>,
-    component: ResidentMemoryComponentIdV1,
-    operation: ResidentMemoryOperationIdentityV1,
-    reserved_bytes: u64,
-}
+#[derive(Debug)]
+pub struct ProcessSharedMemoryReservationV1(ResidentMemoryLeaseV1);
 
 impl ProcessSharedMemoryReservationV1 {
     pub const fn reserved_bytes(&self) -> u64 {
-        self.reserved_bytes
+        self.0.reserved_bytes
     }
 
     /// Admit growth on this exact component and operation, retaining one guard
-    /// for the whole region. Coalescing ownership never releases ledger bytes;
-    /// a refusal leaves the existing reservation intact.
+    /// for the whole region. A refusal leaves the existing reservation intact.
     pub fn try_grow(
         &mut self,
         additional: NonZeroU64,
     ) -> Result<(), ResidentMemoryAdmissionFailureV1> {
-        self.authority.pressure.sample_and_publish();
-        let mut growth =
-            self.authority
-                .reserve_for_operation(self.component, additional, &self.operation)?;
-        // Successful canonical admission bounds both guards by used_bytes,
-        // so their total fits u64. Keep overflow typed if that invariant fails.
-        let reserved_bytes = self
-            .reserved_bytes
-            .checked_add(growth.reserved_bytes)
-            .ok_or_else(|| self.authority.admission_failure(additional))?;
-        self.reserved_bytes = reserved_bytes;
-        growth.reserved_bytes = 0;
-        Ok(())
+        self.0.authority.pressure.sample_and_publish();
+        self.0.grow(additional)
     }
 
     pub fn shrink_to(
         &mut self,
         measured_bytes: u64,
     ) -> Result<(), ResidentMemoryAdjustmentFailureV1> {
-        self.authority.shrink_process_shared(
-            self.component,
-            &self.operation,
-            self.reserved_bytes,
-            measured_bytes,
-        )?;
-        self.reserved_bytes = measured_bytes;
-        Ok(())
-    }
-}
-
-impl fmt::Debug for ProcessSharedMemoryReservationV1 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ProcessSharedMemoryReservationV1")
-            .field("component", &self.component)
-            .field("reserved_bytes", &self.reserved_bytes)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for ProcessSharedMemoryReservationV1 {
-    fn drop(&mut self) {
-        self.authority
-            .release_process_shared(self.component, &self.operation, self.reserved_bytes);
+        self.0.settle(measured_bytes)
     }
 }
 

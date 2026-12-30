@@ -15,7 +15,7 @@ use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node, Report, R
 use crate::{Control, blood, native_error};
 
 #[repr(C)]
-pub(super) struct SelectionHost {
+pub(crate) struct SelectionHost {
     context: usize,
     ask: usize,
     lend: usize,
@@ -38,47 +38,10 @@ unsafe extern "C" {
         len: usize,
     ) -> u32;
     fn td_selection_admit(host: &SelectionHost, symbol: u64, storage: *mut u64, len: usize) -> u32;
-    fn td_selection_walk(
-        host: &SelectionHost,
-        truncated: bool,
-        edges: *const usize,
-        count: usize,
-        storage: *mut u64,
-        len: usize,
-    ) -> u32;
     fn td_selection_edge(
         host: &SelectionHost,
         edge: u64,
         imports_only: bool,
-        storage: *mut u64,
-        len: usize,
-    ) -> u32;
-    fn td_selection_group(
-        host: &SelectionHost,
-        seed: u64,
-        direct: bool,
-        truncated: bool,
-        callers: *const usize,
-        count: usize,
-        storage: *mut u64,
-        len: usize,
-    ) -> u32;
-    fn td_selection_test(
-        host: &SelectionHost,
-        node: u64,
-        route: *const usize,
-        count: usize,
-        storage: *mut u64,
-        len: usize,
-    ) -> u32;
-    fn td_selection_path(
-        host: &SelectionHost,
-        seed: u64,
-        truncated: bool,
-        visited: u64,
-        found: bool,
-        route: *const usize,
-        count: usize,
         storage: *mut u64,
         len: usize,
     ) -> u32;
@@ -146,24 +109,36 @@ impl<'a, 'r> Host<'a, 'r> {
         }
     }
 
-    /// Lend this host to one Blood export and surface what a callback recorded.
-    pub(super) fn invoke(&mut self, export: impl FnOnce(&SelectionHost) -> u32) -> Result<u32> {
+    // Blood may call back through this record until the export it was lent to
+    // returns. Nothing else may touch the host meanwhile.
+    fn handle(&mut self) -> SelectionHost {
         let limit = self.query.limit;
         let depth = self.query.depth;
         let has_member = self.query.member.is_some();
-        let host = SelectionHost {
+        SelectionHost {
             context: std::ptr::from_mut(self) as usize,
             ask: ask as *const () as usize,
             lend: lend as *const () as usize,
             limit,
             depth,
             has_member,
-        };
-        let status = blood::checked(export(&host))?;
-        if let Some(error) = self.error.take() {
-            return Err(error);
         }
-        Ok(status)
+    }
+
+    // Surface what a callback recorded during an export.
+    fn settle(&mut self, status: Result<u32>) -> Result<u32> {
+        let status = status?;
+        match self.error.take() {
+            Some(error) => Err(error),
+            None => Ok(status),
+        }
+    }
+
+    /// Lend this host to one Blood export.
+    pub(super) fn invoke(&mut self, export: impl FnOnce(&SelectionHost) -> u32) -> Result<u32> {
+        let host = self.handle();
+        let status = blood::checked(export(&host));
+        self.settle(status)
     }
 
     fn call(&mut self, export: impl FnOnce(&SelectionHost) -> u32) -> Result<u32> {
@@ -502,50 +477,21 @@ impl<'a, 'r> Host<'a, 'r> {
         Ok(graph)
     }
 
-    // Walk the seed's tests and, when asked, its direct callers.
-    fn group(
+    // Blood admits the walk before its report ends. Only a path can be withheld.
+    fn walk(
         &mut self,
         rows: &mut Rows<'_, 'a>,
         seed: usize,
-        direct: bool,
+        report: Report<'_>,
         storage: &mut [u64],
-    ) -> Result<()> {
-        let (index, control) = (self.index, self.control);
-        rows.with_walk(
-            [Node::Symbol(seed)],
-            self.query.depth,
-            VISIT_LIMIT,
-            Report::Tests(index.tests.routes()),
-            control,
-            |walk| {
-                // SAFETY: the walk and storage outlive each synchronous call.
-                self.call(|host| unsafe {
-                    td_selection_group(
-                        host,
-                        seed as u64,
-                        direct,
-                        walk.truncated,
-                        walk.direct.as_ptr(),
-                        walk.direct.len(),
-                        storage.as_mut_ptr(),
-                        storage.len(),
-                    )
-                })?;
-                for (node, route) in walk.routes() {
-                    self.call(|host| unsafe {
-                        td_selection_test(
-                            host,
-                            node.key(),
-                            route.as_ptr(),
-                            route.len(),
-                            storage.as_mut_ptr(),
-                            storage.len(),
-                        )
-                    })?;
-                }
-                Ok(())
-            },
-        )
+    ) -> Result<u32> {
+        let control = self.control;
+        let host = self.handle();
+        let status = rows.select(&host, seed, VISIT_LIMIT, report, control, storage);
+        match self.settle(status)? {
+            status @ (1 | 2) => Ok(status),
+            _ => Err(native_error("Blood graph walk failed")),
+        }
     }
 
     fn affected(&mut self, ids: &mut [u32], plan: GraphPlan, storage: &mut [u64]) -> Result<()> {
@@ -562,7 +508,13 @@ impl<'a, 'r> Host<'a, 'r> {
                         })?;
                         return Ok(status == 1);
                     }
-                    GroupAction::Callers => host.group(rows, id, true, storage)?,
+                    GroupAction::Callers => {
+                        let report = Report::Tests {
+                            attributed: host.index.tests.routes(),
+                            direct: true,
+                        };
+                        host.walk(rows, id, report, storage)?;
+                    }
                     GroupAction::Imports => {
                         for edge in rows.at(Node::Symbol(id)) {
                             // SAFETY: storage is exclusively lent for this call.
@@ -635,85 +587,34 @@ impl<'a, 'r> Host<'a, 'r> {
         plan: GraphPlan,
         storage: &mut [u64],
     ) -> Result<u32> {
+        let report = match plan.shape {
+            1 => Report::Edges,
+            2 => Report::Dependencies,
+            3 => Report::Tests {
+                attributed: self.index.tests.routes(),
+                direct: false,
+            },
+            4 => Report::To(Node::Symbol(stop)),
+            _ => return Err(native_error("invalid Blood traversal mode")),
+        };
         let graph = self.graph(plan, seed)?;
-        let (control, depth) = (self.control, self.query.depth);
+        let control = self.control;
         let mut host = self.scoped(&graph);
-        match plan.shape {
-            1 | 2 => {
-                let report = if plan.shape == 2 {
-                    Report::Dependencies
-                } else {
-                    Report::Edges
-                };
-                graph.with_rows(control, |rows| {
-                    rows.with_walk(
-                        [Node::Symbol(seed)],
-                        depth,
-                        VISIT_LIMIT,
-                        report,
-                        control,
-                        |walk| {
-                            // SAFETY: the walk and storage outlive this call.
-                            host.call(|host| unsafe {
-                                td_selection_walk(
-                                    host,
-                                    walk.truncated,
-                                    walk.edges.as_ptr(),
-                                    walk.edges.len(),
-                                    storage.as_mut_ptr(),
-                                    storage.len(),
-                                )
-                            })
-                        },
-                    )
-                })?;
-                if let Some(edge) = graph.membership() {
-                    // SAFETY: storage is exclusively lent for this call.
-                    host.call(|host| unsafe {
-                        td_selection_edge(
-                            host,
-                            edge as u64,
-                            false,
-                            storage.as_mut_ptr(),
-                            storage.len(),
-                        )
-                    })?;
-                }
-                Ok(1)
-            }
-            3 => {
-                graph.with_rows(control, |rows| host.group(rows, seed, false, storage))?;
-                Ok(1)
-            }
-            4 => graph.with_rows(control, |rows| {
-                rows.with_walk(
-                    [Node::Symbol(seed)],
-                    depth,
-                    VISIT_LIMIT,
-                    Report::To(Node::Symbol(stop)),
-                    control,
-                    |walk| {
-                        let found = walk.routes().next();
-                        let route = found.map_or(&[][..], |(_, route)| route);
-                        // SAFETY: the route and storage outlive this call.
-                        host.call(|host| unsafe {
-                            td_selection_path(
-                                host,
-                                seed as u64,
-                                walk.truncated,
-                                walk.count as u64,
-                                found.is_some(),
-                                route.as_ptr(),
-                                route.len(),
-                                storage.as_mut_ptr(),
-                                storage.len(),
-                            )
-                        })
-                    },
+        let status = graph.with_rows(control, |rows| host.walk(rows, seed, report, storage))?;
+        // Only a reference view records the file that contains its seed.
+        if let Some(edge) = graph.membership() {
+            // SAFETY: storage is exclusively lent for this call.
+            host.call(|host| unsafe {
+                td_selection_edge(
+                    host,
+                    edge as u64,
+                    false,
+                    storage.as_mut_ptr(),
+                    storage.len(),
                 )
-            }),
-            _ => Err(native_error("invalid Blood traversal mode")),
+            })?;
         }
+        Ok(status)
     }
 }
 

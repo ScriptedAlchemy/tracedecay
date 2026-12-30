@@ -1,82 +1,62 @@
 namespace engine
 
-// One declaration the walk reached, as the host's sealed records describe it.
-// Spellings hold each name and then its kind, in row order.
-@repr(C) @derive(Copy)
-pub struct AccountReached {
-    id: u64
-    file: u64
-    name_end: u64
-    kind_end: u64
-    test_callback: bool
-}
-
 priv const ACCOUNT_FAILED: u32 = 0
 priv const ACCOUNT_COMPLETE: u32 = 1
 priv const ACCOUNT_TRUNCATED: u32 = 2
 
+priv const SYMBOL_IGNORED: u32 = 0
+priv const SYMBOL_CALLABLE: u32 = 2
+priv const SYMBOL_FAILED: u32 = 3
+
 // Test framework callbacks, unindexed declarations and unsearchable names are
-// not followed. The followed rows live only as long as the run that reads them.
-priv fn run_account(truncated: bool, reached: [AccountReached], spellings: [u8], check: () -> u32,
-                    classify: ([u8], [u8]) -> u32, run: ([AccountSymbol]) -> bool) -> u32 {
+// not followed. Describe appends the spelling of a symbol that is. The followed
+// rows live only as long as the run that reads them.
+priv fn run_account(truncated: bool, reached: [u64], anchors: [Anchor], check: () -> u32,
+                    describe: (u64, mut Vec<u8>) -> u32, run: ([AccountSymbol], [u8]) -> bool) -> u32 {
     // Thousands of names would take long and list too much to look at.
     if truncated { return ACCOUNT_TRUNCATED }
     let followed = Vec.new<AccountSymbol>()
-    let start = 0u64
+    let spellings = Vec.new<u8>()
     let at = 0u64
     loop {
         // One check before each row and one before the run.
         if check() != 1 { return ACCOUNT_FAILED }
         if at == reached.len() { break }
-        let row = reached[at]
+        let id = reached[at]
         at += 1
-        if row.name_end < start || row.kind_end < row.name_end || row.kind_end > spellings.len() {
-            return ACCOUNT_FAILED
-        }
-        let name = start
-        let kind = classify(spellings[name..row.name_end], spellings[row.name_end..row.kind_end])
-        start = row.kind_end
-        if row.file == 0 || row.test_callback || kind == 0 { continue }
-        followed.push(AccountSymbol { id: row.id, file: row.file, callable: kind == 2,
-            start: name, end: row.name_end })
+        if id >= anchors.len() { return ACCOUNT_FAILED }
+        let file = anchors[id].file_slot.to_u64()
+        if file == 0 { continue }
+        let start = spellings.len()
+        let kind = describe(id, mut spellings)
+        if kind >= SYMBOL_FAILED { return ACCOUNT_FAILED }
+        if kind == SYMBOL_IGNORED { continue }
+        followed.push(AccountSymbol { id: id, file: file, callable: kind == SYMBOL_CALLABLE,
+            start: start, end: spellings.len() })
     }
-    if !run(followed) { return ACCOUNT_FAILED }
+    if !run(followed, spellings) { return ACCOUNT_FAILED }
     ACCOUNT_COMPLETE
 }
 
-// Slots hold the indexed file of each path in reading order. Zero denotes
-// text outside the index, which has no evidence and declares nothing.
+// Files are numbered in reading order. Omitted receives the count of places
+// beyond the listed ones, and only when the whole account is complete.
 @export("td_account_execute")
-pub fn account_execute(truncated: bool, reached: [AccountReached], spellings: [u8], slots: [u64],
-                       anchors: [Anchor], pairs: [u64], classes: [u8], context: u64, spell: u64, spans: u64,
-                       imports: u64, visit: u64, stride: u64, load: u64, discard: u64,
-                       control: u64, check: u64) -> u32 {
+pub fn account_execute(truncated: bool, calls: bool, reached: [u64], anchors: [Anchor], pairs: [u64],
+                       classes: [u8], files: u64, host: AccountHost, mut omitted: [u32]) -> u32 {
+    if omitted.len() != 1 { return ACCOUNT_FAILED }
     provide { std.Unsafe } {
         provide { Graph, AccountProvider, IndexMemory } {
-            run_account(truncated, reached, spellings, { => Graph.check(check, control) },
-                { name, kind => account_kind(name, kind) }, { followed =>
-                account_evidence(slots, followed, spellings, anchors, pairs, classes, context, spell, spans,
-                                 imports, visit, stride, load, discard, control, check)
-            })
-        }
-    }
-}
-
-// The host lends the reading of one file back with the directory it was given.
-@export("td_account_visit")
-pub fn account_visit(text: [u8], path: [u8], words: [u8], ends: [u64], names: [AccountName],
-                     sites: [SourceSite], modules: [ModuleSpan], mode: SourceMode,
-                     edges: [AccountEdge], imports: [AccountEdge], locals: [ReportText],
-                     context: u64, finish: u64, control: u64, check: u64) -> bool {
-    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return false }
-    provide { std.Unsafe } {
-        provide { Graph, SourceOutput } {
-            scan_source(text, file, words, ends, names, sites, modules, mode, edges, imports,
-                { => Graph.check(check, control) },
-                { binding, name, slot, broken =>
-                    same_local(binding, name, slot, broken, locals, words, ends, text, sites)
-                },
-                { selected, omitted => SourceOutput.finish(finish, context, selected, omitted) })
+            let more = 0u32
+            let status = run_account(truncated, reached, anchors, { => Graph.check(host.check, host.control) },
+                { id, mut spellings => describe_account(id, mut spellings, host) },
+                { followed, spellings =>
+                    let .Some(count) = account_evidence(files, calls, followed, spellings, anchors, pairs,
+                                                        classes, host) else { return false }
+                    more = count
+                    true
+                })
+            omitted[0] = more
+            status
         }
     }
 }

@@ -1,13 +1,11 @@
 namespace engine
 
-// Rust lends validated change partitions and typed receipts by ordinal. Blood
-// owns the replay rules, the merged change order and every receipt verdict.
+// Rust lends authenticated change partitions by ordinal. Blood owns the replay
+// rules, the merged chunk order and the operation each receipt records.
 
 extern service ReceiptProvider {
-    @indirect priv fn compare(callback: u64, context: u64, relation: u32, left: u64, right: u64) -> u32;
+    @indirect priv fn compare(callback: u64, context: u64, upserted: u64, removed: u64) -> u32;
     @indirect priv fn change(callback: u64, context: u64, partition: u32, change: u64) -> u32;
-    @indirect priv fn identity(callback: u64, context: u64, receipt: u64) -> u32;
-    @indirect priv fn row(callback: u64, context: u64, receipt: u64, partition: u32, change: u64) -> u32;
     @indirect priv fn emit(callback: u64, context: u64, partition: u32, change: u64, operation: u32) -> u32;
 }
 
@@ -25,62 +23,26 @@ priv const REASON_INITIAL: u32 = 1
 priv const REASON_PROFILE_CHANGE: u32 = 2
 priv const REASON_OTHER: u32 = 3
 
-// A partition code also names the relation comparing its rows with receipts.
 priv const UPSERTED_CHANGES: u32 = 1
 priv const DELETED_CHANGES: u32 = 2
-priv const NO_CHANGES_LEFT: u32 = 3
-priv const BETWEEN_PARTITIONS: u32 = 3
-priv const BETWEEN_RECEIPTS: u32 = 4
 
 priv const CHANGE_READ: u32 = 1
 priv const CHANGE_HAS_PRIOR: u32 = 2
 priv const CHANGE_HAS_CURRENT: u32 = 4
 
-priv const RECEIPT_READ: u32 = 1
-priv const RECEIPT_KEY: u32 = 2
-priv const RECEIPT_WATERMARK: u32 = 4
-
-priv const ROW_DIGESTS: u32 = 2
-priv const ROW_OUTPUT: u32 = 4
-
 priv const APPLIED_ADD: u32 = 1
 priv const APPLIED_UPDATE: u32 = 2
 priv const APPLIED_DELETE: u32 = 3
 
-priv const OUTCOME_APPLIED: u32 = 1
-priv const OUTCOME_REUSED: u32 = 2
-
-priv const RECEIPTS_REFUSED: u32 = 0
-priv const RECEIPTS_VERIFIED: u32 = 1
-priv const RECEIPT_REPEATED: u32 = 2
-priv const RECEIPT_UNORDERED: u32 = 3
-priv const RECEIPT_WRONG_KEY: u32 = 4
-priv const RECEIPT_FOREIGN: u32 = 5
-priv const RECEIPT_EXTRA: u32 = 6
-priv const RECEIPT_MISSING: u32 = 7
-priv const RECEIPT_INCONSISTENT: u32 = 8
-
-// The ordinal names a change when `partition` is set and a receipt otherwise.
-@derive(Copy)
-priv struct ReceiptVerdict {
-    status: u32
-    partition: u32
-    ordinal: u64
-}
-
-priv fn receipt_fault(status: u32, ordinal: u64) -> ReceiptVerdict {
-    ReceiptVerdict { status: status, partition: 0, ordinal: ordinal }
-}
-
 // Reused chunks were projected under the prior key, so any other key needs
-// every current chunk listed. Only publication restricts the reason.
-priv fn projection_replay(publishing: bool, key: u32, reason: u32, reused: u64, deleted: u64) -> u32 {
+// every current chunk listed. Returns a REPLAY code, or 0 for an unknown input.
+@export("td_projection_replay")
+pub fn projection_replay(key: u32, reason: u32, reused: u64, deleted: u64) -> u32 {
     if key < KEY_ABSENT || key > KEY_CHANGED || reason < REASON_INITIAL || reason > REASON_OTHER { return 0 }
     if key == KEY_SAME { return REPLAY_ALLOWED }
     if reused > 0 {
         return if reason == REASON_PROFILE_CHANGE { REPLAY_UNEXPANDED } else { REPLAY_NEEDS_APPLIED_WORK }
     }
-    if !publishing { return REPLAY_ALLOWED }
     if key == KEY_ABSENT {
         return if reason == REASON_INITIAL { REPLAY_ALLOWED } else { REPLAY_NEEDS_INITIAL }
     }
@@ -88,12 +50,13 @@ priv fn projection_replay(publishing: bool, key: u32, reason: u32, reused: u64, 
     if deleted > 0 { REPLAY_UNEXPANDED } else { REPLAY_ALLOWED }
 }
 
-// Zero refuses an unreadable comparison or a chunk named by both partitions.
+// The caller holds at least one unread change. Zero refuses an unreadable
+// comparison or a chunk named by both partitions.
 priv fn next_changed_chunk(upserted: u64, upserts: u64, removed: u64, removals: u64,
-                           compare: (u32, u64, u64) -> u32) -> u32 {
-    if upserted == upserts { return if removed == removals { NO_CHANGES_LEFT } else { DELETED_CHANGES } }
+                           compare: (u64, u64) -> u32) -> u32 {
+    if upserted == upserts { return DELETED_CHANGES }
     if removed == removals { return UPSERTED_CHANGES }
-    match compare(BETWEEN_PARTITIONS, upserted, removed) {
+    match compare(upserted, removed) {
         1 => UPSERTED_CHANGES,
         2 => DELETED_CHANGES,
         _ => 0,
@@ -110,7 +73,7 @@ priv fn changed_chunk_operation(partition: u32, change: u32) -> u32 {
     if prior { APPLIED_UPDATE } else { APPLIED_ADD }
 }
 
-priv fn replay_changed_chunks(upserts: u64, removals: u64, compare: (u32, u64, u64) -> u32,
+priv fn replay_changed_chunks(upserts: u64, removals: u64, compare: (u64, u64) -> u32,
                               change: (u32, u64) -> u32, emit: (u32, u64, u32) -> bool) -> bool {
     let upserted = 0u64
     let removed = 0u64
@@ -125,93 +88,6 @@ priv fn replay_changed_chunks(upserts: u64, removals: u64, compare: (u32, u64, u
     true
 }
 
-// Find a receipt among the unmatched changes. Zero refuses a comparison,
-// 1 means absent and 2 present.
-priv fn find_changed_chunk(partition: u32, first: u64, count: u64, receipt: u64,
-                           compare: (u32, u64, u64) -> u32) -> u32 {
-    let low = first
-    let high = count
-    while low < high {
-        let middle = low + (high - low) / 2
-        match compare(partition, middle, receipt) {
-            1 => { low = middle + 1 }
-            2 => { high = middle }
-            3 => return 2,
-            _ => return 0,
-        }
-    }
-    1
-}
-
-// An applied upsert carries an output, which may differ from its source
-// digest. Deleted, failed and skipped work carries none.
-priv fn receipt_row_agrees(row: u32, expected: u32) -> bool {
-    let operation = (row >> 4) & 15
-    let outcome = (row >> 8) & 15
-    if row & ROW_DIGESTS == 0 || operation != expected || outcome == OUTCOME_REUSED { return false }
-    (row & ROW_OUTPUT != 0) == (expected != APPLIED_DELETE && outcome == OUTCOME_APPLIED)
-}
-
-priv fn verify_receipts(receipts: u64, upserts: u64, removals: u64, compare: (u32, u64, u64) -> u32,
-                        change: (u32, u64) -> u32, identity: (u64) -> u32,
-                        row: (u64, u32, u64) -> u32) -> ReceiptVerdict {
-    // The whole order is settled before any row is matched.
-    for i in 1..receipts {
-        match compare(BETWEEN_RECEIPTS, i - 1, i) {
-            1 => {}
-            2 => return receipt_fault(RECEIPT_UNORDERED, i),
-            3 => return receipt_fault(RECEIPT_REPEATED, i),
-            _ => return receipt_fault(RECEIPTS_REFUSED, i),
-        }
-    }
-    let upserted = 0u64
-    let removed = 0u64
-    for receipt in 0..receipts {
-        let seen = identity(receipt)
-        if seen & RECEIPT_READ == 0 { return receipt_fault(RECEIPTS_REFUSED, receipt) }
-        if seen & RECEIPT_KEY == 0 { return receipt_fault(RECEIPT_WRONG_KEY, receipt) }
-        if seen & RECEIPT_WATERMARK == 0 { return receipt_fault(RECEIPT_FOREIGN, receipt) }
-        let partition = next_changed_chunk(upserted, upserts, removed, removals, compare)
-        if partition == 0 { return receipt_fault(RECEIPTS_REFUSED, receipt) }
-        if partition == NO_CHANGES_LEFT { return receipt_fault(RECEIPT_EXTRA, receipt) }
-        let at = if partition == UPSERTED_CHANGES { upserted } else { removed }
-        let order = compare(partition, at, receipt)
-        // Receipts ascend, so one sorting before the next change was never
-        // requested. One sorting after it is known only if a later change
-        // names it, and then the skipped change is the fault.
-        if order == 2 { return receipt_fault(RECEIPT_EXTRA, receipt) }
-        if order == 1 {
-            let upsert = find_changed_chunk(UPSERTED_CHANGES, upserted, upserts, receipt, compare)
-            if upsert == 0 { return receipt_fault(RECEIPTS_REFUSED, receipt) }
-            let removal = if upsert == 2 { 1 } else {
-                find_changed_chunk(DELETED_CHANGES, removed, removals, receipt, compare)
-            }
-            if removal == 0 { return receipt_fault(RECEIPTS_REFUSED, receipt) }
-            if upsert == 1 && removal == 1 { return receipt_fault(RECEIPT_EXTRA, receipt) }
-            return ReceiptVerdict { status: RECEIPT_MISSING, partition: partition, ordinal: at }
-        }
-        if order != 3 { return receipt_fault(RECEIPTS_REFUSED, receipt) }
-        let operation = changed_chunk_operation(partition, change(partition, at))
-        let facts = row(receipt, partition, at)
-        if operation == 0 || facts & RECEIPT_READ == 0 { return receipt_fault(RECEIPTS_REFUSED, receipt) }
-        if !receipt_row_agrees(facts, operation) { return receipt_fault(RECEIPT_INCONSISTENT, receipt) }
-        if partition == UPSERTED_CHANGES { upserted += 1 } else { removed += 1 }
-    }
-    let left = next_changed_chunk(upserted, upserts, removed, removals, compare)
-    if left == 0 { return receipt_fault(RECEIPTS_REFUSED, receipts) }
-    if left == NO_CHANGES_LEFT { return receipt_fault(RECEIPTS_VERIFIED, receipts) }
-    ReceiptVerdict {
-        status: RECEIPT_MISSING, partition: left,
-        ordinal: if left == UPSERTED_CHANGES { upserted } else { removed },
-    }
-}
-
-// 0 refused, otherwise a REPLAY code.
-@export("td_projection_replay")
-pub fn projection_replay_rule(publishing: bool, key: u32, reason: u32, reused: u64, deleted: u64) -> u32 {
-    projection_replay(publishing, key, reason, reused, deleted)
-}
-
 @export("td_replay_changed_chunks")
 pub fn replay_change_rows(upserts: u64, removals: u64, context: u64, compare: u64, change: u64,
                           sink: u64, emit: u64) -> u32 {
@@ -219,30 +95,9 @@ pub fn replay_change_rows(upserts: u64, removals: u64, context: u64, compare: u6
     provide { std.Unsafe } {
         provide { ReceiptProvider } {
             if replay_changed_chunks(upserts, removals,
-                { relation, left, right => ReceiptProvider.compare(compare, context, relation, left, right) },
+                { upserted, removed => ReceiptProvider.compare(compare, context, upserted, removed) },
                 { partition, at => ReceiptProvider.change(change, context, partition, at) },
                 { partition, at, operation => ReceiptProvider.emit(emit, sink, partition, at, operation) == 1 }) { 1 } else { 0 }
-        }
-    }
-}
-
-// `fault` receives the partition and ordinal of the row at fault.
-@export("td_verify_receipts")
-pub fn verify_receipt_evidence(receipts: u64, upserts: u64, removals: u64, context: u64, compare: u64,
-                               change: u64, identity: u64, row: u64, mut fault: [u64]) -> u32 {
-    if context == 0 || compare == 0 || change == 0 || identity == 0 || row == 0 || fault.len() != 2 {
-        return RECEIPTS_REFUSED
-    }
-    provide { std.Unsafe } {
-        provide { ReceiptProvider } {
-            let verdict = verify_receipts(receipts, upserts, removals,
-                { relation, left, right => ReceiptProvider.compare(compare, context, relation, left, right) },
-                { partition, at => ReceiptProvider.change(change, context, partition, at) },
-                { receipt => ReceiptProvider.identity(identity, context, receipt) },
-                { receipt, partition, at => ReceiptProvider.row(row, context, receipt, partition, at) })
-            fault[0] = verdict.partition.to_u64()
-            fault[1] = verdict.ordinal
-            verdict.status
         }
     }
 }

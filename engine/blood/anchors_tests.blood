@@ -5,7 +5,22 @@ priv fn empty_anchor() -> Anchor {
 }
 
 priv fn sample_symbol() -> SymbolInfo {
-    SymbolInfo { start: 0, span: 1, simple_units: 1, qualified_units: 1, declaration: true }
+    SymbolInfo { start: 0, span: 1, named: true, declaration: true }
+}
+
+@derive(Copy)
+priv struct Piece { start: u64, end: u64 }
+
+priv fn anchor_pieces(source: [u8], pieces: [Piece], symbol: SymbolInfo) -> Option<Anchor> {
+    let anchor = empty_anchor()
+    for piece in pieces {
+        let .Some(wider) = widen_anchor(anchor, 1, piece.start, piece.end, source.len()) else { return .None }
+        anchor = wider
+    }
+    if anchor.file_slot == 0 { return .Some(anchor) }
+    let lines = Vec.new<u32>()
+    line_starts(source.len(), mut lines, { at => source[at] })
+    .Some(locate(lines, symbol, anchor, { at => source[at] }))
 }
 
 // The model explores every ordering of three distinct chunks. Repeating an
@@ -28,23 +43,17 @@ impl verify.Model<u64, u64> for Envelopes {
 }
 
 priv fn correct_envelope(state: u64) -> bool {
-    let files = [FileEntry { rank: 0, admitted: 0 }]
-    let anchors = [empty_anchor(); 2]
-    let chunks = Vec.new<Chunk>()
+    let pieces = Vec.new<Piece>()
     let encoded = state
     let coverage = 0u64
     while encoded != 0 {
         let part = encoded % 4 - 1
-        let start = part.to_u32() * 2
-        chunks.push(Chunk { id: 1, start, end: start + 2 })
+        pieces.push(Piece { start: part * 2, end: part * 2 + 2 })
         coverage = coverage | (1u64 << part)
         encoded = encoded / 4
     }
     let source = [32u8, 97, 98, 99, 100, 32, 13, 10, 101]
-    let symbols = [sample_symbol(); 2]
-    if assemble_source(mut files, mut anchors, 0, 9, true, source, chunks, symbols) != 1 { return false }
-    if files[0].rank != 9 || files[0].admitted != 1 || anchors[0].file_slot != 0 { return false }
-    let row = anchors[1]
+    let .Some(row) = anchor_pieces(source, pieces, sample_symbol()) else { return false }
     if state == 0 { return row.file_slot == 0 }
     let first = if coverage & 1 != 0 { 0u32 } else if coverage & 2 != 0 { 2 } else { 4 }
     let last = if coverage & 4 != 0 { 6u32 } else if coverage & 2 != 0 { 4 } else { 2 }
@@ -52,34 +61,98 @@ priv fn correct_envelope(state: u64) -> bool {
         row.site_slot == std.num.max(1u32, first) + 1 && row.after_last == 8
 }
 
-test "chunk order and repetition preserve symbol spans and leave unrelated slots empty" {
+test "chunk order and repetition preserve symbol spans" {
     let space = verify.spec<Envelopes, u64, u64>(Envelopes {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 40
 }
 
-test "source indexing refuses foreign spans and distinguishes the last line from missing sites" {
-    let files = [FileEntry { rank: 0, admitted: 0 }; 2]
-    let anchors = [empty_anchor(); 2]
-    let symbols = [sample_symbol(); 2]
-    symbols[1].simple_units = 513
+test "anchors refuse foreign files and spans and distinguish the last line from missing sites" {
     let source = [97u8, 98, 99]
-    let chunks = [Chunk { id: 0, start: 0, end: 3 }, Chunk { id: 1, start: 0, end: 3 }]
-    assert index_source(mut files, mut anchors, 0, 0, true, source, chunks, symbols) == 1
-    assert anchors[0].site_slot == 1 && anchors[0].after_last == 0
-    assert anchors[1].file_slot == 1 && anchors[1].site_slot == 0
-    assert index_source(mut files, mut anchors, 1, 0, true, source, chunks, symbols) == 0
-    assert index_source(mut files, mut anchors, 0, 0, false, source, chunks, symbols) == 0
-    assert index_source(mut files, mut anchors, 0, 0, true, source, [Chunk { id: 0, start: 0, end: 4 }], symbols) == 0
+    let whole = [Piece { start: 0, end: 3 }]
+    let .Some(named) = anchor_pieces(source, whole, sample_symbol()) else {
+        assert false
+        return
+    }
+    assert named.site_slot == 1 && named.after_last == 0
+    let long = sample_symbol()
+    long.named = false
+    let .Some(unnamed) = anchor_pieces(source, whole, long) else {
+        assert false
+        return
+    }
+    assert unnamed.file_slot == 1 && unnamed.end == 3 && unnamed.site_slot == 0
+    assert widen_anchor(named, 2, 0, 3, 3).is_none()
+    assert widen_anchor(empty_anchor(), 1, 0, 4, 3).is_none()
+    assert widen_anchor(empty_anchor(), 1, 2, 1, 3).is_none()
 }
 
 test "a declaration ending just after a newline retains its exclusive end line" {
-    let files = [FileEntry { rank: 0, admitted: 0 }]
-    let anchors = [empty_anchor(); 2]
-    let symbols = [sample_symbol(); 2]
-    symbols[0].span = 2
-    symbols[1].span = 2
+    let symbol = sample_symbol()
+    symbol.span = 2
     let source = [97u8, 13, 10, 98]
-    let chunks = [Chunk { id: 0, start: 0, end: 3 }, Chunk { id: 1, start: 0, end: 2 }]
-    assert index_source(mut files, mut anchors, 0, 0, true, source, chunks, symbols) == 1
-    assert anchors[0].site_slot == 1 && anchors[1].site_slot == 0
+    let .Some(after) = anchor_pieces(source, [Piece { start: 0, end: 3 }], symbol) else {
+        assert false
+        return
+    }
+    let .Some(before) = anchor_pieces(source, [Piece { start: 0, end: 2 }], symbol) else {
+        assert false
+        return
+    }
+    assert after.site_slot == 1 && before.site_slot == 0
+}
+
+test "name limits count UTF-16 units at every encoded width" {
+    let accented = [0xc3u8, 0xa9, 0xc3, 0xa9, 0xc3, 0xa9]
+    assert utf16_fits(6, 3, { at => accented[at] }) && !utf16_fits(6, 2, { at => accented[at] })
+    let wide = [0xe8u8, 0xb3, 0x87, 0xe6, 0x96, 0x99]
+    assert utf16_fits(6, 2, { at => wide[at] }) && !utf16_fits(6, 1, { at => wide[at] })
+    let paired = [0xf0u8, 0x9f, 0x98, 0x80, 97]
+    assert utf16_fits(5, 3, { at => paired[at] }) && !utf16_fits(5, 2, { at => paired[at] })
+}
+
+// Every occurrence shares one hash, so only the comparison can tell them
+// apart, before and after the table grows.
+test "colliding occurrences keep distinct ordinals through growth" {
+    let known = no_occurrences()
+    for i in 0..40 {
+        assert occurrence_slot(known.slots, 7, { id => known.texts[id].length == i + 1 }).is_none()
+        assert (add_occurrence(mut known, ReportText { address: 1, length: i + 1 }, 7) ?? std.u64.MAX) == i
+        for prior in 0..(i + 1) {
+            let found = occurrence_slot(known.slots, 7, { id => known.texts[id].length == prior + 1 })
+            assert (found ?? std.u64.MAX) == prior
+        }
+    }
+    assert occurrence_slot(known.slots, 8, { _ => true }).is_none()
+}
+
+test "occurrences match by text at different addresses" {
+    provide { std.Unsafe } {
+        let first = c"symbol.a"
+        let again = c"xsymbol.a"
+        let other = c"symbol.b"
+        let known = no_occurrences()
+        assert (intern_occurrence(mut known, ReportText { address: first.as_ptr(), length: 8 }) ?? 9) == 0
+        assert (intern_occurrence(mut known, ReportText { address: other.as_ptr(), length: 8 }) ?? 9) == 1
+        assert (intern_occurrence(mut known, ReportText { address: again.as_ptr() + 1, length: 8 }) ?? 9) == 0
+        assert (find_occurrence(known, ReportText { address: other.as_ptr(), length: 8 }) ?? 9) == 1
+        assert find_occurrence(known, ReportText { address: other.as_ptr(), length: 7 }).is_none()
+        assert known.texts.len() == 2
+    }
+}
+
+test "file rows stop at an interruption and refuse a short batch" {
+    let calls = 0u64
+    let stopped = read_sealed_files(129, { mut rows => rows.len() }, { =>
+        calls += 1
+        if calls == 1 { 1u32 } else { 0u32 }
+    }) catch {
+        SealError.Interrupted => Vec.new<SealedFile>(),
+        _ => ?,
+    }
+    assert stopped.is_empty() && calls == 2
+    let short = read_sealed_files(2, { mut _rows => 1u64 }, { => 1u32 }) catch {
+        SealError.Refused => Vec.new<SealedFile>(),
+        _ => ?,
+    }
+    assert short.is_empty()
 }

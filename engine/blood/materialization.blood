@@ -77,8 +77,6 @@ pub struct BuildProvider {
     settle: u64
     resolve: u64
     relate: u64
-    derive_calls: u64
-    seal_calls: u64
     index_chunks: u64
     index_symbols: u64
     seal_manifest: u64
@@ -111,8 +109,6 @@ priv enum BuildStep {
     Settle
     Resolve
     Relate
-    DeriveCalls
-    SealCalls
     Index
     SealManifest
     DeriveLineage
@@ -343,7 +339,6 @@ priv fn seal_generation(limits: BuildLimits, mut ledger: BuildLedger, mut assemb
     if !perform(.Check, ledger, run) { return false }
     let .Some(relations) = measure_step(.Relate, ledger, run) else { return false }
     ledger.retained = add_charge(ledger.retained, relations.retained)
-    if !seal_derived(.DeriveCalls, .SealCalls, mut ledger, run) { return false }
 
     // The aggregate chunk and symbol tables are admitted before they exist.
     ledger.retained = add_charge(ledger.retained, handle_table_bytes(limits.header, ledger.chunks))
@@ -449,8 +444,6 @@ priv fn run_provider(provider: BuildProvider, rows: [BuildRow], step: BuildStep,
         .Settle => provider.settle,
         .Resolve => provider.resolve,
         .Relate => provider.relate,
-        .DeriveCalls => provider.derive_calls,
-        .SealCalls => provider.seal_calls,
         .Index => {
             return index_tables(ledger,
                 { bytes => Materializer.charge(provider.charge, provider.context, bytes) == 1 },

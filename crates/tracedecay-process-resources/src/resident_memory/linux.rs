@@ -118,10 +118,12 @@ impl LinuxResidentMemoryInputsV1 {
         // and new sets each have at most the retention bound, plus one input.
         drop(pass);
         self.open_attempts = self.open_attempts.saturating_add(open_attempts);
-        tracing::trace!(
-            file_open_attempts = open_attempts,
-            retained_input_files = self.retained.len(),
-            "read fresh process resident-memory inputs"
+        tracedecay_domain::telemetry::trace(
+            "resident_memory.inputs",
+            format_args!(
+                "file_open_attempts={open_attempts} retained_input_files={}",
+                self.retained.len()
+            ),
         );
         sample
     }
@@ -403,16 +405,7 @@ mod tests {
                 .retained
                 .contains_key(&fixture.root.join("second/memory.current"))
         );
-        assert_eq!(
-            memory
-                .pressure
-                .observation
-                .lock()
-                .unwrap()
-                .unwrap()
-                .cgroup_headroom_bytes,
-            Some(MIB)
-        );
+        assert_eq!(memory.pressure.state().observed_bytes(), Some(127 * MIB));
     }
 
     #[test]
@@ -451,16 +444,7 @@ mod tests {
             charge.try_grow(NonZeroU64::new(MIB).unwrap()),
             Err(ResidentMemoryAdmissionFailureV1::ObservedOverBudget { .. })
         ));
-        assert_eq!(
-            memory
-                .pressure
-                .observation
-                .lock()
-                .unwrap()
-                .unwrap()
-                .cgroup_headroom_bytes,
-            Some(MIB)
-        );
+        assert_eq!(memory.pressure.state().observed_bytes(), Some(127 * MIB));
         let inputs = locked_inputs_v1(&inputs);
         assert_eq!(inputs.retained.len(), MAX_PROCESS_SAMPLE_HANDLES_V1);
         assert!(inputs.open_attempts > opened);

@@ -148,9 +148,8 @@ requires valid(state) && available > 0
 
 @export("td_execute")
 pub fn dispatch(address: u64, operation: u32, available: u32, context: u64,
-                run: u64, cell: u64, load: u64, cas: u64, clock: u64, control: u64,
-                size: u64, destroy: u64) -> u32 {
-    if address == 0 || operation < READ || operation > DISCOVER || available == 0 ||
+                run: u64, cell: u64, load: u64, cas: u64, size: u64, destroy: u64) -> u32 {
+    if address == 0 || operation < READ || operation > DISCOVER || available == 0 || cell == 0 ||
         size != std.mem.size_of<Generation>() { return 0 }
     provide { std.Unsafe } {
         provide { Bridge, ControlAtomics } {
@@ -159,8 +158,12 @@ pub fn dispatch(address: u64, operation: u32, available: u32, context: u64,
             let providers = provider_address(address)
             let Settlement { status, retired } = execute(mut state, operation, available,
                 { => Bridge.allocate(std.mem.size_of<Generation>()) },
-                { source, destination, workers => Bridge.work(run, context, providers, source, destination, workers) },
-                { succeeded => finish_control(cell, load, cas, clock, control, succeeded) })
+                { source, destination, workers =>
+                    // A job stopped while queued never reaches its provider.
+                    if job_checkpoint(cell, load) != 1 { 0 }
+                    else { Bridge.work(run, context, providers, source, destination, workers) }
+                },
+                { succeeded => finish_control(cell, load, cas, succeeded, { => job_elapsed(cell) }) })
             std.ffi.MutPtr.from_raw<Engine>(address).write(state)
             match move retired {
                 .Absent => (),

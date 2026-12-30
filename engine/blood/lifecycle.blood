@@ -109,7 +109,7 @@ pub fn start_job(handle: u64, sample: bool, mut grant: [u64]) -> u32 {
         provide { CancellationMemory } {
             let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
             if !valid_lifecycle(slot) { return 0 }
-            let status = admit_job(mut slot, sample, { => CancellationMemory.zeroed(1, 1) })
+            let status = admit_job(mut slot, sample, { => new_job_control() })
             if status == 1 {
                 grant[0] = slot.engine
                 grant[1] = slot.current

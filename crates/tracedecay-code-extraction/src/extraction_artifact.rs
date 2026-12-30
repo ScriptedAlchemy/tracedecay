@@ -141,44 +141,30 @@ pub enum ImportModuleKindV1 {
 
 /// Classify a module specifier using the importing language's syntax.
 pub fn import_module_kind(language: &str, module_specifier: &str) -> Option<ImportModuleKindV1> {
-    match language {
-        "rust" => Some(rust_import_module_kind(module_specifier)),
+    let rooted = |roots: &[&str], separator: &str| {
+        roots.iter().any(|root| {
+            module_specifier
+                .strip_prefix(root)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(separator))
+        })
+    };
+    let project_relative = match language {
+        "rust" => rooted(&["crate", "self", "super"], "::"),
+        // A path specifier is project-relative only when it starts at the
+        // importing file's directory; Ruby's `require_relative` is recorded
+        // in that form.
         "typescript" | "tsx" | "javascript" | "astro" | "svelte" | "go" | "ruby" => {
-            Some(path_import_module_kind(module_specifier))
+            rooted(&[".", ".."], "/")
         }
-        "python" => Some(if module_specifier.starts_with('.') {
-            ImportModuleKindV1::ProjectRelative
-        } else {
-            ImportModuleKindV1::BareModule
-        }),
-        "java" => Some(ImportModuleKindV1::BareModule),
-        _ => None,
-    }
-}
-
-pub(crate) fn rust_import_module_kind(module_specifier: &str) -> ImportModuleKindV1 {
-    let project_relative = matches!(module_specifier, "crate" | "self" | "super")
-        || module_specifier.starts_with("crate::")
-        || module_specifier.starts_with("self::")
-        || module_specifier.starts_with("super::");
-    if project_relative {
+        "python" => module_specifier.starts_with('.'),
+        "java" => false,
+        _ => return None,
+    };
+    Some(if project_relative {
         ImportModuleKindV1::ProjectRelative
     } else {
         ImportModuleKindV1::BareModule
-    }
-}
-
-/// A path specifier is project-relative only when it starts at the importing
-/// file's directory; Ruby's `require_relative` is recorded in that form.
-pub(crate) fn path_import_module_kind(module_specifier: &str) -> ImportModuleKindV1 {
-    if matches!(module_specifier, "." | "..")
-        || module_specifier.starts_with("./")
-        || module_specifier.starts_with("../")
-    {
-        ImportModuleKindV1::ProjectRelative
-    } else {
-        ImportModuleKindV1::BareModule
-    }
+    })
 }
 
 /// Scope that a restricted Rust re-export exposes.
@@ -270,19 +256,23 @@ impl ExtractedImportEvidenceV1 {
 
 impl Ord for ExtractedImportEvidenceV1 {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.logical_path
-            .cmp(&other.logical_path)
-            .then_with(|| self.span.cmp(&other.span))
-            .then_with(|| self.module_specifier.cmp(&other.module_specifier))
-            .then_with(|| self.imported_name.cmp(&other.imported_name))
-            .then_with(|| self.local_name.cmp(&other.local_name))
-            .then_with(|| self.is_public.cmp(&other.is_public))
-            .then_with(|| self.reexport_scope.cmp(&other.reexport_scope))
-            .then_with(|| self.is_glob.cmp(&other.is_glob))
-            .then_with(|| self.namespace.cmp(&other.namespace))
-            .then_with(|| self.module_kind.cmp(&other.module_kind))
-            .then_with(|| self.start_line.cmp(&other.start_line))
-            .then_with(|| self.start_column.cmp(&other.start_column))
+        fn key(row: &ExtractedImportEvidenceV1) -> impl Ord + '_ {
+            (
+                &row.logical_path,
+                row.span,
+                &row.module_specifier,
+                &row.imported_name,
+                &row.local_name,
+                row.is_public,
+                &row.reexport_scope,
+                row.is_glob,
+                row.namespace,
+                row.module_kind,
+                row.start_line,
+                row.start_column,
+            )
+        }
+        key(self).cmp(&key(other))
     }
 }
 
@@ -299,17 +289,6 @@ impl PartialOrd for ExtractedImportEvidenceV1 {
 pub struct CallableArityV1 {
     pub parameters: u32,
     pub variadic: bool,
-}
-
-impl CallableArityV1 {
-    /// Whether a call passing `arguments` arguments can invoke this callable.
-    pub fn accepts(self, arguments: u32) -> bool {
-        if self.variadic {
-            arguments.saturating_add(1) >= self.parameters
-        } else {
-            arguments == self.parameters
-        }
-    }
 }
 
 /// The parameter list of the callable node `node_id`.
@@ -504,27 +483,7 @@ impl ExtractionArtifactV1 {
 
 #[cfg(test)]
 mod tests {
-    use super::{CallableArityV1, ImportModuleKindV1, import_module_kind};
-
-    #[test]
-    fn a_variadic_callable_accepts_an_empty_or_longer_tail() {
-        let fixed = CallableArityV1 {
-            parameters: 2,
-            variadic: false,
-        };
-        let variadic = CallableArityV1 {
-            parameters: 2,
-            variadic: true,
-        };
-        assert_eq!(
-            (0..4).map(|n| fixed.accepts(n)).collect::<Vec<_>>(),
-            [false, false, true, false]
-        );
-        assert_eq!(
-            (0..4).map(|n| variadic.accepts(n)).collect::<Vec<_>>(),
-            [false, true, true, true]
-        );
-    }
+    use super::{ImportModuleKindV1, import_module_kind};
 
     #[test]
     fn module_kind_uses_the_importing_language_syntax() {

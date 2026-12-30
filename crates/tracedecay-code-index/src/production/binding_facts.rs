@@ -108,24 +108,16 @@ pub(super) fn pack_import(
     )
 }
 
+/// Returns whether any row names a module for Blood to resolve.
 pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
     files: &[T],
     request: BindingRequest,
-    keys: &[(&str, &str)],
     words: &mut Vec<u8>,
     facts: &mut Vec<BindingFact>,
     charge: &mut Charge<'_>,
     control: &dyn CodeIndexExecutionControlV1,
-) -> Result<(), Error> {
-    let query = |path: &str, specifier: &str| {
-        keys.binary_search(&(path, specifier))
-            .map(|index| index as u64)
-            .map_err(|_| {
-                Error::Contract(format!(
-                    "missing TypeScript module query for {path:?}, {specifier:?}"
-                ))
-            })
-    };
+) -> Result<bool, Error> {
+    let mut modules = false;
     let mut push = |tag, fields: [&str; 4], numbers| {
         push_fact(words, facts, tag, fields, numbers, charge, control)
     };
@@ -134,9 +126,8 @@ pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
         if !is_typescript_family(file.language()) {
             continue;
         }
-        let path = file.logical_path();
         let rows = file.binding()?;
-        push(0, [path, "", "", ""], [index as u64, 0, 0])?;
+        push(0, [file.logical_path(), "", "", ""], [index as u64, 0, 0])?;
         for symbol in rows.symbols() {
             push(
                 1,
@@ -153,48 +144,36 @@ pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
                 ],
             )?;
         }
+        // The reference pass needs the import table but no per-import answers.
+        let emit = request == BindingRequest::Imports;
+        modules |= !rows.imports().is_empty();
         for binding in rows.imports() {
-            let local = binding.local_name.as_deref();
-            let imported = binding.imported_name.as_deref();
-            let flags = u64::from(local.is_some())
-                | (u64::from(imported.is_some()) << 1)
-                | (u64::from(binding.is_public) << 2)
-                | (u64::from(binding.is_glob) << 3)
-                // The reference pass needs the import table but no per-import answers.
-                | (u64::from(request == BindingRequest::Imports) << 4);
-            let space = match binding.namespace {
-                ImportNamespaceV1::Value => 0,
-                ImportNamespaceV1::Type => 1,
-                ImportNamespaceV1::SideEffect => 2,
-            };
-            let query_index = query(&binding.logical_path, &binding.module_specifier)?;
-            push(
-                2,
-                [local.unwrap_or(""), imported.unwrap_or(""), "", ""],
-                [query_index, flags, space],
-            )?;
+            pack_import(binding, emit, &mut push)?;
         }
-        if request == BindingRequest::Imports {
+        if emit {
             continue;
         }
         for row in rows.typescript_types() {
             let occurrence = row.occurrence.as_str();
             match &row.row {
                 TypeScriptTypeRowV1::ReceiverCall { span, receiver } => {
-                    let (tag, name, query_index) = match receiver {
+                    let (tag, name, specifier) = match receiver {
                         TypeScriptReceiverV1::Named { name, constructor } => {
-                            (if *constructor { 3 } else { 4 }, name, 0)
+                            (if *constructor { 3 } else { 4 }, name, "")
                         }
-                        TypeScriptReceiverV1::AwaitedFactory { name } => (5, name, 0),
+                        TypeScriptReceiverV1::AwaitedFactory { name } => (5, name, ""),
                         TypeScriptReceiverV1::ModuleExport {
                             module_specifier,
                             imported_name,
-                        } => (6, imported_name, query(path, module_specifier)?),
+                        } => {
+                            modules = true;
+                            (6, imported_name, module_specifier.as_str())
+                        }
                     };
                     push(
                         tag,
-                        [occurrence, name, "", ""],
-                        [span.start_byte, span.end_byte, query_index],
+                        [occurrence, name, specifier, ""],
+                        [span.start_byte, span.end_byte, 0],
                     )?;
                 }
                 TypeScriptTypeRowV1::CallableReturn { name, promise } => {
@@ -216,8 +195,9 @@ pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
             )?;
         }
     }
-    Ok(())
+    Ok(modules)
 }
+
 /// `(parent directory, file name)` of a project-relative path; the root's
 /// parent is `""`.
 pub(super) fn split_parent(path: &str) -> (&str, &str) {

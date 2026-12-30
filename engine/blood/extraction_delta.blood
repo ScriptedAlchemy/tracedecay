@@ -16,6 +16,25 @@ priv const DELTA_USE: u64 = 2
 priv const DELTA_STRUCT: u64 = 3
 priv const DELTA_STRUCT_METHOD: u64 = 4
 
+// Every export here answers with one of these steps. Zero refuses the input.
+// The host decodes them in one place, so a reset keeps its reason.
+priv const EXTRACT_FULL: u32 = 1
+priv const EXTRACT_RETAIN: u32 = 2
+priv const EXTRACT_CHANGED: u32 = 3
+priv const RESET_FULL_REPLACEMENT: u32 = 4
+priv const RESET_LANGUAGE_CHANGED: u32 = 5
+priv const RESET_MISSING_PRIOR: u32 = 6
+priv const RESET_PARTIAL_PARSE: u32 = 7
+priv const RESET_MULTILINE_EDIT: u32 = 8
+priv const RESET_MODULE_BINDINGS: u32 = 9
+priv const RESET_CHANGED_ROOT: u32 = 10
+
+priv const PARSE_INITIAL: u32 = 1
+priv const PARSE_REPLACED: u32 = 2
+priv const PARSE_LANGUAGE_CHANGED: u32 = 3
+priv const PARSE_NOOP: u32 = 4
+priv const PARSE_INCREMENTAL: u32 = 5
+
 // Blood moves a prior import in place and sets kept if it survives.
 @repr(C) @derive(Copy)
 pub struct DeltaImport {
@@ -69,6 +88,34 @@ priv fn delta_edit(words: [u64]) -> Option<DeltaEdit> {
         },
         new_end: DeltaPoint { row: words[7], column: words[8] },
     })
+}
+
+// Rows outside the edited region keep their line numbers only when the edit
+// replaces equal row counts. A partial tree may omit rows, so neither its
+// regions nor its prior rows can be trusted. An absent edit is an empty slice.
+priv fn incremental_step(complete: bool, has_previous: bool, edit: [u64]) -> u32 {
+    if !complete { return RESET_PARTIAL_PARSE }
+    if !has_previous { return RESET_MISSING_PRIOR }
+    if edit.len() == 0 { return RESET_PARTIAL_PARSE }
+    let .Some(change) = delta_edit(edit) else { return 0 }
+    let start = change.old.start.row
+    if std.num.max(change.old.end.row, start) != std.num.max(change.new_end.row, start) {
+        return RESET_MULTILINE_EDIT
+    }
+    EXTRACT_CHANGED
+}
+
+// Chooses the work for one parse report before any extraction runs.
+@export("td_extraction_step")
+pub fn td_extraction_step(reuse: u32, complete: bool, has_previous: bool, edit: [u64]) -> u32 {
+    match reuse {
+        PARSE_INITIAL => EXTRACT_FULL,
+        PARSE_REPLACED => RESET_FULL_REPLACEMENT,
+        PARSE_LANGUAGE_CHANGED => RESET_LANGUAGE_CHANGED,
+        PARSE_NOOP => { if has_previous { EXTRACT_RETAIN } else { RESET_MISSING_PRIOR } },
+        PARSE_INCREMENTAL => incremental_step(complete, has_previous, edit),
+        _ => 0,
+    }
 }
 
 priv fn shift_offset(value: u64, from: u64, to: u64) -> Option<u64> {
@@ -151,19 +198,22 @@ priv fn go_bindings_changed(previous: [DeltaNode], delta: [DeltaNode], edit: Del
     false
 }
 
-// Decided before the host interns any id, because a rebinding edit discards
-// the merge. Node rows need only a kind and a span. Python reads the imports
-// and Go reads the nodes. Returns 1 when bindings hold and 2 when they change.
-@export("td_bindings_changed")
-pub fn td_bindings_changed(language: u32, previous: [DeltaNode], delta: [DeltaNode], edit: [u64],
-                           imports: [DeltaImport], new_imports: bool) -> u32 {
+// Decided before the host interns any id, because either refusal discards the
+// merge. Node rows need only a kind and a span. Python reads the imports and
+// Go reads the nodes. Language zero has no rebinding rule. A rebinding outranks
+// faulted, which means that either extraction recorded an error.
+@export("td_delta_admission")
+pub fn td_delta_admission(language: u32, previous: [DeltaNode], delta: [DeltaNode], edit: [u64],
+                          imports: [DeltaImport], new_imports: bool, faulted: bool) -> u32 {
     let .Some(change) = delta_edit(edit) else { return 0 }
     let changed = match language {
+        0 => false,
         1 => python_bindings_changed(imports, new_imports, change),
         2 => go_bindings_changed(previous, delta, change),
         _ => return 0,
     }
-    if changed { 2 } else { 1 }
+    if changed { return RESET_MODULE_BINDINGS }
+    if faulted { RESET_CHANGED_ROOT } else { EXTRACT_CHANGED }
 }
 
 // Parent links are indexed by row, but removal and worklist membership by
@@ -177,7 +227,7 @@ priv fn select_replaced(previous: [DeltaNode], delta: [DeltaNode], edit: DeltaEd
            (node.id != std.u64.MAX && node.id >= removed.len()) { return 0 }
         if node.kind == DELTA_FILE { has_file = true }
     }
-    if !has_file { return 1 }
+    if !has_file { return RESET_CHANGED_ROOT }
 
     let presence = Vec.filled<DeltaPresence>(removed.len(), .Missing)
     let first_child = Vec.filled(removed.len(), std.u64.MAX)
@@ -229,7 +279,7 @@ priv fn select_replaced(previous: [DeltaNode], delta: [DeltaNode], edit: DeltaEd
             row = next_sibling[row]
         }
     }
-    2
+    EXTRACT_CHANGED
 }
 
 // Import rows carry no node id, so a replaced statement owns every row that
@@ -268,14 +318,13 @@ priv fn retained_import(import: DeltaImport, edit: DeltaEdit) -> Option<DeltaImp
     .Some(next)
 }
 
-// Returns 1 when only a full extraction is sound and 2 when the outputs
-// describe a merge. Outputs are meaningful only for 2.
+// Outputs describe a merge and are meaningful only for EXTRACT_CHANGED.
 @export("td_extraction_delta")
 pub fn td_extraction_delta(previous: [DeltaNode], delta: [DeltaNode], edit: [u64],
                            mut removed: [u8], mut imports: [DeltaImport]) -> u32 {
     let .Some(change) = delta_edit(edit) else { return 0 }
     let status = select_replaced(previous, delta, change, mut removed)
-    if status != 2 { return status }
+    if status != EXTRACT_CHANGED { return status }
 
     let statements = replaced_statements(previous, removed)
     for i in 0..imports.len() {
@@ -283,10 +332,10 @@ pub fn td_extraction_delta(previous: [DeltaNode], delta: [DeltaNode], edit: [u64
         if import.kept != 0 { return 0 }
         let start = DeltaPoint { row: import.row.to_u64(), column: import.column.to_u64() }
         if starts_inside(statements, start) { continue }
-        let .Some(next) = retained_import(import, change) else { return 1 }
+        let .Some(next) = retained_import(import, change) else { return RESET_CHANGED_ROOT }
         imports[i] = next
     }
-    2
+    EXTRACT_CHANGED
 }
 
 priv fn delta_test_node(id: u64, parent: u64, start: u32, end: u32, kind: u64) -> DeltaNode {
@@ -317,7 +366,7 @@ test "shifted delta keeps the outer span and excludes its end and crossing tail"
     let delta = [file, delta_test_node(none, none, 14, 16, 0),
                  delta_test_node(none, none, 18, 24, 0), delta_test_node(none, none, 14, 20, 0)]
     let removed = [0u8; 4]
-    assert select_test_nodes(previous, delta, 2, 3, 7, mut removed) == 2
+    assert select_test_nodes(previous, delta, 2, 3, 7, mut removed) == EXTRACT_CHANGED
     assert removed == [0u8, 1, 1, 0]
 }
 
@@ -333,7 +382,7 @@ test "insertion seeds the starting node and follows duplicate ids through a cycl
     ]
     let delta = [delta_test_node(0, none, 0, 30, 1)]
     let removed = [0u8; 5]
-    assert select_test_nodes(previous, delta, 5, 5, 6, mut removed) == 2
+    assert select_test_nodes(previous, delta, 5, 5, 6, mut removed) == EXTRACT_CHANGED
     assert removed == [0u8, 1, 1, 1, 1]
 }
 
@@ -342,10 +391,10 @@ test "a shared id seeds removal only when the delta contains a file" {
     let previous = [delta_test_node(0, none, 10, 12, 0)]
     let shared = delta_test_node(0, none, 30, 32, 0)
     let removed = [0u8]
-    assert select_test_nodes(previous, [shared], 1, 2, 3, mut removed) == 1
+    assert select_test_nodes(previous, [shared], 1, 2, 3, mut removed) == RESET_CHANGED_ROOT
     assert removed[0] == 0
     let delta = [shared, delta_test_node(none, none, 0, 40, 1)]
-    assert select_test_nodes(previous, delta, 1, 2, 3, mut removed) == 2
+    assert select_test_nodes(previous, delta, 1, 2, 3, mut removed) == EXTRACT_CHANGED
     assert removed[0] == 1
 }
 
@@ -367,7 +416,7 @@ test "a merge drops imports of replaced statements and shifts only later ones" {
     let imports = [delta_test_import(2, 6), delta_test_import(11, 13), delta_test_import(16, 18),
                    delta_test_import(22, 26)]
     assert td_extraction_delta(previous, delta, delta_test_words(15, 16, 18),
-                               mut removed, mut imports) == 2
+                               mut removed, mut imports) == EXTRACT_CHANGED
     assert removed == [0u8, 0, 1, 1]
     assert imports[0].kept == 1 && imports[0].start_byte == 2 && imports[0].column == 2
     assert imports[1].kept == 0 && imports[2].kept == 0
@@ -382,7 +431,7 @@ test "an import crossing the edit without a replaced statement requires full ext
     let removed = [0u8]
     let imports = [delta_test_import(14, 17)]
     assert td_extraction_delta(previous, delta, delta_test_words(15, 16, 18),
-                               mut removed, mut imports) == 1
+                               mut removed, mut imports) == RESET_CHANGED_ROOT
 }
 
 test "an import on a later row keeps its column and shrinking offsets never wrap" {
@@ -426,12 +475,50 @@ test "rebinding needs no interned ids and reads only the selected language's row
     let words = delta_test_words(10, 12, 14)
     let nodes = [delta_test_node(none, none, 0, 30, DELTA_USE)]
     let imports = [delta_test_import(0, 11)]
-    assert td_bindings_changed(1, [], [], words, imports, false) == 2
-    assert td_bindings_changed(1, nodes, nodes, words, [], false) == 1
-    assert td_bindings_changed(1, [], [], words, [], true) == 2
-    assert td_bindings_changed(2, nodes, [], words, [], false) == 2
-    assert td_bindings_changed(2, [], nodes, words, [], false) == 2
-    assert td_bindings_changed(2, [], [], words, imports, true) == 1
-    assert td_bindings_changed(0, nodes, nodes, words, imports, true) == 0
-    assert td_bindings_changed(1, [], [], [0u64; 8], imports, true) == 0
+    assert td_delta_admission(1, [], [], words, imports, false, false) == RESET_MODULE_BINDINGS
+    assert td_delta_admission(1, nodes, nodes, words, [], false, false) == EXTRACT_CHANGED
+    assert td_delta_admission(1, [], [], words, [], true, false) == RESET_MODULE_BINDINGS
+    assert td_delta_admission(2, nodes, [], words, [], false, false) == RESET_MODULE_BINDINGS
+    assert td_delta_admission(2, [], nodes, words, [], false, false) == RESET_MODULE_BINDINGS
+    assert td_delta_admission(2, [], [], words, imports, true, false) == EXTRACT_CHANGED
+    assert td_delta_admission(0, nodes, nodes, words, imports, true, false) == EXTRACT_CHANGED
+    assert td_delta_admission(3, nodes, nodes, words, imports, true, false) == 0
+    assert td_delta_admission(1, [], [], [0u64; 8], imports, true, false) == 0
+}
+
+test "an extraction error refuses the merge only after the rebinding check" {
+    let words = delta_test_words(10, 12, 14)
+    let imports = [delta_test_import(0, 11)]
+    assert td_delta_admission(0, [], [], words, [], false, true) == RESET_CHANGED_ROOT
+    assert td_delta_admission(1, [], [], words, [], false, true) == RESET_CHANGED_ROOT
+    assert td_delta_admission(1, [], [], words, imports, false, true) == RESET_MODULE_BINDINGS
+}
+
+test "each parse outcome selects one extraction step" {
+    let words = delta_test_words(10, 12, 14)
+    assert td_extraction_step(PARSE_INITIAL, false, true, []) == EXTRACT_FULL
+    assert td_extraction_step(PARSE_REPLACED, true, true, []) == RESET_FULL_REPLACEMENT
+    assert td_extraction_step(PARSE_LANGUAGE_CHANGED, true, true, []) == RESET_LANGUAGE_CHANGED
+    assert td_extraction_step(PARSE_NOOP, false, true, []) == EXTRACT_RETAIN
+    assert td_extraction_step(PARSE_NOOP, true, false, []) == RESET_MISSING_PRIOR
+    assert td_extraction_step(PARSE_INCREMENTAL, true, true, words) == EXTRACT_CHANGED
+    assert td_extraction_step(0, true, true, words) == 0
+    assert td_extraction_step(6, true, true, words) == 0
+}
+
+test "an incremental step reports the first condition that prevents reuse" {
+    let words = delta_test_words(10, 12, 14)
+    assert td_extraction_step(PARSE_INCREMENTAL, false, false, words) == RESET_PARTIAL_PARSE
+    assert td_extraction_step(PARSE_INCREMENTAL, true, false, []) == RESET_MISSING_PRIOR
+    assert td_extraction_step(PARSE_INCREMENTAL, true, true, []) == RESET_PARTIAL_PARSE
+    assert td_extraction_step(PARSE_INCREMENTAL, true, true, [0u64; 8]) == 0
+}
+
+test "only an edit that changes its row count resets a complete increment" {
+    let grown = [10u64, 12, 14, 3, 0, 3, 2, 4, 1]
+    let shrunk = [10u64, 12, 14, 3, 0, 5, 2, 4, 1]
+    let level = [10u64, 12, 14, 3, 0, 4, 2, 4, 1]
+    assert td_extraction_step(PARSE_INCREMENTAL, true, true, grown) == RESET_MULTILINE_EDIT
+    assert td_extraction_step(PARSE_INCREMENTAL, true, true, shrunk) == RESET_MULTILINE_EDIT
+    assert td_extraction_step(PARSE_INCREMENTAL, true, true, level) == EXTRACT_CHANGED
 }

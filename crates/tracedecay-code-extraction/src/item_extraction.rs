@@ -150,7 +150,41 @@ const RECORD_DISCARD: u32 = 6;
 /// An absent ordinal, or the ID column of a construct that begins its line.
 const ABSENT: u32 = u32::MAX;
 
+/// The Markdown dialect, which Blood walks through `td_markdown`.
+pub(crate) const MARKDOWN: u32 = 49;
+
+type Parse = unsafe extern "C" fn(*mut c_void, *const TSNode, usize, *mut TSNode, usize) -> u32;
+type Emit = unsafe extern "C" fn(
+    *mut c_void,
+    u32,
+    u32,
+    *const u32,
+    usize,
+    *const TSNode,
+    usize,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+) -> u32;
+
 unsafe extern "C" {
+    fn td_markdown(
+        document: *mut TSTreeCursor,
+        scratch: *mut TSTreeCursor,
+        source: *const u8,
+        source_len: usize,
+        path: *const u8,
+        path_len: usize,
+        context: *mut c_void,
+        parse: Parse,
+        emit: Emit,
+        lower: unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut u8, usize) -> usize,
+    ) -> u32;
     fn td_extract_document(
         document: *mut TSTreeCursor,
         cursor: *mut TSTreeCursor,
@@ -162,24 +196,8 @@ unsafe extern "C" {
         budget: u64,
         context: *mut c_void,
         properties: extern "C" fn(u32) -> u32,
-        parse: unsafe extern "C" fn(*mut c_void, *const TSNode, usize, *mut TSNode, usize) -> u32,
-        emit: unsafe extern "C" fn(
-            *mut c_void,
-            u32,
-            u32,
-            *const u32,
-            usize,
-            *const TSNode,
-            usize,
-            *const u8,
-            usize,
-            *const u8,
-            usize,
-            *const u8,
-            usize,
-            *const u8,
-            usize,
-        ) -> u32,
+        parse: Parse,
+        emit: Emit,
         full: u32,
         ranges: *const u64,
         range_words: usize,
@@ -512,17 +530,17 @@ fn go_method_row(
     }
 }
 
-struct Sink<'a, 's> {
-    source: &'s str,
+struct Sink<'a> {
+    source: &'a str,
     evidence: &'a mut Evidence,
-    state: &'a mut ExtractionState<'s>,
+    state: &'a mut ExtractionState,
     tree: *const TSTree,
     embedded: HashMap<*const TSTree, Tree>,
     dialect: u32,
     failure: Option<ItemError>,
 }
 
-impl Sink<'_, '_> {
+impl Sink<'_> {
     fn owns(&self, site: &TSNode) -> bool {
         !site.id.is_null() && (site.tree == self.tree || self.embedded.contains_key(&site.tree))
     }
@@ -887,7 +905,8 @@ unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, ItemError> {
         .map_err(|_| ItemError::Invalid("non-UTF-8 text"))
 }
 
-unsafe extern "C" fn parse_rust_body(
+/// Parses a Rust macro body or the inline text of one Markdown block.
+unsafe extern "C" fn parse_fragment(
     context: *mut c_void,
     sites: *const TSNode,
     count: usize,
@@ -895,40 +914,51 @@ unsafe extern "C" fn parse_rust_body(
     capacity: usize,
 ) -> u32 {
     // SAFETY: Only the synchronous document walk holds this sink and the two slices.
-    let Some(sink) = (unsafe { context.cast::<Sink<'_, '_>>().as_mut() }) else {
+    let Some(sink) = (unsafe { context.cast::<Sink<'_>>().as_mut() }) else {
         return 0;
     };
     if sink.failure.is_some() {
         return 0;
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        if sink.dialect != 46
-            || count != 2
-            || capacity != 1
-            || sites.is_null()
-            || !sites.is_aligned()
-            || out.is_null()
-            || !out.is_aligned()
-        {
-            return Err(ItemError::Invalid("macro parse slices"));
+        if capacity != 1 || out.is_null() || !out.is_aligned() {
+            return Err(ItemError::Invalid("fragment parse slices"));
         }
-        // SAFETY: The visitor supplied two live delimiters in original file coordinates.
-        let sites = unsafe { std::slice::from_raw_parts(sites, count) };
-        if sites[0].tree != sites[1].tree || !sites.iter().all(|node| sink.owns(node)) {
-            return Err(ItemError::Invalid("foreign macro delimiter"));
+        // SAFETY: The visitor lends live nodes in original file coordinates.
+        let sites = unsafe { lent(sites, count) }?;
+        if !sites.iter().all(|node| sink.owns(node)) {
+            return Err(ItemError::Invalid("foreign fragment site"));
         }
-        // SAFETY: Both nodes belong to trees held for this document.
-        let (open, close) = unsafe { (TsNode::from_raw(sites[0]), TsNode::from_raw(sites[1])) };
-        let range = Range {
-            start_byte: open.end_byte(),
-            end_byte: close.start_byte(),
-            start_point: open.end_position(),
-            end_point: close.start_position(),
+        let (grammar, range) = match (sink.dialect, sites) {
+            (46, &[open, close]) if open.tree == close.tree => {
+                // SAFETY: Both nodes belong to trees held for this document.
+                let (open, close) = unsafe { (TsNode::from_raw(open), TsNode::from_raw(close)) };
+                let range = Range {
+                    start_byte: open.end_byte(),
+                    end_byte: close.start_byte(),
+                    start_point: open.end_position(),
+                    end_point: close.start_position(),
+                };
+                if range.start_byte >= range.end_byte {
+                    return Err(ItemError::Invalid("macro parse range"));
+                }
+                let language = crate::ts_provider::rust_grammar::LANGUAGE;
+                (ParseGrammar::new("rust", language), range)
+            }
+            #[cfg(feature = "lang-markdown")]
+            (MARKDOWN, &[block]) if block.tree == sink.tree => {
+                // Nothing reads an inline tree once Blood asks for the next one.
+                sink.embedded.clear();
+                let language = crate::ts_provider::markdown_grammar::INLINE_LANGUAGE;
+                // SAFETY: The block tree outlives the walk.
+                let range = unsafe { TsNode::from_raw(block) }.range();
+                (ParseGrammar::new("markdown inline", language), range)
+            }
+            _ => return Err(ItemError::Invalid("fragment parse sites")),
         };
-        if range.start_byte >= range.end_byte || range.end_byte > sink.source.len() {
-            return Err(ItemError::Invalid("macro parse range"));
+        if range.end_byte > sink.source.len() {
+            return Err(ItemError::Invalid("fragment parse range"));
         }
-        let grammar = ParseGrammar::new("rust", crate::ts_provider::rust_grammar::LANGUAGE);
         match native::parse_embedded(grammar, sink.source.as_bytes(), range) {
             Ok(Some(tree)) => {
                 let root = tree.root_node().into_raw();
@@ -969,8 +999,8 @@ unsafe extern "C" fn emit(
     doc: *const u8,
     doc_len: usize,
 ) -> u32 {
-    // SAFETY: td_extract_document passes back the exclusive sink address synchronously.
-    let Some(sink) = (unsafe { context.cast::<Sink<'_, '_>>().as_mut() }) else {
+    // SAFETY: Blood passes back the exclusive sink address synchronously.
+    let Some(sink) = (unsafe { context.cast::<Sink<'_>>().as_mut() }) else {
         return 0;
     };
     if sink.failure.is_some() {
@@ -1032,6 +1062,30 @@ extern "C" fn unicode_properties(codepoint: u32) -> u32 {
     })
 }
 
+// Whole-string Unicode lowercasing preserves context-sensitive final sigma.
+unsafe extern "C" fn lower(
+    _: *mut c_void,
+    label: *const u8,
+    len: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    catch_unwind(|| {
+        // SAFETY: Blood lends the label until this callback returns.
+        let Ok(label) = (unsafe { text(label, len) }) else {
+            return usize::MAX;
+        };
+        let value = label.to_lowercase();
+        if out.is_null() || value.len() > capacity {
+            return usize::MAX;
+        }
+        // SAFETY: Blood grants exclusive access to capacity bytes, apart from the label.
+        unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), out, value.len()) };
+        value.len()
+    })
+    .unwrap_or(usize::MAX)
+}
+
 pub(crate) fn extract_items(
     file_path: &str,
     source: &str,
@@ -1039,9 +1093,28 @@ pub(crate) fn extract_items(
     scope: ParsedExtractionScope<'_>,
     dialect: u32,
 ) -> ParsedExtractionArtifactV1 {
+    let (artifact, reset, metrics) = walk_items(file_path, source, tree, scope, dialect);
+    if reset {
+        return ParsedExtractionArtifactV1::reset(
+            artifact,
+            ParsedExtractionResetReason::ChangedRootIdentity,
+            source.len(),
+        );
+    }
+    ParsedExtractionArtifactV1::complete(artifact, scope, metrics)
+}
+
+/// Walks one document and keeps its rows in emission order. The flag reports
+/// that the walk covered the whole document whatever `scope` asked for.
+pub(crate) fn walk_items(
+    file_path: &str,
+    source: &str,
+    tree: &Tree,
+    scope: ParsedExtractionScope<'_>,
+    dialect: u32,
+) -> (ExtractionArtifactV1, bool, ParsedTraversalMetrics) {
     let start = Instant::now();
-    let mut state = ExtractionState::new(file_path, source);
-    state.open_file(source, tree);
+    let mut state = ExtractionState::new(file_path, source, tree);
     let mut evidence = Evidence::for_document(dialect, file_path);
     let mut sink = Sink {
         source,
@@ -1066,25 +1139,41 @@ pub(crate) fn extract_items(
         // SAFETY: Both cursors borrow this live tree exclusively for the synchronous
         // walk. Rust reclaims them even when a visitor traps.
         unsafe {
-            let status = td_extract_document(
-                &mut document,
-                &mut scratch,
-                dialect,
-                source.as_ptr(),
-                source.len(),
-                file_path.as_ptr(),
-                file_path.len(),
-                TRAVERSAL_BUDGET as u64,
-                std::ptr::from_mut(&mut sink).cast(),
-                unicode_properties,
-                parse_rust_body,
-                emit,
-                u32::from(matches!(scope, ParsedExtractionScope::FullDocument)),
-                ranges.as_ptr(),
-                ranges.len(),
-                counts.as_mut_ptr(),
-                counts.len(),
-            );
+            let context = std::ptr::from_mut(&mut sink).cast();
+            let status = if dialect == MARKDOWN {
+                td_markdown(
+                    &mut document,
+                    &mut scratch,
+                    source.as_ptr(),
+                    source.len(),
+                    file_path.as_ptr(),
+                    file_path.len(),
+                    context,
+                    parse_fragment,
+                    emit,
+                    lower,
+                )
+            } else {
+                td_extract_document(
+                    &mut document,
+                    &mut scratch,
+                    dialect,
+                    source.as_ptr(),
+                    source.len(),
+                    file_path.as_ptr(),
+                    file_path.len(),
+                    TRAVERSAL_BUDGET as u64,
+                    context,
+                    unicode_properties,
+                    parse_fragment,
+                    emit,
+                    u32::from(matches!(scope, ParsedExtractionScope::FullDocument)),
+                    ranges.as_ptr(),
+                    ranges.len(),
+                    counts.as_mut_ptr(),
+                    counts.len(),
+                )
+            };
             let trap = blood_last_trap_code();
             drop(TreeCursor::from_raw(scratch));
             drop(TreeCursor::from_raw(document));
@@ -1129,18 +1218,11 @@ pub(crate) fn extract_items(
         }
         schema
     });
-    if matches!(status, 2 | 3) && trap == 0 {
-        return ParsedExtractionArtifactV1::reset(
-            artifact,
-            ParsedExtractionResetReason::ChangedRootIdentity,
-            source.len(),
-        );
-    }
     let metrics = ParsedTraversalMetrics {
         visited_top_level_nodes: counts[0] as usize,
         visited_bytes: counts[1] as usize,
     };
-    ParsedExtractionArtifactV1::complete(artifact, scope, metrics)
+    (artifact, matches!(status, 2 | 3) && trap == 0, metrics)
 }
 
 macro_rules! item_extractor {
@@ -1322,8 +1404,7 @@ mod tests {
     /// The names one reference row per callee span produces, or the first refusal.
     fn callee_names(source: &str, spans: &[(usize, usize)]) -> Result<Vec<String>, String> {
         let tree = TypeScriptExtractor::parse_source(source, "ts").expect("parse");
-        let mut state = ExtractionState::new("calls.ts", source);
-        state.open_file(source, &tree);
+        let mut state = ExtractionState::new("calls.ts", source, &tree);
         let mut evidence = Evidence::default();
         let mut sink = Sink {
             source,

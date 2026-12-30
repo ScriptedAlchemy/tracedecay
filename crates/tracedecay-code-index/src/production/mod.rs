@@ -5,7 +5,6 @@ use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 use thiserror::Error;
@@ -14,11 +13,10 @@ use tracedecay_code_extraction::incremental::{ParseDocumentIdentity, ParseError}
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, ChangedCodeChunkSetV1, CodeGenerationManifestV1,
     CodeIndexCapabilityManifestV1, CodeSnapshotFileV1, CodeSnapshotV1, ComponentVersion,
-    ContentDigest, CoverageSummaryV1, ExtractorRevision, FileOccurrenceId,
-    GenerationTestAttributionV1, ManifestDigest, ProjectId, ProjectionBatchRequestV1,
-    ProjectionKeyV1, ProjectionReplayReasonV1, ProviderEvaluationStateV1, RefId,
-    RelationEdgeKindV1, RepositoryId, SnapshotFileDispositionV1, SymbolOccurrenceId,
-    TestAttributionEvidenceClassV1, UtcMicros, ValidatedCodeFileV1, WorktreeId, canonical_sha256,
+    ContentDigest, CoverageSummaryV1, ExtractorRevision, FileOccurrenceId, ManifestDigest,
+    ProjectId, ProjectionBatchRequestV1, ProjectionKeyV1, ProjectionReplayReasonV1,
+    ProviderEvaluationStateV1, RefId, RelationEdgeKindV1, RepositoryId, SnapshotFileDispositionV1,
+    SymbolOccurrenceId, UtcMicros, ValidatedCodeFileV1, WorktreeId, canonical_sha256,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessSharedMemoryReservationV1, ResidentMemoryAdmissionFailureV1,
@@ -37,7 +35,7 @@ use super::{
     },
     extract::{ExtractionCancellation, TreeSitterExtractor, rebind_extraction_batch},
     generations::{GenerationPlanner, GenerationPlanningErrorV1},
-    incremental::{ChunkIncrementErrorV1, GenerationChunkManifestV1},
+    incremental::{ChunkIncrementErrorV1, GenerationChunkManifestV1, validate_reused_complement},
     intake::{
         AdmittedSnapshotV1, BoundCodeFileAuthorityV1, BoundCodeFileV1, CodeIndexIntake,
         SnapshotCodeIntake,
@@ -54,7 +52,6 @@ use super::{
     retained_parse::{RetainedParsePoolStats, SharedRetainedParsePool},
     test_attribution::{
         GenerationTestJoinErrorV1, GenerationTestJoinV1, TestAttributionJoinInputCoverageV1,
-        TestAttributionOccurrenceV1,
     },
 };
 
@@ -88,12 +85,11 @@ use crate::intake::{IntakeRejectionV1, ValidatedCodeSnapshotV1};
 use crate::lineage::SymbolLineageCandidateV1;
 use parser_artifacts::parse_for_indexing;
 mod generation_attribution;
+use generation_attribution::AttributionPlan;
 pub use generation_attribution::PublishedGenerationTestAttributionAuthorityV1;
 mod generation_statistics;
 pub use generation_statistics::CodeIndexGenerationStatisticsV1;
-mod coverage_walk;
 pub(crate) mod resident_bytes;
-mod resolution_outputs;
 
 /// Immutable configuration retained by one production index owner.
 #[derive(Clone, Debug)]
@@ -311,9 +307,13 @@ impl ConstructionMemoryV1 {
             })?;
             let retained_bytes = self.charged_bytes;
             let refused = |error: ResidentMemoryAdmissionFailureV1| {
-                tracing::trace!(prior_charged_bytes = retained_bytes, attempted_bytes = bytes,
-                    additional_bytes = additional.get(), %error,
-                    "construction admission refused");
+                tracedecay_domain::telemetry::trace(
+                    "code_index.construction_refused",
+                    format_args!(
+                        "prior_charged_bytes={retained_bytes} attempted_bytes={bytes} additional_bytes={} error={error}",
+                        additional.get()
+                    ),
+                );
                 CodeIndexProductionErrorV1::ResidentMemoryRefused(error.to_string())
             };
             match self.charge.as_mut() {
@@ -583,26 +583,8 @@ pub fn discover_declarations(
     })
 }
 
-/// Fan `operation` across every file at once on the reserved-width indexing
-/// pool (see [`crate::parallelism`]), preserving input order in the output.
-///
-/// There is no batch barrier: a batched fan-out re-synchronized every
-/// `workers` files, so one slow file stalled a whole batch and the pipeline
-/// never reached machine width. Files are independent, so the whole slice is
-/// one parallel map.
-///
-/// Failure semantics are the sequential ones: the returned error is always
-/// the lowest-index failure, independent of completion order. Unlike the
-/// batched form this does not abandon later files after a failure, the
-/// tradeoff for having no barrier. Cancellation still short-circuits, because
-/// every per-file closure checkpoints the execution control first and
-/// returns immediately once the reconcile is cancelled.
-///
-/// Per-unit work parses arbitrary user source, so a panic in one unit is
-/// contained here and converted into that unit's typed
-/// [`crate::parallelism::CodeIndexParallelismErrorV1::WorkerPanic`]. Letting
-/// it unwind out of the pool would abort the whole fan-out, so one malformed
-/// file would take down every other file's work in the same generation.
+/// Each file owns a CPU permit. Finish all claimed work, including files
+/// after a contained parser panic, then report the first error in input order.
 fn collect_bounded_ordered<T, R, E, F>(items: &[T], operation: F) -> Result<Vec<R>, E>
 where
     T: Sync,
@@ -610,35 +592,18 @@ where
     E: From<crate::parallelism::CodeIndexParallelismErrorV1> + Send,
     F: Fn(&T) -> Result<R, E> + Sync,
 {
-    // Always enter the indexing pool, even when the width is 1. File-level
-    // leaves are the pool actors. Chunk sweeps stay on the calling leaf so
-    // they do not become a second admission class.
-    crate::parallelism::install(|| {
-        let run = |(index, item): (usize, &T)| -> Result<R, E> {
-            crate::parallelism::with_background_cpu_permit(|| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(item)))
-                    .unwrap_or_else(|payload| {
-                        Err(E::from(
-                            crate::parallelism::CodeIndexParallelismErrorV1::from_panic_payload(
-                                index, &*payload,
-                            ),
-                        ))
-                    })
+    crate::parallelism::map_ordered(items.len(), |index| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(&items[index])))
+            .unwrap_or_else(|payload| {
+                Err(E::from(
+                    crate::parallelism::CodeIndexParallelismErrorV1::from_panic_payload(
+                        index, &*payload,
+                    ),
+                ))
             })
-        };
-        if items.len() < 2 || crate::parallelism::indexing_workers() < 2 {
-            return items.iter().enumerate().map(&run).collect();
-        }
-        // Collecting every unit's result before short-circuiting keeps the
-        // reported failure the lowest-index one, panic or not.
-        let results: Vec<Result<R, E>> = items
-            .par_iter()
-            .enumerate()
-            .map(&run)
-            .collect::<Vec<Result<R, E>>>();
-        results.into_iter().collect()
-    })
-    .map_err(E::from)?
+    })?
+    .into_iter()
+    .collect()
 }
 
 /// Attach the captured source identity to a contained per-file panic. The
@@ -860,10 +825,6 @@ pub struct CodeIndexPublishedGenerationV1 {
     lineage: Arc<Records<SymbolLineageCandidateV1>>,
     imports: Arc<Records<CodeIndexImportEvidenceV1>>,
     edges: Arc<Records<CanonicalRelationEdgeV1>>,
-    /// Canonical unresolved-reference limitations derived while sealing:
-    /// `Calls` rows are call sites without an edge, `Implements` rows are Go
-    /// interfaces whose implementors the seal could not decide.
-    unresolved_calls: Arc<Records<CodeIndexUnresolvedReferenceV1>>,
     edge_abstentions: Arc<Records<CodeIndexEdgeAbstentionV1>>,
     statistics: CodeIndexGenerationStatisticsV1,
     coverage: CoverageSummaryV1,
@@ -978,25 +939,6 @@ impl CodeIndexPublishedGenerationV1 {
         })
     }
 
-    /// Call sites the seal could not bind, and interfaces whose implementors it
-    /// could not decide.
-    #[cfg(feature = "test-helpers")]
-    pub fn unresolved_calls(&self) -> &[CodeIndexUnresolvedReferenceV1] {
-        &self.unresolved_calls
-    }
-
-    /// Call sites whose import binding names project code the seal could not
-    /// bind; see [`helpers::unresolved_import_calls`].
-    pub fn unresolved_import_calls(
-        &self,
-    ) -> Result<Vec<CodeIndexUnresolvedReferenceV1>, CodeIndexProductionErrorV1> {
-        unresolved_import_calls(
-            &self.files,
-            &resolution_view::SymbolNames::new(&self.files)?,
-            None,
-        )
-    }
-
     pub fn analysis_coverage(&self) -> impl Iterator<Item = (&str, &ExtractionBatchV1)> {
         self.files
             .iter()
@@ -1025,15 +967,11 @@ impl CodeIndexPublishedGenerationV1 {
 
     /// Compare every owner-controlled generation input against this immutable
     /// seal and return one canonical compatibility witness.
-    #[tracing::instrument(
-        name = "code_index.generation.compatibility",
-        level = "trace",
-        skip_all
-    )]
     pub fn compatibility_with(
         &self,
         config: &CodeIndexProductionConfigV1,
     ) -> Result<CodeIndexGenerationCompatibilityV1, CodeIndexProductionErrorV1> {
+        let _span = tracedecay_domain::telemetry::span("code_index.generation.compatibility");
         let mut compatibility = CodeIndexGenerationCompatibilityV1::for_metadata(
             &self.manifest,
             &self.snapshot,
@@ -1120,170 +1058,25 @@ impl CodeIndexPublishedGenerationV1 {
         }
     }
 
-    #[tracing::instrument(name = "code_index.test_attribution.build", level = "trace", skip_all)]
     fn build_test_attribution_authority(
         &self,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<PublishedGenerationTestAttributionAuthorityV1, CodeIndexProductionErrorV1> {
+        let _span = tracedecay_domain::telemetry::span("code_index.test_attribution.build");
         checkpoint(control)?;
-        let indexing = tracing::trace_span!("code_index.test_attribution.index").entered();
-        let mut file_by_occurrence = HashMap::new();
-        for file in &self.snapshot.files {
-            file_by_occurrence.insert(
-                file.file_occurrence_id.clone(),
-                (file.logical_path.as_str(), file.content_digest.clone()),
-            );
-        }
-
-        let mut occurrence_files: HashMap<
-            SymbolOccurrenceId,
-            (FileOccurrenceId, tracedecay_domain::ContentDigest),
-        > = HashMap::new();
-        for chunk in self.chunks.chunks() {
-            checkpoint(control)?;
-            let Some(occurrence) = &chunk.anchor.symbol_occurrence_id else {
-                continue;
-            };
-            let Some((_, content_digest)) =
-                file_by_occurrence.get(&chunk.anchor.file_occurrence_id)
-            else {
-                return Err(CodeIndexProductionErrorV1::Contract(
-                    "test attribution chunk refers to a missing snapshot file".to_owned(),
-                ));
-            };
-            match occurrence_files.entry(occurrence.clone()) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert((
-                        chunk.anchor.file_occurrence_id.clone(),
-                        content_digest.clone(),
-                    ));
-                }
-                std::collections::hash_map::Entry::Occupied(entry)
-                    if entry.get().0 != chunk.anchor.file_occurrence_id =>
-                {
-                    return Err(CodeIndexProductionErrorV1::Contract(
-                        "test attribution occurrence crosses snapshot files".to_owned(),
-                    ));
-                }
-                std::collections::hash_map::Entry::Occupied(_) => {}
-            }
-        }
-
-        let mut occurrence_files = occurrence_files.into_iter().collect::<Vec<_>>();
-        occurrence_files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-
-        // Canonical ordinals preserve occurrence ordering while keeping string
-        // cloning and tree lookups out of each test's transitive traversal. A
-        // symbol with an empty span has no chunk, yet a test marker among them
-        // still attests its target, so it takes an ordinal past the indexed ones.
-        let nodes = occurrence_files.len();
-        let mut ordinals = HashMap::with_capacity(nodes);
-        let mut flags = Vec::with_capacity(nodes);
-        for (ordinal, (occurrence, (file, _))) in occurrence_files.iter().enumerate() {
-            checkpoint(control)?;
-            ordinals.insert(occurrence, ordinal);
-            let test_path = file_by_occurrence
-                .get(file)
-                .is_some_and(|(path, _)| crate::is_test_file(path));
-            flags.push(if test_path {
-                coverage_walk::TEST_PATH
-            } else {
-                0
-            });
-        }
-        drop(file_by_occurrence);
-        for symbol in self.symbols.symbols.iter() {
-            checkpoint(control)?;
-            let marker = crate::is_test_marker(symbol);
-            let ordinal = match ordinals.entry(&symbol.occurrence) {
-                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::hash_map::Entry::Vacant(entry) if marker => {
-                    let ordinal = flags.len();
-                    flags.push(0);
-                    *entry.insert(ordinal)
-                }
-                std::collections::hash_map::Entry::Vacant(_) => continue,
-            };
-            if marker {
-                flags[ordinal] |= coverage_walk::TEST_MARKER;
-            }
-            if matches!(
-                symbol.kind.as_str(),
-                "function"
-                    | "method"
-                    | "struct_method"
-                    | "abstract_method"
-                    | "constructor"
-                    | "arrow_function"
-                    | "procedure"
-            ) {
-                flags[ordinal] |= coverage_walk::CALLABLE;
-            }
-        }
-        let mut annotations = Vec::new();
-        let mut pairs = Vec::with_capacity(self.edges().len().saturating_mul(2));
-        for edge in self.edges() {
-            checkpoint(control)?;
-            let (Some(&from), Some(&to)) = (
-                ordinals.get(&edge.from_occurrence),
-                ordinals.get(&edge.to_occurrence),
-            ) else {
-                continue;
-            };
-            if edge.kind == RelationEdgeKindV1::Annotates {
-                annotations.extend([from, to]);
-            }
-            if from < nodes && to < nodes {
-                pairs.extend([from, to]);
-            }
-        }
-        drop(ordinals);
-        let occurrences_by_index = occurrence_files
-            .iter()
-            .map(|(occurrence, _)| occurrence)
-            .collect::<Vec<_>>();
-
         let attribution_revision =
             ComponentVersion::new("code-index.test-attribution.conservative.v1")
                 .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-        drop(indexing);
-        let traversal = tracing::trace_span!("code_index.test_attribution.traverse").entered();
-        let mut attributions = Vec::new();
-        coverage_walk::traverse(
-            nodes,
-            &flags,
-            &annotations,
-            &pairs,
+        let AttributionPlan {
+            occurrences,
+            attributions,
+            ..
+        } = AttributionPlan::build(
+            self,
+            &attribution_revision,
             MAX_RETAINED_TEST_OCCURRENCES,
             control,
-            &mut |root, covered| {
-                attributions.push(GenerationTestAttributionV1 {
-                    generation_id: self.manifest.generation_id.clone(),
-                    source_revision: self.snapshot.source_revision.clone(),
-                    test_occurrence: occurrences_by_index[root].clone(),
-                    covered_occurrences: covered
-                        .iter()
-                        .map(|&index| occurrences_by_index[index].clone())
-                        .collect(),
-                    evidence_class:
-                        TestAttributionEvidenceClassV1::ConservativeDependencyCandidates,
-                    attribution_revision: attribution_revision.clone(),
-                });
-            },
         )?;
-        drop((flags, annotations, pairs));
-
-        drop(traversal);
-        let occurrences = occurrence_files
-            .into_iter()
-            .map(|(occurrence_id, (file_occurrence_id, content_digest))| {
-                TestAttributionOccurrenceV1 {
-                    occurrence_id,
-                    file_occurrence_id,
-                    content_digest,
-                }
-            })
-            .collect::<Vec<_>>();
         let unknown = self.edge_abstentions.len() as u64
             + self.coverage.files_partial
             + self.coverage.files_unsupported
@@ -1297,7 +1090,7 @@ impl CodeIndexPublishedGenerationV1 {
         };
         let eligible = attributions.len() as u64;
         checkpoint(control)?;
-        let joining = tracing::trace_span!("code_index.test_attribution.join").entered();
+        let joining = tracedecay_domain::telemetry::span("code_index.test_attribution.join");
         let snapshot = ValidatedCodeSnapshotV1 {
             snapshot: self.snapshot.clone(),
             intake_digest: self.manifest.snapshot_digest.clone(),
@@ -1342,7 +1135,7 @@ impl CodeIndexPublishedGenerationV1 {
         let read = GenerationProviderReadV1::new(provider_state, coverage, Some(join))
             .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
         let measuring =
-            tracing::trace_span!("code_index.test_attribution.retained_bytes").entered();
+            tracedecay_domain::telemetry::span("code_index.test_attribution.retained_bytes");
         let retained_bytes = read
             .evidence
             .as_ref()
@@ -1356,7 +1149,14 @@ impl CodeIndexPublishedGenerationV1 {
         })
     }
 
-    fn validate(&self) -> Result<(), CodeIndexProductionErrorV1> {
+    /// `base` is the construction charge already held, which `resize` restores
+    /// once the validation scratch is released.
+    fn validate(
+        &self,
+        base: u64,
+        control: &dyn CodeIndexExecutionControlV1,
+        resize: impl FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
+    ) -> Result<(), CodeIndexProductionErrorV1> {
         self.manifest
             .validate()
             .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
@@ -1381,22 +1181,22 @@ impl CodeIndexPublishedGenerationV1 {
                     .to_owned(),
             ));
         }
-        let full_source = self
-            .chunks
-            .chunks()
-            .iter()
-            .map(|chunk| (chunk.id.clone(), chunk.content_digest.clone()))
-            .collect::<Vec<_>>();
         // Check the complete current corpus against the parent commitment
         // before releasing the candidate to the engine.
-        self.projection
-            .request()
-            .changes
-            .validate_reused_complement_for_restore(
-                commitments.parent_full_replay_digest.as_ref(),
-                &full_source,
-            )
-            .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
+        validate_reused_complement(
+            &self.projection.request().changes,
+            commitments.parent_full_replay_digest.as_ref(),
+            &self.chunks,
+            base,
+            control,
+            resize,
+        )
+        .map_err(|error| match error {
+            CodeIndexProductionErrorV1::Increment(error) => {
+                CodeIndexProductionErrorV1::Contract(error.to_string())
+            }
+            other => other,
+        })?;
         {
             commitments
                 .validate_for_changes(&self.projection.request().changes)
@@ -1434,7 +1234,7 @@ impl CodeIndexPublishedGenerationV1 {
             .map(|candidate| (&candidate.file_occurrence_id, candidate))
             .collect::<HashMap<_, _>>();
         {
-            let _span = tracing::trace_span!("code_index.collect.validate_files").entered();
+            let _span = tracedecay_domain::telemetry::span("code_index.collect.validate_files");
             collect_source_files_bounded_ordered(
                 files,
                 |file| (&file.authority.logical_path, &file.authority.content_digest),
@@ -1484,7 +1284,8 @@ impl CodeIndexPublishedGenerationV1 {
             )
         }?;
         {
-            let _span = tracing::trace_span!("code_index.collect.validate_aggregates").entered();
+            let _span =
+                tracedecay_domain::telemetry::span("code_index.collect.validate_aggregates");
             {
                 let file_refs = files.iter().map(Arc::as_ref).collect::<Vec<_>>();
                 validate_import_evidence(&file_refs, &self.imports)?;
@@ -1682,13 +1483,13 @@ impl CodeIndexProductionOwnerV1 {
 
     /// Build an isolated candidate. The engine publishes it only after selector
     /// construction, memory admission and the final cancellation check succeed.
-    #[tracing::instrument(name = "code_index.build", level = "trace", skip_all)]
     pub fn build(
         &self,
         request: CodeIndexBuildRequestV1,
         previous: Option<&CodeIndexPublishedGenerationV1>,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<CodeIndexPublishedGenerationV1, CodeIndexProductionErrorV1> {
+        let _span = tracedecay_domain::telemetry::span("code_index.build");
         let operation = request.resident_memory.begin_operation();
         crate::observe::record_generation_state("building");
         crate::observe::record_rebuild_state("unknown");

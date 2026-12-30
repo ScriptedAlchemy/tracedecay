@@ -266,37 +266,3 @@ impl<T: ResolutionFileFactsV1> ResolutionFileV1 for T {
         Ok(self)
     }
 }
-
-/// Only receiver-gap disclosure needs name presence across languages.
-pub(super) struct SymbolNames<'a>(Vec<&'a str>);
-
-impl<'a> SymbolNames<'a> {
-    pub(super) fn new<T: ResolutionFileV1>(
-        files: &'a [T],
-    ) -> Result<Self, CodeIndexProductionErrorV1> {
-        Self::new_charged(files, &mut |_| Ok(()))
-    }
-
-    pub(super) fn new_charged<T: ResolutionFileV1>(
-        files: &'a [T],
-        charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
-    ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let mut names = Vec::new();
-        if files
-            .iter()
-            .any(|file| crate::chunks::is_typescript_family(file.language()))
-        {
-            for file in files {
-                let symbols = file.binding()?.symbols();
-                reserve_resolution_vec(&mut names, symbols.len(), charge)?;
-                names.extend(symbols.iter().map(|s| s.simple_name.as_str()));
-            }
-            names.sort_unstable();
-            names.dedup();
-        }
-        Ok(Self(names))
-    }
-    pub(super) fn contains(&self, name: &str) -> bool {
-        self.0.binary_search(&name).is_ok()
-    }
-}

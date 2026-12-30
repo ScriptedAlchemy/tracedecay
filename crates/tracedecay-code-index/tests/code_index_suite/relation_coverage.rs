@@ -1,6 +1,7 @@
-//! A sealed graph binds every call site it can and discloses the rest, so a
-//! relation answer is complete only when no call site went unbound.
+//! A sealed graph binds every call site it can and keeps the reference at each
+//! site it cannot, so a relation answer is never silently complete.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
@@ -8,7 +9,7 @@ use tracedecay_domain::{RelationEdgeKindV1, SourceSpan, SymbolOccurrenceId};
 
 use crate::cross_file_import_calls::publish_fixture_tree;
 use crate::production_orchestration::ActiveControl;
-use crate::support::unbound_calls_naming;
+use crate::support::{called_name, unbound_calls, unbound_calls_naming};
 
 const EVENTS_TS: &str = r#"export class Logger {
   handle(s: string): number {
@@ -104,20 +105,23 @@ impl SealedGraph {
         callers
     }
 
-    /// Whether `callers(qualified_name)` must disclose call sites it could
-    /// not bind.
+    /// Whether an unbound call site names `qualified_name`.
     fn callers_partial(&self, qualified_name: &str) -> bool {
         !unbound_calls_naming(&self.generation, &[self.symbol(qualified_name)]).is_empty()
     }
 
-    /// Whether `callees(qualified_name)` must disclose call sites it could
-    /// not bind.
-    fn callees_partial(&self, qualified_name: &str) -> bool {
-        let source = self.symbol(qualified_name);
-        self.generation
-            .unresolved_calls()
-            .iter()
-            .any(|call| call.from_occurrence == source && call.kind == RelationEdgeKindV1::Calls)
+    /// The spans of the calls to `name` inside `caller` that bind no edge.
+    fn unbound_spans(&self, caller: &str, name: &str) -> BTreeSet<SourceSpan> {
+        let source = self.symbol(caller);
+        unbound_calls(&self.generation)
+            .into_iter()
+            .filter(|call| call.from_occurrence == source && called_name(call) == name)
+            .map(|call| call.evidence_span)
+            .collect()
+    }
+
+    fn leaves_unbound(&self, caller: &str, name: &str) -> bool {
+        !self.unbound_spans(caller, name).is_empty()
     }
 }
 
@@ -181,8 +185,8 @@ fn proved_receivers_bind_while_unbound_receivers_remain_partial() {
     assert!(!graph.callers_partial("rs/src/lib.rs::square_area"));
 
     // `s.score(5)` leaves `main_entry` with a callee the graph cannot list.
-    assert!(graph.callees_partial("py/pkg/app.py::main_entry"));
-    assert!(!graph.callees_partial("py/pkg/scoring.py::Scorer::score"));
+    assert!(graph.leaves_unbound("py/pkg/app.py::main_entry", "score"));
+    assert!(!graph.leaves_unbound("py/pkg/app.py::main_entry", "rank_all"));
 }
 
 #[test]
@@ -220,23 +224,6 @@ pub fn compare(payload: &Payload, values: &[Payload]) -> usize {
     assert_eq!(calls.len(), 1);
     let bound = calls[0];
 
-    let gaps = graph
-        .generation
-        .unresolved_calls()
-        .iter()
-        .filter(|gap| {
-            gap.kind == RelationEdgeKindV1::Calls
-                && gap.from_occurrence == caller
-                && gap
-                    .reference_name
-                    .rsplit(['.', ':'])
-                    .next()
-                    .is_some_and(|member| member == "material")
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(gaps.len(), 1);
-    let gap = gaps[0];
-
     let direct_member =
         source.find("payload.material").expect("typed call site") + "payload.".len();
     let unproven_member =
@@ -246,14 +233,14 @@ pub fn compare(payload: &Payload, values: &[Payload]) -> usize {
         bound.evidence_span.end_byte as usize,
         direct_member + "material".len()
     );
-    assert_eq!(gap.evidence_span.start_byte as usize, unproven_member);
     assert_eq!(
-        gap.evidence_span.end_byte as usize,
-        unproven_member + "material".len()
+        graph.unbound_spans("rs/src/lib.rs::compare", "material"),
+        BTreeSet::from([SourceSpan {
+            start_byte: unproven_member as u64,
+            end_byte: (unproven_member + "material".len()) as u64,
+        }])
     );
-    assert_ne!(bound.evidence_span, gap.evidence_span);
     assert!(graph.callers_partial("rs/src/lib.rs::Payload::material"));
-    assert!(graph.callees_partial("rs/src/lib.rs::compare"));
 }
 
 #[test]
@@ -311,9 +298,9 @@ export function unsupported(worker: Worker) { worker.staticOnly(); }
         ]
     );
     assert!(!graph.callers_partial("receiver.ts::Worker::execute"));
-    assert!(!graph.callees_partial("receiver.ts::run"));
+    assert!(!graph.leaves_unbound("receiver.ts::run", "execute"));
     assert!(graph.callers("receiver.ts::Worker::staticOnly").is_empty());
-    assert!(graph.callees_partial("receiver.ts::unsupported"));
+    assert!(graph.leaves_unbound("receiver.ts::unsupported", "staticOnly"));
 }
 
 #[test]
@@ -343,13 +330,6 @@ export async function run() {
         })
         .map(|edge| edge.evidence_span)
         .collect::<Vec<_>>();
-    let gaps = graph
-        .generation
-        .unresolved_calls()
-        .iter()
-        .filter(|gap| gap.kind == RelationEdgeKindV1::Calls && gap.from_occurrence == caller)
-        .map(|gap| gap.evidence_span)
-        .collect::<Vec<_>>();
     let last_span = |text: &str| {
         let start_byte = source.rfind(text).unwrap() as u64;
         SourceSpan {
@@ -358,7 +338,10 @@ export async function run() {
         }
     };
     assert_eq!(calls, [last_span("worker.execute")]);
-    assert_eq!(gaps, [last_span("execute")]);
+    assert_eq!(
+        graph.unbound_spans("receiver.ts::run", "execute"),
+        BTreeSet::from([last_span("execute")])
+    );
     assert_eq!(graph.callers("receiver.ts::make"), ["receiver.ts::run"]);
 }
 
@@ -449,7 +432,7 @@ export function constructorValue() { const alias = Real; alias.execute(); }
             .collect::<Vec<_>>(),
         ["alias.execute", "inner.execute", "alias.execute"]
     );
-    assert!(!graph.callees_partial("aliases.ts::run"));
+    assert!(!graph.leaves_unbound("aliases.ts::run", "execute"));
     for function in ["mutated", "optional", "cyclic", "constructorValue"] {
         let name = format!("aliases.ts::{function}");
         let caller = graph.symbol(&name);
@@ -463,8 +446,8 @@ export function constructorValue() { const alias = Real; alias.execute(); }
             "unsupported alias must not bind an instance method: {function}"
         );
         assert!(
-            graph.callees_partial(&name),
-            "unsupported alias must disclose a gap: {function}"
+            graph.leaves_unbound(&name, "execute"),
+            "unsupported alias must stay unbound: {function}"
         );
     }
 }
@@ -492,8 +475,8 @@ export function parameterScope(value = shared.execute()) { var shared = new Othe
     );
     assert!(graph.callers("defaults.js::Other::execute").is_empty());
     assert!(!graph.callers_partial("defaults.js::Worker::execute"));
-    assert!(!graph.callees_partial("defaults.js::run"));
-    assert!(!graph.callees_partial("defaults.js::parameterScope"));
+    assert!(!graph.leaves_unbound("defaults.js::run", "execute"));
+    assert!(!graph.leaves_unbound("defaults.js::parameterScope", "execute"));
 }
 
 #[test]
@@ -528,16 +511,8 @@ fn typescript_awaited_factories_resolve_return_types_in_the_factory_module() {
         ["consumer.ts::run"]
     );
     assert!(graph.callers("consumer.ts::Worker::execute").is_empty());
-    assert!(!graph.callees_partial("consumer.ts::run"));
-    let check = graph.symbol("consumer.ts::check");
-    let gaps = graph
-        .generation
-        .unresolved_calls()
-        .iter()
-        .filter(|gap| gap.from_occurrence == check && gap.kind == RelationEdgeKindV1::Calls)
-        .map(|gap| gap.reference_name.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(gaps, ["worker.execute"]);
+    assert!(!graph.leaves_unbound("consumer.ts::run", "execute"));
+    assert!(graph.leaves_unbound("consumer.ts::check", "execute"));
 }
 
 #[test]
@@ -562,9 +537,9 @@ fn typescript_namespace_aliases_follow_local_imports_and_reexports() {
         graph.callers("tools.ts::sharpen"),
         ["consumer.ts::run", "consumer.ts::run"]
     );
-    assert!(!graph.callees_partial("consumer.ts::run"));
+    assert!(!graph.leaves_unbound("consumer.ts::run", "sharpen"));
     assert!(graph.callers("decoy.ts::missing").is_empty());
-    assert!(graph.callees_partial("consumer.ts::check"));
+    assert!(graph.leaves_unbound("consumer.ts::check", "missing"));
 }
 
 #[test]
@@ -589,7 +564,7 @@ fn imported_receiver_types_and_factories_do_not_guess_nested_declarations() {
         );
         assert!(graph.callers_partial(target));
     }
-    assert!(graph.callees_partial("consumer.ts::run"));
+    assert!(graph.leaves_unbound("consumer.ts::run", "execute"));
 }
 
 #[test]
@@ -640,25 +615,22 @@ fn typescript_calls_on_computed_receivers_make_callers_partial() {
         graph.callers("ts/src/box.ts::makeBox"),
         ["ts/src/box.ts::run"]
     );
-    assert!(graph.callees_partial("ts/src/box.ts::run"));
 
-    let mut gaps = graph
-        .generation
-        .unresolved_import_calls()
-        .expect("canonical import calls resolve")
+    let mut computed = unbound_calls(&graph.generation)
         .into_iter()
-        .map(|gap| {
-            let span = gap.evidence_span.start_byte as usize..gap.evidence_span.end_byte as usize;
-            (gap.reference_name, &COMPUTED_RECEIVERS_TS[span])
+        .filter(|call| call.reference_name.starts_with("<computed>."))
+        .map(|call| {
+            let span = call.evidence_span.start_byte as usize..call.evidence_span.end_byte as usize;
+            (call.reference_name.as_str(), &COMPUTED_RECEIVERS_TS[span])
         })
         .collect::<Vec<_>>();
-    gaps.sort();
+    computed.sort_unstable();
     assert_eq!(
-        gaps,
+        computed,
         [
-            ("<computed>.handle".to_owned(), "handle"),
-            ("<computed>.map".to_owned(), "map"),
-            ("<computed>.save".to_owned(), "save"),
+            ("<computed>.handle", "handle"),
+            ("<computed>.map", "map"),
+            ("<computed>.save", "save"),
         ]
     );
 }
@@ -699,7 +671,7 @@ fn a_crlf_cargo_manifest_names_its_crate_for_cross_crate_calls() {
         ["app/src/main.rs::main"]
     );
     assert!(!graph.callers_partial("lib/src/lib.rs::helper"));
-    assert!(!graph.callees_partial("app/src/main.rs::main"));
+    assert!(!graph.leaves_unbound("app/src/main.rs::main", "helper"));
 }
 
 #[test]
@@ -726,7 +698,7 @@ fn a_type_path_call_with_two_inherent_candidates_makes_both_callers_partial() {
         assert_eq!(graph.callers(target), Vec::<String>::new(), "{target}");
         assert!(graph.callers_partial(target), "{target} callers partial");
     }
-    assert!(graph.callees_partial("rs/src/lib.rs::now"));
+    assert!(graph.leaves_unbound("rs/src/lib.rs::now", "tick"));
 }
 
 #[test]
@@ -758,7 +730,7 @@ pub fn now() -> u64 { tick() }
     targets.sort_unstable();
     definitions.sort_unstable();
     assert_eq!(targets, definitions);
-    assert!(!graph.callees_partial("src/lib.rs::now"));
+    assert!(!graph.leaves_unbound("src/lib.rs::now", "tick"));
 }
 
 #[test]
@@ -789,11 +761,11 @@ public class Cart {
         graph.callers("src/app/Prices.java::Prices::quote"),
         [caller]
     );
-    assert!(!graph.callees_partial(caller));
+    assert!(!graph.leaves_unbound(caller, "quote"));
 }
 
 #[test]
-fn swift_member_call_discloses_a_gap_beside_a_matching_free_function() {
+fn swift_member_call_stays_unbound_beside_a_matching_free_function() {
     let source = r#"func lowercased() -> String { return "prefix" }
 
 class Label {
@@ -810,20 +782,13 @@ class Label {
     assert_eq!(graph.callers("Label.swift::lowercased"), [caller]);
     assert_eq!(graph.callers("Label.swift::Label::render"), [caller]);
 
-    let gaps = graph.generation.unresolved_calls();
-    assert_eq!(gaps.len(), 1);
-    let gap = &gaps[0];
-    assert_eq!(gap.from_occurrence, graph.symbol(caller));
-    assert_eq!(gap.kind, RelationEdgeKindV1::Calls);
-    assert!(gap.ambiguous_local);
-    assert_eq!(gap.reference_name, "lowercased");
     let start_byte = source.find(".lowercased").unwrap() as u64 + 1;
     assert_eq!(
-        gap.evidence_span,
-        SourceSpan {
+        graph.unbound_spans(caller, "lowercased"),
+        BTreeSet::from([SourceSpan {
             start_byte,
             end_byte: start_byte + "lowercased".len() as u64,
-        }
+        }])
     );
 }
 
@@ -844,17 +809,17 @@ fn a_same_file_call_with_two_candidates_makes_both_callers_partial() {
         .collect::<Vec<_>>();
     assert_eq!(scales.len(), 2);
     assert!(!unbound_calls_naming(&graph.generation, &scales).is_empty());
-    assert!(graph.callees_partial("rb/units.rb::total"));
+    assert!(graph.leaves_unbound("rb/units.rb::total", "scale"));
 }
 
 #[test]
-fn a_same_file_python_call_with_two_candidates_makes_its_callees_partial() {
+fn a_same_file_python_call_with_two_candidates_stays_unbound() {
     let graph = sealed_graph_of(&[(
         "py/units.py",
         "def scale(x):\n    return x\n\ndef scale(x):\n    return x + 1\n\ndef total():\n    return scale(1)\n",
     )]);
 
-    assert!(graph.callees_partial("py/units.py::total"));
+    assert!(graph.leaves_unbound("py/units.py::total", "scale"));
 }
 
 #[test]
@@ -869,7 +834,7 @@ fn locally_ambiguous_definitions_shadow_an_imported_name() {
     ]);
 
     assert_eq!(graph.callers("py/pkg/lib.py::scale"), Vec::<String>::new());
-    assert!(graph.callees_partial("py/pkg/app.py::total"));
+    assert!(graph.leaves_unbound("py/pkg/app.py::total", "scale"));
 }
 
 #[test]
@@ -881,7 +846,8 @@ fn go_ambiguous_local_calls_disclose_gaps_beside_bound_calls() {
 
     assert_eq!(graph.callers("go/units.go::known"), ["go/units.go::total"]);
     assert!(graph.callers_partial("go/units.go::scale"));
-    assert!(graph.callees_partial("go/units.go::total"));
+    assert!(graph.leaves_unbound("go/units.go::total", "scale"));
+    assert!(!graph.leaves_unbound("go/units.go::total", "known"));
 }
 
 #[test]
@@ -899,8 +865,8 @@ fn typescript_ambiguous_local_calls_do_not_poison_imported_call_resolution() {
         ]);
 
         assert_eq!(graph.callers("ts/lib.ts::scale"), ["ts/app.ts::clear"]);
-        assert!(graph.callees_partial("ts/app.ts::scope::shadowed"));
-        assert!(!graph.callees_partial("ts/app.ts::clear"));
+        assert!(graph.leaves_unbound("ts/app.ts::scope::shadowed", "scale"));
+        assert!(!graph.leaves_unbound("ts/app.ts::clear", "scale"));
     }
 }
 
@@ -1105,7 +1071,7 @@ fn java_named_static_import_wins_but_competing_globs_leave_a_gap() {
         ["app/User.java::User::launch"]
     );
     assert!(graph.callers("tools/B.java::B::fire").is_empty());
-    assert!(graph.callees_partial("app/Call.java::Call::clash"));
+    assert!(graph.leaves_unbound("app/Call.java::Call::clash", "fire"));
 }
 
 #[test]

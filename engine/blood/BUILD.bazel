@@ -54,7 +54,7 @@ genrule(
     cd "$$HOME/src/pkg/engine"
     "$$compiler" check
     "$$compiler" lint engine
-    "$$compiler" test --release --engine native engine
+    "$$compiler" test --release --all-reaching --engine native engine
     mv "$$HOME/src/workspace.blood" "$$root/$@"
     """,
 )
@@ -136,7 +136,7 @@ cc_library(
         "//conditions:default": [],
     }),
     visibility = [
-        "//crates/tracedecay-code-extraction:__pkg__",
+        "//crates/tracedecay-domain:__pkg__",
         "//engine/node:__pkg__",
     ],
 )

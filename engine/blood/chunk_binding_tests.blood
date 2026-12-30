@@ -1,0 +1,100 @@
+namespace engine
+
+test "pieces bind to the first body of a later parent and publish whole symbol spans" {
+    // Symbol 0 is a member of symbol 1, whose split body comes after it.
+    let pieces = [
+        chunk_piece(GRAIN_MEMBER, 0, [], 4, 6),
+        chunk_piece(GRAIN_SIGNATURE, 0, [], 3, 5),
+        chunk_piece(GRAIN_BODY, 1, [0, 4], 0, 4),
+        chunk_piece(GRAIN_BODY, 1, [1, 6], 4, 10),
+        chunk_piece(GRAIN_SIGNATURE, 1, [], 0, 2),
+        chunk_piece(GRAIN_WINDOW, std.u64.MAX, [0, 0, 2], 10, 12),
+    ]
+    let published = [0u64; 4]
+    assert bind_pieces(mut pieces, [1u64, std.u64.MAX], mut published, { => 1 }) == 1
+    assert pieces[0].parent == 2 && pieces[1].parent == 0
+    assert pieces[2].parent == std.u64.MAX && pieces[3].parent == std.u64.MAX
+    assert pieces[4].parent == 2 && pieces[5].parent == std.u64.MAX
+    assert published[0] == 3 && published[1] == 6
+    assert published[2] == 0 && published[3] == 10
+    assert pieces[3].split_len == 2 && pieces[3].split0 == 1 && pieces[3].split1 == 6
+}
+
+test "binding refuses a symbol without a body and mismatched symbol tables" {
+    let pieces = [chunk_piece(GRAIN_SIGNATURE, 0, [], 0, 2)]
+    let published = [0u64; 2]
+    assert bind_pieces(mut pieces, [std.u64.MAX], mut published, { => 1 }) == 0
+    let foreign = [chunk_piece(GRAIN_BODY, 1, [], 0, 2)]
+    assert bind_pieces(mut foreign, [std.u64.MAX], mut published, { => 1 }) == 0
+    let short = [0u64]
+    let body = [chunk_piece(GRAIN_BODY, 0, [], 0, 2)]
+    assert bind_pieces(mut body, [std.u64.MAX], mut short, { => 1 }) == 0
+}
+
+test "canonical order compares span, then grain, then ID bytes" {
+    provide { std.Unsafe } {
+        let a = c"chunk.a"
+        let b = c"chunk.b"
+        let first = ReportText { address: a.as_ptr(), length: 7 }
+        let second = ReportText { address: b.as_ptr(), length: 7 }
+        let rows = [
+            ChunkPlace { start: 0, end: 4, grain: 2, id: second },
+            ChunkPlace { start: 0, end: 4, grain: 2, id: first },
+            ChunkPlace { start: 0, end: 4, grain: 1, id: second },
+            ChunkPlace { start: 0, end: 3, grain: 5, id: second },
+            ChunkPlace { start: 1, end: 2, grain: 1, id: first },
+        ]
+        let order = [0u64; 5]
+        assert order_chunks(rows, mut order, { => 1 }) == 1
+        assert order[0] == 3 && order[1] == 2 && order[2] == 1 && order[3] == 0 && order[4] == 4
+        let short = [0u64; 4]
+        assert order_chunks(rows, mut short, { => 1 }) == 0
+        let absent = [ChunkPlace { start: 0, end: 1, grain: 1, id: ReportText { address: 0, length: 0 } }]
+        let one = [0u64]
+        assert order_chunks(absent, mut one, { => 1 }) == 0
+    }
+}
+
+test "binding asks throughout and stops at any refused checkpoint" {
+    let pieces = Vec.with_capacity<ChunkPiece>(3000)
+    for i in 0..3000 { pieces.push(chunk_piece(GRAIN_BODY, i, [], i, i + 1)) }
+    let parents = Vec.filled(3000, std.u64.MAX)
+    let published = Vec.filled(6000, 0u64)
+    let checks = 0u64
+    assert bind_pieces(mut pieces, parents, mut published, { => checks += 1; 1 }) == 1
+    // Four passes over 3,000 rows, each asking at 0, 1,024 and 2,048.
+    assert checks == 12
+    for stop in 1..13 {
+        let asked = 0u64
+        assert bind_pieces(mut pieces, parents, mut published,
+            { => asked += 1; if asked == stop { 0 } else { 1 } }) == 2
+        assert asked == stop
+    }
+}
+
+test "ordering asks while sorting and writes nothing once stopped" {
+    provide { std.Unsafe } {
+        let text = c"chunk.a"
+        let id = ReportText { address: text.as_ptr(), length: 7 }
+        let rows = Vec.with_capacity<ChunkPlace>(3000)
+        // Multiplying by a unit modulo 3,000 scatters distinct starts.
+        for i in 0..3000 {
+            let start = i * 7 % 3000
+            rows.push(ChunkPlace { start, end: start + 1, grain: 2, id })
+        }
+        let order = Vec.filled(3000, std.u64.MAX)
+        let checks = 0u64
+        assert order_chunks(rows, mut order, { => checks += 1; 1 }) == 1
+        for i in 0..3000 { assert rows[order[i]].start == i }
+        // Three checkpoints read the rows and one precedes the output.
+        assert checks > 4
+        for stop in 1..checks + 1 {
+            let untouched = Vec.filled(3000, std.u64.MAX)
+            let asked = 0u64
+            assert order_chunks(rows, mut untouched,
+                { => asked += 1; if asked == stop { 0 } else { 1 } }) == 2
+            assert asked == stop
+            for i in 0..3000 { assert untouched[i] == std.u64.MAX }
+        }
+    }
+}

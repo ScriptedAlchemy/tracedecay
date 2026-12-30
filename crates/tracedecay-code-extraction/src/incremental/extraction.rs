@@ -1,12 +1,10 @@
-use super::delta::{self, ExtractionDelta, RetainedRows};
-use super::{
-    ParseCompleteness, ParseError, ParseReport, ParseResetReason, ParseReuse, RetainedParseDocument,
-};
+use super::delta::{self, ExtractionStep};
+use super::{ParseChangedRange, ParseError, ParseInputEdit, ParseReport, RetainedParseDocument};
 use crate::LanguageExtractor;
 use crate::extraction_artifact::ExtractionArtifactV1;
 use crate::parsed_extraction::{
     ParsedExtractionArtifactV1, ParsedExtractionDisposition, ParsedExtractionResetReason,
-    ParsedExtractionScope, ParsedTraversalMetrics, merge_changed_extraction,
+    ParsedExtractionScope, ParsedTraversalMetrics,
 };
 
 impl RetainedParseDocument {
@@ -34,152 +32,82 @@ impl RetainedParseDocument {
             return Err(ParseError::StaleReport);
         }
 
-        match report.reuse {
-            ParseReuse::Initial => Ok(self.full_artifact(extractor, None)),
-            ParseReuse::Reset { reason } => {
-                Ok(self.full_artifact(extractor, Some(parse_reset_reason(reason))))
+        let step = delta::step(report, previous.is_some())?;
+        match (step, previous, report.applied_edit) {
+            (ExtractionStep::Full, _, _) => Ok(self.full_artifact(extractor)),
+            (ExtractionStep::Reset(reason), _, _) => Ok(self.reset_artifact(extractor, reason)),
+            (ExtractionStep::Retain, Some(previous), _) => Ok(ParsedExtractionArtifactV1 {
+                artifact: previous.clone(),
+                disposition: ParsedExtractionDisposition::ChangedRegions,
+                metrics: ParsedTraversalMetrics::default(),
+            }),
+            (ExtractionStep::ChangedRegions, Some(previous), Some(edit)) => {
+                self.changed_artifact(extractor, &report.extraction_ranges, previous, &edit)
             }
-            ParseReuse::Noop => match previous {
-                Some(previous) => Ok(ParsedExtractionArtifactV1::complete(
-                    previous.clone(),
-                    ParsedExtractionScope::ChangedRegions(&[]),
-                    ParsedTraversalMetrics::default(),
-                )),
-                None => Ok(self.full_artifact(
-                    extractor,
-                    Some(ParsedExtractionResetReason::MissingPriorExtraction),
-                )),
-            },
-            ParseReuse::Incremental => {
-                self.extract_incremental_artifact(extractor, report, previous)
-            }
+            // Blood selected prior rows or an edit that this report lacks.
+            _ => Err(ParseError::ExtractionDeltaFailed { status: 0, trap: 0 }),
         }
     }
 
-    fn extract_incremental_artifact(
+    fn changed_artifact(
         &self,
         extractor: &dyn LanguageExtractor,
-        report: &ParseReport,
-        previous: Option<&ExtractionArtifactV1>,
+        ranges: &[ParseChangedRange],
+        previous: &ExtractionArtifactV1,
+        edit: &ParseInputEdit,
     ) -> Result<ParsedExtractionArtifactV1, ParseError> {
-        if !matches!(report.completeness, ParseCompleteness::Complete) {
-            return Ok(
-                self.full_artifact(extractor, Some(ParsedExtractionResetReason::PartialParse))
-            );
-        }
-        let Some(previous) = previous else {
-            return Ok(self.full_artifact(
-                extractor,
-                Some(ParsedExtractionResetReason::MissingPriorExtraction),
-            ));
-        };
-        let Some(edit) = report.source_edit else {
-            return Ok(
-                self.full_artifact(extractor, Some(ParsedExtractionResetReason::PartialParse))
-            );
-        };
-        let old_lines = edit
-            .old_end_position
-            .row
-            .saturating_sub(edit.start_position.row);
-        let new_lines = edit
-            .new_end_position
-            .row
-            .saturating_sub(edit.start_position.row);
-        if old_lines != new_lines {
-            return Ok(
-                self.full_artifact(extractor, Some(ParsedExtractionResetReason::MultilineEdit))
-            );
-        }
-
-        let delta = extractor.extract_parsed_artifact_prepared(
-            self.identity.logical_path(),
-            &self.source,
-            self.parsed_source_text(),
-            &self.tree,
-            ParsedExtractionScope::ChangedRegions(&report.extraction_ranges),
-        );
+        let delta = self.extract(extractor, ParsedExtractionScope::ChangedRegions(ranges));
         if matches!(delta.disposition, ParsedExtractionDisposition::Reset { .. }) {
             return Ok(delta);
         }
-        let metrics = delta.metrics;
-        let merged = crate::observe::measure_emit(|| -> Result<_, ParseError> {
-            Ok(
-                match delta::plan(self.language_id(), previous, &delta.artifact, &edit)? {
-                    ExtractionDelta::Merge(retained) => {
-                        merge_changed_artifact(delta.artifact, &retained)
-                            .ok_or(ParsedExtractionResetReason::ChangedRootIdentity)
-                    }
-                    ExtractionDelta::ChangedRoot => {
-                        Err(ParsedExtractionResetReason::ChangedRootIdentity)
-                    }
-                    ExtractionDelta::ModuleBindingsChanged => {
-                        Err(ParsedExtractionResetReason::ModuleBindingsChanged)
-                    }
-                },
-            )
+        let merged = crate::observe::measure_emit(|| {
+            delta::plan(self.language_id(), previous, &delta.artifact, edit)
+                .map(|plan| plan.map(|retained| retained.merge(delta.artifact)))
         })?;
         Ok(match merged {
-            Ok(artifact) => ParsedExtractionArtifactV1::complete(
+            Ok(artifact) => ParsedExtractionArtifactV1 {
                 artifact,
-                ParsedExtractionScope::ChangedRegions(&report.extraction_ranges),
-                metrics,
-            ),
-            Err(reason) => self.full_artifact(extractor, Some(reason)),
+                disposition: ParsedExtractionDisposition::ChangedRegions,
+                metrics: delta.metrics,
+            },
+            Err(reason) => self.reset_artifact(extractor, reason),
         })
     }
 
-    fn full_artifact(
+    fn full_artifact(&self, extractor: &dyn LanguageExtractor) -> ParsedExtractionArtifactV1 {
+        self.extract(extractor, ParsedExtractionScope::FullDocument)
+    }
+
+    /// The extractor already returned canonical rows. Only the reported reason
+    /// and cost differ from a first extraction.
+    fn reset_artifact(
         &self,
         extractor: &dyn LanguageExtractor,
-        reason: Option<ParsedExtractionResetReason>,
+        reason: ParsedExtractionResetReason,
     ) -> ParsedExtractionArtifactV1 {
-        let extracted = extractor.extract_parsed_artifact_prepared(
+        ParsedExtractionArtifactV1 {
+            disposition: ParsedExtractionDisposition::Reset { reason },
+            metrics: ParsedTraversalMetrics {
+                visited_top_level_nodes: 0,
+                visited_bytes: self.source.len(),
+            },
+            ..self.full_artifact(extractor)
+        }
+    }
+
+    fn extract(
+        &self,
+        extractor: &dyn LanguageExtractor,
+        scope: ParsedExtractionScope<'_>,
+    ) -> ParsedExtractionArtifactV1 {
+        extractor.extract_parsed_artifact_prepared(
             self.identity.logical_path(),
             &self.source,
             self.parsed_source_text(),
             &self.tree,
-            ParsedExtractionScope::FullDocument,
-        );
-        match reason {
-            Some(reason) => {
-                ParsedExtractionArtifactV1::reset(extracted.artifact, reason, self.source.len())
-            }
-            None => extracted,
-        }
+            scope,
+        )
     }
-}
-
-fn parse_reset_reason(reason: ParseResetReason) -> ParsedExtractionResetReason {
-    match reason {
-        ParseResetReason::FullReplacement => ParsedExtractionResetReason::FullReplacement,
-        ParseResetReason::LanguageChanged => ParsedExtractionResetReason::LanguageChanged,
-    }
-}
-
-fn merge_changed_artifact(
-    delta: ExtractionArtifactV1,
-    retained: &RetainedRows<'_>,
-) -> Option<ExtractionArtifactV1> {
-    let previous = retained.previous;
-    let result = merge_changed_extraction(&previous.result, delta.result, &retained.superseded)?;
-    let mut imports = retained.imports();
-    imports.extend(delta.imports);
-    let mut callable_arities = retained.owned(&previous.callable_arities, |row| &row.node_id);
-    callable_arities.extend(delta.callable_arities);
-    let mut go_method_sets = retained.owned(&previous.go_method_sets, |row| &row.node_id);
-    go_method_sets.extend(delta.go_method_sets);
-    let mut artifact = ExtractionArtifactV1 {
-        result,
-        imports,
-        schema_evidence: None,
-        callable_arities,
-        go_method_sets,
-        // Extractors that emit these rows reset every changed-region request.
-        typescript_types: delta.typescript_types,
-    };
-    artifact.canonicalize_order();
-    Some(artifact)
 }
 
 #[cfg(all(test, any(feature = "medium-grammars", feature = "large-grammars")))]
@@ -188,7 +116,7 @@ mod tests {
 
     use super::*;
     use crate::incremental::edits::{extraction_ranges, minimal_edit};
-    use crate::incremental::{ParseGrammar, ParseInputEdit, parse_fresh};
+    use crate::incremental::{ParseGrammar, parse_fresh};
     use crate::{GoExtractor, PythonExtractor, RustExtractor, ts_provider};
 
     fn changed_regions(
@@ -223,10 +151,10 @@ mod tests {
         assert!(changed.imports.is_empty());
 
         let plan = delta::plan("rust", &previous, &changed, &edit).unwrap();
-        let ExtractionDelta::Merge(retained) = plan else {
+        let Ok(retained) = plan else {
             panic!("a function body edit must merge");
         };
-        let merged = merge_changed_artifact(changed, &retained).unwrap();
+        let merged = retained.merge(changed);
         assert_eq!(merged.imports.len(), 3);
         let cold = RustExtractor.extract_artifact(path, &after);
         assert_eq!(merged.imports, cold.imports);
@@ -253,14 +181,32 @@ mod tests {
                 .nodes
                 .retain(|node| node.kind != NodeKind::File);
             let plan = delta::plan(key, &previous, &changed, &edit).unwrap();
-            if rebinds {
-                assert!(
-                    matches!(plan, ExtractionDelta::ModuleBindingsChanged),
-                    "{key}"
-                );
+            let expected = if rebinds {
+                ParsedExtractionResetReason::ModuleBindingsChanged
             } else {
-                assert!(matches!(plan, ExtractionDelta::ChangedRoot), "{key}");
-            }
+                ParsedExtractionResetReason::ChangedRootIdentity
+            };
+            assert_eq!(plan.err(), Some(expected), "{key}");
         }
+    }
+
+    #[test]
+    fn an_error_on_either_side_refuses_the_merge() {
+        let before = "fn a() -> u32 { 1 }\nfn b() {}\n";
+        let after = before.replace("{ 1 }", "{ 2 }");
+        let (previous, changed, edit) =
+            changed_regions(&RustExtractor, "rust", "src/lib.rs", before, &after);
+        let plan = |previous: &ExtractionArtifactV1, changed: &ExtractionArtifactV1| {
+            delta::plan("rust", previous, changed, &edit).unwrap().err()
+        };
+        assert_eq!(plan(&previous, &changed), None);
+        let faulted = |artifact: &ExtractionArtifactV1| {
+            let mut artifact = artifact.clone();
+            artifact.result.errors.push("walk failed".to_owned());
+            artifact
+        };
+        let refused = Some(ParsedExtractionResetReason::ChangedRootIdentity);
+        assert_eq!(plan(&faulted(&previous), &changed), refused);
+        assert_eq!(plan(&previous, &faulted(&changed)), refused);
     }
 }

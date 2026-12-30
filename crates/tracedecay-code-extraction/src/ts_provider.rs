@@ -41,218 +41,160 @@ pub(crate) mod markdown_grammar {
     pub use tree_sitter_md::{INLINE_LANGUAGE, LANGUAGE};
 }
 
-/// Whether any grammar bundle is linked; the patched Rust grammar is
-/// registered alongside the bundles, never on its own.
-fn has_grammar_bundle() -> bool {
-    cfg!(any(feature = "medium-grammars", feature = "large-grammars"))
-}
-
-/// Native grammar entry points from the enabled language tiers.
+/// Native grammar entry points from the enabled language tiers. Each one is
+/// named by its own feature, so an optional grammar in a linked bundle stays
+/// out of the binary until its language is on.
 static GRAMMARS: LazyLock<HashMap<&'static str, LanguageFn>> =
     LazyLock::new(|| crate::observe::measure_grammar_table_init(build_grammar_table));
 
 fn build_grammar_table() -> HashMap<&'static str, LanguageFn> {
-    let mut languages = HashMap::new();
-
-    // Always-on product languages when the medium bundle is linked (lite tier).
-    // Registered individually so optional medium grammars (lua, php, …) are not
-    // pulled into the binary unless their `lang-*` feature is on.
+    #[cfg(feature = "large-grammars")]
+    use tracedecay_large_treesitters::languages as large;
     #[cfg(feature = "medium-grammars")]
-    {
-        use tracedecay_medium_treesitters::languages::{
-            tree_sitter_c, tree_sitter_c_sharp, tree_sitter_cpp, tree_sitter_go, tree_sitter_java,
-            tree_sitter_javascript, tree_sitter_python, tree_sitter_scala, tree_sitter_swift,
-            tree_sitter_typescript,
-        };
+    use tracedecay_medium_treesitters::languages as medium;
 
-        languages.insert("python", tree_sitter_python::LANGUAGE);
-        languages.insert("javascript", tree_sitter_javascript::LANGUAGE);
-        languages.insert("typescript", tree_sitter_typescript::LANGUAGE_TYPESCRIPT);
-        languages.insert("tsx", tree_sitter_typescript::LANGUAGE_TSX);
-        languages.insert("go", tree_sitter_go::LANGUAGE);
-        languages.insert("java", tree_sitter_java::LANGUAGE);
-        languages.insert("c", tree_sitter_c::LANGUAGE);
-        languages.insert("cpp", tree_sitter_cpp::LANGUAGE);
-        languages.insert("c_sharp", tree_sitter_c_sharp::LANGUAGE);
-        languages.insert("swift", tree_sitter_swift::LANGUAGE);
-        languages.insert("scala", tree_sitter_scala::LANGUAGE);
-    }
+    HashMap::from([
+        #[cfg(feature = "medium-grammars")]
+        ("python", medium::tree_sitter_python::LANGUAGE),
+        #[cfg(feature = "medium-grammars")]
+        ("javascript", medium::tree_sitter_javascript::LANGUAGE),
+        #[cfg(feature = "medium-grammars")]
+        (
+            "typescript",
+            medium::tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+        ),
+        #[cfg(feature = "medium-grammars")]
+        ("tsx", medium::tree_sitter_typescript::LANGUAGE_TSX),
+        #[cfg(feature = "medium-grammars")]
+        ("go", medium::tree_sitter_go::LANGUAGE),
+        #[cfg(feature = "medium-grammars")]
+        ("java", medium::tree_sitter_java::LANGUAGE),
+        #[cfg(feature = "medium-grammars")]
+        ("c", medium::tree_sitter_c::LANGUAGE),
+        #[cfg(feature = "medium-grammars")]
+        ("cpp", medium::tree_sitter_cpp::LANGUAGE),
+        #[cfg(feature = "medium-grammars")]
+        ("c_sharp", medium::tree_sitter_c_sharp::LANGUAGE),
+        #[cfg(feature = "medium-grammars")]
+        ("swift", medium::tree_sitter_swift::LANGUAGE),
+        #[cfg(feature = "medium-grammars")]
+        ("scala", medium::tree_sitter_scala::LANGUAGE),
+        #[cfg(feature = "medium-grammars")]
+        ("kotlin", arborium_kotlin::language()),
+        #[cfg(any(feature = "medium-grammars", feature = "large-grammars"))]
+        ("rust", rust_grammar::LANGUAGE),
+        #[cfg(feature = "lang-bash")]
+        ("bash", medium::tree_sitter_bash::LANGUAGE),
+        #[cfg(feature = "lang-dart")]
+        ("dart", medium::tree_sitter_dart_orchard::LANGUAGE),
+        #[cfg(feature = "lang-php")]
+        ("php", medium::tree_sitter_php::LANGUAGE_PHP),
+        #[cfg(feature = "lang-ruby")]
+        ("ruby", medium::tree_sitter_ruby::LANGUAGE),
+        #[cfg(feature = "lang-lua")]
+        ("lua", medium::tree_sitter_lua::LANGUAGE),
+        #[cfg(feature = "lang-pascal")]
+        ("pascal", large::tree_sitter_pascal::LANGUAGE),
+        #[cfg(feature = "lang-protobuf")]
+        ("protobuf", tracedecay_large_treesitters::protobuf::LANGUAGE),
+        #[cfg(feature = "lang-powershell")]
+        ("powershell", large::tree_sitter_powershell::LANGUAGE),
+        #[cfg(feature = "lang-nix")]
+        ("nix", large::tree_sitter_nix::LANGUAGE),
+        #[cfg(feature = "lang-vbnet")]
+        ("vbnet", large::tree_sitter_vb_dotnet::LANGUAGE),
+        #[cfg(feature = "lang-zig")]
+        ("zig", large::tree_sitter_zig::LANGUAGE),
+        #[cfg(feature = "lang-objc")]
+        ("objc", large::tree_sitter_objc::LANGUAGE),
+        #[cfg(feature = "lang-perl")]
+        ("perl", large::tree_sitter_perl::LANGUAGE),
+        #[cfg(feature = "lang-batch")]
+        ("batch", large::tree_sitter_batch::LANGUAGE),
+        #[cfg(feature = "lang-fortran")]
+        ("fortran", large::tree_sitter_fortran::LANGUAGE),
+        #[cfg(feature = "lang-cobol")]
+        ("cobol", tracedecay_large_treesitters::cobol::LANGUAGE),
+        #[cfg(feature = "lang-msbasic2")]
+        ("msbasic2", large::tree_sitter_msbasic2::LANGUAGE),
+        #[cfg(feature = "lang-gwbasic")]
+        ("gwbasic", large::tree_sitter_gwbasic::LANGUAGE),
+        #[cfg(feature = "lang-qbasic")]
+        ("qbasic", large::tree_sitter_qbasic::LANGUAGE),
+        #[cfg(feature = "lang-dockerfile")]
+        (
+            "dockerfile",
+            tracedecay_large_treesitters::dockerfile::LANGUAGE,
+        ),
+        #[cfg(feature = "lang-glsl")]
+        ("glsl", large::tree_sitter_glsl::LANGUAGE_GLSL),
+        #[cfg(feature = "lang-r")]
+        ("r", large::tree_sitter_r::LANGUAGE),
+        #[cfg(feature = "lang-sql")]
+        ("sql", large::tree_sitter_sequel::LANGUAGE),
+        #[cfg(feature = "lang-julia")]
+        ("julia", large::tree_sitter_julia::LANGUAGE),
+        #[cfg(feature = "lang-haskell")]
+        ("haskell", large::tree_sitter_haskell::LANGUAGE),
+        #[cfg(feature = "lang-ocaml")]
+        ("ocaml", large::tree_sitter_ocaml::LANGUAGE_OCAML),
+        #[cfg(feature = "lang-clojure")]
+        ("clojure", large::tree_sitter_clojure_orchard::LANGUAGE),
+        #[cfg(feature = "lang-erlang")]
+        ("erlang", large::tree_sitter_erlang::LANGUAGE),
+        #[cfg(feature = "lang-elixir")]
+        ("elixir", large::tree_sitter_elixir::LANGUAGE),
+        #[cfg(feature = "lang-fsharp")]
+        ("fsharp", large::tree_sitter_fsharp::LANGUAGE_FSHARP),
+        #[cfg(feature = "lang-quint")]
+        ("quint", tracedecay_large_treesitters::quint::LANGUAGE),
+        #[cfg(feature = "lang-toml")]
+        ("toml", large::tree_sitter_toml_ng::LANGUAGE),
+        #[cfg(feature = "lang-lean")]
+        ("lean", tracedecay_large_treesitters::lean::language()),
+        #[cfg(feature = "lang-markdown")]
+        ("markdown", markdown_grammar::LANGUAGE),
+        #[cfg(feature = "lang-wgsl")]
+        ("wgsl", wgsl_grammar::LANGUAGE),
+        #[cfg(feature = "lang-json")]
+        ("json", tree_sitter_json::LANGUAGE),
+        #[cfg(feature = "lang-hlsl")]
+        ("hlsl", tree_sitter_hlsl::LANGUAGE_HLSL),
+    ])
+}
 
-    #[cfg(feature = "medium-grammars")]
-    languages.insert("kotlin", arborium_kotlin::language());
+unsafe extern "C" {
+    fn td_parser_grammar(
+        language: *const u8,
+        language_len: usize,
+        path: *const u8,
+        path_len: usize,
+        key: *mut u8,
+        key_len: usize,
+    ) -> u64;
+}
 
-    if has_grammar_bundle() {
-        languages.insert("rust", rust_grammar::LANGUAGE);
-    }
+/// Longest key Blood substitutes for a language name or an extension.
+const MAX_RENAMED_KEY: usize = "typescript".len();
 
-    #[cfg(feature = "lang-bash")]
-    languages.insert(
-        "bash",
-        tracedecay_medium_treesitters::languages::tree_sitter_bash::LANGUAGE,
-    );
-    #[cfg(feature = "lang-dart")]
-    languages.insert(
-        "dart",
-        tracedecay_medium_treesitters::languages::tree_sitter_dart_orchard::LANGUAGE,
-    );
-    #[cfg(feature = "lang-php")]
-    languages.insert(
-        "php",
-        tracedecay_medium_treesitters::languages::tree_sitter_php::LANGUAGE_PHP,
-    );
-    #[cfg(feature = "lang-ruby")]
-    languages.insert(
-        "ruby",
-        tracedecay_medium_treesitters::languages::tree_sitter_ruby::LANGUAGE,
-    );
-    #[cfg(feature = "lang-lua")]
-    languages.insert(
-        "lua",
-        tracedecay_medium_treesitters::languages::tree_sitter_lua::LANGUAGE,
-    );
-
-    #[cfg(feature = "lang-pascal")]
-    languages.insert(
-        "pascal",
-        tracedecay_large_treesitters::languages::tree_sitter_pascal::LANGUAGE,
-    );
-    #[cfg(feature = "lang-protobuf")]
-    languages.insert("protobuf", tracedecay_large_treesitters::protobuf::LANGUAGE);
-    #[cfg(feature = "lang-powershell")]
-    languages.insert(
-        "powershell",
-        tracedecay_large_treesitters::languages::tree_sitter_powershell::LANGUAGE,
-    );
-    #[cfg(feature = "lang-nix")]
-    languages.insert(
-        "nix",
-        tracedecay_large_treesitters::languages::tree_sitter_nix::LANGUAGE,
-    );
-    #[cfg(feature = "lang-vbnet")]
-    languages.insert(
-        "vbnet",
-        tracedecay_large_treesitters::languages::tree_sitter_vb_dotnet::LANGUAGE,
-    );
-    #[cfg(feature = "lang-zig")]
-    languages.insert(
-        "zig",
-        tracedecay_large_treesitters::languages::tree_sitter_zig::LANGUAGE,
-    );
-    #[cfg(feature = "lang-objc")]
-    languages.insert(
-        "objc",
-        tracedecay_large_treesitters::languages::tree_sitter_objc::LANGUAGE,
-    );
-    #[cfg(feature = "lang-perl")]
-    languages.insert(
-        "perl",
-        tracedecay_large_treesitters::languages::tree_sitter_perl::LANGUAGE,
-    );
-    #[cfg(feature = "lang-batch")]
-    languages.insert(
-        "batch",
-        tracedecay_large_treesitters::languages::tree_sitter_batch::LANGUAGE,
-    );
-    #[cfg(feature = "lang-fortran")]
-    languages.insert(
-        "fortran",
-        tracedecay_large_treesitters::languages::tree_sitter_fortran::LANGUAGE,
-    );
-    #[cfg(feature = "lang-cobol")]
-    languages.insert("cobol", tracedecay_large_treesitters::cobol::LANGUAGE);
-    #[cfg(feature = "lang-msbasic2")]
-    languages.insert(
-        "msbasic2",
-        tracedecay_large_treesitters::languages::tree_sitter_msbasic2::LANGUAGE,
-    );
-    #[cfg(feature = "lang-gwbasic")]
-    languages.insert(
-        "gwbasic",
-        tracedecay_large_treesitters::languages::tree_sitter_gwbasic::LANGUAGE,
-    );
-    #[cfg(feature = "lang-qbasic")]
-    languages.insert(
-        "qbasic",
-        tracedecay_large_treesitters::languages::tree_sitter_qbasic::LANGUAGE,
-    );
-    #[cfg(feature = "lang-dockerfile")]
-    languages.insert(
-        "dockerfile",
-        tracedecay_large_treesitters::dockerfile::LANGUAGE,
-    );
-    #[cfg(feature = "lang-glsl")]
-    languages.insert(
-        "glsl",
-        tracedecay_large_treesitters::languages::tree_sitter_glsl::LANGUAGE_GLSL,
-    );
-    #[cfg(feature = "lang-r")]
-    languages.insert(
-        "r",
-        tracedecay_large_treesitters::languages::tree_sitter_r::LANGUAGE,
-    );
-    #[cfg(feature = "lang-sql")]
-    languages.insert(
-        "sql",
-        tracedecay_large_treesitters::languages::tree_sitter_sequel::LANGUAGE,
-    );
-    #[cfg(feature = "lang-julia")]
-    languages.insert(
-        "julia",
-        tracedecay_large_treesitters::languages::tree_sitter_julia::LANGUAGE,
-    );
-    #[cfg(feature = "lang-haskell")]
-    languages.insert(
-        "haskell",
-        tracedecay_large_treesitters::languages::tree_sitter_haskell::LANGUAGE,
-    );
-    #[cfg(feature = "lang-ocaml")]
-    languages.insert(
-        "ocaml",
-        tracedecay_large_treesitters::languages::tree_sitter_ocaml::LANGUAGE_OCAML,
-    );
-    #[cfg(feature = "lang-clojure")]
-    languages.insert(
-        "clojure",
-        tracedecay_large_treesitters::languages::tree_sitter_clojure_orchard::LANGUAGE,
-    );
-    #[cfg(feature = "lang-erlang")]
-    languages.insert(
-        "erlang",
-        tracedecay_large_treesitters::languages::tree_sitter_erlang::LANGUAGE,
-    );
-    #[cfg(feature = "lang-elixir")]
-    languages.insert(
-        "elixir",
-        tracedecay_large_treesitters::languages::tree_sitter_elixir::LANGUAGE,
-    );
-    #[cfg(feature = "lang-fsharp")]
-    languages.insert(
-        "fsharp",
-        tracedecay_large_treesitters::languages::tree_sitter_fsharp::LANGUAGE_FSHARP,
-    );
-    #[cfg(feature = "lang-quint")]
-    languages.insert("quint", tracedecay_large_treesitters::quint::LANGUAGE);
-    #[cfg(feature = "lang-toml")]
-    languages.insert(
-        "toml",
-        tracedecay_large_treesitters::languages::tree_sitter_toml_ng::LANGUAGE,
-    );
-    #[cfg(feature = "lang-lean")]
-    languages.insert("lean", tracedecay_large_treesitters::lean::language());
-
-    #[cfg(feature = "lang-markdown")]
-    languages.insert("markdown", markdown_grammar::LANGUAGE);
-
-    #[cfg(feature = "lang-wgsl")]
-    languages.insert("wgsl", wgsl_grammar::LANGUAGE);
-
-    #[cfg(feature = "lang-json")]
-    languages.insert("json", tree_sitter_json::LANGUAGE);
-
-    #[cfg(feature = "lang-hlsl")]
-    languages.insert("hlsl", tree_sitter_hlsl::LANGUAGE_HLSL);
-
-    languages
+/// The grammar that parses `path` as the named language. A refusal is an
+/// empty key, which every lookup reports as an unknown language.
+pub(crate) fn grammar_key(language: &str, path: &str) -> String {
+    let mut key = vec![0; MAX_RENAMED_KEY.max(language.len()).max(path.len())];
+    // SAFETY: the inputs and the exclusive output are disjoint and borrowed
+    // only for this call.
+    let len = unsafe {
+        td_parser_grammar(
+            language.as_ptr(),
+            language.len(),
+            path.as_ptr(),
+            path.len(),
+            key.as_mut_ptr(),
+            key.len(),
+        )
+    };
+    key.truncate(len as usize);
+    String::from_utf8(key).unwrap_or_default()
 }
 
 /// Returns the `tree_sitter::Language` for the given extractor language key.
@@ -278,43 +220,25 @@ pub fn parse_extractor_source(
     grammar_label: &str,
     source: &str,
 ) -> Result<Tree, String> {
-    parse_extractor_source_inner(language_key, grammar_label, source, false)
-}
-
-pub(crate) fn parse_extractor_source_with_labeled_lookup(
-    language_key: &str,
-    grammar_label: &str,
-    source: &str,
-) -> Result<Tree, String> {
-    parse_extractor_source_inner(language_key, grammar_label, source, true)
-}
-
-fn parse_extractor_source_inner(
-    language_key: &str,
-    grammar_label: &str,
-    source: &str,
-    label_lookup_error: bool,
-) -> Result<Tree, String> {
-    let language = crate::observe::measure_language(|| {
-        try_grammar(language_key).map_err(|error| {
-            if label_lookup_error {
-                format!("failed to load {grammar_label} grammar: {error}")
-            } else {
-                error
-            }
-        })
-    })?;
-    crate::incremental::parse_fresh(
-        ParseGrammar::new(grammar_label, language),
-        language_key,
-        source,
-    )
-    .map_err(|error| match error {
+    let language = crate::observe::measure_language(|| try_grammar(language_key))?;
+    let grammar = ParseGrammar::new(grammar_label, language);
+    crate::incremental::parse_fresh(grammar, language_key, source).map_err(|error| match error {
         ParseError::GrammarRejected { detail, .. } => {
             format!("failed to load {grammar_label} grammar: {detail}")
         }
         other => other.to_string(),
     })
+}
+
+/// Names the grammar in a failed lookup too, for callers that chose the key.
+pub(crate) fn parse_extractor_source_with_labeled_lookup(
+    language_key: &str,
+    grammar_label: &str,
+    source: &str,
+) -> Result<Tree, String> {
+    try_grammar(language_key)
+        .map_err(|error| format!("failed to load {grammar_label} grammar: {error}"))?;
+    parse_extractor_source(language_key, grammar_label, source)
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     sync::{Arc, Barrier, mpsc},
     thread,
     time::Duration,
@@ -6,8 +7,8 @@ use std::{
 
 use tracedecay_code_extraction::incremental::{ParseError, ParseReport};
 use tracedecay_code_extraction::{
-    AstroExtractor, LanguageExtractor, RustExtractor,
-    incremental::{ParseDocumentIdentity, ParseLimits, ParseReuse},
+    AstroExtractor, LanguageExtractor, RustExtractor, SvelteExtractor,
+    incremental::{ParseDocumentIdentity, ParseLimits, ParseResetReason, ParseReuse},
     parsed_extraction::{
         ParsedExtractionArtifactV1, ParsedExtractionDisposition, ParsedExtractionResetReason,
         ParsedExtractionScope,
@@ -74,6 +75,61 @@ impl LanguageExtractor for RendezvousRustExtractor {
             scope,
         )
     }
+}
+
+const REFUSED: ParseError = ParseError::GrammarFitFailed { status: 0, trap: 7 };
+
+struct RefusingRustExtractor;
+
+impl LanguageExtractor for RefusingRustExtractor {
+    fn extensions(&self) -> &[&str] {
+        RustExtractor.extensions()
+    }
+
+    fn language_name(&self) -> &str {
+        RustExtractor.language_name()
+    }
+
+    fn prepare_parse_source<'a>(&self, _source: &'a str) -> Result<Cow<'a, str>, ParseError> {
+        Err(REFUSED)
+    }
+
+    fn extract_parsed_artifact_prepared(
+        &self,
+        _file_path: &str,
+        _source: &str,
+        _parsed_source: &str,
+        _tree: &Tree,
+        _scope: ParsedExtractionScope<'_>,
+    ) -> ParsedExtractionArtifactV1 {
+        unreachable!("refused source has no tree")
+    }
+}
+
+#[test]
+fn a_refused_preparation_keeps_its_error_and_the_retained_tree() {
+    let source = "fn one() {}\n";
+    let at = || identity("worktree.one", "commit-a", "tree-a");
+    let pool = SharedRetainedParsePool::default();
+    extract(&pool, at(), "rust", source, &RustExtractor).expect("retained tree");
+
+    let retained = extract(&pool, at(), "rust", "fn two() {}\n", &RefusingRustExtractor);
+    assert_eq!(retained.map(|_| ()), Err(REFUSED));
+    let unretained = pool.parse_and_extract_artifact_unretained_with_control(
+        at(),
+        "rust",
+        source,
+        &RefusingRustExtractor,
+        None,
+    );
+    assert_eq!(unretained.map(|_| ()), Err(REFUSED));
+    let direct = RefusingRustExtractor.extract_artifact("src/lib.rs", source);
+    assert_eq!(direct.result.errors, [REFUSED.to_string()]);
+    assert!(direct.result.nodes.is_empty());
+
+    assert_eq!(pool.stats().failed_parses, 2);
+    let (report, _) = extract(&pool, at(), "rust", source, &RustExtractor).expect("same tree");
+    assert_eq!(report.reuse, ParseReuse::Noop);
 }
 
 fn revision(name: &str) -> ExtractorRevision {
@@ -203,6 +259,57 @@ fn incremental_extraction_matches_cold_canonical_rows_and_visits_only_changed_ru
     assert_eq!(stats.full_extractions, 1);
     assert_eq!(stats.incremental_extractions, 1);
     assert_eq!(stats.reset_extractions, 0);
+}
+
+#[test]
+fn script_delimiter_edits_replace_the_tree_when_the_mask_changes_elsewhere() {
+    let body = "function kept() { return 1; }\n";
+    // Each edit touches one byte of the opening delimiter. The mask then
+    // covers or reveals the whole script.
+    let cases: [(&dyn LanguageExtractor, &str, String, String); 2] = [
+        (
+            &AstroExtractor,
+            "astro",
+            format!("---\n{body}---\n<h1>Title</h1>\n"),
+            format!("--x\n{body}---\n<h1>Title</h1>\n"),
+        ),
+        (
+            &SvelteExtractor,
+            "svelte",
+            format!("<script>\n{body}</script>\n<h1>Title</h1>\n"),
+            format!("<xcript>\n{body}</script>\n<h1>Title</h1>\n"),
+        ),
+    ];
+    for (extractor, language, scripted, markup) in cases {
+        let path = format!("src/page.{language}");
+        let pool = SharedRetainedParsePool::default();
+        let read = |source: &str| {
+            let identity = identity_at("worktree.delimiter", "commit-a", "tree-a", &path);
+            extract(&pool, identity, language, source, extractor).expect("component extraction")
+        };
+        assert_eq!(read(&scripted).0.reuse, ParseReuse::Initial);
+        for (source, declares) in [(&markup, false), (&scripted, true)] {
+            let (report, parsed) = read(source);
+            assert_eq!(
+                report.reuse,
+                ParseReuse::Reset {
+                    reason: ParseResetReason::FullReplacement
+                },
+                "{language}"
+            );
+            let result = parsed.artifact.result;
+            assert_eq!(
+                result.nodes.iter().any(|node| node.name == "kept"),
+                declares,
+                "{language}"
+            );
+            assert_eq!(
+                normalize_extraction(result),
+                normalize_extraction(extractor.extract_artifact(&path, source).result),
+                "{language}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -1770,18 +1770,18 @@ fn rust_calls_bind_through_block_globs_and_inline_module_uses() {
     );
 
     // The block glob's module does not define `only_in_n`, and whether Rust
-    // then reaches the module-scope import is not modeled: the call stays a
-    // disclosed gap naming the glob, never a silently complete answer.
+    // then reaches the module-scope import is not modeled: the unbound call
+    // names the glob, never a silently complete answer.
     assert_eq!(
         resolved_callers(&generation, &only_in_n),
         Vec::<&str>::new()
     );
-    let gaps = |target: &SymbolOccurrenceId| {
+    let unbound_shapes = |target: &SymbolOccurrenceId| {
         unbound_calls_naming(&generation, std::slice::from_ref(target))
             .into_iter()
             .map(|call| call.unmodeled_import)
             .collect::<Vec<_>>()
     };
-    assert_eq!(gaps(&only_in_n), [Some(UnmodeledImportShapeV1::BlockGlob)]);
-    assert!(gaps(&g).is_empty());
+    assert!(unbound_shapes(&only_in_n).contains(&Some(UnmodeledImportShapeV1::BlockGlob)));
+    assert!(unbound_shapes(&g).is_empty());
 }

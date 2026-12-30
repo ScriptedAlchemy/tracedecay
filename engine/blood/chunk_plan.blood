@@ -1,13 +1,5 @@
 namespace engine
 
-// The Rust sink owns typed materialization and whitespace classification. Blood
-// owns every emitted piece, its order, and its bounded split path.
-extern service ChunkPlanSink {
-    @indirect priv fn check(callback: u64, context: u64) -> u32;
-    @indirect priv fn emit(callback: u64, context: u64, grain: u32, symbol: u64,
-                           split_path: [u32], start: u64, end: u64) -> u32;
-}
-
 priv const GRAIN_SIGNATURE: u32 = 1
 priv const GRAIN_BODY: u32 = 2
 priv const GRAIN_MEMBER: u32 = 3
@@ -280,18 +272,4 @@ ensures { result => result <= 2 }
         return 0
     }
     1
-}
-
-@export("td_plan_chunks")
-pub fn export_chunk_plan(source: [u8], lines: [u64], spans: [u64], parents: [u64],
-                         stable_member_spans: bool, context: u64, check: u64, emit: u64) -> u32 {
-    if context == 0 || check == 0 || emit == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { ChunkPlanSink } {
-            plan_chunks(source, lines, spans, parents, stable_member_spans,
-                { => ChunkPlanSink.check(check, context) },
-                { grain, symbol, split_path, start, end =>
-                    ChunkPlanSink.emit(emit, context, grain, symbol, split_path, start, end) })
-        }
-    }
 }

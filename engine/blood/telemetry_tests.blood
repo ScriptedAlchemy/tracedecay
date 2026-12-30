@@ -1,0 +1,76 @@
+namespace engine
+
+test "hot loops measure the first of every 32 passes" {
+    let telemetry = new_telemetry()
+    for pass in 0..96u64 {
+        assert sample_pass(mut telemetry) == (pass == 0 || pass == 32 || pass == 64)
+    }
+}
+
+test "span totals add up per name and refuse unbounded names" {
+    let telemetry = new_telemetry()
+    assert close_span(mut telemetry, "parse", 40) == .Some(SpanTotals { closed: 1, busy: 40, longest: 40 })
+    assert close_span(mut telemetry, "emit", 7) == .Some(SpanTotals { closed: 1, busy: 7, longest: 7 })
+    assert close_span(mut telemetry, "parse", 25) == .Some(SpanTotals { closed: 2, busy: 65, longest: 40 })
+    assert close_span(mut telemetry, "parse", std.u64.MAX) ==
+        .Some(SpanTotals { closed: 3, busy: std.u64.MAX, longest: std.u64.MAX })
+    for i in 2..128u64 { assert close_span(mut telemetry, "span$i", 1).is_some() }
+    assert close_span(mut telemetry, "one too many", 1).is_none()
+    assert close_span(mut telemetry, "emit", 3) == .Some(SpanTotals { closed: 2, busy: 10, longest: 7 })
+}
+
+test "durations keep three significant digits" {
+    assert duration_text(0) == "0ns" && duration_text(999) == "999ns"
+    assert duration_text(1000) == "1.00µs" && duration_text(1059) == "1.05µs"
+    assert duration_text(12345) == "12.3µs" && duration_text(999999) == "999µs"
+    assert duration_text(1000000) == "1.00ms" && duration_text(45678901) == "45.6ms"
+    assert duration_text(2500000000) == "2.50s" && duration_text(123000000000) == "123s"
+}
+
+test "an operator reads the span, its totals and the sampling rate" {
+    let totals = SpanTotals { closed: 2, busy: 65000, longest: 40000 }
+    assert close_text("code_extraction.parse_file", 25000, totals, false) ==
+        "TRACE code_extraction.parse_file: close time.busy=25.0µs closed=2 busy.total=65.0µs busy.max=40.0µs"
+    assert close_text("code_index.collect.parse", 25000, totals, true) ==
+        "TRACE code_index.collect.parse: close time.busy=25.0µs closed=2 busy.total=65.0µs busy.max=40.0µs sampled=1/32"
+}
+
+test "only the setting 1 turns timings on" {
+    let handle = [0u64]
+    assert telemetry_open([], mut handle) == 2
+    assert telemetry_open(std.bytes.of_str("0"), mut handle) == 2
+    assert telemetry_open(std.bytes.of_str("11"), mut handle) == 2
+    assert telemetry_open(std.bytes.of_str("true"), mut handle) == 2
+    assert handle[0] == 0
+}
+
+test "a handle carries samples and totals between calls" {
+    let handle = [0u64]
+    assert telemetry_open(std.bytes.of_str("1"), mut handle) == 1 && handle[0] != 0
+    let id = handle[0]
+    assert telemetry_sample(id) == 1 && telemetry_sample(id) == 2
+
+    let name = std.bytes.of_str("parse")
+    let totals = SpanTotals { closed: 0, busy: 0, longest: 0 }
+    assert telemetry_close(id, name, 900, mut totals) == 1
+    assert telemetry_close(id, name, 100, mut totals) == 1
+    assert totals == SpanTotals { closed: 2, busy: 1000, longest: 900 }
+
+    assert telemetry_close(id, [255u8], 1, mut totals) == 0
+    assert telemetry_close(id, [], 1, mut totals) == 0
+    std.hot.box_drop<Telemetry>(id)
+    assert telemetry_sample(id) == 0 && telemetry_close(id, name, 1, mut totals) == 0
+    assert totals == SpanTotals { closed: 2, busy: 1000, longest: 900 }
+}
+
+test "events name their level and source" {
+    assert event_text(true, "code_index.publish", "disk full") == "ERROR code_index.publish: disk full"
+    assert event_text(false, "code_index_rebuild_state", "value=\"increment\"") ==
+        "TRACE code_index_rebuild_state: value=\"increment\""
+    assert telemetry_event(true, [], std.bytes.of_str("unnamed")) == 0
+}
+
+test "the span clock never runs backwards" {
+    let started = telemetry_now()
+    assert telemetry_now() >= started
+}

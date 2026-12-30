@@ -38,7 +38,7 @@ impl verify.Model<u64, u64> for SourceCases {
 priv fn source_case(mask: u64) -> bool {
     let alias = present(mask, 4)
     let text = [32u8, 32u8, 10u8, 32u8, if alias { 121u8 } else { 120u8 }]
-    let names = [AccountName { symbol: 0, callable: true, home: present(mask, 3) }; 1]
+    let names = [AccountName { callable: true, home: present(mask, 3) }; 1]
     let sites = Vec.new<SourceSite>()
     if present(mask, 0) {
         sites.push(SourceSite { spelling_start: 0, spelling_end: 1, root_start: 0, root_end: 0,
@@ -81,7 +81,7 @@ test "source accounting checks local, alias, module and call evidence together" 
 }
 
 test "interruption before the last word withholds the entire source result" {
-    let names = [AccountName { symbol: 0, callable: true, home: false }; 1]
+    let names = [AccountName { callable: true, home: false }; 1]
     let mode = SourceMode { calls: true, data: false, broken: false, indexed: false, open_import: false, parsed: false }
     let sites = Vec.new<SourceSite>()
     let spans = Vec.new<ModuleSpan>()

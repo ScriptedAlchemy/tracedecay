@@ -25,7 +25,7 @@ pub(crate) mod native;
 pub(crate) use native::Grammar as ParseGrammar;
 pub(crate) mod recovery;
 
-use self::edits::{extraction_ranges, minimal_edit, validate_edits, validate_prepared_source};
+use self::edits::{Reparse, admit_document, document_ranges, extraction_ranges, plan_reparse};
 
 /// Default per-document source bound. It matches the LSP overlay hard limit.
 pub const DEFAULT_MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
@@ -266,6 +266,8 @@ pub struct ParseReport {
     pub extraction_ranges: Vec<ParseChangedRange>,
     /// One exact minimal source edit spanning the supplied ordered batch.
     pub source_edit: Option<ParseInputEdit>,
+    // Tree-sitter and extraction share a potentially wider edit when a mask moved.
+    applied_edit: Option<ParseInputEdit>,
     pub metrics: ParseMetrics,
     state_epoch: u64,
 }
@@ -276,8 +278,6 @@ pub enum ParseError {
     UnsupportedLanguage { language_id: String },
     #[error("source is {size} bytes, exceeding the retained parser limit of {limit}")]
     SourceTooLarge { size: usize, limit: usize },
-    #[error("the edit batch does not describe the supplied source: {detail}")]
-    InvalidEdit { detail: String },
     #[error("prepared parser source does not preserve original byte/newline positions")]
     PreparedSourceShapeMismatch,
     #[error("the next parse identity names another document")]
@@ -409,16 +409,13 @@ impl RetainedParseDocument {
         limits: ParseLimits,
         control: Option<&dyn Fn() -> bool>,
     ) -> Result<(Self, ParseReport), ParseError> {
-        ensure_source_bound(&source, limits)?;
-        if let Some(parsed) = parsed_source.as_deref() {
-            validate_prepared_source(&source, parsed)?;
-        }
+        let parse_text = parsed_source.as_deref().unwrap_or(&source);
+        admit_document(&source, parse_text, limits.max_source_bytes)?;
         let language_fn = crate::observe::measure_language(|| {
             ts_provider::try_grammar(&grammar_key).map_err(|_| ParseError::UnsupportedLanguage {
                 language_id: language_id.clone(),
             })
         })?;
-        let parse_text = parsed_source.as_deref().unwrap_or(&source);
         let grammar = recovery::Grammar::for_key(&grammar_key);
         let parsed = parse_with_deadline(
             ParseGrammar::new(&language_id, language_fn),
@@ -428,16 +425,7 @@ impl RetainedParseDocument {
             limits,
             control,
         )?;
-        let changed_ranges = if source.is_empty() {
-            Vec::new()
-        } else {
-            vec![ParseChangedRange {
-                start_byte: 0,
-                end_byte: source.len(),
-                start_position: ParsePoint { row: 0, column: 0 },
-                end_position: point_at(&source, source.len()),
-            }]
-        };
+        let changed_ranges = document_ranges(&source)?;
         let report = report_for(
             ParseReuse::Initial,
             &parsed,
@@ -490,118 +478,6 @@ impl RetainedParseDocument {
         self.source.len()
     }
 
-    fn apply_edits_normalized(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-        edits: &[ParseInputEdit],
-        new_source: String,
-        new_parsed_source: Option<String>,
-        source_edit: Option<ParseInputEdit>,
-        control: Option<&dyn Fn() -> bool>,
-    ) -> Result<ParseReport, ParseError> {
-        if !self.identity.identifies_same_document(&next_identity) {
-            return Err(ParseError::IdentityMismatch);
-        }
-        ensure_source_bound(&new_source, self.limits)?;
-        if let Some(parsed) = new_parsed_source.as_deref() {
-            validate_prepared_source(&new_source, parsed)?;
-        }
-        validate_edits(self.source.len(), new_source.len(), edits)?;
-        if edits.is_empty() {
-            if self.source != new_source || self.parsed_source != new_parsed_source {
-                return Err(ParseError::InvalidEdit {
-                    detail: "an empty edit batch changed source bytes".to_owned(),
-                });
-            }
-            let syntax = syntax_recovery(&self.tree)?;
-            self.identity = next_identity;
-            self.state_epoch = self.state_epoch.saturating_add(1);
-            return Ok(ParseReport {
-                reuse: ParseReuse::Noop,
-                completeness: completeness_for(&self.tree, self.cut.as_ref(), None, None),
-                syntax,
-                changed_ranges: Vec::new(),
-                extraction_ranges: Vec::new(),
-                source_edit: None,
-                metrics: ParseMetrics {
-                    source_bytes: self.source.len(),
-                    input_edit_count: 0,
-                    changed_bytes: 0,
-                    changed_range_count: 0,
-                    returned_changed_range_count: 0,
-                    extraction_range_count: 0,
-                    returned_extraction_range_count: 0,
-                    parse_elapsed: Duration::ZERO,
-                    reused_prior_tree: true,
-                },
-                state_epoch: self.state_epoch,
-            });
-        }
-
-        if self.recovered {
-            return self.replace_normalized(next_identity, new_source, new_parsed_source, control);
-        }
-        let source_edit = match source_edit {
-            Some(edit) => edit,
-            None => minimal_edit(&self.source, &new_source)?,
-        };
-        let mut edited_tree = self.tree.clone();
-        for edit in edits {
-            edited_tree.edit(&(*edit).into());
-        }
-        let parse_text = new_parsed_source.as_deref().unwrap_or(&new_source);
-        let parsed = parse_with_deadline(
-            ParseGrammar::new(&self.language_id, self.language_fn),
-            self.grammar,
-            parse_text,
-            Some(&edited_tree),
-            self.limits,
-            control,
-        )?;
-        if parsed.recovered {
-            // The retry started from scratch and may change owners outside
-            // the edit, so replace the entire extraction artifact too.
-            return self.install_replacement(next_identity, new_source, new_parsed_source, parsed);
-        }
-        let (changed_ranges, extraction_ranges) = crate::observe::measure_change_ranges(|| {
-            let changed_ranges = edited_tree
-                .changed_ranges(&parsed.tree)
-                .map(|range| ParseChangedRange {
-                    start_byte: range.start_byte,
-                    end_byte: range.end_byte,
-                    start_position: range.start_point.into(),
-                    end_position: range.end_point.into(),
-                })
-                .collect::<Vec<_>>();
-            extraction_ranges(
-                &parsed.tree,
-                new_source.len(),
-                &source_edit,
-                &changed_ranges,
-            )
-            .map(|ranges| (changed_ranges, ranges))
-        })?;
-        let next_epoch = self.state_epoch.saturating_add(1);
-        let report = report_for(
-            ParseReuse::Incremental,
-            &parsed,
-            changed_ranges,
-            extraction_ranges,
-            Some(source_edit),
-            new_source.len(),
-            edits.len(),
-            true,
-            self.limits.max_changed_ranges,
-            next_epoch,
-        )?;
-        self.identity = next_identity;
-        self.source = new_source;
-        self.parsed_source = new_parsed_source;
-        self.tree = parsed.tree;
-        self.state_epoch = next_epoch;
-        Ok(report)
-    }
-
     /// Compute one byte-exact minimal edit and incrementally parse saved source.
     pub fn reparse(
         &mut self,
@@ -630,59 +506,120 @@ impl RetainedParseDocument {
         new_parsed_source: Option<String>,
         control: Option<&dyn Fn() -> bool>,
     ) -> Result<ParseReport, ParseError> {
-        if self.source == new_source {
-            if self.parsed_source != new_parsed_source {
-                return self.replace_normalized(
-                    next_identity,
-                    new_source,
-                    new_parsed_source,
-                    control,
-                );
-            }
-            return self.apply_edits_normalized(
-                next_identity,
-                &[],
-                new_source,
-                new_parsed_source,
-                None,
-                control,
-            );
-        }
-        let edit = minimal_edit(&self.source, &new_source)?;
-        self.apply_edits_normalized(
-            next_identity,
-            &[edit],
-            new_source,
-            new_parsed_source,
-            Some(edit),
-            control,
-        )
-    }
-
-    fn replace_normalized(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-        new_source: String,
-        new_parsed_source: Option<String>,
-        control: Option<&dyn Fn() -> bool>,
-    ) -> Result<ParseReport, ParseError> {
         if !self.identity.identifies_same_document(&next_identity) {
             return Err(ParseError::IdentityMismatch);
         }
-        ensure_source_bound(&new_source, self.limits)?;
-        if let Some(parsed) = new_parsed_source.as_deref() {
-            validate_prepared_source(&new_source, parsed)?;
-        }
         let parse_text = new_parsed_source.as_deref().unwrap_or(&new_source);
+        let mut raw_edit = None;
+        let edit = match plan_reparse(
+            (&self.source, self.parsed_source_text()),
+            (&new_source, parse_text),
+            self.limits.max_source_bytes,
+            self.recovered,
+        )? {
+            Reparse::Noop => return self.advance_identity(next_identity),
+            Reparse::Replace => None,
+            Reparse::Incremental(edit) => Some(edit),
+            Reparse::Remasked(edit) => {
+                raw_edit = Some(edits::minimal_edit(&self.source, &new_source)?);
+                Some(edit)
+            }
+        };
+        let edited_tree = edit.map(|edit| {
+            let mut tree = self.tree.clone();
+            tree.edit(&edit.into());
+            tree
+        });
         let parsed = parse_with_deadline(
             ParseGrammar::new(&self.language_id, self.language_fn),
             self.grammar,
             parse_text,
-            None,
+            edited_tree.as_ref(),
             self.limits,
             control,
         )?;
-        self.install_replacement(next_identity, new_source, new_parsed_source, parsed)
+        let (source_edit, edited_tree) = match (edit, edited_tree) {
+            (Some(edit), Some(tree)) if !parsed.recovered => (edit, tree),
+            // A substituted tree started from scratch and may change owners
+            // outside the edit, so replace the entire extraction artifact too.
+            _ => {
+                return self.install_replacement(
+                    next_identity,
+                    new_source,
+                    new_parsed_source,
+                    parsed,
+                );
+            }
+        };
+        let (changed_ranges, extraction_ranges) = crate::observe::measure_change_ranges(|| {
+            let changed_ranges = edited_tree
+                .changed_ranges(&parsed.tree)
+                .map(|range| ParseChangedRange {
+                    start_byte: range.start_byte,
+                    end_byte: range.end_byte,
+                    start_position: range.start_point.into(),
+                    end_position: range.end_point.into(),
+                })
+                .collect::<Vec<_>>();
+            extraction_ranges(
+                &parsed.tree,
+                new_source.len(),
+                &source_edit,
+                &changed_ranges,
+            )
+            .map(|ranges| (changed_ranges, ranges))
+        })?;
+        let next_epoch = self.state_epoch.saturating_add(1);
+        let mut report = report_for(
+            ParseReuse::Incremental,
+            &parsed,
+            changed_ranges,
+            extraction_ranges,
+            Some(source_edit),
+            new_source.len(),
+            1,
+            true,
+            self.limits.max_changed_ranges,
+            next_epoch,
+        )?;
+        report.source_edit = raw_edit.or(report.applied_edit);
+        self.identity = next_identity;
+        self.source = new_source;
+        self.parsed_source = new_parsed_source;
+        self.tree = parsed.tree;
+        self.state_epoch = next_epoch;
+        Ok(report)
+    }
+
+    /// The retained tree already describes the next document's bytes.
+    fn advance_identity(
+        &mut self,
+        next_identity: ParseDocumentIdentity,
+    ) -> Result<ParseReport, ParseError> {
+        let syntax = syntax_recovery(&self.tree)?;
+        self.identity = next_identity;
+        self.state_epoch = self.state_epoch.saturating_add(1);
+        Ok(ParseReport {
+            reuse: ParseReuse::Noop,
+            completeness: completeness_for(&self.tree, self.cut.as_ref(), None, None),
+            syntax,
+            changed_ranges: Vec::new(),
+            extraction_ranges: Vec::new(),
+            source_edit: None,
+            applied_edit: None,
+            metrics: ParseMetrics {
+                source_bytes: self.source.len(),
+                input_edit_count: 0,
+                changed_bytes: 0,
+                changed_range_count: 0,
+                returned_changed_range_count: 0,
+                extraction_range_count: 0,
+                returned_extraction_range_count: 0,
+                parse_elapsed: Duration::ZERO,
+                reused_prior_tree: true,
+            },
+            state_epoch: self.state_epoch,
+        })
     }
 
     fn install_replacement(
@@ -692,16 +629,7 @@ impl RetainedParseDocument {
         new_parsed_source: Option<String>,
         parsed: ParsedTree,
     ) -> Result<ParseReport, ParseError> {
-        let ranges = if new_source.is_empty() {
-            Vec::new()
-        } else {
-            vec![ParseChangedRange {
-                start_byte: 0,
-                end_byte: new_source.len(),
-                start_position: ParsePoint { row: 0, column: 0 },
-                end_position: point_at(&new_source, new_source.len()),
-            }]
-        };
+        let ranges = document_ranges(&new_source)?;
         let report = report_for(
             ParseReuse::Reset {
                 reason: ParseResetReason::FullReplacement,
@@ -727,16 +655,6 @@ impl RetainedParseDocument {
     }
 }
 
-fn ensure_source_bound(source: &str, limits: ParseLimits) -> Result<(), ParseError> {
-    if source.len() > limits.max_source_bytes {
-        return Err(ParseError::SourceTooLarge {
-            size: source.len(),
-            limit: limits.max_source_bytes,
-        });
-    }
-    Ok(())
-}
-
 /// Discovery and full extraction use the same work bound and repairs as indexing.
 pub(crate) fn parse_fresh(
     parser: ParseGrammar<'_>,
@@ -759,7 +677,7 @@ pub(crate) fn parse_fresh(
 }
 
 fn parse_with_deadline(
-    parser: ParseGrammar<'_>,
+    mut parser: ParseGrammar<'_>,
     grammar: recovery::Grammar,
     source: &str,
     old_tree: Option<&Tree>,
@@ -767,44 +685,16 @@ fn parse_with_deadline(
     control: Option<&dyn Fn() -> bool>,
 ) -> Result<ParsedTree, ParseError> {
     let started = Instant::now();
-    if matches!(grammar, recovery::Grammar::ObjectiveC)
-        && crate::grammar_limits::objc_blocks_too_deep(source)?
-    {
-        return Err(ParseError::WorkLimit);
-    }
-    // Elixir looks through the rest of a blank run at every newline. Skip only
-    // complete leading blank lines, preserving the indentation of the first
-    // token and the original byte and line coordinates. The range is local
-    // to this parse and its recovery attempts.
-    let skip = if matches!(grammar, recovery::Grammar::Elixir) {
-        let leading = source.len() - source.trim_start_matches([' ', '\t', '\r', '\n']).len();
-        source[..leading].rfind('\n').map_or(0, |i| i + 1)
-    } else {
-        0
-    };
-    let mut parser = parser;
-    if skip > 0 {
-        parser.range = Some(
-            tree_sitter::Range {
-                start_byte: skip,
-                start_point: point_at(source, skip).into(),
-                end_byte: source.len(),
-                end_point: point_at(source, source.len()).into(),
-            }
-            .into(),
-        );
-    }
+    // The range is local to this parse and its recovery attempts.
+    let (fuel, range) = grammar.plan(source)?;
+    parser.range = range;
     crate::observe::measure_parse_file(|| {
         let fitted = crate::grammar_limits::fit(grammar, source)?;
         // The prior tree describes the author's bytes.
         let old_tree = old_tree.filter(|_| fitted.is_none());
-        let (source, incomplete) = fitted
-            .as_ref()
-            .map_or((source, false), |fit| (fit.text.as_str(), fit.incomplete));
+        let source = fitted.as_ref().map_or(source, |fit| fit.text.as_str());
         // Share fuel across recovery, depth repairs and scheduling quanta.
-        // Count scanner input refills too: one token can scan the file repeatedly
-        // without returning to Tree-sitter's parser progress callback.
-        let fuel = std::cell::Cell::new(4096 + source.len() / 2);
+        let fuel = std::cell::Cell::new(fuel);
         let tree = native::parse(
             parser,
             source.as_bytes(),
@@ -827,29 +717,15 @@ fn parse_with_deadline(
         };
         let (tree, repaired) = grammar.retry(source, tree, parse)?;
         let (tree, nested_too_deeply) = crate::depth::limit(source, tree, parse)?;
-        // What an extractor will not find, although the tree has no error for it.
-        let cut = if nested_too_deeply || incomplete {
-            Some(ParsePartialReason::NestedTooDeeply)
-        } else {
-            (repaired && matches!(grammar, recovery::Grammar::Fortran))
-                .then_some(ParsePartialReason::SyntaxErrors)
-        };
+        let incomplete = fitted.as_ref().map(|fit| fit.incomplete);
+        let (recovered, cut) = grammar.settle(repaired, incomplete, nested_too_deeply)?;
         Ok(ParsedTree {
             tree,
-            recovered: repaired || fitted.is_some() || cut.is_some(),
+            recovered,
             cut,
             elapsed: started.elapsed(),
         })
     })
-}
-
-fn point_at(source: &str, byte: usize) -> ParsePoint {
-    let prefix = &source[..byte];
-    let row = prefix.bytes().filter(|value| *value == b'\n').count();
-    let column = prefix
-        .rfind('\n')
-        .map_or(prefix.len(), |line_start| prefix.len() - line_start - 1);
-    ParsePoint { row, column }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -898,6 +774,7 @@ fn report_for(
         changed_ranges,
         extraction_ranges,
         source_edit,
+        applied_edit: source_edit,
         state_epoch,
     })
 }
@@ -948,6 +825,7 @@ fn grammar_key<'a>(language_id: &'a str, logical_path: &str) -> &'a str {
 
 #[cfg(test)]
 mod tests {
+    use super::edits::minimal_edit;
     use super::*;
 
     #[cfg(feature = "lang-objc")]

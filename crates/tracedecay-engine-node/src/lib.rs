@@ -1,6 +1,5 @@
 use std::fmt::Display;
 use std::sync::{Arc, LazyLock, OnceLock};
-use std::time::Instant;
 
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
 use napi::{Env, Error, JsString, JsValue, Result, Status, sys};
@@ -45,7 +44,6 @@ static RESIDENT_MEMORY: OnceLock<Arc<ProcessResidentMemoryV1>> = OnceLock::new()
 
 pub(crate) struct Control {
     cell: blood::JobCell,
-    started: Instant,
     // Extraction probes cannot return errors directly.
     fault: OnceLock<String>,
 }
@@ -60,16 +58,12 @@ impl Control {
 
     pub(crate) fn checkpoint(&self) -> Result<()> {
         self.check_fault()?;
-        match self.cell.checkpoint(self.elapsed_ms())? {
+        match self.cell.checkpoint()? {
             1 => Ok(()),
             2 => Err(cancelled()),
             3 => Err(timed_out()),
             _ => Err(native_error("invalid Blood job state")),
         }
-    }
-
-    fn elapsed_ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
     }
 }
 
@@ -85,7 +79,7 @@ impl CodeIndexExecutionControlV1 for Control {
     }
 
     fn is_deadline_exceeded(&self) -> bool {
-        match self.deadline_reached() {
+        match self.cell.is_expired() {
             Ok(value) => value,
             Err(error) => {
                 self.fault.get_or_init(|| error.to_string());

@@ -70,6 +70,36 @@ pub fn validated_rust_file(source: &[u8]) -> BoundCodeFileV1 {
         .expect("bound rust source")
 }
 
+/// Retained call references without an edge at the same caller, kind and span.
+/// Relation queries explain call sites by the same rule, so a call into an
+/// external dependency counts as well.
+pub fn unbound_calls(
+    generation: &CodeIndexPublishedGenerationV1,
+) -> Vec<&CodeIndexUnresolvedReferenceV1> {
+    let bound = generation
+        .edges()
+        .iter()
+        .map(|edge| (&edge.from_occurrence, edge.kind, edge.evidence_span))
+        .collect::<BTreeSet<_>>();
+    generation
+        .unresolved_references()
+        .map(|(_, call)| call)
+        .filter(|call| {
+            call.kind == RelationEdgeKindV1::Calls
+                && !bound.contains(&(&call.from_occurrence, call.kind, call.evidence_span))
+        })
+        .collect()
+}
+
+/// The function or method name a call reference ends in.
+pub fn called_name(call: &CodeIndexUnresolvedReferenceV1) -> &str {
+    let name = call.reference_name.as_str();
+    match name.rsplit_once('.') {
+        Some((_, member)) => member.split("::").next().unwrap_or(member),
+        None => name.rsplit("::").next().unwrap_or(name),
+    }
+}
+
 pub fn unbound_calls_naming<'g>(
     generation: &'g CodeIndexPublishedGenerationV1,
     targets: &[SymbolOccurrenceId],
@@ -81,22 +111,14 @@ pub fn unbound_calls_naming<'g>(
         .filter(|symbol| targets.contains(&symbol.occurrence))
         .map(|symbol| symbol.simple_name.as_str())
         .collect::<BTreeSet<_>>();
-    generation
-        .unresolved_calls()
-        .iter()
-        .filter(|call| call.kind == RelationEdgeKindV1::Calls)
-        .filter(|call| {
-            let name = call.reference_name.as_str();
-            names.contains(match name.rsplit_once('.') {
-                Some((_, member)) => member.split("::").next().unwrap_or(member),
-                None => name.rsplit("::").next().unwrap_or(name),
-            })
-        })
+    unbound_calls(generation)
+        .into_iter()
+        .filter(|call| names.contains(called_name(call)))
         .collect()
 }
 
 /// The other files whose symbols call or use symbols of `file`, and whether
-/// some call site the seal could not bind names one of them.
+/// some unbound call site names one of them.
 pub fn file_dependents(
     generation: &CodeIndexPublishedGenerationV1,
     file: &str,

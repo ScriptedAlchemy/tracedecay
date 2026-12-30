@@ -24,7 +24,6 @@ use super::helpers::{
 use super::ignored_sources::{CodeIndexRepositoryParseIdentityV1, IgnoredSourceRosterV1};
 use super::import_evidence::derive_import_evidence;
 use super::records::{Records, destroy};
-use super::resolution_outputs::unresolved_calls_for_edges_charged;
 use super::{
     CodeIndexCapturedFileV1, CodeIndexExecutionControlV1, CodeIndexGenerationStatisticsV1,
     CodeIndexPresealWorkPhaseV1, CodeIndexPresealWorkV1, CodeIndexProductionErrorV1 as Error,
@@ -34,7 +33,7 @@ use super::{
     missing_source_commitments, resident_bytes,
 };
 use crate::capabilities::expected_seal_digest;
-use crate::chunks::{CodeIndexUnresolvedReferenceV1, DeterministicCodeChunker};
+use crate::chunks::DeterministicCodeChunker;
 use crate::extract::TreeSitterExtractor;
 use crate::incremental::{GenerationChunkManifestV1, plan_shared_increment};
 use crate::intake::{AdmittedSnapshotV1, SnapshotCodeIntake};
@@ -145,8 +144,6 @@ struct Provider {
     settle: usize,
     resolve: usize,
     relate: usize,
-    derive_calls: usize,
-    seal_calls: usize,
     index_chunks: usize,
     index_symbols: usize,
     seal_manifest: usize,
@@ -198,8 +195,6 @@ struct Builder<'a> {
     coverage: CoverageSummaryV1,
     resolved: Option<CrossFileResolutionV1>,
     relations: Option<RelationTables>,
-    call_rows: Vec<CodeIndexUnresolvedReferenceV1>,
-    calls: Option<Arc<Records<CodeIndexUnresolvedReferenceV1>>>,
     chunks: Option<GenerationChunkManifestV1>,
     symbols: Option<GenerationSymbolIndexV1>,
     sealed: Option<(
@@ -361,27 +356,6 @@ impl Builder<'_> {
         })
     }
 
-    fn derive_calls(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
-        let edges = &staged(self.relations.as_ref())?.edges;
-        let memory = &mut self.memory;
-        let gaps = std::mem::take(&mut staged(self.resolved.as_mut())?.gaps);
-        let rows = unresolved_calls_for_edges_charged(
-            ledger.files(),
-            edges,
-            gaps,
-            self.input.control,
-            &mut |bytes| memory.resize(ledger.retained.saturating_add(bytes)),
-        )?;
-        let cost = Cost::table(&rows, resident_bytes::unresolved_heap_bytes);
-        self.call_rows = rows;
-        Ok(cost)
-    }
-
-    fn seal_calls(&mut self, _: &Ledger) -> Result<Cost, Error> {
-        self.calls = Some(seal(std::mem::take(&mut self.call_rows))?);
-        Ok(Cost::default())
-    }
-
     fn index_chunks(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
         let file_refs = ledger
             .files()
@@ -488,7 +462,6 @@ impl Builder<'_> {
         let imports = derive_import_evidence(ledger.files())?;
         let chunks = staged(self.chunks.take())?;
         let lineage = staged(self.lineage.take())?;
-        let unresolved_calls = staged(self.calls.take())?;
         let (capability, projection) = staged(self.sealed.take())?;
         let manifest = self.input.manifest.clone();
         let snapshot = self.input.capability.snapshot().snapshot.clone();
@@ -510,7 +483,6 @@ impl Builder<'_> {
             lineage,
             imports,
             edges,
-            unresolved_calls,
             edge_abstentions: abstentions,
             statistics,
             coverage: self.coverage,
@@ -531,8 +503,12 @@ impl Builder<'_> {
         })
     }
 
-    fn validate(&mut self, _: &Ledger) -> Result<Cost, Error> {
-        staged(self.generation.as_ref())?.validate()?;
+    fn validate(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
+        staged(self.generation.as_ref())?.validate(
+            ledger.retained,
+            self.input.control,
+            |bytes| self.memory.resize(bytes),
+        )?;
         Ok(Cost::default())
     }
 
@@ -683,11 +659,11 @@ macro_rules! stage {
 }
 
 impl Materialization<'_> {
-    #[tracing::instrument(name = "code_index.build.materialize", level = "trace", skip_all)]
     pub(super) fn run(
         self,
         operation: ResidentMemoryOperationV1,
     ) -> Result<CodeIndexPublishedGenerationV1, Error> {
+        let _span = tracedecay_domain::telemetry::span("code_index.build.materialize");
         let memory = ConstructionMemoryV1::new(operation.clone())?;
         let plan_memory = ConstructionMemoryV1::new(operation)?;
         let count = self.capability.snapshot().snapshot.files.len();
@@ -704,8 +680,6 @@ impl Materialization<'_> {
             coverage: CoverageSummaryV1::default(),
             resolved: None,
             relations: None,
-            call_rows: Vec::new(),
-            calls: None,
             chunks: None,
             symbols: None,
             sealed: None,
@@ -736,8 +710,6 @@ impl Materialization<'_> {
             settle: stage!(settle),
             resolve: stage!(resolve),
             relate: stage!(relate),
-            derive_calls: stage!(derive_calls),
-            seal_calls: stage!(seal_calls),
             index_chunks: stage!(index_chunks),
             index_symbols: stage!(index_symbols),
             seal_manifest: stage!(seal_manifest),

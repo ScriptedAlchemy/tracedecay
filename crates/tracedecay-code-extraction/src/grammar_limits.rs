@@ -1,5 +1,6 @@
-//! Inputs a grammar's own scanner cannot hold.
+//! Text parsed in place of a file, for grammars that cannot read all of it.
 //!
+//! A component's grammar reads only its script, so its markup is blanked.
 //! Some external scanners keep their state in fixed buffers and end the process,
 //! or write past the end, when a file asks for more. Such a file is changed
 //! before it is parsed. Every substitution keeps the byte length and the line
@@ -8,7 +9,8 @@
 //! The scanner of every bundled grammar was read for this. The ones not listed
 //! here keep no state, or check their bounds.
 
-use crate::depth::MAX_TREE_DEPTH;
+use std::borrow::Cow;
+
 use crate::incremental::{ParseError, recovery::Grammar};
 
 unsafe extern "C" {
@@ -19,7 +21,6 @@ unsafe extern "C" {
         output: *mut u8,
         output_len: usize,
     ) -> u32;
-    fn td_objc_depth(source: *const u8, source_len: usize, max_depth: u64) -> u32;
     fn blood_last_trap_code() -> i32;
 }
 
@@ -46,6 +47,30 @@ pub(crate) fn fit(grammar: Grammar, source: &str) -> Result<Option<Fitted>, Pars
         | Grammar::Fortran
         | Grammar::Other => return Ok(None),
     };
+    Ok(rewrite(kind, source)?.map(|text| Fitted {
+        text,
+        incomplete: !matches!(grammar, Grammar::Perl | Grammar::Ruby),
+    }))
+}
+
+/// A component format that embeds TypeScript in markup.
+#[derive(Clone, Copy)]
+pub(crate) enum Component {
+    Astro = 6,
+    Svelte = 7,
+}
+
+/// The component with everything but its script blanked.
+pub(crate) fn component_script(
+    component: Component,
+    source: &str,
+) -> Result<Cow<'_, str>, ParseError> {
+    let script = rewrite(component as u32, source)?;
+    Ok(script.map_or(Cow::Borrowed(source), Cow::Owned))
+}
+
+/// The text Blood substitutes for `source`, if it changes any.
+fn rewrite(kind: u32, source: &str) -> Result<Option<String>, ParseError> {
     // SAFETY: the source and exclusive output are disjoint, and Blood retains
     // neither slice beyond the call. An empty output requests a read-only probe.
     let run = |output: &mut [u8]| unsafe {
@@ -65,47 +90,22 @@ pub(crate) fn fit(grammar: Grammar, source: &str) -> Result<Option<Fitted>, Pars
     }
     let mut output = source.as_bytes().to_vec();
     match run(&mut output) {
-        (2, 0) => Ok(Some(Fitted {
-            text: String::from_utf8(output).map_err(|_| ParseError::PreparedSourceShapeMismatch)?,
-            incomplete: !matches!(grammar, Grammar::Perl | Grammar::Ruby),
-        })),
+        (2, 0) => String::from_utf8(output)
+            .map(Some)
+            .map_err(|_| ParseError::PreparedSourceShapeMismatch),
         (status, trap) => Err(ParseError::GrammarFitFailed { status, trap }),
-    }
-}
-
-/// Bound Objective-C blocks before the usual post-parse depth check.
-pub(crate) fn objc_blocks_too_deep(source: &str) -> Result<bool, ParseError> {
-    // SAFETY: Blood only reads the source for the duration of this call.
-    let (status, trap) = unsafe {
-        let status = td_objc_depth(source.as_ptr(), source.len(), MAX_TREE_DEPTH as u64);
-        (status, blood_last_trap_code())
-    };
-    match (status, trap) {
-        (1, 0) => Ok(false),
-        (2, 0) => Ok(true),
-        _ => Err(ParseError::GrammarFitFailed { status, trap }),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Grammar, MAX_TREE_DEPTH, fit, objc_blocks_too_deep};
+    use super::{Grammar, fit};
 
     const MAX_MARKDOWN_BLOCKS: usize = 200;
     const MAX_KOTLIN_TEMPLATES: usize = 1_000;
     const MAX_PYTHON_BLOCKS: usize = 380;
     const MAX_RUBY_NAME: usize = 255;
     const MAX_PERL_WORD: usize = 900;
-
-    #[test]
-    fn objc_counts_only_open_blocks_at_the_depth_limit() {
-        let mut source = String::from("}}");
-        source.push_str(&"{".repeat(MAX_TREE_DEPTH));
-        source.push_str("/* { **/ // {\n'{' \"\\\"{\\\n{\" }{");
-        assert!(!objc_blocks_too_deep(&source).unwrap());
-        source.push_str("\"unterminated\n{");
-        assert!(objc_blocks_too_deep(&source).unwrap());
-    }
 
     fn fitted(grammar: Grammar, source: &str) -> Option<String> {
         fit(grammar, source).unwrap().map(|fitted| {

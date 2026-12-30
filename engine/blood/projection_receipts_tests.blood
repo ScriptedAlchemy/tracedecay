@@ -1,24 +1,23 @@
 namespace engine
 
-// Three chunks are each untouched, added, updated or deleted by the request,
-// and each has no receipt, a sound one or one with the wrong digests. The
-// expected verdict pairs the two key lists by position, without the merge
-// cursors or the search under test.
+// Four chunks are each untouched, added, updated or deleted by the request.
+// The expected replay walks the chunks in key order, without the merge
+// cursors under test.
 
 @derive(Copy)
-priv struct ReceiptCases {}
+priv struct ReplayCases {}
 
-priv const RECEIPT_CASES: u64 = 1728
+priv const REPLAY_CASES: u64 = 256
 
-impl verify.Model<u64, u64> for ReceiptCases {
+impl verify.Model<u64, u64> for ReplayCases {
     fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
     fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 { for input in 1..(RECEIPT_CASES + 1) { out.push(input) } }
+        if state == 0 { for input in 1..(REPLAY_CASES + 1) { out.push(input) } }
     }
     fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
     fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if state != 0 && !receipt_case(state - 1) {
-            broken.push(verify.FailureId.invariant("projection_receipts", .Custom("wrong verdict or replay")))
+        if state != 0 && !replay_case(state - 1) {
+            broken.push(verify.FailureId.invariant("projection_receipts", .Custom("wrong replay order or operation")))
         }
     }
 }
@@ -27,74 +26,25 @@ priv fn chunk_order(a: u64, b: u64) -> u32 {
     if a < b { 1 } else if a > b { 2 } else { 3 }
 }
 
-priv fn receipt_case(input: u64) -> bool {
-    let requested = input % 64
-    let answered = input / 64
+priv fn replay_case(input: u64) -> bool {
+    let requested = input
     let upserts = Vec.new<u64>()
     let removals = Vec.new<u64>()
-    let changes = Vec.new<u64>()
-    let receipts = Vec.new<u64>()
-    let operations = [0u32; 3]
-    let sound = [true; 3]
-    let expected_replay = 0u64
-    for key in 0..3 {
+    let operations = [0u32; 4]
+    let expected = 0u64
+    for key in 0..4 {
         let digit = requested % 4
         requested /= 4
         if digit != 0 {
             operations[key] = digit.to_u32()
-            changes.push(key)
-            expected_replay = expected_replay * 100 + key * 10 + digit
+            expected = expected * 100 + key * 10 + digit
         }
         if digit == 1 || digit == 2 { upserts.push(key) }
         if digit == 3 { removals.push(key) }
-        let answer = answered % 3
-        answered /= 3
-        if answer != 0 { receipts.push(key) }
-        if answer == 2 { sound[key] = false }
     }
-
-    let status = RECEIPTS_VERIFIED
-    let faulty = 3u64
-    for i in 0..receipts.len() {
-        if status != RECEIPTS_VERIFIED { continue }
-        let key = receipts[i]
-        if i >= changes.len() || (key != changes[i] && !changes.contains(key)) {
-            status = RECEIPT_EXTRA
-            faulty = key
-        } else if key != changes[i] {
-            status = RECEIPT_MISSING
-            faulty = changes[i]
-        } else if !sound[key] {
-            status = RECEIPT_INCONSISTENT
-            faulty = key
-        }
-    }
-    if status == RECEIPTS_VERIFIED && changes.len() > receipts.len() {
-        status = RECEIPT_MISSING
-        faulty = changes[receipts.len()]
-    }
-
-    let verdict = verify_receipts(receipts.len(), upserts.len(), removals.len(), { relation, i, j =>
-        if relation == UPSERTED_CHANGES { chunk_order(upserts[i], receipts[j]) }
-        else if relation == DELETED_CHANGES { chunk_order(removals[i], receipts[j]) }
-        else if relation == BETWEEN_PARTITIONS { chunk_order(upserts[i], removals[j]) }
-        else { chunk_order(receipts[i], receipts[j]) }
-    }, { partition, i =>
-        let key = if partition == UPSERTED_CHANGES { upserts[i] } else { removals[i] }
-        if operations[key] == 1 { 5 } else if operations[key] == 2 { 7 } else { 3 }
-    }, { _ => 7 }, { receipt, _, _ =>
-        let key = receipts[receipt]
-        let output = if operations[key] == 3 { 0u32 } else { 4 }
-        1 + (if sound[key] { 2u32 } else { 0 }) + output + operations[key] * 16 + 256
-    })
-    let found = if verdict.status == RECEIPTS_VERIFIED { 3 }
-        else if verdict.partition == UPSERTED_CHANGES { upserts[verdict.ordinal] }
-        else if verdict.partition == DELETED_CHANGES { removals[verdict.ordinal] }
-        else { receipts[verdict.ordinal] }
-
     let replay = 0u64
     let replayed = replay_changed_chunks(upserts.len(), removals.len(),
-        { _, i, j => chunk_order(upserts[i], removals[j]) }, { partition, i =>
+        { i, j => chunk_order(upserts[i], removals[j]) }, { partition, i =>
         let key = if partition == UPSERTED_CHANGES { upserts[i] } else { removals[i] }
         if operations[key] == 1 { 5 } else if operations[key] == 2 { 7 } else { 3 }
     }, { partition, i, operation =>
@@ -102,74 +52,39 @@ priv fn receipt_case(input: u64) -> bool {
         replay = replay * 100 + key * 10 + operation.to_u64()
         true
     })
-    verdict.status == status && found == faulty && replayed && replay == expected_replay
+    replayed && replay == expected
 }
 
-test "every bounded receipt set has one verdict and one replay" {
-    let space = verify.spec<ReceiptCases, u64, u64>(ReceiptCases {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == RECEIPT_CASES + 1
-}
-
-test "receipt order is settled before any row is read" {
-    let reads = 0u64
-    let repeated = verify_receipts(3, 3, 0, { _, i, _ => if i == 0 { 1 } else { 3 } },
-        { _, _ => 5 }, { _ => reads += 1; 7 }, { _, _, _ => 0 })
-    assert repeated.status == RECEIPT_REPEATED && repeated.ordinal == 2 && reads == 0
-    let unordered = verify_receipts(2, 2, 0, { _, _, _ => 2 },
-        { _, _ => 5 }, { _ => reads += 1; 7 }, { _, _, _ => 0 })
-    assert unordered.status == RECEIPT_UNORDERED && unordered.ordinal == 1 && reads == 0
-}
-
-test "a foreign key outranks a foreign watermark and an unrequested chunk" {
-    let expect = [0u32, 4, 0, 5, 0, 4, 0, 6]
-    for seen in 0..8 {
-        let verdict = verify_receipts(1, 0, 0, { _, _, _ => 0 }, { _, _ => 0 },
-            { _ => seen.to_u32() }, { _, _, _ => 0 })
-        assert verdict.status == expect[seen]
-    }
-}
-
-test "only an applied upsert carries an output" {
-    // Rows are applied, reused, skipped and failed. Columns are added, updated
-    // and deleted. 1 requires an output, 2 forbids one and 0 is never sound.
-    let output = [1u32, 1, 2, 0, 0, 0, 2, 2, 2, 2, 2, 2]
-    for outcome in 0..4 {
-        for operation in 0..3 {
-            let row = 3 + (operation + 1).to_u32() * 16 + (outcome + 1).to_u32() * 256
-            let expected = (operation + 1).to_u32()
-            let rule = output[outcome * 3 + operation]
-            assert receipt_row_agrees(row + 4, expected) == (rule == 1)
-            assert receipt_row_agrees(row, expected) == (rule == 2)
-            assert !receipt_row_agrees(row, expected % 3 + 1) && !receipt_row_agrees(row + 4, expected % 3 + 1)
-        }
-    }
+test "every bounded request has one replay in chunk order" {
+    let space = verify.spec<ReplayCases, u64, u64>(ReplayCases {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == REPLAY_CASES + 1
 }
 
 test "a changed key replays only listed chunks" {
-    // Each row is publishing, key, reason, reused, deleted and the rule.
+    // Each row is key, reason, reused, deleted and the rule.
     let rules = [
-        [0u64, 1, 3, 0, 0, 1], [0, 1, 3, 1, 0, 5], [0, 1, 2, 1, 0, 4],
-        [0, 2, 3, 9, 9, 1], [0, 3, 3, 0, 1, 1], [0, 3, 2, 1, 0, 4],
-        [1, 1, 1, 0, 0, 1], [1, 1, 1, 0, 1, 1], [1, 1, 3, 0, 0, 2],
-        [1, 1, 1, 1, 0, 5], [1, 2, 3, 9, 9, 1], [1, 3, 3, 0, 0, 3],
-        [1, 3, 1, 0, 0, 3], [1, 3, 2, 0, 0, 1], [1, 3, 2, 0, 1, 4],
-        [1, 3, 2, 1, 0, 4], [1, 3, 3, 1, 0, 5], [1, 0, 1, 0, 0, 0],
-        [1, 4, 1, 0, 0, 0], [1, 2, 0, 0, 0, 0], [1, 2, 4, 0, 0, 0],
+        [1u64, 1, 0, 0, 1], [1, 1, 0, 1, 1], [1, 3, 0, 0, 2], [1, 2, 0, 0, 2],
+        [1, 1, 1, 0, 5], [1, 2, 1, 0, 4], [2, 3, 9, 9, 1], [3, 3, 0, 0, 3],
+        [3, 1, 0, 0, 3], [3, 2, 0, 0, 1], [3, 2, 0, 1, 4], [3, 2, 1, 0, 4],
+        [3, 3, 1, 0, 5], [0, 1, 0, 0, 0], [4, 1, 0, 0, 0], [2, 0, 0, 0, 0],
+        [2, 4, 0, 0, 0],
     ]
-    for i in 0..21 {
-        assert projection_replay(rules[i][0] == 1, rules[i][1].to_u32(), rules[i][2].to_u32(),
-                                 rules[i][3], rules[i][4]).to_u64() == rules[i][5]
+    for i in 0..17 {
+        assert projection_replay(rules[i][0].to_u32(), rules[i][1].to_u32(),
+                                 rules[i][2], rules[i][3]).to_u64() == rules[i][4]
     }
 }
 
 test "unreadable or ill-fitting changes are refused" {
     let emitted = 0u64
-    assert !replay_changed_chunks(1, 1, { _, _, _ => 3 }, { _, _ => 5 }, { _, _, _ => emitted += 1; true })
-    assert !replay_changed_chunks(1, 0, { _, _, _ => 1 }, { _, _ => 3 }, { _, _, _ => emitted += 1; true })
-    assert !replay_changed_chunks(0, 1, { _, _, _ => 1 }, { _, _ => 7 }, { _, _, _ => emitted += 1; true })
+    // One chunk in both partitions, then a comparison the host refused.
+    assert !replay_changed_chunks(1, 1, { _, _ => 3 }, { _, _ => 5 }, { _, _, _ => emitted += 1; true })
+    assert !replay_changed_chunks(1, 1, { _, _ => 0 }, { _, _ => 5 }, { _, _, _ => emitted += 1; true })
+    // An unreadable change, an upsert without current text and a deletion with it.
+    assert !replay_changed_chunks(1, 0, { _, _ => 1 }, { _, _ => 0 }, { _, _, _ => emitted += 1; true })
+    assert !replay_changed_chunks(1, 0, { _, _ => 1 }, { _, _ => 3 }, { _, _, _ => emitted += 1; true })
+    assert !replay_changed_chunks(0, 1, { _, _ => 1 }, { _, _ => 7 }, { _, _, _ => emitted += 1; true })
     assert emitted == 0
-    assert !replay_changed_chunks(2, 0, { _, _, _ => 1 }, { _, _ => 5 }, { _, _, _ => emitted += 1; false })
+    assert !replay_changed_chunks(2, 0, { _, _ => 1 }, { _, _ => 5 }, { _, _, _ => emitted += 1; false })
     assert emitted == 1
-    let unreadable = verify_receipts(1, 1, 0, { _, _, _ => 3 }, { _, _ => 5 }, { _ => 7 }, { _, _, _ => 0 })
-    assert unreadable.status == RECEIPTS_REFUSED
 }

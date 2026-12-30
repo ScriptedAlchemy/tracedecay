@@ -57,7 +57,6 @@ priv fn account_names_correct(mask: u64) -> bool {
     if words.len() != names.len() || ends.len() != names.len() { return false }
 
     for i in 0..names.len() {
-        if ranks[names[i].symbol] != expected_ranks[i] { return false }
         if words[i].to_u64() != 97 + expected_ranks[i] || ends[i] != i + 1 { return false }
         let expected_callable = true
         let has = false
@@ -126,7 +125,7 @@ test "grouping refuses repeated symbols, unindexed homes and spellings outside t
         let groups = Map.new<u64, u64>()
         assert group_accounts(2, rows, [97u8, 98u8, 97u8], mut names, mut words, mut ends, mut homes, mut groups) == (fault == 0)
         // A prefix sorts before the longer spelling.
-        if fault == 0 { assert names[0].symbol == 1 && ends[0] == 1 && ends[1] == 3 }
+        if fault == 0 { assert groups.lookup(1) == .Some(1) && ends[0] == 1 && ends[1] == 3 }
     }
 }
 

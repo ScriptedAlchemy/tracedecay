@@ -1,6 +1,6 @@
 # Agent Notes
 
-TraceDecay is an Effect v4 application with a Rust code-intelligence engine.
+TraceDecay is an Effect v4 application with a native Blood and Rust code-intelligence engine.
 It serves T3, a standalone CLI, MCP, hooks, LSP, a TypeScript SDK and an
 optional npm dashboard package.
 
@@ -181,14 +181,14 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
   checks, and production-behavior tests. Do not block work when it is absent
   or stale.
 - Limits are symptoms, not knobs. For a deadline, admission, memory, or backoff
-  failure, measure the operation (the workspace's `tracing` spans are the
+  failure, measure the operation (the native engine's Blood spans are the
   instrumentation surface, and `TRACEDECAY_SPAN_TIMINGS=1` logs their close
   timings) and fix mis-sized work
   such as N+1 queries, unbatched writes, or accidental serialization. Change a
   budget only when measurement shows the cost is irreducible, in its own
   commit with the evidence. Remove investigative overrides before merge.
-  `tracing` events are the always-compiled operator log surface, `tracing`
-  spans are the measurement surface, and `eprintln!` scaffolds never merge.
+  Use `tracedecay_domain::telemetry` for native spans and operator events.
+  Errors are always logged. Remove temporary logging before merging.
 - Reuse canonical TraceDecay authorities and maintained libraries first.
   Custom parsers, cursors, caches, retries, transports, registries, schedulers,
   crypto/auth/policy stores, or filesystem durability layers require a concrete

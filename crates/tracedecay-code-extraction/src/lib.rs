@@ -7,12 +7,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-mod types;
-
-// Lite. Always available (no cfg needed)
-mod astro_extractor;
 mod item_extraction;
-mod svelte_extractor;
 mod typescript_extractor;
 
 pub(crate) mod common;
@@ -29,12 +24,9 @@ pub mod syntax;
 mod traversal_tests;
 pub mod ts_provider;
 
-// Full
 #[cfg(feature = "lang-markdown")]
 mod markdown_extractor;
 
-// Lite. Always available (no cfg needed)
-pub use astro_extractor::AstroExtractor;
 pub use extraction_artifact::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
     ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedSchemaFactV1,
@@ -43,98 +35,88 @@ pub use extraction_artifact::{
     SchemaEvidenceIssueV1, SchemaEvidenceLanguageV1, SchemaEvidenceStatusV1, SqlSchemaActionV1,
     SqlSchemaObjectKindV1, TypeScriptReceiverV1, TypeScriptTypeRowV1, import_module_kind,
 };
-pub use item_extraction::{
-    CExtractor, CSharpExtractor, CppExtractor, GoExtractor, JavaExtractor, KotlinExtractor,
-    PythonExtractor, RustExtractor, ScalaExtractor, SwiftExtractor,
-};
-pub use svelte_extractor::SvelteExtractor;
-pub use typescript_extractor::{TypeScriptExtractor, is_test_framework_call_signature};
+pub use typescript_extractor::is_test_framework_call_signature;
 
-// Medium
-#[cfg(feature = "lang-bash")]
-pub use item_extraction::BashExtractor;
-#[cfg(feature = "lang-dart")]
-pub use item_extraction::DartExtractor;
-#[cfg(feature = "lang-nix")]
-pub use item_extraction::NixExtractor;
-#[cfg(feature = "lang-pascal")]
-pub use item_extraction::PascalExtractor;
-#[cfg(feature = "lang-php")]
-pub use item_extraction::PhpExtractor;
-#[cfg(feature = "lang-powershell")]
-pub use item_extraction::PowerShellExtractor;
-#[cfg(feature = "lang-protobuf")]
-pub use item_extraction::ProtoExtractor;
-#[cfg(feature = "lang-ruby")]
-pub use item_extraction::RubyExtractor;
-#[cfg(feature = "lang-vbnet")]
-pub use item_extraction::VbNetExtractor;
+macro_rules! extractors {
+    (
+        always { $($module:ident::$extractor:ident,)* }
+        gated { $($feature:tt => $gated_module:ident::$gated:ident,)* }
+    ) => {
+        $(pub use $module::$extractor;)*
+        $(#[cfg(feature = $feature)] pub use $gated_module::$gated;)*
 
-// Full
-#[cfg(feature = "lang-batch")]
-pub use item_extraction::BatchExtractor;
-#[cfg(feature = "lang-clojure")]
-pub use item_extraction::ClojureExtractor;
-#[cfg(feature = "lang-cobol")]
-pub use item_extraction::CobolExtractor;
-#[cfg(feature = "lang-dockerfile")]
-pub use item_extraction::DockerfileExtractor;
-#[cfg(feature = "lang-elixir")]
-pub use item_extraction::ElixirExtractor;
-#[cfg(feature = "lang-erlang")]
-pub use item_extraction::ErlangExtractor;
-#[cfg(feature = "lang-fsharp")]
-pub use item_extraction::FSharpExtractor;
-#[cfg(feature = "lang-fortran")]
-pub use item_extraction::FortranExtractor;
-#[cfg(feature = "lang-glsl")]
-pub use item_extraction::GlslExtractor;
-#[cfg(feature = "lang-gwbasic")]
-pub use item_extraction::GwBasicExtractor;
-#[cfg(feature = "lang-haskell")]
-pub use item_extraction::HaskellExtractor;
-#[cfg(feature = "lang-hlsl")]
-pub use item_extraction::HlslExtractor;
-#[cfg(feature = "lang-json")]
-pub use item_extraction::JsonExtractor;
-#[cfg(feature = "lang-julia")]
-pub use item_extraction::JuliaExtractor;
-#[cfg(feature = "lang-lean")]
-pub use item_extraction::LeanExtractor;
-#[cfg(feature = "lang-lua")]
-pub use item_extraction::LuaExtractor;
-#[cfg(feature = "lang-metal")]
-pub use item_extraction::MetalExtractor;
-#[cfg(feature = "lang-msbasic2")]
-pub use item_extraction::MsBasic2Extractor;
-#[cfg(feature = "lang-objc")]
-pub use item_extraction::ObjcExtractor;
-#[cfg(feature = "lang-ocaml")]
-pub use item_extraction::OcamlExtractor;
-#[cfg(feature = "lang-perl")]
-pub use item_extraction::PerlExtractor;
-#[cfg(feature = "lang-qbasic")]
-pub use item_extraction::QBasicExtractor;
-#[cfg(feature = "lang-qbasic")]
-pub use item_extraction::QuickBasicExtractor;
-#[cfg(feature = "lang-quint")]
-pub use item_extraction::QuintExtractor;
-#[cfg(feature = "lang-r")]
-pub use item_extraction::RExtractor;
-#[cfg(feature = "lang-sql")]
-pub use item_extraction::SqlExtractor;
-#[cfg(feature = "lang-toml")]
-pub use item_extraction::TomlExtractor;
-#[cfg(feature = "lang-wgsl")]
-pub use item_extraction::WgslExtractor;
-#[cfg(feature = "lang-zig")]
-pub use item_extraction::ZigExtractor;
-#[cfg(feature = "lang-markdown")]
-pub use markdown_extractor::MarkdownExtractor;
+        /// Every extractor in this build. The first to claim an extension reads it.
+        static EXTRACTORS: &[&dyn LanguageExtractor] = &[
+            $(&$extractor,)*
+            $(#[cfg(feature = $feature)] &$gated,)*
+        ];
+    };
+}
+
+extractors! {
+    always {
+        item_extraction::RustExtractor,
+        item_extraction::GoExtractor,
+        item_extraction::JavaExtractor,
+        item_extraction::ScalaExtractor,
+        typescript_extractor::TypeScriptExtractor,
+        item_extraction::PythonExtractor,
+        item_extraction::CExtractor,
+        item_extraction::CppExtractor,
+        item_extraction::CSharpExtractor,
+        item_extraction::KotlinExtractor,
+        item_extraction::SwiftExtractor,
+        typescript_extractor::SvelteExtractor,
+        typescript_extractor::AstroExtractor,
+    }
+    gated {
+        "lang-dart" => item_extraction::DartExtractor,
+        "lang-pascal" => item_extraction::PascalExtractor,
+        "lang-php" => item_extraction::PhpExtractor,
+        "lang-ruby" => item_extraction::RubyExtractor,
+        "lang-bash" => item_extraction::BashExtractor,
+        "lang-protobuf" => item_extraction::ProtoExtractor,
+        "lang-powershell" => item_extraction::PowerShellExtractor,
+        "lang-nix" => item_extraction::NixExtractor,
+        "lang-vbnet" => item_extraction::VbNetExtractor,
+        "lang-lua" => item_extraction::LuaExtractor,
+        "lang-zig" => item_extraction::ZigExtractor,
+        "lang-objc" => item_extraction::ObjcExtractor,
+        "lang-perl" => item_extraction::PerlExtractor,
+        "lang-batch" => item_extraction::BatchExtractor,
+        "lang-fortran" => item_extraction::FortranExtractor,
+        "lang-cobol" => item_extraction::CobolExtractor,
+        "lang-msbasic2" => item_extraction::MsBasic2Extractor,
+        "lang-gwbasic" => item_extraction::GwBasicExtractor,
+        "lang-qbasic" => item_extraction::QBasicExtractor,
+        "lang-qbasic" => item_extraction::QuickBasicExtractor,
+        "lang-quint" => item_extraction::QuintExtractor,
+        "lang-dockerfile" => item_extraction::DockerfileExtractor,
+        "lang-glsl" => item_extraction::GlslExtractor,
+        "lang-wgsl" => item_extraction::WgslExtractor,
+        "lang-hlsl" => item_extraction::HlslExtractor,
+        "lang-metal" => item_extraction::MetalExtractor,
+        "lang-markdown" => markdown_extractor::MarkdownExtractor,
+        "lang-json" => item_extraction::JsonExtractor,
+        "lang-r" => item_extraction::RExtractor,
+        "lang-sql" => item_extraction::SqlExtractor,
+        "lang-julia" => item_extraction::JuliaExtractor,
+        "lang-haskell" => item_extraction::HaskellExtractor,
+        "lang-ocaml" => item_extraction::OcamlExtractor,
+        "lang-clojure" => item_extraction::ClojureExtractor,
+        "lang-erlang" => item_extraction::ErlangExtractor,
+        "lang-elixir" => item_extraction::ElixirExtractor,
+        "lang-fsharp" => item_extraction::FSharpExtractor,
+        "lang-lean" => item_extraction::LeanExtractor,
+        "lang-toml" => item_extraction::TomlExtractor,
+    }
+}
 
 use crate::types::ExtractionResult;
+use incremental::ParseError;
 use parsed_extraction::{ParsedExtractionArtifactV1, ParsedExtractionScope};
 use std::time::Instant;
+use tracedecay_domain::code_intelligence as types;
 use tree_sitter::Tree;
 
 /// Trait for language-specific source code extractors.
@@ -157,30 +139,15 @@ pub trait LanguageExtractor: Send + Sync {
 
     /// Grammar key used by the shared retained parser for this path.
     fn retained_grammar_key(&self, file_path: &str) -> String {
-        match self.language_name() {
-            "Astro" | "Svelte" => "typescript".to_owned(),
-            "C#" => "c_sharp".to_owned(),
-            "C++" | "Metal" => "cpp".to_owned(),
-            "F#" => "fsharp".to_owned(),
-            "GW-BASIC" => "gwbasic".to_owned(),
-            "MS BASIC 2.0" => "msbasic2".to_owned(),
-            "Objective-C" => "objc".to_owned(),
-            "QuickBASIC" => "qbasic".to_owned(),
-            "TypeScript" => TypeScriptExtractor::grammar_for_extension(
-                file_path.rsplit('.').next().unwrap_or("ts"),
-            )
-            .0
-            .to_owned(),
-            "VB.NET" => "vbnet".to_owned(),
-            language => language.to_ascii_lowercase(),
-        }
+        ts_provider::grammar_key(self.language_name(), file_path)
     }
 
     /// Source presented to the retained grammar. Composite adapters may mask
     /// non-code bytes, but must preserve exact byte length and newline offsets
-    /// so InputEdit and source positions remain authoritative.
-    fn prepare_parse_source<'a>(&self, source: &'a str) -> Cow<'a, str> {
-        Cow::Borrowed(source)
+    /// so InputEdit and source positions remain authoritative. A refusal is
+    /// the document's parse error.
+    fn prepare_parse_source<'a>(&self, source: &'a str) -> Result<Cow<'a, str>, ParseError> {
+        Ok(Cow::Borrowed(source))
     }
 
     /// Extract from a retained tree together with the text before any
@@ -206,25 +173,29 @@ pub trait LanguageExtractor: Send + Sync {
     }
 
     /// Parse `source` with this extractor's own grammar and extract the whole
-    /// document. A grammar that fails to load or parse yields an artifact
+    /// document. Source that cannot be prepared or parsed yields an artifact
     /// carrying only that error.
     fn extract_artifact(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
         crate::observe::measure_extract_file(|| {
             let started = Instant::now();
-            let parsed_source = self.prepare_parse_source(source);
-            let parsed = match self.language_name() {
-                "TypeScript" | "Astro" | "Svelte" => TypeScriptExtractor::parse_source(
-                    &parsed_source,
-                    file_path.rsplit('.').next().unwrap_or("ts"),
-                ),
-                language => ts_provider::parse_extractor_source(
-                    &self.retained_grammar_key(file_path),
-                    language,
-                    &parsed_source,
-                ),
-            };
+            let prepared = self.prepare_parse_source(source);
+            let parsed = prepared
+                .map_err(|error| error.to_string())
+                .and_then(|text| {
+                    let tree = match self.language_name() {
+                        "TypeScript" | "Astro" | "Svelte" => {
+                            TypeScriptExtractor::parse_source(&text, file_path)
+                        }
+                        language => ts_provider::parse_extractor_source(
+                            &self.retained_grammar_key(file_path),
+                            language,
+                            &text,
+                        ),
+                    }?;
+                    Ok((text, tree))
+                });
             match parsed {
-                Ok(tree) => {
+                Ok((parsed_source, tree)) => {
                     self.extract_parsed_artifact_prepared(
                         file_path,
                         source,
@@ -246,15 +217,9 @@ pub trait LanguageExtractor: Send + Sync {
     }
 }
 
-/// Registry of all available language extractors.
-///
-/// Dispatches to the correct extractor based on file extension.
+/// Finds the extractor for a file by its extension.
 pub struct LanguageRegistry {
-    extractors: Vec<Box<dyn LanguageExtractor>>,
-    /// Extension → index into `extractors`, built once so per-file lookup is
-    /// one hash probe instead of a linear scan across every extractor.
-    /// First-registered extractor wins, matching the previous scan order.
-    by_extension: HashMap<String, usize>,
+    by_extension: HashMap<&'static str, &'static dyn LanguageExtractor>,
 }
 
 /// Required by `clippy::new_without_default` because `new` takes no arguments.
@@ -265,138 +230,28 @@ impl Default for LanguageRegistry {
 }
 
 impl LanguageRegistry {
-    /// Creates a new registry with all built-in language extractors.
+    /// Creates a registry of every extractor in this build.
     pub fn new() -> Self {
-        #[allow(unused_mut)]
-        let mut extractors: Vec<Box<dyn LanguageExtractor>> = vec![
-            // Lite. Always available
-            Box::new(RustExtractor),
-            Box::new(GoExtractor),
-            Box::new(JavaExtractor),
-            Box::new(ScalaExtractor),
-            Box::new(TypeScriptExtractor),
-            Box::new(PythonExtractor),
-            Box::new(CExtractor),
-            Box::new(CppExtractor),
-            Box::new(CSharpExtractor),
-            Box::new(KotlinExtractor),
-            Box::new(SwiftExtractor),
-            Box::new(SvelteExtractor),
-            Box::new(AstroExtractor),
-        ];
-
-        // Medium
-        #[cfg(feature = "lang-dart")]
-        extractors.push(Box::new(DartExtractor));
-        #[cfg(feature = "lang-pascal")]
-        extractors.push(Box::new(PascalExtractor));
-        #[cfg(feature = "lang-php")]
-        extractors.push(Box::new(PhpExtractor));
-        #[cfg(feature = "lang-ruby")]
-        extractors.push(Box::new(RubyExtractor));
-        #[cfg(feature = "lang-bash")]
-        extractors.push(Box::new(BashExtractor));
-        #[cfg(feature = "lang-protobuf")]
-        extractors.push(Box::new(ProtoExtractor));
-        #[cfg(feature = "lang-powershell")]
-        extractors.push(Box::new(PowerShellExtractor));
-        #[cfg(feature = "lang-nix")]
-        extractors.push(Box::new(NixExtractor));
-        #[cfg(feature = "lang-vbnet")]
-        extractors.push(Box::new(VbNetExtractor));
-
-        // Full
-        #[cfg(feature = "lang-lua")]
-        extractors.push(Box::new(LuaExtractor));
-        #[cfg(feature = "lang-zig")]
-        extractors.push(Box::new(ZigExtractor));
-        #[cfg(feature = "lang-objc")]
-        extractors.push(Box::new(ObjcExtractor));
-        #[cfg(feature = "lang-perl")]
-        extractors.push(Box::new(PerlExtractor));
-        #[cfg(feature = "lang-batch")]
-        extractors.push(Box::new(BatchExtractor));
-        #[cfg(feature = "lang-fortran")]
-        extractors.push(Box::new(FortranExtractor));
-        #[cfg(feature = "lang-cobol")]
-        extractors.push(Box::new(CobolExtractor));
-        #[cfg(feature = "lang-msbasic2")]
-        extractors.push(Box::new(MsBasic2Extractor));
-        #[cfg(feature = "lang-gwbasic")]
-        extractors.push(Box::new(GwBasicExtractor));
-        #[cfg(feature = "lang-qbasic")]
-        extractors.push(Box::new(QBasicExtractor));
-        #[cfg(feature = "lang-qbasic")]
-        extractors.push(Box::new(QuickBasicExtractor));
-        #[cfg(feature = "lang-quint")]
-        extractors.push(Box::new(QuintExtractor));
-        #[cfg(feature = "lang-dockerfile")]
-        extractors.push(Box::new(DockerfileExtractor));
-        #[cfg(feature = "lang-glsl")]
-        extractors.push(Box::new(GlslExtractor));
-        #[cfg(feature = "lang-wgsl")]
-        extractors.push(Box::new(WgslExtractor));
-        #[cfg(feature = "lang-hlsl")]
-        extractors.push(Box::new(HlslExtractor));
-        #[cfg(feature = "lang-metal")]
-        extractors.push(Box::new(MetalExtractor));
-        #[cfg(feature = "lang-markdown")]
-        extractors.push(Box::new(MarkdownExtractor));
-        #[cfg(feature = "lang-json")]
-        extractors.push(Box::new(JsonExtractor));
-        #[cfg(feature = "lang-r")]
-        extractors.push(Box::new(RExtractor));
-        #[cfg(feature = "lang-sql")]
-        extractors.push(Box::new(SqlExtractor));
-        #[cfg(feature = "lang-julia")]
-        extractors.push(Box::new(JuliaExtractor));
-        #[cfg(feature = "lang-haskell")]
-        extractors.push(Box::new(HaskellExtractor));
-        #[cfg(feature = "lang-ocaml")]
-        extractors.push(Box::new(OcamlExtractor));
-        #[cfg(feature = "lang-clojure")]
-        extractors.push(Box::new(ClojureExtractor));
-        #[cfg(feature = "lang-erlang")]
-        extractors.push(Box::new(ErlangExtractor));
-        #[cfg(feature = "lang-elixir")]
-        extractors.push(Box::new(ElixirExtractor));
-        #[cfg(feature = "lang-fsharp")]
-        extractors.push(Box::new(FSharpExtractor));
-        #[cfg(feature = "lang-lean")]
-        extractors.push(Box::new(LeanExtractor));
-        #[cfg(feature = "lang-toml")]
-        extractors.push(Box::new(TomlExtractor));
-
-        Self::from_extractors(extractors)
-    }
-
-    fn from_extractors(extractors: Vec<Box<dyn LanguageExtractor>>) -> Self {
         let mut by_extension = HashMap::new();
-        for (index, extractor) in extractors.iter().enumerate() {
-            for extension in extractor.extensions() {
-                by_extension.entry((*extension).to_owned()).or_insert(index);
+        for &extractor in EXTRACTORS {
+            for &extension in extractor.extensions() {
+                by_extension.entry(extension).or_insert(extractor);
             }
         }
-        Self {
-            extractors,
-            by_extension,
-        }
+        Self { by_extension }
     }
 
     /// Returns the extractor for a file path based on its extension.
     pub fn extractor_for_file(&self, path: &str) -> Option<&dyn LanguageExtractor> {
-        path.rsplit('.').next().and_then(|ext| {
-            self.by_extension
-                .get(ext)
-                .map(|&index| self.extractors[index].as_ref())
-        })
+        let extension = path.rsplit('.').next()?;
+        self.by_extension.get(extension).copied()
     }
 
     /// Returns all supported file extensions across all extractors.
     pub fn supported_extensions(&self) -> Vec<&str> {
-        self.extractors
+        EXTRACTORS
             .iter()
-            .flat_map(|e| e.extensions().iter().copied())
+            .flat_map(|extractor| extractor.extensions().iter().copied())
             .collect()
     }
 }

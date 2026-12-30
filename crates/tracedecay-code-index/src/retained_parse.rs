@@ -426,17 +426,22 @@ impl SharedRetainedParsePool {
                 let pin = Arc::clone(state.pins.entry(ticket.id).or_default());
                 (ticket, pin)
             };
-            let prepared = extraction.map(|(extractor, _)| extractor.prepare_parse_source(source));
+            let prepared = extraction
+                .map(|(extractor, _)| extractor.prepare_parse_source(source))
+                .transpose();
             let mut slot = pin.lock().unwrap_or_else(PoisonError::into_inner);
-            let result = self.parse_document(
-                &mut slot,
-                identity,
-                language_id,
-                source,
-                prepared.as_deref().unwrap_or(source),
-                extraction,
-                control,
-            );
+            // A refused preparation still settles the ticket and keeps the tree.
+            let result = prepared.and_then(|prepared| {
+                self.parse_document(
+                    &mut slot,
+                    identity,
+                    language_id,
+                    source,
+                    prepared.as_deref().unwrap_or(source),
+                    extraction,
+                    control,
+                )
+            });
             self.lock().finish(ticket, &result, slot.as_ref())?;
             result
         })
@@ -457,17 +462,19 @@ impl SharedRetainedParsePool {
     ) -> Result<(ParseReport, ParsedExtractionArtifactV1), ParseError> {
         crate::observe::measure_hot_loop!("code_index.collect.unretained_artifact", {
             let ticket = self.lock().begin(self.limits, None, source.len())?;
-            let prepared_source = extractor.prepare_parse_source(source);
             let grammar_key = extractor.retained_grammar_key(identity.logical_path());
-            let result = self
-                .open_document(
-                    identity,
-                    language_id,
-                    source,
-                    prepared_source.as_ref(),
-                    Some(&grammar_key),
-                    control,
-                )
+            let result = extractor
+                .prepare_parse_source(source)
+                .and_then(|prepared| {
+                    self.open_document(
+                        identity,
+                        language_id,
+                        source,
+                        &prepared,
+                        Some(&grammar_key),
+                        control,
+                    )
+                })
                 .and_then(|(document, report)| {
                     let parsed = document.extract_canonical_artifact(extractor, &report, None)?;
                     Ok((report, Some(parsed)))

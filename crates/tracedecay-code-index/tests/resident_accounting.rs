@@ -10,7 +10,6 @@ use tracedecay_process_resources::resident_memory::{
 
 use sha2::{Digest, Sha256};
 use tracedecay_code_index::chunks::content_digest;
-use tracedecay_code_index::parallelism::install;
 use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexExecutionControlV1,
     CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
@@ -63,7 +62,7 @@ static MEASUREMENT: Mutex<()> = Mutex::new(());
 /// busy machine a worker may hash for the first time in the measured build, so
 /// a warm build cannot stand in for releasing them.
 fn settled_live() -> usize {
-    install(|| rayon::broadcast(|_| release_thread_canonical_scratch())).expect("indexing pool");
+    // Blood releases worker scratch at lane exit. Only this thread remains.
     release_thread_canonical_scratch();
     LIVE.load(Ordering::Relaxed)
 }

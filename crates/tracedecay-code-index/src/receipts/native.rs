@@ -1,5 +1,5 @@
-//! Blood decides replay rules, chunk order and receipt verdicts. Rust lends
-//! typed rows by ordinal, serializes them and names the chunk at fault.
+//! Blood decides replay rules, chunk order and each row's operation. Rust
+//! lends the changes by ordinal and serializes the typed receipts.
 
 use std::cmp::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,16 +10,10 @@ use tracedecay_domain::{
     ProjectionOperationV1, ProjectionOutcomeV1, ProjectionReplayReasonV1,
 };
 
-use super::{ProjectionReceiptErrorV1 as ReceiptError, ReplayBoundary, applied_receipt};
+use super::ProjectionReceiptErrorV1 as ReceiptError;
 
 unsafe extern "C" {
-    fn td_projection_replay(
-        publishing: bool,
-        key: u32,
-        reason: u32,
-        reused: u64,
-        deleted: usize,
-    ) -> u32;
+    fn td_projection_replay(key: u32, reason: u32, reused: u64, deleted: usize) -> u32;
     fn td_replay_changed_chunks(
         upserts: usize,
         removals: usize,
@@ -28,18 +22,6 @@ unsafe extern "C" {
         change: usize,
         sink: usize,
         emit: usize,
-    ) -> u32;
-    fn td_verify_receipts(
-        receipts: usize,
-        upserts: usize,
-        removals: usize,
-        context: usize,
-        compare: usize,
-        change: usize,
-        identity: usize,
-        row: usize,
-        fault: *mut u64,
-        fault_len: usize,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -54,10 +36,7 @@ fn refused(operation: &str, status: u32, trap: i32) -> ReceiptError {
 }
 
 /// Whether the request may replay its changes under the target key.
-pub(super) fn check_replay(
-    request: &ProjectionBatchRequestV1,
-    boundary: ReplayBoundary,
-) -> Result<(), ReceiptError> {
+pub(super) fn check_replay(request: &ProjectionBatchRequestV1) -> Result<(), ReceiptError> {
     let key = match &request.previous_projection_key {
         None => 1,
         Some(prior) if *prior == request.target_projection_key => 2,
@@ -75,7 +54,6 @@ pub(super) fn check_replay(
     // to this thread's completed call.
     let (status, trap) = unsafe {
         let status = td_projection_replay(
-            boundary == ReplayBoundary::Publication,
             key,
             reason,
             request.changes.reused_count,
@@ -98,42 +76,28 @@ pub(super) fn check_replay(
     }
 }
 
-/// Rows lent to one synchronous export. Replay has no receipts to lend.
-struct Rows<'a> {
-    request: &'a ProjectionBatchRequestV1,
-    receipts: &'a [CodeChunkProjectionReceiptV1],
-}
-
-impl Rows<'_> {
-    fn change(&self, partition: u32, ordinal: usize) -> Option<&ChangedCodeChunkV1> {
-        match partition {
-            UPSERTED => self.request.changes.added_or_changed.get(ordinal),
-            DELETED => self.request.changes.deleted.get(ordinal),
-            _ => None,
-        }
+fn change_at(
+    request: &ProjectionBatchRequestV1,
+    partition: u32,
+    ordinal: usize,
+) -> Option<&ChangedCodeChunkV1> {
+    match partition {
+        UPSERTED => request.changes.added_or_changed.get(ordinal),
+        DELETED => request.changes.deleted.get(ordinal),
+        _ => None,
     }
 }
 
-unsafe extern "C" fn compare_chunks(
-    context: usize,
-    relation: u32,
-    left: usize,
-    right: usize,
-) -> u32 {
-    // SAFETY: the export borrows this context until it returns.
-    let rows = unsafe { &*(context as *const Rows<'_>) };
-    let receipt = |ordinal: usize| rows.receipts.get(ordinal).map(|row| &row.chunk_id);
-    let change = |partition, ordinal| rows.change(partition, ordinal).map(|row| &row.chunk_id);
-    let pair = match relation {
-        UPSERTED | DELETED => (change(relation, left), receipt(right)),
-        3 => (change(UPSERTED, left), change(DELETED, right)),
-        4 => (receipt(left), receipt(right)),
-        _ => return 0,
-    };
-    let (Some(left), Some(right)) = pair else {
+unsafe extern "C" fn compare_chunks(context: usize, upserted: usize, removed: usize) -> u32 {
+    // SAFETY: the export borrows this request until it returns.
+    let request = unsafe { &*(context as *const ProjectionBatchRequestV1) };
+    let (Some(upserted), Some(removed)) = (
+        change_at(request, UPSERTED, upserted),
+        change_at(request, DELETED, removed),
+    ) else {
         return 0;
     };
-    match left.cmp(right) {
+    match upserted.chunk_id.cmp(&removed.chunk_id) {
         Ordering::Less => 1,
         Ordering::Greater => 2,
         Ordering::Equal => 3,
@@ -141,117 +105,36 @@ unsafe extern "C" fn compare_chunks(
 }
 
 unsafe extern "C" fn read_change(context: usize, partition: u32, ordinal: usize) -> u32 {
-    // SAFETY: the export borrows this context until it returns.
-    let rows = unsafe { &*(context as *const Rows<'_>) };
-    rows.change(partition, ordinal).map_or(0, |change| {
+    // SAFETY: the export borrows this request until it returns.
+    let request = unsafe { &*(context as *const ProjectionBatchRequestV1) };
+    change_at(request, partition, ordinal).map_or(0, |change| {
         1 | u32::from(change.prior_digest.is_some()) << 1
             | u32::from(change.current_digest.is_some()) << 2
     })
 }
 
-unsafe extern "C" fn read_identity(context: usize, ordinal: usize) -> u32 {
-    // SAFETY: the export borrows this context until it returns.
-    let rows = unsafe { &*(context as *const Rows<'_>) };
-    let request = rows.request;
-    rows.receipts.get(ordinal).map_or(0, |receipt| {
-        let key = receipt.projection_key == request.target_projection_key;
-        let watermark = receipt.request_digest == request.request_digest
-            && receipt.prior_generation == request.changes.from_generation
-            && receipt.source_generation == request.changes.to_generation
-            && receipt.source_manifest_digest == request.changes.manifest_digest;
-        1 | u32::from(key) << 1 | u32::from(watermark) << 2
-    })
-}
-
-unsafe extern "C" fn read_row(
-    context: usize,
-    ordinal: usize,
-    partition: u32,
-    change: usize,
-) -> u32 {
-    // SAFETY: the export borrows this context until it returns.
-    let rows = unsafe { &*(context as *const Rows<'_>) };
-    let (Some(receipt), Some(change)) =
-        (rows.receipts.get(ordinal), rows.change(partition, change))
-    else {
-        return 0;
-    };
-    let digests = receipt.prior_chunk_digest == change.prior_digest
-        && receipt.current_chunk_digest == change.current_digest;
-    let operation: u32 = match receipt.operation {
-        ProjectionOperationV1::Added => 1,
-        ProjectionOperationV1::Updated => 2,
-        ProjectionOperationV1::Deleted => 3,
-        ProjectionOperationV1::Reused => 4,
-    };
-    let outcome: u32 = match receipt.outcome {
-        ProjectionOutcomeV1::Applied => 1,
-        ProjectionOutcomeV1::Reused => 2,
-        ProjectionOutcomeV1::Skipped { .. } => 3,
-        ProjectionOutcomeV1::Failed { .. } => 4,
-    };
-    1 | u32::from(digests) << 1
-        | u32::from(receipt.output_digest.is_some()) << 2
-        | operation << 4
-        | outcome << 8
-}
-
-/// Verify every row against a request that passed `validate_request`.
-pub(super) fn verify_rows(
+fn applied_receipt(
     request: &ProjectionBatchRequestV1,
-    receipts: &[CodeChunkProjectionReceiptV1],
-) -> Result<(), ReceiptError> {
-    let rows = Rows { request, receipts };
-    let mut fault = [0u64; 2];
-    // SAFETY: the callbacks read `rows` during this synchronous call, and
-    // Blood writes both words of `fault`. Nothing is retained.
-    let (status, trap) = unsafe {
-        let status = td_verify_receipts(
-            receipts.len(),
-            request.changes.added_or_changed.len(),
-            request.changes.deleted.len(),
-            std::ptr::from_ref(&rows) as usize,
-            compare_chunks as *const () as usize,
-            read_change as *const () as usize,
-            read_identity as *const () as usize,
-            read_row as *const () as usize,
-            fault.as_mut_ptr(),
-            fault.len(),
-        );
-        (status, blood_last_trap_code())
-    };
-    if trap != 0 {
-        return Err(refused("receipt verification", status, trap));
+    change: &ChangedCodeChunkV1,
+    operation: ProjectionOperationV1,
+) -> CodeChunkProjectionReceiptV1 {
+    CodeChunkProjectionReceiptV1 {
+        projection_key: request.target_projection_key.clone(),
+        request_digest: request.request_digest.clone(),
+        prior_generation: request.changes.from_generation.clone(),
+        source_generation: request.changes.to_generation.clone(),
+        source_manifest_digest: request.changes.manifest_digest.clone(),
+        chunk_id: change.chunk_id.clone(),
+        prior_chunk_digest: change.prior_digest.clone(),
+        current_chunk_digest: change.current_digest.clone(),
+        operation,
+        outcome: ProjectionOutcomeV1::Applied,
+        output_digest: change.current_digest.clone(),
     }
-    if status == 1 {
-        return Ok(());
-    }
-    let [partition, ordinal] = fault;
-    let chunk_id = usize::try_from(ordinal).ok().and_then(|ordinal| {
-        if status == 7 {
-            let partition = u32::try_from(partition).ok()?;
-            rows.change(partition, ordinal).map(|row| &row.chunk_id)
-        } else {
-            receipts.get(ordinal).map(|row| &row.chunk_id)
-        }
-    });
-    let Some(chunk_id) = chunk_id.cloned() else {
-        return Err(refused("receipt verification", status, trap));
-    };
-    Err(match status {
-        2 => ReceiptError::DuplicateChunkReceipt(chunk_id),
-        3 => ReceiptError::NonCanonicalReceiptOrder,
-        4 => ReceiptError::WrongProjectionKey,
-        5 => ReceiptError::CrossGenerationReceipt(chunk_id),
-        6 => ReceiptError::ExtraChunkReceipt(chunk_id),
-        7 => ReceiptError::MissingChunkReceipt(chunk_id),
-        8 => ReceiptError::InconsistentOperation(chunk_id),
-        _ => refused("receipt verification", status, trap),
-    })
 }
 
 struct Sink<'a, Q: SerializeSeq> {
-    rows: &'a Rows<'a>,
+    request: &'a ProjectionBatchRequestV1,
     sequence: Q,
     failure: Option<Q::Error>,
 }
@@ -272,11 +155,11 @@ unsafe extern "C" fn write_receipt<Q: SerializeSeq>(
             3 => ProjectionOperationV1::Deleted,
             _ => return false,
         };
-        let Some(change) = sink.rows.change(partition, ordinal) else {
+        let Some(change) = change_at(sink.request, partition, ordinal) else {
             return false;
         };
         // One receipt is live at a time.
-        let receipt = applied_receipt(sink.rows.request, change, operation);
+        let receipt = applied_receipt(sink.request, change, operation);
         match sink.sequence.serialize_element(&receipt) {
             Ok(()) => true,
             Err(error) => {
@@ -295,22 +178,18 @@ pub(crate) fn replay_rows<S: Serializer>(
 ) -> Result<S::Ok, S::Error> {
     let upserts = request.changes.added_or_changed.len();
     let removals = request.changes.deleted.len();
-    let rows = Rows {
-        request,
-        receipts: &[],
-    };
     let mut sink = Sink {
-        rows: &rows,
+        request,
         sequence: serializer.serialize_seq(Some(upserts + removals))?,
         failure: None,
     };
-    // SAFETY: Blood reads `rows` and lends the sink back to one callback at a
-    // time during this synchronous call. It retains neither.
+    // SAFETY: Blood reads `request` and lends the sink back to one callback at
+    // a time during this synchronous call. It retains neither.
     let (status, trap) = unsafe {
         let status = td_replay_changed_chunks(
             upserts,
             removals,
-            std::ptr::from_ref(&rows) as usize,
+            std::ptr::from_ref(request) as usize,
             compare_chunks as *const () as usize,
             read_change as *const () as usize,
             std::ptr::from_mut(&mut sink) as usize,

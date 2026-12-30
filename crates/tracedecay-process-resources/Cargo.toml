@@ -11,7 +11,6 @@ description = "Process-wide resident memory and background CPU admission for Tra
 sysinfo.workspace = true
 thiserror.workspace = true
 tracedecay-domain = { path = "../tracedecay-domain" }
-tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

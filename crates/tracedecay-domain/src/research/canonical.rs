@@ -72,8 +72,8 @@ pub(super) type CanonicalResult<T = ()> = Result<T, CanonicalError>;
 pub(super) const SERDE_JSON_PRIVATE_TOKEN_PREFIX: &str = "$serde_json::private::";
 
 /// Serialize any domain value to the crate's canonical JSON byte form.
-#[tracing::instrument(name = "domain.canonical.json_bytes", level = "trace", skip_all)]
 pub fn canonical_json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, DomainError> {
+    let _span = crate::telemetry::span("domain.canonical.json_bytes");
     let mut output = Vec::new();
     canonical_serializer::serialize_canonical(value, &mut output)?;
     Ok(output)
@@ -81,8 +81,8 @@ pub fn canonical_json_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, DomainEr
 
 /// Serialize a JSON value with recursively lexicographic object keys and no
 /// insignificant whitespace.
-#[tracing::instrument(name = "domain.canonical.json_value", level = "trace", skip_all)]
 pub fn canonical_json_value(value: &Value) -> Result<String, DomainError> {
+    let _span = crate::telemetry::span("domain.canonical.json_value");
     let mut output = String::new();
     write_canonical(value, &mut output);
     Ok(output)
@@ -93,8 +93,8 @@ pub fn canonical_json_value(value: &Value) -> Result<String, DomainError> {
 /// The value is streamed straight into the hasher through a buffered sink; no
 /// intermediate `serde_json::Value` tree is materialized, which matters for
 /// the six-figure element sets the code index digests on every publish.
-#[tracing::instrument(name = "domain.canonical.sha256", level = "trace", skip_all)]
 pub fn canonical_sha256<T: Serialize>(value: &T) -> Result<ManifestDigest, DomainError> {
+    let _span = crate::telemetry::span("domain.canonical.sha256");
     CANONICAL_SHA256_SINK_BUFFER.with(|cell| {
         // `replace` keeps the buffer owned across a panic in serialize so the
         // thread-local is never left borrowed; a panicked call drops one
@@ -118,10 +118,10 @@ pub fn canonical_sha256<T: Serialize>(value: &T) -> Result<ManifestDigest, Domai
 ///
 /// Callers that must persist the canonical bytes avoid traversing large values
 /// a second time solely to compute the same digest.
-#[tracing::instrument(name = "domain.canonical.bytes_and_sha256", level = "trace", skip_all)]
 pub fn canonical_json_bytes_and_sha256<T: Serialize>(
     value: &T,
 ) -> Result<(Vec<u8>, ManifestDigest), DomainError> {
+    let _span = crate::telemetry::span("domain.canonical.bytes_and_sha256");
     let bytes = canonical_json_bytes(value)?;
     let digest_bytes = Sha256::digest(&bytes);
     let digest = ManifestDigest::from_sha256_bytes(&digest_bytes)?;

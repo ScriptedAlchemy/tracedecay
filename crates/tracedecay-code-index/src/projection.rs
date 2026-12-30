@@ -1,8 +1,8 @@
 //! Projection execution and atomic publication handoff.
 //!
-//! Canonical receipt construction authenticates one immutable changed-chunk
-//! request before preparing a publication handoff. Reused partitions remain
-//! compact; projection-key replays require every current chunk to be explicit.
+//! Publication authenticates one immutable changed-chunk request, then seals
+//! the receipt rows replayed from it. Reused partitions remain compact;
+//! projection-key replays require every current chunk to be explicit.
 //! Store-owned transactions, active pointers, retries and scheduling remain
 //! outside this module.
 
@@ -15,11 +15,8 @@ use tracedecay_domain::{
     projection_publication_digest_for_receipts,
 };
 
-pub use super::receipts::{
-    ChunkProjectionDecisionV1, ProjectionReceiptErrorV1, batch_can_activate, build_batch_receipt,
-    expected_request_digest, verify_batch_receipt,
-};
-use super::receipts::{ReplayBoundary, replay_rows, validate_request};
+pub use super::receipts::{ProjectionReceiptErrorV1, expected_request_digest};
+use super::receipts::{replay_rows, validate_request};
 
 /// Why a projection batch cannot cross the atomic publication boundary.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -96,17 +93,13 @@ impl Serialize for ProjectionReceiptRowsV1<'_> {
     }
 }
 
-/// Prepare one immutable changed-chunk request under the publication digest that
-/// expanded evidence carries. The store still owns activation.
-#[tracing::instrument(
-    name = "code_index.build.project_publication",
-    level = "trace",
-    skip_all
-)]
+/// Authenticate one immutable changed-chunk request and seal the receipt rows it
+/// replays under one publication digest. The store still owns activation.
 pub fn project_for_publication(
     request: ProjectionBatchRequestV1,
 ) -> Result<ProjectionPublicationHandoffV1, ProjectionPublicationErrorV1> {
-    validate_request(&request, ReplayBoundary::Publication)?;
+    let _span = tracedecay_domain::telemetry::span("code_index.build.project_publication");
+    validate_request(&request)?;
     let rows = ProjectionReceiptRowsV1 { request: &request };
     let publication_digest = projection_publication_digest_for_receipts(
         &request.target_projection_key,

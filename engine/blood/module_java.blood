@@ -1,21 +1,16 @@
 namespace engine
 
-priv struct JavaIndex {
-    packages: Map<str, Vec<u64>>
-    package_symbols: Map<u64, u64>
-}
+priv struct JavaIndex { packages: Map<str, Vec<u64>> }
 
 priv fn java_index(files: [ModuleFile], admit: u64 -> bool) -> Option<JavaIndex> {
-    let index = JavaIndex { packages: Map.new(), package_symbols: Map.new() }
+    let index = JavaIndex { packages: Map.new() }
     for file in 0..files.len() {
         if file % 64 == 0 && !admit(0) { return .None }
         if files[file].language != 3 { continue }
-        for i in 0..files[file].symbols.len() {
-            if files[file].symbols[i].kind != "package" { continue }
-            module_push(mut index.packages, files[file].symbols[i].name, file)
-            index.package_symbols.insert(file, i)
+        for symbol in files[file].symbols {
+            if symbol.kind == "package" { module_push(mut index.packages, symbol.name, file) }
         }
-        if !index.package_symbols.contains(file) { module_push(mut index.packages, "", file) }
+        if files[file].package.is_none() { module_push(mut index.packages, "", file) }
     }
     .Some(move index)
 }
@@ -45,7 +40,7 @@ priv fn java_simple_class(index: JavaIndex, files: [ModuleFile], file: u64, simp
     if java_named_import(files[file], 1, simple) is .Some(row) {
         return .Some(java_class(index, files, files[file].imports[row].specifier, simple))
     }
-    let own = if index.package_symbols.lookup(file) is .Some(symbol) {
+    let own = if files[file].package is .Some(symbol) {
         java_class(index, files, files[file].symbols[symbol].name, simple)
     } else { java_class(index, files, "", simple) }
     if own is .Symbol(_, _) { return .Some(move own) }

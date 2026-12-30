@@ -1,6 +1,6 @@
 Package {
     name: "engine"
-    caps: [.Scheduler]
+    caps: [.Scheduler, .Stdio]
     test_deps: [Dep { name: "verify" }]
     version: "0.1.0"
     ffi: Ffi { symbols: ["td_*", "malloc", "calloc", "realloc", "free", "ts_language_abi_version", "ts_language_is_parseable", "ts_parser_set_language", "ts_parser_new", "ts_parser_delete", "ts_parser_set_included_ranges", "ts_parser_parse_with_options", "ts_tree_delete",

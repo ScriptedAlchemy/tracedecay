@@ -1,243 +1,23 @@
-use std::ffi::c_void;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::Instant;
+use tree_sitter::Tree;
 
-use tree_sitter::ffi::{TSNode, TSTree, TSTreeCursor};
-use tree_sitter::{Node as TsNode, Tree, TreeCursor};
-
-use crate::common::ExtractionState;
-use crate::incremental::{ParseGrammar, native};
+use crate::item_extraction::{MARKDOWN, walk_items};
 use crate::parsed_extraction::{
     ParsedExtractionArtifactV1, ParsedExtractionResetReason, ParsedExtractionScope,
 };
-use crate::types::{Edge, EdgeKind, ExtractionResult, NodeKind, generate_node_id};
+use crate::types::ExtractionResult;
 use crate::{ExtractionArtifactV1, LanguageExtractor};
 
 pub struct MarkdownExtractor;
 
-unsafe extern "C" {
-    fn td_markdown(
-        cursor: *mut TSTreeCursor,
-        source: *const u8,
-        len: usize,
-        path: *const u8,
-        path_len: usize,
-        context: *mut c_void,
-        parse: unsafe extern "C" fn(*mut c_void, *const TSNode, usize) -> usize,
-        emit: unsafe extern "C" fn(
-            *mut c_void,
-            *const TSNode,
-            usize,
-            usize,
-            u32,
-            u32,
-            *const u8,
-            usize,
-            *const u8,
-            usize,
-            *const u8,
-            usize,
-        ) -> u32,
-        lower: unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut u8, usize) -> usize,
-    ) -> u32;
-    fn blood_last_trap_code() -> i32;
-}
-
-struct Inline {
-    cursor: TSTreeCursor,
-    _tree: Tree,
-}
-
-impl Drop for Inline {
-    fn drop(&mut self) {
-        // SAFETY: The cursor is owned here and released before its tree.
-        unsafe { drop(TreeCursor::from_raw(self.cursor)) }
-    }
-}
-
-struct Host<'s> {
-    state: ExtractionState<'s>,
-    block: *const TSTree,
-    inline: Option<Inline>,
-}
-
-impl Host<'_> {
-    unsafe fn site(&self, ptr: *const TSNode, count: usize) -> Option<TsNode<'_>> {
-        if count != 1 || ptr.is_null() || !ptr.is_aligned() {
-            return None;
-        }
-        // SAFETY: Blood lends one initialized block node for this callback.
-        let site = unsafe { *ptr };
-        if site.tree != self.block || site.id.is_null() {
-            return None;
-        }
-        // SAFETY: The block tree stays live for the complete walk.
-        Some(unsafe { TsNode::from_raw(site) })
-    }
-}
-
-unsafe extern "C" fn inline(ctx: *mut c_void, ptr: *const TSNode, count: usize) -> usize {
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: The synchronous visitor relinquishes the previous cursor before every parse.
-        let host = unsafe { &mut *ctx.cast::<Host<'_>>() };
-        let Some(site) = (unsafe { host.site(ptr, count) }) else {
-            return 0;
-        };
-        let range = site.range();
-        if range.end_byte > host.state.source.len() {
-            return 0;
-        }
-        host.inline = None;
-        let grammar = ParseGrammar::new(
-            "markdown inline",
-            crate::ts_provider::markdown_grammar::INLINE_LANGUAGE,
-        );
-        match native::parse_embedded(grammar, host.state.source, range) {
-            Ok(Some(tree)) => {
-                let cursor = tree.walk().into_raw();
-                let slot = host.inline.insert(Inline {
-                    cursor,
-                    _tree: tree,
-                });
-                std::ptr::from_mut(&mut slot.cursor) as usize
-            }
-            Ok(None) => 1,
-            Err(error) => {
-                host.state.errors.push(error.to_string());
-                1
-            }
-        }
-    }))
-    .unwrap_or(0)
-}
-
-unsafe fn text<'a>(ptr: *const u8, len: usize) -> Option<&'a str> {
-    if len == 0 {
-        return Some("");
-    }
-    if ptr.is_null() || len > isize::MAX as usize {
-        return None;
-    }
-    // SAFETY: Blood lends initialized bytes until the callback returns.
-    std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) }).ok()
-}
-
-// Whole-string Unicode lowercasing preserves context-sensitive final sigma.
-unsafe extern "C" fn lower(
-    _: *mut c_void,
-    ptr: *const u8,
-    len: usize,
-    out: *mut u8,
-    capacity: usize,
-) -> usize {
-    catch_unwind(|| {
-        // SAFETY: Input and output are distinct Blood allocations.
-        let Some(label) = (unsafe { text(ptr, len) }) else {
-            return usize::MAX;
-        };
-        let value = label.to_lowercase();
-        if out.is_null() || value.len() > capacity {
-            return usize::MAX;
-        }
-        // SAFETY: The caller grants exclusive access to capacity bytes.
-        unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), out, value.len()) };
-        value.len()
-    })
-    .unwrap_or(usize::MAX)
-}
-
-unsafe extern "C" fn emit(
-    ctx: *mut c_void,
-    site: *const TSNode,
-    count: usize,
-    owner: usize,
-    line: u32,
-    column: u32,
-    name: *const u8,
-    len: usize,
-    qualified: *const u8,
-    qualified_len: usize,
-    signature: *const u8,
-    signature_len: usize,
-) -> u32 {
-    // SAFETY: Blood lends the exclusive context and live event fields during this call.
-    let result = catch_unwind(AssertUnwindSafe(|| unsafe {
-        let host = &mut *ctx.cast::<Host<'_>>();
-        let source = host.state.nodes.get(owner)?.id.clone();
-        let name = text(name, len)?;
-        if name.is_empty() {
-            return None;
-        }
-        let (target, kind, line) = if count == 0 {
-            (
-                generate_node_id(name, &NodeKind::File, name, 0),
-                EdgeKind::Uses,
-                line,
-            )
-        } else {
-            let node = host.site(site, count)?;
-            let mut heading = host.state.declaration(NodeKind::Module, name, node);
-            if line < heading.start_line {
-                return None;
-            }
-            heading.qualified_name = text(qualified, qualified_len)?.to_owned();
-            heading.signature = Some(text(signature, signature_len)?.to_owned());
-            heading.end_line = line;
-            heading.end_column = column;
-            let row = (heading.id.clone(), EdgeKind::Contains, heading.start_line);
-            host.state.nodes.push(heading);
-            row
-        };
-        host.state.edges.push(Edge {
-            source,
-            target,
-            kind,
-            line: Some(line),
-        });
-        Some(())
-    }));
-    u32::from(matches!(result, Ok(Some(()))))
-}
-
-fn extract(path: &str, source: &str, tree: &Tree) -> ExtractionResult {
-    let start = Instant::now();
-    let mut host = Host {
-        state: ExtractionState::new(path, source),
-        block: tree.root_node().into_raw().tree,
-        inline: None,
-    };
-    host.state.open_file(source, tree);
-    let (status, trap) = crate::observe::measure_query(|| {
-        let mut cursor = tree.walk().into_raw();
-        // SAFETY: The block tree, source and host outlive the walk. Each inline
-        // cursor is borrowed until the next parse replaces its owning tree.
-        unsafe {
-            let status = td_markdown(
-                &mut cursor,
-                source.as_ptr(),
-                source.len(),
-                path.as_ptr(),
-                path.len(),
-                std::ptr::from_mut(&mut host).cast(),
-                inline,
-                emit,
-                lower,
-            );
-            let trap = blood_last_trap_code();
-            drop(TreeCursor::from_raw(cursor));
-            (status, trap)
-        }
-    });
-    if status != 1 || trap != 0 {
-        host.state.nodes.clear();
-        host.state.edges.clear();
-        if host.state.errors.is_empty() {
-            host.state.errors.push(format!(
-                "Blood Markdown extraction failed (status {status}, trap {trap})"
-            ));
-        }
-    }
-    host.state.into_result(start)
+fn extract(path: &str, source: &str, tree: &Tree) -> ExtractionArtifactV1 {
+    walk_items(
+        path,
+        source,
+        tree,
+        ParsedExtractionScope::FullDocument,
+        MARKDOWN,
+    )
+    .0
 }
 
 impl MarkdownExtractor {
@@ -245,7 +25,7 @@ impl MarkdownExtractor {
         match crate::ts_provider::parse_extractor_source_with_labeled_lookup(
             "markdown", "markdown", source,
         ) {
-            Ok(tree) => extract(file_path, source, &tree),
+            Ok(tree) => extract(file_path, source, &tree).result,
             Err(error) => ExtractionArtifactV1::unread(error).result,
         }
     }
@@ -273,10 +53,9 @@ impl LanguageExtractor for MarkdownExtractor {
         tree: &Tree,
         _scope: ParsedExtractionScope<'_>,
     ) -> ParsedExtractionArtifactV1 {
-        let artifact = ExtractionArtifactV1::from_result(extract(file_path, source, tree));
         // A changed reference definition can affect every other block.
         ParsedExtractionArtifactV1::reset(
-            artifact,
+            extract(file_path, source, tree),
             ParsedExtractionResetReason::CompositeGrammar,
             source.len(),
         )
@@ -286,7 +65,7 @@ impl LanguageExtractor for MarkdownExtractor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Node;
+    use crate::types::{EdgeKind, Node, NodeKind, generate_node_id};
 
     fn extract(source: &str) -> ExtractionResult {
         MarkdownExtractor::extract_markdown("docs/plans/x.md", source)

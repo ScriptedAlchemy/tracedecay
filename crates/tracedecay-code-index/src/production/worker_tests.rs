@@ -142,7 +142,9 @@ fn cold_file_panic_identifies_the_source_and_does_not_publish() {
     let published = owner
         .build(request, None, &UninterruptibleCodeIndexControlV1)
         .expect("the owner can retry after a file panic");
-    published.validate().unwrap();
+    published
+        .validate(0, &UninterruptibleCodeIndexControlV1, |_| Ok(()))
+        .unwrap();
 }
 
 #[test]
@@ -760,6 +762,75 @@ fn attribution_preparation_checks_cancellation_and_can_retry() {
         .prepare_test_attribution(&UninterruptibleCodeIndexControlV1)
         .unwrap();
     assert!(generation.test_attribution_read().evidence.is_some());
+}
+
+#[test]
+fn published_validation_keeps_refusals_typed_and_restores_its_charge() {
+    struct CancelWhileCharged(std::sync::atomic::AtomicBool);
+    impl CodeIndexExecutionControlV1 for CancelWhileCharged {
+        fn is_cancelled(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+        fn is_deadline_exceeded(&self) -> bool {
+            false
+        }
+    }
+    let owner = CodeIndexProductionOwnerV1::new(worker_config()).unwrap();
+    let control = &UninterruptibleCodeIndexControlV1;
+    let parent = owner
+        .build(
+            worker_request_with_source("file.before", 1_100_000, b"pub fn keep() {}\n"),
+            None,
+            control,
+        )
+        .unwrap();
+    let next = owner
+        .build(
+            worker_request_with_source(
+                "file.after",
+                1_200_000,
+                b"pub fn keep() {}\npub fn added() {}\n",
+            ),
+            Some(&parent),
+            control,
+        )
+        .unwrap();
+    assert!(
+        next.projection.request().changes.reused_count > 0,
+        "an edited file that keeps a function lists reused pairs"
+    );
+
+    let mut charges = Vec::new();
+    next.validate(64, control, |bytes| {
+        charges.push(bytes);
+        Ok(())
+    })
+    .unwrap();
+    assert!(charges.len() == 2 && charges[0] > 64 && charges[1] == 64);
+
+    let cancelling = CancelWhileCharged(std::sync::atomic::AtomicBool::new(false));
+    let mut interrupted_charges = Vec::new();
+    let interrupted = next.validate(64, &cancelling, |bytes| {
+        interrupted_charges.push(bytes);
+        cancelling.0.store(bytes > 64, Ordering::Relaxed);
+        Ok(())
+    });
+    assert!(matches!(
+        interrupted,
+        Err(CodeIndexProductionErrorV1::Interrupted(
+            CodeIndexInterruptionV1::Cancelled
+        ))
+    ));
+    assert_eq!(interrupted_charges, charges);
+
+    assert!(matches!(
+        next.validate(64, control, |_| {
+            Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(
+                "test validation limit".to_owned(),
+            ))
+        }),
+        Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(_))
+    ));
 }
 
 #[test]

@@ -1,10 +1,11 @@
 namespace engine
 
+priv const MD_DIALECT: u32 = 49
+
 @derive(Copy)
 priv struct MdSink {
     context: u64
     inline_parse: u64
-    emit: u64
     lower: u64
 }
 
@@ -35,61 +36,104 @@ priv struct MdDocument {
     pending_refs: Vec<MdLink>
 }
 
-extern service MarkdownOutput {
-    @indirect priv fn parse(callback: u64, context: u64, site: [TSNode]) -> u64;
-    @indirect priv fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64;
-    @indirect priv fn send(callback: u64, context: u64, site: [TSNode], parent: u64, line: u32, column: u32,
-                           name: [u8], qualified: [u8], signature: [u8]) -> u32;
+priv service MarkdownOutput {
+    priv fn parse(callback: u64, context: u64, site: [TSNode]) -> u64;
+    priv fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64;
+}
+
+// The host frees the previous inline tree at each parse, so the scratch cursor
+// must move to the new root before anything reads it.
+priv layer MarkdownOutput.Inline(scratch: u64): MarkdownOutput needs { ItemHost } {
+    fn parse(callback: u64, context: u64, site: [TSNode]) -> u64 {
+        if site.len() != 1 { return 0 }
+        let result = [site[0]]
+        match ItemHost.parse(callback, context, site, mut result) {
+            1 => {
+                let root = result[0]
+                ItemHost.reset(scratch, move root)
+                scratch
+            },
+            2 => 1,
+            _ => 0,
+        }
+    }
+
+    fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64 {
+        ItemHost.lower(callback, context, label, mut out)
+    }
 }
 
 priv fn md_owner(doc: MdDocument) -> u64 {
     if doc.stack.is_empty() { 0 } else { doc.stack[doc.stack.len() - 1] }
 }
 
-priv fn md_emit_link(s: MdSink, link: MdLink, raw: str) -> bool needs { MarkdownOutput } {
+priv fn md_emit_link(e: ItemEvent, link: MdLink, raw: str) -> bool needs { ItemHost } {
     let path = md_target(raw)
-    path.is_empty() || MarkdownOutput.send(s.emit, s.context, [], link.owner, link.line, 0, path, "", "") == 1
+    if path.is_empty() { return true }
+    let file = ItemEndpoint { ordinal: ITEM_ABSENT, kind: IT_FILE_ROOT, line: 0, column: ITEM_ABSENT }
+    item_edge(e, IT_USES, link.owner.to_u32(), link.line, file, path) == 0
 }
 
-priv fn md_publish(s: MdSink, doc: MdDocument) -> bool needs { MarkdownOutput } {
+// Headings are the only nodes after the file, so a heading's one-based index
+// is also its ordinal.
+priv fn md_emit_heading(mut g: ItemGraph, e: ItemEvent, source: [u8], h: MdHeading, index: u64) -> bool
+needs { ItemHost, SyntaxWalkTree } {
+    let node = item_node(source, h.site, IT_MODULE)
+    if h.last < node.line { return false }
+    node.end = h.last
+    node.end_column = h.column
+    node.signed = true
+    let qualified = Vec.with_capacity<u8>(h.qualified.len())
+    item_append(mut qualified, h.qualified)
+    let .Some(ordinal) = item_add(mut g, e, node, h.title, qualified, h.signature, "", []) else { return false }
+    ordinal.to_u64() == index &&
+        item_edge(e, IT_CONTAINS, h.parent.to_u32(), node.line, item_known(ordinal), "") == 0
+}
+
+priv fn md_publish(mut g: ItemGraph, e: ItemEvent, source: [u8], doc: MdDocument) -> bool
+needs { ItemHost, SyntaxWalkTree } {
     for i in 0..doc.events.len() {
         match doc.events[i] {
             .Heading(index) => {
                 if index == 0 || index > doc.headings.len() { return false }
-                let h = doc.headings[index - 1]
-                if MarkdownOutput.send(s.emit, s.context, [h.site], h.parent, h.last, h.column,
-                                       h.title, h.qualified, h.signature) != 1 { return false }
+                if !md_emit_heading(mut g, e, source, doc.headings[index - 1], index) { return false }
             },
             .Direct(link) => {
-                if !md_emit_link(s, link, link.text) { return false }
+                if !md_emit_link(e, link, link.text) { return false }
             },
         }
     }
     for i in 0..doc.pending_refs.len() {
         let link = doc.pending_refs[i]
         if doc.definitions.lookup_str(link.text) is .Some(raw) {
-            if !md_emit_link(s, link, raw) { return false }
+            if !md_emit_link(e, link, raw) { return false }
         }
     }
     true
 }
 
 @export("td_markdown")
-pub fn markdown(cursor: u64, source: [u8], path: [u8], context: u64,
-                inline_parse: u64, emit: u64, lower: u64) -> u32 {
-    if cursor == 0 || context == 0 || inline_parse == 0 || emit == 0 || lower == 0 { return 0 }
+pub fn markdown(document: u64, scratch: u64, source: [u8], path: [u8], context: u64,
+                parse: u64, emit: u64, lower: u64) -> u32 {
+    if document == 0 || scratch == 0 || document == scratch || context == 0 ||
+       parse == 0 || emit == 0 || lower == 0 { return 0 }
     let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
-    let s = MdSink { context, inline_parse, emit, lower }
+    let s = MdSink { context, inline_parse: parse, lower }
     let doc = MdDocument { headings: Vec.new<MdHeading>(), stack: Vec.new<u64>(),
                            events: Vec.new<MdEvent>(), definitions: Map.new<str, str>(),
                            pending_refs: Vec.new<MdLink>() }
     provide { std.Unsafe } {
-        provide { SyntaxWalkTree, MarkdownOutput } {
-            let root = SyntaxWalkTree.current_node(cursor)
+        provide { SyntaxWalkTree, ItemHost } {
+            let root = SyntaxWalkTree.current_node(document)
             if root.id == 0 || root.tree == 0 || cpp_end(root) > source.len() { return 0 }
-            if !md_walk(s, cursor, source, file, mut doc) || !md_spans(source, mut doc) ||
-                !md_publish(s, doc) { return 0 }
-            1
+            provide { MarkdownOutput.Inline(scratch) } {
+                if !md_walk(s, document, source, file, mut doc) { return 0 }
+            }
+            if !md_spans(source, mut doc) { return 0 }
+            let g = item_graph(file, MD_DIALECT, root.tree)
+            let e = ItemEvent { callback: emit, context, kind: IT_MODULE, flags: 0, detail: 0,
+                                count: 1, site: root, span: root }
+            if md_publish(mut g, e, source, doc) { 1 } else { 0 }
         }
     }
 }

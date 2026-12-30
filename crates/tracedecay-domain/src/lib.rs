@@ -1,12 +1,14 @@
 //! Pure, versioned domain contracts.
 //!
-//! This crate contains values and validation only. It performs no I/O,
+//! This crate contains values, validation and the process telemetry shared by
+//! every native crate. Apart from telemetry's stderr log it performs no I/O,
 //! persistence, query execution, policy evaluation, host integration, or async work.
 
 pub mod canonical_text;
 pub mod code_intelligence;
 pub mod configuration;
 pub mod research;
+pub mod telemetry;
 pub mod test_fixtures;
 pub mod text;
 
@@ -28,15 +30,10 @@ pub use code_intelligence::{
     ProjectionReplayReasonV1, ProviderEvaluationStateV1, RelationEdgeKindV1,
     RepositoryDirtyStateV1, SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest,
     SymbolOccurrenceId, TestAttributionEvidenceClassV1, UnmodeledImportShapeV1, UnresolvedRef,
-    ValidatedCodeFileV1, Visibility, bounded_call_name, classify_technical_token,
-    code_reused_partition_arc_share_digest, code_reused_partition_digest,
-    code_source_parent_delta_digest, generate_node_id, generate_node_id_at, is_cli_flag_token,
-    is_commit_hash, is_commit_identifier_token, is_compiler_error_code_token,
-    is_configuration_key_token, is_identifier_token, is_path_shape, is_path_token,
-    is_qualified_name_token, is_runtime_error_code_token, is_technical_token_char,
-    is_tool_name_token, projection_batch_publication_digest,
-    projection_publication_digest_for_receipts, split_subtokens, technical_tokens,
-    validate_code_logical_path,
+    ValidatedCodeFileV1, Visibility, bounded_call_name, code_reused_partition_arc_share_digest,
+    code_reused_partition_digest, code_source_parent_delta_digest, generate_node_id,
+    generate_node_id_at, projection_batch_publication_digest,
+    projection_publication_digest_for_receipts, technical_tokens, validate_code_logical_path,
 };
 pub use configuration::{
     CodeIndexWorkerLimitingReasonV1, CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1,
@@ -45,4 +42,4 @@ pub use research::{
     CommitId, ComponentVersion, DomainError, ManifestDigest, ProjectId, RefId, RepositoryId,
     TreeId, UtcMicros, WorktreeId, canonical_json_bytes, canonical_sha256,
 };
-pub use text::blank_json_comments;
+pub use text::{NativeScanErrorV1, blank_json_comments};

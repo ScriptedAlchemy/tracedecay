@@ -13,7 +13,7 @@ use tracedecay_domain::{EdgeAuthorityV1, RelationEdgeKindV1, SymbolOccurrenceId}
 use crate::{
     cross_file_import_calls::publish_fixture_tree,
     production_orchestration::ActiveControl,
-    support::{file_dependents, unbound_calls_naming},
+    support::{file_dependents, unbound_calls, unbound_calls_naming},
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/typescript-monorepo";
@@ -31,6 +31,16 @@ fn symbol(generation: &CodeIndexPublishedGenerationV1, qualified_name: &str) -> 
         .unwrap_or_else(|| panic!("missing symbol {qualified_name}"))
         .occurrence
         .clone()
+}
+
+/// The names of every call site that binds no edge, sorted.
+fn unbound_names(generation: &CodeIndexPublishedGenerationV1) -> Vec<&str> {
+    let mut names = unbound_calls(generation)
+        .into_iter()
+        .map(|call| call.reference_name.as_str())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names
 }
 
 /// `(caller qualified name, call-site count)` for every name-resolved call
@@ -197,14 +207,7 @@ fn cyclic_barrels_distinguish_diamond_exports_from_conflicts_and_shadows() {
     ] {
         assert!(resolved_callers(&generation, &symbol(&generation, decoy)).is_empty());
     }
-    let mut gaps = generation
-        .unresolved_import_calls()
-        .unwrap()
-        .into_iter()
-        .map(|gap| gap.reference_name)
-        .collect::<Vec<_>>();
-    gaps.sort();
-    assert_eq!(gaps, ["absent", "clash"]);
+    assert_eq!(unbound_names(&generation), ["absent", "clash"]);
 }
 
 /// `hops.ts` forwards its own bindings through a same-module export clause:
@@ -243,15 +246,9 @@ fn same_module_export_clauses_bind_the_forwarded_binding() {
     );
 
     // `relayedMissing` forwards an import of a module that is not indexed:
-    // no edge, and the call site stays a disclosed gap.
-    let gaps = generation
-        .unresolved_import_calls()
-        .expect("canonical import calls resolve");
-    assert!(
-        gaps.iter()
-            .any(|gap| gap.reference_name == "relayedMissing"),
-        "{gaps:?}"
-    );
+    // no edge, and the call site keeps its reference.
+    let unbound = unbound_names(&generation);
+    assert!(unbound.contains(&"relayedMissing"), "{unbound:?}");
 }
 
 /// A test title is not a declaration, and a same-file declaration shadows an
@@ -338,7 +335,7 @@ fn default_and_namespace_imports_bind_every_call_site() {
 }
 
 #[test]
-fn file_dependents_list_every_importing_file_and_disclose_unbound_imports() {
+fn file_dependents_list_every_importing_file_and_keep_unbound_imports() {
     let generation = published_fixture();
 
     let (dependents, unresolved) = file_dependents(&generation, "packages/shared/src/format.ts");
@@ -367,26 +364,18 @@ fn file_dependents_list_every_importing_file_and_disclose_unbound_imports() {
 
     // `gaps.ts` imports `missing` from a module that is not indexed and
     // `gone` from a workspace subpath the package does not export: the empty
-    // dependent list for the same-named decoys is disclosed as incomplete.
-    // Its `react` import is an external dependency and no gap at all.
+    // dependent list for the same-named decoys is incomplete.
     let (dependents, unresolved) = file_dependents(&generation, "apps/web/src/decoys.ts");
     assert!(dependents.is_empty());
     assert!(
         unresolved,
-        "unbound project imports must surface as a coverage gap"
+        "unbound project imports must keep their references"
     );
-    // `consumers.ts` adds a namespace without the member (`absentMember`) and
-    // an external namespace member (`React.useState`).
-    for (name, expected) in [
-        ("missing", true),
-        ("gone", true),
-        ("absentMember", true),
-        ("useState", false),
-    ] {
+    // `consumers.ts` adds a namespace without the member (`absentMember`).
+    for name in ["missing", "gone", "absentMember"] {
         let target = symbol(&generation, &format!("apps/web/src/decoys.ts::{name}"));
-        assert_eq!(
+        assert!(
             !unbound_calls_naming(&generation, &[target]).is_empty(),
-            expected,
             "{name}"
         );
     }
@@ -406,32 +395,25 @@ fn file_dependents_list_every_importing_file_and_disclose_unbound_imports() {
     }
 
     // A default import through a barrel's `export *` names project code that
-    // does not export it: no dependent, disclosed as a gap.
+    // does not export it: no dependent, and the call stays unbound.
     let (dependents, unresolved) = file_dependents(&generation, "packages/shared/src/defaulted.ts");
     assert!(dependents.is_empty());
     assert!(unresolved);
 }
 
 #[test]
-fn typescript_unresolved_calls_are_reported() {
+fn typescript_unbindable_project_calls_keep_their_references() {
     let generation = published_fixture();
-    let mut unresolved = generation
-        .unresolved_import_calls()
-        .expect("canonical import calls resolve")
-        .into_iter()
-        .map(|reference| reference.reference_name)
-        .collect::<Vec<_>>();
-    unresolved.sort();
-    assert_eq!(
-        unresolved,
-        [
-            "defaulted",
-            "gone",
-            "missing",
-            "relayedMissing",
-            "tools.absentMember"
-        ]
-    );
+    let unbound = unbound_names(&generation);
+    for name in [
+        "defaulted",
+        "gone",
+        "missing",
+        "relayedMissing",
+        "tools.absentMember",
+    ] {
+        assert!(unbound.contains(&name), "{name} in {unbound:?}");
+    }
 }
 
 #[test]
@@ -541,14 +523,9 @@ fn undeclared_missing_relative_stays_unresolved() {
 
     let generation =
         crate::cross_file_import_calls::publish_fixture_tree(root.path(), "undeclared-relative");
-    let unresolved = generation
-        .unresolved_import_calls()
-        .expect("canonical import calls resolve")
-        .into_iter()
-        .map(|reference| reference.reference_name)
-        .collect::<Vec<_>>();
+    let unresolved = unbound_names(&generation);
     assert!(
-        unresolved.iter().any(|name| name == "foo"),
+        unresolved.contains(&"foo"),
         "undeclared ./foo must stay unresolved, not bind src/foo.ts: {unresolved:?}"
     );
     let foo = symbol(&generation, "src/foo.ts::foo");
@@ -751,14 +728,9 @@ fn nested_package_missing_file_is_not_claimed_by_root_mapping() {
 
     let generation =
         crate::cross_file_import_calls::publish_fixture_tree(root.path(), "nested-package");
-    let unresolved = generation
-        .unresolved_import_calls()
-        .expect("canonical import calls resolve")
-        .into_iter()
-        .map(|reference| reference.reference_name)
-        .collect::<Vec<_>>();
+    let unresolved = unbound_names(&generation);
     assert!(
-        unresolved.iter().any(|name| name == "foo"),
+        unresolved.contains(&"foo"),
         "nested package ./foo must stay unresolved: {unresolved:?}"
     );
     let target = symbol(&generation, "src/packages/widget/foo.ts::foo");

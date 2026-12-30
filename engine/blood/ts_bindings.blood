@@ -97,7 +97,7 @@ priv fn ts_declare(mut scope: TsScope, move symbol: TsSymbol) {
 }
 
 priv fn ts_read_scope(mut scope: TsScope, mut ranks: Map<str, u64>, paths: [u64],
-                      row: BindingFact, words: [u8], mut at: u64) -> bool {
+                      mut query: u64, row: BindingFact, words: [u8], mut at: u64) -> bool {
     let .Some(a) = file_word(words, mut at, row.a) else { return false }
     let .Some(b) = file_word(words, mut at, row.b) else { return false }
     let .Some(c) = file_word(words, mut at, row.c) else { return false }
@@ -111,18 +111,23 @@ priv fn ts_read_scope(mut scope: TsScope, mut ranks: Map<str, u64>, paths: [u64]
                                              asynchronous: row.z != 0 })
         },
         2 => {
-            if row.x >= paths.len() || row.y > 31 || row.z > 2 { return false }
+            if query >= paths.len() || row.x > 63 || row.y > 2 { return false }
             scope.imports.push(TsImport {
-                local: if row.y & 1 != 0 { .Some(move a) } else { .None },
-                imported: if row.y & 2 != 0 { .Some(move b) } else { .None },
-                target: paths[row.x], forwarded: row.y & 4 != 0, glob: row.y & 8 != 0, space: row.z,
+                local: if row.x & 1 != 0 { .Some(move a) } else { .None },
+                imported: if row.x & 2 != 0 { .Some(move b) } else { .None },
+                target: paths[query], forwarded: row.x & 4 != 0, glob: row.x & 8 != 0, space: row.y,
             })
+            query += 1
         },
         3 | 4 | 5 | 6 => {
-            if row.x > row.y || (row.tag == 6 && row.z >= paths.len()) { return false }
+            if row.x > row.y || (row.tag == 6 && query >= paths.len()) { return false }
             let site = ReferenceSite { caller: occurrence_rank(mut ranks, a), kind: REFERENCE_CALL,
                                        start: row.x, end: row.y }
-            let target = if row.tag == 6 { paths[row.z] } else { TS_UNRESOLVED }
+            let target = TS_UNRESOLVED
+            if row.tag == 6 {
+                target = paths[query]
+                query += 1
+            }
             let receiver = TsReceiver { kind: row.tag, name: move b, target }
             let duplicate = scope.receivers.contains(site)
             scope.receivers.insert(site, if duplicate { .None } else { .Some(move receiver) })
@@ -151,7 +156,7 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers
         if row.tag == 0 {
             count += 1
         } else if count == 0 || row.tag > 9 { return 0 }
-        if (row.tag == 2 && row.y & 16 != 0) || row.tag == 9 { slots += 1 }
+        if (row.tag == 2 && row.x & 32 != 0) || row.tag == 9 { slots += 1 }
         // Include growable vector slots, occurrence and name buckets,
         // and traversal scratch live alongside the declaration table.
         if row.tag == 1 { bytes = add_charge(bytes, 4 * std.mem.size_of<TsSymbol>() + 128) }
@@ -182,6 +187,7 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers
     let world = Vec.filled(count, ts_scope())
     let ranks = Map.new<str, u64>()
     let next = 0u64
+    let query = 0u64
     let at = 0u64
     for i in 0..facts.len() {
         if i % 64 == 0 && !admit(0) { return 0 }
@@ -190,9 +196,9 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers
         if row.tag == 9 {
             if row.d < at || row.d > words.len() || row.b != row.d { return 0 }
             at = row.d
-        } else if !ts_read_scope(mut world[next - 1], mut ranks, paths, row, words, mut at) { return 0 }
+        } else if !ts_read_scope(mut world[next - 1], mut ranks, paths, mut query, row, words, mut at) { return 0 }
     }
-    if at != words.len() { return 0 }
+    if at != words.len() || query != paths.len() { return 0 }
     let ordinal = 0u64
     let slot = 0u64
     next = 0
@@ -202,7 +208,7 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers
         let row = facts[i]
         if row.tag == 0 { next += 1; ordinal = 0 }
         let file = next - 1
-        if row.tag == 2 && row.y & 16 != 0 {
+        if row.tag == 2 && row.x & 32 != 0 {
             let binding = world[file].imports[ordinal]
             let target = if binding.target >= TS_UNRESOLVED { binding.target } else { originals[binding.target] }
             let result = ts_resolve_import(world, binding, .None, TS_EXPORT_USES, admit)
@@ -227,18 +233,28 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers
     1
 }
 
+// Module tables are freed before the binding scopes are built.
+priv fn ts_batch(text: [u8], files: [TsUnit], values: [TsValue], words: [u8], facts: [BindingFact],
+                 mut answers: [BindingAnswer], admit: u64 -> bool) -> u32 {
+    let queries = 0u64
+    for i in 0..facts.len() {
+        if i % 64 == 0 && !admit(0) { return 0 }
+        if ts_names_module(facts[i]) { queries += 1 }
+    }
+    if queries > 0 && !admit(binding_bytes(queries, 8)) { return 0 }
+    let paths = Vec.filled(queries, TS_UNRESOLVED)
+    if queries > 0 && ts_module_batch(text, files, values, words, facts, mut paths, admit) != 1 { return 0 }
+    ts_bind(mut paths, words, facts, mut answers, admit)
+}
+
 @export("td_ts_bindings")
-pub fn td_ts_bindings(text: [u8], files: [TsUnit], values: [TsValue], queries: [TsQuery],
+pub fn td_ts_bindings(text: [u8], files: [TsUnit], values: [TsValue],
                        words: [u8], facts: [BindingFact], mut answers: [BindingAnswer], context: u64, check: u64) -> u32 {
     if context == 0 || check == 0 { return 0 }
     provide { std.Unsafe } {
         provide { Materializer } {
-            if queries.len() > 0 && Materializer.charge(check, context, binding_bytes(queries.len(), 8)) != 1 { return 0 }
-            let paths = Vec.filled(queries.len(), TS_UNRESOLVED)
-            if queries.len() > 0 && ts_module_batch(text, files, values, queries, mut paths,
-                               { bytes => Materializer.charge(check, context, bytes) == 1 }) != 1 { return 0 }
-            ts_bind(mut paths, words, facts, mut answers,
-                    { bytes => Materializer.charge(check, context, bytes) == 1 })
+            ts_batch(text, files, values, words, facts, mut answers,
+                     { bytes => Materializer.charge(check, context, bytes) == 1 })
         }
     }
 }

@@ -31,36 +31,43 @@ priv fn account_run_correct(state: u64) -> bool {
     let refused = state / 2 % 2 == 1
     // Zero never cancels. Otherwise this is the first check that fails.
     let cancel = state / 4 % 5
-    let reached = Vec.new<AccountReached>()
-    let spellings = Vec.new<u8>()
+    let reached = Vec.new<u64>()
+    let kinds = Vec.new<u64>()
+    let anchors = Vec.new<Anchor>()
+    let letters = 0u64
     let expected = Vec.new<AccountSymbol>()
     let code = state / 20
     while code > 0 {
         let kind = (code - 1) % 5
         code = (code - 1) / 5
         let id = reached.len()
-        let start = spellings.len()
-        spellings.push(if kind == 2 { 57u8 } else { 102u8 })
-        let name_end = spellings.len()
-        for b in std.bytes.of_str(if kind == 4 { "property" } else { "function" }) { spellings.push(b) }
-        reached.push(AccountReached { id: id, file: if kind == 0 { 0 } else { 7 },
-            name_end: name_end, kind_end: spellings.len(), test_callback: kind == 1 })
-        if kind >= 3 { expected.push(AccountSymbol { id: id, file: 7, callable: kind == 3,
-            start: start, end: name_end }) }
+        reached.push(id)
+        kinds.push(kind)
+        anchors.push(Anchor { file_slot: if kind == 0 { 0 } else { 7 }, start: 0, end: 0, site_slot: 0, after_last: 0 })
+        // Each spelling is one letter longer than its ordinal.
+        if kind >= 3 {
+            expected.push(AccountSymbol { id: id, file: 7, callable: kind == 3,
+                start: letters, end: letters + id + 1 })
+            letters += id + 1
+        }
     }
     let checks = 0u64
     let runs = 0u64
     let matched = true
-    // Spelling classification has its own tests. Here it only has to receive
-    // each row's own slices.
-    let status = run_account(truncated, reached, spellings,
+    // Spelling classification has its own tests. Here an unindexed symbol must
+    // never be described, and an ignored one must leave no spelling.
+    let status = run_account(truncated, reached, anchors,
         { => checks += 1; if cancel != 0 && checks >= cancel { 0 } else { 1 } },
-        { name, kind =>
-            if name.len() != 1 || name[0] == 57 { 0 } else if kind.len() == 8 && kind[0] == 102 { 2 } else { 1 }
+        { id, mut spellings =>
+            let kind = kinds[id]
+            if kind == 0 { return 3 }
+            if kind < 3 { return 0 }
+            for _ in 0..(id + 1) { spellings.push(102u8) }
+            if kind == 3 { 2 } else { 1 }
         },
-        { followed =>
+        { followed, spellings =>
             runs += 1
-            matched = followed.len() == expected.len()
+            matched = followed.len() == expected.len() && spellings.len() == letters
             if matched {
                 for i in 0..followed.len() {
                     if followed[i].id != expected[i].id || followed[i].file != expected[i].file ||
@@ -82,13 +89,12 @@ test "a truncated or cancelled walk never starts accounting and a refusal never 
     assert space.is_exhausted() && space.states_len() == 3120
 }
 
-test "malformed spelling offsets refuse the whole run" {
-    let rows = [AccountReached { id: 0, file: 1, name_end: 2, kind_end: 1, test_callback: false }; 1]
+test "a failed description or an unknown symbol refuses the whole run" {
+    let anchors = [Anchor { file_slot: 1, start: 0, end: 0, site_slot: 0, after_last: 0 }; 1]
     let ran = false
-    for kind_end in [1u64, 3u64] {
-        rows[0].kind_end = kind_end
-        assert run_account(false, rows, [97u8, 98u8], { => 1 }, { _name, _kind => 2 },
-            { _followed => ran = true; true }) == ACCOUNT_FAILED
-    }
+    assert run_account(false, [0u64], anchors, { => 1 }, { _id, mut _spellings => 3 },
+        { _followed, _spellings => ran = true; true }) == ACCOUNT_FAILED
+    assert run_account(false, [1u64], anchors, { => 1 }, { _id, mut _spellings => 1 },
+        { _followed, _spellings => ran = true; true }) == ACCOUNT_FAILED
     assert !ran
 }

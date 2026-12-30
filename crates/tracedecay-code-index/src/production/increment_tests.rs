@@ -100,7 +100,7 @@ struct Answers {
     chunks: Vec<(String, String)>,
     symbols: Vec<String>,
     edges: Vec<CanonicalRelationEdgeV1>,
-    unresolved_calls: Vec<crate::chunks::CodeIndexUnresolvedReferenceV1>,
+    unresolved: Vec<crate::chunks::CodeIndexUnresolvedReferenceV1>,
     imports: Vec<crate::chunks::CodeIndexImportEvidenceV1>,
     statistics: CodeIndexGenerationStatisticsV1,
     coverage: CoverageSummaryV1,
@@ -126,11 +126,32 @@ fn answers(generation: &CodeIndexPublishedGenerationV1) -> Answers {
             .map(|symbol| symbol.occurrence.as_str().to_owned())
             .collect(),
         edges: generation.edges().to_vec(),
-        unresolved_calls: generation.unresolved_calls().to_vec(),
+        unresolved: generation
+            .unresolved_references()
+            .map(|(_, reference)| reference.clone())
+            .collect(),
         imports: generation.imports().to_vec(),
         statistics: generation.generation_statistics().expect("statistics"),
         coverage: *generation.coverage(),
     }
+}
+
+/// Whether `caller` keeps a call to `name` with no edge at its exact site.
+fn leaves_unbound(
+    generation: &CodeIndexPublishedGenerationV1,
+    caller: &SymbolOccurrenceId,
+    name: &str,
+) -> bool {
+    generation.unresolved_references().any(|(_, call)| {
+        call.kind == RelationEdgeKindV1::Calls
+            && call.from_occurrence == *caller
+            && call.reference_name == name
+            && !generation.edges().iter().any(|edge| {
+                edge.kind == call.kind
+                    && edge.from_occurrence == call.from_occurrence
+                    && edge.evidence_span == call.evidence_span
+            })
+    })
 }
 
 fn assert_increment_matches_cold(
@@ -388,11 +409,7 @@ export function reassigned() { captured.execute(); }
             assert!(calls.is_empty(), "a written captured binding must abstain");
         }
         assert_eq!(
-            generation
-                .unresolved_import_calls()
-                .expect("generation unresolved receiver evidence")
-                .iter()
-                .any(|gap| gap.from_occurrence == *caller && gap.reference_name == reference),
+            leaves_unbound(&generation, caller, reference),
             expected.is_none(),
             "{caller_name}"
         );
@@ -461,24 +478,10 @@ fn typescript_factory_return_edits_rebind_unchanged_receivers() {
                     .qualified_name,
                 target
             );
-            assert!(
-                !generation
-                    .unresolved_import_calls()
-                    .unwrap()
-                    .iter()
-                    .any(|gap| gap.from_occurrence == *caller
-                        && gap.reference_name == "alias.execute")
-            );
+            assert!(!leaves_unbound(generation, caller, "alias.execute"));
         } else {
             assert!(edges.is_empty());
-            assert!(
-                generation
-                    .unresolved_import_calls()
-                    .unwrap()
-                    .iter()
-                    .any(|gap| gap.from_occurrence == *caller
-                        && gap.reference_name == "alias.execute")
-            );
+            assert!(leaves_unbound(generation, caller, "alias.execute"));
         }
     }
 
@@ -528,7 +531,7 @@ fn typescript_factory_return_edits_rebind_unchanged_receivers() {
     assert_receiver(&third, None);
 }
 #[test]
-fn local_shadowing_preserves_gaps_and_the_generic_ambiguity_census() {
+fn local_shadowing_keeps_ambiguous_references_and_the_generic_census() {
     let clear =
         "import { scale } from './lib';\nexport function clear(): number { return scale(1); }\n";
     let shadowed = "import { scale } from './lib';\ndescribe('scope', () => {\n  function scale(x: number) { return x; }\n  function scale(x: number) { return x + 1; }\n  it('shadowed', () => { scale(1); });\n});\nexport function clear(): number { return scale(1); }\n";
@@ -550,16 +553,19 @@ fn local_shadowing_preserves_gaps_and_the_generic_ambiguity_census() {
         ]
     };
 
-    for (from, to, expected_gaps) in [(clear, shadowed, 1), (shadowed, clear, 0)] {
+    for (from, to, expected_ambiguous) in [(clear, shadowed, 1), (shadowed, clear, 0)] {
         let generation = assert_increment_matches_cold(&tree(from), &tree(to));
         assert_eq!(generation.statistics.ambiguous_name_drops, 0);
         assert_eq!(
             generation
-                .unresolved_calls
-                .iter()
-                .filter(|call| call.ambiguous_local && call.reference_name == "scale")
+                .unresolved_references()
+                .filter(|(_, call)| {
+                    call.kind == RelationEdgeKindV1::Calls
+                        && call.ambiguous_local
+                        && call.reference_name == "scale"
+                })
                 .count(),
-            expected_gaps
+            expected_ambiguous
         );
         assert_eq!(
             generation

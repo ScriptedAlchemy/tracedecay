@@ -3,14 +3,12 @@
 
 mod transfer;
 
-use std::time::{Duration, Instant};
-
 use napi::Result;
 use napi::bindgen_prelude::Uint32Array;
 use napi_derive::napi;
 use tracedecay_code_index::ImportNamespaceV1;
 use tracedecay_code_index::chunks::{CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1};
-use tracedecay_code_index::extract::{SyntaxRead, syntax_rows};
+use tracedecay_code_index::extract::{SyntaxFailure, read_syntax};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_domain::{
@@ -123,10 +121,6 @@ pub struct Facts {
     pub unresolved: Vec<Reference>,
 }
 
-// One file at a time. The largest admitted source stays well inside both.
-const MAX_SYNTAX_NODES: usize = 400_000;
-const MAX_SYNTAX_TIME: Duration = Duration::from_secs(5);
-
 /// The parsed tree of one indexed file. `nodes` holds five numbers per node in
 /// preorder: `kind * 2 + named`, field, start byte, end byte and the row after
 /// the subtree. Kinds and fields index `names`. A state other than `rows`
@@ -140,34 +134,34 @@ pub struct Syntax {
 }
 
 pub(crate) fn syntax(prepared: Option<&PreparedFile>, control: &Control) -> Result<Syntax> {
-    let unread = |state: &str| Syntax {
-        state: state.to_owned(),
-        digest: None,
-        names: Vec::new(),
-        nodes: Uint32Array::new(Vec::new()),
+    let indexed =
+        prepared.and_then(|row| Some((row, row.captured.as_ref()?, row.file.language.as_ref()?)));
+    let file = match indexed {
+        Some((_, captured, language)) => Some((
+            language.as_str(),
+            std::str::from_utf8(&captured.source_bytes).map_err(native_error)?,
+        )),
+        None => None,
     };
-    let Some((row, captured, language)) =
-        prepared.and_then(|row| Some((row, row.captured.as_ref()?, row.file.language.as_ref()?)))
-    else {
-        return Ok(unread("not-indexed"));
+    let admitted = || control.checkpoint().is_ok();
+    let read = read_syntax(file, &admitted).map_err(|failure| match failure {
+        SyntaxFailure::Interrupted => control
+            .checkpoint()
+            .err()
+            .unwrap_or_else(|| native_error("syntax read stopped without a refusal")),
+        SyntaxFailure::Parse(error) => native_error(error),
+        SyntaxFailure::Failed(reason) => native_error(reason),
+    })?;
+    let digest = match (&read.rows, indexed) {
+        (Some(_), Some((row, ..))) => Some(row.file.content_digest.to_string()),
+        _ => None,
     };
-    let source = std::str::from_utf8(&captured.source_bytes).map_err(native_error)?;
-    let started = Instant::now();
-    let proceed = || control.checkpoint().is_ok() && started.elapsed() < MAX_SYNTAX_TIME;
-    let Some(read) = syntax_rows(source, language, MAX_SYNTAX_NODES, &proceed) else {
-        return Ok(unread("unsupported"));
-    };
-    let read = read.map_err(native_error)?;
-    control.checkpoint()?;
-    Ok(match read {
-        SyntaxRead::Rows(rows) => Syntax {
-            state: "rows".to_owned(),
-            digest: Some(row.file.content_digest.to_string()),
-            names: rows.names,
-            nodes: Uint32Array::new(rows.nodes),
-        },
-        SyntaxRead::TooLarge => unread("too-large"),
-        SyntaxRead::Stopped => unread("timed-out"),
+    let rows = read.rows.unwrap_or_default();
+    Ok(Syntax {
+        state: read.state,
+        digest,
+        names: rows.names,
+        nodes: Uint32Array::new(rows.nodes),
     })
 }
 

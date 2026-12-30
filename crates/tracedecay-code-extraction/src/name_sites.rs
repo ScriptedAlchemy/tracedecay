@@ -85,7 +85,7 @@ fn parse<'s>(
     {
         return None;
     }
-    let parsed = parser.prepare_parse_source(source);
+    let parsed = parser.prepare_parse_source(source).ok()?;
     let tree = match parser.language_name() {
         "TypeScript" => {
             TypeScriptExtractor::parse_source(&parsed, path.rsplit('.').next().unwrap_or("ts"))

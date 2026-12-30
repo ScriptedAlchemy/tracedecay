@@ -142,6 +142,7 @@ priv struct ItemEndpoint {
 extern service ItemHost {
     @indirect priv fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32;
     @indirect priv fn properties(callback: u64, codepoint: u32) -> u32;
+    @indirect priv fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64;
     @indirect priv fn record(callback: u64, context: u64, record: u32, kind: u32, row: [u32], sites: [TSNode],
                              name: [u8], qualified: [u8], signature: [u8], doc: [u8]) -> u32;
     priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";

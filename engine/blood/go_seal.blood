@@ -11,30 +11,24 @@ priv struct GoOwner {
     fields: Vec<u64>
 }
 
-priv struct GoEmbed { owner: u64, text: str, builtin: bool }
+priv struct GoEmbed { owner: u64, builtin: bool }
 priv struct GoInterface {
     row: u64
-    qualified: str
     methods: Vec<u64>
     embeds: Vec<GoEmbed>
     generic: bool
 }
 
-priv struct GoExpansion { methods: Vec<u64>, reason: Option<str> }
-priv struct GoEffective {
-    methods: Set<u64>
-    loose: Set<u64>
-    open: bool
-    reason: Option<str>
-}
+// An undecided interface is generic, empty or embeds a type outside the
+// project. It has no methods to match, so it never gains an implementor.
+priv struct GoExpansion { methods: Vec<u64>, undecided: bool }
 
 priv struct GoAlias { project: bool, path: str }
-@derive(Copy)
-priv struct GoMethod { selector: u64, suppliable: bool }
 priv struct GoWorld {
     owners: Vec<GoOwner>
     interfaces: Vec<GoInterface>
-    methods: Vec<GoMethod>
+    // The selector of each interned method signature.
+    selectors: Vec<u64>
     error_method: u64
 }
 
@@ -42,7 +36,7 @@ priv struct GoWorld {
 priv struct GoSink { context: u64, callback: u64 }
 
 extern service GoSeal {
-    @indirect priv fn emit(callback: u64, context: u64, interface_row: u64, named_row: u64, reason: [u8]) -> u32;
+    @indirect priv fn emit(callback: u64, context: u64, interface_row: u64, named_row: u64) -> u32;
 }
 
 @repr(C) @derive(Copy)
@@ -54,7 +48,6 @@ pub struct GoFact {
     declaration: u64
     occurrence: u64
     simple: u64
-    qualified: u64
     name: u64
     receiver: u64
     kind: u64
@@ -105,7 +98,7 @@ priv fn go_read_types(text: [u8], mut at: u64, parts: [GoPart]) -> Option<Vec<Ve
     .Some(move types)
 }
 
-priv struct GoDeclaration { occurrence: str, simple: str, qualified: str, owner: u64 }
+priv struct GoDeclaration { occurrence: str, simple: str, owner: u64 }
 
 priv struct GoNames {
     declarations: Vec<GoDeclaration>
@@ -121,10 +114,9 @@ priv fn go_read_fact(mut world: GoWorld, mut names: GoNames, scope: str, aliases
     if id == names.declarations.len() {
         let .Some(occurrence) = file_word(text, mut at, fact.occurrence) else { return false }
         let .Some(simple) = file_word(text, mut at, fact.simple) else { return false }
-        let .Some(qualified) = file_word(text, mut at, fact.qualified) else { return false }
         names.declarations.push(GoDeclaration { occurrence: move occurrence, simple: move simple,
-                                                qualified: move qualified, owner: std.u64.MAX })
-    } else if id > names.declarations.len() || fact.occurrence != at || fact.simple != at || fact.qualified != at {
+                                                owner: std.u64.MAX })
+    } else if id > names.declarations.len() || fact.occurrence != at || fact.simple != at {
         return false
     }
     let .Some(name) = file_word(text, mut at, fact.name) else { return false }
@@ -156,12 +148,11 @@ priv fn go_read_fact(mut world: GoWorld, mut names: GoNames, scope: str, aliases
             interface = world.interfaces.len()
             names.interfaces.insert(names.declarations[id].occurrence.clone(), interface)
             world.owners[owner].interfaces.push(interface)
-            world.interfaces.push(GoInterface { row, qualified: names.declarations[id].qualified.clone(), methods: Vec.new(),
-                                                embeds: Vec.new(), generic: false })
+            world.interfaces.push(GoInterface { row, methods: Vec.new(), embeds: Vec.new(), generic: false })
         }
     }
     if fact.kind == 2 || fact.kind == 4 {
-        let id = go_method(mut names.keys, mut world.methods, scope, aliases, name,
+        let id = go_method(mut names.keys, mut world.selectors, scope, aliases, name,
                            fact.exported == 1, types, fact.params)
         if fact.kind == 2 { world.owners[owner].own.insert(id, fact.generic == 1) }
         else { world.interfaces[interface].methods.push(id) }
@@ -171,14 +162,14 @@ priv fn go_read_fact(mut world: GoWorld, mut names: GoNames, scope: str, aliases
         // Only the predeclared error interface promotes a method.
         if fact.kind == 3 && tokens.len() == 1 && tokens[0] is .Text(word) {
             if word == "error" {
-                world.owners[owner].promotes.push(GoEmbed { owner: std.u64.MAX, text: "", builtin: true })
+                world.owners[owner].promotes.push(GoEmbed { owner: std.u64.MAX, builtin: true })
             }
             return true
         }
         let id = if go_embedded_key(scope, aliases, tokens) is .Some(key) {
             go_owner_id(mut world.owners, mut names.owners, move key)
         } else { std.u64.MAX }
-        let embed = GoEmbed { owner: id, text: go_render(tokens), builtin: false }
+        let embed = GoEmbed { owner: id, builtin: false }
         if fact.kind == 3 { world.owners[owner].promotes.push(move embed) }
         else { world.interfaces[interface].embeds.push(move embed) }
     } else if fact.kind == 6 {
@@ -190,13 +181,13 @@ priv fn go_read_fact(mut world: GoWorld, mut names: GoNames, scope: str, aliases
 priv fn go_world(text: [u8], files: [GoUnit], imports: [GoImport], rows: [GoFact],
                  tokens: [GoPart]) -> Option<GoWorld> {
     let names = GoNames { declarations: Vec.new(), keys: go_keys(), owners: Map.new(), interfaces: Map.new() }
-    let methods = Vec.new<GoMethod>()
+    let selectors = Vec.new<u64>()
     let results = Vec.new<Vec<GoToken>>()
     let result = Vec.new<GoToken>()
     result.push(.Text("string"))
     results.push(move result)
-    let error_method = go_method(mut names.keys, mut methods, "", Map.new<str, GoAlias>(), "Error", true, results, 0)
-    let world = GoWorld { owners: Vec.new(), interfaces: Vec.new(), methods: move methods, error_method }
+    let error_method = go_method(mut names.keys, mut selectors, "", Map.new<str, GoAlias>(), "Error", true, results, 0)
+    let world = GoWorld { owners: Vec.new(), interfaces: Vec.new(), selectors: move selectors, error_method }
     let at = 0u64
     let binding = 0u64
     let row = 0u64

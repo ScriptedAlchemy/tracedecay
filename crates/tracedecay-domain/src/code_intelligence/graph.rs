@@ -5,6 +5,7 @@
 //! invalidate every crate that depends on this one.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use schemars::JsonSchema;
@@ -14,12 +15,9 @@ use sha2::{Digest, Sha256};
 /// Declares a graph vocabulary enum and its persistence spelling in one place.
 ///
 /// Each `Variant => "wire"` line is the sole authority for that variant: it
-/// emits the enum variant, the `ALL` slot, the `as_str` arm, and the
-/// `from_str` arm, so a spelling cannot drift between them. `as_str` stays a
-/// direct exhaustive `match`, a new variant fails to compile until it is
-/// declared here, and the node-ID hot path never scans the table. Serde
-/// representations come from the derives passed through on the enum and are
-/// independent of these spellings.
+/// emits the enum variant and its `as_str` arm, so a new variant fails to
+/// compile until its spelling is declared here. Serde representations come from
+/// the derives passed through on the enum and are independent of these spellings.
 macro_rules! wire_enum {
     (
         $(#[$meta:meta])*
@@ -35,32 +33,13 @@ macro_rules! wire_enum {
             $( $(#[$variant_meta])* $variant, )+
         }
 
-        #[allow(clippy::should_implement_trait)]
         impl $name {
-            /// Every variant paired with the spelling [`Self::as_str`] emits and
-            /// [`Self::from_str`] accepts, in declaration order.
-            pub const ALL: [($name, &'static str); wire_enum!(@count $($variant)+)] =
-                [$((Self::$variant, $wire),)+];
-
             pub const fn as_str(&self) -> &'static str {
                 match self {
                     $(Self::$variant => $wire,)+
                 }
             }
-
-            pub fn from_str(s: &str) -> Option<Self> {
-                match s {
-                    $($wire => Some(Self::$variant),)+
-                    _ => None,
-                }
-            }
         }
-    };
-    (@count $($variant:ident)+) => {
-        <[()]>::len(&[$(wire_enum!(@unit $variant)),+])
-    };
-    (@unit $variant:ident) => {
-        ()
     };
 }
 
@@ -301,15 +280,6 @@ pub enum UnmodeledImportShapeV1 {
     InlineModuleGlob,
 }
 
-impl UnmodeledImportShapeV1 {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::BlockGlob => "block_glob",
-            Self::InlineModuleGlob => "inline_module_glob",
-        }
-    }
-}
-
 /// Longest call spelling an extraction row retains.
 pub const MAX_CALL_NAME_BYTES: usize = 1024;
 
@@ -352,29 +322,26 @@ impl ExtractionResult {
     /// from complex declarators (especially C/C++); if we skip the node at
     /// insert time but keep its edges, we get FK constraint violations.
     pub fn sanitize(&mut self) {
-        let before = self.nodes.len();
-        let bad_ids: HashSet<String> = self
+        let stripped = self
             .nodes
-            .iter()
-            .filter(|n| n.name.is_empty())
-            .map(|n| n.id.clone())
-            .collect();
-
-        if bad_ids.is_empty() {
+            .extract_if(.., |node| node.name.is_empty())
+            .collect::<Vec<_>>();
+        if stripped.is_empty() {
             return;
         }
-
-        self.nodes.retain(|n| !n.name.is_empty());
-        self.edges
-            .retain(|e| !bad_ids.contains(&e.source) && !bad_ids.contains(&e.target));
+        let ids = stripped
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<HashSet<_>>();
+        self.edges.retain(|edge| {
+            !ids.contains(edge.source.as_str()) && !ids.contains(edge.target.as_str())
+        });
         self.unresolved_refs
-            .retain(|r| !bad_ids.contains(&r.from_node_id));
-
-        let removed = before - self.nodes.len();
-        if removed > 0 {
-            self.errors
-                .push(format!("stripped {removed} node(s) with empty names"));
-        }
+            .retain(|row| !ids.contains(row.from_node_id.as_str()));
+        self.errors.push(format!(
+            "stripped {} node(s) with empty names",
+            stripped.len()
+        ));
     }
 
     /// Deterministic canonical row order shared by full-document and
@@ -394,37 +361,39 @@ impl ExtractionResult {
                     bounded_call_name(&reference.reference_name).into_owned();
             }
         }
-        self.nodes.sort_by(|left, right| {
-            let left_is_file = left.kind == NodeKind::File;
-            let right_is_file = right.kind == NodeKind::File;
-            right_is_file
-                .cmp(&left_is_file)
-                .then_with(|| left.start_line.cmp(&right.start_line))
-                .then_with(|| left.start_column.cmp(&right.start_column))
-                .then_with(|| right.end_line.cmp(&left.end_line))
-                .then_with(|| right.end_column.cmp(&left.end_column))
-                .then_with(|| left.kind.as_str().cmp(right.kind.as_str()))
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        self.edges.sort_by(|left, right| {
-            left.line
-                .cmp(&right.line)
-                .then_with(|| left.source.cmp(&right.source))
-                .then_with(|| left.target.cmp(&right.target))
-                .then_with(|| left.kind.as_str().cmp(right.kind.as_str()))
-        });
-        self.unresolved_refs.sort_by(|left, right| {
-            left.line
-                .cmp(&right.line)
-                .then_with(|| left.column.cmp(&right.column))
-                .then_with(|| left.from_node_id.cmp(&right.from_node_id))
-                .then_with(|| left.reference_name.cmp(&right.reference_name))
-                .then_with(|| {
-                    left.reference_kind
-                        .as_str()
-                        .cmp(right.reference_kind.as_str())
-                })
-        });
+        fn node_key(row: &Node) -> impl Ord + '_ {
+            (
+                Reverse(row.kind == NodeKind::File),
+                row.start_line,
+                row.start_column,
+                Reverse((row.end_line, row.end_column)),
+                row.kind.as_str(),
+                row.id.as_str(),
+            )
+        }
+        fn edge_key(row: &Edge) -> impl Ord + '_ {
+            (
+                row.line,
+                row.source.as_str(),
+                row.target.as_str(),
+                row.kind.as_str(),
+            )
+        }
+        fn reference_key(row: &UnresolvedRef) -> impl Ord + '_ {
+            (
+                row.line,
+                row.column,
+                row.from_node_id.as_str(),
+                row.reference_name.as_str(),
+                row.reference_kind.as_str(),
+            )
+        }
+        self.nodes
+            .sort_by(|left, right| node_key(left).cmp(&node_key(right)));
+        self.edges
+            .sort_by(|left, right| edge_key(left).cmp(&edge_key(right)));
+        self.unresolved_refs
+            .sort_by(|left, right| reference_key(left).cmp(&reference_key(right)));
     }
 }
 
@@ -660,10 +629,9 @@ mod empty_name_node_id_tests {
 mod wire_spelling_tests {
     use super::{EdgeKind, NodeKind, Visibility, generate_node_id};
 
-    /// Spellings that do not follow from the variant name and refusal of
-    /// unknown spellings, including Rust's `pub` keyword.
+    /// Spellings that do not follow from the variant name.
     #[test]
-    fn representative_spellings_and_refusal() {
+    fn representative_spellings() {
         assert_eq!(NodeKind::ScalaObject.as_str(), "object");
         assert_eq!(NodeKind::ValField.as_str(), "val");
         assert_eq!(NodeKind::VarField.as_str(), "var");
@@ -675,13 +643,6 @@ mod wire_spelling_tests {
                 .starts_with("object:")
         );
 
-        assert_eq!(Visibility::from_str("public"), Some(Visibility::Pub));
-        assert!(Visibility::from_str("pub").is_none());
         assert_eq!(Visibility::default(), Visibility::Private);
-
-        assert!(NodeKind::from_str("unknown_kind").is_none());
-        assert!(NodeKind::from_str("").is_none());
-        assert!(EdgeKind::from_str("unknown_edge").is_none());
-        assert!(Visibility::from_str("unknown").is_none());
     }
 }

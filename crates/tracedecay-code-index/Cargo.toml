@@ -63,7 +63,6 @@ lang-toml = ["tracedecay-code-extraction/lang-toml"]
 lang-lean = ["tracedecay-code-extraction/lang-lean"]
 
 [dependencies]
-rayon.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
@@ -71,7 +70,6 @@ toml.workspace = true
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-process-resources = { path = "../tracedecay-process-resources" }
-tracing.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true

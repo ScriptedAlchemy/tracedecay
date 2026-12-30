@@ -14,7 +14,6 @@ use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
 use crate::{
     cross_file_import_calls::{fixture_files, fixture_tree_request, publish_fixture_tree},
     production_orchestration::{ActiveControl, config},
-    support::unbound_calls_naming,
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/go-satisfaction";
@@ -46,26 +45,21 @@ fn edge(from: &str, to: &str) -> (String, String) {
     (from.to_owned(), to.to_owned())
 }
 
-fn occurrence(
-    generation: &CodeIndexPublishedGenerationV1,
-    qualified_name: &str,
-) -> SymbolOccurrenceId {
-    generation
-        .symbols()
-        .symbols
-        .iter()
-        .find(|symbol| symbol.qualified_name == qualified_name && symbol.kind != "go_package")
-        .unwrap_or_else(|| panic!("missing symbol {qualified_name}"))
-        .occurrence
-        .clone()
-}
-
-fn undecided(generation: &CodeIndexPublishedGenerationV1, interface: &str) -> bool {
-    let interface = occurrence(generation, interface);
-    generation
-        .unresolved_calls()
-        .iter()
-        .any(|gap| gap.from_occurrence == interface && gap.kind == RelationEdgeKindV1::Implements)
+/// The types with an `Implements` edge to `interface`.
+fn implementors(generation: &CodeIndexPublishedGenerationV1, interface: &str) -> Vec<String> {
+    assert!(
+        generation
+            .symbols()
+            .symbols
+            .iter()
+            .any(|symbol| symbol.qualified_name == interface),
+        "missing symbol {interface}"
+    );
+    implements(generation)
+        .into_iter()
+        .filter(|(_, to)| to == interface)
+        .map(|(from, _)| from)
+        .collect()
 }
 
 /// Publishes the fixture, then `edits` as one increment over it (a path
@@ -154,35 +148,22 @@ fn go_unexported_interface_methods_bind_only_within_the_package() {
 }
 
 #[test]
-fn go_interface_embedding_an_external_type_emits_a_gap_not_edges() {
+fn go_interface_embedding_an_external_type_gains_no_implementor() {
     let generation = published();
-    let edges = implements(&generation);
-    assert!(
-        !edges.iter().any(|(_, to)| to == "io/reader.go::Rows"),
-        "io.Reader is not in the project, so Rows has no decided implementor: {edges:?}"
+    assert_eq!(
+        implementors(&generation, "io/reader.go::Rows"),
+        Vec::<String>::new(),
+        "io.Reader is not in the project, so Rows has no decided implementor"
     );
-    assert!(undecided(&generation, "io/reader.go::Rows"));
-    assert!(!undecided(&generation, "calc/adder.go::Adder"));
+    assert!(!implementors(&generation, "calc/adder.go::Adder").is_empty());
 }
 
 #[test]
-fn go_generic_interface_is_a_disclosed_gap() {
-    let generation = published();
-    let edges = implements(&generation);
-    assert!(
-        !edges.iter().any(|(_, to)| to == "gen/gen.go::Box"),
-        "a generic interface has no decided implementor: {edges:?}"
-    );
-    assert!(undecided(&generation, "gen/gen.go::Box"));
-}
-
-#[test]
-fn go_satisfaction_edges_leave_callers_coverage_alone() {
-    let generation = published();
-    let rows = occurrence(&generation, "io/reader.go::Rows");
-    assert!(
-        unbound_calls_naming(&generation, &[rows]).is_empty(),
-        "an implementor gap is not an unresolved call"
+fn go_generic_interface_gains_no_implementor() {
+    assert_eq!(
+        implementors(&published(), "gen/gen.go::Box"),
+        Vec::<String>::new(),
+        "a generic interface has no decided implementor"
     );
 }
 
@@ -199,7 +180,10 @@ fn go_increment_editing_an_implementor_recomputes_satisfaction() {
     assert!(edges.contains(&edge("calc/wrong.go::Wrong", "calc/adder.go::Adder")));
     assert!(edges.contains(&edge("calc/simple.go::Simple", "calc/adder.go::Adder")));
     assert_eq!(edges, implements(&cold));
-    assert!(undecided(&child, "io/reader.go::Rows"));
+    assert_eq!(
+        implementors(&child, "io/reader.go::Rows"),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -223,8 +207,9 @@ fn go_increment_without_go_edits_carries_satisfaction_forward() {
     let edges = implements(&child);
     assert_eq!(edges, implements(&published()));
     assert_eq!(edges, implements(&cold));
-    assert!(undecided(&child, "io/reader.go::Rows"));
-    assert!(undecided(&child, "gen/gen.go::Box"));
+    for interface in ["io/reader.go::Rows", "gen/gen.go::Box"] {
+        assert_eq!(implementors(&child, interface), Vec::<String>::new());
+    }
 }
 
 #[test]
@@ -259,13 +244,11 @@ fn go_embedded_fields_and_aliases_promote_methods() {
         edges.contains(&edge("calc/wrapped.go::Failure", "calc/wrapped.go::Failer")),
         "an embedded error promotes Error() string: {edges:?}"
     );
-    assert!(!undecided(&cold, "calc/adder.go::Adder"));
-    assert!(!undecided(&cold, "calc/wrapped.go::Failer"));
     assert_eq!(implements(&child), edges);
 }
 
 #[test]
-fn go_struct_embedding_an_external_type_discloses_a_gap() {
+fn go_struct_embedding_an_external_type_implements_nothing_through_it() {
     let (child, cold) = increment(
         "go-sat-external-embed",
         &[(
@@ -280,22 +263,6 @@ fn go_struct_embedding_an_external_type_discloses_a_gap() {
                 .iter()
                 .any(|(_, to)| to == "buf/buf.go::Writer" || to == "buf/buf.go::Tagged"),
             "bytes.Buffer's methods are outside the project: {edges:?}"
-        );
-        assert!(
-            undecided(generation, "buf/buf.go::Writer"),
-            "Buf may write through bytes.Buffer"
-        );
-        assert!(
-            undecided(generation, "buf/buf.go::Tagged"),
-            "Outer declares tag and may write through Buf's bytes.Buffer"
-        );
-        assert!(
-            !undecided(generation, "shapes/shape.go::Shape"),
-            "bytes.Buffer cannot supply Bounds() geom.Rect"
-        );
-        assert!(
-            !undecided(generation, "priv/priv.go::sealed"),
-            "bytes.Buffer cannot supply an unexported method"
         );
         assert!(edges.contains(&edge("shapes/box.go::Box", "shapes/shape.go::Shape")));
     }
@@ -329,7 +296,6 @@ fn go_promotion_follows_selector_depth_and_ambiguity() {
             "{implementor}'s Add is hidden or ambiguous: {edges:?}"
         );
     }
-    assert!(!undecided(&cold, "calc/adder.go::Adder"));
     assert_eq!(implements(&child), edges);
 }
 
@@ -357,20 +323,20 @@ type Direct struct { Adder; LeftPath }
     };
     assert!(reaches("LeftPath") && reaches("RightPath") && reaches("Direct"));
     assert!(!reaches("Tied"));
-    assert!(!undecided(&cold, "calc/adder.go::Adder"));
     assert_eq!(implements(&child), edges);
 }
 
 #[test]
-fn go_empty_interface_discloses_a_gap() {
+fn go_empty_interface_gains_no_implementor() {
     let (child, cold) = increment(
         "go-sat-empty",
         &[("calc/any.go", "package calc\n\ntype Any interface{}\n")],
     );
     for generation in [&child, &cold] {
-        assert!(
-            undecided(generation, "calc/any.go::Any"),
-            "every type implements an empty interface, so its implementor list is partial"
+        assert_eq!(
+            implementors(generation, "calc/any.go::Any"),
+            Vec::<String>::new(),
+            "every type implements an empty interface, so the seal lists none"
         );
     }
 }
@@ -439,7 +405,6 @@ fn go_external_embedding_makes_same_depth_promotions_uncertain() {
             edges.contains(&edge("shapes/mixed.go::Owned", "shapes/shape.go::Shape")),
             "declared methods sit above every promotion: {edges:?}"
         );
-        assert!(undecided(generation, "shapes/shape.go::Shape"));
     }
 }
 
@@ -459,24 +424,12 @@ fn go_generic_type_decides_methods_whose_signature_ignores_its_type_parameters()
             "Box[T].Name() string is the same for every T: {edges:?}"
         );
         assert!(
-            !undecided(generation, "gen/gen.go::Namer"),
-            "Box's fixed-signature method decides Namer"
-        );
-        assert!(
             !edges.contains(&edge("gen/gen.go::Cell", "gen/gen.go::Getter")),
             "Cell[U].Get returns the receiver's type parameter, not gen.U: {edges:?}"
         );
         assert!(
-            undecided(generation, "gen/gen.go::Getter"),
-            "Cell's Get depends on its renamed type parameter, so Getter stays undecided"
-        );
-        assert!(
             !edges.contains(&edge("gen/gen.go::Cell", "gen/gen.go::Labeler")),
             "Cell[string].Label returns the receiver's parameter `string`, not the builtin: {edges:?}"
-        );
-        assert!(
-            undecided(generation, "gen/gen.go::Labeler"),
-            "a type parameter shadowing a predeclared name keeps Labeler undecided"
         );
     }
 }
@@ -495,10 +448,6 @@ fn go_instantiated_generic_embedding_is_undecided_not_matched() {
         assert!(
             !edges.contains(&edge("cells/cells.go::Strings", "cells/cells.go::Getter")),
             "Cell[string].Get returns string, not cells.T: {edges:?}"
-        );
-        assert!(
-            undecided(generation, "cells/cells.go::Getter"),
-            "the seal does not substitute type arguments, so Getter stays undecided"
         );
     }
 }

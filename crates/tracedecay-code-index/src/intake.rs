@@ -230,12 +230,12 @@ impl<R: LanguageRegistry> CodeIndexIntake for SnapshotCodeIntake<R> {
         &self,
         snapshot: CodeSnapshotV1,
     ) -> Result<ValidatedCodeSnapshotV1, IntakeRejectionV1> {
-        let _span = tracing::trace_span!("code_index.intake.validation").entered();
+        let _span = tracedecay_domain::telemetry::span("code_index.intake.validation");
         self.validate_snapshot(snapshot)
     }
 
     fn admit(&self, snapshot: CodeSnapshotV1) -> Result<AdmittedSnapshotV1, IntakeRejectionV1> {
-        let _span = tracing::trace_span!("code_index.intake.admission").entered();
+        let _span = tracedecay_domain::telemetry::span("code_index.intake.admission");
         self.validate_snapshot(snapshot)
             .map(|snapshot| AdmittedSnapshotV1 { snapshot })
     }

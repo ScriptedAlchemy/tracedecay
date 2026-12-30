@@ -1,10 +1,39 @@
-//! UTF-8, whitespace, and path-text cuts shared by crates that sit below the
-//! runtime kernel.
-//!
-//! Boundary behavior is the contract: a byte budget that lands inside a
-//! multibyte character walks back, and an empty budget or an empty string
-//! stays empty. Callers that trim, mark truncation, or refuse a mid-character
-//! budget still do that themselves.
+//! Text scans that Blood runs for crates below the runtime kernel.
+
+use thiserror::Error;
+
+unsafe extern "C" {
+    fn td_blank_json_comments(text: *mut u8, text_len: usize) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
+
+/// A Blood scan that ended without a usable result.
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum NativeScanErrorV1 {
+    #[error("Blood {scan} trapped ({code})")]
+    Trapped { scan: &'static str, code: i32 },
+    #[error("Blood {scan} returned status {status}")]
+    Refused { scan: &'static str, status: u32 },
+    #[error("Blood {scan} returned an invalid {detail}")]
+    Invalid {
+        scan: &'static str,
+        detail: &'static str,
+    },
+}
+
+pub(crate) fn settle_scan(
+    scan: &'static str,
+    status: u32,
+    trap: i32,
+) -> Result<(), NativeScanErrorV1> {
+    if trap != 0 {
+        return Err(NativeScanErrorV1::Trapped { scan, code: trap });
+    }
+    if status != 1 {
+        return Err(NativeScanErrorV1::Refused { scan, status });
+    }
+    Ok(())
+}
 
 /// Replace `//` and `/* … */` comments in JSON-with-comments (`tsconfig.json`,
 /// editor settings) with spaces, leaving string contents and every newline in
@@ -13,52 +42,19 @@
 /// The output has the same byte length and line structure as the input, so a
 /// strict JSON parser accepts it and any value it locates is at the same
 /// offset in the original text.
-#[must_use]
-pub fn blank_json_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(current) = chars.next() {
-        match current {
-            '"' => {
-                out.push(current);
-                while let Some(inner) = chars.next() {
-                    out.push(inner);
-                    match inner {
-                        '\\' => {
-                            if let Some(escaped) = chars.next() {
-                                out.push(escaped);
-                            }
-                        }
-                        '"' => break,
-                        _ => {}
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'/') => {
-                out.push(' ');
-                for inner in chars.by_ref() {
-                    if inner == '\n' {
-                        out.push('\n');
-                        break;
-                    }
-                    out.push(' ');
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                out.push(' ');
-                let mut previous = '\0';
-                for inner in chars.by_ref() {
-                    out.push(if inner == '\n' { '\n' } else { ' ' });
-                    if previous == '*' && inner == '/' {
-                        break;
-                    }
-                    previous = inner;
-                }
-            }
-            _ => out.push(current),
-        }
-    }
-    out
+pub fn blank_json_comments(text: &str) -> Result<String, NativeScanErrorV1> {
+    const SCAN: &str = "JSON comment scan";
+    let mut bytes = text.as_bytes().to_vec();
+    // SAFETY: Blood edits the exclusively owned buffer only during the call.
+    let (status, trap) = unsafe {
+        let status = td_blank_json_comments(bytes.as_mut_ptr(), bytes.len());
+        (status, blood_last_trap_code())
+    };
+    settle_scan(SCAN, status, trap)?;
+    String::from_utf8(bytes).map_err(|_| NativeScanErrorV1::Invalid {
+        scan: SCAN,
+        detail: "UTF-8 text",
+    })
 }
 
 #[cfg(test)]
@@ -67,21 +63,11 @@ mod tests {
 
     #[test]
     fn json_comments_become_spaces_and_keep_offsets_and_strings() {
-        let text = "{\n // a\n \"url\": \"http://x/y\", /* b\n c */ \"n\": 1\n}";
-        let blanked = blank_json_comments(text);
-        assert_eq!(blanked.len(), text.len());
-        assert_eq!(blanked.matches('\n').count(), text.matches('\n').count());
+        let text = "{\n // é\n \"url\": \"http://x/é\", /* b\n c */ \"n\": 1\n}";
         assert_eq!(
-            blanked,
-            "{\n     \n \"url\": \"http://x/y\",     \n      \"n\": 1\n}"
+            blank_json_comments(text).as_deref(),
+            Ok("{\n      \n \"url\": \"http://x/é\",     \n      \"n\": 1\n}")
         );
-        assert_eq!(
-            blank_json_comments("\"//not a comment\""),
-            "\"//not a comment\""
-        );
-        assert_eq!(
-            blank_json_comments("\"esc\\\" // still\""),
-            "\"esc\\\" // still\""
-        );
+        assert_eq!(blank_json_comments("").as_deref(), Ok(""));
     }
 }

@@ -1,0 +1,59 @@
+namespace engine
+
+test "lane groups add up to the exact width above and below one group" {
+    let widths: Vec<u64> = [1u64, 2, 63, 64, 65, 100, 128, 129, 4096]
+    for lanes in widths {
+        let total = 0u64
+        for group in 0..lane_groups(lanes) {
+            let size = lanes_in_group(lanes, group)
+            assert size >= 1 && size <= LANE_GROUP
+            total += size
+        }
+        assert total == lanes
+    }
+}
+
+test "a stop finishes its own unit and claims nothing after it" {
+    let next = Atomic.new(0u64)
+    let stopped = Atomic.new(false)
+    let ran = 0u64
+    let exit = claim_index_units(next, stopped, 10, { unit =>
+        ran += 1
+        if unit == 3 { 2 } else { 1 }
+    })
+    assert exit == .Stopped && ran == 4 && stopped.load(.Acquire)
+}
+
+test "a refused unit fails its lane and stops the others" {
+    let next = Atomic.new(0u64)
+    let stopped = Atomic.new(false)
+    assert claim_index_units(next, stopped, 10, { _ => 0 }) == .Failed
+    assert claim_index_units(next, stopped, 10, { _ => 1 }) == .Stopped
+    assert next.load(.Relaxed) == 1
+}
+
+test "competing lanes run every unit exactly once" {
+    let next = Atomic.new(0u64)
+    let stopped = Atomic.new(false)
+    let count = Atomic.new(0u64)
+    let total = Atomic.new(0u64)
+    provide { std.tasks.PoolTasks } {
+        let exits = std.tasks.run_workers(4, { _ =>
+            claim_index_units(next, stopped, 1000, { unit =>
+                let _ = count.fetch_add(1, .Relaxed)
+                let _ = total.fetch_add(unit, .Relaxed)
+                1
+            })
+        })
+        for exit in exits { assert exit == .Complete }
+    }
+    assert count.load(.Relaxed) == 1000 && total.load(.Relaxed) == 499500
+}
+
+test "a refused stack or an empty fan-out never reaches the host" {
+    assert run_index_root(0, 0, 0) == ROOT_NOT_STARTED
+    assert run_index_root(0, 1, 16777216) == ROOT_NOT_STARTED
+    assert run_index_units(1, 1, 0, 0, 1) == 0
+    assert run_index_units(0, 1, 0, 0, 0) == 0
+    assert run_index_units(1, 0, 0, 0, 0) == 0
+}

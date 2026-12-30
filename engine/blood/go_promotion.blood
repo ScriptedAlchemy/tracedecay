@@ -10,7 +10,7 @@ priv fn go_reach(world: GoWorld, expansions: [GoExpansion], embed: GoEmbed) -> G
     if world.owners[target].sites.len() == 1 && world.owners[target].interfaces.is_empty() { return .Named(target) }
     if world.owners[target].sites.is_empty() && world.owners[target].interfaces.len() == 1 {
         let index = world.owners[target].interfaces[0]
-        if expansions[index].reason.is_none() { return .Interface(index) }
+        if !expansions[index].undecided { return .Interface(index) }
     }
     .Unknown
 }
@@ -19,25 +19,25 @@ priv fn go_reach(world: GoWorld, expansions: [GoExpansion], embed: GoEmbed) -> G
 priv struct GoPath { owner: u64, multiple: bool }
 
 @derive(Copy)
-priv enum GoSelection { Method(u64), Generic, Blocked }
+priv enum GoSelection { Method(u64), Blocked }
 
 priv fn go_offer(world: GoWorld, mut found: Map<u64, GoSelection>, method: u64, generic: bool, multiple: bool) {
-    let selector = world.methods[method].selector
-    let selection: GoSelection = if multiple || found.contains(selector) { .Blocked }
-        else if generic { .Generic }
+    let selector = world.selectors[method]
+    let selection: GoSelection = if generic || multiple || found.contains(selector) { .Blocked }
         else { .Method(method) }
     found.insert(selector, selection)
 }
 
-priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> GoEffective {
-    let result = GoEffective { methods: Set.new(), loose: Set.new(), open: false, reason: .None }
+priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> Set<u64> {
+    let methods = Set.new<u64>()
+    let unknown = false
     let decided = Set.new<u64>()
     let walked = Set.new<u64>()
     let level: Vec<GoPath> = [GoPath { owner, multiple: false }]
     let found = Map.new<u64, GoSelection>()
     while !level.is_empty() || found.len() != 0 {
         // Unknown embeddings can compete only at the next depth and below.
-        let open_here = result.open
+        let unknown_above = unknown
         let next = Map.new<u64, bool>()
         let interfaces = Map.new<u64, bool>()
         let promoted = Map.new<u64, GoSelection>()
@@ -58,15 +58,11 @@ priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> G
                         interfaces.insert(index, multiple)
                     },
                     .Error => go_offer(world, mut promoted, world.error_method, false, path.multiple),
-                    .Unknown => {
-                        result.open = true
-                        if result.reason.is_none() { result.reason = .Some(embed.text.clone()) }
-                    },
+                    .Unknown => { unknown = true },
                 }
             }
             for field in world.owners[named].fields { found.insert(field, .Blocked) }
             world.owners[named].own.for_each { method, generic =>
-                if generic && result.reason.is_none() { result.reason = .Some(world.owners[named].key.name.clone()) }
                 go_offer(world, mut found, method, generic, path.multiple)
             }
         }
@@ -77,12 +73,8 @@ priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> G
             }
         }
         found.for_each { selector, selection =>
-            if decided.insert(selector) {
-                if open_here || (selection is .Generic) {
-                    let _ = result.loose.insert(selector)
-                } else if selection is .Method(method) {
-                    let _ = result.methods.insert(method)
-                }
+            if decided.insert(selector) && !unknown_above {
+                if selection is .Method(method) { let _ = methods.insert(method) }
             }
         }
         found = move promoted
@@ -94,5 +86,5 @@ priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> G
             else { .Greater }
         }
     }
-    result
+    methods
 }

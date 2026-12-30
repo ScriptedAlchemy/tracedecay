@@ -53,21 +53,16 @@ priv fn go_qualify(scope: str, aliases: Map<str, GoAlias>, tokens: [GoToken]) ->
     qualified
 }
 
-priv fn go_method(mut keys: GoKeys, mut methods: Vec<GoMethod>, scope: str, aliases: Map<str, GoAlias>,
+priv fn go_method(mut keys: GoKeys, mut selectors: Vec<u64>, scope: str, aliases: Map<str, GoAlias>,
                   name: str, exported: bool, types: Vec<Vec<GoToken>>, params: u64) -> u64 {
     let selector = go_selector(mut keys, scope, name, exported)
     let qualified = Vec.with_capacity<str>(types.len())
-    let suppliable = exported
-    for i in 0..types.len() {
-        let ty = go_qualify(scope, aliases, types[i])
-        if ty.contains(GO_PROJECT_TYPE) { suppliable = false }
-        qualified.push(move ty)
-    }
+    for i in 0..types.len() { qualified.push(go_qualify(scope, aliases, types[i])) }
     let key = GoMethodKey { selector, params, types: move qualified }
     if keys.methods.lookup(key) is .Some(id) { return id }
-    let id = methods.len()
+    let id = selectors.len()
     keys.methods.insert(move key, id)
-    methods.push(GoMethod { selector, suppliable })
+    selectors.push(selector)
     id
 }
 
@@ -82,19 +77,4 @@ priv fn go_embedded_key(scope: str, aliases: Map<str, GoAlias>, tokens: [GoToken
         },
         .Text(_) => .None,
     }
-}
-
-priv fn go_render(tokens: [GoToken]) -> str {
-    let text = ""
-    for token in tokens {
-        match token {
-            .Text(value) | .Local(value) => text.push(value),
-            .Qualified(package, name) => {
-                text.push(package)
-                text.push(".")
-                text.push(name)
-            },
-        }
-    }
-    text
 }

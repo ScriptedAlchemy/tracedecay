@@ -2,8 +2,7 @@ namespace engine
 
 // Objective-C may repeatedly reduce the entire open block stack on a syntax
 // error. Check the limit before parsing, ignoring braces in comments and literals.
-@export("td_objc_depth")
-pub fn td_objc_depth(source: [u8], max_depth: u64) -> u32 {
+priv fn td_objc_depth(source: [u8], max_depth: u64) -> u32 {
     let at: u64 = 0
     let depth: u64 = 0
     while at < source.len() {

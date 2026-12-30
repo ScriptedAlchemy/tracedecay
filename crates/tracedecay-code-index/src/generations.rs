@@ -1,9 +1,8 @@
-//! Blood admits generation ancestry, selects canonical revision pins and
-//! rebuild causes, and merges file plans by logical path. Rust supplies the
-//! registry and the domain serializer shared with publication. Capture hints
-//! remain evidence only and never enter the invalidation digest.
+//! Blood admits generation ancestry, mints identities, selects canonical
+//! revision pins and rebuild causes, and decides whether the parent's files
+//! may be reused. Rust supplies the registry and the domain serializer shared
+//! with publication. Capture hints never enter the invalidation digest.
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -11,10 +10,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracedecay_domain::{
     ChunkerRevision, CodeGenerationId, CodeGenerationManifestV1, CodeSnapshotFileV1,
-    CodeSnapshotV1, ComponentVersion, ContentDigest, ExtractorRevision, FileOccurrenceId,
-    GenerationSealV1, GrammarRevision, LanguageId, LanguageRegistryRevision, ManifestDigest,
-    ProjectId, RepositoryId, SnapshotFileDispositionV1, UtcMicros, canonical_sha256,
-    sha256_hex_suffix,
+    CodeSnapshotV1, ComponentVersion, ExtractorRevision, GenerationSealV1, GrammarRevision,
+    LanguageId, LanguageRegistryRevision, ManifestDigest, ProjectId, RepositoryId,
+    SnapshotFileDispositionV1, UtcMicros, canonical_sha256,
 };
 
 use super::capabilities::expected_seal_digest;
@@ -51,9 +49,8 @@ pub enum GenerationPlanningErrorV1 {
     Contract(String),
 }
 
-/// Why an incremental plan escalated to a full rebuild (Plan 25: incompatible
-/// schema, grammar, or identity changes force a full rebuild with a
-/// declared reason).
+/// Why a generation extracts every present file again instead of reusing its
+/// parent.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(tag = "trigger", content = "detail", rename_all = "snake_case")]
 pub enum RebuildTriggerV1 {
@@ -63,69 +60,6 @@ pub enum RebuildTriggerV1 {
     ExtractorRevision(LanguageId),
     /// The chunker revision changed.
     ChunkerRevision,
-}
-
-/// What the next generation does with one logical path.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "action", content = "detail", rename_all = "snake_case")]
-pub enum FileExtractionActionV1 {
-    /// Content identity matched the prior generation: the current file
-    /// occurrence reuses the prior extraction evidence by identity digest.
-    CarryForward {
-        /// The file occurrence in the current snapshot.
-        file_occurrence_id: FileOccurrenceId,
-        /// The prior file occurrence whose extraction evidence is reused.
-        prior_file_occurrence_id: FileOccurrenceId,
-        /// The shared content identity digest.
-        content_digest: ContentDigest,
-    },
-    /// The file must be (re-)extracted: new, changed, or previously not
-    /// present as extractable source.
-    ReExtract { file: CodeSnapshotFileV1 },
-    /// The file was extractable in the prior generation and is gone (or no
-    /// longer present) in the current snapshot.
-    Deleted {
-        prior_file_occurrence_id: FileOccurrenceId,
-    },
-}
-
-/// The planned disposition of one logical path.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct FileExtractionPlanV1 {
-    pub logical_path: String,
-    pub action: FileExtractionActionV1,
-}
-
-/// The minimal re-extraction plan from one prior generation to the current
-/// snapshot (Plan 25: reparse only changed content or descriptor
-/// inputs). Content identity digests are the reuse authority; the capture-
-/// declared changed-file set is recorded as evidence only.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GenerationIncrementPlanV1 {
-    pub prior_generation: CodeGenerationId,
-    /// Empty when the plan is incremental; non-empty triggers mean every
-    /// present file re-extracts (a declared full rebuild).
-    pub rebuild_triggers: Vec<RebuildTriggerV1>,
-    /// Complete canonical invalidation inputs. Capture hints are deliberately
-    /// excluded because they are evidence, not reuse authority.
-    pub invalidation_digest: ManifestDigest,
-    /// Canonically ordered by logical path.
-    pub files: Vec<FileExtractionPlanV1>,
-    /// The capture-declared changed logical paths, recorded as evidence.
-    /// Digest comparison, not this hint, decides reuse.
-    pub capture_changed_files: Vec<String>,
-    pub carried_forward: u64,
-    pub reextract: u64,
-    pub deleted: u64,
-}
-
-impl GenerationIncrementPlanV1 {
-    /// Whether this plan is a declared full rebuild.
-    pub fn is_full_rebuild(&self) -> bool {
-        !self.rebuild_triggers.is_empty()
-    }
 }
 
 #[derive(Serialize)]
@@ -173,23 +107,6 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         }
     }
 
-    /// The repository this planner mints generation identity for.
-    pub fn repository(&self) -> &RepositoryId {
-        &self.repository
-    }
-
-    /// Mint a successor bound to this repository and invalidation digest.
-    pub fn next_generation_id(
-        &self,
-        parent: Option<&CodeGenerationId>,
-        invalidation_digest: &ManifestDigest,
-    ) -> Result<CodeGenerationId, GenerationPlanningErrorV1> {
-        invalidation_digest.validate().map_err(contract)?;
-        let discriminator = repository_discriminator(&self.repository)?;
-        let sequence = generation_sequence(parent, &discriminator, true, true, true, true, true)?;
-        mint(&discriminator, sequence, invalidation_digest)
-    }
-
     /// Plan and seal one immutable generation from one validated snapshot.
     ///
     /// `sealed_at` is an input (never a wall-clock read), so identical inputs
@@ -208,7 +125,6 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
     /// Plan and seal one immutable generation while binding every inferred and
     /// explicitly declared rebuild cause into its identity and publication
     /// fence.
-    #[tracing::instrument(name = "code_index.build.plan_full", level = "trace", skip_all)]
     pub fn plan_generation_with_invalidation(
         &self,
         snapshot: &ValidatedCodeSnapshotV1,
@@ -216,20 +132,19 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         invalidations: &BTreeSet<RebuildTriggerV1>,
         sealed_at: UtcMicros,
     ) -> Result<CodeGenerationManifestV1, GenerationPlanningErrorV1> {
+        let _span = tracedecay_domain::telemetry::span("code_index.build.plan_full");
         let inputs = self.inputs(
             snapshot,
             parent,
             None,
             invalidations,
             &UninterruptibleCodeIndexControlV1,
-            true,
         )?;
         self.seal(snapshot, parent, inputs, sealed_at)
     }
 
     /// Production consumes only the sealed manifest and reuse decision.
     /// Both derive from the same pins and invalidation digest.
-    #[tracing::instrument(name = "code_index.build.plan_generation", level = "trace", skip_all)]
     pub(crate) fn plan_build(
         &self,
         snapshot: &ValidatedCodeSnapshotV1,
@@ -238,6 +153,7 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         sealed_at: UtcMicros,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<(CodeGenerationManifestV1, bool), CodeIndexProductionErrorV1> {
+        let _span = tracedecay_domain::telemetry::span("code_index.build.plan_generation");
         checkpoint(control)?;
         let parent = prior.map(|(manifest, _)| manifest);
         let inputs = self
@@ -247,7 +163,6 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
                 prior.map(|(_, snapshot)| snapshot),
                 invalidations,
                 control,
-                true,
             )
             .map_err(|error| match error {
                 GenerationPlanningErrorV1::Interrupted(reason) => {
@@ -256,7 +171,7 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
                 other => CodeIndexProductionErrorV1::Generation(other),
             })?;
         checkpoint(control)?;
-        let reuse = parent.is_some() && inputs.reuse;
+        let reuse = inputs.reuse;
         let manifest = self
             .seal(snapshot, parent, inputs, sealed_at)
             .map_err(CodeIndexProductionErrorV1::Generation)?;
@@ -271,7 +186,7 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         sealed_at: UtcMicros,
     ) -> Result<CodeGenerationManifestV1, GenerationPlanningErrorV1> {
         let generation_id = mint(
-            &inputs.discriminator,
+            &inputs.repository_digest,
             inputs.sequence,
             &inputs.invalidation_digest,
         )?;
@@ -297,85 +212,6 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         Ok(manifest)
     }
 
-    /// Plan the minimal re-extraction work from one prior sealed generation
-    /// to the current validated snapshot (Plan 25: reuse file and symbol
-    /// results only when content, grammar, extractor, and identity
-    /// inputs match).
-    ///
-    /// `changed_files` is the capture-declared changed logical-path set. It is
-    /// recorded as evidence; content identity digests alone decide reuse, so a
-    /// hinted-but-identical file carries forward and an unhinted-but-changed
-    /// file still re-extracts.
-    pub fn plan_increment(
-        &self,
-        prior_manifest: &CodeGenerationManifestV1,
-        prior_snapshot: &CodeSnapshotV1,
-        current: &ValidatedCodeSnapshotV1,
-        changed_files: &BTreeSet<String>,
-    ) -> Result<GenerationIncrementPlanV1, GenerationPlanningErrorV1> {
-        self.plan_increment_with_invalidation(
-            prior_manifest,
-            prior_snapshot,
-            current,
-            changed_files,
-            &BTreeSet::new(),
-        )
-    }
-
-    /// Plan an increment with additional conservative invalidations supplied
-    /// by the owning application boundary. Schema/identity revisions and
-    /// quarantined corruption are not inferable from a snapshot,
-    /// so callers must declare them explicitly. Declared reasons are merged
-    /// with descriptor and chunker incompatibilities.
-    #[tracing::instrument(name = "code_index.build.plan_increment", level = "trace", skip_all)]
-    pub fn plan_increment_with_invalidation(
-        &self,
-        prior_manifest: &CodeGenerationManifestV1,
-        prior_snapshot: &CodeSnapshotV1,
-        current: &ValidatedCodeSnapshotV1,
-        changed_files: &BTreeSet<String>,
-        invalidations: &BTreeSet<RebuildTriggerV1>,
-    ) -> Result<GenerationIncrementPlanV1, GenerationPlanningErrorV1> {
-        let inputs = self.inputs(
-            current,
-            Some(prior_manifest),
-            Some(prior_snapshot),
-            invalidations,
-            &UninterruptibleCodeIndexControlV1,
-            false,
-        )?;
-        let mut rows = FileRows {
-            prior: &prior_snapshot.files,
-            current: &current.snapshot.files,
-            files: Vec::new(),
-        };
-        let mut counts = [0_u64; 3];
-        // SAFETY: Blood visits borrowed rows synchronously and writes three counts.
-        let status = unsafe {
-            td_generation_files(
-                rows.prior.len(),
-                rows.current.len(),
-                !inputs.reuse,
-                std::ptr::from_mut(&mut rows) as usize,
-                file_row as *const () as usize,
-                counts.as_mut_ptr(),
-                counts.len(),
-            )
-        };
-        check_export(status)?;
-        crate::observe::record_rebuild_state(if inputs.reuse { "increment" } else { "rebuild" });
-        Ok(GenerationIncrementPlanV1 {
-            prior_generation: prior_manifest.generation_id.clone(),
-            rebuild_triggers: inputs.triggers,
-            invalidation_digest: inputs.invalidation_digest,
-            files: rows.files,
-            capture_changed_files: changed_files.iter().cloned().collect(),
-            carried_forward: counts[0],
-            reextract: counts[1],
-            deleted: counts[2],
-        })
-    }
-
     fn inputs(
         &self,
         snapshot: &ValidatedCodeSnapshotV1,
@@ -383,9 +219,10 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         prior_snapshot: Option<&CodeSnapshotV1>,
         invalidations: &BTreeSet<RebuildTriggerV1>,
         control: &dyn CodeIndexExecutionControlV1,
-        mint: bool,
     ) -> Result<GenerationInputs, GenerationPlanningErrorV1> {
-        let discriminator = repository_discriminator(&self.repository)?;
+        let repository_digest =
+            canonical_sha256(&(GENERATION_ID_SEPARATOR, self.repository.as_str()))
+                .map_err(contract)?;
         let sealed = if let Some(parent) = parent {
             parent.validate().map_err(contract)?;
             parent.seal.expected_digest == expected_seal_digest(parent).map_err(contract)?
@@ -401,12 +238,11 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         };
         let sequence = generation_sequence(
             parent.map(|p| &p.generation_id),
-            &discriminator,
+            &repository_digest,
             snapshot.snapshot.repository == self.repository,
             parent.is_none_or(|p| p.project_id == self.project_id),
             sealed,
             snapshot_matches,
-            mint,
         )?;
         let mut rows = RevisionRows {
             files: &snapshot.snapshot.files,
@@ -424,6 +260,7 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         let status = unsafe {
             td_generation_revisions(
                 rows.files.len() + rows.declared.len(),
+                parent.is_some(),
                 parent.is_some_and(|p| p.chunker_revision != self.chunker_revision),
                 std::ptr::from_mut(&mut rows) as usize,
                 language_row as *const () as usize,
@@ -452,26 +289,24 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         })
         .map_err(contract)?;
         Ok(GenerationInputs {
-            discriminator,
+            repository_digest,
             sequence,
             registry_revision,
             invalidation_digest,
             grammar: rows.grammar,
             extractors: rows.extractors,
-            triggers: rows.triggers,
             reuse: status == 1,
         })
     }
 }
 
 struct GenerationInputs {
-    discriminator: String,
+    repository_digest: ManifestDigest,
     sequence: u64,
     registry_revision: LanguageRegistryRevision,
     invalidation_digest: ManifestDigest,
     grammar: Vec<(LanguageId, GrammarRevision)>,
     extractors: Vec<(LanguageId, ExtractorRevision)>,
-    triggers: Vec<RebuildTriggerV1>,
     reuse: bool,
 }
 
@@ -480,30 +315,26 @@ fn contract(error: impl std::fmt::Display) -> GenerationPlanningErrorV1 {
 }
 
 fn mint(
-    discriminator: &str,
+    repository: &ManifestDigest,
     sequence: u64,
-    digest: &ManifestDigest,
+    invalidation: &ManifestDigest,
 ) -> Result<CodeGenerationId, GenerationPlanningErrorV1> {
-    let fingerprint = sha256_hex_suffix(digest.as_str())
-        .ok_or_else(|| contract("invalidation digest is not a sha256 manifest digest"))?;
-    CodeGenerationId::new(format!(
-        "generation.v1.{discriminator}.{sequence:08}.{fingerprint}"
-    ))
-    .map_err(contract)
-}
-
-/// The per-repository discriminator segment of minted generation identity.
-fn repository_discriminator(
-    repository: &RepositoryId,
-) -> Result<String, GenerationPlanningErrorV1> {
-    let digest =
-        canonical_sha256(&(GENERATION_ID_SEPARATOR, repository.as_str())).map_err(contract)?;
-    Ok(digest
-        .as_str()
-        .trim_start_matches("sha256:")
-        .chars()
-        .take(8)
-        .collect())
+    let (repository, invalidation) = (repository.as_str(), invalidation.as_str());
+    let mut identity = [0_u8; 96];
+    // SAFETY: both immutable strings and the output array live through this call.
+    let status = unsafe {
+        td_generation_identity(
+            repository.as_ptr(),
+            repository.len(),
+            sequence,
+            invalidation.as_ptr(),
+            invalidation.len(),
+            identity.as_mut_ptr(),
+            identity.len(),
+        )
+    };
+    check_export(status)?;
+    CodeGenerationId::new(std::str::from_utf8(&identity).map_err(contract)?).map_err(contract)
 }
 
 unsafe extern "C" {
@@ -516,25 +347,25 @@ unsafe extern "C" {
         same_project: bool,
         sealed: bool,
         snapshot_matches: bool,
-        mint: bool,
         sequence: *mut u64,
         sequence_len: usize,
     ) -> u32;
+    fn td_generation_identity(
+        repository: *const u8,
+        repository_len: usize,
+        sequence: u64,
+        invalidation: *const u8,
+        invalidation_len: usize,
+        identity: *mut u8,
+        identity_len: usize,
+    ) -> u32;
     fn td_generation_revisions(
         count: usize,
+        parent: bool,
         chunk_changed: bool,
         context: usize,
         read: usize,
         write: usize,
-    ) -> u32;
-    fn td_generation_files(
-        before: usize,
-        after: usize,
-        rebuild: bool,
-        context: usize,
-        callback: usize,
-        totals: *mut u64,
-        totals_len: usize,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -552,27 +383,26 @@ fn check_export(status: u32) -> Result<(), GenerationPlanningErrorV1> {
 
 fn generation_sequence(
     parent: Option<&CodeGenerationId>,
-    discriminator: &str,
+    repository: &ManifestDigest,
     same_repository: bool,
     same_project: bool,
     sealed: bool,
     snapshot_matches: bool,
-    mint: bool,
 ) -> Result<u64, GenerationPlanningErrorV1> {
     let parent = parent.map_or("", CodeGenerationId::as_str);
+    let repository = repository.as_str();
     let mut sequence = 0;
     // SAFETY: both immutable strings and the output word live through this call.
     let status = unsafe {
         td_generation_sequence(
             parent.as_ptr(),
             parent.len(),
-            discriminator.as_ptr(),
-            discriminator.len(),
+            repository.as_ptr(),
+            repository.len(),
             same_repository,
             same_project,
             sealed,
             snapshot_matches,
-            mint,
             &mut sequence,
             1,
         )
@@ -723,58 +553,6 @@ unsafe extern "C" fn revision_row(context: usize, kind: u32, input: usize) -> u3
     rows.guard(|rows| rows.write(kind, input))
 }
 
-struct FileRows<'a> {
-    prior: &'a [CodeSnapshotFileV1],
-    current: &'a [CodeSnapshotFileV1],
-    files: Vec<FileExtractionPlanV1>,
-}
-
-unsafe extern "C" fn file_row(context: usize, kind: u32, i: usize, j: usize) -> u32 {
-    // SAFETY: Blood serializes callbacks over the borrowed file rows.
-    let rows = unsafe { &mut *(context as *mut FileRows<'_>) };
-    if matches!(kind, 0 | 5 | 6) {
-        let left = if kind == 6 { rows.current } else { rows.prior };
-        let right = if kind == 5 { rows.prior } else { rows.current };
-        let (Some(a), Some(b)) = (left.get(i), right.get(j)) else {
-            return 0;
-        };
-        if a.disposition != SnapshotFileDispositionV1::Present {
-            return 4;
-        }
-        return match a.logical_path.cmp(&b.logical_path) {
-            Ordering::Less => 1,
-            Ordering::Greater => 2,
-            Ordering::Equal if kind == 0 && a.content_digest == b.content_digest => 7,
-            Ordering::Equal => 3,
-        };
-    }
-    let prior = rows.prior.get(i);
-    let current = rows.current.get(j);
-    let (file, action) = match (kind, prior, current) {
-        (1, Some(p), _) => (
-            p,
-            FileExtractionActionV1::Deleted {
-                prior_file_occurrence_id: p.file_occurrence_id.clone(),
-            },
-        ),
-        (2 | 4, _, Some(c)) => (c, FileExtractionActionV1::ReExtract { file: c.clone() }),
-        (3, Some(p), Some(c)) => (
-            c,
-            FileExtractionActionV1::CarryForward {
-                file_occurrence_id: c.file_occurrence_id.clone(),
-                prior_file_occurrence_id: p.file_occurrence_id.clone(),
-                content_digest: c.content_digest.clone(),
-            },
-        ),
-        _ => return 0,
-    };
-    rows.files.push(FileExtractionPlanV1 {
-        logical_path: file.logical_path.clone(),
-        action,
-    });
-    1
-}
-
 /// Canonical zero digest substituted until the caller computes the real digest.
 /// Callers exclude this placeholder from that computation, so it never
 /// influences the result.
@@ -787,8 +565,8 @@ pub(crate) fn placeholder_digest() -> ManifestDigest {
 mod tests {
     use super::*;
     use crate::languages::StaticLanguageRegistry;
-    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-    use tracedecay_domain::LanguageDescriptorV1;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracedecay_domain::{ContentDigest, DomainError, LanguageDescriptorV1};
 
     fn digest(byte: char) -> ContentDigest {
         ContentDigest::new(format!("sha256:{}", byte.to_string().repeat(64))).expect("valid digest")
@@ -866,6 +644,57 @@ mod tests {
         GenerationPlanner::new(project(), repository(), registry(), id("chunker.v1"))
     }
 
+    type Prior<'a> = (&'a CodeGenerationManifestV1, &'a ValidatedCodeSnapshotV1);
+
+    /// Plan as production does, keeping the typed planning refusal.
+    fn plan(
+        planner: &GenerationPlanner<StaticLanguageRegistry>,
+        snapshot: &ValidatedCodeSnapshotV1,
+        prior: Option<Prior<'_>>,
+        invalidations: &[RebuildTriggerV1],
+    ) -> Result<(CodeGenerationManifestV1, bool), GenerationPlanningErrorV1> {
+        planner
+            .plan_build(
+                snapshot,
+                prior.map(|(manifest, prior)| (manifest, &prior.snapshot)),
+                &invalidations.iter().cloned().collect(),
+                UtcMicros(3_000),
+                &UninterruptibleCodeIndexControlV1,
+            )
+            .map_err(|error| match error {
+                CodeIndexProductionErrorV1::Generation(error) => error,
+                other => panic!("planning failed outside the planner: {other}"),
+            })
+    }
+
+    /// The canonical digest that binds exactly these ordered causes.
+    fn digest_with_causes(
+        manifest: &CodeGenerationManifestV1,
+        parent: &CodeGenerationManifestV1,
+        causes: &[RebuildTriggerV1],
+    ) -> ManifestDigest {
+        canonical_sha256(&GenerationInvalidationDigestInput {
+            domain: GENERATION_INVALIDATION_SEPARATOR,
+            project_id: &manifest.project_id,
+            repository: &repository(),
+            parent_generation: Some(&parent.generation_id),
+            parent_publication_fence: Some(&parent.seal.expected_digest),
+            snapshot_digest: &manifest.snapshot_digest,
+            registry_revision: &manifest.registry_revision,
+            grammar_revisions: &manifest.grammar_revisions,
+            extractor_revisions: &manifest.extractor_revisions,
+            chunker_revision: &manifest.chunker_revision,
+            planner: &manifest.seal.planner,
+            rebuild_triggers: causes,
+        })
+        .expect("canonical invalidation inputs")
+    }
+
+    fn resealed(mut manifest: CodeGenerationManifestV1) -> CodeGenerationManifestV1 {
+        manifest.seal.expected_digest = expected_seal_digest(&manifest).expect("reseal");
+        manifest
+    }
+
     fn two_file_snapshot() -> CodeSnapshotV1 {
         snapshot(vec![
             present_file("file.a", "src/a.rs", 'a'),
@@ -877,16 +706,13 @@ mod tests {
     fn generation_identity_is_monotonic_per_repository() {
         let snapshot = validated(two_file_snapshot());
         let planner = planner();
-
-        let genesis = planner
-            .plan_generation(&snapshot, None, UtcMicros(3_000))
-            .expect("genesis generation");
-        let child = planner
-            .plan_generation(&snapshot, Some(&genesis), UtcMicros(4_000))
-            .expect("child generation");
-        let grandchild = planner
-            .plan_generation(&snapshot, Some(&child), UtcMicros(5_000))
-            .expect("grandchild generation");
+        let (genesis, reuse) = plan(&planner, &snapshot, None, &[]).expect("genesis");
+        assert!(!reuse, "a generation without a parent has nothing to reuse");
+        let (child, reuse) =
+            plan(&planner, &snapshot, Some((&genesis, &snapshot)), &[]).expect("child");
+        assert!(reuse);
+        let (grandchild, _) =
+            plan(&planner, &snapshot, Some((&child, &snapshot)), &[]).expect("grandchild");
 
         assert!(genesis.generation_id.as_str().contains(".00000001."));
         assert!(child.generation_id.as_str().contains(".00000002."));
@@ -906,7 +732,7 @@ mod tests {
 
         // A different repository has its own discriminator and its own
         // monotonic sequence starting at one.
-        let other_planner = GenerationPlanner::new(
+        let other = GenerationPlanner::new(
             project(),
             id("repository.other"),
             registry(),
@@ -916,73 +742,64 @@ mod tests {
             repository: id("repository.other"),
             ..two_file_snapshot()
         });
-        let other_genesis = other_planner
-            .plan_generation(&other_snapshot, None, UtcMicros(3_000))
-            .expect("other repository genesis");
+        let (other_genesis, _) = plan(&other, &other_snapshot, None, &[]).expect("other genesis");
         assert!(other_genesis.generation_id.as_str().contains(".00000001."));
-        assert_ne!(other_genesis.generation_id, genesis.generation_id);
+        assert_ne!(
+            other_genesis.generation_id.as_str()[..22],
+            genesis.generation_id.as_str()[..22]
+        );
+        assert_eq!(
+            plan(
+                &planner,
+                &snapshot,
+                Some((&other_genesis, &other_snapshot)),
+                &[]
+            ),
+            Err(GenerationPlanningErrorV1::ForeignParentIdentity)
+        );
+        assert!(matches!(
+            plan(&planner, &other_snapshot, None, &[]),
+            Err(GenerationPlanningErrorV1::Contract(_))
+        ));
 
-        let foreign_project_planner = GenerationPlanner::new(
+        let foreign_project = GenerationPlanner::new(
             id("project.foreign"),
             repository(),
             registry(),
             id("chunker.v1"),
         );
-        let foreign_project_genesis = foreign_project_planner
-            .plan_generation(&snapshot, None, UtcMicros(3_000))
-            .expect("foreign project genesis");
+        let (foreign_genesis, _) =
+            plan(&foreign_project, &snapshot, None, &[]).expect("foreign project genesis");
         assert_ne!(
-            foreign_project_genesis.invalidation_digest,
+            foreign_genesis.invalidation_digest,
             genesis.invalidation_digest
         );
-        assert_ne!(foreign_project_genesis.generation_id, genesis.generation_id);
+        assert_ne!(foreign_genesis.generation_id, genesis.generation_id);
         assert_eq!(
-            foreign_project_planner.plan_generation(&snapshot, Some(&genesis), UtcMicros(4_000)),
+            plan(
+                &foreign_project,
+                &snapshot,
+                Some((&genesis, &snapshot)),
+                &[]
+            ),
             Err(GenerationPlanningErrorV1::ForeignParentIdentity)
         );
     }
 
     #[test]
-    fn seal_is_deterministic_and_resealing_reproduces_the_digest() {
+    fn planning_rejects_unsealed_foreign_and_mismatched_parents() {
         let snapshot = validated(two_file_snapshot());
         let planner = planner();
-
-        let first = planner
-            .plan_generation(&snapshot, None, UtcMicros(3_000))
-            .expect("first planning");
-        let second = planner
-            .plan_generation(&snapshot, None, UtcMicros(3_000))
-            .expect("second planning");
-        // Identical inputs (including the supplied seal timestamp) produce an
-        // identical manifest and seal.
-        assert_eq!(first, second);
-
-        // The seal satisfies the published emitter rule, and re-sealing the
-        // sealed manifest reproduces the identical digest.
-        let expected = expected_seal_digest(&first).expect("seal digest recomputes");
-        assert_eq!(first.seal.expected_digest, expected);
-
-        // The seal covers generation inputs: a different parent chain or
-        // snapshot produces a different digest.
-        let child = planner
-            .plan_generation(&snapshot, Some(&first), UtcMicros(3_000))
-            .expect("child generation");
-        assert_ne!(child.seal.expected_digest, first.seal.expected_digest);
-    }
-
-    #[test]
-    fn planning_rejects_unsealed_and_foreign_parents() {
-        let snapshot = validated(two_file_snapshot());
-        let planner = planner();
-        let genesis = planner
-            .plan_generation(&snapshot, None, UtcMicros(3_000))
-            .expect("genesis");
+        let (genesis, _) = plan(&planner, &snapshot, None, &[]).expect("genesis");
+        let successor = |parent: &CodeGenerationManifestV1| {
+            plan(&planner, &snapshot, Some((parent, &snapshot)), &[])
+        };
 
         // Unsealed parent: the seal no longer matches the manifest inputs.
         let mut unsealed = genesis.clone();
         unsealed.seal.expected_digest = manifest_digest('9');
         assert_eq!(
-            planner.plan_generation(&snapshot, Some(&unsealed), UtcMicros(4_000)),
+            successor(&unsealed),
             Err(GenerationPlanningErrorV1::UnsealedParent)
         );
 
@@ -995,97 +812,186 @@ mod tests {
             .next()
             .expect("minted fingerprint");
         foreign.generation_id = id(&format!("generation.v1.00000002.00000001.{fingerprint}"));
-        foreign.parent_generation = None;
-        foreign.seal.expected_digest = expected_seal_digest(&foreign).expect("foreign reseal");
         assert_eq!(
-            planner.plan_generation(&snapshot, Some(&foreign), UtcMicros(4_000)),
+            successor(&resealed(foreign)),
             Err(GenerationPlanningErrorV1::ForeignParentIdentity)
         );
 
-        // Another repository's minted identity is also foreign here.
-        let other_planner = GenerationPlanner::new(
-            project(),
-            id("repository.other"),
-            registry(),
-            id("chunker.v1"),
-        );
-        let other_snapshot = validated(CodeSnapshotV1 {
-            repository: id("repository.other"),
-            ..two_file_snapshot()
-        });
-        let other_genesis = other_planner
-            .plan_generation(&other_snapshot, None, UtcMicros(3_000))
-            .expect("other genesis");
+        // The parent was sealed over another snapshot.
+        let other = validated(snapshot_of_one_file());
         assert_eq!(
-            planner.plan_generation(&snapshot, Some(&other_genesis), UtcMicros(4_000)),
-            Err(GenerationPlanningErrorV1::ForeignParentIdentity)
+            plan(&planner, &snapshot, Some((&genesis, &other)), &[]),
+            Err(GenerationPlanningErrorV1::PriorSnapshotMismatch)
+        );
+    }
+
+    fn snapshot_of_one_file() -> CodeSnapshotV1 {
+        snapshot(vec![present_file("file.a", "src/a.rs", 'a')])
+    }
+
+    #[test]
+    fn resealing_cannot_hide_a_generation_fingerprint_mismatch() {
+        let planner = planner();
+        let snapshot = validated(snapshot_of_one_file());
+        let (mut tampered, _) = plan(&planner, &snapshot, None, &[]).expect("generation");
+        let mut identity = tampered.generation_id.as_str().to_owned();
+        let replacement = if identity.ends_with('0') { '1' } else { '0' };
+        identity.pop();
+        identity.push(replacement);
+        tampered.generation_id = id(&identity);
+        let tampered = resealed(tampered);
+
+        assert_eq!(tampered.validate(), Err(DomainError::DigestMismatch));
+        assert_eq!(
+            plan(&planner, &snapshot, Some((&tampered, &snapshot)), &[]),
+            Err(GenerationPlanningErrorV1::Contract(
+                "manifest digest does not match its canonical domain-separated payload".to_owned(),
+            ))
         );
     }
 
     #[test]
     fn generation_sequence_stays_within_the_domain_width() {
         let planner = planner();
-        let digest = manifest_digest('a');
-        let first = planner.next_generation_id(None, &digest).unwrap();
-        let last = id(&first.as_str().replace(".00000001.", ".99999999."));
-        assert!(matches!(
-            planner.next_generation_id(Some(&last), &digest),
-            Err(GenerationPlanningErrorV1::Contract(_))
-        ));
+        let snapshot = validated(two_file_snapshot());
+        let (genesis, _) = plan(&planner, &snapshot, None, &[]).expect("genesis");
+        let at = |sequence: &str| {
+            let mut parent = genesis.clone();
+            parent.generation_id = id(&genesis
+                .generation_id
+                .as_str()
+                .replace(".00000001.", sequence));
+            resealed(parent)
+        };
+        let (last, _) = plan(
+            &planner,
+            &snapshot,
+            Some((&at(".99999998."), &snapshot)),
+            &[],
+        )
+        .expect("the last sequence is usable");
+        assert!(last.generation_id.as_str().contains(".99999999."));
+        assert_eq!(
+            plan(
+                &planner,
+                &snapshot,
+                Some((&at(".99999999."), &snapshot)),
+                &[]
+            ),
+            Err(GenerationPlanningErrorV1::Contract(
+                "generation sequence overflow".to_owned()
+            ))
+        );
     }
 
     #[test]
-    fn build_seals_the_same_ordered_invalidation_as_the_increment() {
-        let planner = planner();
+    fn incompatible_and_declared_causes_are_sealed_in_canonical_order() {
         let current = validated(two_file_snapshot());
-        let parent = planner
-            .plan_generation(&current, None, UtcMicros(3_000))
-            .unwrap();
-        let mut bumped = rust_descriptor();
-        bumped.grammar_revision = id("grammar.tree-sitter.rust.v2");
-        bumped.extractor_revision = id("extractor.rust.v2");
-        let changed = GenerationPlanner::new(
+        let (parent, _) = plan(&planner(), &current, None, &[]).expect("parent");
+        let grammar = || RebuildTriggerV1::GrammarRevision(id("rust"));
+        let extractor = |language| RebuildTriggerV1::ExtractorRevision(id(language));
+        let chunker = || RebuildTriggerV1::ChunkerRevision;
+        let mut regrammared = rust_descriptor();
+        regrammared.grammar_revision = id("grammar.tree-sitter.rust.v2");
+        let mut upgraded = regrammared.clone();
+        upgraded.extractor_revision = id("extractor.rust.v2");
+
+        for (descriptor, chunker_revision, declared, causes) in [
+            (rust_descriptor(), "chunker.v1", vec![], vec![]),
+            (rust_descriptor(), "chunker.v2", vec![], vec![chunker()]),
+            (
+                rust_descriptor(),
+                "chunker.v1",
+                vec![chunker()],
+                vec![chunker()],
+            ),
+            (regrammared, "chunker.v1", vec![], vec![grammar()]),
+            (
+                upgraded,
+                "chunker.v2",
+                vec![grammar(), extractor("go"), chunker()],
+                vec![grammar(), extractor("go"), extractor("rust"), chunker()],
+            ),
+        ] {
+            let planner = GenerationPlanner::new(
+                project(),
+                repository(),
+                StaticLanguageRegistry::try_from_descriptors(vec![descriptor]).unwrap(),
+                id(chunker_revision),
+            );
+            let (manifest, reuse) =
+                plan(&planner, &current, Some((&parent, &current)), &declared).expect("successor");
+            assert_eq!(reuse, causes.is_empty(), "{causes:?}");
+            assert_eq!(
+                manifest.invalidation_digest,
+                digest_with_causes(&manifest, &parent, &causes),
+                "{causes:?}"
+            );
+            // A declared language absent from the snapshot gets no pin.
+            assert_eq!(manifest.grammar_revisions.len(), 1);
+            assert_eq!(manifest.grammar_revisions[0].0, id("rust"));
+        }
+    }
+
+    #[test]
+    fn retained_call_graph_revisions_reextract_unchanged_sources() {
+        let current_registry = StaticLanguageRegistry::try_new().unwrap();
+        // Canonical language order.
+        let previous_revisions = [
+            ("astro", 10),
+            ("rust", 19),
+            ("svelte", 10),
+            ("typescript", 14),
+        ];
+        let previous_descriptors = previous_revisions
+            .iter()
+            .map(|(language, revision)| {
+                let mut descriptor = current_registry
+                    .descriptor(&id::<LanguageId>(language))
+                    .expect("compiled language")
+                    .clone();
+                descriptor.extractor_revision = id(&format!("extractor.{language}.v{revision}"));
+                descriptor
+            })
+            .collect();
+        let previous = GenerationPlanner::new(
             project(),
             repository(),
-            StaticLanguageRegistry::try_from_descriptors(vec![bumped]).unwrap(),
-            id("chunker.v2"),
+            StaticLanguageRegistry::try_from_descriptors(previous_descriptors)
+                .expect("previous published descriptors"),
+            id("chunker.daemon.v4"),
         );
-        let declared = BTreeSet::from([
-            RebuildTriggerV1::GrammarRevision(id("rust")),
-            RebuildTriggerV1::ExtractorRevision(id("go")),
-            RebuildTriggerV1::ChunkerRevision,
-        ]);
-        let plan = changed
-            .plan_increment_with_invalidation(
-                &parent,
-                &current.snapshot,
-                &current,
-                &BTreeSet::new(),
-                &declared,
-            )
-            .unwrap();
-        assert_eq!(
-            plan.rebuild_triggers,
-            [
-                RebuildTriggerV1::GrammarRevision(id("rust")),
-                RebuildTriggerV1::ExtractorRevision(id("go")),
-                RebuildTriggerV1::ExtractorRevision(id("rust")),
-                RebuildTriggerV1::ChunkerRevision,
-            ]
+        let current = GenerationPlanner::new(
+            project(),
+            repository(),
+            current_registry,
+            id("chunker.daemon.v6"),
         );
-        let (manifest, reuse) = changed
-            .plan_build(
-                &current,
-                Some((&parent, &current.snapshot)),
-                &declared,
-                UtcMicros(4_000),
-                &UninterruptibleCodeIndexControlV1,
-            )
-            .unwrap();
+        let unchanged = validated(snapshot(
+            previous_revisions
+                .iter()
+                .map(|(language, _)| {
+                    let mut source =
+                        present_file(&format!("file.{language}"), &format!("src/{language}"), 'a');
+                    source.language = Some(id(language));
+                    source
+                })
+                .collect(),
+        ));
+        let (prior, _) = plan(&previous, &unchanged, None, &[]).expect("previous generation");
+        let (manifest, reuse) = plan(&current, &unchanged, Some((&prior, &unchanged)), &[])
+            .expect("normal upgrade without source changes");
+
         assert!(!reuse);
-        assert_eq!(manifest.invalidation_digest, plan.invalidation_digest);
-        assert_eq!(manifest.grammar_revisions.len(), 1);
-        assert_eq!(manifest.grammar_revisions[0].0, id("rust"));
+        let mut causes = previous_revisions
+            .iter()
+            .map(|(language, _)| RebuildTriggerV1::ExtractorRevision(id(language)))
+            .collect::<Vec<_>>();
+        causes.push(RebuildTriggerV1::ChunkerRevision);
+        assert_eq!(
+            manifest.invalidation_digest,
+            digest_with_causes(&manifest, &prior, &causes)
+        );
     }
 
     #[test]
@@ -1093,7 +999,7 @@ mod tests {
         struct Cancel(AtomicUsize);
         impl CodeIndexExecutionControlV1 for Cancel {
             fn is_cancelled(&self) -> bool {
-                self.0.fetch_add(1, AtomicOrdering::Relaxed) > 0
+                self.0.fetch_add(1, Ordering::Relaxed) > 0
             }
 
             fn is_deadline_exceeded(&self) -> bool {
@@ -1114,107 +1020,5 @@ mod tests {
                 CodeIndexInterruptionV1::Cancelled
             ))
         ));
-    }
-
-    #[test]
-    fn file_plan_merges_present_paths_and_ignores_change_hints() {
-        let planner = planner();
-        let prior = snapshot(vec![
-            present_file("old.a", "a.rs", 'a'),
-            present_file("old.c", "c.rs", 'c'),
-            present_file("old.d", "d.rs", 'd'),
-        ]);
-        let manifest = planner
-            .plan_generation(&validated(prior.clone()), None, UtcMicros(3_000))
-            .unwrap();
-        let mut omitted = present_file("new.c", "c.rs", 'c');
-        omitted.disposition = SnapshotFileDispositionV1::Ignored;
-        let current = validated(snapshot(vec![
-            present_file("new.d", "d.rs", 'e'),
-            present_file("new.b", "b.rs", 'b'),
-            omitted,
-            present_file("new.a", "a.rs", 'a'),
-        ]));
-        let plan = planner
-            .plan_increment(
-                &manifest,
-                &prior,
-                &current,
-                &BTreeSet::from(["a.rs".into()]),
-            )
-            .unwrap();
-        assert_eq!(plan.capture_changed_files, ["a.rs"]);
-        assert_eq!(
-            (plan.carried_forward, plan.reextract, plan.deleted),
-            (1, 2, 1)
-        );
-        assert_eq!(
-            plan.files
-                .iter()
-                .map(|row| row.logical_path.as_str())
-                .collect::<Vec<_>>(),
-            ["a.rs", "b.rs", "c.rs", "d.rs"]
-        );
-        assert_eq!(
-            plan.files[0].action,
-            FileExtractionActionV1::CarryForward {
-                file_occurrence_id: id("new.a"),
-                prior_file_occurrence_id: id("old.a"),
-                content_digest: digest('a'),
-            }
-        );
-        assert_eq!(
-            plan.files[2].action,
-            FileExtractionActionV1::Deleted {
-                prior_file_occurrence_id: id("old.c")
-            }
-        );
-        assert_eq!(
-            planner.plan_increment(&manifest, &current.snapshot, &current, &BTreeSet::new()),
-            Err(GenerationPlanningErrorV1::PriorSnapshotMismatch)
-        );
-    }
-
-    #[test]
-    fn incompatible_inputs_force_a_declared_full_rebuild() {
-        let planner = planner();
-        let prior_snapshot = two_file_snapshot();
-        let prior_validated = validated(prior_snapshot.clone());
-        let prior_manifest = planner
-            .plan_generation(&prior_validated, None, UtcMicros(3_000))
-            .expect("prior generation");
-        let current = validated(two_file_snapshot());
-
-        // Chunker revision bump: a declared full rebuild, nothing carried.
-        let rechunked =
-            GenerationPlanner::new(project(), repository(), registry(), id("chunker.v2"));
-        let plan = rechunked
-            .plan_increment(&prior_manifest, &prior_snapshot, &current, &BTreeSet::new())
-            .expect("rebuild plan");
-        assert!(plan.is_full_rebuild());
-        assert_eq!(
-            plan.rebuild_triggers,
-            vec![RebuildTriggerV1::ChunkerRevision]
-        );
-        assert_eq!(plan.carried_forward, 0);
-        assert_eq!(plan.reextract, 2);
-
-        // Grammar revision bump on a present language.
-        let mut bumped = rust_descriptor();
-        bumped.grammar_revision = id("grammar.tree-sitter.rust.v2");
-        let regrammared = GenerationPlanner::new(
-            project(),
-            repository(),
-            StaticLanguageRegistry::try_from_descriptors(vec![bumped])
-                .expect("canonical fixture registry"),
-            id("chunker.v1"),
-        );
-        let plan = regrammared
-            .plan_increment(&prior_manifest, &prior_snapshot, &current, &BTreeSet::new())
-            .expect("rebuild plan");
-        assert_eq!(
-            plan.rebuild_triggers,
-            vec![RebuildTriggerV1::GrammarRevision(id("rust"))]
-        );
     }
 }

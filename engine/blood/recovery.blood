@@ -23,15 +23,26 @@ needs { SyntaxWalkTree } {
     }
 }
 
-// One retry only. Returns 1 to keep the damaged tree, 2 to publish the
-// repaired one and 3 when the host stopped the reparse.
+// One retry only, for a damaged tree within the nesting limit: finding a
+// node's parent recurses once per level above it. Returns 1 to keep the
+// damaged tree, 2 to publish the repaired one and 3 when the host stopped
+// the reparse.
 @export("td_recover")
-pub fn td_recover(grammar: u32, cursor: u64, source: [u8], mut candidate: [u8],
+pub fn td_recover(grammar: u32, cursor: u64, source: [u8], max_depth: u64,
                   reparse: u64, context: u64) -> u32 {
-    if cursor == 0 || source.len() != candidate.len() { return 0 }
+    if cursor == 0 { return 0 }
+    if grammar < REPAIR_C || grammar > REPAIR_TYPESCRIPT { return 1 }
     provide { std.Unsafe } {
         provide { SyntaxWalkTree } {
             provide { RecoveryHost } {
+                let damaged = SyntaxWalkTree.current_node(cursor)
+                if damaged.id == 0 { return 0 }
+                if !SyntaxWalkTree.node_has_error(move damaged) { return 1 }
+                let probe = Vec.new<u8>()
+                let depth = walk_syntax_depth(cursor, max_depth, 0, mut probe)
+                if depth != 1 { return if depth == 2 { 1 } else { 0 } }
+
+                let candidate = source.to_vec()
                 let proposal = propose_repair(grammar, cursor, source, mut candidate)
                 if proposal != 2 { return proposal }
                 let .Some(last_edit) = last_substitution(source, candidate) else { return 1 }

@@ -64,8 +64,8 @@ priv fn explain(m: Mention, calls: bool) -> Option<Explanation> {
     .Some(.Syntax)
 }
 
-@repr(C) @derive(Copy)
-pub struct OpenSite {
+@derive(Copy)
+priv struct OpenSite {
     start: u64
     name: u64
     line: u32

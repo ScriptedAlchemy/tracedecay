@@ -3,12 +3,11 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::{slice, str};
 
 use tracedecay_code_extraction::{GoMethodSetRowV1, GoTypeTokenV1};
 use tracedecay_domain::{CanonicalRelationEdgeV1, EdgeAuthorityV1, NodeKind, RelationEdgeKindV1};
 
-use crate::chunks::{CodeIndexGoMethodSetRowV1, CodeIndexUnresolvedReferenceV1};
+use crate::chunks::CodeIndexGoMethodSetRowV1;
 use crate::lineage::LineageSymbolRecordV1;
 
 use super::CodeIndexProductionErrorV1;
@@ -18,13 +17,6 @@ use super::resident_bytes::edge_endpoint_heap_bytes;
 use super::resolution_view::{
     ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_map, reserve_resolution_vec,
 };
-
-#[derive(Default)]
-pub(super) struct GoSatisfactionV1 {
-    pub(super) edges: Vec<CanonicalRelationEdgeV1>,
-    /// One row per interface whose implementors the seal cannot decide.
-    pub(super) gaps: Vec<CodeIndexUnresolvedReferenceV1>,
-}
 
 // String and array offsets are exclusive ends in file, import, fact, token order.
 #[repr(C)]
@@ -47,7 +39,6 @@ struct GoFact {
     declaration: u64,
     occurrence: u64,
     simple: u64,
-    qualified: u64,
     name: u64,
     receiver: u64,
     kind: u64,
@@ -162,19 +153,18 @@ impl<'a> Input<'a> {
             GoMethodSetRowV1::EmptyInterface => (7, "", "", false),
         };
         let exported = name.chars().next().is_some_and(char::is_uppercase);
-        let (declaration, occurrence, simple, qualified) = match *slot {
+        let (declaration, occurrence, simple) = match *slot {
             Declaration::Unpacked(symbol) => {
                 let id = self.declarations;
                 self.declarations += 1;
                 *slot = Declaration::Packed(id);
                 let occurrence = append(&mut self.text, bound.occurrence.as_str(), charge)?;
                 let simple = append(&mut self.text, &symbol.simple_name, charge)?;
-                let qualified = append(&mut self.text, &symbol.qualified_name, charge)?;
-                (id, occurrence, simple, qualified)
+                (id, occurrence, simple)
             }
             Declaration::Packed(id) => {
                 let end = self.text.len() as u64;
-                (id, end, end, end)
+                (id, end, end)
             }
         };
         let name = append(&mut self.text, name, charge)?;
@@ -197,7 +187,6 @@ impl<'a> Input<'a> {
             declaration,
             occurrence,
             simple,
-            qualified,
             name,
             receiver,
             kind,
@@ -285,98 +274,51 @@ impl<'a> Input<'a> {
 struct Sink<'a> {
     bindings: &'a [&'a CodeIndexGoMethodSetRowV1],
     charge: &'a mut Charge<'a>,
-    output: GoSatisfactionV1,
+    edges: Vec<CanonicalRelationEdgeV1>,
     failure: Option<CodeIndexProductionErrorV1>,
 }
 
 impl Sink<'_> {
-    fn accept(
-        &mut self,
-        interface: u64,
-        named: u64,
-        reason: &str,
-    ) -> Result<(), CodeIndexProductionErrorV1> {
+    fn accept(&mut self, interface: u64, named: u64) -> Result<(), CodeIndexProductionErrorV1> {
         let Some(&interface) = self.bindings.get(interface as usize).filter(|bound| {
             matches!(
                 bound.row,
-                GoMethodSetRowV1::InterfaceMethod { .. }
-                    | GoMethodSetRowV1::Embeds { .. }
-                    | GoMethodSetRowV1::GenericInterface
-                    | GoMethodSetRowV1::EmptyInterface
+                GoMethodSetRowV1::InterfaceMethod { .. } | GoMethodSetRowV1::Embeds { .. }
             )
         }) else {
             return Err(CodeIndexProductionErrorV1::Contract(
                 "invalid Go interface row".into(),
             ));
         };
-        if named == u64::MAX {
-            reserve_resolution_vec(&mut self.output.gaps, 1, self.charge)?;
-            (self.charge)(ResolutionMemoryChangeV1::Retain(
-                interface
-                    .occurrence
-                    .as_str()
-                    .len()
-                    .saturating_add(reason.len()),
-            ))?;
-            self.output.gaps.push(CodeIndexUnresolvedReferenceV1 {
-                from_occurrence: interface.occurrence.clone(),
-                reference_name: reason.to_owned(),
-                kind: RelationEdgeKindV1::Implements,
-                evidence_span: interface.span,
-                unmodeled_import: None,
-                argument_count: None,
-                ambiguous_local: false,
-            });
-        } else {
-            let Some(&named) = self.bindings.get(named as usize).filter(|bound| {
-                matches!(bound.row, GoMethodSetRowV1::NamedType) && reason.is_empty()
-            }) else {
-                return Err(CodeIndexProductionErrorV1::Contract(
-                    "invalid Go implementor row".into(),
-                ));
-            };
-            reserve_resolution_vec(&mut self.output.edges, 1, self.charge)?;
-            (self.charge)(ResolutionMemoryChangeV1::Retain(edge_endpoint_heap_bytes(
-                &named.occurrence,
-                &interface.occurrence,
-            )))?;
-            self.output.edges.push(CanonicalRelationEdgeV1 {
-                from_occurrence: named.occurrence.clone(),
-                to_occurrence: interface.occurrence.clone(),
-                kind: RelationEdgeKindV1::Implements,
-                authority: EdgeAuthorityV1::NameResolved,
-                evidence_span: named.span,
-            });
-        }
+        let Some(&named) = self
+            .bindings
+            .get(named as usize)
+            .filter(|bound| matches!(bound.row, GoMethodSetRowV1::NamedType))
+        else {
+            return Err(CodeIndexProductionErrorV1::Contract(
+                "invalid Go implementor row".into(),
+            ));
+        };
+        reserve_resolution_vec(&mut self.edges, 1, self.charge)?;
+        (self.charge)(ResolutionMemoryChangeV1::Retain(edge_endpoint_heap_bytes(
+            &named.occurrence,
+            &interface.occurrence,
+        )))?;
+        self.edges.push(CanonicalRelationEdgeV1 {
+            from_occurrence: named.occurrence.clone(),
+            to_occurrence: interface.occurrence.clone(),
+            kind: RelationEdgeKindV1::Implements,
+            authority: EdgeAuthorityV1::NameResolved,
+            evidence_span: named.span,
+        });
         Ok(())
     }
 }
 
-unsafe extern "C" fn emit(
-    context: usize,
-    interface: u64,
-    named: u64,
-    reason: *const u8,
-    len: usize,
-) -> u32 {
+unsafe extern "C" fn emit(context: usize, interface: u64, named: u64) -> u32 {
     // SAFETY: Blood invokes callbacks serially while the caller lends the sink.
     let sink = unsafe { &mut *(context as *mut Sink<'_>) };
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        let reason = if len == 0 {
-            ""
-        } else {
-            if reason.is_null() || len > isize::MAX as usize {
-                return Err(CodeIndexProductionErrorV1::Contract(
-                    "invalid Go gap buffer".into(),
-                ));
-            }
-            // SAFETY: Blood lends these initialized bytes for this callback.
-            let bytes = unsafe { slice::from_raw_parts(reason, len) };
-            str::from_utf8(bytes)
-                .map_err(|_| CodeIndexProductionErrorV1::Contract("invalid Go gap UTF-8".into()))?
-        };
-        sink.accept(interface, named, reason)
-    }));
+    let result = catch_unwind(AssertUnwindSafe(|| sink.accept(interface, named)));
     let error = match result {
         Ok(Ok(())) => return 1,
         Ok(Err(error)) => error,
@@ -390,7 +332,7 @@ pub(super) fn go_satisfaction_charged<T: ResolutionFileV1>(
     files: &[T],
     modules: &BindingIndex,
     charge: &mut Charge<'_>,
-) -> Result<GoSatisfactionV1, CodeIndexProductionErrorV1> {
+) -> Result<Vec<CanonicalRelationEdgeV1>, CodeIndexProductionErrorV1> {
     const { assert!(size_of::<usize>() == size_of::<u64>()) };
     let mut temporary = 0;
     let packed = Input::pack(files, modules, &mut |change| {
@@ -402,21 +344,19 @@ pub(super) fn go_satisfaction_charged<T: ResolutionFileV1>(
     } else {
         charge(ResolutionMemoryChangeV1::Release(temporary))
     };
-    let mut output = result?;
+    let edges = result?;
     released?;
-    output.gaps.sort();
-    output.gaps.dedup();
-    Ok(output)
+    Ok(edges)
 }
 
 fn resolve(
     input: &Input<'_>,
     charge: &mut Charge<'_>,
-) -> Result<GoSatisfactionV1, CodeIndexProductionErrorV1> {
+) -> Result<Vec<CanonicalRelationEdgeV1>, CodeIndexProductionErrorV1> {
     let mut sink = Sink {
         bindings: &input.bindings,
         charge,
-        output: GoSatisfactionV1::default(),
+        edges: Vec::new(),
         failure: None,
     };
     // SAFETY: The repr(C) tables and sink live through this synchronous call.
@@ -446,5 +386,5 @@ fn resolve(
             "Go satisfaction failed (status {status}, trap {trap})"
         )));
     }
-    Ok(sink.output)
+    Ok(sink.edges)
 }

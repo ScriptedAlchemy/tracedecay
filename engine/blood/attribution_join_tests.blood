@@ -60,12 +60,74 @@ test "a refused attribution comparison or swap stops ordering" {
     assert swaps == 1
 }
 
-priv fn attribution_claim(test_id: u64, end: u64) -> AttributionClaim {
-    AttributionClaim { drift: 0, class: 0, test_id, end }
+// Four occurrence rows named by bytes 0..4 share one snapshot file. Rows 0 and
+// 1 are current, 2 has other content and 3 names a file the snapshot lacks.
+// Byte 4 names no evidence at all.
+priv fn attribution_byte(column: u64, row: u64) -> u64 {
+    if column == JOIN_FILE { return 5 }
+    if column == JOIN_FILE_CONTENT { return 6 }
+    if column == JOIN_OCCURRENCE { return row }
+    if column == JOIN_OCCURRENCE_FILE { return if row == 3 { 8 } else { 5 } }
+    if row == 2 { 7 } else { 6 }
 }
 
-priv fn attribution_blank() -> AttributionVerdict {
-    AttributionVerdict { disposition: 99, subject: 99 }
+@derive(Copy)
+priv struct JoinTrace {
+    joined: bool
+    disposition: u64
+    subject: u64
+    row: u64
+    home: u64
+    test_row: u64
+    bound: u64
+}
+
+// Join one claim over ascending one-byte names starting at `address`.
+priv fn trace_join(address: u64, claim: AttributionClaim, test_byte: u64, covered: [u64],
+                   check: () -> u32) -> JoinTrace needs { std.Unsafe } {
+    let verdict = 99u64
+    let position = 99u64
+    let evidence_row = 99u64
+    let file = 99u64
+    let own_row = 99u64
+    let bound = 0u64
+    let joined = join_attribution(1, 4, 1,
+        { column, row, item, mut field =>
+            let byte = if column == JOIN_TEST { test_byte }
+                else if column == JOIN_COVERED { covered[item] }
+                else { attribution_byte(column, row) }
+            field.address = address + byte
+            field.length = 1
+            1
+        },
+        { _row, mut facts =>
+            facts.drift = claim.drift
+            facts.class = claim.class
+            facts.covered = covered.len()
+            1
+        },
+        { _row => bound += 1; 1 },
+        { disposition, subject, row, home, test_row =>
+            verdict = disposition
+            position = subject
+            evidence_row = row
+            file = home
+            own_row = test_row
+            1
+        }, check)
+    JoinTrace { joined, disposition: verdict, subject: position, row: evidence_row, home: file, test_row: own_row, bound }
+}
+
+priv fn attribution_names() -> u64 needs { std.Unsafe, IndexMemory } {
+    let address = IndexMemory.zeroed(1, 9)
+    if address == 0 { return 0 }
+    let bytes = std.ffi.MutPtr.from_raw<u8>(address)
+    for i in 0..9 { bytes.write_at(i, 97u8 + i.to_u8()) }
+    address
+}
+
+priv fn attribution_claim(drift: u64, class: u64) -> AttributionClaim {
+    AttributionClaim { drift, class, covered: 0 }
 }
 
 priv fn expected_disposition(drift: u64, fault: u64, class: u64) -> u64 {
@@ -80,62 +142,87 @@ priv fn expected_disposition(drift: u64, fault: u64, class: u64) -> u64 {
 }
 
 test "record drift precedes occurrence drift and occurrence drift precedes evidence class" {
-    // Rows 0 and 1 are current, 2 has other content, 3 lost its file and the
-    // last names no evidence at all.
-    let evidence = [2u8, 2, 1, 0]
-    let rows = [0u64, 1, 2, 3, std.u64.MAX]
-    for drift in 0..8 {
-        for class in 0..5 {
-            for test_row in 0..5 {
-                for covered_row in 0..5 {
-                    let claim = attribution_claim(rows[test_row], 1)
-                    claim.drift = drift
-                    claim.class = class
-                    let verdicts = [attribution_blank()]
-                    assert judge_attribution(evidence, [claim], [rows[covered_row]], mut verdicts, { => 1 })
-                    let fault = if test_row > 1 { test_row } else { covered_row }
-                    let subject = if drift == 0 && test_row <= 1 && covered_row > 1 { 1u64 } else { 0 }
-                    assert verdicts[0].disposition == expected_disposition(drift, fault, class)
-                    assert verdicts[0].subject == subject
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            let names = attribution_names()
+            assert names != 0
+            for drift in 0..8 {
+                for class in 0..5 {
+                    for test_byte in 0..5 {
+                        for covered in 0..5 {
+                            let trace = trace_join(names, attribution_claim(drift, class), test_byte, [covered], { => 1 })
+                            let fault = if test_byte > 1 { test_byte } else { covered }
+                            let subject = if drift == 0 && test_byte <= 1 && covered > 1 { 1u64 } else { 0 }
+                            let at = if subject == 1 { covered } else { test_byte }
+                            assert trace.joined
+                            assert trace.disposition == expected_disposition(drift, fault, class)
+                            assert trace.subject == subject
+                            assert trace.row == (if at == 4 { ATTRIBUTION_NONE } else { at })
+                            assert trace.home == (if at > 2 { ATTRIBUTION_NONE } else { 0u64 })
+                            assert trace.test_row == (if test_byte == 4 { ATTRIBUTION_NONE } else { test_byte })
+                            assert trace.bound == (if covered == 4 { 0u64 } else { 1u64 })
+                        }
+                    }
                 }
             }
+            IndexMemory.release(names)
         }
     }
 }
 
-test "the first covered fault stands for its claim and the next claim starts at its own rows" {
-    let evidence = [2u8, 2, 1]
-    let covered = [0u64, 2, std.u64.MAX, 1, std.u64.MAX, 2]
-    let claims = [attribution_claim(0, 4), attribution_claim(1, 4), attribution_claim(1, 6)]
-    let verdicts = [attribution_blank(); 3]
-    assert judge_attribution(evidence, claims, covered, mut verdicts, { => 1 })
-    assert verdicts[0].disposition == ATTRIBUTION_STALE_CONTENT && verdicts[0].subject == 2
-    assert verdicts[1].disposition == ATTRIBUTION_CURRENT && verdicts[1].subject == 0
-    assert verdicts[2].disposition == ATTRIBUTION_MISSING && verdicts[2].subject == 1
-}
-
-test "judgement checks for interruption inside one long claim" {
-    let covered = Vec.filled(4096, 0u64)
-    for stop in 0..5 {
-        let verdicts = [attribution_blank()]
-        let calls = 0u64
-        let judged = judge_attribution([2u8], [attribution_claim(0, 4096)], covered, mut verdicts,
-            { => calls += 1; if calls > stop { 0 } else { 1 } })
-        assert judged == (stop == 4)
-        assert calls == std.num.min(stop + 1, 4)
+test "the first covered fault stands for its claim and every known row is bound" {
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            let names = attribution_names()
+            assert names != 0
+            let stale = trace_join(names, attribution_claim(0, 0), 0, [0, 2, 4, 1], { => 1 })
+            assert stale.disposition == ATTRIBUTION_STALE_CONTENT && stale.subject == 2
+            assert stale.row == 2 && stale.home == 0 && stale.bound == 3
+            let missing = trace_join(names, attribution_claim(0, 0), 1, [1, 4, 2], { => 1 })
+            assert missing.disposition == ATTRIBUTION_MISSING && missing.subject == 2
+            assert missing.row == ATTRIBUTION_NONE && missing.bound == 2
+            let current = trace_join(names, attribution_claim(0, 0), 1, [0, 1], { => 1 })
+            assert current.disposition == ATTRIBUTION_CURRENT && current.subject == 0
+            assert current.row == 1 && current.bound == 2
+            IndexMemory.release(names)
+        }
     }
 }
 
-test "malformed attribution rows are refused" {
-    let verdicts = [attribution_blank()]
-    let claim = attribution_claim(0, 1)
-    assert judge_attribution([2u8], [claim], [0u64], mut verdicts, { => 1 })
-    assert !judge_attribution([3u8], [claim], [0u64], mut verdicts, { => 1 })
-    assert !judge_attribution([2u8], [claim], [1u64], mut verdicts, { => 1 })
-    assert !judge_attribution([2u8], [claim, claim], [0u64], mut verdicts, { => 1 })
-    for bad in [attribution_claim(1, 1), attribution_claim(0, 2), attribution_claim(0, 0)] {
-        assert !judge_attribution([2u8], [bad], [0u64], mut verdicts, { => 1 })
+// The files, the occurrences and the claim are checked before three more
+// checks inside its covered rows.
+test "a join checks for interruption inside one long claim" {
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            let names = attribution_names()
+            assert names != 0
+            let covered = Vec.filled(4096, 0u64)
+            for stop in 0..7 {
+                let calls = 0u64
+                let trace = trace_join(names, attribution_claim(0, 0), 0, covered,
+                    { => calls += 1; if calls > stop { 0 } else { 1 } })
+                assert trace.joined == (stop == 6)
+                assert calls == std.num.min(stop + 1, 6)
+            }
+            IndexMemory.release(names)
+        }
     }
-    claim.class = 5
-    assert !judge_attribution([2u8], [claim], [0u64], mut verdicts, { => 1 })
+}
+
+test "malformed claims and unordered occurrences are refused" {
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            let names = attribution_names()
+            assert names != 0
+            assert !trace_join(names, attribution_claim(8, 0), 0, [0], { => 1 }).joined
+            assert !trace_join(names, attribution_claim(0, 5), 0, [0], { => 1 }).joined
+            assert attribution_index(1, 2, { column, row, _item, mut field =>
+                field.address = names + (if column == JOIN_OCCURRENCE { 1 - row } else { attribution_byte(column, row) })
+                field.length = 1
+                1
+            }, { => 1 }).is_none()
+            assert attribution_index(1, 1, { _column, _row, _item, mut _field => 1 }, { => 1 }).is_none()
+            IndexMemory.release(names)
+        }
+    }
 }

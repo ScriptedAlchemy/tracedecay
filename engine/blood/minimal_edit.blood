@@ -1,5 +1,8 @@
 namespace engine
 
+// Three byte offsets, then the start, old end and new end as row/column pairs.
+priv const EDIT_WORDS: u64 = 9
+
 priv fn edit_end_point(source: [u8], start: u64, end: u64,
                        start_row: u64, line_start: u64) -> (u64, u64) {
     let row = start_row

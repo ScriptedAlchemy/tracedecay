@@ -1,0 +1,34 @@
+namespace engine
+
+// Whether this line opens or closes the script of a component. Astro fences
+// its script with `---`. Svelte puts each `<script>` tag on a line of its own.
+priv fn component_mark(source: [u8], start: u64, end: u64, open: bool, svelte: bool) -> bool {
+    let from = token_trim_start(source, start, end)
+    if !svelte {
+        let to = token_trim_end(source, from, end)
+        return to - from == 3 && token_starts(source, from, to, "---")
+    }
+    if open { return token_starts(source, from, end, "</script") }
+    token_starts(source, from, end, "<script") && std.bytes.find_byte(source, from, end, '>') < end
+}
+
+// Keep only the script, so its positions are those of the component. An Astro
+// fence opens on the first line or not at all, and an unclosed script runs to
+// the end of the file.
+priv fn fit_component(source: [u8], mut output: [u8], svelte: bool) -> bool {
+    let start: u64 = 0
+    let open = false
+    let changed = false
+    while start < source.len() {
+        let end = grammar_line_end(source, start)
+        let mark = (svelte || open || start == 0) && component_mark(source, start, end, open, svelte)
+        if (mark || !open) && end > start {
+            if output.len() == 0 { return true }
+            grammar_blank(mut output, start, end)
+            changed = true
+        }
+        if mark { open = !open }
+        start = end + 1
+    }
+    changed
+}

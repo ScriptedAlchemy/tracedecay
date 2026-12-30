@@ -1,0 +1,103 @@
+namespace engine
+
+priv struct SettingsInput { kind: u64, key: str, value: str }
+
+priv fn settings_row(depth: u64, shape: u64, key: str, value: str) -> SettingsInput {
+    SettingsInput { kind: depth * 4 + shape, key: key.clone(), value: value.clone() }
+}
+
+// A leading source file proves that later rows start past the first path.
+priv fn settings_read(kind: u64, rows: [SettingsInput]) -> str {
+    let words = "aé.tsp"
+    let files = [TsUnit { index: 3, kind: 0, path: 6, values: 0 },
+                 TsUnit { index: 9, kind, path: 7, values: rows.len() }]
+    let values = Vec.new<TsValue>()
+    for row in rows {
+        words.push(row.key)
+        let key = words.len()
+        words.push(row.value)
+        values.push(TsValue { kind: row.kind, key, value: words.len() })
+    }
+    let text = std.bytes.of_str(words)
+    assert module_settings(mut text, mut files, mut values, { _ => true }) == 1
+    assert files[0].path == 6 && files[1].path == 7 && files[1].index == 9
+    let shown = ""
+    let at = files[1].path
+    for i in 0..files[1].values {
+        let .Some(key) = file_word(text, mut at, values[i].key) else { return "bad key" }
+        let .Some(value) = file_word(text, mut at, values[i].value) else { return "bad value" }
+        shown.push("${values[i].kind}:$key=$value;")
+    }
+    shown
+}
+
+test "a subpath table keeps patterns, their fallbacks and the entry points" {
+    let rows = [
+        settings_row(0, 1, "name", "pkg"),
+        settings_row(0, 3, "exports", ""),
+        settings_row(1, 3, ".", ""),
+        settings_row(2, 1, "import", "./index.js"),
+        settings_row(1, 0, "./hidden", ""),
+        settings_row(1, 3, "./é/*", ""),
+        settings_row(2, 1, "types", "./types/*.d.ts"),
+        settings_row(2, 0, "default", ""),
+        settings_row(3, 1, "", "./dist/*.js"),
+        settings_row(1, 1, "node", "./ignored.js"),
+        settings_row(0, 3, "main", ""),
+        settings_row(1, 1, "nested", "./ignored.js"),
+        settings_row(0, 1, "types", "index.d.ts"),
+        settings_row(0, 3, "scripts", ""),
+        settings_row(1, 1, "build", "babel src -d dist"),
+        settings_row(1, 3, "odd", ""),
+        settings_row(2, 1, "deep", "ignored"),
+    ]
+    assert settings_read(1, rows) ==
+        "1:=pkg;2:=./index.js;3:./é/*=./types/*.d.ts;0:=./dist/*.js;2:=index.d.ts;4:=babel src -d dist;"
+}
+
+test "conditional exports without a subpath are entry points" {
+    let rows = [
+        settings_row(0, 3, "exports", ""),
+        settings_row(1, 3, "node", ""),
+        settings_row(2, 1, "import", "./a.js"),
+        settings_row(1, 1, "default", "./b.js"),
+    ]
+    assert settings_read(1, rows) == "2:=./a.js;2:=./b.js;"
+}
+
+test "compiler options keep only the settings that move modules" {
+    let rows = [
+        settings_row(0, 0, "extends", ""),
+        settings_row(1, 1, "", "./base.json"),
+        settings_row(0, 3, "compilerOptions", ""),
+        settings_row(1, 1, "target", "es2022"),
+        settings_row(1, 3, "paths", ""),
+        settings_row(2, 0, "@app/*", ""),
+        settings_row(3, 1, "", "src/*"),
+        settings_row(3, 1, "", "lib/*"),
+        settings_row(1, 1, "baseUrl", "."),
+        settings_row(1, 1, "rootDir", "src"),
+        settings_row(1, 1, "outDir", "dist"),
+        settings_row(1, 2, "strict", ""),
+        settings_row(1, 0, "noEmit", ""),
+        settings_row(1, 2, "emitDeclarationOnly", ""),
+    ]
+    assert settings_read(2, rows) ==
+        "5:=./base.json;7:@app/*=src/*;0:=lib/*;6:=.;8:=src;9:=dist;11:=;"
+}
+
+test "settings refuse truncated tables and cancellation" {
+    let text = std.bytes.of_str("ab")
+    let files = [TsUnit { index: 0, kind: 1, path: 1, values: 1 }]
+    let values = Vec.new<TsValue>()
+    assert module_settings(mut text, mut files, mut values, { _ => true }) == 0
+    values.push(TsValue { kind: 1, key: 2, value: 3 })
+    assert module_settings(mut text, mut files, mut values, { _ => true }) == 0
+    assert module_settings(mut text, mut files, mut values, { _ => false }) == 0
+}
+
+test "module paths accept Unicode identifiers and one Ruby suffix" {
+    assert module_identifier("été_1") && module_identifier("_") && module_identifier("valid?")
+    assert !module_identifier("") && !module_identifier("1a") && !module_identifier("?")
+    assert !module_identifier("a!?") && !module_identifier("items[0]") && !module_identifier("$$x")
+}

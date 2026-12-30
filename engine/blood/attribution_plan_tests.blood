@@ -1,0 +1,120 @@
+namespace engine
+
+// Bytes a, b, c, d and e name occurrences and f and g name files. Longer words
+// follow them.
+priv const AUTHORITY_WORDS: str = "abcdefgfunctionannotation_usagetestsrc/a.rs"
+
+priv fn authority_words() -> u64 needs { std.Unsafe, IndexMemory } {
+    let words = std.bytes.of_str(AUTHORITY_WORDS)
+    let address = IndexMemory.zeroed(1, words.len())
+    if address == 0 { return 0 }
+    let bytes = std.ffi.MutPtr.from_raw<u8>(address)
+    for i in 0..words.len() { bytes.write_at(i, words[i]) }
+    address
+}
+
+// Chunks arrive as b, c, none, a, b. Symbol d is a test marker without a
+// chunk. It annotates c, c calls a, a calls b, and b calls the unknown e.
+// `second` is the file that holds the last chunk.
+priv fn authority_offset(column: u64, row: u64, second: u64) -> u64 {
+    let chunks = [1u64, 2, 0, 0, 1]
+    let sources = [3u64, 2, 0, 1]
+    let targets = [2u64, 0, 1, 4]
+    if column == AUTHORITY_FILE { return 5 }
+    if column == AUTHORITY_PATH { return 35 }
+    if column == AUTHORITY_CHUNK { return chunks[row] }
+    if column == AUTHORITY_CHUNK_FILE { return if row == 4 { second } else { 5 } }
+    if column == AUTHORITY_SYMBOL { return row }
+    if column == AUTHORITY_KIND { return if row == 3 { 15 } else { 7 } }
+    if column == AUTHORITY_NAME { return 31 }
+    if column == AUTHORITY_EDGE_FROM { return sources[row] }
+    targets[row]
+}
+
+priv fn authority_length(column: u64, row: u64) -> u64 {
+    if column == AUTHORITY_PATH { return 8 }
+    if column == AUTHORITY_KIND { return if row == 3 { 16 } else { 8 } }
+    if column == AUTHORITY_NAME { return 4 }
+    1
+}
+
+// Decimal digits record placed chunks, then a 9, then each covered ordinal.
+@derive(Copy)
+priv struct AuthorityTrace {
+    status: u32
+    events: u64
+    roots: u64
+}
+
+priv fn trace_authority(words: u64, second: u64, limit: u64, check: () -> u32) -> AuthorityTrace
+needs { std.Unsafe } {
+    let events = Atomic.new(0u64)
+    let found = 0u64
+    let status = plan_authority(1, 5, 4, 4, limit,
+        { column, row, _item, mut field =>
+            field.address = words + authority_offset(column, row, second)
+            field.length = authority_length(column, row)
+            if (column == AUTHORITY_CHUNK && row == 2) || (column == AUTHORITY_EDGE_FROM && row == 0) { 2 } else { 1 }
+        },
+        { chunk, _file => note_event(events, chunk); 1 },
+        { roots => found = roots; note_event(events, 9); 1 },
+        { _root, ids =>
+            for id in ids { note_event(events, id) }
+            1
+        }, check)
+    AuthorityTrace { status, events: events.load(.Relaxed), roots: found }
+}
+
+test "a marker without a chunk attests its target and reachability follows placed symbols" {
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            let words = authority_words()
+            assert words != 0
+            // a, b and c come from chunks 3, 0 and 1. Only c is a root.
+            let trace = trace_authority(words, 5, 3, { => 1 })
+            assert trace.status == 1 && trace.roots == 1
+            assert trace.events == 3019012
+            IndexMemory.release(words)
+        }
+    }
+}
+
+test "authority limits and conflicting chunk files keep their own answers" {
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            let words = authority_words()
+            assert words != 0
+            assert trace_authority(words, 5, 2, { => 1 }).status == 3
+            assert trace_authority(words, 6, 3, { => 1 }).status == AUTHORITY_MISSING_FILE
+            assert plan_authority(2, 5, 0, 0, 3,
+                { column, row, _item, mut field =>
+                    field.address = words + (if column == AUTHORITY_FILE { 5 + row }
+                        else { authority_offset(column, row, 6) })
+                    field.length = authority_length(column, row)
+                    if column == AUTHORITY_CHUNK && row == 2 { 2 } else { 1 }
+                },
+                { _chunk, _file => 1 }, { _roots => 1 }, { _root, _ids => 1 }, { => 1 }) == AUTHORITY_CROSSES_FILES
+            IndexMemory.release(words)
+        }
+    }
+}
+
+// Refuse each checkpoint reached by a complete plan in turn.
+test "cancellation at every authority checkpoint is reported" {
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            let words = authority_words()
+            assert words != 0
+            let checks = 0u64
+            assert trace_authority(words, 5, 3, { => checks += 1; 1 }).status == 1
+            assert checks > 5
+            for stop in 0..checks {
+                let seen = 0u64
+                let trace = trace_authority(words, 5, 3,
+                    { => seen += 1; if seen == stop + 1 { 0 } else { 1 } })
+                assert trace.status == 2 && seen == stop + 1
+            }
+            IndexMemory.release(words)
+        }
+    }
+}

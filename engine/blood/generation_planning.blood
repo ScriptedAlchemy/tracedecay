@@ -1,20 +1,37 @@
 namespace engine
 
-// The host authenticates the domain payloads. Only an admitted parent may
-// advance the eight-digit sequence embedded in a generation identity.
+priv const IDENTITY_BYTES: u64 = 96
+priv const LAST_SEQUENCE: u64 = 99999999
+
+priv fn tagged_digest(text: [u8]) -> bool {
+    if text.len() != 71 || !std.bytes.starts_with(text, std.bytes.of_str("sha256:")) { return false }
+    lowercase_digest(text[7..71])
+}
+
+priv fn lowercase_digest(text: [u8]) -> bool {
+    for c in text {
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+// An identity is "generation.v1.", eight digits of the repository digest, an
+// eight-digit sequence and the invalidation digest, joined by dots. The host
+// authenticates the domain payloads. Only an admitted parent may advance the
+// sequence, and zero padding keeps byte order equal to sequence order.
 @export("td_generation_sequence")
 pub fn generation_sequence(parent: [u8], repository: [u8], same_repository: bool,
                            same_project: bool, sealed: bool, snapshot_matches: bool,
-                           mint: bool, mut sequence: [u64]) -> u32 {
-    if sequence.len() != 1 || repository.len() != 8 { return 0 }
+                           mut sequence: [u64]) -> u32 {
+    if sequence.len() != 1 || !tagged_digest(repository) { return 0 }
     if !same_repository { return 2 }
     if parent.len() == 0 {
         sequence[0] = 1
         return 1
     }
-    if !same_project || parent.len() != 96 ||
+    if !same_project || parent.len() != IDENTITY_BYTES ||
        !std.bytes.starts_with(parent, std.bytes.of_str("generation.v1.")) ||
-       !std.bytes.starts_with(parent[14..22], repository) || parent[22] != '.' || parent[31] != '.' {
+       !std.bytes.starts_with(parent[14..22], repository[7..15]) || parent[22] != '.' || parent[31] != '.' {
         return 3
     }
     let value = 0u64
@@ -23,21 +40,35 @@ pub fn generation_sequence(parent: [u8], repository: [u8], same_repository: bool
         if digit < '0' || digit > '9' { return 3 }
         value = value * 10 + digit.to_u64() - 48
     }
-    for i in 32..96 {
-        let c = parent[i]
-        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return 3 }
-    }
+    if !lowercase_digest(parent[32..96]) { return 3 }
     if !sealed { return 4 }
     if !snapshot_matches { return 5 }
-    if mint && value == 99999999 { return 6 }
-    sequence[0] = if mint { value + 1 } else { value }
+    if value == LAST_SEQUENCE { return 6 }
+    sequence[0] = value + 1
+    1
+}
+
+@export("td_generation_identity")
+pub fn generation_identity(repository: [u8], sequence: u64, invalidation: [u8], mut identity: [u8]) -> u32 {
+    if identity.len() != IDENTITY_BYTES || sequence == 0 || sequence > LAST_SEQUENCE ||
+       !tagged_digest(repository) || !tagged_digest(invalidation) { return 0 }
+    let scheme = std.bytes.of_str("generation.v1.")
+    for i in 0..14 { identity[i] = scheme[i] }
+    for i in 0..8 { identity[14 + i] = repository[7 + i] }
+    identity[22] = 46u8
+    let value = sequence
+    for i in 0..8 {
+        identity[30 - i] = 48u8 + (value % 10).to_u8()
+        value /= 10
+    }
+    identity[31] = 46u8
+    for i in 0..64 { identity[32 + i] = invalidation[7 + i] }
     1
 }
 
 extern service GenerationProvider {
     @indirect priv fn language(callback: u64, context: u64, input: u64, mut span: [u64]) -> u32;
     @indirect priv fn revision(callback: u64, context: u64, kind: u32, input: u64) -> u32;
-    @indirect priv fn file(callback: u64, context: u64, kind: u32, prior: u64, current: u64) -> u32;
 }
 
 priv const GEN_PRESENT: u32 = 1
@@ -48,7 +79,9 @@ priv const GEN_OMITTED: u32 = 16
 
 // Snapshot languages precede declared causes. A declaration for a language
 // absent from the snapshot still invalidates, but never creates a revision pin.
-priv fn generation_revisions(count: u64, chunk_changed: bool,
+// One permits reuse of the parent's files. Two asks for every file again,
+// because a cause was found or there is no parent.
+priv fn generation_revisions(count: u64, parent: bool, chunk_changed: bool,
                              read: (u64, mut [u64]) -> u32,
                              order: (SourcePath, SourcePath) -> Ordering,
                              write: (u32, u64) -> u32) -> u32 {
@@ -90,69 +123,19 @@ priv fn generation_revisions(count: u64, chunk_changed: bool,
         }
     }
     if chunk && write(GEN_CHUNKER, 0) != 1 { return 0 }
-    if rebuild { 2 } else { 1 }
+    if parent && !rebuild { 1 } else { 2 }
 }
 
 @export("td_generation_revisions")
-pub fn plan_revisions(count: u64, chunk_changed: bool, context: u64, read: u64, write: u64) -> u32 {
+pub fn plan_revisions(count: u64, parent: bool, chunk_changed: bool,
+                      context: u64, read: u64, write: u64) -> u32 {
     if context == 0 || read == 0 || write == 0 { return 0 }
     provide { std.Unsafe } {
         provide { GenerationProvider } {
-            generation_revisions(count, chunk_changed,
+            generation_revisions(count, parent, chunk_changed,
                 { input, mut span => GenerationProvider.language(read, context, input, mut span) },
                 { a, b => path_order(a, b) },
                 { kind, input => GenerationProvider.revision(write, context, kind, input) })
-        }
-    }
-}
-
-// Intake orders paths. Direct planner callers can also supply snapshot rows
-// in capture order, so retain only present ordinals and sort on the first inversion.
-priv fn generation_order(count: u64, compare: (u64, u64) -> u32) -> Option<Vec<u64>> {
-    let rows = Vec.new<u64>()
-    let sorted = true
-    for i in 0..count {
-        let previous = if rows.is_empty() { i } else { rows[rows.len() - 1] }
-        let seen = compare(i, previous)
-        if seen == 4 { continue }
-        if seen == 1 { sorted = false }
-        else if seen != 2 && !(seen == 3 && previous == i) { return .None }
-        rows.push(i)
-    }
-    if sorted { return .Some(move rows) }
-    let .Some(ordered) = sort_ordinals(move rows, compare) else { return .None }
-    for i in 1..ordered.len() {
-        if compare(ordered[i - 1], ordered[i]) != 1 { return .None }
-    }
-    .Some(move ordered)
-}
-
-@export("td_generation_files")
-pub fn plan_generation_files(before: u64, after: u64, rebuild: bool,
-                              context: u64, callback: u64, mut totals: [u64]) -> u32 {
-    if context == 0 || callback == 0 || totals.len() != 3 ||
-       before > std.i64.MAX.to_u64() / 8 || after > std.i64.MAX.to_u64() / 8 { return 0 }
-    provide { std.Unsafe } {
-        provide { GenerationProvider } {
-            let .Some(prior) = generation_order(before,
-                { i, j => GenerationProvider.file(callback, context, 5, i, j) }) else { return 0 }
-            let .Some(current) = generation_order(after,
-                { i, j => GenerationProvider.file(callback, context, 6, i, j) }) else { return 0 }
-            let deleted = 0u64
-            let reused = merge_chunks(prior.len(), current.len(), false, { i, j =>
-                let seen = GenerationProvider.file(callback, context, 0, prior[i], current[j])
-                if rebuild && seen == 7 { 3 } else { seen }
-            }, { kind, i, j =>
-                if kind == REMOVED_ROW { deleted += 1 }
-                let left = if kind == ADDED_ROW { before } else { prior[i] }
-                let right = if kind == REMOVED_ROW { after } else { current[j] }
-                GenerationProvider.file(callback, context, kind, left, right) == 1
-            })
-            if reused == std.u64.MAX { return 0 }
-            totals[0] = reused
-            totals[1] = current.len() - reused
-            totals[2] = deleted
-            1
         }
     }
 }

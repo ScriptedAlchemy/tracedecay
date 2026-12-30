@@ -3,7 +3,24 @@
 use serde::{Deserialize, Serialize};
 
 use super::{CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1};
-use crate::extract::ExtractionCoverageV1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct SourceCoverage {
+    parsed: u64,
+    error: u64,
+    unsupported: u64,
+}
+
+unsafe extern "C" {
+    fn td_add_sources(
+        files: *const SourceCoverage,
+        files_len: usize,
+        total: *mut u64,
+        total_len: usize,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
 
 /// Checked aggregate facts derived from one immutable sealed generation.
 ///
@@ -22,13 +39,13 @@ impl CodeIndexPublishedGenerationV1 {
     /// Return checked aggregate facts for this immutable generation.
     ///
     /// Each file's extraction coverage partitions the captured source bytes,
-    /// including parsed, error, and unsupported spans. Keeping the checked
-    /// accumulation here makes a census faithful to the sealed generation and
-    /// prevents downstream runtime telemetry from reading removed SQL tables.
-    #[tracing::instrument(name = "code_index.build.statistics", level = "trace", skip_all)]
+    /// including parsed, error, and unsupported spans. Blood checks every
+    /// addition. Counting the sealed files keeps a census faithful to the
+    /// generation and downstream telemetry off the removed SQL tables.
     pub fn generation_statistics(
         &self,
     ) -> Result<CodeIndexGenerationStatisticsV1, CodeIndexProductionErrorV1> {
+        let _span = tracedecay_domain::telemetry::span("code_index.build.statistics");
         Ok(self.statistics.clone())
     }
 }
@@ -40,40 +57,37 @@ impl CodeIndexGenerationStatisticsV1 {
         edge_count: usize,
         ambiguous_name_drops: u64,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let source_total_bytes =
-            checked_source_total(files.iter().map(|file| &file.extraction.coverage))?;
-        let symbol_count = u64::try_from(symbol_count).map_err(|_| {
-            CodeIndexProductionErrorV1::Contract("generation symbol count exceeds u64".to_owned())
-        })?;
-        let edge_count = u64::try_from(edge_count).map_err(|_| {
-            CodeIndexProductionErrorV1::Contract("generation edge count exceeds u64".to_owned())
-        })?;
-        Ok(CodeIndexGenerationStatisticsV1 {
+        let mut source_total_bytes = 0;
+        let mut batch = [SourceCoverage::default(); 64];
+        for files in files.chunks(batch.len()) {
+            for (row, file) in batch.iter_mut().zip(files) {
+                let coverage = &file.extraction.coverage;
+                *row = SourceCoverage {
+                    parsed: coverage.parsed_bytes,
+                    error: coverage.error_bytes,
+                    unsupported: coverage.unsupported_bytes,
+                };
+            }
+            // SAFETY: Blood borrows the initialized rows and the running total
+            // for this call only.
+            let (status, trap) = unsafe {
+                let status =
+                    td_add_sources(batch.as_ptr(), files.len(), &mut source_total_bytes, 1);
+                (status, blood_last_trap_code())
+            };
+            let reason = match (status, trap) {
+                (1, 0) => continue,
+                (2, 0) => "generation file coverage byte total overflowed".to_owned(),
+                (3, 0) => "generation source byte total overflowed".to_owned(),
+                _ => format!("generation source total failed (status {status}, trap {trap})"),
+            };
+            return Err(CodeIndexProductionErrorV1::Contract(reason));
+        }
+        Ok(Self {
             source_total_bytes,
-            symbol_count,
-            edge_count,
+            symbol_count: symbol_count as u64,
+            edge_count: edge_count as u64,
             ambiguous_name_drops,
         })
     }
-}
-
-pub(super) fn checked_source_total<'a>(
-    mut coverages: impl Iterator<Item = &'a ExtractionCoverageV1>,
-) -> Result<u64, CodeIndexProductionErrorV1> {
-    coverages.try_fold(0_u64, |total, coverage| {
-        let file_total = coverage
-            .parsed_bytes
-            .checked_add(coverage.error_bytes)
-            .and_then(|total| total.checked_add(coverage.unsupported_bytes))
-            .ok_or_else(|| {
-                CodeIndexProductionErrorV1::Contract(
-                    "generation file coverage byte total overflowed".to_owned(),
-                )
-            })?;
-        total.checked_add(file_total).ok_or_else(|| {
-            CodeIndexProductionErrorV1::Contract(
-                "generation source byte total overflowed".to_owned(),
-            )
-        })
-    })
 }

@@ -5,7 +5,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use serde_json::Value;
-use tracedecay_code_extraction::{TypeScriptReceiverV1, TypeScriptTypeRowV1};
 use tracedecay_domain::{SymbolOccurrenceId, blank_json_comments};
 
 use super::binding_facts::{
@@ -18,8 +17,7 @@ use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error, ch
 use crate::chunks::is_typescript_family;
 use crate::lineage::LineageSymbolRecordV1;
 
-// Exclusive ends. Each path precedes its key/value pairs in text, followed
-// after the last file by the sorted, distinct module queries.
+// Exclusive ends. Each path precedes its key/value pairs in text.
 #[repr(C)]
 struct TsUnit {
     index: u64,
@@ -33,12 +31,6 @@ struct TsValue {
     kind: u64,
     key: u64,
     value: u64,
-}
-
-#[repr(C)]
-struct TsQuery {
-    path: u64,
-    specifier: u64,
 }
 
 #[repr(C)]
@@ -69,14 +61,6 @@ impl BindingAnswer {
     pub(super) fn is_receiver(&self) -> bool {
         self.status >= 5
     }
-
-    pub(super) fn missing_import(&self) -> bool {
-        self.status == 3
-    }
-
-    pub(super) fn possible_receiver_gap(&self) -> bool {
-        matches!(self.status, 0 | 7 | 8)
-    }
 }
 
 unsafe extern "C" {
@@ -87,14 +71,22 @@ unsafe extern "C" {
         files_len: usize,
         values: *const TsValue,
         values_len: usize,
-        queries: *const TsQuery,
-        queries_len: usize,
         words: *const u8,
         words_len: usize,
         facts: *const BindingFact,
         facts_len: usize,
         answers: *mut BindingAnswer,
         answers_len: usize,
+        context: usize,
+        check: unsafe extern "C" fn(usize, u64) -> u32,
+    ) -> u32;
+    fn td_module_settings(
+        text: *mut u8,
+        text_len: usize,
+        files: *mut TsUnit,
+        files_len: usize,
+        values: *mut TsValue,
+        values_len: usize,
         context: usize,
         check: unsafe extern "C" fn(usize, u64) -> u32,
     ) -> u32;
@@ -151,13 +143,49 @@ unsafe extern "C" fn check(context: usize, bytes: u64) -> u32 {
     u32::from(context.failure.is_none())
 }
 
+/// Run one synchronous Blood export with the callback context it borrows.
+fn call_blood(
+    operation: &str,
+    charge: &mut Charge<'_>,
+    control: &dyn CodeIndexExecutionControlV1,
+    export: impl FnOnce(usize) -> u32,
+) -> Result<(), Error> {
+    const { assert!(size_of::<usize>() == size_of::<u64>()) };
+    let mut context = ResolutionContext {
+        charge,
+        control,
+        peak_bytes: 0,
+        failure: None,
+    };
+    let status = export(std::ptr::from_mut(&mut context) as usize);
+    // SAFETY: This reads the trap of the export that just returned on this thread.
+    let trap = unsafe { blood_last_trap_code() };
+    if let Some(error) = context.failure {
+        return Err(error);
+    }
+    if status != 1 || trap != 0 {
+        return Err(Error::Contract(format!(
+            "{operation} failed (status {status}, trap {trap})"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Input {
     text: Vec<u8>,
     files: Vec<TsUnit>,
     values: Vec<TsValue>,
-    queries: Vec<TsQuery>,
 }
+
+/// Top-level pairs worth decoding from a package manifest and a compiler
+/// configuration. Entry points keep this order when Blood probes them.
+const SETTING_KEYS: [&[&str]; 2] = [
+    &[
+        "name", "exports", "main", "module", "types", "typings", "source", "browser", "scripts",
+    ],
+    &["extends", "compilerOptions"],
+];
 
 /// The extractor records each top-level pair as a const signature. Incomplete
 /// or malformed pairs contribute no settings.
@@ -179,7 +207,10 @@ fn pair_value(
     json.push('{');
     if signature.contains("//") || signature.contains("/*") {
         charge(ResolutionMemoryChangeV1::Retain(signature.len()))?;
-        json.push_str(&blank_json_comments(signature));
+        let cleaned =
+            blank_json_comments(signature).map_err(|error| Error::Contract(error.to_string()))?;
+        json.push_str(&cleaned);
+        drop(cleaned);
         charge(ResolutionMemoryChangeV1::Release(signature.len()))?;
     } else {
         json.push_str(signature);
@@ -200,118 +231,75 @@ impl Input {
         Ok(self.text.len() as u64)
     }
 
-    fn setting(
+    /// One preorder row per JSON value. Blood reads the depth and shape and
+    /// keeps the strings that configure module resolution.
+    fn json(
         &mut self,
-        kind: u64,
-        key: &str,
-        value: &str,
-        charge: &mut Charge<'_>,
-    ) -> Result<(), Error> {
-        reserve_resolution_vec(&mut self.values, 1, charge)?;
-        let key = self.append(key, charge)?;
-        let value = self.append(value, charge)?;
-        self.values.push(TsValue { kind, key, value });
-        Ok(())
-    }
-
-    fn string_leaves(
-        &mut self,
-        kind: u64,
+        depth: u64,
         key: &str,
         value: &Value,
         charge: &mut Charge<'_>,
     ) -> Result<(), Error> {
-        fn visit(
-            value: &Value,
-            emit: &mut impl FnMut(&str) -> Result<(), Error>,
-        ) -> Result<(), Error> {
-            match value {
-                Value::String(text) => emit(text),
-                Value::Array(items) => items.iter().try_for_each(|item| visit(item, emit)),
-                Value::Object(fields) => fields.values().try_for_each(|field| visit(field, emit)),
-                _ => Ok(()),
-            }
+        let (shape, text) = match value {
+            Value::String(text) => (1, text.as_str()),
+            Value::Bool(true) => (2, ""),
+            Value::Object(_) => (3, ""),
+            _ => (0, ""),
+        };
+        reserve_resolution_vec(&mut self.values, 1, charge)?;
+        let key = self.append(key, charge)?;
+        let end = self.append(text, charge)?;
+        self.values.push(TsValue {
+            kind: depth * 4 + shape,
+            key,
+            value: end,
+        });
+        match value {
+            Value::Array(items) => items
+                .iter()
+                .try_for_each(|item| self.json(depth + 1, "", item, charge)),
+            Value::Object(fields) => fields
+                .iter()
+                .try_for_each(|(key, field)| self.json(depth + 1, key, field, charge)),
+            _ => Ok(()),
         }
-
-        let first = self.values.len();
-        visit(value, &mut |text| {
-            if matches!(kind, 3 | 7) && self.values.len() != first {
-                self.setting(0, "", text, charge)
-            } else {
-                self.setting(kind, key, text, charge)
-            }
-        })
     }
 
-    fn package(
+    fn select_settings(
         &mut self,
-        symbols: &[Arc<LineageSymbolRecordV1>],
         charge: &mut Charge<'_>,
+        control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<(), Error> {
-        if let Some(Value::String(name)) = pair_value(symbols, "name", charge)? {
-            self.setting(1, "", &name, charge)?;
-        }
-        match pair_value(symbols, "exports", charge)? {
-            Some(Value::Object(fields)) if fields.keys().any(|key| key.starts_with('.')) => {
-                for (subpath, target) in &fields {
-                    if subpath == "." {
-                        self.string_leaves(2, "", target, charge)?;
-                    } else if subpath.starts_with("./") {
-                        self.string_leaves(3, subpath, target, charge)?;
-                    }
-                }
+        call_blood("module settings", charge, control, |context| {
+            // SAFETY: Blood compacts the three borrowed tables in place and
+            // retains no pointer.
+            unsafe {
+                td_module_settings(
+                    self.text.as_mut_ptr(),
+                    self.text.len(),
+                    self.files.as_mut_ptr(),
+                    self.files.len(),
+                    self.values.as_mut_ptr(),
+                    self.values.len(),
+                    context,
+                    check,
+                )
             }
-            Some(other) => self.string_leaves(2, "", &other, charge)?,
-            None => {}
-        }
-        for key in ["main", "module", "types", "typings", "source", "browser"] {
-            if let Some(Value::String(entry)) = pair_value(symbols, key, charge)? {
-                self.setting(2, "", &entry, charge)?;
-            }
-        }
-        if let Some(Value::Object(scripts)) = pair_value(symbols, "scripts", charge)? {
-            for script in scripts.values().filter_map(Value::as_str) {
-                self.setting(4, "", script, charge)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn config(
-        &mut self,
-        symbols: &[Arc<LineageSymbolRecordV1>],
-        charge: &mut Charge<'_>,
-    ) -> Result<(), Error> {
-        if let Some(extends) = pair_value(symbols, "extends", charge)? {
-            self.string_leaves(5, "", &extends, charge)?;
-        }
-        let Some(options) = pair_value(symbols, "compilerOptions", charge)? else {
+        })?;
+        let Some(last) = self.files.last() else {
             return Ok(());
         };
-        if let Some(Value::String(base)) = options.get("baseUrl") {
-            self.setting(6, "", base, charge)?;
-        }
-        if let Some(Value::Object(paths)) = options.get("paths") {
-            for (pattern, targets) in paths {
-                self.string_leaves(7, pattern, targets, charge)?;
-            }
-        }
-        for (kind, key) in [(8, "rootDir"), (9, "outDir")] {
-            if let Some(Value::String(path)) = options.get(key) {
-                self.setting(kind, "", path, charge)?;
-            }
-        }
-        for (kind, key) in [(10, "noEmit"), (11, "emitDeclarationOnly")] {
-            if let Some(Value::Bool(true)) = options.get(key) {
-                self.setting(kind, "", "", charge)?;
-            }
-        }
+        self.values.truncate(last.values as usize);
+        let end = self
+            .values
+            .last()
+            .map_or(last.path, |row| row.value.max(last.path));
+        self.text.truncate(end as usize);
         Ok(())
     }
 
     fn pack<T: ResolutionFileV1>(
         files: &[T],
-        keys: &[(&str, &str)],
         charge: &mut Charge<'_>,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, Error> {
@@ -331,10 +319,13 @@ impl Input {
             };
             reserve_resolution_vec(&mut input.files, 1, charge)?;
             let path = input.append(path, charge)?;
-            if kind == 1 {
-                input.package(file.binding()?.symbols(), charge)?;
-            } else if kind == 2 {
-                input.config(file.binding()?.symbols(), charge)?;
+            if kind != 0 {
+                let symbols = file.binding()?.symbols();
+                for key in SETTING_KEYS[kind as usize - 1] {
+                    if let Some(value) = pair_value(symbols, key, charge)? {
+                        input.json(0, key, &value, charge)?;
+                    }
+                }
             }
             input.files.push(TsUnit {
                 index: index as u64,
@@ -343,77 +334,8 @@ impl Input {
                 values: input.values.len() as u64,
             });
         }
-        reserve_resolution_vec(&mut input.queries, keys.len(), charge)?;
-        for (index, &(path, specifier)) in keys.iter().enumerate() {
-            checkpoint_at(index, control)?;
-            let path = input.append(path, charge)?;
-            let specifier = input.append(specifier, charge)?;
-            input.queries.push(TsQuery { path, specifier });
-        }
+        input.select_settings(charge, control)?;
         Ok(input)
-    }
-
-    fn resolve(
-        &self,
-        group: Group,
-        words: &[u8],
-        facts: &[BindingFact],
-        answers: &mut [BindingAnswer],
-        charge: &mut Charge<'_>,
-        control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<(), Error> {
-        const { assert!(size_of::<usize>() == size_of::<u64>()) };
-        let mut context = ResolutionContext {
-            charge,
-            control,
-            peak_bytes: 0,
-            failure: None,
-        };
-        // SAFETY: Blood borrows the repr(C) tables and callback context
-        // synchronously and writes only to the disjoint answer slice.
-        let (status, trap) = unsafe {
-            let address = std::ptr::from_mut(&mut context) as usize;
-            let status = match group {
-                Group::Modules => td_module_bindings(
-                    words.as_ptr(),
-                    words.len(),
-                    facts.as_ptr(),
-                    facts.len(),
-                    answers.as_mut_ptr(),
-                    answers.len(),
-                    address,
-                    check,
-                ),
-                Group::TypeScript => td_ts_bindings(
-                    self.text.as_ptr(),
-                    self.text.len(),
-                    self.files.as_ptr(),
-                    self.files.len(),
-                    self.values.as_ptr(),
-                    self.values.len(),
-                    self.queries.as_ptr(),
-                    self.queries.len(),
-                    words.as_ptr(),
-                    words.len(),
-                    facts.as_ptr(),
-                    facts.len(),
-                    answers.as_mut_ptr(),
-                    answers.len(),
-                    address,
-                    check,
-                ),
-            };
-            (status, blood_last_trap_code())
-        };
-        if let Some(error) = context.failure {
-            return Err(error);
-        }
-        if status != 1 || trap != 0 {
-            return Err(Error::Contract(format!(
-                "{group:?} binding resolution failed (status {status}, trap {trap})"
-            )));
-        }
-        Ok(())
     }
 }
 
@@ -531,14 +453,22 @@ impl BindingIndex {
                         &mut charge_temp,
                         control,
                     )?;
-                    Input::default().resolve(
-                        group,
-                        &words,
-                        &facts,
-                        &mut answers,
-                        &mut charge_temp,
-                        control,
-                    )
+                    call_blood("module binding", &mut charge_temp, control, |context| {
+                        // SAFETY: Blood borrows the repr(C) tables synchronously
+                        // and writes only to the disjoint answer slice.
+                        unsafe {
+                            td_module_bindings(
+                                words.as_ptr(),
+                                words.len(),
+                                facts.as_ptr(),
+                                facts.len(),
+                                answers.as_mut_ptr(),
+                                answers.len(),
+                                context,
+                                check,
+                            )
+                        }
+                    })
                 })(),
             }
         };
@@ -577,7 +507,7 @@ impl BindingIndex {
                             && (answer.target == UNRESOLVED || compatible(answer.target).is_some())
                             && (files[file].language() != "go" || answer.status == 3)
                     } else {
-                        matches!(answer.status, 0 | 1 | 3) && answer.target == UNRESOLVED
+                        answer.status <= 1 && answer.target == UNRESOLVED
                     }
                 } else if index < rows.references {
                     match answer.target {
@@ -636,54 +566,36 @@ fn resolve_typescript<T: ResolutionFileV1>(
     charge: &mut Charge<'_>,
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<(), Error> {
-    let mut keys = Vec::new();
-    for (index, file) in files.iter().enumerate() {
-        checkpoint_at(index, control)?;
-        if !is_typescript_family(file.language()) {
-            continue;
-        }
-        let facts = file.binding()?;
-        reserve_resolution_vec(&mut keys, facts.imports().len(), charge)?;
-        for (index, binding) in facts.imports().iter().enumerate() {
-            checkpoint_at(index, control)?;
-            keys.push((
-                binding.logical_path.as_str(),
-                binding.module_specifier.as_str(),
-            ));
-        }
-        if request == BindingRequest::Imports {
-            continue;
-        }
-        for (index, row) in facts.typescript_types().iter().enumerate() {
-            checkpoint_at(index, control)?;
-            if let TypeScriptTypeRowV1::ReceiverCall {
-                receiver:
-                    TypeScriptReceiverV1::ModuleExport {
-                        module_specifier, ..
-                    },
-                ..
-            } = &row.row
-            {
-                reserve_resolution_vec(&mut keys, 1, charge)?;
-                keys.push((file.logical_path(), module_specifier.as_str()));
-            }
-        }
-    }
-    checkpoint(control)?;
-    keys.sort_unstable();
-    keys.dedup();
-    checkpoint(control)?;
-    let input = if keys.is_empty() {
-        Input::default()
-    } else {
-        Input::pack(files, &keys, charge, control)?
-    };
     let mut words = Vec::new();
     let mut facts = Vec::new();
-    pack_typescript_facts(
-        files, request, &keys, &mut words, &mut facts, charge, control,
-    )?;
-    input.resolve(Group::TypeScript, &words, &facts, answers, charge, control)
+    // Manifests matter only when some row names a module.
+    let input = if pack_typescript_facts(files, request, &mut words, &mut facts, charge, control)? {
+        Input::pack(files, charge, control)?
+    } else {
+        Input::default()
+    };
+    call_blood("TypeScript binding", charge, control, |context| {
+        // SAFETY: Blood borrows the repr(C) tables synchronously and writes
+        // only to the disjoint answer slice.
+        unsafe {
+            td_ts_bindings(
+                input.text.as_ptr(),
+                input.text.len(),
+                input.files.as_ptr(),
+                input.files.len(),
+                input.values.as_ptr(),
+                input.values.len(),
+                words.as_ptr(),
+                words.len(),
+                facts.as_ptr(),
+                facts.len(),
+                answers.as_mut_ptr(),
+                answers.len(),
+                context,
+                check,
+            )
+        }
+    })
 }
 
 #[cfg(test)]

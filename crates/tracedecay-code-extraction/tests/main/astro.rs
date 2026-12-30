@@ -121,7 +121,7 @@ fn test_astro_cold_extraction_matches_prepared_traversal() {
         cold.result.errors
     );
 
-    let prepared_source = extractor.prepare_parse_source(source);
+    let prepared_source = extractor.prepare_parse_source(source).unwrap();
     let tree = TypeScriptExtractor::parse_source(&prepared_source, "astro").unwrap();
     let prepared = extractor
         .extract_parsed_artifact_prepared(

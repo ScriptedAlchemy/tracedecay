@@ -70,15 +70,13 @@ unsafe extern "C" {
         cell: usize,
         load: usize,
         cas: usize,
-        clock: usize,
-        control: usize,
         size: usize,
         destroy: u64,
     ) -> u32;
-    fn td_job_expired(elapsed: u64) -> bool;
+    fn td_job_expired(address: usize) -> bool;
     fn td_control_open() -> usize;
     fn td_control_close(address: usize);
-    fn td_control_checkpoint(address: usize, elapsed: u64, load: usize) -> u32;
+    fn td_job_checkpoint(address: usize, load: usize) -> u32;
     fn td_control_is_cancelled(address: usize, load: usize) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -199,7 +197,6 @@ impl EngineHandle {
             engine,
             control: Control {
                 cell: JobCell::from_engine(address, self.handle),
-                started: std::time::Instant::now(),
                 fault: OnceLock::new(),
             },
         })
@@ -346,9 +343,14 @@ impl JobCell {
         Self(address, Some(lifecycle))
     }
 
-    pub(crate) fn checkpoint(&self, elapsed: u64) -> Result<u32> {
+    pub(crate) fn checkpoint(&self) -> Result<u32> {
         // SAFETY: the loader borrows this cell only during this call.
-        checked(unsafe { td_control_checkpoint(self.0, elapsed, load_byte as *const () as usize) })
+        checked(unsafe { td_job_checkpoint(self.0, load_byte as *const () as usize) })
+    }
+
+    pub(crate) fn is_expired(&self) -> Result<bool> {
+        // SAFETY: Blood reads only the immutable start time of this live cell.
+        checked(unsafe { td_job_expired(self.0) })
     }
 
     pub(crate) fn is_cancelled(&self) -> Result<bool> {
@@ -417,13 +419,15 @@ where
         return 0;
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
-        invocation.control.checkpoint()?;
         // SAFETY: Blood loans only the immutable active generation, or null.
         // A fresh destination is disjoint and is never read before success.
         let previous = unsafe { (source as *const Generation).as_ref() };
         // SAFETY: only this admitted job can access the initialized suffix.
         let providers = unsafe { &mut *(providers as *mut Providers) };
         let (value, candidate) = work(providers, previous, workers, invocation.control)?;
+        // All probes have joined. A faulty one must refuse the candidate here,
+        // before Blood can claim completion and publish it.
+        invocation.control.check_fault()?;
         match (destination, candidate) {
             (0, None) => {}
             (0, Some(_)) | (_, None) => {
@@ -440,23 +444,6 @@ where
     let success = result.is_ok();
     invocation.result = Some(result);
     u32::from(success)
-}
-
-unsafe extern "C" fn clock(context: usize) -> u64 {
-    // SAFETY: the control is live through synchronous settlement.
-    let control = unsafe { &*(context as *const Control) };
-    if control.fault.get().is_some() {
-        u64::MAX
-    } else {
-        control.elapsed_ms()
-    }
-}
-
-impl Control {
-    pub(super) fn deadline_reached(&self) -> Result<bool> {
-        // SAFETY: the clock observation is passed by value.
-        checked(unsafe { td_job_expired(self.elapsed_ms()) })
-    }
 }
 
 impl Job {
@@ -492,8 +479,6 @@ impl Job {
                 self.control.cell.0,
                 load_byte as *const () as usize,
                 exchange_byte as *const () as usize,
-                clock as *const () as usize,
-                std::ptr::from_ref(&self.control) as usize,
                 size_of::<Generation>(),
                 destroy as *const () as u64,
             )

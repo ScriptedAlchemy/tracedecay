@@ -1,88 +1,135 @@
-//! Process-wide weighted admission for background CPU work.
+//! Process-wide admission for background CPU work.
 //!
-//! The authority counts active CPU units rather than owning an executor. Code
-//! indexing, semantic native threads, and session preparation can therefore
-//! use their existing executors while sharing one hard process
-//! ceiling. FIFO waiter order prevents a continuously busy class from starving
-//! another class, and RAII releases capacity on success, cancellation, or
-//! unwind.
+//! The authority counts active CPU units rather than owning an executor, so
+//! its consumers keep their own executors while sharing one hard ceiling.
+//!
+//! A Blood semaphore owns the units and parks waiters in no particular order.
+//! Rust records the permits the current thread holds, by budget, and returns
+//! each one when its scope ends, including during unwind.
 //!
 //! There is no process-global instance. The composition root that sizes the
 //! process budget constructs the one production authority and hands the
 //! `Arc` to every consumer; tests construct isolated authorities the same way.
 
-use std::cell::Cell;
-use std::collections::VecDeque;
-use std::fmt;
+use std::cell::RefCell;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
 
-#[derive(Debug)]
-struct BackgroundCpuWaiterV1 {
-    units: usize,
+use thiserror::Error;
+use tracedecay_domain::telemetry;
+
+const OK: u32 = 1;
+const STALLED: u32 = 2;
+const NO_PERMIT: u32 = 3;
+const STALE: u32 = 4;
+
+// Blood targets 64-bit hosts.
+unsafe extern "C" {
+    fn td_cpu_open(width: usize) -> u64;
+    fn td_cpu_close(handle: u64) -> u32;
+    fn td_cpu_acquire(handle: u64, permit: *mut u64, permit_len: usize) -> u32;
+    fn td_cpu_release(permit: u64) -> u32;
+    fn blood_last_trap_code() -> i32;
 }
 
-#[derive(Default)]
-struct BackgroundCpuStateV1 {
-    active_units: usize,
-    waiters: VecDeque<Arc<BackgroundCpuWaiterV1>>,
+/// Why the budget could not admit work or take a unit back.
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
+pub enum BackgroundCpuErrorV1 {
+    #[error("the background CPU budget could not open (trap {trap})")]
+    Open { trap: i32 },
+    #[error("the background CPU budget or permit is no longer open")]
+    Stale,
+    #[error("the background CPU budget is held by an update that never finished")]
+    Stalled,
+    #[error("a background CPU permit could not be recorded")]
+    NoPermit,
+    #[error("background CPU admission failed (status {status}, trap {trap})")]
+    Native { status: u32, trap: i32 },
 }
 
-/// One process-wide background CPU budget shared across subsystems.
-pub struct ProcessBackgroundCpuV1 {
-    width: NonZeroUsize,
-    state: Mutex<BackgroundCpuStateV1>,
-    available: Condvar,
-}
-
-impl fmt::Debug for ProcessBackgroundCpuV1 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ProcessBackgroundCpuV1")
-            .field("width", &self.width)
-            .field("active_units", &self.active_units())
-            .finish_non_exhaustive()
+fn settled(status: u32, trap: i32) -> Result<(), BackgroundCpuErrorV1> {
+    match (status, trap) {
+        (OK, 0) => Ok(()),
+        (STALLED, 0) => Err(BackgroundCpuErrorV1::Stalled),
+        (NO_PERMIT, 0) => Err(BackgroundCpuErrorV1::NoPermit),
+        (STALE, 0) => Err(BackgroundCpuErrorV1::Stale),
+        _ => Err(BackgroundCpuErrorV1::Native { status, trap }),
     }
+}
+
+struct HeldPermitV1 {
+    budget: u64,
+    permit: u64,
 }
 
 thread_local! {
-    static BACKGROUND_CPU_DEPTH: Cell<usize> = const { Cell::new(0) };
-    static BACKGROUND_CPU_UNITS: Cell<usize> = const { Cell::new(0) };
+    /// This thread's permits, at most one per budget.
+    static HELD_PERMITS: RefCell<Vec<HeldPermitV1>> = const { RefCell::new(Vec::new()) };
 }
 
-struct BackgroundCpuScopeV1;
+fn holds(budget: u64) -> bool {
+    HELD_PERMITS.with_borrow(|held| held.iter().any(|entry| entry.budget == budget))
+}
 
-impl BackgroundCpuScopeV1 {
-    fn enter() -> Self {
-        BACKGROUND_CPU_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
-        Self
+fn take_held(budget: u64) -> Option<u64> {
+    HELD_PERMITS.with_borrow_mut(|held| {
+        let index = held.iter().position(|entry| entry.budget == budget)?;
+        Some(held.swap_remove(index).permit)
+    })
+}
+
+/// One process-wide background CPU budget shared across subsystems.
+#[derive(Debug)]
+pub struct ProcessBackgroundCpuV1 {
+    width: NonZeroUsize,
+    budget: u64,
+}
+
+impl Drop for ProcessBackgroundCpuV1 {
+    fn drop(&mut self) {
+        self.invalidate();
     }
 }
 
-struct YieldedBackgroundCpuV1<'a> {
-    authority: &'a Arc<ProcessBackgroundCpuV1>,
-    units: usize,
-    depth: usize,
+/// Drops cannot return an error, so they log the capacity they lost.
+fn report(operation: &str, error: &BackgroundCpuErrorV1) {
+    telemetry::error(
+        "process_resources.background_cpu",
+        format_args!("{operation} failed: {error}"),
+    );
 }
 
-impl Drop for YieldedBackgroundCpuV1<'_> {
+/// Returns the unit held for one operation. A yield that could not resume
+/// leaves nothing to return.
+struct HeldUnitV1<'a>(&'a ProcessBackgroundCpuV1);
+
+impl Drop for HeldUnitV1<'_> {
     fn drop(&mut self) {
-        self.authority.admit_units(self.units);
-        BACKGROUND_CPU_UNITS.with(|units| units.set(self.units));
-        BACKGROUND_CPU_DEPTH.with(|depth| depth.set(self.depth));
+        if let Err(error) = self.0.give_back() {
+            report("release", &error);
+        }
     }
 }
 
-impl Drop for BackgroundCpuScopeV1 {
+/// A unit lent to other work until the caller resumes.
+struct YieldedUnitV1<'a> {
+    authority: &'a ProcessBackgroundCpuV1,
+    resumed: bool,
+}
+
+impl YieldedUnitV1<'_> {
+    fn resume(&mut self) -> Result<(), BackgroundCpuErrorV1> {
+        if !std::mem::replace(&mut self.resumed, true) {
+            self.authority.acquire()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for YieldedUnitV1<'_> {
     fn drop(&mut self) {
-        BACKGROUND_CPU_DEPTH.with(|depth| {
-            let remaining = depth.get().saturating_sub(1);
-            depth.set(remaining);
-            if remaining == 0 {
-                BACKGROUND_CPU_UNITS.with(|units| units.set(0));
-            }
-        });
+        if let Err(error) = self.resume() {
+            report("resume", &error);
+        }
     }
 }
 
@@ -91,13 +138,14 @@ impl ProcessBackgroundCpuV1 {
     ///
     /// Production composition constructs exactly one at the effective worker
     /// width and injects it; nothing here registers it process-wide.
-    #[must_use]
-    pub fn new(width: NonZeroUsize) -> Self {
-        Self {
-            width,
-            state: Mutex::new(BackgroundCpuStateV1::default()),
-            available: Condvar::new(),
+    pub fn new(width: NonZeroUsize) -> Result<Self, BackgroundCpuErrorV1> {
+        // SAFETY: the call takes a scalar, and its trap code is read on this
+        // thread before any other Blood call.
+        let (budget, trap) = unsafe { (td_cpu_open(width.get()), blood_last_trap_code()) };
+        if budget == 0 || trap != 0 {
+            return Err(BackgroundCpuErrorV1::Open { trap });
         }
+        Ok(Self { width, budget })
     }
 
     #[must_use]
@@ -105,403 +153,278 @@ impl ProcessBackgroundCpuV1 {
         self.width
     }
 
-    #[must_use]
-    pub fn active_units(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active_units
-    }
-
-    #[must_use]
-    pub fn waiting_work_units(&self) -> usize {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        waiting_units(&state)
-    }
-
-    /// Acquire one CPU unit, waiting in FIFO order when the process budget is
-    /// full. The returned guard must remain alive for the active work unit.
-    pub fn acquire(self: &Arc<Self>) -> BackgroundCpuPermitV1 {
-        self.acquire_units(1)
-    }
-
-    /// Acquire one CPU unit only when no earlier waiter exists and capacity is
-    /// immediately available.
-    pub fn try_acquire(self: &Arc<Self>) -> Option<BackgroundCpuPermitV1> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.waiters.is_empty() || state.active_units >= self.width.get() {
-            return None;
+    /// Run one active work unit under the process budget, waiting while it is
+    /// full. Nested work on the same thread reuses the unit it already holds of
+    /// this budget instead of waiting on itself. A unit of another budget stays
+    /// held and does not count towards this one.
+    ///
+    /// An error before admission means that `operation` did not run. A unit
+    /// that cannot be returned is also an error, and discards the result.
+    pub fn with_permit<R>(&self, operation: impl FnOnce() -> R) -> Result<R, BackgroundCpuErrorV1> {
+        if holds(self.budget) {
+            return Ok(operation());
         }
-        state.active_units += 1;
-        Some(BackgroundCpuPermitV1 {
-            authority: Arc::clone(self),
-            units: 1,
-        })
+        self.acquire()?;
+        let _unit = HeldUnitV1(self);
+        let result = operation();
+        self.give_back()?;
+        Ok(result)
     }
 
-    /// Acquire one CPU unit in FIFO order while the owning operation remains
-    /// live. Cancellation removes this exact waiter so it cannot pin later
-    /// work behind abandoned demand.
-    pub fn acquire_cancellable(
-        self: &Arc<Self>,
-        is_cancelled: impl Fn() -> bool,
-    ) -> Option<BackgroundCpuPermitV1> {
-        if !self.admit_units_cancellable(1, is_cancelled) {
-            return None;
-        }
-        Some(BackgroundCpuPermitV1 {
-            authority: Arc::clone(self),
-            units: 1,
-        })
-    }
-
-    /// Run one active work unit under the process budget. Nested work on the
-    /// same thread reuses a sufficient parent admission instead of waiting on
-    /// itself.
-    pub fn with_permit<R>(self: &Arc<Self>, operation: impl FnOnce() -> R) -> R {
-        self.with_permits(1, operation)
-    }
-
-    /// Reuse a parent CPU unit or wait in FIFO order while this operation is live.
-    pub fn with_permit_cancellable<R>(
-        self: &Arc<Self>,
-        is_cancelled: impl Fn() -> bool,
-        operation: impl FnOnce() -> R,
-    ) -> Option<R> {
-        if is_cancelled() {
-            return None;
-        }
-        if BACKGROUND_CPU_UNITS.with(Cell::get) > 0 {
-            return Some(operation());
-        }
-        let _permit = self.acquire_cancellable(is_cancelled)?;
-        let _scope = BackgroundCpuScopeV1::enter();
-        BACKGROUND_CPU_UNITS.with(|active| active.set(1));
-        Some(operation())
-    }
-
-    /// Run a weighted work unit, clamped to the entire process width. Semantic
-    /// inference uses its native intra-op thread count as the weight; ordinary
-    /// index/session preparation uses one.
-    pub fn with_permits<R>(
-        self: &Arc<Self>,
-        requested_units: usize,
-        operation: impl FnOnce() -> R,
-    ) -> R {
-        let units = requested_units.max(1).min(self.width.get());
-        let active_units = BACKGROUND_CPU_UNITS.with(Cell::get);
-        if active_units >= units {
-            return operation();
-        }
-        if active_units > 0 {
-            let depth = BACKGROUND_CPU_DEPTH.with(Cell::get);
-            self.release(active_units);
-            BACKGROUND_CPU_UNITS.with(|active| active.set(0));
-            BACKGROUND_CPU_DEPTH.with(|active| active.set(0));
-            let _restore = YieldedBackgroundCpuV1 {
-                authority: self,
-                units: active_units,
-                depth,
-            };
-            let _permit = self.acquire_units(units);
-            let _scope = BackgroundCpuScopeV1::enter();
-            BACKGROUND_CPU_UNITS.with(|active| active.set(units));
-            return operation();
-        }
-        let _permit = self.acquire_units(units);
-        let _scope = BackgroundCpuScopeV1::enter();
-        BACKGROUND_CPU_UNITS.with(|active| active.set(units));
-        operation()
-    }
-
-    /// Yield the caller's active units for a pool-boundary join.
+    /// Yield the caller's active unit of this budget for a pool-boundary join.
     ///
     /// Production callers use this only at the indexing-pool boundary, where
     /// the caller is not a leaf waiting on stolen children. Nested leaves
-    /// must not return their unit here: that hands it to whoever is at the
-    /// FIFO head and reassigns the same parent the role on resume. Capacity
-    /// is reacquired before the caller resumes, including during unwind.
-    pub fn with_yielded_permits<R>(self: &Arc<Self>, operation: impl FnOnce() -> R) -> R {
-        let units = BACKGROUND_CPU_UNITS.with(Cell::get);
-        if units == 0 {
-            return operation();
+    /// must not return their unit here: that hands it to another waiter and
+    /// reassigns the same parent the role on resume. The unit is reacquired
+    /// before the caller resumes, including during unwind.
+    pub fn with_yielded_permit<R>(
+        &self,
+        operation: impl FnOnce() -> R,
+    ) -> Result<R, BackgroundCpuErrorV1> {
+        if !holds(self.budget) {
+            return Ok(operation());
         }
-        let depth = BACKGROUND_CPU_DEPTH.with(Cell::get);
-        self.release(units);
-        BACKGROUND_CPU_UNITS.with(|active| active.set(0));
-        BACKGROUND_CPU_DEPTH.with(|active| active.set(0));
-        let _restore = YieldedBackgroundCpuV1 {
+        self.give_back()?;
+        let mut unit = YieldedUnitV1 {
             authority: self,
-            units,
-            depth,
+            resumed: false,
         };
-        operation()
+        let result = operation();
+        unit.resume()?;
+        Ok(result)
     }
 
-    fn acquire_units(self: &Arc<Self>, units: usize) -> BackgroundCpuPermitV1 {
-        self.admit_units(units);
-        BackgroundCpuPermitV1 {
-            authority: Arc::clone(self),
-            units,
+    /// Refuse all further admission. Waiters return [`BackgroundCpuErrorV1::Stale`]
+    /// within about a second, and permits already held can still be returned.
+    pub fn invalidate(&self) {
+        // SAFETY: Blood validates the handle, and the trap code is read on
+        // this thread before any other Blood call.
+        let (status, trap) = unsafe { (td_cpu_close(self.budget), blood_last_trap_code()) };
+        match settled(status, trap) {
+            Ok(()) | Err(BackgroundCpuErrorV1::Stale) => {}
+            Err(error) => report("close", &error),
         }
     }
 
-    fn admit_units(&self, units: usize) {
-        let waiter = Arc::new(BackgroundCpuWaiterV1 { units });
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.waiters.push_back(Arc::clone(&waiter));
-        loop {
-            let is_front = state
-                .waiters
-                .front()
-                .is_some_and(|front| Arc::ptr_eq(front, &waiter));
-            if is_front && state.active_units.saturating_add(waiter.units) <= self.width.get() {
-                state.waiters.pop_front();
-                state.active_units += waiter.units;
-                self.available.notify_all();
-                return;
-            }
-            state = self
-                .available
-                .wait(state)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// Record one unit for this thread, waiting while the budget is full.
+    fn acquire(&self) -> Result<(), BackgroundCpuErrorV1> {
+        let mut permit = 0;
+        // SAFETY: Blood borrows one initialized word for this call and
+        // validates the handle. The trap code is read as in invalidate.
+        let (status, trap) = unsafe {
+            (
+                td_cpu_acquire(self.budget, &mut permit, 1),
+                blood_last_trap_code(),
+            )
+        };
+        let admission = settled(status, trap);
+        if let Err(BackgroundCpuErrorV1::Native { .. }) = admission {
+            // The trap may have kept a unit, and nobody would return it.
+            self.invalidate();
         }
+        admission?;
+        HELD_PERMITS.with_borrow_mut(|held| {
+            held.push(HeldPermitV1 {
+                budget: self.budget,
+                permit,
+            });
+        });
+        Ok(())
     }
 
-    fn admit_units_cancellable(&self, units: usize, is_cancelled: impl Fn() -> bool) -> bool {
-        const CANCELLATION_POLL: Duration = Duration::from_millis(5);
-
-        let waiter = Arc::new(BackgroundCpuWaiterV1 { units });
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.waiters.push_back(Arc::clone(&waiter));
-        loop {
-            if is_cancelled() {
-                state.waiters.retain(|queued| !Arc::ptr_eq(queued, &waiter));
-                self.available.notify_all();
-                return false;
-            }
-            let is_front = state
-                .waiters
-                .front()
-                .is_some_and(|front| Arc::ptr_eq(front, &waiter));
-            if is_front && state.active_units.saturating_add(waiter.units) <= self.width.get() {
-                state.waiters.pop_front();
-                state.active_units += waiter.units;
-                self.available.notify_all();
-                return true;
-            }
-            (state, _) = self
-                .available
-                .wait_timeout(state, CANCELLATION_POLL)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// Return this thread's unit, if it still holds one. A permit that Blood
+    /// cannot take back is lost capacity, so the budget closes rather than
+    /// leaving others to wait for it.
+    fn give_back(&self) -> Result<(), BackgroundCpuErrorV1> {
+        let Some(permit) = take_held(self.budget) else {
+            return Ok(());
+        };
+        // SAFETY: as in invalidate, for the permit's handle.
+        let (status, trap) = unsafe { (td_cpu_release(permit), blood_last_trap_code()) };
+        let returned = settled(status, trap);
+        if returned.is_err() {
+            self.invalidate();
         }
-    }
-
-    fn release(&self, units: usize) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        debug_assert!(state.active_units >= units);
-        state.active_units = state.active_units.saturating_sub(units);
-        self.available.notify_all();
-    }
-}
-
-fn waiting_units(state: &BackgroundCpuStateV1) -> usize {
-    state
-        .waiters
-        .iter()
-        .fold(0usize, |total, waiter| total.saturating_add(waiter.units))
-}
-
-/// RAII ownership of active CPU capacity. Dropping it is cancellation-safe and
-/// releases the exact acquired weight.
-pub struct BackgroundCpuPermitV1 {
-    authority: Arc<ProcessBackgroundCpuV1>,
-    units: usize,
-}
-
-impl fmt::Debug for BackgroundCpuPermitV1 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("BackgroundCpuPermitV1")
-            .field("units", &self.units)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for BackgroundCpuPermitV1 {
-    fn drop(&mut self) {
-        self.authority.release(self.units);
+        returned
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
-    use std::sync::{
-        Arc, Barrier,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    };
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use super::*;
 
+    fn authority(width: usize) -> ProcessBackgroundCpuV1 {
+        ProcessBackgroundCpuV1::new(NonZeroUsize::new(width).expect("nonzero width"))
+            .expect("background CPU budget")
+    }
+
+    /// A unit that was not returned leaves this waiting on a one-unit budget.
+    fn admits_another_thread(authority: &ProcessBackgroundCpuV1) -> bool {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| authority.with_permit(|| true))
+                .join()
+                .expect("other thread")
+        })
+        .expect("other thread's unit")
+    }
+
     #[test]
-    fn combined_classes_never_exceed_width_and_both_progress() {
-        let authority = Arc::new(ProcessBackgroundCpuV1::new(
-            NonZeroUsize::new(4).expect("nonzero width"),
-        ));
-        let active = Arc::new(AtomicUsize::new(0));
-        let maximum = Arc::new(AtomicUsize::new(0));
-        let index_completed = Arc::new(AtomicUsize::new(0));
-        let session_completed = Arc::new(AtomicUsize::new(0));
-        let start = Arc::new(Barrier::new(17));
-        let mut workers = Vec::new();
-        for ordinal in 0..16 {
-            let authority = Arc::clone(&authority);
-            let active = Arc::clone(&active);
-            let maximum = Arc::clone(&maximum);
-            let index_completed = Arc::clone(&index_completed);
-            let session_completed = Arc::clone(&session_completed);
-            let start = Arc::clone(&start);
-            workers.push(std::thread::spawn(move || {
-                start.wait();
-                authority.with_permit(|| {
-                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
-                    maximum.fetch_max(current, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(5));
-                    active.fetch_sub(1, Ordering::SeqCst);
-                    if ordinal % 2 == 0 {
-                        index_completed.fetch_add(1, Ordering::SeqCst);
-                    } else {
-                        session_completed.fetch_add(1, Ordering::SeqCst);
-                    }
+    fn concurrent_callers_never_exceed_the_width_and_all_finish() {
+        let authority = authority(4);
+        let (active, maximum) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let start = Barrier::new(16);
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    start.wait();
+                    authority
+                        .with_permit(|| {
+                            let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                            maximum.fetch_max(current, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(5));
+                            active.fetch_sub(1, Ordering::SeqCst);
+                        })
+                        .expect("background unit");
                 });
-            }));
-        }
-        start.wait();
-        for worker in workers {
-            worker.join().expect("background worker");
-        }
-
-        assert!(maximum.load(Ordering::SeqCst) <= 4);
-        assert_eq!(index_completed.load(Ordering::SeqCst), 8);
-        assert_eq!(session_completed.load(Ordering::SeqCst), 8);
+            }
+        });
+        assert!(maximum.into_inner() <= 4);
+        assert_eq!(active.into_inner(), 0);
     }
 
     #[test]
-    fn weighted_units_and_nested_work_share_one_width() {
-        let authority = Arc::new(ProcessBackgroundCpuV1::new(
-            NonZeroUsize::new(4).expect("nonzero width"),
-        ));
-        authority.with_permits(4, || {
-            assert_eq!(authority.active_units(), 4);
-            authority.with_permit(|| assert_eq!(authority.active_units(), 4));
-        });
-        authority.with_permit(|| {
-            assert_eq!(authority.active_units(), 1);
-            authority.with_permits(4, || assert_eq!(authority.active_units(), 4));
-            assert_eq!(authority.active_units(), 1);
-        });
-        assert_eq!(authority.active_units(), 0);
+    fn nested_work_reuses_its_parents_unit() {
+        let authority = authority(1);
+        assert_eq!(
+            authority.with_permit(|| authority.with_permit(|| 7)),
+            Ok(Ok(7))
+        );
+        assert!(admits_another_thread(&authority));
     }
 
     #[test]
-    fn nested_executor_yields_parent_units_and_reacquires_them() {
-        let authority = Arc::new(ProcessBackgroundCpuV1::new(
-            NonZeroUsize::new(4).expect("nonzero width"),
-        ));
-        authority.with_permit(|| {
-            assert_eq!(authority.active_units(), 1);
-            authority.with_yielded_permits(|| {
-                assert_eq!(authority.active_units(), 0);
-                authority.with_permits(4, || assert_eq!(authority.active_units(), 4));
-            });
-            assert_eq!(authority.active_units(), 1);
+    fn yielded_unit_serves_other_work_and_returns_to_the_caller() {
+        let authority = authority(1);
+        let held = authority.with_permit(|| {
+            let yielded = authority.with_yielded_permit(|| admits_another_thread(&authority));
+            (yielded, holds(authority.budget))
         });
-        assert_eq!(authority.active_units(), 0);
+        assert_eq!(held, Ok((Ok(true), true)));
+        assert!(!holds(authority.budget));
+        assert!(admits_another_thread(&authority));
     }
 
     #[test]
-    fn panic_and_cancellation_drop_release_every_unit() {
-        let authority = Arc::new(ProcessBackgroundCpuV1::new(
-            NonZeroUsize::new(2).expect("nonzero width"),
-        ));
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            authority.with_permits(2, || panic!("injected background panic"));
+    fn a_panic_returns_the_unit_from_held_and_yielded_scopes() {
+        let authority = authority(1);
+        let held = catch_unwind(AssertUnwindSafe(|| {
+            authority.with_permit(|| panic!("injected background panic"))
         }));
-        assert!(panic.is_err());
-        assert_eq!(authority.active_units(), 0);
+        assert!(held.is_err());
+        assert!(admits_another_thread(&authority));
 
-        let nested_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            authority.with_permit(|| {
-                authority.with_yielded_permits(|| panic!("injected nested executor panic"));
-            });
-        }));
-        assert!(nested_panic.is_err());
-        assert_eq!(authority.active_units(), 0);
-
-        let cancelled = authority.acquire();
-        assert_eq!(authority.active_units(), 1);
-        drop(cancelled);
-        assert_eq!(authority.active_units(), 0);
-        assert!(authority.try_acquire().is_some());
-    }
-
-    #[test]
-    fn cancelled_waiter_leaves_the_queue_without_pinning_later_work() {
-        let authority = Arc::new(ProcessBackgroundCpuV1::new(NonZeroUsize::MIN));
-        let held = authority.acquire();
-        let cancellation = Arc::new(AtomicBool::new(false));
-        let waiter = {
-            let authority = Arc::clone(&authority);
-            let cancellation = Arc::clone(&cancellation);
-            std::thread::spawn(move || {
-                authority
-                    .acquire_cancellable(|| cancellation.load(Ordering::Acquire))
-                    .is_none()
-            })
-        };
-        while authority.waiting_work_units() == 0 {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        cancellation.store(true, Ordering::Release);
-        assert!(waiter.join().expect("cancelled waiter"));
-        assert_eq!(authority.waiting_work_units(), 0);
-        drop(held);
-        assert!(authority.try_acquire().is_some());
-    }
-
-    #[test]
-    fn cancellable_scope_reuses_parent_and_releases_capacity_on_unwind() {
-        let authority = Arc::new(ProcessBackgroundCpuV1::new(NonZeroUsize::MIN));
-        authority.with_permit(|| {
-            assert_eq!(
-                authority.with_permit_cancellable(|| false, || authority.active_units()),
-                Some(1)
-            );
-            assert_eq!(authority.with_permit_cancellable(|| true, || 2), None);
-        });
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let yielded = catch_unwind(AssertUnwindSafe(|| {
             authority
-                .with_permit_cancellable(|| false, || panic!("injected cancellation scope panic"));
+                .with_permit(|| authority.with_yielded_permit(|| panic!("injected join panic")))
         }));
-        assert!(panic.is_err());
-        assert_eq!(authority.active_units(), 0);
-        assert!(authority.try_acquire().is_some());
+        assert!(yielded.is_err());
+        assert!(!holds(authority.budget));
+        assert!(admits_another_thread(&authority));
+    }
+
+    #[test]
+    fn nested_owners_each_hold_their_own_unit() {
+        let (outer, inner) = (authority(1), authority(1));
+        let held = Barrier::new(2);
+        let finished = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let contender = scope.spawn(|| {
+                held.wait();
+                inner.with_permit(|| finished.load(Ordering::SeqCst))
+            });
+            let nested = outer.with_permit(|| {
+                inner.with_permit(|| {
+                    held.wait();
+                    std::thread::sleep(Duration::from_millis(50));
+                    // Waiting for the outer unit here would never end.
+                    let reused = outer.with_permit(|| 7);
+                    finished.store(true, Ordering::SeqCst);
+                    reused
+                })
+            });
+            assert_eq!(nested, Ok(Ok(Ok(7))));
+            assert_eq!(
+                contender.join().expect("contender thread"),
+                Ok(true),
+                "nested work ran outside the inner owner's ceiling"
+            );
+        });
+        assert!(admits_another_thread(&outer));
+        assert!(admits_another_thread(&inner));
+    }
+
+    #[test]
+    fn yielding_one_owner_keeps_the_other_owners_unit() {
+        let (outer, inner) = (authority(1), authority(1));
+        let kept = outer.with_permit(|| {
+            inner.with_permit(|| {
+                let yielded = inner.with_yielded_permit(|| holds(outer.budget));
+                (yielded, holds(inner.budget), holds(outer.budget))
+            })
+        });
+        assert_eq!(kept, Ok(Ok((Ok(true), true, true))));
+        assert!(admits_another_thread(&outer));
+        assert!(admits_another_thread(&inner));
+    }
+
+    #[test]
+    fn invalidation_ends_a_wait_and_the_held_unit_still_returns() {
+        let authority = authority(1);
+        std::thread::scope(|scope| {
+            let waited = authority.with_permit(|| {
+                let waiter = scope.spawn(|| authority.with_permit(|| ()));
+                std::thread::sleep(Duration::from_millis(50));
+                authority.invalidate();
+                waiter.join().expect("waiting thread")
+            });
+            assert_eq!(waited, Ok(Err(BackgroundCpuErrorV1::Stale)));
+        });
+        assert!(!holds(authority.budget));
+    }
+
+    #[test]
+    fn a_unit_that_cannot_be_returned_closes_the_budget() {
+        let authority = authority(1);
+        let outcome = authority.with_permit(|| {
+            HELD_PERMITS.with_borrow_mut(|held| held[0].permit = 0);
+        });
+        assert_eq!(outcome, Err(BackgroundCpuErrorV1::Stale));
+        // The unit is gone, so waiting for it would never end.
+        assert_eq!(
+            authority.with_permit(|| ()),
+            Err(BackgroundCpuErrorV1::Stale)
+        );
+    }
+
+    #[test]
+    fn a_budget_that_closes_during_a_yield_is_a_typed_failure() {
+        let authority = authority(1);
+        let outcome =
+            authority.with_permit(|| authority.with_yielded_permit(|| authority.invalidate()));
+        // The outer scope could not resume, so it returns nothing.
+        assert_eq!(outcome, Ok(Err(BackgroundCpuErrorV1::Stale)));
+        let ran = AtomicBool::new(false);
+        assert_eq!(
+            authority.with_permit(|| ran.store(true, Ordering::SeqCst)),
+            Err(BackgroundCpuErrorV1::Stale)
+        );
+        assert!(!ran.into_inner());
     }
 }

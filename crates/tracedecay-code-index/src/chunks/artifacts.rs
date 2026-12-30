@@ -1,4 +1,8 @@
 //! Canonical parser-backed evidence retained for one indexed code file.
+//!
+//! Blood decides which defect a file reports first and how its rows move when
+//! symbols are rebound. Rust lends typed rows by ordinal, compares them, and
+//! turns each status into its typed error.
 
 use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
 
@@ -10,13 +14,99 @@ use tracedecay_code_extraction::{
 };
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, CodeGenerationId, EdgeKind, FileOccurrenceId, RelationEdgeKindV1,
-    SourceSpan, SymbolOccurrenceId, UnmodeledImportShapeV1,
+    SourceSpan, SymbolOccurrenceId, UnmodeledImportShapeV1, research::DomainError,
 };
 
 use super::{ChunkingFailureV1, CodeFileChunksV1, canonical_edge_key, symbol_occurrence_id};
 use crate::extract::ExtractionBatchV1;
 use crate::extract::parser_import_rows_digest;
 use crate::lineage::LineageSymbolRecordV1;
+use crate::noncanonical::{
+    NonCanonicalCauseV1, NonCanonicalDetailKeyV1, NonCanonicalReasonCodeV1 as Reason,
+    noncanonical_from_domain,
+};
+
+unsafe extern "C" {
+    fn td_validate_artifact(
+        counts: *const [usize; 10],
+        counts_len: usize,
+        rows: *const [u64; 3],
+        rows_len: usize,
+        context: usize,
+        order: usize,
+        fault: *mut usize,
+        fault_len: usize,
+    ) -> u32;
+    fn td_schema_language(language: *const u8, language_len: usize, evidence: u32) -> u32;
+    fn td_rebind_artifact(
+        counts: *const usize,
+        counts_len: usize,
+        context: usize,
+        order: usize,
+        plan: *mut [usize; 3],
+        plan_len: usize,
+    ) -> u32;
+    fn blood_last_trap_code() -> i32;
+}
+
+fn noncanonical(reason: Reason) -> ChunkingFailureV1 {
+    ChunkingFailureV1::NonCanonicalIdentity(NonCanonicalCauseV1::new(reason))
+}
+
+fn from_domain(error: DomainError) -> ChunkingFailureV1 {
+    ChunkingFailureV1::NonCanonicalIdentity(noncanonical_from_domain(error))
+}
+
+/// Type the export that just returned `status` on this thread. `identity`
+/// re-derives the domain error of the row at fault.
+fn artifact_result(
+    status: u32,
+    identity: impl FnOnce() -> Result<(), DomainError>,
+) -> Result<(), ChunkingFailureV1> {
+    // SAFETY: the accessor reads this thread's last completed Blood call.
+    let trap = unsafe { blood_last_trap_code() };
+    Err(noncanonical(match status {
+        1 if trap == 0 => return Ok(()),
+        2 => Reason::ImportUnordered,
+        4 => Reason::ImportEmptyPathOrSpecifier,
+        5 => Reason::ImportEmptySourceSpan,
+        6 => Reason::ImportEmptyBindingName,
+        7 => Reason::ImportAuthorityMismatch,
+        8 => Reason::ImportNamespaceMismatch,
+        9 => return Err(ChunkingFailureV1::GenerationMismatch),
+        10 => Reason::ImportMultiFile,
+        11 => Reason::ImportExceedsFileExtent,
+        12 => Reason::SchemaUnordered,
+        13 => Reason::SchemaStatusMismatch,
+        14 => Reason::SchemaExceedsFileExtent,
+        15 => Reason::LineageSymbolsUnordered,
+        16 => Reason::LineageSymbolMissingChunk,
+        17 => Reason::FileGraphNotCanonical,
+        19 => Reason::UnresolvedReferenceEmptyName,
+        20 => Reason::UnresolvedReferenceEmptySpan,
+        21 => Reason::UnresolvedReferenceMissingAnchor,
+        22 => Reason::UnresolvedReferencesUnordered,
+        23 => Reason::SchemaMissingEvidence,
+        24 => Reason::SchemaLanguageMismatch,
+        25 => Reason::GraphRematerializeFailed,
+        _ => {
+            if matches!(status, 3 | 18) {
+                identity().map_err(from_domain)?;
+            }
+            return Err(ChunkingFailureV1::Contract(format!(
+                "Blood file artifact check refused (status {status}, trap {trap})"
+            )));
+        }
+    }))
+}
+
+/// Pack observations from the lowest bit up.
+fn bits(facts: &[bool]) -> u64 {
+    facts
+        .iter()
+        .rev()
+        .fold(0, |bits, &fact| bits << 1 | u64::from(fact))
+}
 
 /// One file-bound import binding observed directly by the language parser.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -79,63 +169,28 @@ impl CodeIndexImportEvidenceV1 {
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<(), ChunkingFailureV1> {
-        self.file_occurrence_id.validate().map_err(|error| {
-            ChunkingFailureV1::NonCanonicalIdentity(crate::noncanonical::noncanonical_from_domain(
-                error,
-            ))
-        })?;
-        if self.logical_path.is_empty() || self.module_specifier.is_empty() {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::ImportEmptyPathOrSpecifier,
-                ),
-            ));
-        }
-        if self.span.is_empty() {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::ImportEmptySourceSpan,
-                ),
-            ));
-        }
-        if self.imported_name.as_deref().is_some_and(str::is_empty)
-            || self.local_name.as_deref().is_some_and(str::is_empty)
-        {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::ImportEmptyBindingName,
-                ),
-            ));
-        }
-        if self.is_public && self.reexport_scope.is_some() {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::ImportAuthorityMismatch,
-                ),
-            ));
-        }
-
-        let binding_shape_is_valid = match self.namespace {
-            ImportNamespaceV1::SideEffect => {
-                !self.is_glob && self.imported_name.is_none() && self.local_name.is_none()
-            }
-            ImportNamespaceV1::Type | ImportNamespaceV1::Value if self.is_glob => {
-                self.imported_name.as_deref() == Some("*") && self.local_name.is_none()
-            }
-            ImportNamespaceV1::Type | ImportNamespaceV1::Value => {
-                self.imported_name.is_some() && self.local_name.is_some()
-            }
+    /// Bits 8, 10 and 12 start the imported name, local name and side effect.
+    fn facts(&self, document: &FileOccurrenceId, path: &str) -> [u64; 3] {
+        let binding = |name: &Option<String>| match name.as_deref() {
+            None => 0,
+            Some("") => 1,
+            Some("*") => 2,
+            Some(_) => 3_u64,
         };
-        if !binding_shape_is_valid {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::ImportNamespaceMismatch,
-                ),
-            ));
-        }
-
-        Ok(())
+        let side_effect = self.namespace == ImportNamespaceV1::SideEffect;
+        let facts = bits(&[
+            self.file_occurrence_id.validate().is_ok(),
+            !self.logical_path.is_empty(),
+            !self.module_specifier.is_empty(),
+            self.is_public,
+            self.reexport_scope.is_some(),
+            self.is_glob,
+            self.file_occurrence_id == *document,
+            self.logical_path == path,
+        ]) | binding(&self.imported_name) << 8
+            | binding(&self.local_name) << 10
+            | u64::from(side_effect) << 12;
+        [facts, self.span.start_byte, self.span.end_byte]
     }
 }
 
@@ -168,32 +223,19 @@ pub struct CodeIndexUnresolvedReferenceV1 {
 }
 
 impl CodeIndexUnresolvedReferenceV1 {
-    pub(crate) fn validate(&self) -> Result<(), ChunkingFailureV1> {
-        self.evidence_span.validate().map_err(|error| {
-            ChunkingFailureV1::NonCanonicalIdentity(crate::noncanonical::noncanonical_from_domain(
-                error,
-            ))
-        })?;
-        self.from_occurrence.validate().map_err(|error| {
-            ChunkingFailureV1::NonCanonicalIdentity(crate::noncanonical::noncanonical_from_domain(
-                error,
-            ))
-        })?;
-        if self.reference_name.is_empty() {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::UnresolvedReferenceEmptyName,
-                ),
-            ));
-        }
-        if self.evidence_span.is_empty() {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::UnresolvedReferenceEmptySpan,
-                ),
-            ));
-        }
-        Ok(())
+    fn facts(&self) -> [u64; 3] {
+        let facts = bits(&[
+            self.from_occurrence.validate().is_ok(),
+            !self.reference_name.is_empty(),
+            self.kind == RelationEdgeKindV1::Calls,
+        ]);
+        let span = self.evidence_span;
+        [facts, span.start_byte, span.end_byte]
+    }
+
+    fn validate_identity(&self) -> Result<(), DomainError> {
+        self.evidence_span.validate()?;
+        self.from_occurrence.validate()
     }
 }
 
@@ -287,50 +329,22 @@ impl CodeFileIndexArtifactsV1 {
         symbols: Vec<LineageSymbolRecordV1>,
         edges: Vec<CanonicalRelationEdgeV1>,
         edge_abstentions: Vec<CodeIndexEdgeAbstentionV1>,
-        unresolved_references: Vec<CodeIndexUnresolvedReferenceV1>,
+        mut unresolved_references: Vec<CodeIndexUnresolvedReferenceV1>,
         callable_arities: Vec<CodeIndexCallableArityV1>,
         go_method_sets: Vec<CodeIndexGoMethodSetRowV1>,
         typescript_types: Vec<CodeIndexTypeScriptTypeRowV1>,
         artifact: &ExtractionArtifactV1,
         extraction: &ExtractionBatchV1,
     ) -> Result<Self, ChunkingFailureV1> {
-        let imports = artifact
+        let mut imports = artifact
             .imports
             .iter()
             .map(|row| {
                 CodeIndexImportEvidenceV1::from_extracted(row, &extraction.file_occurrence_id)
             })
             .collect::<Vec<_>>();
-        let artifacts = Self::from_parts(
-            chunks,
-            symbols.into_iter().map(Arc::new).collect(),
-            edges,
-            edge_abstentions,
-            imports,
-            artifact.schema_evidence.clone(),
-            unresolved_references,
-            callable_arities,
-            go_method_sets,
-            typescript_types,
-        )?;
-        artifacts.validate_generation_import_authority(extraction)?;
-        Ok(artifacts)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn from_parts(
-        chunks: CodeFileChunksV1,
-        symbols: Vec<Arc<LineageSymbolRecordV1>>,
-        edges: Vec<CanonicalRelationEdgeV1>,
-        edge_abstentions: Vec<CodeIndexEdgeAbstentionV1>,
-        mut imports: Vec<CodeIndexImportEvidenceV1>,
-        mut schema_evidence: Option<ExtractedSchemaEvidenceV1>,
-        mut unresolved_references: Vec<CodeIndexUnresolvedReferenceV1>,
-        mut callable_arities: Vec<CodeIndexCallableArityV1>,
-        mut go_method_sets: Vec<CodeIndexGoMethodSetRowV1>,
-        mut typescript_types: Vec<CodeIndexTypeScriptTypeRowV1>,
-    ) -> Result<Self, ChunkingFailureV1> {
         imports.sort_by(canonical_import_order);
+        let mut schema_evidence = artifact.schema_evidence.clone();
         if let Some(evidence) = &mut schema_evidence {
             evidence.issues.sort();
             evidence.issues.dedup();
@@ -339,13 +353,9 @@ impl CodeFileIndexArtifactsV1 {
         }
         unresolved_references.sort();
         unresolved_references.dedup();
-        callable_arities.sort();
-        go_method_sets.sort();
-        typescript_types.sort();
-        typescript_types.dedup();
         let artifacts = Self {
             chunks,
-            symbols,
+            symbols: symbols.into_iter().map(Arc::new).collect(),
             edges,
             edge_abstentions,
             imports,
@@ -356,6 +366,7 @@ impl CodeFileIndexArtifactsV1 {
             typescript_types,
         };
         artifacts.validate()?;
+        artifacts.validate_generation_import_authority(extraction)?;
         Ok(artifacts)
     }
 
@@ -365,159 +376,92 @@ impl CodeFileIndexArtifactsV1 {
     /// `Self::validate_generation_import_authority`.
     pub fn validate(&self) -> Result<(), ChunkingFailureV1> {
         self.chunks.validate()?;
-        self.validate_imports()?;
-        self.validate_schema_evidence()?;
-        if self
-            .symbols
-            .windows(2)
-            .any(|pair| pair[0].occurrence >= pair[1].occurrence)
-        {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::LineageSymbolsUnordered,
-                ),
-            ));
-        }
-        let chunk_occurrences = self
-            .chunks
-            .chunks
-            .iter()
-            .filter_map(|chunk| chunk.anchor.symbol_occurrence_id.as_ref())
-            .collect::<std::collections::BTreeSet<_>>();
-        let occurrences = self
-            .symbols
-            .iter()
-            .map(|symbol| &symbol.occurrence)
-            .collect::<std::collections::BTreeSet<_>>();
-        if !occurrences.is_subset(&chunk_occurrences) {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::LineageSymbolMissingChunk,
-                ),
-            ));
-        }
-        if self.edges.iter().any(|edge| {
-            !occurrences.contains(&edge.from_occurrence)
-                || !occurrences.contains(&edge.to_occurrence)
-        }) || self
-            .edges
-            .windows(2)
-            .any(|pair| canonical_edge_key(&pair[0]) > canonical_edge_key(&pair[1]))
-            || self
-                .edge_abstentions
-                .windows(2)
-                .any(|pair| pair[0] > pair[1])
-        {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::FileGraphNotCanonical,
-                ),
-            ));
-        }
-        for reference in &self.unresolved_references {
-            reference.validate()?;
-            if !occurrences.contains(&reference.from_occurrence) {
-                return Err(ChunkingFailureV1::NonCanonicalIdentity(crate::noncanonical::NonCanonicalCauseV1::new(crate::noncanonical::NonCanonicalReasonCodeV1::UnresolvedReferenceMissingAnchor)));
-            }
-        }
-        if self
-            .typescript_types
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
-            || self.typescript_types.iter().any(|row| {
-                !occurrences.contains(&row.occurrence)
-                    || matches!(&row.row, TypeScriptTypeRowV1::ReceiverCall { span, .. }
-                        if span.is_empty() || !self.unresolved_references.iter().any(|reference|
-                            reference.from_occurrence == row.occurrence
-                                && reference.kind == RelationEdgeKindV1::Calls
-                                && reference.evidence_span == *span))
-            })
-        {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::FileGraphNotCanonical,
-                ),
-            ));
-        }
-        if self
-            .unresolved_references
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
-        {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::UnresolvedReferencesUnordered,
-                ),
-            ));
-        }
-        Ok(())
-    }
-
-    fn validate_schema_evidence(&self) -> Result<(), ChunkingFailureV1> {
-        let Some(evidence) = &self.schema_evidence else {
-            return Ok(());
+        let evidence = self.schema_evidence.as_ref();
+        let issues = evidence.map_or(0, |evidence| evidence.issues.len());
+        let facts = evidence.map_or(&[][..], |evidence| &evidence.facts[..]);
+        let schema = evidence.map_or(0, |evidence| {
+            bits(&[
+                true,
+                !evidence.logical_path.is_empty(),
+                evidence.status == SchemaEvidenceStatusV1::Complete,
+                evidence.status == SchemaEvidenceStatusV1::Unsupported,
+            ])
+        });
+        let document = &self.chunks.document.file_occurrence_id;
+        let path = self
+            .imports
+            .first()
+            .map_or("", |row| row.logical_path.as_str());
+        let lend = |fact: bool, span: SourceSpan| [u64::from(fact), span.start_byte, span.end_byte];
+        let chunks = self.chunks.chunks.iter().map(|chunk| &chunk.anchor);
+        let chunks = chunks.map(|row| lend(row.symbol_occurrence_id.is_some(), row.source_span));
+        let types = self.typescript_types.iter().map(|row| match &row.row {
+            TypeScriptTypeRowV1::ReceiverCall { span, .. } => lend(true, *span),
+            _ => [0; 3],
+        });
+        let rows = chunks
+            .chain(self.imports.iter().map(|row| row.facts(document, path)))
+            .chain(facts.iter().map(|fact| lend(false, fact.span())))
+            .chain(self.unresolved_references.iter().map(|row| row.facts()))
+            .chain(types)
+            .collect::<Vec<_>>();
+        // The field order of Blood's `ArtifactCounts`.
+        let counts = [
+            self.chunks.chunks.len(),
+            self.imports.len(),
+            facts.len(),
+            self.unresolved_references.len(),
+            self.typescript_types.len(),
+            issues,
+            self.symbols.len(),
+            self.edges.len(),
+            self.edge_abstentions.len(),
+            schema as usize,
+        ];
+        let lent = LentRows {
+            artifacts: self,
+            next: &[],
         };
-        if evidence.logical_path.is_empty()
-            || evidence.issues.windows(2).any(|pair| pair[0] >= pair[1])
-            || evidence.facts.windows(2).any(|pair| pair[0] >= pair[1])
-        {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::SchemaUnordered,
-                ),
-            ));
-        }
-        if matches!(evidence.status, SchemaEvidenceStatusV1::Complete) != evidence.issues.is_empty()
-            || (matches!(evidence.status, SchemaEvidenceStatusV1::Unsupported)
-                && !evidence.facts.is_empty())
-        {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::SchemaStatusMismatch,
-                ),
-            ));
-        }
-        let indexed_end = self
-            .chunks
-            .chunks
-            .iter()
-            .map(|chunk| chunk.anchor.source_span.end_byte)
-            .max();
-        if evidence.facts.iter().any(|fact| {
-            let span = fact.span();
-            span.is_empty() || indexed_end.is_none_or(|end| span.end_byte > end)
-        }) {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::SchemaExceedsFileExtent,
-                ),
-            ));
-        }
-        Ok(())
+        let mut fault = 0;
+        // SAFETY: the counts, rows and context outlive this synchronous call,
+        // `fault` is one writable word, and Blood retains no pointer.
+        let status = unsafe {
+            td_validate_artifact(
+                &counts,
+                1,
+                rows.as_ptr(),
+                rows.len(),
+                std::ptr::from_ref(&lent) as usize,
+                order_rows as *const () as usize,
+                &mut fault,
+                1,
+            )
+        };
+        let import = self.imports.get(fault).filter(|_| status == 3);
+        let reference = self.unresolved_references.get(fault);
+        artifact_result(status, || match (import, reference) {
+            (Some(row), _) => row.file_occurrence_id.validate(),
+            (None, Some(row)) => row.validate_identity(),
+            (None, None) => Ok(()),
+        })
     }
 
     pub(crate) fn validate_generation_import_authority(
         &self,
         extraction: &ExtractionBatchV1,
     ) -> Result<(), ChunkingFailureV1> {
-        if self.imports.iter().any(|row| {
-            import_module_kind(extraction.language.as_str(), &row.module_specifier)
-                != Some(row.module_kind)
-        }) {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::ImportModuleKindMismatch,
-                ),
-            ));
+        let language = extraction.language.as_str();
+        if self
+            .imports
+            .iter()
+            .any(|row| import_module_kind(language, &row.module_specifier) != Some(row.module_kind))
+        {
+            return Err(noncanonical(Reason::ImportModuleKindMismatch));
         }
         extraction
             .parser_import_rows_digest
             .validate()
-            .map_err(|error| {
-                ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::noncanonical_from_domain(error),
-                )
-            })?;
+            .map_err(from_domain)?;
         let parser_rows = self
             .imports
             .iter()
@@ -525,66 +469,14 @@ impl CodeFileIndexArtifactsV1 {
             .collect::<Vec<_>>();
         let observed = parser_import_rows_digest(&parser_rows).map_err(|error| {
             ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::ParserImportRowsDigest,
-                )
-                .with(
-                    crate::noncanonical::NonCanonicalDetailKeyV1::Error,
-                    format!("{error:?}"),
-                ),
+                NonCanonicalCauseV1::new(Reason::ParserImportRowsDigest)
+                    .with(NonCanonicalDetailKeyV1::Error, format!("{error:?}")),
             )
         })?;
         if observed != extraction.parser_import_rows_digest {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::ImportAuthorityMismatch,
-                ),
-            ));
+            return Err(noncanonical(Reason::ImportAuthorityMismatch));
         }
-        validate_schema_evidence_language(extraction.language.as_str(), &self.schema_evidence)?;
-        Ok(())
-    }
-
-    fn validate_imports(&self) -> Result<(), ChunkingFailureV1> {
-        if self
-            .imports
-            .windows(2)
-            .any(|pair| canonical_import_order(&pair[0], &pair[1]) != Ordering::Less)
-        {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::ImportUnordered,
-                ),
-            ));
-        }
-        let indexed_end = self
-            .chunks
-            .chunks
-            .iter()
-            .map(|chunk| chunk.anchor.source_span.end_byte)
-            .max();
-        let expected_path = self.imports.first().map(|row| row.logical_path.as_str());
-        for row in &self.imports {
-            row.validate()?;
-            if row.file_occurrence_id != self.chunks.document.file_occurrence_id {
-                return Err(ChunkingFailureV1::GenerationMismatch);
-            }
-            if Some(row.logical_path.as_str()) != expected_path {
-                return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::NonCanonicalCauseV1::new(
-                        crate::noncanonical::NonCanonicalReasonCodeV1::ImportMultiFile,
-                    ),
-                ));
-            }
-            if indexed_end.is_none_or(|end| row.span.end_byte > end) {
-                return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                    crate::noncanonical::NonCanonicalCauseV1::new(
-                        crate::noncanonical::NonCanonicalReasonCodeV1::ImportExceedsFileExtent,
-                    ),
-                ));
-            }
-        }
-        Ok(())
+        validate_schema_evidence_language(language, &self.schema_evidence)
     }
 
     pub(crate) fn rematerialize_for_generation(
@@ -593,74 +485,178 @@ impl CodeFileIndexArtifactsV1 {
         file_occurrence_id: FileOccurrenceId,
     ) -> Result<Self, ChunkingFailureV1> {
         self.validate()?;
-        let mut occurrences = BTreeMap::new();
-        for symbol in &self.symbols {
-            occurrences.insert(
-                symbol.occurrence.clone(),
-                symbol_occurrence_id(&file_occurrence_id, &symbol.identity)?,
-            );
-        }
+        let next = self
+            .symbols
+            .iter()
+            .map(|symbol| symbol_occurrence_id(&file_occurrence_id, &symbol.identity))
+            .collect::<Result<Vec<_>, _>>()?;
+        let occurrences = self
+            .symbols
+            .iter()
+            .map(|symbol| symbol.occurrence.clone())
+            .zip(next.iter().cloned())
+            .collect::<BTreeMap<_, _>>();
         let chunks = self.chunks.rematerialize_for_generation(
-            generation_id.clone(),
+            generation_id,
             file_occurrence_id.clone(),
             &occurrences,
         )?;
-
-        let mut symbols = self.symbols.clone();
-        for symbol in &mut symbols {
-            let occurrence = rematerialized_occurrence(&occurrences, &symbol.occurrence)?;
-            if occurrence != symbol.occurrence {
-                Arc::make_mut(symbol).occurrence = occurrence;
-            }
-        }
-        symbols.sort_by(|left, right| left.occurrence.cmp(&right.occurrence));
-
-        let mut edges = self.edges.clone();
-        for edge in &mut edges {
-            edge.from_occurrence = rematerialized_occurrence(&occurrences, &edge.from_occurrence)?;
-            edge.to_occurrence = rematerialized_occurrence(&occurrences, &edge.to_occurrence)?;
-        }
-        edges.sort_by(|left, right| canonical_edge_key(left).cmp(&canonical_edge_key(right)));
-
+        let mut rebound = ReboundRows::plan(self, &next)?;
         let mut imports = self.imports.clone();
         for row in &mut imports {
             row.file_occurrence_id = file_occurrence_id.clone();
         }
-        let mut unresolved_references = self.unresolved_references.clone();
-        for reference in &mut unresolved_references {
-            reference.from_occurrence =
-                rematerialized_occurrence(&occurrences, &reference.from_occurrence)?;
-        }
-        unresolved_references.sort();
-        let mut callable_arities = self.callable_arities.clone();
-        for row in &mut callable_arities {
-            row.occurrence = rematerialized_occurrence(&occurrences, &row.occurrence)?;
-        }
-        callable_arities.sort();
-        let mut go_method_sets = self.go_method_sets.clone();
-        for row in &mut go_method_sets {
-            row.occurrence = rematerialized_occurrence(&occurrences, &row.occurrence)?;
-        }
-        go_method_sets.sort();
-        let mut typescript_types = self.typescript_types.clone();
-        for row in &mut typescript_types {
-            row.occurrence = rematerialized_occurrence(&occurrences, &row.occurrence)?;
-        }
-        typescript_types.sort();
+        // Fields evaluate in the order the plan lists its tables.
         let result = Self {
+            symbols: rebound.take(&self.symbols, |symbol, id, _| {
+                if symbol.occurrence != id {
+                    Arc::make_mut(symbol).occurrence = id;
+                }
+            })?,
+            edges: rebound.take(&self.edges, |edge, from, to| {
+                edge.from_occurrence = from;
+                edge.to_occurrence = to.clone();
+            })?,
+            unresolved_references: rebound.take(&self.unresolved_references, |row, id, _| {
+                row.from_occurrence = id
+            })?,
+            callable_arities: rebound
+                .take(&self.callable_arities, |row, id, _| row.occurrence = id)?,
+            go_method_sets: rebound.take(&self.go_method_sets, |row, id, _| row.occurrence = id)?,
+            typescript_types: rebound
+                .take(&self.typescript_types, |row, id, _| row.occurrence = id)?,
             chunks,
-            symbols,
-            edges,
             edge_abstentions: self.edge_abstentions.clone(),
             imports,
             schema_evidence: self.schema_evidence.clone(),
-            unresolved_references,
-            callable_arities,
-            go_method_sets,
-            typescript_types,
         };
         result.validate()?;
         Ok(result)
+    }
+}
+
+/// Rows lent to one synchronous export. `next` holds each symbol's occurrence
+/// in the generation being rebound to, and is empty during validation.
+struct LentRows<'a> {
+    artifacts: &'a CodeFileIndexArtifactsV1,
+    next: &'a [SymbolOccurrenceId],
+}
+
+impl LentRows<'_> {
+    /// Relations 1 to 10 compare two rows of a table, 11 to 17 a row's symbol
+    /// with a symbol row, and 18 two rebound symbols.
+    fn compare(&self, relation: u32, left: usize, right: usize) -> Option<Ordering> {
+        fn rows<T>(
+            rows: &[T],
+            (left, right): (usize, usize),
+            order: impl Fn(&T, &T) -> Ordering,
+        ) -> Option<Ordering> {
+            Some(order(rows.get(left)?, rows.get(right)?))
+        }
+        let own = self.artifacts;
+        let schema = own.schema_evidence.as_ref();
+        let at = (left, right);
+        let named = match relation {
+            1 => return rows(&own.imports, at, canonical_import_order),
+            2 => return rows(&schema?.issues, at, Ord::cmp),
+            3 => return rows(&schema?.facts, at, Ord::cmp),
+            4 => return rows(&own.symbols, at, |a, b| a.occurrence.cmp(&b.occurrence)),
+            5 => {
+                return rows(&own.edges, at, |a, b| {
+                    canonical_edge_key(a).cmp(&canonical_edge_key(b))
+                });
+            }
+            6 => return rows(&own.edge_abstentions, at, Ord::cmp),
+            7 => return rows(&own.unresolved_references, at, Ord::cmp),
+            8 => return rows(&own.callable_arities, at, Ord::cmp),
+            9 => return rows(&own.go_method_sets, at, Ord::cmp),
+            10 => return rows(&own.typescript_types, at, Ord::cmp),
+            11 => {
+                let chunk = own.chunks.chunks.get(left)?;
+                chunk.anchor.symbol_occurrence_id.as_ref()?
+            }
+            12 => &own.edges.get(left)?.from_occurrence,
+            13 => &own.edges.get(left)?.to_occurrence,
+            14 => &own.unresolved_references.get(left)?.from_occurrence,
+            15 => &own.callable_arities.get(left)?.occurrence,
+            16 => &own.go_method_sets.get(left)?.occurrence,
+            17 => &own.typescript_types.get(left)?.occurrence,
+            18 => return rows(self.next, at, Ord::cmp),
+            _ => return None,
+        };
+        Some(named.cmp(&own.symbols.get(right)?.occurrence))
+    }
+}
+
+unsafe extern "C" fn order_rows(context: usize, relation: u32, left: usize, right: usize) -> u32 {
+    // SAFETY: the export borrows this context until it returns.
+    let rows = unsafe { &*(context as *const LentRows<'_>) };
+    match rows.compare(relation, left, right) {
+        Some(Ordering::Less) => 1,
+        Some(Ordering::Greater) => 2,
+        Some(Ordering::Equal) => 3,
+        None => 0,
+    }
+}
+
+/// Blood's plan for each rebound row: its prior ordinal, then the ordinals of
+/// the symbols it names.
+struct ReboundRows<'a> {
+    plan: std::vec::IntoIter<[usize; 3]>,
+    next: &'a [SymbolOccurrenceId],
+}
+
+impl<'a> ReboundRows<'a> {
+    fn plan(
+        artifacts: &CodeFileIndexArtifactsV1,
+        next: &'a [SymbolOccurrenceId],
+    ) -> Result<Self, ChunkingFailureV1> {
+        let counts = [
+            artifacts.symbols.len(),
+            artifacts.edges.len(),
+            artifacts.unresolved_references.len(),
+            artifacts.callable_arities.len(),
+            artifacts.go_method_sets.len(),
+            artifacts.typescript_types.len(),
+        ];
+        let mut plan = vec![[usize::MAX; 3]; counts.iter().sum()];
+        let lent = LentRows { artifacts, next };
+        // SAFETY: the counts, context and disjoint plan outlive this
+        // synchronous call, and Blood retains no pointer.
+        let status = unsafe {
+            td_rebind_artifact(
+                counts.as_ptr(),
+                counts.len(),
+                std::ptr::from_ref(&lent) as usize,
+                order_rows as *const () as usize,
+                plan.as_mut_ptr(),
+                plan.len(),
+            )
+        };
+        artifact_result(status, || Ok(()))?;
+        Ok(Self {
+            plan: plan.into_iter(),
+            next,
+        })
+    }
+
+    /// Clone the next table's rows in planned order and bind their symbols.
+    fn take<T: Clone>(
+        &mut self,
+        prior: &[T],
+        bind: impl Fn(&mut T, SymbolOccurrenceId, &SymbolOccurrenceId),
+    ) -> Result<Vec<T>, ChunkingFailureV1> {
+        let next = self.next;
+        self.plan
+            .by_ref()
+            .take(prior.len())
+            .map(|[row, owner, target]| {
+                let mut row = prior.get(row)?.clone();
+                bind(&mut row, next.get(owner)?.clone(), next.get(target)?);
+                Some(row)
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(|| ChunkingFailureV1::Contract("invalid Blood rebinding plan".into()))
     }
 }
 
@@ -668,59 +664,33 @@ fn validate_schema_evidence_language(
     language: &str,
     evidence: &Option<ExtractedSchemaEvidenceV1>,
 ) -> Result<(), ChunkingFailureV1> {
-    match (language, evidence) {
-        ("protobuf", Some(evidence)) if evidence.language == SchemaEvidenceLanguageV1::Protobuf => {
-        }
-        ("sql", Some(evidence)) if evidence.language == SchemaEvidenceLanguageV1::Sql => {}
-        ("protobuf" | "sql", None) => {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::SchemaMissingEvidence,
-                ),
-            ));
-        }
-        (_, None) => {}
-        (_, Some(_)) => {
-            return Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::SchemaLanguageMismatch,
-                ),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn rematerialized_occurrence(
-    occurrences: &BTreeMap<SymbolOccurrenceId, SymbolOccurrenceId>,
-    occurrence: &SymbolOccurrenceId,
-) -> Result<SymbolOccurrenceId, ChunkingFailureV1> {
-    occurrences.get(occurrence).cloned().ok_or_else(|| {
-        ChunkingFailureV1::NonCanonicalIdentity(crate::noncanonical::NonCanonicalCauseV1::new(
-            crate::noncanonical::NonCanonicalReasonCodeV1::GraphRematerializeFailed,
-        ))
-    })
+    let evidence = evidence.as_ref().map_or(0, |row| match row.language {
+        SchemaEvidenceLanguageV1::Protobuf => 1,
+        SchemaEvidenceLanguageV1::Sql => 2,
+    });
+    // SAFETY: Blood borrows the language bytes only for this call.
+    let status = unsafe { td_schema_language(language.as_ptr(), language.len(), evidence) };
+    artifact_result(status, || Ok(()))
 }
 
 fn canonical_import_order(
     left: &CodeIndexImportEvidenceV1,
     right: &CodeIndexImportEvidenceV1,
 ) -> Ordering {
-    left.span
-        .start_byte
-        .cmp(&right.span.start_byte)
-        .then(left.span.end_byte.cmp(&right.span.end_byte))
-        .then(left.start_line.cmp(&right.start_line))
-        .then(left.start_column.cmp(&right.start_column))
-        .then(left.logical_path.cmp(&right.logical_path))
-        .then(left.file_occurrence_id.cmp(&right.file_occurrence_id))
-        .then(left.module_specifier.cmp(&right.module_specifier))
-        .then(left.imported_name.cmp(&right.imported_name))
-        .then(left.local_name.cmp(&right.local_name))
-        .then(left.is_public.cmp(&right.is_public))
-        .then(left.is_glob.cmp(&right.is_glob))
-        .then(left.namespace.cmp(&right.namespace))
-        .then(left.module_kind.cmp(&right.module_kind))
+    fn key(row: &CodeIndexImportEvidenceV1) -> impl Ord + '_ {
+        (
+            row.span,
+            row.start_line,
+            row.start_column,
+            &row.logical_path,
+            &row.file_occurrence_id,
+            &row.module_specifier,
+            &row.imported_name,
+            &row.local_name,
+            (row.is_public, row.is_glob, row.namespace, row.module_kind),
+        )
+    }
+    key(left).cmp(&key(right))
 }
 
 #[cfg(test)]
@@ -739,11 +709,7 @@ mod schema_evidence_tests {
 
         assert_eq!(
             validate_schema_evidence_language("rust", &evidence),
-            Err(ChunkingFailureV1::NonCanonicalIdentity(
-                crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::SchemaLanguageMismatch,
-                )
-            ))
+            Err(noncanonical(Reason::SchemaLanguageMismatch))
         );
         assert_eq!(validate_schema_evidence_language("sql", &evidence), Ok(()));
     }

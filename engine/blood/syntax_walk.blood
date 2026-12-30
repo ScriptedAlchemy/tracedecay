@@ -66,14 +66,9 @@ priv fn recovery_line_start(source: [u8], at: u64) -> u64 {
     start
 }
 
-extern service SyntaxWalkCallbacks {
-    @indirect priv fn proceed(callback: u64, context: u64) -> bool;
-    @indirect priv fn name(callback: u64, context: u64, spelling: u64) -> u32;
-    @indirect priv fn page(callback: u64, context: u64, words: [u32]) -> u32;
-    @indirect priv fn finish(callback: u64, context: u64, ends: [u32]) -> u32;
-}
-
-priv const SYNTAX_PAGE_WORDS: u64 = 256 * 5
+// Numbers per row: `kind * 2 + named`, field, start byte, end byte and the row
+// after the subtree. Kinds and fields index the spellings sent to the host.
+priv const SYNTAX_COLUMNS: u64 = 5
 // Repairing a malformed subtree at full depth can repeat most of the parse.
 // Cut at its enclosing ancestor instead, leaving adjacent items intact.
 priv const SYNTAX_MALFORMED_DEPTH: u64 = 50
@@ -116,119 +111,89 @@ priv fn syntax_intern_spelling(mut spellings: Map<str, u32>,
     .Some(SpellingEntry { id, fresh: true })
 }
 
-priv fn syntax_close_row(mut ends: [u32], open_row: u64) -> bool {
+priv fn syntax_name(mut spellings: Map<str, u32>, spelling: std.ffi.CStr,
+                    host: SyntaxCalls) -> Option<u32> needs { std.Unsafe, SyntaxHost } {
+    let .Some(entry) = syntax_intern_spelling(mut spellings, spelling) else { return .None }
+    if entry.fresh && SyntaxHost.name(host.name, host.context, spelling.as_ptr()) != 1 {
+        return .None
+    }
+    .Some(entry.id)
+}
+
+// A filtered node has no row to close.
+priv fn syntax_close_row(mut words: [u32], open_row: u64) -> bool {
     if open_row == std.u64.MAX { return true }
-    if open_row >= ends.len() || ends.len() > std.u32.MAX.to_u64() { return false }
-    ends[open_row] = ends.len().to_u32()
+    let rows = words.len() / SYNTAX_COLUMNS
+    if open_row >= rows { return false }
+    words[open_row * SYNTAX_COLUMNS + 4] = rows.to_u32()
     true
 }
 
-@export("td_syntax_walk")
-pub fn td_syntax_walk(cursor: u64, max_nodes: u64, context: u64,
-                      proceed: u64, name: u64, page: u64, finish: u64) -> u32 {
-    if cursor == 0 || context == 0 || proceed == 0 || name == 0 ||
-       page == 0 || finish == 0 {
-        return 0
-    }
-    provide { std.Unsafe } {
-        provide { SyntaxWalkTree, SyntaxWalkCallbacks } {
-            let open = Vec.new<u64>()
-            let ends = Vec.new<u32>()
-            let spellings = syntax_spellings()
-            let page_words = Vec.with_capacity<u32>(SYNTAX_PAGE_WORDS)
-            loop {
-                let node = SyntaxWalkTree.current_node(cursor)
-                let named_node = node
-                let named = SyntaxWalkTree.node_named(move named_node)
-                let kind_node = node
-                let .Some(kind_cstr) = SyntaxWalkTree.node_type(move kind_node) else { return 0 }
-                let first_kind_byte =
-                    std.ffi.Ptr.from_raw<u8>(kind_cstr.as_ptr()).read_at(0)
-                let field_id = SyntaxWalkTree.current_field_id(cursor)
+// Preorder rows of the tree under `cursor`. Any outcome but `.Rows` leaves an
+// unfinished table that must not be published.
+priv fn walk_syntax(cursor: u64, max_rows: u64, host: SyntaxCalls, mut words: Vec<u32>) -> SyntaxOutcome
+needs { std.Unsafe, SyntaxWalkTree, SyntaxHost } {
+    let open = Vec.new<u64>()
+    let spellings = syntax_spellings()
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        let named_node = node
+        let named = SyntaxWalkTree.node_named(move named_node)
+        let kind_node = node
+        let .Some(kind_cstr) = SyntaxWalkTree.node_type(move kind_node) else { return .Failed }
+        let first_kind_byte = std.ffi.Ptr.from_raw<u8>(kind_cstr.as_ptr()).read_at(0)
+        let field_id = SyntaxWalkTree.current_field_id(cursor)
 
-                let open_row = if syntax_keep(named, field_id, first_kind_byte) {
-                    let row = ends.len()
-                    if row >= max_nodes || row >= std.u32.MAX.to_u64() { return 2 }
-                    if row % 4096 == 0 &&
-                       !SyntaxWalkCallbacks.proceed(proceed, context) {
-                        return 3
-                    }
+        let open_row = if syntax_keep(named, field_id, first_kind_byte) {
+            let row = words.len() / SYNTAX_COLUMNS
+            if row >= max_rows { return .TooLarge }
+            if row % 4096 == 0 {
+                let clock = syntax_clock(SyntaxHost.clock(host.clock, host.context))
+                if clock != .Running { return syntax_stop(clock) }
+            }
 
-                    let missing_node = node
-                    let missing = SyntaxWalkTree.node_missing(move missing_node)
-                    let kind_spelling =
-                        syntax_kind_spelling(missing, move kind_cstr)
-                    let .Some(kind_entry) = syntax_intern_spelling(mut spellings,
-                                                                    kind_spelling) else {
-                        return 0
-                    }
-                    if kind_entry.id > std.u32.MAX / 2 { return 0 }
-                    if kind_entry.fresh &&
-                       SyntaxWalkCallbacks.name(name, context, kind_spelling.as_ptr()) != 1 {
-                        return 0
-                    }
-                    let field_name_id = if field_id == 0 {
-                        0u32
-                    } else {
-                        match SyntaxWalkTree.current_field_name(cursor) {
-                            .Some(field_spelling) => {
-                                let .Some(field_entry) =
-                                    syntax_intern_spelling(mut spellings, field_spelling)
-                                else {
-                                    return 0
-                                }
-                                if field_entry.fresh &&
-                                   SyntaxWalkCallbacks.name(name, context,
-                                                             field_spelling.as_ptr()) != 1 {
-                                    return 0
-                                }
-                                field_entry.id
-                            }
-                            .None => 0u32,
+            let missing_node = node
+            let missing = SyntaxWalkTree.node_missing(move missing_node)
+            let kind_spelling = syntax_kind_spelling(missing, move kind_cstr)
+            let .Some(kind) = syntax_name(mut spellings, kind_spelling, host) else { return .Failed }
+            let field = if field_id == 0 {
+                0u32
+            } else {
+                match SyntaxWalkTree.current_field_name(cursor) {
+                    .Some(field_spelling) => {
+                        let .Some(id) = syntax_name(mut spellings, field_spelling, host) else {
+                            return .Failed
                         }
+                        id
                     }
-                    let start_node = node
-                    let start = SyntaxWalkTree.node_start(move start_node)
-                    let end_node = node
-                    let end = SyntaxWalkTree.node_end(move end_node)
-                    let named_bit = if named { 1u32 } else { 0u32 }
-                    page_words.push(kind_entry.id * 2 + named_bit)
-                    page_words.push(field_name_id)
-                    page_words.push(start)
-                    page_words.push(end)
-                    page_words.push(0u32)
-                    if page_words.len() == SYNTAX_PAGE_WORDS {
-                        if SyntaxWalkCallbacks.page(page, context, page_words) != 1 {
-                            return 0
-                        }
-                        page_words.truncate(0)
-                    }
-                    ends.push(0u32)
-                    row
-                } else {
-                    std.u64.MAX
-                }
-                open.push(open_row)
-
-                if SyntaxWalkTree.first_child(cursor) { continue }
-                loop {
-                    if open.len() == 0 { return 0 }
-                    let top = open.len() - 1
-                    let popped_row = open[top]
-                    open.truncate(top)
-                    if !syntax_close_row(mut ends, popped_row) { return 0 }
-                    if SyntaxWalkTree.next_sibling(cursor) { break }
-                    if !SyntaxWalkTree.parent(cursor) {
-                        if page_words.len() > 0 {
-                            if SyntaxWalkCallbacks.page(page, context, page_words) != 1 {
-                                return 0
-                            }
-                        }
-                        if SyntaxWalkCallbacks.finish(finish, context, ends) != 1 { return 0 }
-                        return 1
-                    }
+                    .None => 0u32,
                 }
             }
+            let start_node = node
+            let start = SyntaxWalkTree.node_start(move start_node)
+            let end_node = node
+            let end = SyntaxWalkTree.node_end(move end_node)
+            let named_bit = if named { 1u32 } else { 0u32 }
+            words.push(kind * 2 + named_bit)
+            words.push(field)
+            words.push(start)
+            words.push(end)
+            words.push(0u32)
+            row
+        } else {
+            std.u64.MAX
+        }
+        open.push(open_row)
+
+        if SyntaxWalkTree.first_child(cursor) { continue }
+        loop {
+            if open.len() == 0 { return .Failed }
+            let top = open.len() - 1
+            let popped_row = open[top]
+            open.truncate(top)
+            if !syntax_close_row(mut words, popped_row) { return .Failed }
+            if SyntaxWalkTree.next_sibling(cursor) { break }
+            if !SyntaxWalkTree.parent(cursor) { return .Rows }
         }
     }
 }
@@ -262,56 +227,60 @@ pub fn td_syntax_depth(cursor: u64, max_depth: u64, pass: u32,
                        mut text: [u8]) -> u32 {
     if cursor == 0 || pass > 3 { return 0 }
     provide { std.Unsafe } {
-        provide { SyntaxWalkTree } {
-            let owner_level = syntax_depth_owner_level(pass, max_depth)
-            let depth = 0u64
-            let malformed: Option<TSNode> = .None
-            let owner: Option<TSNode> = .None
-            let last: Option<DepthSpan> = .None
-            loop {
-                if pass == 1 && depth == SYNTAX_MALFORMED_DEPTH {
-                    let node = SyntaxWalkTree.current_node(cursor)
-                    let error_node = node
-                    malformed = if SyntaxWalkTree.node_has_error(move error_node) {
-                        .Some(node)
-                    } else { .None }
+        provide { SyntaxWalkTree } { walk_syntax_depth(cursor, max_depth, pass, mut text) }
+    }
+}
+
+// A walk that finds nothing too deep leaves the cursor back at its root.
+priv fn walk_syntax_depth(cursor: u64, max_depth: u64, pass: u32, mut text: [u8]) -> u32
+needs { SyntaxWalkTree } {
+    let owner_level = syntax_depth_owner_level(pass, max_depth)
+    let depth = 0u64
+    let malformed: Option<TSNode> = .None
+    let owner: Option<TSNode> = .None
+    let last: Option<DepthSpan> = .None
+    loop {
+        if pass == 1 && depth == SYNTAX_MALFORMED_DEPTH {
+            let node = SyntaxWalkTree.current_node(cursor)
+            let error_node = node
+            malformed = if SyntaxWalkTree.node_has_error(move error_node) {
+                .Some(node)
+            } else { .None }
+        }
+        if pass != 0 && depth == owner_level {
+            owner = .Some(malformed ?? SyntaxWalkTree.current_node(cursor))
+        }
+        if depth < max_depth {
+            if SyntaxWalkTree.first_child(cursor) {
+                depth += 1
+                continue
+            }
+        } else {
+            let node = SyntaxWalkTree.current_node(cursor)
+            let count_node = node
+            if SyntaxWalkTree.node_child_count(move count_node) > 0 {
+                if pass == 0 { return 2 }
+                let .Some(selected) = owner else { return 0 }
+                let start_node = selected
+                let end_node = selected
+                let span = DepthSpan {
+                    start: SyntaxWalkTree.node_start(move start_node),
+                    end: SyntaxWalkTree.node_end(move end_node),
                 }
-                if pass != 0 && depth == owner_level {
-                    owner = .Some(malformed ?? SyntaxWalkTree.current_node(cursor))
-                }
-                if depth < max_depth {
-                    if SyntaxWalkTree.first_child(cursor) {
-                        depth += 1
-                        continue
+                if last != .Some(span) {
+                    if !syntax_mask_owner(mut text, span.start, span.end, pass == 1) {
+                        return 0
                     }
-                } else {
-                    let node = SyntaxWalkTree.current_node(cursor)
-                    let count_node = node
-                    if SyntaxWalkTree.node_child_count(move count_node) > 0 {
-                        if pass == 0 { return 2 }
-                        let .Some(selected) = owner else { return 0 }
-                        let start_node = selected
-                        let end_node = selected
-                        let span = DepthSpan {
-                            start: SyntaxWalkTree.node_start(move start_node),
-                            end: SyntaxWalkTree.node_end(move end_node),
-                        }
-                        if last != .Some(span) {
-                            if !syntax_mask_owner(mut text, span.start, span.end, pass == 1) {
-                                return 0
-                            }
-                            last = .Some(span)
-                        }
-                    }
-                }
-                while !SyntaxWalkTree.next_sibling(cursor) {
-                    if !SyntaxWalkTree.parent(cursor) {
-                        if last == .None { return 1 }
-                        return 2
-                    }
-                    depth -= 1
+                    last = .Some(span)
                 }
             }
+        }
+        while !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) {
+                if last == .None { return 1 }
+                return 2
+            }
+            depth -= 1
         }
     }
 }
@@ -362,12 +331,14 @@ test "syntax walk interns spelling equality across kinds and fields including MI
 }
 
 test "syntax walk finalizes exclusive subtree ends" {
-    let ends = [0u32; 3]
-    assert syntax_close_row(mut ends, std.u64.MAX)
-    assert syntax_close_row(mut ends, 0)
-    assert syntax_close_row(mut ends, 2)
-    assert ends[0] == 3 && ends[1] == 0 && ends[2] == 3
-    assert !syntax_close_row(mut ends, 3)
+    let words = [7u32; 15]
+    assert syntax_close_row(mut words, std.u64.MAX)
+    assert syntax_close_row(mut words, 0)
+    assert syntax_close_row(mut words, 2)
+    for i in 0..15 {
+        assert words[i] == if i == 4 || i == 14 { 3u32 } else { 7u32 }
+    }
+    assert !syntax_close_row(mut words, 3)
 }
 
 test "syntax depth masks owner bytes while preserving line endings" {

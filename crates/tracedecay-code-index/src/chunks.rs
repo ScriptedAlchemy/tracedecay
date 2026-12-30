@@ -23,7 +23,7 @@ use tracedecay_domain::{
     ExactTechnicalTermKindV1, ExactTechnicalTermV1, FileIdentityDigest, FileOccurrenceId,
     LanguageDescriptorV1, NodeKind, RelationEdgeKindV1, RepositoryId, SourceSpan,
     SymbolIdentityDigest, SymbolOccurrenceId, ValidatedCodeFileV1, canonical_sha256,
-    classify_technical_token, split_subtokens, technical_tokens,
+    technical_tokens,
 };
 
 use super::{
@@ -36,13 +36,11 @@ use crate::extract::{ExtractionBatchV1, ParseOutcomeV1};
 mod artifacts;
 mod error_terms;
 mod file_resolution;
-mod fold;
 mod plan;
 mod prefix;
 mod symbols;
 
 use file_resolution::resolve_file_references;
-use fold::attribute_whitespace_only_windows;
 
 pub use artifacts::{
     CodeFileIndexArtifactsV1, CodeIndexCallableArityV1, CodeIndexEdgeAbstentionReasonV1,
@@ -166,25 +164,6 @@ impl MintedChunkAuthorityV1 {
     }
 }
 
-/// One chunk re-admitted through parser-backed extraction authority.
-///
-/// ```compile_fail
-/// use tracedecay_code_index::chunks::ExtractionAdmittedCodeSearchChunkV1;
-///
-/// let chunk = todo!();
-/// let _forged = ExtractionAdmittedCodeSearchChunkV1 { chunk };
-/// ```
-#[derive(Clone, Debug)]
-pub struct ExtractionAdmittedCodeSearchChunkV1 {
-    chunk: Arc<CodeSearchChunkV1>,
-}
-
-impl ExtractionAdmittedCodeSearchChunkV1 {
-    pub fn chunk(&self) -> &CodeSearchChunkV1 {
-        &self.chunk
-    }
-}
-
 /// Run one chunk unit and turn a panic into that unit's typed failure.
 ///
 /// The file fan-out already does this. A chunk panic that unwinds the join
@@ -194,13 +173,10 @@ fn contain_chunk_unit<T>(
     unit: impl FnOnce() -> Result<T, ChunkingFailureV1>,
 ) -> Result<T, ChunkingFailureV1> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(unit)).unwrap_or_else(|payload| {
-        let message = match crate::parallelism::CodeIndexParallelismErrorV1::from_panic_payload(
-            index, &*payload,
-        ) {
-            crate::parallelism::CodeIndexParallelismErrorV1::WorkerPanic { message, .. }
-            | crate::parallelism::CodeIndexParallelismErrorV1::PoolBuild { message } => message,
-        };
-        Err(ChunkingFailureV1::WorkerPanic { index, message })
+        Err(ChunkingFailureV1::WorkerPanic {
+            index,
+            message: crate::parallelism::panic_message(&*payload),
+        })
     })
 }
 
@@ -313,14 +289,6 @@ impl ExactExtractionAuthorityV1 {
             ));
         }
         Ok(())
-    }
-
-    pub fn admit(
-        &self,
-        chunk: Arc<CodeSearchChunkV1>,
-    ) -> Result<ExtractionAdmittedCodeSearchChunkV1, ChunkingFailureV1> {
-        self.validate_chunk(&chunk)?;
-        Ok(ExtractionAdmittedCodeSearchChunkV1 { chunk })
     }
 
     /// Rebind an exact authority only after every prior parser-backed chunk
@@ -513,7 +481,6 @@ impl DeterministicCodeChunker {
     /// Index one file from the parser rows that produced its extraction batch.
     /// The opaque output type prevents callers from pairing a batch with rows
     /// from a different parse.
-    #[tracing::instrument(name = "code_index.chunk.index_file", level = "trace", skip_all)]
     pub fn index_file_with_authority_from_extraction(
         &self,
         file: &BoundCodeFileV1,
@@ -521,6 +488,7 @@ impl DeterministicCodeChunker {
         descriptor: &LanguageDescriptorV1,
         cancellation: &dyn ExtractionCancellation,
     ) -> Result<(CodeFileIndexArtifactsV1, ExactExtractionAuthorityV1), ChunkingFailureV1> {
+        let _span = tracedecay_domain::telemetry::span("code_index.chunk.index_file");
         let result = self.build_file_artifacts_with_parse(
             file,
             extraction.batch(),
@@ -529,7 +497,7 @@ impl DeterministicCodeChunker {
             cancellation,
         )?;
         let authority = {
-            let _span = tracing::trace_span!("code_index.chunk.mint_authority").entered();
+            let _span = tracedecay_domain::telemetry::span("code_index.chunk.mint_authority");
             ExactExtractionAuthorityV1::mint(&result.chunks.chunks)
         };
         Ok((result, authority))
@@ -668,22 +636,20 @@ fn classify_chunk_text(
 ) -> Result<(Vec<ExactTechnicalTermV1>, Vec<String>), ChunkingFailureV1> {
     let mut terms = Vec::new();
     let mut seen_terms = BTreeSet::new();
-    let mut subtokens = Vec::new();
-    let mut seen_subtokens = BTreeSet::new();
+    let found =
+        technical_tokens(text).map_err(|error| ChunkingFailureV1::Contract(error.to_string()))?;
 
-    for (start, token) in technical_tokens(text) {
+    for (kind, start, token) in found.terms {
         let span = SourceSpan {
             start_byte: base_offset + start as u64,
             end_byte: base_offset + (start + token.len()) as u64,
         };
-        for subtoken in split_subtokens(token) {
-            if !seen_subtokens.contains(subtoken.as_str()) {
-                seen_subtokens.insert(subtoken.clone());
-                subtokens.push(subtoken);
-            }
-        }
-        if let Some(kind) = classify_technical_token(token) {
-            mint_exact_term(&mut terms, &mut seen_terms, kind, token.as_bytes(), span);
+        // The scan already recognized this token, so a refusal here is a
+        // contract failure and must not drop the term.
+        let term = ExactTechnicalTermV1::technical(kind, token.as_bytes().to_vec(), span)
+            .map_err(|error| ChunkingFailureV1::Contract(error.to_string()))?;
+        if seen_terms.insert((kind, term.canonical_bytes().to_vec())) {
+            terms.push(term);
         }
     }
     error_terms::mint_terms(text, base_offset, &mut terms, &mut seen_terms)?;
@@ -703,11 +669,11 @@ fn classify_chunk_text(
                 right.original_bytes(),
             ))
     });
-    Ok((terms, subtokens))
+    Ok((terms, found.subtokens))
 }
 
-/// Mint a whole technical term only after a type-specific recognizer has
-/// established its syntax. Subtokens intentionally remain broader evidence.
+/// Mint one contextual diagnostic message. Messages that hold control
+/// characters are not exact terms and stay out of the evidence.
 fn mint_exact_term(
     terms: &mut Vec<ExactTechnicalTermV1>,
     seen_terms: &mut BTreeSet<(ExactTechnicalTermKindV1, Vec<u8>)>,
@@ -715,18 +681,11 @@ fn mint_exact_term(
     original_bytes: &[u8],
     span: SourceSpan,
 ) {
-    let term = if matches!(
+    let term = ExactTechnicalTermV1::untrusted_contextual_text_candidate(
         kind,
-        ExactTechnicalTermKindV1::CompilerErrorText | ExactTechnicalTermKindV1::RuntimeErrorText
-    ) {
-        ExactTechnicalTermV1::untrusted_contextual_text_candidate(
-            kind,
-            original_bytes.to_vec(),
-            span,
-        )
-    } else {
-        ExactTechnicalTermV1::technical(kind, original_bytes.to_vec(), span)
-    };
+        original_bytes.to_vec(),
+        span,
+    );
     if let Ok(term) = term
         && seen_terms.insert((kind, term.canonical_bytes().to_vec()))
     {
@@ -759,11 +718,13 @@ fn symbol_name_span(source: &str, symbol: &SymbolRow) -> Option<SourceSpan> {
         })
 }
 
-/// One not-yet-identified chunk: everything except the id, digest, ordinal,
-/// and parent id, which are assigned during canonical materialization.
+/// One not-yet-identified chunk: everything except the ids, digest and
+/// ordinal, which are assigned during canonical materialization.
 struct PendingChunk {
     grain: CodeSearchChunkGrainV1,
     symbol: Option<usize>,
+    /// The planned piece whose ID this chunk records as its parent.
+    parent: Option<usize>,
     split_path: Vec<u32>,
     span: SourceSpan,
 }
@@ -869,7 +830,7 @@ impl DeterministicCodeChunker {
         let offsets = prefix::line_offsets(source.as_bytes())?;
         let file_identity = self.file_identity(&file.file.logical_path)?;
         let symbol_rows = {
-            let _span = tracing::trace_span!("code_index.chunk.symbol_rows").entered();
+            let _span = tracedecay_domain::telemetry::span("code_index.chunk.symbol_rows");
             {
                 symbols::symbol_rows(
                     &file.file.file_occurrence_id,
@@ -881,8 +842,8 @@ impl DeterministicCodeChunker {
                 )
             }
         }?;
-        let chunks = {
-            let _span = tracing::trace_span!("code_index.chunk.build").entered();
+        let (chunks, published) = {
+            let _span = tracedecay_domain::telemetry::span("code_index.chunk.build");
             {
                 self.build_chunks(
                     source,
@@ -896,15 +857,8 @@ impl DeterministicCodeChunker {
             }
         }?;
         let symbols = {
-            let _span = tracing::trace_span!("code_index.chunk.lineage").entered();
-            {
-                self.lineage_symbols(
-                    source,
-                    &file_identity,
-                    &symbol_rows,
-                    &published_symbol_spans(chunks.iter()),
-                )
-            }
+            let _span = tracedecay_domain::telemetry::span("code_index.chunk.lineage");
+            self.lineage_symbols(source, &file_identity, &symbol_rows, &published)
         }?;
         let file_resolution::FileGraph {
             edges,
@@ -969,12 +923,15 @@ impl DeterministicCodeChunker {
         source: &str,
         file_identity: &FileIdentityDigest,
         rows: &[SymbolRow],
-        published_spans: &BTreeMap<SymbolOccurrenceId, SourceSpan>,
+        published: &[SourceSpan],
     ) -> Result<Vec<LineageSymbolRecordV1>, ChunkingFailureV1> {
         let mut symbols = Vec::with_capacity(rows.len());
-        for row in rows {
-            let span = published_spans.get(&row.occurrence).ok_or_else(|| {
-                ChunkingFailureV1::NonCanonicalIdentity(
+        for (ordinal, row) in rows.iter().enumerate() {
+            let span = published
+                .get(ordinal)
+                .filter(|span| !span.is_empty())
+                .ok_or_else(|| {
+                    ChunkingFailureV1::NonCanonicalIdentity(
                     crate::noncanonical::NonCanonicalCauseV1::new(
                         crate::noncanonical::NonCanonicalReasonCodeV1::SymbolMissingPublishedSpan,
                     )
@@ -983,7 +940,7 @@ impl DeterministicCodeChunker {
                         row.qualified_name.clone(),
                     ),
                 )
-            })?;
+                })?;
             let start = usize::try_from(span.start_byte).map_err(|error| {
                 ChunkingFailureV1::NonCanonicalIdentity(
                     crate::noncanonical::NonCanonicalCauseV1::new(
@@ -1039,7 +996,8 @@ impl DeterministicCodeChunker {
         Ok(symbols)
     }
 
-    /// Build, identify, and canonically order every chunk for the file.
+    /// Build, identify, and canonically order every chunk for the file, with
+    /// the span each symbol row publishes.
     #[allow(clippy::too_many_arguments)]
     fn build_chunks(
         &self,
@@ -1050,192 +1008,106 @@ impl DeterministicCodeChunker {
         file_identity: &FileIdentityDigest,
         symbols: &[SymbolRow],
         cancellation: &dyn ExtractionCancellation,
-    ) -> Result<Vec<CodeSearchChunkV1>, ChunkingFailureV1> {
-        let mut pending = {
-            let _span = tracing::trace_span!("code_index.chunk.plan").entered();
-            let mut pieces = plan::plan(
+    ) -> Result<(Vec<CodeSearchChunkV1>, Vec<SourceSpan>), ChunkingFailureV1> {
+        let plan::ChunkPlan {
+            mut pieces,
+            published,
+        } = {
+            let _span = tracedecay_domain::telemetry::span("code_index.chunk.plan");
+            plan::plan(
                 source,
                 lines,
                 symbols,
                 descriptor.stable_member_spans,
                 cancellation,
-            )?;
-            attribute_whitespace_only_windows(source, &mut pieces)?;
-            pieces
+            )?
         };
 
         // Canonical materialization: identify, order, and number.
-        {
-            let _span = tracing::trace_span!("code_index.chunk.identify").entered();
-            {
-                let mut chunks = Vec::with_capacity(pending.len());
-                let mut first = vec![None; symbols.len()];
-                for (index, piece) in pending.iter_mut().enumerate() {
-                    if index % 64 == 0 && cancellation.is_cancelled() {
-                        return Err(ChunkingFailureV1::Cancelled);
-                    }
-                    let text =
-                        &source[piece.span.start_byte as usize..piece.span.end_byte as usize];
-                    if let Some(ordinal) = piece.symbol
-                        && piece.grain != CodeSearchChunkGrainV1::SymbolSignature
-                    {
-                        first[ordinal].get_or_insert(index);
-                    }
-                    let symbol = piece.symbol.map(|index| &symbols[index]);
-                    let id = self.chunk_id(
-                        file_identity,
-                        symbol.map(|symbol| &symbol.identity),
-                        piece.grain,
-                        std::mem::take(&mut piece.split_path),
-                    )?;
-                    let (mut exact_terms, subtokens) =
-                        classify_chunk_text(text, piece.span.start_byte)?;
-                    if let Some(symbol) = symbol
-                        && let Some(span) = symbol_name_span(source, symbol)
-                        && span.start_byte >= piece.span.start_byte
-                        && span.end_byte <= piece.span.end_byte
-                        && let Ok(term) = ExactTechnicalTermV1::untrusted_whole_symbol_candidate(
-                            source.as_bytes()[span.start_byte as usize..span.end_byte as usize]
-                                .to_vec(),
-                            span,
-                            symbol.occurrence.clone(),
-                        )
-                    {
-                        exact_terms.push(term);
-                        exact_terms.sort_by(|left, right| {
-                            (
-                                left.span().start_byte,
-                                left.span().end_byte,
-                                left.kind(),
-                                left.canonical_bytes(),
-                                left.original_bytes(),
-                            )
-                                .cmp(&(
-                                    right.span().start_byte,
-                                    right.span().end_byte,
-                                    right.kind(),
-                                    right.canonical_bytes(),
-                                    right.original_bytes(),
-                                ))
-                        });
-                    }
-                    chunks.push(CodeSearchChunkV1 {
-                        id,
-                        anchor: CodeSearchChunkAnchorV1 {
-                            generation_id: self.generation_id.clone(),
-                            file_occurrence_id: batch.file_occurrence_id.clone(),
-                            symbol_occurrence_id: symbol.map(|symbol| symbol.occurrence.clone()),
-                            parent_chunk_id: None,
-                            source_span: piece.span,
-                            grain: piece.grain,
-                            ordinal: 0,
-                        },
-                        content_digest: content_digest(text.as_bytes()),
-                        language_descriptor_revision: descriptor.descriptor_revision.clone(),
-                        chunker_revision: self.chunker_revision.clone(),
-                        exact_terms,
-                        subtokens,
-                        text: BoundedChunkText::new(text).map_err(|error| {
-                            ChunkingFailureV1::NonCanonicalIdentity(
-                                crate::noncanonical::noncanonical_from_domain(error),
-                            )
-                        })?,
-                    });
-                }
-
-                // Resolve after all IDs exist so even forward references share
-                // the first emitted body ID without rehashing its split path.
-                if first.contains(&None) {
-                    return Err(ChunkingFailureV1::Contract("missing symbol body".into()));
-                }
-                for (index, piece) in pending.into_iter().enumerate() {
-                    if index.is_multiple_of(64) && cancellation.is_cancelled() {
-                        return Err(ChunkingFailureV1::Cancelled);
-                    }
-                    let Some(ordinal) = piece.symbol else {
-                        continue;
-                    };
-                    let parent = if piece.grain == CodeSearchChunkGrainV1::SymbolSignature {
-                        Some(ordinal)
-                    } else {
-                        symbols[ordinal].parent
-                    };
-                    if let Some(parent) = parent {
-                        let parent_index =
-                            first.get(parent).copied().flatten().ok_or_else(|| {
-                                ChunkingFailureV1::Contract("missing parent symbol".into())
-                            })?;
-                        chunks[index].anchor.parent_chunk_id =
-                            Some(chunks[parent_index].id.clone());
-                    }
-                }
-
-                chunks.sort_by(|left, right| {
-                    left.anchor
-                        .source_span
-                        .start_byte
-                        .cmp(&right.anchor.source_span.start_byte)
-                        .then(
-                            left.anchor
-                                .source_span
-                                .end_byte
-                                .cmp(&right.anchor.source_span.end_byte),
-                        )
-                        .then(left.anchor.grain.cmp(&right.anchor.grain))
-                        .then(left.id.cmp(&right.id))
-                });
-                for (ordinal, chunk) in chunks.iter_mut().enumerate() {
-                    chunk.anchor.ordinal = ordinal as u32;
-                }
-                Ok(chunks)
+        let _span = tracedecay_domain::telemetry::span("code_index.chunk.identify");
+        let mut ids = Vec::with_capacity(pieces.len());
+        for (index, piece) in pieces.iter_mut().enumerate() {
+            if index.is_multiple_of(64) && cancellation.is_cancelled() {
+                return Err(ChunkingFailureV1::Cancelled);
             }
+            ids.push(self.chunk_id(
+                file_identity,
+                piece.symbol.map(|symbol| &symbols[symbol].identity),
+                piece.grain,
+                std::mem::take(&mut piece.split_path),
+            )?);
         }
+        let order = plan::canonical_order(&pieces, &ids, cancellation)?;
+        let mut pieces = pieces.into_iter().map(Some).collect::<Vec<_>>();
+        let mut chunks = Vec::with_capacity(order.len());
+        for (ordinal, slot) in order.into_iter().enumerate() {
+            if ordinal.is_multiple_of(64) && cancellation.is_cancelled() {
+                return Err(ChunkingFailureV1::Cancelled);
+            }
+            // Taking each piece refuses an order that repeats or invents one.
+            let piece = pieces
+                .get_mut(slot)
+                .and_then(Option::take)
+                .ok_or_else(|| ChunkingFailureV1::Contract("invalid Blood chunk order".into()))?;
+            let text = &source[piece.span.start_byte as usize..piece.span.end_byte as usize];
+            let symbol = piece.symbol.map(|symbol| &symbols[symbol]);
+            let (mut exact_terms, subtokens) = classify_chunk_text(text, piece.span.start_byte)?;
+            if let Some(symbol) = symbol
+                && let Some(span) = symbol_name_span(source, symbol)
+                && span.start_byte >= piece.span.start_byte
+                && span.end_byte <= piece.span.end_byte
+                && let Ok(term) = ExactTechnicalTermV1::untrusted_whole_symbol_candidate(
+                    source.as_bytes()[span.start_byte as usize..span.end_byte as usize].to_vec(),
+                    span,
+                    symbol.occurrence.clone(),
+                )
+            {
+                exact_terms.push(term);
+                exact_terms.sort_by(|left, right| {
+                    (
+                        left.span().start_byte,
+                        left.span().end_byte,
+                        left.kind(),
+                        left.canonical_bytes(),
+                        left.original_bytes(),
+                    )
+                        .cmp(&(
+                            right.span().start_byte,
+                            right.span().end_byte,
+                            right.kind(),
+                            right.canonical_bytes(),
+                            right.original_bytes(),
+                        ))
+                });
+            }
+            chunks.push(CodeSearchChunkV1 {
+                id: ids[slot].clone(),
+                anchor: CodeSearchChunkAnchorV1 {
+                    generation_id: self.generation_id.clone(),
+                    file_occurrence_id: batch.file_occurrence_id.clone(),
+                    symbol_occurrence_id: symbol.map(|symbol| symbol.occurrence.clone()),
+                    parent_chunk_id: piece.parent.map(|parent| ids[parent].clone()),
+                    source_span: piece.span,
+                    grain: piece.grain,
+                    ordinal: ordinal as u32,
+                },
+                content_digest: content_digest(text.as_bytes()),
+                language_descriptor_revision: descriptor.descriptor_revision.clone(),
+                chunker_revision: self.chunker_revision.clone(),
+                exact_terms,
+                subtokens,
+                text: BoundedChunkText::new(text).map_err(|error| {
+                    ChunkingFailureV1::NonCanonicalIdentity(
+                        crate::noncanonical::noncanonical_from_domain(error),
+                    )
+                })?,
+            });
+        }
+        Ok((chunks, published))
     }
-}
-
-/// Canonical source span recorded for each published symbol.
-///
-/// Retrieval grains may expand to absorb adjacent whitespace, so both symbol
-/// content identity and symbol records must derive their span from this
-/// post-attribution chunk set.
-pub(crate) fn published_symbol_spans<'a>(
-    chunks: impl IntoIterator<Item = &'a CodeSearchChunkV1>,
-) -> BTreeMap<SymbolOccurrenceId, SourceSpan> {
-    let mut spans = BTreeMap::<SymbolOccurrenceId, SourceSpan>::new();
-    for chunk in chunks {
-        let Some(symbol) = &chunk.anchor.symbol_occurrence_id else {
-            continue;
-        };
-        spans
-            .entry(symbol.clone())
-            .and_modify(|span| {
-                span.start_byte = span.start_byte.min(chunk.anchor.source_span.start_byte);
-                span.end_byte = span.end_byte.max(chunk.anchor.source_span.end_byte);
-            })
-            .or_insert(chunk.anchor.source_span);
-    }
-    spans
 }
 
 const TYPESCRIPT_COMPUTED_RECEIVER: &str = "<computed>.";
-
-/// Whether a path is a TypeScript-family source the TypeScript extractor
-/// produced import bindings for.
-pub(crate) fn typescript_family_path(path: &str) -> bool {
-    path_has_extension(path, &["ts", "tsx", "js", "jsx", "astro", "svelte"])
-}
-
-/// Whether a path is a Python, Go, Java, or Ruby source, whose calls bind
-/// through its imports, package, or loaded files at sealing.
-pub(crate) fn module_import_language_path(path: &str) -> bool {
-    path_has_extension(path, &["py", "go", "java", "rb"])
-}
-
-fn path_has_extension(path: &str, extensions: &[&str]) -> bool {
-    path.rsplit('.')
-        .next()
-        .is_some_and(|extension| extensions.contains(&extension))
-}
 
 /// Languages whose files import through TypeScript/JavaScript module syntax.
 pub(crate) fn is_typescript_family(language: &str) -> bool {
@@ -1309,19 +1181,11 @@ pub(crate) fn canonical_edge_key(
     )
 }
 
-fn span_is_whitespace_only(source: &str, span: SourceSpan) -> bool {
-    if span.is_empty() {
-        return false;
-    }
-    let text = &source[span.start_byte as usize..span.end_byte as usize];
-    !text.is_empty() && text.chars().all(char::is_whitespace)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
 
     use super::file_resolution::FileInputs;
     use super::*;
@@ -1331,10 +1195,6 @@ mod tests {
     };
     use tracedecay_domain::{EdgeAuthorityV1, MAX_CHUNK_TEXT_BYTES, UnresolvedRef};
 
-    std::thread_local! {
-        /// Pieces read while folding gaps, so a test can count work, not time.
-        pub(super) static PIECES_EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
     use tracedecay_domain::{
         BoundedChunkText, ChunkerRevision, CodeGenerationId, CodeIndexWorkerSelectionV1,
         CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId, CodeSnapshotFileV1,
@@ -1350,6 +1210,12 @@ mod tests {
     };
     use crate::intake::{CodeIndexIntake, SnapshotCodeIntake};
     use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
+
+    fn span_is_whitespace_only(source: &str, span: SourceSpan) -> bool {
+        source[span.start_byte as usize..span.end_byte as usize]
+            .chars()
+            .all(char::is_whitespace)
+    }
 
     struct AlwaysCancelled;
 
@@ -1519,105 +1385,44 @@ mod tests {
         );
     }
 
-    const ADMISSION_STEP_DEADLINE: Duration = Duration::from_secs(10);
-
-    fn wait_until(what: &str, condition: impl Fn() -> bool) {
-        let started = Instant::now();
-        while !condition() {
-            assert!(
-                started.elapsed() < ADMISSION_STEP_DEADLINE,
-                "{what} did not happen within {ADMISSION_STEP_DEADLINE:?}"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    /// The caller that already holds one background-CPU unit keeps it for the
-    /// ordered chunk sweep. A full-width waiter queued at the FIFO head must
-    /// stay queued: handing it the caller's unit is the return path that left
-    /// the same parent holding the role on every batch.
+    /// The caller that already holds the only background-CPU unit keeps it for
+    /// the ordered chunk sweep. Returning it between chunks would admit the
+    /// contender before the sweep ends.
     #[test]
     fn ordered_chunk_sweep_does_not_return_the_callers_cpu_unit() {
         let runtime = crate::parallelism::CodeIndexWorkerRuntimeV1::build(
-            CodeIndexWorkerSelectionV1::Exact { workers: 2 },
-            2,
+            CodeIndexWorkerSelectionV1::Exact { workers: 1 },
+            1,
             DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1.get(),
         )
-        .expect("two-worker runtime");
-        let authority = runtime.background_cpu();
-        let width = authority.width().get();
-        // Above the old batch threshold so a reverted join still admits leaves.
+        .expect("one-worker runtime");
         let chunks =
             std::iter::repeat_n(Arc::clone(&file_chunks().chunks[0]), 64).collect::<Vec<_>>();
-        let holder_admitted = Arc::new(AtomicBool::new(false));
-        let head_queued = Arc::new(AtomicBool::new(false));
-        let head_finished = Arc::new(AtomicBool::new(false));
-
-        let holder = {
-            let authority = Arc::clone(&authority);
-            let holder_admitted = Arc::clone(&holder_admitted);
-            let head_queued = Arc::clone(&head_queued);
-            let head_finished = Arc::clone(&head_finished);
-            let runtime = runtime.clone();
-            std::thread::spawn(move || {
+        let held = Barrier::new(2);
+        let swept = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let contender = scope.spawn(|| {
                 let _entered = runtime.enter();
-                crate::parallelism::with_background_cpu_permit(|| {
-                    holder_admitted.store(true, Ordering::SeqCst);
-                    wait_until("full-width head request queued", || {
-                        head_queued.load(Ordering::SeqCst)
-                    });
-                    assert_eq!(authority.active_units(), 1);
-                    assert_eq!(authority.waiting_work_units(), width);
-                    try_for_each_chunk_ordered(&chunks, |_| Ok(())).expect("ordered chunk sweep");
-                    assert!(
-                        !head_finished.load(Ordering::SeqCst),
-                        "the chunk sweep returned the caller's unit to the FIFO head"
-                    );
-                    assert_eq!(
-                        authority.active_units(),
-                        1,
-                        "the caller must still hold its unit after the sweep"
-                    );
-                    assert_eq!(
-                        authority.waiting_work_units(),
-                        width,
-                        "chunk leaves joined the FIFO as their own waiters"
-                    );
-                });
+                held.wait();
+                crate::parallelism::with_background_cpu_permit(|| swept.load(Ordering::SeqCst))
+            });
+            let _entered = runtime.enter();
+            crate::parallelism::with_background_cpu_permit(|| {
+                held.wait();
+                try_for_each_chunk_ordered(&chunks, |_| {
+                    std::thread::sleep(Duration::from_millis(1));
+                    Ok(())
+                })
+                .expect("ordered chunk sweep");
+                swept.store(true, Ordering::SeqCst);
             })
-        };
-        wait_until("holder admitted", || holder_admitted.load(Ordering::SeqCst));
-
-        let head = {
-            let head_finished = Arc::clone(&head_finished);
-            std::thread::spawn(move || {
-                let _entered = runtime.enter();
-                crate::parallelism::with_background_cpu_permits(width, || {
-                    head_finished.store(true, Ordering::SeqCst);
-                });
-            })
-        };
-        wait_until("head request waiting for the full width", || {
-            authority.waiting_work_units() >= width
-        });
-        head_queued.store(true, Ordering::SeqCst);
-
-        let started = Instant::now();
-        while !holder.is_finished() {
-            assert!(
-                started.elapsed() < ADMISSION_STEP_DEADLINE,
-                "ordered chunk sweep wedged for {ADMISSION_STEP_DEADLINE:?}: \
-                 active_units={} waiting_work_units={}",
-                authority.active_units(),
-                authority.waiting_work_units()
+            .expect("caller's unit");
+            assert_eq!(
+                contender.join().expect("contender thread"),
+                Ok(true),
+                "the chunk sweep returned the caller's unit"
             );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        holder.join().expect("holder thread");
-        head.join().expect("head thread");
-        assert!(head_finished.load(Ordering::SeqCst));
-        assert_eq!(authority.active_units(), 0);
-        assert_eq!(authority.waiting_work_units(), 0);
+        });
     }
 
     const RUST_SOURCE: &str = "//! Module documentation.\n\nuse std::collections::HashMap;\n\n/// Doc comment.\npub fn alpha(x: u32) -> u32 {\n    x + 1\n}\n\npub struct Holder {\n    map: HashMap<u32, u32>,\n}\n\nimpl Holder {\n    pub fn get(&self, key: u32) -> Option<u32> {\n        self.map.get(&key).copied()\n    }\n}\n\n// A trailing free-floating comment.\n";
@@ -1751,14 +1556,17 @@ mod tests {
 
         let copy = Arc::new((*chunks.chunks[5]).clone());
         assert!(!Arc::ptr_eq(&copy, &chunks.chunks[5]));
-        authority
-            .admit(Arc::clone(&copy))
-            .expect("an equal row in a fresh allocation is admitted by digest");
+        let substituted = |row: Arc<CodeSearchChunkV1>| {
+            let mut rows = chunks.chunks.clone();
+            rows[5] = row;
+            authority.validate_all(&rows)
+        };
+        substituted(copy).expect("an equal row in a fresh allocation is admitted by digest");
 
         let mut forged = (*chunks.chunks[5]).clone();
         forged.subtokens.push("forged".to_owned());
         assert!(matches!(
-            authority.admit(Arc::new(forged)),
+            substituted(Arc::new(forged)),
             Err(ChunkingFailureV1::NonCanonicalIdentity(cause))
                 if cause.reason_code()
                     == crate::noncanonical::NonCanonicalReasonCodeV1::ExactAuthorityMismatch
@@ -1767,8 +1575,10 @@ mod tests {
         let mut unknown = (*chunks.chunks[5]).clone();
         unknown.id = id("chunk.v1.unknown");
         assert!(matches!(
-            authority.admit(Arc::new(unknown)),
-            Err(ChunkingFailureV1::NonCanonicalIdentity(_))
+            substituted(Arc::new(unknown)),
+            Err(ChunkingFailureV1::NonCanonicalIdentity(cause))
+                if cause.reason_code()
+                    == crate::noncanonical::NonCanonicalReasonCodeV1::ExactAuthorityMismatch
         ));
 
         let copies = chunks
@@ -1800,9 +1610,10 @@ mod tests {
             "admitting the minted rows must not derive a digest"
         );
 
-        let copy = Arc::new((*chunks.chunks[7]).clone());
+        let mut rows = chunks.chunks.clone();
+        rows[7] = Arc::new((*chunks.chunks[7]).clone());
         authority
-            .admit(copy)
+            .validate_all(&rows)
             .expect("an equal row in a fresh allocation is admitted by digest");
         assert_eq!(
             authority
@@ -1832,21 +1643,6 @@ mod tests {
         authority
             .validate_all(&chunks.chunks)
             .expect("ordered validation accepts its own chunks");
-
-        let readmitted = chunks
-            .chunks
-            .iter()
-            .map(|chunk| {
-                let admitted = authority.admit(Arc::clone(chunk)).expect("admission");
-                admitted.chunk().clone()
-            })
-            .collect::<Vec<_>>();
-        let expected = chunks
-            .chunks
-            .iter()
-            .map(|chunk| (**chunk).clone())
-            .collect::<Vec<_>>();
-        assert_eq!(readmitted, expected, "admission must preserve order");
     }
 
     /// The ordered sweep reports the lowest-index failure, the same error a
@@ -2097,80 +1893,6 @@ mod tests {
     }
 
     #[test]
-    fn leading_whitespace_window_folds_forward_into_the_next_retrievable_grain() {
-        let source = "   hello";
-        let mut pending = vec![
-            PendingChunk {
-                grain: CodeSearchChunkGrainV1::FileWindow,
-                symbol: None,
-                split_path: vec![0],
-                span: SourceSpan {
-                    start_byte: 0,
-                    end_byte: 3,
-                },
-            },
-            PendingChunk {
-                grain: CodeSearchChunkGrainV1::FileWindow,
-                symbol: None,
-                split_path: vec![1],
-                span: SourceSpan {
-                    start_byte: 3,
-                    end_byte: 8,
-                },
-            },
-        ];
-        attribute_whitespace_only_windows(source, &mut pending).unwrap();
-        assert_eq!(pending.len(), 1, "the leading whitespace window folds away");
-        assert_eq!(
-            pending[0].span,
-            SourceSpan {
-                start_byte: 0,
-                end_byte: 8,
-            }
-        );
-        assert_eq!(&source[0..8], "   hello");
-        assert_eq!(pending[0].split_path, vec![1]);
-    }
-
-    #[test]
-    fn fold_ties_use_the_widened_span_and_preserve_each_split_path() {
-        use CodeSearchChunkGrainV1::{FileWindow, SymbolBody, SymbolSignature};
-        let piece = |grain, start_byte, end_byte, path| PendingChunk {
-            grain,
-            symbol: (grain != FileWindow).then_some(path as usize),
-            split_path: vec![path],
-            span: SourceSpan {
-                start_byte,
-                end_byte,
-            },
-        };
-        let mut pieces = vec![
-            piece(SymbolBody, 5, 6, 0),
-            piece(SymbolSignature, 0, 6, 1),
-            piece(FileWindow, 0, 5, 2),
-            piece(FileWindow, 6, 7, 3),
-        ];
-        attribute_whitespace_only_windows("     x ", &mut pieces).unwrap();
-        assert_eq!(pieces.len(), 2);
-        for (index, piece) in pieces.iter().enumerate() {
-            assert_eq!(piece.split_path, [index as u32]);
-            assert_eq!(piece.span.start_byte, 0);
-            assert_eq!(piece.span.end_byte, 6 + index as u64);
-        }
-        for (source, folds) in [("a\u{00a0}b", true), ("a\u{200b}b", false)] {
-            let end = source.len() as u64 - 1;
-            let mut pieces = vec![
-                piece(SymbolBody, 0, 1, 0),
-                piece(FileWindow, 1, end, 1),
-                piece(SymbolBody, end, end + 1, 2),
-            ];
-            attribute_whitespace_only_windows(source, &mut pieces).unwrap();
-            assert_eq!(pieces.len(), if folds { 2 } else { 3 });
-            assert_eq!(pieces[0].span.end_byte, if folds { end } else { 1 });
-        }
-    }
-
-    #[test]
     fn all_whitespace_source_retains_whitespace_only_windows() {
         let source = "   \n\n\t  \n";
         let result = chunk_source(source);
@@ -2187,121 +1909,6 @@ mod tests {
             }),
             "all-whitespace FileWindows must be retained when no retrievable neighbor exists"
         );
-    }
-
-    #[test]
-    fn fold_that_exceeds_max_chunk_text_bytes_retains_the_window() {
-        let mut source = "x".repeat(MAX_CHUNK_TEXT_BYTES);
-        source.push_str("  ");
-        let max = MAX_CHUNK_TEXT_BYTES as u64;
-        let mut pending = vec![
-            PendingChunk {
-                grain: CodeSearchChunkGrainV1::SymbolBody,
-                symbol: Some(0),
-                split_path: vec![],
-                span: SourceSpan {
-                    start_byte: 0,
-                    end_byte: max,
-                },
-            },
-            PendingChunk {
-                grain: CodeSearchChunkGrainV1::FileWindow,
-                symbol: None,
-                split_path: vec![0],
-                span: SourceSpan {
-                    start_byte: max,
-                    end_byte: max + 2,
-                },
-            },
-        ];
-        attribute_whitespace_only_windows(&source, &mut pending).unwrap();
-        assert_eq!(
-            pending.len(),
-            2,
-            "a fold that would exceed MAX_CHUNK_TEXT_BYTES must keep the window"
-        );
-        assert_eq!(
-            pending[0].span,
-            SourceSpan {
-                start_byte: 0,
-                end_byte: max,
-            },
-            "the retrievable target span must stay unchanged"
-        );
-        assert_eq!(pending[1].grain, CodeSearchChunkGrainV1::FileWindow);
-        assert!(span_is_whitespace_only(&source, pending[1].span));
-    }
-
-    #[test]
-    fn whitespace_window_folds_into_the_abutting_body_not_the_enclosing_parent() {
-        let source = "aaaa  bbbb";
-        let mut pending = vec![
-            PendingChunk {
-                grain: CodeSearchChunkGrainV1::SymbolSignature,
-                symbol: Some(0),
-                split_path: vec![],
-                span: SourceSpan {
-                    start_byte: 0,
-                    end_byte: 10,
-                },
-            },
-            PendingChunk {
-                grain: CodeSearchChunkGrainV1::SymbolBody,
-                symbol: Some(1),
-                split_path: vec![],
-                span: SourceSpan {
-                    start_byte: 0,
-                    end_byte: 4,
-                },
-            },
-            PendingChunk {
-                grain: CodeSearchChunkGrainV1::FileWindow,
-                symbol: None,
-                split_path: vec![0],
-                span: SourceSpan {
-                    start_byte: 4,
-                    end_byte: 6,
-                },
-            },
-            PendingChunk {
-                grain: CodeSearchChunkGrainV1::SymbolBody,
-                symbol: Some(2),
-                split_path: vec![],
-                span: SourceSpan {
-                    start_byte: 6,
-                    end_byte: 10,
-                },
-            },
-        ];
-        attribute_whitespace_only_windows(source, &mut pending).unwrap();
-        let body = pending
-            .iter()
-            .find(|piece| {
-                piece.grain == CodeSearchChunkGrainV1::SymbolBody && piece.symbol == Some(1)
-            })
-            .expect("abutting body remains");
-        assert_eq!(
-            body.span,
-            SourceSpan {
-                start_byte: 0,
-                end_byte: 6,
-            },
-            "the window must fold into the abutting SymbolBody, not the enclosing parent"
-        );
-        assert_eq!(
-            pending
-                .iter()
-                .find(|piece| piece.grain == CodeSearchChunkGrainV1::SymbolSignature)
-                .expect("parent remains")
-                .span
-                .end_byte,
-            10,
-            "the enclosing parent span must stay unchanged"
-        );
-        assert!(pending.iter().all(|piece| {
-            piece.grain != CodeSearchChunkGrainV1::FileWindow
-                || !span_is_whitespace_only(source, piece.span)
-        }));
     }
 
     #[test]
@@ -3347,45 +2954,57 @@ pub fn real_symbol() {}
         assert_ne!(calls[0].evidence_span, calls[1].evidence_span);
     }
 
-    /// Many small declarations leave one gap each. Folding them must read a
-    /// fixed number of pieces per gap, however long the file is.
+    /// Answers `false` this many times, then `true`.
+    struct StopAfter(std::cell::Cell<usize>);
+
+    impl ExtractionCancellation for StopAfter {
+        fn is_cancelled(&self) -> bool {
+            let left = self.0.get();
+            self.0.set(left.saturating_sub(1));
+            left == 0
+        }
+    }
+
+    /// Every checkpoint, before and during the native sort, has to report the
+    /// typed cancellation rather than a partial order.
     #[test]
-    fn folding_gaps_reads_each_piece_a_fixed_number_of_times() {
-        let folded = |declarations: usize| {
-            let source = "fn a() {}\n\n".repeat(declarations);
-            let mut pending = Vec::new();
-            for index in 0..declarations as u64 {
-                let start = index * 11;
-                for grain in [
-                    CodeSearchChunkGrainV1::SymbolBody,
-                    CodeSearchChunkGrainV1::FileWindow,
-                ] {
-                    let gap = grain == CodeSearchChunkGrainV1::FileWindow;
-                    pending.push(PendingChunk {
-                        grain,
-                        symbol: (!gap).then_some(index as usize),
-                        split_path: Vec::new(),
-                        span: SourceSpan {
-                            start_byte: start + if gap { 9 } else { 0 },
-                            end_byte: start + if gap { 11 } else { 9 },
-                        },
-                    });
-                }
-            }
-            PIECES_EXAMINED.with(|count| count.set(0));
-            attribute_whitespace_only_windows(&source, &mut pending).unwrap();
-            assert_eq!(
-                pending.len(),
-                declarations,
-                "every gap joins its declaration"
-            );
-            assert!(pending.iter().all(|piece| piece.span.len() == 11));
-            PIECES_EXAMINED.with(std::cell::Cell::get)
+    fn canonical_order_is_cancellable_at_every_checkpoint() {
+        const PIECES: usize = 3_000;
+        let pieces = (0..PIECES)
+            .map(|_| PendingChunk {
+                grain: CodeSearchChunkGrainV1::SymbolBody,
+                symbol: Some(0),
+                parent: None,
+                split_path: Vec::new(),
+                span: SourceSpan {
+                    start_byte: 0,
+                    end_byte: 1,
+                },
+            })
+            .collect::<Vec<_>>();
+        let ids = (0..PIECES)
+            .rev()
+            .map(|index| {
+                CodeSearchChunkId::new(format!("chunk.v1.{index:05}")).expect("valid chunk ID")
+            })
+            .collect::<Vec<_>>();
+        let order = |limit: usize| {
+            let control = StopAfter(std::cell::Cell::new(limit));
+            let result = plan::canonical_order(&pieces, &ids, &control);
+            (result, limit - control.0.get())
         };
-        // Both pieces of a declaration once, then its two neighbors. The last
-        // declaration has none after it.
-        for declarations in [400, 4_000] {
-            assert_eq!(folded(declarations), 4 * declarations - 1);
+        let (finished, asked) = order(usize::MAX);
+        assert_eq!(
+            finished.expect("an uncancelled order finishes"),
+            (0..PIECES).rev().collect::<Vec<_>>(),
+            "equal spans and grains order by ID"
+        );
+        for limit in 0..asked {
+            assert_eq!(
+                order(limit).0,
+                Err(ChunkingFailureV1::Cancelled),
+                "checkpoint {limit} of {asked}"
+            );
         }
     }
 
@@ -3393,14 +3012,6 @@ pub fn real_symbol() {}
     /// to ask it, so a stop arrives within a few dozen declarations.
     #[test]
     fn chunking_a_long_file_asks_whether_to_stop_as_it_goes() {
-        struct StopAfter(std::cell::Cell<usize>);
-        impl ExtractionCancellation for StopAfter {
-            fn is_cancelled(&self) -> bool {
-                let left = self.0.get();
-                self.0.set(left.saturating_sub(1));
-                left == 0
-            }
-        }
         let source = "fn a() {}\n".repeat(3_200);
         let file = validated_file("src/long.rs", source.as_bytes());
         let extraction = extract_rust(&file);
@@ -4547,18 +4158,17 @@ pub fn real_symbol() {}
         let source = "pub fn real_symbol() {\n    // comment_fake\n}\n";
         let file = validated_file("src/lib.rs", source.as_bytes());
         let (result, authority) = index_rust(&file).expect("parser-backed chunks");
-        let mut chunk = result
-            .chunks
-            .chunks
-            .into_iter()
+        let mut chunks = result.chunks.chunks;
+        authority
+            .validate_all(&chunks)
+            .expect("unchanged parser output is admitted");
+        let chunk = chunks
+            .iter_mut()
             .find(|chunk| {
                 chunk.anchor.grain == CodeSearchChunkGrainV1::SymbolBody
                     && chunk.text.as_str().contains("comment_fake")
             })
             .expect("symbol body chunk");
-        authority
-            .admit(chunk.clone())
-            .expect("unchanged parser output is admitted");
 
         let relative = chunk
             .text
@@ -4570,7 +4180,7 @@ pub fn real_symbol() {}
             end_byte: chunk.anchor.source_span.start_byte
                 + (relative + "comment_fake".len()) as u64,
         };
-        let forged = Arc::make_mut(&mut chunk);
+        let forged = Arc::make_mut(chunk);
         forged.exact_terms.push(
             ExactTechnicalTermV1::untrusted_whole_symbol_candidate(
                 b"comment_fake".to_vec(),
@@ -4596,7 +4206,7 @@ pub fn real_symbol() {}
             .validate()
             .expect("raw structural validation cannot establish parser authority");
         assert_eq!(
-            authority.admit(chunk).err(),
+            authority.validate_all(&chunks).err(),
             Some(ChunkingFailureV1::NonCanonicalIdentity(
                 crate::noncanonical::NonCanonicalCauseV1::new(
                     crate::noncanonical::NonCanonicalReasonCodeV1::ExactAuthorityMismatch,

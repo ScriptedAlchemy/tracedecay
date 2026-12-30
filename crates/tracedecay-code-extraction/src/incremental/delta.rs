@@ -1,12 +1,16 @@
-//! Blood decides what one edit invalidates and where retained imports moved.
+//! Blood chooses the extraction step for each parse report, what one edit
+//! invalidates and where retained imports moved. Rust holds the typed rows.
 
 use std::collections::HashMap;
 
-use tracedecay_domain::{Node, NodeKind, SourceSpan};
+use tracedecay_domain::{ExtractionResult, Node, NodeKind, SourceSpan};
 
 use super::edits::EDIT_WORDS;
-use super::{ParseError, ParseInputEdit};
+use super::{
+    ParseCompleteness, ParseError, ParseInputEdit, ParseReport, ParseResetReason, ParseReuse,
+};
 use crate::extraction_artifact::{ExtractedImportEvidenceV1, ExtractionArtifactV1};
+use crate::parsed_extraction::ParsedExtractionResetReason;
 
 const ABSENT: u64 = u64::MAX;
 
@@ -67,7 +71,14 @@ impl DeltaImport {
 }
 
 unsafe extern "C" {
-    fn td_bindings_changed(
+    fn td_extraction_step(
+        reuse: u32,
+        complete: bool,
+        has_previous: bool,
+        edit: *const u64,
+        edit_len: usize,
+    ) -> u32;
+    fn td_delta_admission(
         language: u32,
         previous: *const DeltaNode,
         previous_len: usize,
@@ -78,6 +89,7 @@ unsafe extern "C" {
         imports: *const DeltaImport,
         imports_len: usize,
         new_imports: bool,
+        faulted: bool,
     ) -> u32;
     fn td_extraction_delta(
         previous: *const DeltaNode,
@@ -94,30 +106,140 @@ unsafe extern "C" {
     fn blood_last_trap_code() -> i32;
 }
 
-pub(super) enum ExtractionDelta<'a> {
-    /// The edit can rebind names used by declarations it does not touch.
-    ModuleBindingsChanged,
-    /// The re-extracted regions cannot be merged into the prior artifact.
-    ChangedRoot,
-    Merge(RetainedRows<'a>),
+pub(super) enum ExtractionStep {
+    Full,
+    /// The prior artifact already describes this tree.
+    Retain,
+    ChangedRegions,
+    Reset(ParsedExtractionResetReason),
+}
+
+/// The one reading of the step codes shared by the Blood exports.
+fn decode_step(status: u32, trap: i32) -> Result<ExtractionStep, ParseError> {
+    use ParsedExtractionResetReason as Reason;
+    let reason = match (status, trap) {
+        (1, 0) => return Ok(ExtractionStep::Full),
+        (2, 0) => return Ok(ExtractionStep::Retain),
+        (3, 0) => return Ok(ExtractionStep::ChangedRegions),
+        (4, 0) => Reason::FullReplacement,
+        (5, 0) => Reason::LanguageChanged,
+        (6, 0) => Reason::MissingPriorExtraction,
+        (7, 0) => Reason::PartialParse,
+        (8, 0) => Reason::MultilineEdit,
+        (9, 0) => Reason::ModuleBindingsChanged,
+        (10, 0) => Reason::ChangedRootIdentity,
+        _ => return Err(ParseError::ExtractionDeltaFailed { status, trap }),
+    };
+    Ok(ExtractionStep::Reset(reason))
+}
+
+/// A delta either merges or resets. No other step answers a merge question.
+fn decode_merge(
+    status: u32,
+    trap: i32,
+) -> Result<Result<(), ParsedExtractionResetReason>, ParseError> {
+    match decode_step(status, trap)? {
+        ExtractionStep::ChangedRegions => Ok(Ok(())),
+        ExtractionStep::Reset(reason) => Ok(Err(reason)),
+        ExtractionStep::Full | ExtractionStep::Retain => {
+            Err(ParseError::ExtractionDeltaFailed { status, trap })
+        }
+    }
+}
+
+/// Choose the work for one report before any extraction runs.
+pub(super) fn step(report: &ParseReport, has_previous: bool) -> Result<ExtractionStep, ParseError> {
+    let reuse = match report.reuse {
+        ParseReuse::Initial => 1,
+        ParseReuse::Reset {
+            reason: ParseResetReason::FullReplacement,
+        } => 2,
+        ParseReuse::Reset {
+            reason: ParseResetReason::LanguageChanged,
+        } => 3,
+        ParseReuse::Noop => 4,
+        ParseReuse::Incremental => 5,
+    };
+    let edit = report.applied_edit.as_slice();
+    // SAFETY: The edit has the word layout asserted beside EDIT_WORDS. Blood
+    // only reads it during this call, and an absent edit has no words.
+    let (status, trap) = unsafe {
+        let status = td_extraction_step(
+            reuse,
+            matches!(report.completeness, ParseCompleteness::Complete),
+            has_previous,
+            edit.as_ptr().cast(),
+            edit.len() * EDIT_WORDS,
+        );
+        (status, blood_last_trap_code())
+    };
+    decode_step(status, trap)
 }
 
 /// What survives of the prior artifact, at its position after the edit.
 pub(super) struct RetainedRows<'a> {
-    pub(super) previous: &'a ExtractionArtifactV1,
-    pub(super) superseded: HashMap<&'a str, usize>,
+    previous: &'a ExtractionArtifactV1,
+    superseded: HashMap<&'a str, usize>,
     imports: Vec<DeltaImport>,
 }
 
+/// Retained rows precede added ones, so the stable canonical sort keeps the
+/// prior row first when two rows share an order key.
+fn joined<T: Clone>(rows: &[T], keep: impl Fn(&T) -> bool, added: Vec<T>) -> Vec<T> {
+    let mut joined: Vec<T> = rows.iter().filter(|row| keep(row)).cloned().collect();
+    joined.extend(added);
+    joined
+}
+
 impl RetainedRows<'_> {
-    pub(super) fn owned<T: Clone>(&self, rows: &[T], node_id: impl Fn(&T) -> &str) -> Vec<T> {
-        rows.iter()
-            .filter(|row| !self.superseded.contains_key(node_id(row)))
-            .cloned()
-            .collect()
+    /// Combine the surviving rows with the re-extracted ones in canonical order.
+    pub(super) fn merge(&self, delta: ExtractionArtifactV1) -> ExtractionArtifactV1 {
+        let previous = self.previous;
+        let keeps = |id: &str| !self.superseded.contains_key(id);
+        let mut imports = self.imports();
+        imports.extend(delta.imports);
+        let mut artifact = ExtractionArtifactV1 {
+            result: ExtractionResult {
+                nodes: joined(
+                    &previous.result.nodes,
+                    |node| node.kind != NodeKind::File && keeps(&node.id),
+                    delta.result.nodes,
+                ),
+                edges: joined(
+                    &previous.result.edges,
+                    |edge| keeps(&edge.source) && keeps(&edge.target),
+                    delta.result.edges,
+                ),
+                unresolved_refs: joined(
+                    &previous.result.unresolved_refs,
+                    |reference| keeps(&reference.from_node_id),
+                    delta.result.unresolved_refs,
+                ),
+                // Blood admits a merge only when neither side has errors.
+                errors: Vec::new(),
+                duration_ms: delta.result.duration_ms,
+            },
+            imports,
+            schema_evidence: None,
+            callable_arities: joined(
+                &previous.callable_arities,
+                |row| keeps(&row.node_id),
+                delta.callable_arities,
+            ),
+            go_method_sets: joined(
+                &previous.go_method_sets,
+                |row| keeps(&row.node_id),
+                delta.go_method_sets,
+            ),
+            // Extractors that emit these rows reset every changed-region request.
+            typescript_types: delta.typescript_types,
+        };
+        artifact.result.sanitize();
+        artifact.canonicalize_order();
+        artifact
     }
 
-    pub(super) fn imports(&self) -> Vec<ExtractedImportEvidenceV1> {
+    fn imports(&self) -> Vec<ExtractedImportEvidenceV1> {
         self.previous
             .imports
             .iter()
@@ -135,14 +257,14 @@ impl RetainedRows<'_> {
     }
 }
 
-/// Whether an edit can rebind names in declarations it does not touch. Each
-/// language supplies only the rows Blood reads for it, without interned IDs.
-fn bindings_changed(
+/// Refuse a merge that the edit or a failed extraction rules out before any ID
+/// is interned. Each language supplies only the rows its rebinding rule reads.
+fn admit(
     language_id: &str,
     previous: &ExtractionArtifactV1,
     delta: &ExtractionArtifactV1,
     edit: &ParseInputEdit,
-) -> Result<bool, ParseError> {
+) -> Result<Result<(), ParsedExtractionResetReason>, ParseError> {
     let binding_nodes = |artifact: &ExtractionArtifactV1| {
         artifact
             .result
@@ -160,12 +282,12 @@ fn bindings_changed(
     let (language, prior, incoming, imports) = match language_id {
         "python" => (1, Vec::new(), Vec::new(), DeltaImport::rows(previous)),
         "go" => (2, binding_nodes(previous), binding_nodes(delta), Vec::new()),
-        _ => return Ok(false),
+        _ => (0, Vec::new(), Vec::new(), Vec::new()),
     };
     // SAFETY: The repr(C) rows have no padding and the edit has the word layout
     // asserted beside EDIT_WORDS. Blood only reads them during this call.
     let (status, trap) = unsafe {
-        let status = td_bindings_changed(
+        let status = td_delta_admission(
             language,
             prior.as_ptr(),
             prior.len(),
@@ -176,14 +298,11 @@ fn bindings_changed(
             imports.as_ptr(),
             imports.len(),
             !delta.imports.is_empty(),
+            !previous.result.errors.is_empty() || !delta.result.errors.is_empty(),
         );
         (status, blood_last_trap_code())
     };
-    match (status, trap) {
-        (1, 0) => Ok(false),
-        (2, 0) => Ok(true),
-        _ => Err(ParseError::ExtractionDeltaFailed { status, trap }),
-    }
+    decode_merge(status, trap)
 }
 
 /// Each distinct prior ID has one bit of membership, even when several
@@ -193,9 +312,9 @@ pub(super) fn plan<'a>(
     previous: &'a ExtractionArtifactV1,
     delta: &ExtractionArtifactV1,
     edit: &ParseInputEdit,
-) -> Result<ExtractionDelta<'a>, ParseError> {
-    if bindings_changed(language_id, previous, delta, edit)? {
-        return Ok(ExtractionDelta::ModuleBindingsChanged);
+) -> Result<Result<RetainedRows<'a>, ParsedExtractionResetReason>, ParseError> {
+    if let Err(reason) = admit(language_id, previous, delta, edit)? {
+        return Ok(Err(reason));
     }
     let nodes = &previous.result.nodes;
     let mut slots = HashMap::with_capacity(nodes.len());
@@ -237,18 +356,16 @@ pub(super) fn plan<'a>(
         );
         (status, blood_last_trap_code())
     };
-    match (status, trap) {
-        (1, 0) => Ok(ExtractionDelta::ChangedRoot),
-        (2, 0)
-            if removed.iter().all(|&flag| flag <= 1) && imports.iter().all(|row| row.kept <= 1) =>
-        {
-            slots.retain(|_, slot| removed[*slot] == 1);
-            Ok(ExtractionDelta::Merge(RetainedRows {
-                previous,
-                superseded: slots,
-                imports,
-            }))
-        }
-        _ => Err(ParseError::ExtractionDeltaFailed { status, trap }),
+    if let Err(reason) = decode_merge(status, trap)? {
+        return Ok(Err(reason));
     }
+    if removed.iter().any(|&flag| flag > 1) || imports.iter().any(|row| row.kept > 1) {
+        return Err(ParseError::ExtractionDeltaFailed { status, trap });
+    }
+    slots.retain(|_, slot| removed[*slot] == 1);
+    Ok(Ok(RetainedRows {
+        previous,
+        superseded: slots,
+        imports,
+    }))
 }

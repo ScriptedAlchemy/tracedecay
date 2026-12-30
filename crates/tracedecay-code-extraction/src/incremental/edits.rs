@@ -40,19 +40,26 @@ unsafe extern "C" {
         result: *mut u64,
         result_len: usize,
     ) -> u32;
-    fn td_prepared_shape(
+    fn td_admit_document(
         source: *const u8,
         source_len: usize,
         prepared: *const u8,
         prepared_len: usize,
+        limit: u64,
     ) -> u32;
-    fn td_validate_edits(
-        initial: u64,
-        expected: u64,
-        edits: *const u64,
-        edits_len: usize,
-        result: *mut u64,
-        result_len: usize,
+    fn td_plan_reparse(
+        before: *const u8,
+        before_len: usize,
+        before_prepared: *const u8,
+        before_prepared_len: usize,
+        after: *const u8,
+        after_len: usize,
+        after_prepared: *const u8,
+        after_prepared_len: usize,
+        limit: u64,
+        substituted: bool,
+        edit: *mut u64,
+        edit_len: usize,
     ) -> u32;
     fn td_extraction_ranges(
         cursor: *mut TSTreeCursor,
@@ -89,57 +96,96 @@ pub(super) fn minimal_edit(before: &str, after: &str) -> Result<ParseInputEdit, 
     }
 }
 
-pub(super) fn validate_prepared_source(source: &str, prepared: &str) -> Result<(), ParseError> {
+/// The one range covering a whole parsed document, or none when it is empty.
+pub(super) fn document_ranges(source: &str) -> Result<Vec<ParseChangedRange>, ParseError> {
+    if source.is_empty() {
+        return Ok(Vec::new());
+    }
+    let inserted = minimal_edit("", source)?;
+    Ok(vec![ParseChangedRange {
+        start_byte: 0,
+        end_byte: inserted.new_end_byte,
+        start_position: inserted.start_position,
+        end_position: inserted.new_end_position,
+    }])
+}
+
+fn refused(status: u32, trap: i32, size: usize, limit: usize) -> ParseError {
+    match (status, trap) {
+        (2, 0) => ParseError::PreparedSourceShapeMismatch,
+        (3, 0) => ParseError::SourceTooLarge { size, limit },
+        _ => ParseError::EditPlanFailed { status, trap },
+    }
+}
+
+pub(super) fn admit_document(source: &str, prepared: &str, limit: usize) -> Result<(), ParseError> {
     // SAFETY: Both strings remain live and immutable throughout the call.
     let (status, trap) = unsafe {
-        let status = td_prepared_shape(
+        let status = td_admit_document(
             source.as_ptr(),
             source.len(),
             prepared.as_ptr(),
             prepared.len(),
+            limit as u64,
         );
         (status, blood_last_trap_code())
     };
     match (status, trap) {
         (1, 0) => Ok(()),
-        (2, 0) => Err(ParseError::PreparedSourceShapeMismatch),
-        _ => Err(ParseError::EditPlanFailed { status, trap }),
+        _ => Err(refused(status, trap, source.len(), limit)),
     }
 }
 
-pub(super) fn validate_edits(
-    initial_len: usize,
-    expected_len: usize,
-    edits: &[ParseInputEdit],
-) -> Result<(), ParseError> {
-    let mut result = 0;
-    // SAFETY: Each edit contains exactly EDIT_WORDS aligned words with no
-    // padding. Blood borrows the slice and one writable word only for this call.
+/// How a retained document reaches its next source.
+pub(super) enum Reparse {
+    Noop,
+    Replace,
+    Incremental(ParseInputEdit),
+    Remasked(ParseInputEdit),
+}
+
+/// Each side is the author's source and the text handed to the parser.
+/// `substituted` marks a retained tree built from neither.
+pub(super) fn plan_reparse(
+    (before, before_prepared): (&str, &str),
+    (after, after_prepared): (&str, &str),
+    limit: usize,
+    substituted: bool,
+) -> Result<Reparse, ParseError> {
+    let mut edit = [0u64; EDIT_WORDS];
+    // SAFETY: Blood borrows the four strings and the exclusive edit buffer
+    // only for this call.
     let (status, trap) = unsafe {
-        let status = td_validate_edits(
-            initial_len as u64,
-            expected_len as u64,
-            edits.as_ptr().cast(),
-            edits.len() * EDIT_WORDS,
-            &mut result,
-            1,
+        let status = td_plan_reparse(
+            before.as_ptr(),
+            before.len(),
+            before_prepared.as_ptr(),
+            before_prepared.len(),
+            after.as_ptr(),
+            after.len(),
+            after_prepared.as_ptr(),
+            after_prepared.len(),
+            limit as u64,
+            substituted,
+            edit.as_mut_ptr(),
+            edit.len(),
         );
         (status, blood_last_trap_code())
     };
     match (status, trap) {
-        (1, 0) => Ok(()),
-        (2, 0) => Err(ParseError::InvalidEdit {
-            detail: format!("edit {result} has byte bounds outside the evolving source"),
-        }),
-        (3, 0) => Err(ParseError::InvalidEdit {
-            detail: format!("edit {result} overflows source length"),
-        }),
-        (4, 0) => Err(ParseError::InvalidEdit {
-            detail: format!(
-                "ordered edits produce {result} bytes but supplied source has {expected_len}"
-            ),
-        }),
-        _ => Err(ParseError::EditPlanFailed { status, trap }),
+        (4, 0) => Ok(Reparse::Noop),
+        (5, 0) => Ok(Reparse::Replace),
+        // SAFETY: The layout above matches the initialized buffer, and every
+        // bit pattern is valid for the nine usize fields.
+        (6 | 7, 0) => {
+            let edit = unsafe { edit.as_ptr().cast::<ParseInputEdit>().read() };
+            Ok(if status == 6 {
+                Reparse::Incremental(edit)
+            } else {
+                Reparse::Remasked(edit)
+            })
+        }
+        _ => Err(refused(status, trap, after.len(), limit)),
     }
 }
 

@@ -34,3 +34,41 @@ test "member eligibility cannot hide a later language or revision mismatch" {
     assert language_capabilities(true, 2, 2, 1, { _ => valid }) == 1
     assert language_capabilities(true, 2, 3, 2, { _ => valid }) == 1
 }
+
+priv fn grammar_named(language: str, path: str, expected: str) -> bool {
+    parser_grammar(language, std.bytes.of_str(path)) == expected
+}
+
+test "a language name selects its grammar" {
+    assert grammar_named("Rust", "src/lib.rs", "rust")
+    assert grammar_named("C#", "a.cs", "c_sharp")
+    assert grammar_named("C++", "a.hpp", "cpp")
+    assert grammar_named("Metal", "a.metal", "cpp")
+    assert grammar_named("F#", "a.fs", "fsharp")
+    assert grammar_named("GW-BASIC", "a.gw", "gwbasic")
+    assert grammar_named("MS BASIC 2.0", "a.bas", "msbasic2")
+    assert grammar_named("Objective-C", "a.m", "objc")
+    assert grammar_named("QuickBASIC", "a.bi", "qbasic")
+    assert grammar_named("VB.NET", "a.vb", "vbnet")
+    assert grammar_named("Astro", "a.astro", "typescript")
+    assert grammar_named("Svelte", "a.svelte", "typescript")
+}
+
+test "TypeScript refines its grammar by extension and names an unknown one" {
+    assert grammar_named("TypeScript", "a.d.ts", "typescript")
+    assert grammar_named("TypeScript", "a.CTS", "typescript")
+    assert grammar_named("TypeScript", "a.Tsx", "tsx")
+    assert grammar_named("TypeScript", "a.mjs", "javascript")
+    assert grammar_named("TypeScript", "jsx", "javascript")
+    assert grammar_named("TypeScript", "a.Vue", "Vue")
+}
+
+test "a grammar key that does not fit is refused without a partial write" {
+    let key = [0u8; 4]
+    let language = std.bytes.of_str("Rust")
+    assert td_parser_grammar(language, [], mut key) == 4
+    assert key[0] == 'r' && key[3] == 't'
+    let short = [0u8; 3]
+    assert td_parser_grammar(language, [], mut short) == 0
+    assert short[0] == 0
+}

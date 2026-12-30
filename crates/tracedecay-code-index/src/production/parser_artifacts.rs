@@ -11,7 +11,6 @@ use crate::retained_parse::SharedRetainedParsePool;
 use super::{CodeIndexCapturedFileV1, CodeIndexExecutionControlV1, CodeIndexProductionErrorV1};
 
 #[allow(clippy::too_many_arguments)]
-#[tracing::instrument(name = "code_index.extract.parser_artifact", level = "trace", skip_all)]
 pub(super) fn parse_for_indexing(
     retained_parses: &SharedRetainedParsePool,
     retain_parse: bool,
@@ -22,6 +21,7 @@ pub(super) fn parse_for_indexing(
     extractor_revision: &ExtractorRevision,
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<(ExtractionArtifactV1, usize), CodeIndexProductionErrorV1> {
+    let _span = tracedecay_domain::telemetry::span("code_index.extract.parser_artifact");
     let language = file.language.as_ref().ok_or_else(|| {
         CodeIndexProductionErrorV1::Contract(
             "present snapshot file has no declared language".to_owned(),

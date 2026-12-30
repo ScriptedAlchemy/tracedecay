@@ -24,14 +24,14 @@ function indexWorkers() {
       const name = readFileSync('/proc/self/task/' + id + '/comm', 'utf8').trim();
       return name.startsWith('tracedecay-') ? [name] : [];
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
       return [];
     }
   });
 }
 
 if (process.platform === 'linux') {
-  test('supplied sources allocate one index worker per active engine and release it on close', async t => {
+  test('supplied sources release the indexing thread before the engine becomes idle', async t => {
     const before = indexWorkers();
     const samples = { before: before.length, unopened: [], indexed: [], closed: [] };
     const file = { path: 'lib.rs', source: 'pub fn target() {}' };
@@ -43,7 +43,7 @@ if (process.platform === 'linux') {
         const indexed = await engine.index([file]);
         const workers = indexWorkers();
         samples.indexed.push(workers.length);
-        assert.equal(workers.length, before.length + 1);
+        assert.deepEqual(workers, before);
         assert.equal((await engine.impact(file.path, 'target')).generation, indexed.generation);
       } finally {
         engine.close();
@@ -71,7 +71,7 @@ if (process.platform === 'linux') {
     }));
     t.diagnostic(JSON.stringify({ baselineKiB, growth, closeMs: report.samples.map(sample => sample.closeMs) }));
     for (const [cycle, sample] of report.samples.entries()) {
-      assert.equal(sample.openWorkers, 1);
+      assert.equal(sample.openWorkers, 0);
       assert.equal(sample.closedWorkers, 0);
       assert.deepEqual(sample.closedDescriptors, report.before);
       assert.ok(growth[cycle].peakMiB < 144, JSON.stringify(growth));
@@ -86,13 +86,16 @@ test('a terminated worker releases an unsettled replacement and the next engine 
   const worker = new Worker(`
     const { parentPort, workerData } = require('node:worker_threads');
     const { CodeEngine } = require(workerData.addon);
+    const { readFileSync, readdirSync } = require('node:fs');
+    ${indexWorkers.toString()}
     (async () => {
       const engine = new CodeEngine('fixture.worker-teardown', 'checkout');
       await engine.index([{ path: 'lib.rs', source: 'pub fn initial() {}' }]);
+      const idle = indexWorkers();
       const pending = engine.index([{ path: 'lib.rs', source: 'pub fn replacement() {}' }]);
       if (!(pending instanceof Promise)) throw Error('replacement did not return a promise');
       // Keep settlement off the event loop until the parent terminates this worker.
-      parentPort.postMessage('admitted');
+      parentPort.postMessage({ state: 'admitted', idle });
       if (Atomics.wait(workerData.gate, 0, 0, 5000) === 'timed-out') {
         throw Error('missing termination');
       }
@@ -103,10 +106,12 @@ test('a terminated worker releases an unsettled replacement and the next engine 
   try {
     assert.deepEqual(
       await once(worker, 'message', { signal: AbortSignal.timeout(5000) }),
-      ['admitted'],
+      [{ state: 'admitted', idle: before }],
     );
     if (process.platform === 'linux') {
-      assert.equal(indexWorkers().length, before.length + 1);
+      // The root joins before JS settlement, which the worker has blocked.
+      // It can still be running at admission but there is at most one.
+      assert.ok(indexWorkers().length <= before.length + 1);
     }
     await worker.terminate();
     if (process.platform === 'linux') {

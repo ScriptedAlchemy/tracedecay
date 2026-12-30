@@ -1,20 +1,29 @@
 //! Count file allocations and their shared chunk and symbol records once per
 //! generation. Both generations are charged during replacement, even where
 //! they share records, so dropping either one leaves the other fully covered.
+//!
+//! Rust reads lengths, capacities and type layouts from its typed records.
+//! Blood totals them in batches and owns the hash table and tree policies.
 
-use std::mem::size_of;
 use std::sync::Arc;
 
 use tracedecay_code_extraction::{
-    GoMethodSetRowV1, GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1, ImportReexportScopeV1,
-    TypeScriptReceiverV1, TypeScriptTypeRowV1,
+    ExtractedSchemaFactV1, GoMethodSetRowV1, GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1,
+    ImportReexportScopeV1, TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, ChangedCodeChunkV1, CodeSearchChunkV1, CodeSnapshotFileV1,
-    ExactTechnicalTermV1, ProjectionKeyV1, SymbolOccurrenceId,
+    CanonicalRelationEdgeV1, ChangedCodeChunkV1, CodeGenerationManifestV1,
+    CodeIndexCapabilityManifestV1, CodeSearchChunkGrainV1, CodeSearchChunkV1, CodeSnapshotFileV1,
+    CodeSnapshotV1, LanguageDescriptorRevision, LanguageDescriptorV1, LanguageId, ProjectionKeyV1,
+    SourceSpan, SymbolOccurrenceId, telemetry,
 };
 
-use super::{CodeIndexPublishedGenerationV1, FileGenerationArtifactsV1};
+use super::{
+    CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1, FileGenerationArtifactsV1, Records,
+};
+use crate::capabilities::{
+    BASE_EDGE_AUTHORITY_CLASSES, BASE_EXACT_TERM_KINDS, CHUNK_SCHEMA_REVISION_V1,
+};
 use crate::chunks::{
     CodeIndexEdgeAbstentionV1, CodeIndexGoMethodSetRowV1, CodeIndexImportEvidenceV1,
     CodeIndexTypeScriptTypeRowV1, CodeIndexUnresolvedReferenceV1, CodeSearchEligibilityV1,
@@ -23,29 +32,7 @@ use crate::lineage::{LineageSymbolRecordV1, SymbolLineageCandidateV1};
 use crate::projection::ProjectionPublicationHandoffV1;
 
 /// An `Arc` allocation: two reference counts before the value.
-pub(crate) const ARC_HEADER_BYTES: usize = 2 * size_of::<usize>();
-
-pub(crate) fn vec_bytes<T>(values: &[T], capacity: usize, heap: impl Fn(&T) -> usize) -> usize {
-    values
-        .iter()
-        .fold(capacity.saturating_mul(size_of::<T>()), |bytes, value| {
-            bytes.saturating_add(heap(value))
-        })
-}
-
-pub(super) fn record_bytes<T>(rows: &super::Records<T>, heap: impl Fn(&T) -> usize) -> usize {
-    record_storage::<T>(rows.len()).saturating_add(vec_bytes(rows, 0, heap))
-}
-
-pub(super) fn record_storage<T>(count: usize) -> usize {
-    ARC_HEADER_BYTES
-        .saturating_add(size_of::<super::Records<T>>())
-        .saturating_add(count.saturating_mul(size_of::<T>()))
-}
-
-pub(crate) fn opt(value: Option<&str>) -> usize {
-    value.map_or(0, str::len)
-}
+const ARC_HEADER_BYTES: usize = 2 * size_of::<usize>();
 
 /// Control bytes a SwissTable probes per group: SSE2 groups on x86, NEON
 /// groups on aarch64, one machine word otherwise.
@@ -60,167 +47,268 @@ const SWISS_GROUP_WIDTH: usize = if cfg!(all(
     size_of::<usize>()
 };
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct OwnedBlock {
+    count: usize,
+    stride: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TableEntry {
+    size: usize,
+    align: usize,
+    group: usize,
+}
+
+impl TableEntry {
+    const fn of<T>() -> Self {
+        Self {
+            size: size_of::<T>(),
+            align: align_of::<T>(),
+            group: SWISS_GROUP_WIDTH,
+        }
+    }
+}
+
+#[repr(C)]
+struct LanguageFootprint {
+    language: usize,
+    revision: usize,
+    pins: usize,
+    aliases: usize,
+    alias_bytes: usize,
+    extensions: usize,
+    extension_bytes: usize,
+    roots: usize,
+    root_bytes: usize,
+}
+
+#[repr(C)]
+struct CapabilityLayout {
+    lookup: TableEntry,
+    descriptor: usize,
+    identifiers: usize,
+    string: usize,
+    emitted: usize,
+    manifest: usize,
+}
+
+// Blood targets 64-bit hosts and borrows struct parameters through pointers.
+unsafe extern "C" {
+    fn td_btree_bytes(entries: usize, entry_bytes: usize) -> usize;
+    fn td_hash_table_bytes(capacity: usize, entry: &TableEntry) -> usize;
+    fn td_hash_table_capacity(requested: usize, entry: &TableEntry) -> usize;
+    fn td_owned_bytes(total: usize, blocks: *const OwnedBlock, blocks_len: usize) -> usize;
+    fn td_capability_workspace(
+        count: usize,
+        layout: &CapabilityLayout,
+        context: usize,
+        read: usize,
+    ) -> usize;
+    fn blood_last_trap_code() -> i32;
+}
+
+/// A trapped export returns zero, which would admit the work it failed to
+/// measure. Charge the maximum instead, which no reservation admits.
+fn charged(operation: &'static str, query: impl FnOnce() -> usize) -> usize {
+    let bytes = query();
+    // SAFETY: reads the trap status for the export that just returned.
+    let trap = unsafe { blood_last_trap_code() };
+    if trap == 0 {
+        return bytes;
+    }
+    telemetry::error(
+        "code_index.footprint",
+        format_args!("{operation} trapped, so its charge is saturated (trap {trap})"),
+    );
+    usize::MAX
+}
+
+/// Allocations read from typed records, totaled by Blood a batch at a time.
+struct Footprint {
+    total: usize,
+    used: usize,
+    blocks: [OwnedBlock; 64],
+}
+
+fn measure(read: impl FnOnce(&mut Footprint)) -> usize {
+    let mut footprint = Footprint {
+        total: 0,
+        used: 0,
+        blocks: [OwnedBlock::default(); 64],
+    };
+    read(&mut footprint);
+    footprint.settle();
+    footprint.total
+}
+
+impl Footprint {
+    fn settle(&mut self) {
+        self.total = charged("record footprint", || {
+            // SAFETY: Blood borrows the initialized prefix for this call only.
+            unsafe { td_owned_bytes(self.total, self.blocks.as_ptr(), self.used) }
+        });
+        self.used = 0;
+    }
+
+    fn block(&mut self, count: usize, stride: usize) {
+        if self.used == self.blocks.len() {
+            self.settle();
+        }
+        self.blocks[self.used] = OwnedBlock { count, stride };
+        self.used += 1;
+    }
+
+    fn bytes<const N: usize>(&mut self, lengths: [usize; N]) {
+        for length in lengths {
+            self.block(length, 1);
+        }
+    }
+
+    /// An `Arc` allocation with its inline value.
+    fn shared<T>(&mut self) {
+        self.bytes([ARC_HEADER_BYTES, size_of::<T>()]);
+    }
+
+    fn slots<T>(&mut self, values: &Vec<T>) {
+        self.block(values.capacity(), size_of::<T>());
+    }
+
+    fn list<T>(&mut self, values: &Vec<T>, heap: impl Fn(&mut Self, &T)) {
+        self.slots(values);
+        for value in values {
+            heap(self, value);
+        }
+    }
+
+    fn strings(&mut self, values: &Vec<String>) {
+        self.list(values, |footprint, value| {
+            footprint.bytes([value.capacity()]);
+        });
+    }
+
+    fn table<T>(&mut self, count: usize) {
+        self.shared::<Records<T>>();
+        self.block(count, size_of::<T>());
+    }
+
+    fn records<T>(&mut self, rows: &Records<T>, heap: impl Fn(&mut Self, &T)) {
+        self.table::<T>(rows.len());
+        for row in rows.iter() {
+            heap(self, row);
+        }
+    }
+}
+
+pub(crate) fn vec_bytes<T>(values: &[T], capacity: usize, heap: impl Fn(&T) -> usize) -> usize {
+    measure(|footprint| {
+        footprint.block(capacity, size_of::<T>());
+        for value in values {
+            footprint.bytes([heap(value)]);
+        }
+    })
+}
+
+pub(super) fn record_bytes<T>(rows: &Records<T>, heap: impl Fn(&T) -> usize) -> usize {
+    measure(|footprint| footprint.records(rows, |footprint, row| footprint.bytes([heap(row)])))
+}
+
+pub(super) fn record_storage<T>(count: usize) -> usize {
+    measure(|footprint| footprint.table::<T>(count))
+}
+
+fn opt(value: Option<&str>) -> usize {
+    value.map_or(0, str::len)
+}
+
+/// Allocation bound for the workspace's word-aligned BTreeMap/Set entries.
+pub(crate) fn btree_bytes(entries: usize, entry_bytes: usize) -> usize {
+    charged("tree footprint", || {
+        // SAFETY: the query takes scalars and retains nothing.
+        unsafe { td_btree_bytes(entries, entry_bytes) }
+    })
+}
+
 /// The pinned SwissTable capacity class, including its entry-size-dependent
 /// minimum allocation. Callers reserve this class before asking std to grow.
 pub(crate) fn hash_table_capacity<T>(
     requested: usize,
-) -> Result<usize, super::CodeIndexProductionErrorV1> {
+) -> Result<usize, CodeIndexProductionErrorV1> {
     if requested == 0 {
         return Ok(0);
     }
-    let minimum = match (SWISS_GROUP_WIDTH, size_of::<T>()) {
-        (16, 0..=1) => 14,
-        (16, 2..=3) | (8, 0..=1) => 7,
-        _ => 3,
+    // SAFETY: Blood borrows the entry layout for this call only. The trap
+    // status is read for the export that just returned.
+    let (capacity, trap) = unsafe {
+        let capacity = td_hash_table_capacity(requested, &TableEntry::of::<T>());
+        (capacity, blood_last_trap_code())
     };
-    let requested = requested.max(minimum);
-    let buckets = if requested < 4 {
-        4
-    } else if requested < 8 {
-        8
-    } else if requested < 15 {
-        16
-    } else {
-        requested
-            .checked_mul(8)
-            .and_then(|value| (value / 7).checked_next_power_of_two())
-            .ok_or_else(|| {
-                super::CodeIndexProductionErrorV1::Contract(
-                    "resolution hash capacity overflowed".to_owned(),
-                )
-            })?
-    };
-    // Validate the same padded entry/control layout before callers compute
-    // its byte charge or ask the allocator for it.
-    let layout_error = |error| {
-        super::CodeIndexProductionErrorV1::Contract(format!(
-            "resolution hash layout is invalid: {error}"
-        ))
-    };
-    let entries = std::alloc::Layout::array::<T>(buckets).map_err(layout_error)?;
-    let controls = buckets.checked_add(SWISS_GROUP_WIDTH).ok_or_else(|| {
-        super::CodeIndexProductionErrorV1::Contract("resolution hash layout overflowed".to_owned())
-    })?;
-    let controls = std::alloc::Layout::array::<u8>(controls).map_err(layout_error)?;
-    let _layout = entries
-        .align_to(SWISS_GROUP_WIDTH)
-        .map_err(layout_error)?
-        .pad_to_align()
-        .extend(controls)
-        .map_err(layout_error)?;
-    Ok(if buckets < 8 {
-        buckets - 1
-    } else {
-        buckets / 8 * 7
-    })
+    match (capacity, trap) {
+        (0, 0) => Err(CodeIndexProductionErrorV1::Contract(
+            "resolution hash table exceeds the address space".to_owned(),
+        )),
+        (capacity, 0) => Ok(capacity),
+        (_, trap) => Err(CodeIndexProductionErrorV1::Contract(format!(
+            "resolution hash capacity failed (trap {trap})"
+        ))),
+    }
 }
 
 /// The table a std `HashMap<K, V>` or `HashSet<T>` (with `T = (K, V)` or the
-/// element) of the given `capacity()` allocates. std's map is a SwissTable
-/// whose capacity is all but one of a power-of-two bucket count below eight
-/// buckets and seven eighths of it from eight up; the one allocation holds
-/// every bucket's entry, padded to the control alignment, then a control
-/// byte per bucket and one trailing group.
+/// element) of the given `capacity()` allocates.
 pub(crate) fn hash_table_bytes<T>(capacity: usize) -> usize {
-    if capacity == 0 {
-        return 0;
-    }
-    let buckets = if capacity < 8 {
-        capacity + 1
-    } else {
-        capacity / 7 * 8
-    };
-    let control_align = std::mem::align_of::<T>().max(SWISS_GROUP_WIDTH);
-    (size_of::<T>() * buckets).next_multiple_of(control_align) + buckets + SWISS_GROUP_WIDTH
+    charged("hash table footprint", || {
+        // SAFETY: Blood borrows the entry layout for this call only.
+        unsafe { td_hash_table_bytes(capacity, &TableEntry::of::<T>()) }
+    })
 }
 
-/// Allocation bound for the workspace's word-aligned BTreeMap/Set entries.
-/// std's degree-six tree has eleven key/value slots per node, at least five
-/// occupied slots in every non-root node, and at least one in the root.
-/// Leaf headers fit two words; tuple entry sizes also cover separate-array
-/// padding. Internal nodes additionally hold twelve child pointers. With N
-/// nodes, at most (N + 3) / 6 are internal (two root children, six thereafter).
-/// Unlike an average occupancy estimate, this admits the first leaf and splits
-/// before they allocate, including the mostly empty root of a small map.
-pub(crate) fn btree_bytes(entries: usize, entry_bytes: usize) -> usize {
-    if entries == 0 {
-        return 0;
-    }
-    let nodes = entries.saturating_sub(1) / 5 + 1;
-    let leaf = size_of::<usize>()
-        .saturating_mul(2)
-        .saturating_add(entry_bytes.saturating_mul(11));
-    nodes.saturating_mul(leaf).saturating_add(
-        (nodes.saturating_add(3) / 6)
-            .saturating_mul(12)
-            .saturating_mul(size_of::<usize>()),
-    )
-}
-
-pub(super) fn chunk_bytes(chunk: &CodeSearchChunkV1) -> usize {
+fn chunk(footprint: &mut Footprint, chunk: &CodeSearchChunkV1) {
     let anchor = &chunk.anchor;
-    ARC_HEADER_BYTES
-        .saturating_add(size_of::<CodeSearchChunkV1>())
-        .saturating_add(chunk.id.as_str().len())
-        .saturating_add(anchor.generation_id.as_str().len())
-        .saturating_add(anchor.file_occurrence_id.as_str().len())
-        .saturating_add(opt(anchor
-            .symbol_occurrence_id
-            .as_ref()
-            .map(|id| id.as_str())))
-        .saturating_add(opt(anchor.parent_chunk_id.as_ref().map(|id| id.as_str())))
-        .saturating_add(chunk.content_digest.as_str().len())
-        .saturating_add(chunk.language_descriptor_revision.as_str().len())
-        .saturating_add(chunk.chunker_revision.as_str().len())
-        .saturating_add(vec_bytes(
-            &chunk.exact_terms,
-            chunk.exact_terms.capacity(),
-            exact_term_bytes,
-        ))
-        .saturating_add(vec_bytes(
-            &chunk.subtokens,
-            chunk.subtokens.capacity(),
-            String::capacity,
-        ))
-        .saturating_add(ARC_HEADER_BYTES)
-        .saturating_add(chunk.text.as_str().len())
+    footprint.shared::<CodeSearchChunkV1>();
+    footprint.bytes([
+        chunk.id.as_str().len(),
+        anchor.generation_id.as_str().len(),
+        anchor.file_occurrence_id.as_str().len(),
+        opt(anchor.symbol_occurrence_id.as_ref().map(|id| id.as_str())),
+        opt(anchor.parent_chunk_id.as_ref().map(|id| id.as_str())),
+        chunk.content_digest.as_str().len(),
+        chunk.language_descriptor_revision.as_str().len(),
+        chunk.chunker_revision.as_str().len(),
+        ARC_HEADER_BYTES,
+        chunk.text.as_str().len(),
+    ]);
+    footprint.list(&chunk.exact_terms, |footprint, term| {
+        footprint.bytes([
+            term.original_bytes().len(),
+            term.canonical_bytes().len(),
+            opt(term.symbol_occurrence_id().map(|id| id.as_str())),
+        ]);
+    });
+    footprint.strings(&chunk.subtokens);
 }
 
-fn exact_term_bytes(term: &ExactTechnicalTermV1) -> usize {
-    term.original_bytes()
-        .len()
-        .saturating_add(term.canonical_bytes().len())
-        .saturating_add(opt(term.symbol_occurrence_id().map(|id| id.as_str())))
+fn symbol(footprint: &mut Footprint, symbol: &LineageSymbolRecordV1) {
+    footprint.shared::<LineageSymbolRecordV1>();
+    footprint.bytes([
+        symbol.occurrence.as_str().len(),
+        symbol.identity.as_str().len(),
+        symbol.qualified_name.capacity(),
+        symbol.simple_name.capacity(),
+        symbol.kind.capacity(),
+        symbol.visibility.capacity(),
+        opt(symbol.signature.as_deref()),
+        opt(symbol.docstring.as_deref()),
+        symbol.file_identity.as_str().len(),
+        symbol.content_digest.as_str().len(),
+    ]);
+    footprint.strings(&symbol.derives);
 }
 
-pub(super) fn symbol_bytes(symbol: &LineageSymbolRecordV1) -> usize {
-    ARC_HEADER_BYTES
-        .saturating_add(size_of::<LineageSymbolRecordV1>())
-        .saturating_add(symbol_heap_bytes(symbol))
-}
-
-/// The strings and lists a symbol record owns, beyond its inline body.
-pub(crate) fn symbol_heap_bytes(symbol: &LineageSymbolRecordV1) -> usize {
-    symbol
-        .occurrence
-        .as_str()
-        .len()
-        .saturating_add(symbol.identity.as_str().len())
-        .saturating_add(symbol.qualified_name.capacity())
-        .saturating_add(symbol.simple_name.capacity())
-        .saturating_add(symbol.kind.capacity())
-        .saturating_add(symbol.visibility.capacity())
-        .saturating_add(opt(symbol.signature.as_deref()))
-        .saturating_add(opt(symbol.docstring.as_deref()))
-        .saturating_add(vec_bytes(
-            &symbol.derives,
-            symbol.derives.capacity(),
-            String::capacity,
-        ))
-        .saturating_add(symbol.file_identity.as_str().len())
-        .saturating_add(symbol.content_digest.as_str().len())
-}
-
+// Resolution charges these records one at a time. Two live strings cannot
+// overflow an address space, so their sum stays in Rust.
 pub(super) fn edge_heap_bytes(edge: &CanonicalRelationEdgeV1) -> usize {
     edge_endpoint_heap_bytes(&edge.from_occurrence, &edge.to_occurrence)
 }
@@ -229,562 +317,394 @@ pub(super) fn edge_endpoint_heap_bytes(
     from: &SymbolOccurrenceId,
     to: &SymbolOccurrenceId,
 ) -> usize {
-    from.as_str().len().saturating_add(to.as_str().len())
+    from.as_str().len() + to.as_str().len()
 }
 
 pub(super) fn abstention_heap_bytes(abstention: &CodeIndexEdgeAbstentionV1) -> usize {
-    abstention
-        .source_node_id
-        .capacity()
-        .saturating_add(abstention.target_node_id.capacity())
+    abstention.source_node_id.capacity() + abstention.target_node_id.capacity()
 }
 
-pub(crate) fn import_heap_bytes(import: &CodeIndexImportEvidenceV1) -> usize {
-    import
-        .logical_path
-        .capacity()
-        .saturating_add(import.file_occurrence_id.as_str().len())
-        .saturating_add(import.module_specifier.capacity())
-        .saturating_add(opt(import.imported_name.as_deref()))
-        .saturating_add(opt(import.local_name.as_deref()))
-        .saturating_add(match &import.reexport_scope {
+fn unresolved_heap_bytes(reference: &CodeIndexUnresolvedReferenceV1) -> usize {
+    reference.from_occurrence.as_str().len() + reference.reference_name.capacity()
+}
+
+fn import(footprint: &mut Footprint, import: &CodeIndexImportEvidenceV1) {
+    footprint.bytes([
+        import.logical_path.capacity(),
+        import.file_occurrence_id.as_str().len(),
+        import.module_specifier.capacity(),
+        opt(import.imported_name.as_deref()),
+        opt(import.local_name.as_deref()),
+        match &import.reexport_scope {
             Some(ImportReexportScopeV1::Module(module)) => module.capacity(),
             _ => 0,
-        })
+        },
+    ]);
 }
 
-pub(crate) fn unresolved_heap_bytes(reference: &CodeIndexUnresolvedReferenceV1) -> usize {
-    reference
-        .from_occurrence
-        .as_str()
-        .len()
-        .saturating_add(reference.reference_name.capacity())
+fn go_type(footprint: &mut Footprint, ty: &GoTypeV1) {
+    footprint.list(ty, |footprint, token| match token {
+        GoTypeTokenV1::Text(text) | GoTypeTokenV1::Local(text) => {
+            footprint.bytes([text.capacity()]);
+        }
+        GoTypeTokenV1::Qualified { package, name } => {
+            footprint.bytes([package.capacity(), name.capacity()]);
+        }
+    });
 }
 
-pub(super) fn go_method_set_heap_bytes(row: &CodeIndexGoMethodSetRowV1) -> usize {
-    fn type_bytes(ty: &GoTypeV1) -> usize {
-        vec_bytes(ty, ty.capacity(), |token| match token {
-            GoTypeTokenV1::Text(text) | GoTypeTokenV1::Local(text) => text.capacity(),
-            GoTypeTokenV1::Qualified { package, name } => {
-                package.capacity().saturating_add(name.capacity())
-            }
-        })
-    }
-    fn signature_bytes(method: &GoMethodSignatureV1) -> usize {
-        method
-            .name
-            .capacity()
-            .saturating_add(vec_bytes(
-                &method.params,
-                method.params.capacity(),
-                type_bytes,
-            ))
-            .saturating_add(vec_bytes(
-                &method.results,
-                method.results.capacity(),
-                type_bytes,
-            ))
-    }
-    let row_bytes = match &row.row {
+fn go_signature(footprint: &mut Footprint, method: &GoMethodSignatureV1) {
+    footprint.bytes([method.name.capacity()]);
+    footprint.list(&method.params, go_type);
+    footprint.list(&method.results, go_type);
+}
+
+fn go_method_set(footprint: &mut Footprint, row: &CodeIndexGoMethodSetRowV1) {
+    footprint.bytes([row.occurrence.as_str().len()]);
+    match &row.row {
         GoMethodSetRowV1::Receiver {
             type_name, method, ..
-        } => type_name.capacity().saturating_add(signature_bytes(method)),
-        GoMethodSetRowV1::InterfaceMethod { method } => signature_bytes(method),
-        GoMethodSetRowV1::Embeds { embedded } | GoMethodSetRowV1::Promotes { embedded } => {
-            type_bytes(embedded)
+        } => {
+            footprint.bytes([type_name.capacity()]);
+            go_signature(footprint, method);
         }
-        GoMethodSetRowV1::Field { name } => name.capacity(),
+        GoMethodSetRowV1::InterfaceMethod { method } => go_signature(footprint, method),
+        GoMethodSetRowV1::Embeds { embedded } | GoMethodSetRowV1::Promotes { embedded } => {
+            go_type(footprint, embedded);
+        }
+        GoMethodSetRowV1::Field { name } => footprint.bytes([name.capacity()]),
         GoMethodSetRowV1::GenericInterface
         | GoMethodSetRowV1::EmptyInterface
-        | GoMethodSetRowV1::NamedType => 0,
-    };
-    row.occurrence.as_str().len().saturating_add(row_bytes)
+        | GoMethodSetRowV1::NamedType => {}
+    }
 }
 
-pub(super) fn typescript_type_heap_bytes(row: &CodeIndexTypeScriptTypeRowV1) -> usize {
-    let row_bytes = match &row.row {
-        TypeScriptTypeRowV1::InstanceMethod => 0,
-        TypeScriptTypeRowV1::CallableReturn { name, .. } => name.capacity(),
+fn typescript_type(footprint: &mut Footprint, row: &CodeIndexTypeScriptTypeRowV1) {
+    footprint.bytes([row.occurrence.as_str().len()]);
+    match &row.row {
+        TypeScriptTypeRowV1::InstanceMethod => {}
+        TypeScriptTypeRowV1::CallableReturn { name, .. } => footprint.bytes([name.capacity()]),
         TypeScriptTypeRowV1::ReceiverCall { receiver, .. } => match receiver {
             TypeScriptReceiverV1::Named { name, .. }
-            | TypeScriptReceiverV1::AwaitedFactory { name } => name.capacity(),
+            | TypeScriptReceiverV1::AwaitedFactory { name } => footprint.bytes([name.capacity()]),
             TypeScriptReceiverV1::ModuleExport {
                 module_specifier,
                 imported_name,
-            } => module_specifier
-                .capacity()
-                .saturating_add(imported_name.capacity()),
+            } => footprint.bytes([module_specifier.capacity(), imported_name.capacity()]),
         },
-    };
-    row.occurrence.as_str().len().saturating_add(row_bytes)
+    }
+}
+
+fn lineage(footprint: &mut Footprint, candidate: &SymbolLineageCandidateV1) {
+    let evidence = &candidate.evidence;
+    footprint.bytes([
+        candidate.prior_occurrence.as_str().len(),
+        candidate.current_occurrence.as_str().len(),
+        evidence.prior_generation.as_str().len(),
+        evidence.current_generation.as_str().len(),
+        opt(evidence.prior_digest.as_ref().map(|id| id.as_str())),
+        opt(evidence.current_digest.as_ref().map(|id| id.as_str())),
+        evidence.evidence_digest.as_str().len(),
+        candidate
+            .abstention
+            .as_ref()
+            .map_or(0, |abstention| abstention.reason.capacity()),
+    ]);
+    footprint.list(&candidate.alternatives, |footprint, id| {
+        footprint.bytes([id.as_str().len()]);
+    });
 }
 
 pub(super) fn lineage_heap_bytes(candidate: &SymbolLineageCandidateV1) -> usize {
-    let evidence = &candidate.evidence;
-    candidate
-        .prior_occurrence
-        .as_str()
-        .len()
-        .saturating_add(candidate.current_occurrence.as_str().len())
-        .saturating_add(evidence.prior_generation.as_str().len())
-        .saturating_add(evidence.current_generation.as_str().len())
-        .saturating_add(opt(evidence
-            .prior_digest
-            .as_ref()
-            .map(|digest| digest.as_str())))
-        .saturating_add(opt(evidence
-            .current_digest
-            .as_ref()
-            .map(|digest| digest.as_str())))
-        .saturating_add(evidence.evidence_digest.as_str().len())
-        .saturating_add(vec_bytes(
-            &candidate.alternatives,
-            candidate.alternatives.capacity(),
-            |id| id.as_str().len(),
-        ))
-        .saturating_add(
-            candidate
-                .abstention
-                .as_ref()
-                .map_or(0, |abstention| abstention.reason.capacity()),
-        )
+    measure(|footprint| lineage(footprint, candidate))
 }
 
-fn projection_key_bytes(key: &ProjectionKeyV1) -> usize {
-    key.schema_revision
-        .capacity()
-        .saturating_add(key.profile_digest.as_str().len())
+fn projection_key(footprint: &mut Footprint, key: &ProjectionKeyV1) {
+    footprint.bytes([
+        key.schema_revision.capacity(),
+        key.profile_digest.as_str().len(),
+    ]);
 }
 
-pub(super) fn changed_chunk_heap_bytes(change: &ChangedCodeChunkV1) -> usize {
-    change
-        .chunk_id
-        .as_str()
-        .len()
-        .saturating_add(opt(change
-            .prior_digest
-            .as_ref()
-            .map(|digest| digest.as_str())))
-        .saturating_add(opt(change
-            .current_digest
-            .as_ref()
-            .map(|digest| digest.as_str())))
+fn changed_chunk(footprint: &mut Footprint, change: &ChangedCodeChunkV1) {
+    footprint.bytes([
+        change.chunk_id.as_str().len(),
+        opt(change.prior_digest.as_ref().map(|id| id.as_str())),
+        opt(change.current_digest.as_ref().map(|id| id.as_str())),
+    ]);
 }
+
+unsafe extern "C" fn read_language(
+    context: usize,
+    index: usize,
+    row: *mut LanguageFootprint,
+    _: usize,
+) -> u32 {
+    // SAFETY: Blood returns the borrowed descriptor list and lends one
+    // exclusive initialized row for this synchronous call.
+    let (descriptors, row) = unsafe { (&*(context as *const &[&LanguageDescriptorV1]), &mut *row) };
+    let Some(descriptor) = descriptors.get(index) else {
+        return 0;
+    };
+    let text = |values: &[String]| values.iter().map(String::len).sum::<usize>();
+    *row = LanguageFootprint {
+        language: descriptor.language.as_str().len(),
+        revision: descriptor.descriptor_revision.as_str().len(),
+        pins: descriptor.grammar_revision.as_str().len()
+            + descriptor.extractor_revision.as_str().len(),
+        aliases: descriptor.aliases.len(),
+        alias_bytes: text(&descriptor.aliases),
+        extensions: descriptor.extensions.len(),
+        extension_bytes: text(&descriptor.extensions),
+        roots: descriptor.root_markers.len(),
+        root_bytes: text(&descriptor.root_markers),
+    };
+    1
+}
+
 /// Workspace for cloning the already pinned intake registry, validating its
 /// three lookup rosters, and emitting a capability. All variable terms come
 /// from those descriptors; no complete compiled registry is reconstructed.
+/// A failed read or a trap yields the maximum, which no reservation admits.
 pub(super) fn capability_construction_workspace(
-    descriptors: &[&tracedecay_domain::LanguageDescriptorV1],
-    manifest: &tracedecay_domain::CodeGenerationManifestV1,
+    descriptors: &[&LanguageDescriptorV1],
+    manifest: &CodeGenerationManifestV1,
 ) -> usize {
-    let mut descriptor_heap = 0_usize;
-    let mut lookup_heap = 0_usize;
-    let mut aliases = 0_usize;
-    let mut extensions = 0_usize;
-    for descriptor in descriptors {
-        descriptor_heap = descriptor_heap
-            .saturating_add(descriptor.language.as_str().len())
-            .saturating_add(descriptor.descriptor_revision.as_str().len())
-            .saturating_add(descriptor.grammar_revision.as_str().len())
-            .saturating_add(descriptor.extractor_revision.as_str().len());
-        for values in [
-            &descriptor.aliases,
-            &descriptor.extensions,
-            &descriptor.root_markers,
-        ] {
-            descriptor_heap = descriptor_heap
-                .saturating_add(values.len().saturating_mul(size_of::<String>()))
-                .saturating_add(values.iter().map(String::len).sum::<usize>());
+    let layout = CapabilityLayout {
+        lookup: TableEntry::of::<(String, usize)>(),
+        descriptor: size_of::<LanguageDescriptorV1>(),
+        identifiers: size_of::<LanguageId>() + size_of::<LanguageDescriptorRevision>(),
+        string: size_of::<String>(),
+        emitted: size_of_val(BASE_EXACT_TERM_KINDS)
+            + size_of_val(BASE_EDGE_AUTHORITY_CLASSES)
+            + size_of_val(&CodeSearchChunkGrainV1::ORDER)
+            + CHUNK_SCHEMA_REVISION_V1.len(),
+        manifest: manifest.generation_id.as_str().len() + manifest.chunker_revision.as_str().len(),
+    };
+    charged("capability workspace", || {
+        // SAFETY: Blood borrows the layout, and the callback `descriptors`,
+        // only during this call.
+        unsafe {
+            td_capability_workspace(
+                descriptors.len(),
+                &layout,
+                std::ptr::from_ref(&descriptors) as usize,
+                read_language as *const () as usize,
+            )
         }
-        aliases = aliases.saturating_add(descriptor.aliases.len());
-        extensions = extensions.saturating_add(descriptor.extensions.len());
-        lookup_heap = lookup_heap
-            .saturating_add(descriptor.language.as_str().len())
-            .saturating_add(descriptor.aliases.iter().map(String::len).sum::<usize>())
-            .saturating_add(descriptor.extensions.iter().map(String::len).sum::<usize>());
-    }
-    let tables =
-        [descriptors.len(), aliases, extensions]
-            .into_iter()
-            .fold(0_usize, |bytes, count| {
-                bytes
-                    .saturating_add(
-                        hash_table_bytes::<(String, usize)>(
-                            super::helpers::resolution_hash_capacity(count),
-                        )
-                        // Growing maps can retain their previous table during rehash.
-                        .saturating_mul(2),
-                    )
-                    .saturating_add(btree_bytes(count, size_of::<String>()))
-            });
-    let emitter_lists = crate::capabilities::BASE_EXACT_TERM_KINDS
-        .len()
-        .saturating_mul(size_of::<tracedecay_domain::ExactTechnicalTermKindV1>())
-        .saturating_add(
-            crate::capabilities::BASE_EDGE_AUTHORITY_CLASSES
-                .len()
-                .saturating_mul(size_of::<tracedecay_domain::EdgeAuthorityV1>()),
-        );
-    let emitted = descriptors.iter().fold(0_usize, |bytes, descriptor| {
-        bytes
-            .saturating_add(size_of::<tracedecay_domain::LanguageId>())
-            .saturating_add(size_of::<tracedecay_domain::LanguageDescriptorRevision>())
-            .saturating_add(descriptor.language.as_str().len())
-            .saturating_add(descriptor.descriptor_revision.as_str().len())
+    })
+}
+
+fn capability(footprint: &mut Footprint, capability: &CodeIndexCapabilityManifestV1) {
+    footprint.bytes([
+        capability.generation_id.as_str().len(),
+        capability.chunk_schema_revision.capacity(),
+        capability.chunker_revision.as_str().len(),
+        capability.manifest_digest.as_str().len(),
+    ]);
+    footprint.list(
+        &capability.language_descriptor_revisions,
+        |footprint, id| {
+            footprint.bytes([id.as_str().len()]);
+        },
+    );
+    footprint.slots(&capability.available_grains);
+    footprint.slots(&capability.exact_term_kinds);
+    footprint.list(&capability.supported_languages, |footprint, id| {
+        footprint.bytes([id.as_str().len()]);
     });
-    descriptors
-        .len()
-        .saturating_add(descriptors.len().div_ceil(2))
-        .saturating_mul(size_of::<tracedecay_domain::LanguageDescriptorV1>())
-        .saturating_add(descriptor_heap)
-        .saturating_add(tables)
-        // Validation owns normalized keys beside lookup keys. Static descriptor
-        // keys are ASCII; these are the same pinned inputs intake admitted.
-        .saturating_add(lookup_heap.saturating_mul(3))
-        .saturating_add(emitter_lists.saturating_mul(2))
-        .saturating_add(emitted)
-        .saturating_add(
-            descriptors
-                .len()
-                .saturating_mul(2)
-                .saturating_mul(size_of::<&tracedecay_domain::LanguageDescriptorV1>()),
-        )
-        .saturating_add(
-            tracedecay_domain::CodeSearchChunkGrainV1::ORDER
-                .len()
-                .saturating_mul(2)
-                .saturating_mul(size_of::<tracedecay_domain::CodeSearchChunkGrainV1>()),
-        )
-        .saturating_add(
-            crate::capabilities::CHUNK_SCHEMA_REVISION_V1
-                .len()
-                .saturating_mul(2),
-        )
-        .saturating_add(manifest.generation_id.as_str().len())
-        .saturating_add(manifest.chunker_revision.as_str().len())
-        // Registry revision derivation owns the tagged hash, sixteen hex
-        // characters and the prefixed revision concurrently; capability
-        // construction also replaces one placeholder tagged digest.
-        .saturating_add(71 * 2 + 16 * 2 + ("registry.v1.".len() + 16) * 2)
+    footprint.slots(&capability.edge_authority_classes);
 }
 
-pub(super) fn capability_heap_bytes(
-    capability: &tracedecay_domain::CodeIndexCapabilityManifestV1,
-) -> usize {
-    capability
-        .generation_id
-        .as_str()
-        .len()
-        .saturating_add(capability.chunk_schema_revision.capacity())
-        .saturating_add(capability.chunker_revision.as_str().len())
-        .saturating_add(capability.manifest_digest.as_str().len())
-        .saturating_add(vec_bytes(
-            &capability.language_descriptor_revisions,
-            capability.language_descriptor_revisions.capacity(),
-            |id| id.as_str().len(),
-        ))
-        .saturating_add(vec_bytes(
-            &capability.available_grains,
-            capability.available_grains.capacity(),
-            |_| 0,
-        ))
-        .saturating_add(vec_bytes(
-            &capability.exact_term_kinds,
-            capability.exact_term_kinds.capacity(),
-            |_| 0,
-        ))
-        .saturating_add(vec_bytes(
-            &capability.supported_languages,
-            capability.supported_languages.capacity(),
-            |id| id.as_str().len(),
-        ))
-        .saturating_add(vec_bytes(
-            &capability.edge_authority_classes,
-            capability.edge_authority_classes.capacity(),
-            |_| 0,
-        ))
-}
-
-pub(super) fn projection_heap_bytes(projection: &ProjectionPublicationHandoffV1) -> usize {
+fn projection(footprint: &mut Footprint, projection: &ProjectionPublicationHandoffV1) {
     let request = projection.request();
     let changes = &request.changes;
-    vec_bytes(
-        &changes.added_or_changed,
-        changes.added_or_changed.capacity(),
-        changed_chunk_heap_bytes,
-    )
-    .saturating_add(vec_bytes(
-        &changes.deleted,
-        changes.deleted.capacity(),
-        changed_chunk_heap_bytes,
-    ))
-    .saturating_add(request.request_digest.as_str().len())
-    .saturating_add(projection_key_bytes(&request.target_projection_key))
-    .saturating_add(
-        request
-            .previous_projection_key
-            .as_ref()
-            .map_or(0, projection_key_bytes),
-    )
-    .saturating_add(opt(changes.from_generation.as_ref().map(|id| id.as_str())))
-    .saturating_add(changes.to_generation.as_str().len())
-    .saturating_add(changes.manifest_digest.as_str().len())
-    .saturating_add(changes.reused_digest.as_str().len())
-    .saturating_add(projection.publication_digest().as_str().len())
-    .saturating_add(ARC_HEADER_BYTES)
-    .saturating_add(projection.shared_value_size())
+    footprint.list(&changes.added_or_changed, changed_chunk);
+    footprint.list(&changes.deleted, changed_chunk);
+    projection_key(footprint, &request.target_projection_key);
+    if let Some(key) = &request.previous_projection_key {
+        projection_key(footprint, key);
+    }
+    footprint.bytes([
+        request.request_digest.as_str().len(),
+        opt(changes.from_generation.as_ref().map(|id| id.as_str())),
+        changes.to_generation.as_str().len(),
+        changes.manifest_digest.as_str().len(),
+        changes.reused_digest.as_str().len(),
+        projection.publication_digest().as_str().len(),
+        ARC_HEADER_BYTES,
+        projection.shared_value_size(),
+    ]);
 }
 
-pub(crate) fn snapshot_file_heap_bytes(file: &CodeSnapshotFileV1) -> usize {
-    file.file_occurrence_id
-        .as_str()
-        .len()
-        .saturating_add(file.logical_path.capacity())
-        .saturating_add(opt(file
-            .language
-            .as_ref()
-            .map(|language| language.as_str())))
-        .saturating_add(file.content_digest.as_str().len())
+fn snapshot_file(footprint: &mut Footprint, file: &CodeSnapshotFileV1) {
+    footprint.bytes([
+        file.file_occurrence_id.as_str().len(),
+        file.logical_path.capacity(),
+        opt(file.language.as_ref().map(|language| language.as_str())),
+        file.content_digest.as_str().len(),
+    ]);
 }
 
-pub(super) fn snapshot_heap_bytes(snapshot: &tracedecay_domain::CodeSnapshotV1) -> usize {
-    snapshot
-        .repository
-        .as_str()
-        .len()
-        .saturating_add(opt(snapshot.worktree.as_ref().map(|id| id.as_str())))
-        .saturating_add(opt(snapshot.reference.as_ref().map(|id| id.as_str())))
-        .saturating_add(opt(snapshot.source_revision.as_ref().map(|id| id.as_str())))
-        .saturating_add(snapshot.content_identity.as_str().len())
-        .saturating_add(vec_bytes(
-            &snapshot.files,
-            snapshot.files.capacity(),
-            snapshot_file_heap_bytes,
-        ))
-        .saturating_add(vec_bytes(
-            &snapshot.omitted_sources,
-            snapshot.omitted_sources.capacity(),
-            |source| {
-                source
-                    .git_path
-                    .capacity()
-                    .saturating_add(match &source.reason {
-                        tracedecay_domain::CodeSourceOmissionReasonV1::UnrepresentablePath => 0,
-                    })
-            },
-        ))
+fn snapshot(footprint: &mut Footprint, snapshot: &CodeSnapshotV1) {
+    footprint.bytes([
+        snapshot.repository.as_str().len(),
+        opt(snapshot.worktree.as_ref().map(|id| id.as_str())),
+        opt(snapshot.reference.as_ref().map(|id| id.as_str())),
+        opt(snapshot.source_revision.as_ref().map(|id| id.as_str())),
+        snapshot.content_identity.as_str().len(),
+    ]);
+    footprint.list(&snapshot.files, snapshot_file);
+    footprint.list(&snapshot.omitted_sources, |footprint, source| {
+        footprint.bytes([source.git_path.capacity()]);
+    });
 }
 
-fn manifest_heap_bytes(manifest: &tracedecay_domain::CodeGenerationManifestV1) -> usize {
-    let sources = manifest.source_commitments.as_ref().map_or(0, |sources| {
-        sources
-            .incremental_manifest_digest
-            .as_str()
-            .len()
-            .saturating_add(sources.full_replay_digest.as_str().len())
-            .saturating_add(opt(sources
+pub(super) fn snapshot_heap_bytes(value: &CodeSnapshotV1) -> usize {
+    measure(|footprint| snapshot(footprint, value))
+}
+
+fn manifest(footprint: &mut Footprint, manifest: &CodeGenerationManifestV1) {
+    footprint.bytes([
+        manifest.project_id.as_str().len(),
+        manifest.generation_id.as_str().len(),
+        manifest.snapshot_digest.as_str().len(),
+        manifest.invalidation_digest.as_str().len(),
+        manifest.registry_revision.as_str().len(),
+        manifest.chunker_revision.as_str().len(),
+        opt(manifest.parent_generation.as_ref().map(|id| id.as_str())),
+        manifest.seal.expected_digest.as_str().len(),
+        manifest.seal.planner.as_str().len(),
+    ]);
+    if let Some(sources) = &manifest.source_commitments {
+        footprint.bytes([
+            sources.incremental_manifest_digest.as_str().len(),
+            sources.full_replay_digest.as_str().len(),
+            opt(sources
                 .parent_full_replay_digest
                 .as_ref()
-                .map(|id| id.as_str())))
-    });
-    manifest
-        .project_id
-        .as_str()
-        .len()
-        .saturating_add(manifest.generation_id.as_str().len())
-        .saturating_add(manifest.snapshot_digest.as_str().len())
-        .saturating_add(manifest.invalidation_digest.as_str().len())
-        .saturating_add(manifest.registry_revision.as_str().len())
-        .saturating_add(manifest.chunker_revision.as_str().len())
-        .saturating_add(opt(manifest
-            .parent_generation
-            .as_ref()
-            .map(|id| id.as_str())))
-        .saturating_add(manifest.seal.expected_digest.as_str().len())
-        .saturating_add(manifest.seal.planner.as_str().len())
-        .saturating_add(sources)
-        .saturating_add(vec_bytes(
-            &manifest.grammar_revisions,
-            manifest.grammar_revisions.capacity(),
-            |(language, revision)| {
-                language
-                    .as_str()
-                    .len()
-                    .saturating_add(revision.as_str().len())
-            },
-        ))
-        .saturating_add(vec_bytes(
-            &manifest.extractor_revisions,
-            manifest.extractor_revisions.capacity(),
-            |(language, revision)| {
-                language
-                    .as_str()
-                    .len()
-                    .saturating_add(revision.as_str().len())
-            },
-        ))
-}
-
-/// The returned footprint includes the canonical parsed DTO's inline body and
-/// every owned allocation. Borrowed input bytes and any Arc header belong to
-/// its caller, so sharing a parsed owner does not charge the map twice.
-pub(super) fn page_identity_bytes(file: &FileGenerationArtifactsV1) -> usize {
-    let authority = &file.authority;
-    let extraction = &file.extraction;
-    let document = &file.artifacts.chunks.document;
-    let authority_bytes = authority
-        .project_id
-        .as_str()
-        .len()
-        .saturating_add(authority.repository_id.as_str().len())
-        .saturating_add(authority.logical_path.capacity())
-        .saturating_add(authority.content_digest.as_str().len());
-    let extraction_bytes = extraction
-        .generation_id
-        .as_str()
-        .len()
-        .saturating_add(extraction.file_occurrence_id.as_str().len())
-        .saturating_add(extraction.language.as_str().len())
-        .saturating_add(extraction.descriptor_revision.as_str().len())
-        .saturating_add(extraction.grammar_revision.as_str().len())
-        .saturating_add(extraction.extractor_revision.as_str().len())
-        .saturating_add(extraction.content_digest.as_str().len())
-        .saturating_add(
-            size_of::<tracedecay_domain::SourceSpan>().saturating_mul(
-                extraction
-                    .parsed_ranges
-                    .capacity()
-                    .saturating_add(extraction.error_ranges.capacity())
-                    .saturating_add(extraction.unsupported_ranges.capacity()),
-            ),
-        )
-        .saturating_add(extraction.parser_import_rows_digest.as_str().len())
-        .saturating_add(extraction.rows_digest.as_str().len());
-    let document_bytes = document
-        .generation_id
-        .as_str()
-        .len()
-        .saturating_add(document.file_occurrence_id.as_str().len())
-        .saturating_add(document.content_digest.as_str().len())
-        .saturating_add(match &document.eligibility {
-            CodeSearchEligibilityV1::Eligible => 0,
-            CodeSearchEligibilityV1::Excluded { reason }
-            | CodeSearchEligibilityV1::Partial { reason } => reason.capacity(),
-        });
-    authority_bytes
-        .saturating_add(extraction_bytes)
-        .saturating_add(document_bytes)
+                .map(|id| id.as_str())),
+        ]);
+    }
+    footprint.list(
+        &manifest.grammar_revisions,
+        |footprint, (language, revision)| {
+            footprint.bytes([language.as_str().len(), revision.as_str().len()]);
+        },
+    );
+    footprint.list(
+        &manifest.extractor_revisions,
+        |footprint, (language, revision)| {
+            footprint.bytes([language.as_str().len(), revision.as_str().len()]);
+        },
+    );
 }
 
 /// One file page, excluding the chunk and symbol records it shares with the
 /// generation-wide index.
-pub(super) fn file_bytes(file: &FileGenerationArtifactsV1) -> usize {
+fn file_page(footprint: &mut Footprint, file: &FileGenerationArtifactsV1) {
+    let authority = &file.authority;
+    let extraction = &file.extraction;
     let artifacts = &file.artifacts;
     let document = &artifacts.chunks.document;
-    let identity_bytes = page_identity_bytes(file).saturating_add(vec_bytes(
-        &document.chunk_ids,
-        document.chunk_ids.capacity(),
-        |id| id.as_str().len(),
-    ));
-    let shared_handles = size_of::<Arc<CodeSearchChunkV1>>().saturating_mul(
-        artifacts
-            .chunks
-            .chunks
-            .capacity()
-            .saturating_add(artifacts.symbols.capacity()),
-    );
-    let schema_bytes = artifacts.schema_evidence.as_ref().map_or(0, |evidence| {
-        evidence.logical_path.capacity().saturating_add(
-            evidence
-                .facts
-                .capacity()
-                .saturating_mul(size_of::<tracedecay_code_extraction::ExtractedSchemaFactV1>()),
-        )
+    footprint.shared::<FileGenerationArtifactsV1>();
+    footprint.bytes([
+        authority.project_id.as_str().len(),
+        authority.repository_id.as_str().len(),
+        authority.logical_path.capacity(),
+        authority.content_digest.as_str().len(),
+        extraction.generation_id.as_str().len(),
+        extraction.file_occurrence_id.as_str().len(),
+        extraction.language.as_str().len(),
+        extraction.descriptor_revision.as_str().len(),
+        extraction.grammar_revision.as_str().len(),
+        extraction.extractor_revision.as_str().len(),
+        extraction.content_digest.as_str().len(),
+        extraction.parser_import_rows_digest.as_str().len(),
+        extraction.rows_digest.as_str().len(),
+        document.generation_id.as_str().len(),
+        document.file_occurrence_id.as_str().len(),
+        document.content_digest.as_str().len(),
+        match &document.eligibility {
+            CodeSearchEligibilityV1::Eligible => 0,
+            CodeSearchEligibilityV1::Excluded { reason }
+            | CodeSearchEligibilityV1::Partial { reason } => reason.capacity(),
+        },
+        file.exact_authority.retained_bytes(),
+    ]);
+    for ranges in [
+        extraction.parsed_ranges.capacity(),
+        extraction.error_ranges.capacity(),
+        extraction.unsupported_ranges.capacity(),
+    ] {
+        footprint.block(ranges, size_of::<SourceSpan>());
+    }
+    footprint.list(&document.chunk_ids, |footprint, id| {
+        footprint.bytes([id.as_str().len()]);
     });
-    let exact_authority_bytes = file.exact_authority.retained_bytes();
-    ARC_HEADER_BYTES
-        .saturating_add(size_of::<FileGenerationArtifactsV1>())
-        .saturating_add(identity_bytes)
-        .saturating_add(shared_handles)
-        .saturating_add(vec_bytes(
-            &artifacts.edges,
-            artifacts.edges.capacity(),
-            edge_heap_bytes,
-        ))
-        .saturating_add(vec_bytes(
-            &artifacts.edge_abstentions,
-            artifacts.edge_abstentions.capacity(),
-            abstention_heap_bytes,
-        ))
-        .saturating_add(vec_bytes(
-            &artifacts.imports,
-            artifacts.imports.capacity(),
-            import_heap_bytes,
-        ))
-        .saturating_add(schema_bytes)
-        .saturating_add(vec_bytes(
-            &artifacts.unresolved_references,
-            artifacts.unresolved_references.capacity(),
-            unresolved_heap_bytes,
-        ))
-        .saturating_add(vec_bytes(
-            &artifacts.callable_arities,
-            artifacts.callable_arities.capacity(),
-            |row| row.occurrence.as_str().len(),
-        ))
-        .saturating_add(vec_bytes(
-            &artifacts.go_method_sets,
-            artifacts.go_method_sets.capacity(),
-            go_method_set_heap_bytes,
-        ))
-        .saturating_add(vec_bytes(
-            &artifacts.typescript_types,
-            artifacts.typescript_types.capacity(),
-            typescript_type_heap_bytes,
-        ))
-        .saturating_add(exact_authority_bytes)
+    footprint.slots(&artifacts.chunks.chunks);
+    footprint.slots(&artifacts.symbols);
+    footprint.list(&artifacts.edges, |footprint, edge| {
+        footprint.bytes([edge_heap_bytes(edge)]);
+    });
+    footprint.list(&artifacts.edge_abstentions, |footprint, abstention| {
+        footprint.bytes([abstention_heap_bytes(abstention)]);
+    });
+    footprint.list(&artifacts.imports, import);
+    if let Some(evidence) = &artifacts.schema_evidence {
+        footprint.bytes([evidence.logical_path.capacity()]);
+        footprint.block(
+            evidence.facts.capacity(),
+            size_of::<ExtractedSchemaFactV1>(),
+        );
+    }
+    footprint.list(&artifacts.unresolved_references, |footprint, reference| {
+        footprint.bytes([unresolved_heap_bytes(reference)]);
+    });
+    footprint.list(&artifacts.callable_arities, |footprint, row| {
+        footprint.bytes([row.occurrence.as_str().len()]);
+    });
+    footprint.list(&artifacts.go_method_sets, go_method_set);
+    footprint.list(&artifacts.typescript_types, typescript_type);
 }
 
 pub(super) fn artifact_bytes(file: &FileGenerationArtifactsV1) -> usize {
-    file.artifacts
-        .chunks
-        .chunks
-        .iter()
-        .map(|c| chunk_bytes(c))
-        .chain(file.artifacts.symbols.iter().map(|s| symbol_bytes(s)))
-        .fold(file_bytes(file), usize::saturating_add)
+    measure(|footprint| {
+        file_page(footprint, file);
+        for row in &file.artifacts.chunks.chunks {
+            chunk(footprint, row);
+        }
+        for row in &file.artifacts.symbols {
+            symbol(footprint, row);
+        }
+    })
 }
+
 impl CodeIndexPublishedGenerationV1 {
     pub(super) fn measure_resident_bytes(&self) -> usize {
-        let snapshot = &self.snapshot;
-        let chunk_records = self.chunks.chunks().iter().fold(0_usize, |bytes, chunk| {
-            bytes.saturating_add(chunk_bytes(chunk))
-        });
-        let symbol_records = self.symbols.symbols.iter().fold(0_usize, |bytes, symbol| {
-            bytes.saturating_add(symbol_bytes(symbol))
-        });
-        let files = record_bytes(&self.files, |file| file_bytes(file));
-        let index_handles = record_storage::<Arc<CodeSearchChunkV1>>(self.chunks.chunks().len())
-            .saturating_add(record_storage::<Arc<LineageSymbolRecordV1>>(
-                self.symbols.symbols.len(),
-            ));
-        let projection = projection_heap_bytes(&self.projection);
-        let snapshot_bytes = vec_bytes(&snapshot.files, snapshot.files.capacity(), |file| {
-            snapshot_file_heap_bytes(file)
-        });
-        size_of::<Self>()
-            .saturating_add(chunk_records)
-            .saturating_add(symbol_records)
-            .saturating_add(files)
-            .saturating_add(index_handles)
-            .saturating_add(record_bytes(&self.edges, edge_heap_bytes))
-            .saturating_add(record_bytes(&self.unresolved_calls, unresolved_heap_bytes))
-            .saturating_add(record_bytes(&self.edge_abstentions, abstention_heap_bytes))
-            .saturating_add(record_bytes(&self.imports, import_heap_bytes))
-            .saturating_add(record_bytes(&self.lineage, lineage_heap_bytes))
-            .saturating_add(projection)
-            .saturating_add(snapshot_bytes)
-            .saturating_add(manifest_heap_bytes(&self.manifest))
-            .saturating_add(capability_heap_bytes(&self.capability))
+        measure(|footprint| {
+            footprint.bytes([size_of::<Self>()]);
+            footprint.table::<Arc<CodeSearchChunkV1>>(self.chunks.chunks().len());
+            for row in self.chunks.chunks() {
+                chunk(footprint, row);
+            }
+            footprint.table::<Arc<LineageSymbolRecordV1>>(self.symbols.symbols.len());
+            for row in self.symbols.symbols.iter() {
+                symbol(footprint, row);
+            }
+            footprint.records(&self.files, |footprint, file| file_page(footprint, file));
+            footprint.records(&self.edges, |footprint, edge| {
+                footprint.bytes([edge_heap_bytes(edge)]);
+            });
+            footprint.records(&self.edge_abstentions, |footprint, abstention| {
+                footprint.bytes([abstention_heap_bytes(abstention)]);
+            });
+            footprint.records(&self.imports, import);
+            footprint.records(&self.lineage, lineage);
+            projection(footprint, &self.projection);
+            snapshot(footprint, &self.snapshot);
+            manifest(footprint, &self.manifest);
+            capability(footprint, &self.capability);
+        })
     }
 }

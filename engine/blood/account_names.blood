@@ -10,9 +10,8 @@ priv struct AccountSymbol {
     end: u64
 }
 
-@repr(C) @derive(Copy)
-pub struct AccountName {
-    symbol: u64
+@derive(Copy)
+priv struct AccountName {
     callable: bool
     home: bool
 }
@@ -42,7 +41,7 @@ requires names.len() == 0 && words.len() == 0 && ends.len() == 0 && homes.len() 
     for row in ordered {
         if groups.contains(row.id) { return false }
         if names.len() == 0 || !std.bytes.eq(spellings[start..end], spellings[row.start..row.end]) {
-            names.push(AccountName { symbol: row.id, callable: row.callable, home: false })
+            names.push(AccountName { callable: row.callable, home: false })
             for at in row.start..row.end { words.push(spellings[at]) }
             ends.push(words.len())
             start = row.start

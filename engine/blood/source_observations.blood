@@ -23,18 +23,14 @@ pub struct ModuleSpan {
     end: u64
 }
 
-@repr(C) @derive(Copy)
-pub struct SourceMode {
+@derive(Copy)
+priv struct SourceMode {
     calls: bool
     data: bool
     broken: bool
     indexed: bool
     open_import: bool
     parsed: bool
-}
-
-extern service SourceOutput {
-    @indirect priv fn finish(callback: u64, context: u64, sites: [OpenSite], omitted: u32) -> u32;
 }
 
 // Skip syntax extraction for binary, oversized or minified text. A match
@@ -100,6 +96,23 @@ requires start <= text.len()
         i += 1
     }
     10
+}
+
+// What stands at a listed place, in a few words for the reader of the answer.
+priv fn place_form(form: u8) -> Option<str> {
+    match form {
+        1 => .Some("a member of something"),
+        2 => .Some("an import that was not resolved"),
+        3 => .Some("an export"),
+        4 => .Some("a default export"),
+        5 => .Some("a type"),
+        6 => .Some("a use that is no resolved call"),
+        7 => .Some("in code that did not parse"),
+        8 => .Some("text"),
+        9 => .Some("a comment"),
+        10 => .Some("a string or comment"),
+        _ => .None,
+    }
 }
 
 @derive(Copy)

@@ -1,0 +1,128 @@
+namespace engine
+
+shareable extern service IndexTaskHost {
+    @indirect priv fn enter(callback: u64, context: u64) -> u32;
+    @indirect priv fn run(callback: u64, context: u64, unit: u64) -> u32;
+    @indirect priv fn leave(callback: u64, context: u64) -> u32;
+}
+
+// std.tasks tracks the lanes of one fan-out in a 64-bit word and runs any
+// further lanes in sequence. Wider owners nest groups to keep their width.
+priv const LANE_GROUP: u64 = 64
+
+priv const ROOT_FINISHED: u32 = 1
+priv const ROOT_NOT_STARTED: u32 = 2
+
+@derive(Copy)
+priv struct IndexRoot {
+    callback: u64
+    context: u64
+}
+
+@derive(Copy)
+priv struct IndexUnits {
+    count: u64
+    run: u64
+    leave: u64
+    context: u64
+}
+
+priv fn lane_groups(lanes: u64) -> u64
+requires lanes > 0
+{
+    (lanes - 1) / LANE_GROUP + 1
+}
+
+priv fn lanes_in_group(lanes: u64, group: u64) -> u64
+requires group < lane_groups(lanes)
+{
+    std.num.min(lanes - group * LANE_GROUP, LANE_GROUP)
+}
+
+// Lanes claim units in ascending order. After a stop every claimed unit still
+// finishes, so the lowest stopping unit has always run.
+priv fn claim_index_units(next: Atomic<u64>, stopped: Atomic<bool>, count: u64,
+                          run: (u64) -> u32) -> ReaderExit {
+    consume(next, count, 1, { => if stopped.load(.Acquire) { 2 } else { 1 } }, { unit, _ =>
+        let status = run(unit)
+        if status != 1 { stopped.store(true, .Release) }
+        if status == 1 || status == 2 { 1 } else { 0 }
+    })
+}
+
+priv fn run_index_lane(next: Atomic<u64>, stopped: Atomic<bool>, work: IndexUnits) -> ReaderExit
+needs { IndexTaskHost }
+{
+    let exit = claim_index_units(next, stopped, work.count, { unit =>
+        IndexTaskHost.run(work.run, work.context, unit)
+    })
+    if IndexTaskHost.leave(work.leave, work.context) != 1 { return .Failed }
+    exit
+}
+
+priv fn run_lane_group(lanes: u64, next: Atomic<u64>, stopped: Atomic<bool>, work: IndexUnits) -> bool
+needs { IndexTaskHost, std.tasks.Tasks }
+{
+    let exits = std.tasks.run_workers(lanes, { _ => run_index_lane(next, stopped, work) })
+    for exit in exits {
+        if exit == .Failed { return false }
+    }
+    true
+}
+
+priv fn run_index_lanes(lanes: u64, next: Atomic<u64>, stopped: Atomic<bool>, work: IndexUnits) -> bool
+needs { IndexTaskHost, std.tasks.Tasks }
+{
+    let groups = lane_groups(lanes)
+    if groups == 1 { return run_lane_group(lanes, next, stopped, work) }
+    let finished = std.tasks.run_workers(groups, { group =>
+        run_lane_group(lanes_in_group(lanes, group), next, stopped, work)
+    })
+    for complete in finished {
+        if !complete { return false }
+    }
+    true
+}
+
+// Every lane joins before this returns, so the host may lend stack values.
+@export("td_run_index_units")
+pub fn run_index_units(count: u64, lanes: u64, run: u64, leave: u64, context: u64) -> u32 {
+    if run == 0 || leave == 0 || context == 0 { return 0 }
+    if count == 0 || lanes == 0 || lanes > std.u32.MAX.to_u64() || count > std.u64.MAX - lanes { return 0 }
+    let next = Atomic.new(0u64)
+    let stopped = Atomic.new(false)
+    let work = IndexUnits { count: count, run: run, leave: leave, context: context }
+    provide { std.Unsafe } {
+        provide { IndexTaskHost, std.tasks.PoolTasks } {
+            if run_index_lanes(lanes, next, stopped, work) { 1 } else { 0 }
+        }
+    }
+}
+
+// Pool lanes also run on the thread that joins them, and an embedding host's
+// thread may be too small for an extractor. The outermost operation therefore
+// gets a thread with a stack of its own. Its handle is linear, so every path
+// that starts the thread also joins it.
+priv fn run_on_index_stack(root: IndexRoot, stack_bytes: u64) -> u32
+needs { IndexTaskHost, std.sys.Threads }
+{
+    let options = std.sys.Thread.Options {
+        name: .Some("tracedecay-index"),
+        stack_bytes: .Some(stack_bytes),
+    }
+    match std.sys.Thread.spawn(root, options, { move job => IndexTaskHost.enter(job.callback, job.context) }) {
+        .Ok(thread) => if std.sys.Thread.join(move thread) == 1 { ROOT_FINISHED } else { 0 },
+        .Err(_) => ROOT_NOT_STARTED,
+    }
+}
+
+@export("td_run_index_root")
+pub fn run_index_root(callback: u64, context: u64, stack_bytes: u64) -> u32 {
+    if callback == 0 || context == 0 || stack_bytes == 0 { return ROOT_NOT_STARTED }
+    let root = IndexRoot { callback: callback, context: context }
+    provide { std.Unsafe } {
+        provide { IndexTaskHost, std.sys.Threads.Live } {
+            run_on_index_stack(root, stack_bytes)
+        }
+    }
+}

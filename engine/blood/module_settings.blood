@@ -1,0 +1,150 @@
+namespace engine
+
+// The host decodes JSON into preorder rows. Each kind holds the value's depth
+// above two shape bits. Rows become the settings that ts_register reads.
+priv const SETTINGS_STRING: u64 = 1
+priv const SETTINGS_TRUE: u64 = 2
+priv const SETTINGS_OBJECT: u64 = 3
+
+@derive(Copy)
+priv enum SettingsSection { Leaf, Exports, Scripts, Options, Paths }
+
+// `kind` is zero when no setting is open. A deep setting also takes the
+// strings nested below its row, and `first` marks a pattern's opening target.
+@derive(Copy)
+priv struct SettingsRule { section: SettingsSection, kind: u64, deep: bool, first: bool, key: u64, end: u64 }
+
+// Any subpath key makes the whole exports object a subpath table.
+priv fn settings_subpaths(text: [u8], values: [TsValue], row: u64, end: u64) -> bool {
+    let at = values[row].value
+    for i in row + 1..end {
+        let value = values[i]
+        if value.kind < 4 { break }
+        if value.kind < 8 && value.key > at && text[at] == '.' { return true }
+        at = value.value
+    }
+    false
+}
+
+priv fn settings_top(text: [u8], values: [TsValue], row: u64, end: u64, start: u64, package: bool) -> SettingsRule {
+    let key = values[row].key
+    let object = values[row].kind & 3 == SETTINGS_OBJECT
+    let rule = SettingsRule { section: .Leaf, kind: 0, deep: false, first: true, key: start, end: key }
+    if !package {
+        if word_matches(text, start, key, "extends", false) {
+            rule.kind = 5
+            rule.deep = true
+        } else if object { rule.section = .Options }
+    } else if word_matches(text, start, key, "name", false) {
+        rule.kind = 1
+    } else if word_matches(text, start, key, "scripts", false) {
+        if object { rule.section = .Scripts }
+    } else if word_matches(text, start, key, "exports", false) {
+        if object && settings_subpaths(text, values, row, end) { rule.section = .Exports }
+        else {
+            rule.kind = 2
+            rule.deep = true
+        }
+    } else { rule.kind = 2 }
+    rule
+}
+
+priv fn settings_option(text: [u8], start: u64, end: u64) -> u64 {
+    if word_matches(text, start, end, "baseUrl", false) { return 6 }
+    if word_matches(text, start, end, "rootDir", false) { return 8 }
+    if word_matches(text, start, end, "outDir", false) { return 9 }
+    if word_matches(text, start, end, "noEmit", false) { return 10 }
+    if word_matches(text, start, end, "emitDeclarationOnly", false) { return 11 }
+    0
+}
+
+priv fn settings_nested(text: [u8], value: TsValue, start: u64, previous: SettingsRule) -> SettingsRule {
+    let rule = previous
+    let depth = value.kind / 4
+    let opens = depth == 1
+    if opens && previous.section is .Paths { rule.section = .Options }
+    match rule.section {
+        .Leaf => {
+            if !rule.deep { rule.kind = 0 }
+            return rule
+        },
+        .Scripts => rule.kind = if opens { 4 } else { 0 },
+        .Options => {
+            rule.kind = if opens { settings_option(text, start, value.key) } else { 0 }
+            rule.deep = false
+            if opens && value.kind & 3 == SETTINGS_OBJECT && word_matches(text, start, value.key, "paths", false) {
+                rule.section = .Paths
+            }
+        },
+        .Exports => {
+            if !opens { return rule }
+            rule.kind = 0
+            if value.key > start && text[start] == '.' {
+                if value.key == start + 1 { rule.kind = 2 }
+                else if text[start + 1] == '/' { rule.kind = 3 }
+            }
+        },
+        .Paths => {
+            if depth != 2 { return rule }
+            rule.kind = 7
+        },
+    }
+    rule.first = true
+    rule.key = start
+    rule.end = value.key
+    rule
+}
+
+priv fn settings_move(mut text: [u8], start: u64, end: u64, to: u64) -> u64 {
+    for i in start..end { text[to + i - start] = text[i] }
+    to + end - start
+}
+
+// Compact in place. A setting keeps one row and text that has already been
+// read, so the write positions never pass the read positions.
+priv fn module_settings(mut text: [u8], mut files: [TsUnit], mut values: [TsValue], admit: u64 -> bool) -> u32 {
+    let read = 0u64
+    let row = 0u64
+    let at = 0u64
+    let kept = 0u64
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return 0 }
+        let file = files[i]
+        if file.path < read || file.path > text.len() || file.values < row || file.values > values.len() { return 0 }
+        at = settings_move(mut text, read, file.path, at)
+        read = file.path
+        let path = at
+        let rule = SettingsRule { section: .Leaf, kind: 0, deep: false, first: true, key: 0, end: 0 }
+        while row < file.values {
+            if row % 64 == 0 && !admit(0) { return 0 }
+            let value = values[row]
+            if value.key < read || value.value < value.key || value.value > text.len() { return 0 }
+            rule = if value.kind < 4 { settings_top(text, values, row, file.values, read, file.kind == 1) }
+                   else { settings_nested(text, value, read, rule) }
+            let wanted = if rule.kind == 10 || rule.kind == 11 { SETTINGS_TRUE } else { SETTINGS_STRING }
+            if rule.kind != 0 && value.kind & 3 == wanted {
+                let pattern = rule.kind == 3 || rule.kind == 7
+                if pattern && rule.first { at = settings_move(mut text, rule.key, rule.end, at) }
+                let key = at
+                at = settings_move(mut text, value.key, value.value, at)
+                values[kept] = TsValue { kind: if pattern && !rule.first { 0 } else { rule.kind }, key, value: at }
+                kept += 1
+                rule.first = false
+            }
+            read = value.value
+            row += 1
+        }
+        files[i] = TsUnit { index: file.index, kind: file.kind, path, values: kept }
+    }
+    if row == values.len() && read == text.len() { 1 } else { 0 }
+}
+
+@export("td_module_settings")
+pub fn td_module_settings(mut text: [u8], mut files: [TsUnit], mut values: [TsValue], context: u64, check: u64) -> u32 {
+    if context == 0 || check == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { Materializer } {
+            module_settings(mut text, mut files, mut values, { bytes => Materializer.charge(check, context, bytes) == 1 })
+        }
+    }
+}
