@@ -1,11 +1,8 @@
 # Domain symbol extractors
 
-> **Status: design, not implemented.** No code reads
-> `.tracedecay/domain-symbols.toml` or `~/.tracedecay/domain-packs/`, and there
-> is no `tracedecay domain` subcommand. Writing a rules file today is a no-op,
-> nothing parses it and no domain nodes appear in the graph, but it is no
-> longer a silent one: `tracedecay doctor` warns when the file is present and
-> points back here. Everything below describes the intended design.
+> **Design proposal.** TraceDecay currently ignores `.tracedecay/domain-symbols.toml`
+> and `~/.tracedecay/domain-packs/` without warning. The standalone CLI has
+> no `domain` or `doctor` command. The examples below describe proposed behavior.
 
 Configurable, project-local rules that promote string literals and structural patterns into first-class graph nodes. Motivated by [issue #48](https://github.com/ScriptedAlchemy/tracedecay/issues/48).
 
@@ -169,13 +166,14 @@ ast-grep uses a pattern language based on concrete code templates, where `$NAME`
 $OBJ.define($NAME, $VALUE)
 ```
 
-tracedecay already runs ast-grep in-process for `tracedecay_ast_grep_search` and `tracedecay_ast_grep_rewrite`. ast-grep is language-aware (the same pattern matches the correct AST nodes across formatting variants).
+An optional ast-grep integration could match syntax nodes across formatting
+variants. The current MCP server has no ast-grep tools.
 
 | | |
 |---|---|
 | **Pro** | Familiar to anyone who has written a code pattern; the pattern looks like the code it matches |
 | **Pro** | Cross-language: the same template works across languages that share call-site syntax |
-| **Pro** | No external dependency: the engine and grammars are already linked into the binary |
+| **Con** | Users who choose this option would need an ast-grep installation |
 | **Con** | Less precise than tree-sitter queries: `$NAME` matches any expression, not just string literals |
 
 ### Option C, regex with structural scope
@@ -197,7 +195,7 @@ scope   = "function_call"
 
 ### Recommendation: two-tier hybrid
 
-Use **tree-sitter queries for structural matching** (in-process, fast, precise) and **a simple string extraction step** to pull the domain symbol name from the matched string literal node. The pattern field in the rule schema is a tree-sitter query by default; ast-grep syntax is supported as an opt-in for users who prefer it and have it installed.
+Use **tree-sitter queries for structural matching** and **a string extraction step** to read the domain symbol name from the matched string literal. Rules would use tree-sitter by default. Users with ast-grep installed could opt in to its pattern syntax.
 
 ```toml
 [[rule]]
@@ -205,7 +203,7 @@ pattern_lang = "treesitter"   # default; "ast-grep" is the alternative
 pattern = '...'
 ```
 
-This keeps the hot path (sync over thousands of files) fully in-process while giving users the option of the more approachable ast-grep syntax for ad-hoc rule authoring.
+This would keep the default scan in-process. Only rules that select ast-grep would launch an external command.
 
 ---
 
@@ -264,9 +262,9 @@ name    = "actix-web-routes"
 version = "1.0.0"
 ```
 
-Installed via a future `tracedecay domain install actix-web-routes` command (v2). Until then, users copy pack files manually.
+A future `tracedecay domain install actix-web-routes` command could install the pack. Copying files manually has no effect today.
 
-### Built-in packs (shipped with tracedecay)
+### Proposed built-in packs
 
 Common framework patterns can ship as optional built-ins, off by default, activated in `user_config.toml`:
 
