@@ -1,9 +1,7 @@
 namespace engine
 
 priv fn all_ordinals() -> Vec<u32> {
-    let ordinals = Vec.new<u32>()
-    for ordinal in 1..53 { ordinals.push(ordinal.to_u32()) }
-    ordinals
+    [ordinal.to_u32() for ordinal in 1..53]
 }
 
 // What makes a set of descriptors ambiguous or noncanonical. The table is
@@ -188,8 +186,7 @@ test "a path's parser and its snapshot language are the same language" {
     let .Some(catalog) = language_catalog(all_ordinals()) else { assert false; return }
     for ordinal in all_ordinals() {
         let .Some(parser) = parser_language(ordinal) else { assert false; return }
-        for extension in parser.extensions {
-            let spelling = extension.to_str() ?? ""
+        for spelling in parser.extensions {
             for path in ["src/a.$spelling", "A.${std.text.upper(spelling)}"] {
                 let .Some(row) = path_language(catalog, path) else { assert false; return }
                 assert catalog.languages[row].ordinal == ordinal

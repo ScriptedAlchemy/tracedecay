@@ -107,7 +107,7 @@ priv struct TokenScanner {
 }
 
 priv fn token_scanner(path: [u8]) -> Option<TokenScanner> {
-    let extension = token_extension(path)
+    let extension = path_extension(path)
     let exact = token_family(extension)
     // Code admission ignores ASCII case. Only exact spellings select a dialect.
     if exact.is_none() && token_family(std.text.ascii_lower_str(extension)).is_none() { return .None }
@@ -118,13 +118,6 @@ priv fn token_scanner(path: [u8]) -> Option<TokenScanner> {
         templates: family == .Script || (dotted && extension == "go"),
         sigils: family == .Shell || (dotted && extension == "php"),
     })
-}
-
-// A path without a dot is its own extension.
-priv fn token_extension(path: [u8]) -> str {
-    let at = path.len()
-    while at > 0 && path[at - 1] != '.' { at -= 1 }
-    token_word(path, TokenSpan { start: at, end: path.len() })
 }
 
 priv fn token_family(extension: str) -> Option<TokenFamily> {
@@ -139,8 +132,8 @@ priv fn token_family(extension: str) -> Option<TokenFamily> {
     }
 }
 
-// The spelling of a span that is short enough to be a keyword or an
-// extension. Such text is stored inline, without an allocation.
+// The spelling of a span that is short enough to be a keyword. Such text is
+// stored inline, without an allocation.
 priv fn token_word(text: [u8], span: TokenSpan) -> str {
     if span.end <= span.start || span.end - span.start > 16 { return "" }
     // A span lies on character boundaries, so it always decodes.
@@ -537,8 +530,7 @@ requires from <= to && to <= text.len()
 priv fn token_function_follows(text: [u8], at: u64) -> bool
 requires at <= text.len()
 {
-    let end = std.num.min(text.len(), at + 400)
-    while end < text.len() && (text[end] & 192) == 128 { end -= 1 }
+    let end = snap_down(text, at + 400)
     let from = token_trim_start(text, at, end)
     if from < end { from += 1 }
     from = token_trim_start(text, from, end)
