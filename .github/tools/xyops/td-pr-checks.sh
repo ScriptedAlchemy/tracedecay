@@ -149,6 +149,10 @@ hermetic_evals() {
 
 upstream_compat() {
   prepare_bazel
+  # The engine replaces the crates.
+  local targets=()
+  [[ ! -d crates ]] || targets+=(//crates/...)
+  [[ ! -d engine ]] || targets+=(//engine/...)
   bazel build --config=ci --jobs=32 \
     --experimental_fetch_all_coverage_outputs \
     --experimental_split_coverage_postprocessing \
@@ -156,7 +160,7 @@ upstream_compat() {
     --incompatible_exclude_starlark_flags_from_exec_config \
     --incompatible_no_implicit_file_export \
     --rewind_lost_inputs \
-    //crates/...
+    "${targets[@]}"
 }
 
 install_dashboard() {
