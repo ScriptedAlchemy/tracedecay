@@ -65,7 +65,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     }, {
       localId: readCode.localId, access: 'read', operationId: readCode.localId,
       title: 'Query project code',
-      description: 'Search symbols, references, callers, dependencies and tests in this thread’s checkout. For unused private functions and private Java methods use operation dead-code and filePath. Dynamic entrypoints can still be live, and an answer without users does not show that a symbol is unused. Use repository-relative paths. For a registered folder, pass repository from code-repositories. Check coverage and freshness before relying on static candidates. Requires filesystem read access.',
+      description: 'Search symbols, references, callers, dependencies and tests in this thread’s checkout. For unused private functions and private Java methods use operation dead-code and filePath. Dynamic entrypoints can still be live, and an answer without users does not show that a symbol is unused. Use repository-relative paths. Pass repository or worktreeId from code-repositories. A thread branch alone does not select a checkout. Compare checkoutPath, index.headCommit and index.indexedCommit. Check coverage and freshness before relying on static candidates. Requires filesystem read access.',
     }, {
       localId: readCodeSource.localId, access: 'read', operationId: readCodeSource.localId,
       title: 'Read project source',
@@ -73,7 +73,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     }, {
       localId: readRepositories.localId, access: 'read', operationId: readRepositories.localId, descendantRead: true,
       title: 'List code repositories',
-      description: 'List the available Git folders for this thread with empty input. Use the returned id as repository in code-query, code-source or code-lineage. IDs belong to this thread and checkout. If a selection becomes unavailable, list again and verify the new ID.',
+      description: 'Use {} for registered folders. Pass the id as repository to code-query, code-source or code-lineage. For linked checkouts use {worktrees:true}, follow nextOffset with offset, and pass the id as worktreeId to code-query. IDs are scoped to this thread and checkout. List again if unavailable.',
     }, {
       localId: readCodeLineage.localId, access: 'read', operationId: readCodeLineage.localId, descendantRead: true,
       title: 'Trace recorded edits to current symbols',

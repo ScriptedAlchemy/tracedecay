@@ -213,12 +213,14 @@ test.skipIf(Boolean(skip))('the installed map stays on its ground when the panel
           return key?.startsWith('["path"') && JSON.parse(key)[2] === path && key;
         }, visited).then(handle => handle.jsonValue());
         checkoutId = JSON.parse(road as string)[1];
-        // A page opened again reads its streets again. Its map is whole once they are back.
+        // The lens at file 040 spans three streets. The previous street can arrive
+        // after the terrain stops changing, even on the first mount.
+        const adjacent = ['ridge/file-024.ts', 'ridge/file-048.ts'];
         await page.waitForFunction(paths => {
           const listed = new Set([...document.querySelectorAll<HTMLOptionElement>('[aria-label="Walk to another door"] option')]
             .flatMap(({ value }) => value.startsWith('["path"') ? [JSON.parse(value)[2]] : []));
           return paths.every(path => listed.has(path));
-        }, doors.map(({ path }) => path).filter(path => path !== visited));
+        }, [...adjacent, ...doors.map(({ path }) => path).filter(path => path !== visited)]);
         await walk.focus();
         await settled(() => page.keyboard.press('m'));
       };
