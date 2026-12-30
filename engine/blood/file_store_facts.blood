@@ -1,6 +1,6 @@
 namespace engine
 
-// What the snapshot, the parser and admission say about one file.
+// What the snapshot and the registry say about one file.
 @derive(Copy)
 priv struct FileSource {
     repository: [u8]
@@ -8,11 +8,7 @@ priv struct FileSource {
     occurrence: [u8]
     digest: [u8]
     language: [u8]
-    // Only what the parser read.
     source: [u8]
-    truncated: bool
-    outcome: u32
-    reason: [u8]
     // Whether a member's span is its whole declaration.
     stable_members: bool
 }
@@ -55,11 +51,12 @@ priv fn visibility_word(visibility: u32) -> str {
 
 // Turn the fitted facts of one file into the record that generations share.
 // Every relation is bound here or left open for the generation.
-priv fn store_facts(move facts: FileFacts, from: FileSource, check: () -> bool) -> StoredFile
+priv fn store_facts(move admitted: AdmittedFacts, from: FileSource, check: () -> bool) -> StoredFile
 fails { Stop, FileRefusal } {
     if !check() { fail Stop.Refused }
+    let AdmittedFacts { facts, outcome, reason, parsed } = move admitted
     let words = std.Vec.into_str(std.mem.take(mut facts.text)) catch { std.Malformed { .. } => fail FileRefusal.Graph }
-    let source = from.source
+    let source = from.source[0..parsed]
     let language = local_language(from.language)
     let lines = line_starts(source)
     let nodes = file_nodes(words, facts.declarations)
@@ -69,7 +66,7 @@ fails { Stop, FileRefusal } {
         // The last arity of a symbol wins.
         let .Some(row) = declared_symbol(nodes, fact.owner) else { continue }
         symbols[row.to_u64()].arity = .Some(fact.parameters)
-        symbols[row.to_u64()].variadic = fact.variadic != 0
+        symbols[row.to_u64()].variadic = fact.variadic
     }
     if !show_symbols(source, lines, mut symbols, from.stable_members, check) { fail Stop.Refused }
 
@@ -78,9 +75,9 @@ fails { Stop, FileRefusal } {
     file.occurrence = fact_text(mut file.text, from.occurrence)
     file.digest = fact_text(mut file.text, from.digest)
     file.language = fact_text(mut file.text, from.language)
-    file.outcome = from.outcome
-    file.reason = fact_text(mut file.text, from.reason)
-    file.truncated = from.truncated
+    file.outcome = outcome
+    file.reason = fact_text(mut file.text, reason)
+    file.truncated = parsed < from.source.len()
     let ordinals = store_symbols(mut file, words, facts.declarations, symbols, from, check)?
 
     let scoped = scoped_calls(facts.types, nodes, symbols)?
@@ -138,9 +135,9 @@ priv fn store_symbols(mut file: StoredFile, words: str, declarations: [Declarati
             occurrence: fact_text(mut file.text, occurrence), identity: fact_text(mut file.text, identity),
             qualified, name, kind: store_spelling(mut file.text, mut known, kind),
             visibility: store_spelling(mut file.text, mut known, visibility_word(fact.visibility)),
-            signature: if fact.signed != 0 { .Some(store_word(mut file.text, words, fact.signature)) } else { .None },
+            signature: if fact.signed { .Some(store_word(mut file.text, words, fact.signature)) } else { .None },
             line_span: if fact.end > fact.line { fact.end - fact.line + 1 } else { 1 },
-            start_line: fact.line, async_fn: fact.async_fn != 0, start: symbol.shown.start, end: symbol.shown.end,
+            start_line: fact.line, async_fn: fact.async_fn, start: symbol.shown.start, end: symbol.shown.end,
         })
     }
     let order = Vec.from_fn(rows.len(), { i => i })
@@ -182,7 +179,7 @@ priv fn file_references(words: str, facts: FileFacts, nodes: FileNodes) -> Vec<F
         refs.push(FileRef {
             caller, name: fact_word(words, fact.name), kind: relation_bit(fact.kind),
             line: fact.line, column: fact.column,
-            arguments: if fact.counted != 0 { .Some(fact.arguments) } else { .None }, unmodeled: fact.glob,
+            arguments: fact.arguments, unmodeled: fact.glob,
         })
     }
     refs
@@ -263,7 +260,7 @@ priv fn store_types(mut file: StoredFile, words: str, types: [TypeFact], nodes: 
             span = ModuleSpan { start: site.start, end: site.end }
         }
         file.types.push(StoredType {
-            symbol: ordinals[row.to_u64()], kind: fact.kind, flag: fact.flag != 0,
+            symbol: ordinals[row.to_u64()], kind: fact.kind, flag: fact.flag,
             name: store_word(mut file.text, words, fact.name),
             imported: store_word(mut file.text, words, fact.imported), start: span.start, end: span.end,
         })
@@ -286,7 +283,7 @@ priv fn store_methods(mut file: StoredFile, words: str, methods: [FileMethod], n
         let symbol = symbols[row.to_u64()]
         file.methods.push(StoredMethod {
             symbol: ordinals[row.to_u64()], start: symbol.start, end: symbol.end, kind: fact.kind,
-            generic: fact.generic != 0, parameters: fact.parameters, name: store_word(mut file.text, words, fact.name),
+            generic: fact.generic, parameters: fact.parameters, name: store_word(mut file.text, words, fact.name),
             receiver: store_word(mut file.text, words, fact.receiver),
             signature: store_word(mut file.text, words, fact.text), first: fact.first, limit: fact.limit,
         })
@@ -296,13 +293,13 @@ priv fn store_methods(mut file: StoredFile, words: str, methods: [FileMethod], n
 
 priv fn store_imports(mut file: StoredFile, words: str, imports: [ItemImportFact]) {
     for fact in imports {
-        let named = fact.namespace_id != 2
+        let named = fact.space != 2
         file.imports.push(StoredImport {
             specifier: store_word(mut file.text, words, fact.module),
             imported: if named { .Some(store_word(mut file.text, words, fact.imported)) } else { .None },
-            local: if named && fact.glob == 0 { .Some(store_word(mut file.text, words, fact.local)) } else { .None },
+            local: if named && !fact.glob { .Some(store_word(mut file.text, words, fact.local)) } else { .None },
             scope: store_word(mut file.text, words, fact.scope), restriction: fact.restriction,
-            space: fact.namespace_id, public: fact.public != 0, glob: fact.glob != 0, relative: fact.relative != 0,
+            space: fact.space, public: fact.public, glob: fact.glob, relative: fact.relative,
             start: fact.start.to_u64(), end: fact.end.to_u64(),
         })
     }

@@ -43,13 +43,8 @@ needs { std.Unsafe, HostTree, MemoryHost, std.sys.Fs } fails { FileStop } {
     fail .Stopped
 }
 
-// `from` has the whole source and lacks what the parser and the budget say.
 priv fn store_admitted(from: FileSource, move admitted: AdmittedFacts, check: () -> bool) -> StoredFile fails { FileStop } {
-    let AdmittedFacts { facts, outcome, reason, parsed } = move admitted
-    let read = FileSource {
-        source: from.source[0..parsed], truncated: parsed < from.source.len(), outcome, reason, ..from
-    }
-    store_facts(move facts, read, check) catch {
+    store_facts(move admitted, from, check) catch {
         Stop.Refused => fail .Stopped,
         refusal => fail .Refused("file indexing failed: file evidence is not canonical: ${refusal_word(refusal)}"),
     }
@@ -74,8 +69,7 @@ pub fn td_read_source(ordinal: u32, repository: [u8], path: [u8], occurrence: [u
         return answer_unit<Result<StoredFile, FileStop>>(.Err(.Refused(reason)), mut answer)
     }
     let from = FileSource {
-        repository, path, occurrence, digest, language: language.id, source, truncated: false,
-        outcome: FILE_COMPLETE, reason: "", stable_members: language.members,
+        repository, path, occurrence, digest, language: language.id, source, stable_members: language.members,
     }
     provide { std.Unsafe, std.sys.Host } {
         provide { HostTree, MemoryHost } {

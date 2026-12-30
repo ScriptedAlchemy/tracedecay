@@ -109,9 +109,9 @@ priv fn printed_node(f: FileFacts, row: DeclarationFact) -> NodeRow {
     NodeRow {
         id: printed(f, row.id), kind: fact_kind(row.kind), name: printed(f, row.name),
         qualified_name: printed(f, row.qualified),
-        signature: if row.signed != 0 { .Some(printed(f, row.signature)) } else { .None },
+        signature: if row.signed { .Some(printed(f, row.signature)) } else { .None },
         parent: if row.parent == ITEM_ABSENT { .None } else { .Some(printed_id(f, row.parent)) },
-        visibility: visibility_word(row.visibility), async_fn: row.async_fn != 0,
+        visibility: visibility_word(row.visibility), async_fn: row.async_fn,
         start_line: row.line, start_column: row.column, end_line: row.end, end_column: row.end_column,
         attrs_line: row.attrs,
     }
@@ -121,15 +121,15 @@ priv fn printed_import(f: FileFacts, row: ItemImportFact) -> ImportRow {
     ImportRow {
         module: printed(f, row.module), imported: printed(f, row.imported), local: printed(f, row.local),
         scope: printed(f, row.scope), start_byte: row.start, end_byte: row.end, line: row.line, column: row.column,
-        space: row.namespace_id, relative: row.relative != 0, public: row.public != 0,
-        restriction: row.restriction, glob: row.glob != 0,
+        space: row.space, relative: row.relative, public: row.public,
+        restriction: row.restriction, glob: row.glob,
     }
 }
 
 priv fn printed_method(f: FileFacts, row: FileMethod) -> MethodRow {
     MethodRow {
         node: printed_id(f, row.owner), kind: row.kind, name: printed(f, row.name), receiver: printed(f, row.receiver),
-        generic: row.generic != 0, parameters: row.parameters, text: printed(f, row.text),
+        generic: row.generic, parameters: row.parameters, text: printed(f, row.text),
         tokens: std.slice.to_vec(f.tokens[row.first..row.limit]),
     }
 }
@@ -143,14 +143,14 @@ priv fn extraction_rows(language: str, f: FileFacts, lost: Option<str>, heap_byt
         references: [ReferenceRow {
             kind: fact_kind(row.kind), source: printed_owner(f, row.owner, row.external), name: printed(f, row.name),
             line: row.line, column: row.column, glob: row.glob,
-            arguments: if row.counted != 0 { .Some(row.arguments) } else { .None },
+            arguments: row.arguments,
         } for row in f.references],
         imports: [printed_import(f, row) for row in f.imports],
         arities: [ArityRow { node: printed_id(f, row.owner), parameters: row.parameters,
-                             variadic: row.variadic != 0 } for row in f.arities],
+                             variadic: row.variadic } for row in f.arities],
         methods: [printed_method(f, row) for row in f.methods],
         types: [TypeRow { node: printed_id(f, row.owner), kind: row.kind, name: printed(f, row.name),
-                          imported: printed(f, row.imported), flag: row.flag != 0,
+                          imported: printed(f, row.imported), flag: row.flag,
                           start_byte: row.start, end_byte: row.end } for row in f.types],
         errors: [printed(f, row) for row in f.errors],
         lost: lost.clone(), visits: f.visits, heap_bytes,

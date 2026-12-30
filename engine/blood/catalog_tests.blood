@@ -2,9 +2,7 @@ namespace engine
 
 priv fn tape_word(tape: Tape, cell: u64) -> str {
     assert cell & 7 == CELL_TEXT
-    let at = cell >> (TEXT_BITS + 3)
-    let length = (cell >> 3) & ((1u64 << TEXT_BITS) - 1)
-    std.text.from_utf8_slice(tape.text[at..at + length]) ?? ""
+    std.text.from_utf8_slice(cell_text(tape.text, cell)) ?? ""
 }
 
 priv fn tape_words(tape: Tape, cell: u64) -> Vec<str> {

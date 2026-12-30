@@ -7,8 +7,12 @@ priv fn record_cell(mut tape: Tape, view: SealedView, record: u64, span: Option<
     Shared.with(view.records[record], { file => text_cell(mut tape, fact_bytes(file.text, text)) })
 }
 
+priv fn record_path_cell(mut tape: Tape, view: SealedView, record: u64) -> u64 {
+    Shared.with(view.records[record], { file => text_cell(mut tape, fact_bytes(file.text, file.path)) })
+}
+
 priv fn file_path_cell(mut tape: Tape, view: SealedView, file: u64) -> u64 {
-    Shared.with(view.records[file_record(view, file)], { row => text_cell(mut tape, fact_bytes(row.text, row.path)) })
+    record_path_cell(mut tape, view, file_record(view, file))
 }
 
 priv fn occurrence_cell(mut tape: Tape, view: SealedView, id: u64) -> u64 {

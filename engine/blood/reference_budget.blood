@@ -31,17 +31,16 @@ priv fn shown_reference(view: SealedView, reference: OpenReference) -> Option<St
     if fits { .Some(row) } else { .None }
 }
 
-// Only rows over one span need their names compared.
+// Only rows over one span need their names compared. Sorting is stable, so equal
+// rows keep the order of extraction.
 priv fn compare_reference(a: ReferenceCandidate, b: ReferenceCandidate, names: (u64, u64) -> Ordering) -> Ordering {
     let place = compare_files(a.file, a.rank, b.file, b.rank)
     if place != .Equal { return place }
     if a.start != b.start { return a.start.cmp(b.start) }
     if a.end != b.end { return a.end.cmp(b.end) }
-    if a.ordinal == b.ordinal { return .Equal }
     let name = names(a.ordinal, b.ordinal)
     if name != .Equal { return name }
-    if a.source != b.source { return a.source.cmp(b.source) }
-    a.ordinal.cmp(b.ordinal)
+    a.source.cmp(b.source)
 }
 
 // Both references stand in the same file, so their names share a record.
@@ -52,32 +51,24 @@ priv fn compare_reference_names(view: SealedView, a: u64, b: u64) -> Ordering {
     Shared.with(view.records[record], { file => fact_compare(file.text, first, second) })
 }
 
-priv fn budget_references(limit: u64, rows: [ReferenceCandidate], emit: (ReferenceCandidate, u32) -> ()) {
+// Related and supplemental rows have a budget each. A source whose supplemental
+// row does not fit is named once.
+priv fn budget_references(rows: [ReferenceCandidate], mut out: Picked) {
     let related = 0u64
     let supplemental = 0u64
     let incomplete = Set.new<u64>()
     for row in rows {
-        let action = 1u32
         if row.related {
-            if related < limit { related += 1 } else { action = 2 }
-        } else if supplemental < limit {
-            supplemental += 1
-        } else if incomplete.contains(row.source) {
-            action = 4
+            if related == out.limit { out.references_truncated = true; continue }
+            related += 1
         } else {
-            incomplete.insert(row.source)
-            action = 3
+            if supplemental == out.limit {
+                if incomplete.insert(row.source) { out.incomplete.push(row.source) }
+                continue
+            }
+            supplemental += 1
         }
-        emit(row, action)
-    }
-}
-
-priv fn pick_reference(row: ReferenceCandidate, action: u32, mut out: Picked) {
-    match action {
-        1 => out.references.push(row.ordinal),
-        2 => out.references_truncated = true,
-        3 => out.incomplete.push(row.source),
-        _ => {},
+        out.references.push(row.ordinal)
     }
 }
 
@@ -108,5 +99,5 @@ priv fn collect_references(view: SealedView, mut out: Picked, check: () -> bool)
         compare_reference(a, b, { x, y => compare_reference_names(view, x, y) })
     })?
     if !check() { fail .Refused }
-    budget_references(out.limit, rows, { row, action => pick_reference(row, action, mut out) })
+    budget_references(rows, mut out)
 }

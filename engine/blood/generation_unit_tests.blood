@@ -3,7 +3,7 @@ namespace engine
 priv fn unit_source(source: view str) -> FileSource {
     FileSource {
         repository: b"repo.fixture", path: b"lib.rs", occurrence: b"file.fixture", digest: b"sha256:00", language: b"rust",
-        source, truncated: false, outcome: FILE_COMPLETE, reason: b"", stable_members: true,
+        source, stable_members: true,
     }
 }
 
@@ -25,7 +25,7 @@ test "a broken evidence rule and a stopped job are told apart" {
     // An import without a module.
     facts.imports.push(ItemImportFact {
         module: none, imported: none, local: none, scope: none, start: 0, end: 9, line: 0, column: 0,
-        namespace_id: 0, relative: 0, public: 0, restriction: 0, glob: 0,
+        space: 0, relative: false, public: false, restriction: 0, glob: false,
     })
     let refused = try store_admitted(unit_source("fn a() {}\n"), unit_facts(facts.clone(), 10), { => true })
     let .Err(.Refused(reason)) = refused else { assert false; return }

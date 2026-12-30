@@ -46,24 +46,6 @@ test "dependency order keeps direct evidence ahead of transitive module imports"
     }
 }
 
-@derive(Copy)
-priv struct ImportChoices {}
-
-impl verify.Model<u64, u64> for ImportChoices {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        for bit in 0..5 {
-            if !present(state, bit) { out.push(1u64 << bit) }
-        }
-    }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state | action) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !correct_imports(state) {
-            broken.push(verify.FailureId.invariant("imports", .Custom("binding or module mismatch")))
-        }
-    }
-}
-
 // Two bindings of one statement. Without a target there is no declaration in
 // the imported file, so nothing makes that file active either.
 priv fn correct_imports(state: u64) -> bool {
@@ -83,17 +65,9 @@ priv fn correct_imports(state: u64) -> bool {
         expected.push(ImportLink { source: 1, target: 3, ordinal: 0, start: 0, forwards: false, named: false })
     }
     if named { expected.push(ImportLink { ordinal: 1, ..binding }) }
-    if links.len() != expected.len() { return false }
-    for i in 0..links.len() {
-        let a = links[i]
-        let b = expected[i]
-        if a.source != b.source || a.target != b.target || a.ordinal != b.ordinal || a.start != b.start ||
-            a.forwards != b.forwards || a.named != b.named { return false }
-    }
-    true
+    links == expected
 }
 
 test "import statements are selected once while bindings retain their own evidence" {
-    let space = verify.spec<ImportChoices, u64, u64>(ImportChoices {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 32
+    assert first_broken(32, { state => correct_imports(state) }) == 32
 }

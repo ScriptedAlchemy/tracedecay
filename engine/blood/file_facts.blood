@@ -2,10 +2,10 @@ namespace engine
 
 // Ordinals are stable for the whole walk. A relation to a declaration outside
 // the walk carries its canonical ID instead. Text survives buffer growth.
-@repr(C) @derive(Copy)
+@derive(Copy)
 priv struct FactText { at: u64, len: u64 }
 
-@repr(C) @derive(Copy)
+@derive(Copy)
 priv struct DeclarationFact {
     id: FactText
     name: FactText
@@ -18,15 +18,15 @@ priv struct DeclarationFact {
     end: u32
     end_column: u32
     visibility: u32
-    async_fn: u32
-    signed: u32
+    async_fn: bool
+    signed: bool
     attrs: u32
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy)
 priv struct EdgeFact { external: FactText, owner: u32, target: u32, kind: u32, line: u32 }
 
-@repr(C) @derive(Copy)
+@derive(Copy)
 priv struct ReferenceFact {
     external: FactText
     name: FactText
@@ -34,12 +34,12 @@ priv struct ReferenceFact {
     kind: u32
     line: u32
     column: u32
+    // The code of `StoredReference.unmodeled`.
     glob: u32
-    counted: u32
-    arguments: u32
+    arguments: Option<u32>
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy)
 priv struct ItemImportFact {
     module: FactText
     imported: FactText
@@ -49,17 +49,18 @@ priv struct ItemImportFact {
     end: u32
     line: u32
     column: u32
-    namespace_id: u32
-    relative: u32
-    public: u32
+    // The code of `StoredImport.space`.
+    space: u32
+    relative: bool
+    public: bool
     restriction: u32
-    glob: u32
+    glob: bool
 }
 
-@repr(C) @derive(Copy)
-priv struct ArityFact { owner: u32, parameters: u32, variadic: u32 }
+@derive(Copy)
+priv struct ArityFact { owner: u32, parameters: u32, variadic: bool }
 
-@repr(C) @derive(Copy)
+@derive(Copy)
 priv struct FileMethod {
     name: FactText
     receiver: FactText
@@ -68,17 +69,17 @@ priv struct FileMethod {
     limit: u64
     owner: u32
     kind: u32
-    generic: u32
+    generic: bool
     parameters: u32
 }
 
-@repr(C) @derive(Copy)
+@derive(Copy)
 priv struct TypeFact {
     name: FactText
     imported: FactText
     owner: u32
     kind: u32
-    flag: u32
+    flag: bool
     start: u32
     end: u32
 }
@@ -217,7 +218,7 @@ priv fn item_record_node(mut f: FileFacts, path: str, node: ItemNode, name: str,
         qualified: fact_text(mut f.text, qualified), signature: fact_text(mut f.text, signature),
         kind: node.kind, parent: node.parent, line: node.line, column: node.column,
         end: node.end, end_column: node.end_column, visibility: node.visibility,
-        async_fn: item_flag(node.async_fn), signed: item_flag(node.signed), attrs: node.attrs,
+        async_fn: node.async_fn, signed: node.signed, attrs: node.attrs,
     })
 }
 
@@ -244,15 +245,14 @@ priv fn fact_import(mut f: FileFacts, dialect: u32, e: ItemEvent, module: str,
     // Rust's flags are the code of a re-export's scope. Elsewhere they are bits.
     let rust = dialect == 46
     let flags = e.flags
-    let relative = relative_import(dialect, module)
     let pos = item_start(e.site)
     let binding = fact_text(mut f.text, name)
     f.imports.push(ItemImportFact {
         module: fact_text(mut f.text, module), imported: binding, local: fact_text(mut f.text, local),
         scope: fact_text(mut f.text, scope), start: cpp_start(e.site).to_u32(), end: cpp_end(e.site).to_u32(),
-        line: pos.row, column: pos.column, relative: item_flag(relative), glob: item_flag(e.kind == IT_IMPORT_GLOB),
-        namespace_id: if e.kind == IT_IMPORT_SIDE_EFFECT { 2 } else { item_flag(!rust && flags & IT_VALUE == 0) },
-        public: item_flag(if rust { flags == 1 } else { flags & 1 != 0 }),
+        line: pos.row, column: pos.column, relative: relative_import(dialect, module), glob: e.kind == IT_IMPORT_GLOB,
+        space: if e.kind == IT_IMPORT_SIDE_EFFECT { 2 } else if rust || flags & IT_VALUE != 0 { 0 } else { 1 },
+        public: if rust { flags == 1 } else { flags & 1 != 0 },
         restriction: if rust && flags > 1 { flags } else { 0 },
     })
     ""

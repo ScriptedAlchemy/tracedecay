@@ -27,7 +27,7 @@ priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: st
         IT_RS_INCOMPLETE => { incomplete_rust_call(mut g.facts); "" },
         IT_TS_INSTANCE | IT_TS_RETURN | IT_TS_NAMED | IT_TS_FACTORY | IT_TS_MODULE => {
             g.facts.types.push(TypeFact {
-                owner: g.latest, kind, flag: e.flags, start: cpp_start(e.site).to_u32(), end: cpp_end(e.site).to_u32(),
+                owner: g.latest, kind, flag: e.flags != 0, start: cpp_start(e.site).to_u32(), end: cpp_end(e.site).to_u32(),
                 name: fact_text(mut g.facts.text, name), imported: fact_text(mut g.facts.text, signature),
             })
             ""
@@ -36,7 +36,7 @@ priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: st
             fact_import(mut g.facts, g.dialect, e, name, signature, extra, suffix),
         IT_ARITY => {
             g.facts.arities.push(ArityFact {
-                owner: g.latest, parameters: e.detail, variadic: item_flag(e.flags == IT_VARIADIC),
+                owner: g.latest, parameters: e.detail, variadic: e.flags == IT_VARIADIC,
             })
             ""
         },
@@ -90,7 +90,7 @@ needs { SyntaxWalkTree } {
     let first = g.facts.tokens.len()
     for token in tokens { g.facts.tokens.push(token) }
     g.facts.methods.push(FileMethod {
-        first, limit: g.facts.tokens.len(), owner, kind: e.kind, generic: e.flags, parameters: e.detail,
+        first, limit: g.facts.tokens.len(), owner, kind: e.kind, generic: e.flags != 0, parameters: e.detail,
         name: fact_text(mut g.facts.text, name), receiver: fact_text(mut g.facts.text, signature),
         text: fact_text(mut g.facts.text, extra),
     })

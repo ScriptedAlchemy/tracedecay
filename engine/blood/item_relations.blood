@@ -6,7 +6,7 @@ priv fn item_refer(mut g: ItemGraph, kind: u32, line: u32, column: u32, argument
     let key = if kind == IT_CALL { fact_call(mut g.facts.text, name) }
               else { fact_text(mut g.facts.text, name) }
     g.facts.references.push(ReferenceFact { external, name: key, owner: from.ordinal, kind, line, column,
-                                           glob, counted: item_flag(arguments.is_some()), arguments: arguments ?? 0 })
+                                           glob, arguments })
 }
 
 priv fn item_reference(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str) -> str

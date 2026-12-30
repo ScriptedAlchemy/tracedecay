@@ -8,14 +8,14 @@ priv fn selection_call(caller: u32) -> FileRef {
     FileRef { caller, name: "work", kind: RELATION_CALLS, line: 0, column: 0, arguments: .None, unmodeled: 0 }
 }
 
-// Imports of `name` at a span, with the namespace of `ItemImportFact`.
+// Imports of `name` at a span, with the `space` of `ItemImportFact`.
 priv fn selection_imports(language: u32, rows: [(str, u32, u32, u32)]) -> FileImports {
     let f = file_facts()
     for row in rows {
         let name = fact_text(mut f.text, row.0)
         f.imports.push(ItemImportFact {
             module: name, imported: name, local: name, scope: name, start: row.1, end: row.2, line: 0, column: 0,
-            namespace_id: row.3, relative: 0, public: 0, restriction: 0, glob: 0,
+            space: row.3, relative: false, public: false, restriction: 0, glob: false,
         })
     }
     file_imports(language, std.text.from_utf8_slice(f.text) ?? "", f.imports)
@@ -51,8 +51,8 @@ test "Rust binds every cfg variant of one tuple constructor but abstains across 
 
 test "TypeScript calls can bind a module constant but never a test framework function" {
     let symbols: Vec<FileSymbol> = [selection_symbol(IT_FUNCTION, 0, 9), selection_symbol(IT_CONST, 10, 19)]
-    symbols[0].flags = symbol_flags(LOCAL_TYPESCRIPT, IT_FUNCTION, "file::work", "it('works')")
-    assert symbols[0].flags & TARGET_TEST_SIGNATURE != 0
+    symbols[0].role = target_role(LOCAL_TYPESCRIPT, IT_FUNCTION, "file::work", "it('works')")
+    assert symbols[0].role == .TestFunction
     assert selected(LOCAL_TYPESCRIPT, symbols, [0, 1], selection_call(0), no_imports()) == "1 "
 }
 
@@ -96,7 +96,7 @@ test "a TypeScript import yields only to the immediate function scope enclosing 
     assert selected(LOCAL_TYPESCRIPT, symbols, [2], call, imports) == "missing"
     symbols[2].parent = .Some(0)
     assert selected(LOCAL_TYPESCRIPT, symbols, [0, 2], call, imports) == "2 "
-    symbols[2].flags = symbol_flags(LOCAL_TYPESCRIPT, IT_FUNCTION, "file::work", "test.only('work')")
+    symbols[2].role = target_role(LOCAL_TYPESCRIPT, IT_FUNCTION, "file::work", "test.only('work')")
     assert selected(LOCAL_TYPESCRIPT, symbols, [2], call, imports) == "missing"
 }
 
@@ -132,19 +132,19 @@ test "only an import that binds a name for the file itself is kept" {
     let name = fact_text(mut f.text, "work")
     let row = ItemImportFact {
         module: name, imported: name, local: name, scope: name, start: 0, end: 4, line: 0, column: 0,
-        namespace_id: 0, relative: 0, public: 0, restriction: 0, glob: 0,
+        space: 0, relative: false, public: false, restriction: 0, glob: false,
     }
-    f.imports.push(ItemImportFact { public: 1, ..row })
-    f.imports.push(ItemImportFact { glob: 1, ..row })
-    f.imports.push(ItemImportFact { namespace_id: 2, ..row })
+    f.imports.push(ItemImportFact { public: true, ..row })
+    f.imports.push(ItemImportFact { glob: true, ..row })
+    f.imports.push(ItemImportFact { space: 2, ..row })
     assert file_imports(LOCAL_PYTHON, "work", f.imports).names.is_empty()
     f.imports.push(row)
     let kept = file_imports(LOCAL_PYTHON, "work", f.imports)
-    assert kept.names.lookup_str("work") == .Some(LOCAL_NAMED_IMPORT | LOCAL_VALUE_IMPORT) && kept.python.len() == 1
+    assert kept.names.lookup_str("work") == .Some(true) && kept.python.len() == 1
 }
 
 test "a module constant is qualified by its file alone" {
-    assert symbol_flags(0, IT_CONST, "a.ts::LIMIT", "") == TARGET_MODULE_CONSTANT
-    assert symbol_flags(0, IT_CONST, "a.ts::Box::LIMIT", "") == 0
-    assert symbol_flags(0, IT_STATIC, "a.ts::LIMIT", "") == 0
+    assert target_role(0, IT_CONST, "a.ts::LIMIT", "") == .ModuleConstant
+    assert target_role(0, IT_CONST, "a.ts::Box::LIMIT", "") == .Other
+    assert target_role(0, IT_STATIC, "a.ts::LIMIT", "") == .Other
 }

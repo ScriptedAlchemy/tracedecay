@@ -5,7 +5,7 @@ priv fn scalar_end(text: [u8], start: u64) -> u64
 requires start < text.len()
 {
     let end = start + 1
-    while end < text.len() && (text[end] & 192) == 128 { end += 1 }
+    while end < text.len() && grammar_tail(text[end]) { end += 1 }
     end
 }
 
@@ -28,7 +28,7 @@ priv fn next_mention(text: [u8], name: [u8], offset: u64) -> u64 {
         if at < text.len() && source_word_at(text, at) { continue }
         if first == 0 { return first }
         let prev = first - 1
-        while prev > 0 && (text[prev] & 192) == 128 { prev -= 1 }
+        while prev > 0 && grammar_tail(text[prev]) { prev -= 1 }
         if !source_word_at(text, prev) { return first }
         if prev > 0 && text[prev - 1] == '\\' && std.text.is_ascii_alpha(text[prev]) { return first }
     }

@@ -1,33 +1,5 @@
 namespace engine
 
-// Seven representative ordinals span every word boundary and an out-of-range
-// value. Six lengths cover empty, single-word, exact-boundary, multi-word and
-// one-past-boundary generations: 128 subsets * 6 lengths = 768 states.
-@derive(Copy)
-priv struct OrdinalSets {}
-
-impl verify.Model<u64, u64> for OrdinalSets {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        let subset = state & 127
-        for bit in 0..7 {
-            if subset & (1u64 << bit) == 0 { out.push(bit) }
-        }
-        if state < 5 * 128 { out.push(7) }
-    }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
-        if action < 7 {
-            let bit = 1u64 << action
-            if state & bit != 0 { return .None }
-            .Some(state | bit)
-        } else if action == 7 && state < 5 * 128 {
-            .Some(state + 128)
-        } else {
-            .None
-        }
-    }
-}
-
 // None for an ordinal outside the generation.
 priv fn marked_words(symbols: u64, ids: [u64]) -> Option<Vec<u64>> {
     let bits = Vec.filled(word_count(symbols), 0u64)
@@ -38,6 +10,9 @@ priv fn marked_words(symbols: u64, ids: [u64]) -> Option<Vec<u64>> {
     .Some(move bits)
 }
 
+// Seven representative ordinals span every word boundary and an out-of-range
+// value. Six lengths cover empty, single-word, exact-boundary, multi-word and
+// one-past-boundary generations: 128 subsets * 6 lengths = 768 states.
 priv fn correct_ordinals(state: u64) -> bool {
     let subset = state & 127
     let lengths = [0u64, 1, 64, 65, 128, 129]
@@ -85,13 +60,5 @@ priv fn correct_ordinals(state: u64) -> bool {
 }
 
 test "all ordinal subsets across word boundaries preserve attribution" {
-    let space = verify.spec<OrdinalSets, u64, u64>(OrdinalSets {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 768
-    for i in 0..space.states_len() {
-        let .Some(state) = space.get_cloned(i) else {
-            assert false
-            return
-        }
-        assert correct_ordinals(state)
-    }
+    assert first_broken(768, { state => correct_ordinals(state) }) == 768
 }

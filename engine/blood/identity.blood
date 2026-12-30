@@ -9,8 +9,6 @@ namespace engine
 priv struct Canonical {
     hash: std.crypto.Sha256
     text: std.bytes.Bytes
-    // The last key written to each open object.
-    keys: Vec<str>
     follows: bool
 }
 
@@ -22,7 +20,6 @@ priv fn canonical() -> Canonical {
     Canonical {
         hash: std.crypto.Sha256.new(),
         text: std.bytes.Bytes.with_capacity(CANONICAL_BATCH),
-        keys: [],
         follows: false,
     }
 }
@@ -94,19 +91,20 @@ priv fn canonical_array_end(mut c: Canonical) {
     c.follows = true
 }
 
+priv fn canonical_texts(mut c: Canonical, texts: [[u8]]) {
+    canonical_array(mut c)
+    for text in texts { canonical_text(mut c, text) }
+    canonical_array_end(mut c)
+}
+
 priv fn canonical_object(mut c: Canonical) {
     canonical_next(mut c)
     canonical_bytes(mut c, b"{")
-    c.keys.push("")
     c.follows = false
 }
 
-// Name the next value. A key out of order would hash to a digest that no other
-// writer gives, so it traps.
+// Name the next value.
 priv fn canonical_key(mut c: Canonical, key: str) {
-    let open = c.keys.len() - 1
-    assert c.keys[open] < key
-    c.keys[open] = key.clone()
     canonical_next(mut c)
     canonical_quoted(mut c, key)
     canonical_bytes(mut c, b":")
@@ -114,7 +112,6 @@ priv fn canonical_key(mut c: Canonical, key: str) {
 }
 
 priv fn canonical_object_end(mut c: Canonical) {
-    c.keys.truncate(c.keys.len() - 1)
     canonical_bytes(mut c, b"}")
     c.follows = true
 }
@@ -124,7 +121,6 @@ priv fn canonical_digest(mut c: Canonical) -> [u8; 71] {
     let digest = c.hash.finish()
     c.hash.reset()
     c.text.clear()
-    c.keys.clear()
     c.follows = false
     tagged_sha256(digest)
 }
@@ -145,34 +141,20 @@ priv fn content_digest(source: [u8]) -> [u8; 71] {
 }
 
 priv fn file_occurrence_id(mut c: Canonical, repository: [u8], path: [u8], content: [u8]) -> [u8; 71] {
-    canonical_array(mut c)
-    canonical_text(mut c, b"node.source.v2")
-    canonical_text(mut c, repository)
-    canonical_text(mut c, path)
-    canonical_text(mut c, content)
-    canonical_array_end(mut c)
+    canonical_texts(mut c, [b"node.source.v2", repository, path, content])
     canonical_digest(mut c)
 }
 
 // A file without a registered language is listed under its own identity.
 priv fn omitted_occurrence_id(mut c: Canonical, repository: [u8], path: [u8], content: [u8]) -> [u8; 71] {
-    canonical_array(mut c)
-    canonical_text(mut c, b"node.omitted-source.v1")
-    canonical_text(mut c, repository)
-    canonical_text(mut c, path)
-    canonical_text(mut c, content)
-    canonical_text(mut c, b"unsupported_language")
-    canonical_array_end(mut c)
+    canonical_texts(mut c, [b"node.omitted-source.v1", repository, path, content, b"unsupported_language"])
     canonical_digest(mut c)
 }
 
 priv fn file_identity(mut c: Canonical, repository: [u8], path: [u8]) -> [u8; 71] {
     canonical_array(mut c)
     canonical_text(mut c, b"tracedecay.code-file-identity.v1")
-    canonical_array(mut c)
-    canonical_text(mut c, repository)
-    canonical_text(mut c, path)
-    canonical_array_end(mut c)
+    canonical_texts(mut c, [repository, path])
     canonical_array_end(mut c)
     canonical_digest(mut c)
 }
@@ -194,10 +176,7 @@ priv fn symbol_identity(mut c: Canonical, file: [u8], qualified: [u8], kind: [u8
 priv fn symbol_occurrence_id(mut c: Canonical, file_occurrence: [u8], symbol: [u8]) -> [u8; 81] {
     canonical_array(mut c)
     canonical_text(mut c, b"tracedecay.code-symbol-occurrence.v1")
-    canonical_array(mut c)
-    canonical_text(mut c, file_occurrence)
-    canonical_text(mut c, symbol)
-    canonical_array_end(mut c)
+    canonical_texts(mut c, [file_occurrence, symbol])
     canonical_array_end(mut c)
     let digest = canonical_digest(mut c)
     let id = [0u8; 81]
@@ -208,10 +187,7 @@ priv fn symbol_occurrence_id(mut c: Canonical, file_occurrence: [u8], symbol: [u
 
 // The repository that a hosted project is indexed as.
 priv fn repository_identity(mut c: Canonical, project: [u8]) -> [u8; 71] {
-    canonical_array(mut c)
-    canonical_text(mut c, b"node.project.v1")
-    canonical_text(mut c, project)
-    canonical_array_end(mut c)
+    canonical_texts(mut c, [b"node.project.v1", project])
     canonical_digest(mut c)
 }
 
@@ -281,12 +257,7 @@ requires paths.len() == reasons.len()
     canonical_text(mut c, b"node.unread-generation.v1")
     canonical_text(mut c, content)
     canonical_array(mut c)
-    for i in 0..paths.len() {
-        canonical_array(mut c)
-        canonical_text(mut c, paths[i])
-        canonical_text(mut c, reasons[i])
-        canonical_array_end(mut c)
-    }
+    for i in 0..paths.len() { canonical_texts(mut c, [paths[i], reasons[i]]) }
     canonical_array_end(mut c)
     canonical_array_end(mut c)
     canonical_digest(mut c)
