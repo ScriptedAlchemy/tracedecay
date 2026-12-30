@@ -32,3 +32,11 @@ priv fn fit_component(source: [u8], mut output: [u8], svelte: bool) -> bool {
     }
     changed
 }
+
+// The text to parse for a component, in the positions of its source. `.None`
+// means that the source is parsed as it is. `language` is the parser's name.
+priv fn component_text(language: str, source: [u8]) -> Option<Vec<u8>> {
+    if language != "Astro" && language != "Svelte" { return .None }
+    let output = source.to_vec()
+    if fit_component(source, mut output, language == "Svelte") { .Some(move output) } else { .None }
+}
