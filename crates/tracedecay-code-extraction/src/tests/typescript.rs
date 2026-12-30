@@ -1,28 +1,4 @@
-//! TypeScript documents and the component formats that embed them.
-
-mod component_tests {
-    use crate::{AstroExtractor, Language, LanguageExtractor, SvelteExtractor};
-
-    #[test]
-    fn a_component_keeps_its_script_at_the_original_bytes() {
-        let script = "const résumé = \"界\";";
-        let astro = format!("---\r\n{script}\r\n---\r\n<h1>界</h1>\r\n");
-        let svelte = format!("<script lang=\"ts\">\r\n{script}\r\n</script>\r\n<h1>界</h1>\r\n");
-        let cases: [(Language, &str); 2] = [(AstroExtractor, &astro), (SvelteExtractor, &svelte)];
-        for (extractor, source) in cases {
-            let prepared = extractor.prepare_parse_source(source).unwrap();
-            assert_eq!(prepared.trim(), script);
-            assert_eq!(prepared.find(script), source.find(script));
-            assert_eq!(prepared.len(), source.len());
-            let breaks = |text: &str| {
-                text.match_indices(['\r', '\n'])
-                    .map(|(at, _)| at)
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(breaks(&prepared), breaks(source));
-        }
-    }
-}
+//! TypeScript documents.
 
 mod value_use_tests {
     use crate::{ExtractionArtifactV1, TypeScriptExtractor};

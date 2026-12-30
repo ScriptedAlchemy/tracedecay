@@ -4,7 +4,6 @@
 //! only `lang-metal` enabled must extract real Metal Shading Language through
 //! both its own parse and the one that indexing makes.
 
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 include!("support/names.rs");
@@ -50,7 +49,6 @@ fn metal_dispatches_on_its_extension() {
         .extractor_for_file("shaders/lit.metal")
         .expect("Metal extension registered");
     assert_eq!(extractor.language_name(), "Metal");
-    assert_eq!(extractor.grammar_key("shaders/lit.metal").unwrap(), "cpp");
 }
 
 #[test]

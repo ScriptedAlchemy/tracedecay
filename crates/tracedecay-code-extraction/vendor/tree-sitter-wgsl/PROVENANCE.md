@@ -2,8 +2,7 @@
 
 `src/parser.c`, `src/scanner.c`, and `src/tree_sitter/parser.h` are the
 generated WGSL grammar sources that `engine/grammars/grammars.bzl`
-compiles under the `lang-wgsl` feature and that `src/ts_provider.rs` binds
-through `tree_sitter_language::LanguageFn`.
+compiles and lists in the table that Blood searches.
 
 ## Source
 
@@ -33,10 +32,10 @@ ships as part of the upstream package and is imported unchanged.
 ## Why a copied grammar rather than the crate
 
 The crate's Rust binding depends on `tree-sitter ~0.20.6`, whose `Language`
-type is not compatible with the `tree-sitter` 0.26 runtime used here, and no
+type is not compatible with the `tree-sitter` 0.27 runtime used here, and no
 newer release exists. The generated C sources themselves are still accepted by
-the 0.26 runtime, so `build.rs` compiles `src/parser.c` and `src/scanner.c`
-directly and `ts_provider.rs` declares the `tree_sitter_wgsl` entry point.
+the 0.27 runtime, so Bazel compiles `src/parser.c` and `src/scanner.c`
+directly.
 Only `src/` is imported; `grammar.js`, `queries/`, and the Rust binding are not
 needed to build.
 

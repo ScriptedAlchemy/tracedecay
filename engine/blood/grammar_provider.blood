@@ -35,8 +35,3 @@ priv fn grammar_entry(key: [u8]) -> u64 needs { std.Unsafe, GrammarTable } {
     }
     0
 }
-
-@export("td_resolve_grammar")
-pub fn td_resolve_grammar(key: [u8]) -> u64 {
-    provide { std.Unsafe, GrammarTable } { grammar_entry(key) }
-}

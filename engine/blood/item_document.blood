@@ -65,22 +65,6 @@ priv fn lend_facts(f: FileFacts, line: str, context: u64, emit: u64) -> u32 need
                      f.arities, f.methods, f.tokens, f.types, f.errors, f.visits, line)
 }
 
-// `text` is what the host's `tree` was parsed from.
-@export("td_extract_document")
-pub fn td_extract_document(tree: u64, ordinal: u32, path: [u8], text: [u8], context: u64, emit: u64) -> u32 {
-    if tree == 0 || context == 0 || emit == 0 { return 0 }
-    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
-    let .Some(language) = parser_language(ordinal) else { return 0 }
-    provide { std.Unsafe } {
-        provide { HostTree, FactHost } {
-            let lent = SyntaxTree { address: tree }
-            let facts = extract_facts(lent, language.dialect, file, text)
-            let _ = give_tree(move lent)
-            lend_facts(facts, "", context, emit)
-        }
-    }
-}
-
 // Returns 1 for a file that was read and 2 for a refused parse.
 @export("td_read_document")
 pub fn td_read_document(ordinal: u32, declarations: bool, path: [u8], source: [u8], job: u64,

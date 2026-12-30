@@ -228,16 +228,6 @@ test "TypeScript refines its grammar by extension and names an unknown one" {
     assert grammar_named("TypeScript", "a.Vue", "Vue")
 }
 
-test "a grammar key that does not fit is refused without a partial write" {
-    let key = [0u8; 4]
-    let language = std.bytes.of_str("Rust")
-    assert td_parser_grammar(language, [], mut key) == 4
-    assert key[0] == 'r' && key[3] == 't'
-    let short = [0u8; 3]
-    assert td_parser_grammar(language, [], mut short) == 0
-    assert short[0] == 0
-}
-
 test "import roots obey the importing language's segment boundaries" {
     for root in ["crate", "crate::target", "self", "self::target", "super", "super::target"] {
         assert relative_import(46, root)

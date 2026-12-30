@@ -18,13 +18,13 @@ test "Svelte keeps every script body and blanks its tags and markup" {
     assert component_reads("Svelte", "<script\n>\na\n<script>\nb", "       \n \n \n        \nb")
 }
 
-test "a component probe reports markup without an output buffer" {
-    let probe = Vec.new<u8>()
-    let blank = std.bytes.of_str("\n\n")
-    let markup = std.bytes.of_str("\n<b>")
-    assert td_component_script(false, [], mut probe) == 1 && td_component_script(true, [], mut probe) == 1
-    assert td_component_script(false, blank, mut probe) == 1 && td_component_script(true, blank, mut probe) == 1
-    assert td_component_script(false, markup, mut probe) == 2 && td_component_script(true, markup, mut probe) == 2
+test "a component keeps its script at the original bytes" {
+    let script = "const résumé = \"界\";"
+    assert component_reads("Astro", "---\r\n$script\r\n---\r\n<h1>界</h1>\r\n",
+                           "   \r\n$script\r\n   \r\n            \r\n")
+    assert component_reads("Svelte", "<script lang=\"ts\">\r\n$script\r\n</script>\r\n<h1>界</h1>\r\n",
+                           "                  \r\n$script\r\n         \r\n            \r\n")
+    assert component_reads("Astro", "\n<b>", "\n   ") && component_reads("Svelte", "\n<b>", "\n   ")
 }
 
 test "a file without markup and any other language are parsed as they are" {

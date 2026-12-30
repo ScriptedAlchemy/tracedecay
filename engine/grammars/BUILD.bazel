@@ -5,6 +5,13 @@ grammar_table(
     visibility = ["//engine/blood:__pkg__"],
 )
 
+# The Tree-sitter library that every generated parser runs on.
+alias(
+    name = "runtime",
+    actual = "@grammar_sources//:runtime",
+    visibility = ["//engine/blood:__pkg__"],
+)
+
 filegroup(
     name = "licenses",
     srcs = glob(["licenses/*.txt"]) + ["@grammar_sources//:licenses"],

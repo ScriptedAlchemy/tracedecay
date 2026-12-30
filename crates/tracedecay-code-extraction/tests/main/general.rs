@@ -1,4 +1,4 @@
-use tracedecay_code_extraction::{LanguageExtractor, LanguageRegistry};
+use tracedecay_code_extraction::LanguageRegistry;
 use tracedecay_domain::*;
 
 #[test]

@@ -186,11 +186,10 @@ priv fn refusal_unread(refusal: ParseRefusal) -> bool {
 pub struct ParseAnswer {
     tree: u64
     detail: u64
-    cut: u64
 }
 
-// Returns 1 and gives the host the tree, or the code of the refusal. Zero is
-// an invalid request.
+// Returns 1 and gives the caller the tree, or the code of the refusal. A trap
+// in a grammar ends here with zero, so it costs its file and nothing else.
 @export("td_parse_source")
 pub fn td_parse_source(key: [u8], entry: u64, source: [u8], job: u64,
                        mut answer: ParseAnswer) -> u32 {
@@ -206,8 +205,7 @@ pub fn td_parse_source(key: [u8], entry: u64, source: [u8], job: u64,
                     return refusal.status
                 },
             }
-            let ParsedSource { tree, cut } = move parsed
-            answer.cut = parse_cut_code(cut)
+            let ParsedSource { tree, cut: _ } = move parsed
             answer.tree = give_tree(move tree)
             1
         }

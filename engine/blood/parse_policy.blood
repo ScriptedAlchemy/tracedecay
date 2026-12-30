@@ -50,10 +50,3 @@ priv fn parse_cut(kind: GrammarKind, repaired: bool, fitted: bool, limited: bool
     if repaired && kind == .Fortran { .Hidden } else { .None }
 }
 
-priv fn parse_cut_code(cut: ParseCut) -> u64 {
-    match cut {
-        .None => 0,
-        .Nested => 1,
-        .Hidden => 2,
-    }
-}

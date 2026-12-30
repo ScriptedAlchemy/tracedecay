@@ -216,6 +216,21 @@ fn a_syntax_read_names_its_state_and_stops_where_the_document_does() {
         };
         assert_eq!((state.as_str(), nodes.len()), (expected, 0));
     }
+    // The inline Markdown parser reads fragments, so no key names it.
+    for key in ["markdow", "markdown_inline", "markdown\0", "Markdown"] {
+        let unread = read_syntax(Some((key, "# A\n")), 0);
+        assert!(
+            matches!(&unread, SyntaxRead::Answered { state, .. } if state == "unsupported"),
+            "{key:?}: {unread:?}"
+        );
+    }
+    for key in ["markdown", "cobol", "kotlin"] {
+        let read = read_syntax(Some((key, "\n")), 0);
+        assert!(
+            matches!(&read, SyntaxRead::Answered { state, .. } if state == "rows"),
+            "{key}: {read:?}"
+        );
+    }
     let blocks = "{-".repeat(5_000);
     // Every newline inside the run scans the rest of it.
     let run = format!("a\n{}b\n", "  \n".repeat(16_384));

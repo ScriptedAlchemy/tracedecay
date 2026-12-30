@@ -25,22 +25,6 @@ priv fn grammar_blank(mut output: [u8], start: u64, end: u64) {
 
 priv fn grammar_tail(byte: u8) -> bool { (byte & 0xc0) == 0x80 }
 
-// Probe with an empty output, then edit a fresh copy only if needed.
-@export("td_component_script")
-pub fn td_component_script(svelte: bool, source: [u8], mut output: [u8]) -> u32 {
-    if output.len() != 0 && output.len() != source.len() { return 0 }
-    if fit_component(source, mut output, svelte) { 2 } else { 1 }
-}
-
-test "component masks reject partial or oversized buffers" {
-    let source = [62u8; 201]
-    let short = [62u8; 200]
-    let long = [62u8; 202]
-    assert td_component_script(false, source, mut short) == 0
-    assert td_component_script(true, source, mut long) == 0
-    assert short[0] == '>' && long[0] == '>'
-}
-
 test "grammar bytes follow ASCII whitespace, alphanumeric and UTF-8 boundaries" {
     assert !grammar_tail(127) && grammar_tail(128) && grammar_tail(191) && !grammar_tail(192)
 }

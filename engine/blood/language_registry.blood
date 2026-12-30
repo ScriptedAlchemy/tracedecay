@@ -298,16 +298,6 @@ priv fn parser_grammar(language: str, path: [u8]) -> str {
     }
 }
 
-// Returns the length of the key, or zero if it cannot be named in `key`.
-@export("td_parser_grammar")
-pub fn td_parser_grammar(language: [u8], path: [u8], mut key: [u8]) -> u64 {
-    let name = std.text.from_utf8_slice(language) catch { std.Malformed { .. } => return 0 }
-    let grammar = parser_grammar(name, path)
-    if grammar.len() > key.len() { return 0 }
-    for i in 0..grammar.len() { key[i] = grammar.byte(i) }
-    grammar.len()
-}
-
 extern service LanguageSink {
     @indirect priv fn catalog(callback: u64, context: u64, json: [u8]) -> u32;
 }

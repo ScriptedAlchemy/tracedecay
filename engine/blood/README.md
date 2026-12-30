@@ -457,10 +457,9 @@ bitmap. Exceeding the limit leaves coverage unknown.
 - [Parsing](parse_document.blood) looks up compiled [C grammars](../grammars/README.md)
   through the [provider](grammar_provider.blood). Blood owns parser setup,
   [work limits](parse_policy.blood), [scanner fitting](grammar_fit.blood),
-  recovery and cleanup. The parser's callbacks read the job's
+  recovery, trees and cleanup. The parser's callbacks read the job's
   [control cell](jobs.blood) themselves, so a cancelled or expired job stops
-  the parse without a call into its host. Rust lends source bytes and takes
-  ownership of the accepted tree for extraction.
+  the parse without a call into its host. No tree leaves Blood.
 
 - [Components](grammar_component.blood) use the same rewrite to blank all of
   an Astro or Svelte file except its script, so TypeScript positions are those

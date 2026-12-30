@@ -3,16 +3,12 @@
 //! Blood parses and reads every document. This crate names the languages a
 //! build links and copies Blood's facts into the rows its callers compare.
 
-use std::borrow::Cow;
 use std::sync::LazyLock;
 
 mod extraction_artifact;
 mod facts;
-mod grammar_limits;
-pub mod incremental;
 #[cfg(test)]
 mod tests;
-pub mod ts_provider;
 
 pub use extraction_artifact::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
@@ -116,35 +112,6 @@ pub const ENABLED_LANGUAGES: &[u32] = &[
     52,
 ];
 
-use incremental::ParseError;
-use tree_sitter::Tree;
-
-/// How one language's documents are prepared, parsed and read.
-pub trait LanguageExtractor: Send + Sync {
-    /// Human-readable language name.
-    fn language_name(&self) -> &str;
-
-    /// Grammar key used by the shared parser for this path.
-    fn grammar_key(&self, file_path: &str) -> Result<String, ParseError> {
-        ts_provider::grammar_key(self.language_name(), file_path)
-    }
-
-    /// Source presented to the grammar. Composite adapters may mask
-    /// non-code bytes, but must preserve exact byte length and newline offsets
-    /// so source positions remain authoritative. A refusal is
-    /// the document's parse error.
-    fn prepare_parse_source<'a>(&self, source: &'a str) -> Result<Cow<'a, str>, ParseError>;
-
-    /// Walk a parsed document once. `parsed_source` is the prepared text.
-    fn extract_parsed_artifact_prepared(
-        &self,
-        file_path: &str,
-        source: &str,
-        parsed_source: &str,
-        tree: &Tree,
-    ) -> ExtractionArtifactV1;
-}
-
 /// One language of Blood's parser registry, by its ordinal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Language(u32);
@@ -168,6 +135,11 @@ impl Language {
             .ok()?
             .iter()
             .find(|row| row.language == self)
+    }
+
+    /// The name that people read, such as "C++".
+    pub fn language_name(self) -> &'static str {
+        self.row().map_or("", |row| &row.name)
     }
 
     /// Mask, parse and read a whole file. The second value says what the parse
@@ -195,33 +167,6 @@ impl Language {
     pub fn extract_declarations(self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
         facts::read(self.0, true, file_path, source, 0)
             .map_or_else(ExtractionArtifactV1::unread, |document| document.artifact)
-    }
-}
-
-impl LanguageExtractor for Language {
-    fn language_name(&self) -> &str {
-        self.row().map_or("", |row| &row.name)
-    }
-
-    fn prepare_parse_source<'a>(&self, source: &'a str) -> Result<Cow<'a, str>, ParseError> {
-        use grammar_limits::{Component, component_script};
-        let component = match self.language_name() {
-            "Svelte" => Component::Svelte,
-            "Astro" => Component::Astro,
-            _ => return Ok(Cow::Borrowed(source)),
-        };
-        let _span = tracedecay_domain::telemetry::span("code_extraction.language");
-        component_script(component, source)
-    }
-
-    fn extract_parsed_artifact_prepared(
-        &self,
-        file_path: &str,
-        _source: &str,
-        parsed_source: &str,
-        tree: &Tree,
-    ) -> ExtractionArtifactV1 {
-        facts::walk(self.0, file_path, parsed_source, tree)
     }
 }
 

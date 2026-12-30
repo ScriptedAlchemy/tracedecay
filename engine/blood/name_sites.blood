@@ -47,7 +47,7 @@ shareable extern service SiteParser {
 // parse is a contained call. Its refusal then has no status.
 priv fn site_tree(key: str, entry: u64, source: [u8], job: u64) -> SyntaxTree
 needs { SiteParser } fails { ParseRefusal } {
-    let answer = ParseAnswer { tree: 0, detail: 0, cut: 0 }
+    let answer = ParseAnswer { tree: 0, detail: 0 }
     let status = SiteParser.parse(key, entry, source, job, mut answer)
     if status != 1 { fail ParseRefusal { status, detail: answer.detail } }
     SyntaxTree { address: answer.tree }
