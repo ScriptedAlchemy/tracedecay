@@ -19,7 +19,7 @@ static bool sources(TdCall *call, napi_value value, bool (*read)(TdCall *, napi_
   for (uint32_t i = 0; i < out->paths.count; i++) {
     napi_handle_scope scope;
     napi_value row;
-    if (api.napi_open_handle_scope(call->env, &scope) != napi_ok) return false;
+    if (!td_node_ok(api.napi_open_handle_scope(call->env, &scope), &call->failure, "")) return false;
     bool accepted = td_element(call, value, i, &row) && read(call, row, &out->items[i]);
     api.napi_close_handle_scope(call->env, scope);
     if (!accepted) return false;
