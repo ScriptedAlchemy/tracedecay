@@ -288,14 +288,18 @@ impl StaticLanguageRegistry {
             // when more calls found their declaration across files.
             // Module loads inside expressions now contribute dependencies in
             // TypeScript and embedded scripts.
+            let grammar_revision = match language.as_str() {
+                "scala" | "sql" => 2,
+                _ => 1,
+            };
             let extractor_revision = match language.as_str() {
                 "rust" => 24,
                 "typescript" => 22,
                 "svelte" | "astro" => 18,
                 "go" => 12,
                 "java" => 10,
-                "ruby" | "protobuf" | "python" | "kotlin" | "lua" | "scala" | "swift" => 9,
-                "json" | "sql" | "dart" | "csharp" | "php" => 8,
+                "ruby" | "protobuf" | "python" | "kotlin" | "lua" | "scala" | "sql" | "swift" => 9,
+                "json" | "dart" | "csharp" | "php" => 8,
                 "c" | "cpp" | "metal" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 8,
                 _ => 7,
             };
@@ -307,7 +311,7 @@ impl StaticLanguageRegistry {
                 ))
                 .expect("descriptor revision is canonical"),
                 grammar_revision: GrammarRevision::new(format!(
-                    "grammar.tree-sitter.{language}.v1"
+                    "grammar.tree-sitter.{language}.v{grammar_revision}"
                 ))
                 .expect("grammar revision is canonical"),
                 extractor_revision: ExtractorRevision::new(format!(
