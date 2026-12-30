@@ -227,7 +227,11 @@ cc_test(
 cc_test(
     name = "job_trap_test",
     srcs = ["containment/jobs.c"],
-    linkopts = ["-Wl,--wrap=ts_node_end_byte"],
+    linkopts = [
+        "-Wl,--wrap=ts_node_end_byte",
+        "-Wl,--wrap=ts_parser_parse_with_options",
+        "-Wl,--wrap=ts_tree_delete",
+    ],
     linkstatic = True,
     target_compatible_with = ["@platforms//os:linux"],
     deps = [":engine"],
