@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 // Stages are modules, ENV and ARG are constants, and EXPOSE and LABEL are fields.
 test('test_dockerfile_declarations_by_kind', async () => {
@@ -67,20 +67,10 @@ test('copy_resolves_the_latest_alias_and_keeps_earlier_stage_indices', async () 
   }
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'FROM scratch AS tiny\n');
-  const file = await extract('region.dockerfile', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.dockerfile', 'region.dockerfile', 'public', `0:0-${lines}:0`, null],
-      ['module', 'region.dockerfile::tiny', 'tiny', 'public', `${lines}:0-${lines}:20`, 'FROM scratch AS tiny'],
-    ],
-    edges: [['contains', 'region.dockerfile', 'region.dockerfile::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.dockerfile', 'FROM scratch AS tiny\n', line =>
+    ['module', 'region.dockerfile::tiny', 'tiny', 'public', `${line}:0-${line}:20`, 'FROM scratch AS tiny']));
 
-// Every row that a small file has.
 test('a file of every instruction has these rows and no others', async () => {
   const file = await extract('Dockerfile', `# syntax=docker/dockerfile:1
 ARG BASE=alpine:3

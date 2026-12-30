@@ -1,11 +1,6 @@
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { join } = require('node:path');
 const { test } = require('node:test');
-const { FIXTURES, extract, fixture, padded } = require('../support.cjs');
-
-/** Names of the nodes that the node `name` directly contains, in order. */
-const children = (file, name) => file.pairs('contains').filter(([owner]) => owner === name).map(([, child]) => child);
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_nix_nested_functions', async () => {
   const file = await fixture('sample.nix');
@@ -38,8 +33,7 @@ test('test_nix_import_path_resolution', async () => {
 });
 
 /** The sample flake under the name that makes it one. */
-const flake = () =>
-  extract('flake.nix', readFileSync(join(FIXTURES, 'sample-flake.nix'), 'utf8'));
+const flake = () => fixture('sample-flake.nix', 'flake.nix');
 
 test('test_nix_derivation_fields', async () => {
   const file = await flake();
@@ -73,25 +67,15 @@ test('test_fixture_nix', async () => {
   assert.deepEqual(file.calls(), [
     'builtins.trace', 'builtins.trace', 'toString', 'toString', 'builtins.genList', 'builtins.genList', 'mkConnection',
   ]);
-  assert.deepEqual(children(file, 'networking'), ['mkPool', 'validateConfig', 'defaultConfig']);
-  assert.deepEqual(children(file, 'defaultConfig'), ['host', 'port', 'tls']);
+  assert.deepEqual(file.members('networking'), ['mkPool', 'validateConfig', 'defaultConfig']);
+  assert.deepEqual(file.members('defaultConfig'), ['host', 'port', 'tls']);
   assert.deepEqual(file.nodes.filter(node => node.visibility !== 'public'), []);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', '{ tiny = x: x; }\n');
-  const file = await extract('region.nix', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.nix', 'region.nix', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.nix::tiny', 'tiny', 'public', `${lines}:2-${lines}:14`, 'tiny = x: x;'],
-    ],
-    edges: [['contains', 'region.nix', 'region.nix::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.nix', '{ tiny = x: x; }\n', line =>
+    ['function', 'region.nix::tiny', 'tiny', 'public', `${line}:2-${line}:14`, 'tiny = x: x;']));
 
-// Every row that small files have.
 test('a file of every binding has these rows and no others', async () => {
   const file = await extract('kit/box.nix', `# The kit.
 { pkgs, lib ? import ./lib.nix, ... }:

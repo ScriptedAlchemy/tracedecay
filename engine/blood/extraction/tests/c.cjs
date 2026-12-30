@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded, read, syntax } = require('../support.cjs');
+const { extract, fixture, parsesOf, read, readsInPlace, syntax } = require('../support.cjs');
 
 test('test_c_file_node_is_root', async () => {
   const file = await extract('test.c', `
@@ -51,7 +51,7 @@ union Data {
 `);
   assert.deepEqual(file.names('union'), ['Data']);
   assert.deepEqual(file.names('field'), ['i', 'f']);
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'Data'), [['Data', 'i'], ['Data', 'f']]);
+  assert.deepEqual(file.members('Data'), ['i', 'f']);
 });
 
 test('test_c_enum_with_constants', async () => {
@@ -145,7 +145,7 @@ struct Rect {
 };
 `);
   assert.ok(file.node('Rect', 'struct'));
-  assert.equal(file.pairs('contains').filter(([owner]) => owner === 'Rect').length, 2);
+  assert.deepEqual(file.members('Rect'), ['width', 'height']);
 });
 
 test('test_c_function_pointer_typedef', async () => {
@@ -188,7 +188,7 @@ static int counter = 0;
 
 test('test_fixture_c', async () => {
   const file = await fixture('sample.c');
-  const names = {
+  file.assertNames({
     include: ['stdio.h', 'stdlib.h', 'string.h'],
     preprocessor_def: ['MAX_BUFFER_SIZE'],
     typedef: ['Point', 'Variant', 'Status', 'Callback'],
@@ -198,8 +198,7 @@ test('test_fixture_c', async () => {
     enum: ['Status'],
     enum_variant: ['STATUS_OK', 'STATUS_ERROR', 'STATUS_PENDING', 'STATUS_TIMEOUT'],
     function: ['point_distance', 'point_new', 'set_error', 'process_variant', 'main'],
-  };
-  for (const [kind, expected] of Object.entries(names)) assert.deepEqual(file.names(kind), expected, kind);
+  });
   assert.equal(file.node('set_error', 'function').visibility, 'private');
   assert.deepEqual(file.calls(), [
     'sqrt', 'strncpy', 'cb', 'printf', 'set_error', 'point_new', 'point_new', 'point_distance', 'printf', 'process_variant',
@@ -215,50 +214,23 @@ test('test_fixture_c_header', async () => {
   assert.deepEqual(file.names('function'), ['rect_new', 'rect_area', 'rect_contains', 'log_init']);
 });
 
-/** Calls as `name line:column`, each with the only declaration of `owner` around it. */
-function owned(file, owner) {
-  return file.references.filter(row => row.kind === 'calls').flatMap(row => {
-    const around = file.nodes.filter(node => node.name === owner && node.startLine <= row.line && row.line <= node.endLine);
-    if (around.length === 0) return [];
-    assert.deepEqual(around.map(node => node.id), [row.source], `${row.name} belongs to ${owner}`);
-    return [`${row.name} ${row.line}:${row.column}`];
-  });
-}
-
-/** Names of the nodes that start on each line, without the file. */
-const lines = file => file.nodes.slice(1).map(node => [node.startLine, node.name]);
-
-/** Reads a file that must parse as a whole. */
-async function complete(source) {
-  const file = await read('example.c', source);
-  assert.equal(file.lost, null, source);
-  return file;
-}
-
-const PARTIAL = 'retained parse incomplete: [SyntaxErrors]; first ';
-
-/** The first site that a partial parse names, and its file. */
-async function partial(source) {
-  const file = await read('example.c', source);
-  assert.ok(file.lost?.startsWith(PARTIAL), `${file.lost} for ${source}`);
-  return { file, site: file.lost.slice(PARTIAL.length) };
-}
+const { complete, partial } = parsesOf('example.c');
 
 test('initializer_include_preserves_following_call_with_crlf', async () => {
   const file = await complete([
     '#include "outside.h"', 'static const struct entry entries[] = {', '\t# \tinclude\t"data/entries.h" \t', '};',
     'int after(void) { return before(); }', '',
   ].join('\r\n'));
-  assert.deepEqual(lines(file), [[0, 'outside.h'], [1, 'entries'], [4, 'after']]);
-  assert.deepEqual(owned(file, 'after'), ['before 4:25']);
+  assert.deepEqual(file.starts(), [[0, 'outside.h'], [1, 'entries'], [4, 'after']]);
+  assert.deepEqual(file.callsWithin('after'), ['before 4:25']);
 });
 
 test('conditional_c_definitions_keep_each_body_and_its_calls', async () => {
   const file = await complete(
     '#ifdef FAST\nint fast(void) { return run(); }\n#else\nint slow(void) { return wait(); }\n#endif\n');
-  assert.deepEqual(lines(file), [[1, 'fast'], [3, 'slow']]);
-  assert.deepEqual(owned(file, 'fast'), ['run 1:24']);
-  assert.deepEqual(owned(file, 'slow'), ['wait 3:24']);
+  assert.deepEqual(file.starts(), [[1, 'fast'], [3, 'slow']]);
+  assert.deepEqual(file.callsWithin('fast'), ['run 1:24']);
+  assert.deepEqual(file.callsWithin('slow'), ['wait 3:24']);
 });
 
 const FOREACH_BODY = `int count(jv keys) {
@@ -271,14 +243,14 @@ const FOREACH_BODY = `int count(jv keys) {
 `;
 
 test('statement_macro_inside_a_callable_does_not_hide_a_later_error', async () => {
-  assert.deepEqual(lines(await complete(FOREACH_BODY)), [[0, 'count']]);
+  assert.deepEqual((await complete(FOREACH_BODY)).starts(), [[0, 'count']]);
   assert.equal((await partial(`${FOREACH_BODY}int broken(int a, {\n}\n`)).site, 'Error at 8:1');
 });
 
 test('owned_terminators_leave_a_later_error_as_the_first_site', async () => {
   const { file, site } = await partial(
     'int f(void) { return 1 }\nint g(void) { return 2 }\nint broken(int a, {\n}\n');
-  assert.deepEqual(lines(file), [[0, 'f'], [1, 'g']]);
+  assert.deepEqual(file.starts(), [[0, 'f'], [1, 'g']]);
   assert.equal(site, 'Error at 3:1');
 });
 
@@ -313,23 +285,14 @@ test('invalid_initializer_directives_are_reported', async () => {
   ]) await partial(`int entries[] = {\n${body}};\n`);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'int tiny(void) { return 1; }\n');
-  const file = await extract('region.c', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.c', 'region.c', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.c::tiny', 'tiny', 'public', `${lines}:0-${lines}:28`, 'int tiny(void)'],
-    ],
-    edges: [['contains', 'region.c', 'region.c::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.c', 'int tiny(void) { return 1; }\n', line =>
+    ['function', 'region.c::tiny', 'tiny', 'public', `${line}:0-${line}:28`, 'int tiny(void)']));
 
 test('a partial parse names the first of several errors', async () => {
   const { file, site } = await partial('int f(void) { return ) 1; }\nint g(void) { return ) 2; }\n');
   assert.equal(site, 'Error at 1:22');
-  assert.deepEqual(lines(file), [[0, 'f'], [1, 'g']]);
+  assert.deepEqual(file.starts(), [[0, 'f'], [1, 'g']]);
 });
 
 // The rest of the file is one error then, and only whole definitions in it survive.
@@ -338,11 +301,10 @@ test('a conditional that never closes keeps its complete definitions', async () 
     '#ifdef FAST\nint fast(void) { return run(); }\nint odd(int a b) { return 1; }\nint broken( {\n' +
     'int later(void) { return stop(); }\nint half(void) {\n');
   assert.equal(site, 'Error at 1:1');
-  assert.deepEqual(lines(file), [[1, 'fast'], [4, 'later']]);
-  assert.deepEqual([...owned(file, 'fast'), ...owned(file, 'later')], ['run 1:24', 'stop 4:25']);
+  assert.deepEqual(file.starts(), [[1, 'fast'], [4, 'later']]);
+  assert.deepEqual([...file.callsWithin('fast'), ...file.callsWithin('later')], ['run 1:24', 'stop 4:25']);
 });
 
-// Every row that a small file has.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.c', `#include <stdio.h>
 #include "kit.h"

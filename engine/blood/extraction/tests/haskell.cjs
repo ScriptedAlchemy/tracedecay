@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded } = require('../support.cjs');
+const { extract, readsInPlace } = require('../support.cjs');
 
 test('haskell_unicode_constructors_and_qualified_imports', async () => {
   const file = await extract('Demo.hs', 'module Demo where\nimport qualified Δ.Tools as T\ndata Ωmega = Done\n');
@@ -9,18 +9,9 @@ test('haskell_unicode_constructors_and_qualified_imports', async () => {
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'tiny = 1\n');
-  const file = await extract('Region.hs', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'Region.hs', 'Region.hs', 'public', `0:0-${lines}:0`, null],
-      ['function', 'Region.hs::tiny', 'tiny', 'public', `${lines}:0-${lines}:8`, 'tiny = 1'],
-    ],
-    edges: [['contains', 'Region.hs', 'Region.hs::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('Region.hs', 'tiny = 1\n', line =>
+    ['function', 'Region.hs::tiny', 'tiny', 'public', `${line}:0-${line}:8`, 'tiny = 1']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('Kit.hs', `module Kit.Box where

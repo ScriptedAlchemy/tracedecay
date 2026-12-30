@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded } = require('../support.cjs');
+const { extract, readsInPlace } = require('../support.cjs');
 
 test('ddl_declarations_keep_the_local_name_and_qualified_signature', async () => {
   const file = await extract('migration.sql', 'CREATE TABLE app.users (id INT);\nDROP TABLE app.users;\n');
@@ -10,20 +10,10 @@ test('ddl_declarations_keep_the_local_name_and_qualified_signature', async () =>
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'CREATE TABLE tiny (id INT);\n');
-  const file = await extract('region.sql', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.sql', 'region.sql', 'public', `0:0-${lines}:0`, null],
-      ['class', 'region.sql::tiny', 'tiny', 'public', `${lines}:0-${lines}:26`, 'CREATE TABLE tiny (id INT)'],
-    ],
-    edges: [['contains', 'region.sql', 'region.sql::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.sql', 'CREATE TABLE tiny (id INT);\n', line =>
+    ['class', 'region.sql::tiny', 'tiny', 'public', `${line}:0-${line}:26`, 'CREATE TABLE tiny (id INT)']));
 
-// Every row that a small file has.
 test('a file of every statement has these rows and no others', async () => {
   const file = await extract('kit/box.sql', `-- The kit.
 CREATE TABLE kit.box (

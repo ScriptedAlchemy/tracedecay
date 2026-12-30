@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_fixture_swift', async () => {
   const file = await fixture('sample.swift');
@@ -23,8 +23,7 @@ test('test_fixture_swift', async () => {
   assert.deepEqual(file.calls(), [
     'type', 'assert', 'init', 'print', 'squareRoot', 'lowercased', 'replacingOccurrences', 'map', 'description',
   ]);
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'Connection').map(([, member]) => member),
-    ['port', 'connected', 'init', 'connect', 'disconnect', 'isConnected']);
+  assert.deepEqual(file.members('Connection'), ['port', 'connected', 'init', 'connect', 'disconnect', 'isConnected']);
   assert.deepEqual(file.nodes.filter(node => node.async).map(node => [node.kind, node.name]), [['method', 'connect']]);
   assert.deepEqual(file.nodes.filter(node => node.visibility === 'private').map(node => [node.kind, node.name]),
     [['method', 'validate'], ['property', 'connected']]);
@@ -250,18 +249,9 @@ class Page {
   assert.deepEqual(file.calls(file.node('open')), ['refresh', 'refresh']);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'func tiny() {}\n');
-  const file = await extract('region.swift', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.swift', 'region.swift', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.swift::tiny', 'tiny', 'public', `${lines}:0-${lines}:14`, 'func tiny() {}'],
-    ],
-    edges: [['contains', 'region.swift', 'region.swift::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.swift', 'func tiny() {}\n', line =>
+    ['function', 'region.swift::tiny', 'tiny', 'public', `${line}:0-${line}:14`, 'func tiny() {}']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit.swift', `import Foundation

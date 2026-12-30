@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_fixture_zig', async () => {
   const file = await fixture('sample.zig');
@@ -10,9 +10,8 @@ test('test_fixture_zig', async () => {
   assert.deepEqual(file.names('enum'), ['LogLevel']);
   assert.deepEqual(file.names('enum_variant'), ['debug', 'info', 'warning', 'err']);
   assert.deepEqual(file.names('struct'), ['Point', 'Connection']);
-  const members = owner => file.pairs('contains').filter(([name]) => name === owner).map(([, member]) => member);
-  assert.deepEqual(members('Point'), ['x', 'y', 'distance', 'origin']);
-  assert.deepEqual(members('Connection'),
+  assert.deepEqual(file.members('Point'), ['x', 'y', 'distance', 'origin']);
+  assert.deepEqual(file.members('Connection'),
     ['host', 'port', 'connected', 'init', 'connect', 'disconnect', 'isConnected']);
   assert.deepEqual(file.all('function').map(node => [node.name, node.visibility]),
     [['log', 'public'], ['processConnections', 'public'], ['point distance', 'private']]);
@@ -142,18 +141,9 @@ test('test_zig_struct_with_multiple_methods', async () => {
   assert.deepEqual(file.names('method'), ['init', 'connect', 'disconnect', 'isConnected']);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'pub fn tiny() void {}\n');
-  const file = await extract('region.zig', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.zig', 'region.zig', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.zig::tiny', 'tiny', 'public', `${lines}:0-${lines}:21`, 'pub fn tiny() void {}'],
-    ],
-    edges: [['contains', 'region.zig', 'region.zig::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.zig', 'pub fn tiny() void {}\n', line =>
+    ['function', 'region.zig::tiny', 'tiny', 'public', `${line}:0-${line}:21`, 'pub fn tiny() void {}']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit.zig', `const std = @import("std");

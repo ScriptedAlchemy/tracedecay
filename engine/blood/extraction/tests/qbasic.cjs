@@ -1,17 +1,16 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
-
-const ROUTINES = ['LogMessage', 'ValidateConfig', 'ConnectServer', 'DisconnectServer', 'IsConnected'];
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_fixture_qbasic', async () => {
   const file = await fixture('sample.qb');
   assert.deepEqual(file.names('file'), ['sample.qb']);
   assert.deepEqual(file.names('struct'), ['Endpoint']);
   const fields = ['host', 'port', 'connected'];
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'Endpoint').map(([, field]) => field), fields);
+  assert.deepEqual(file.members('Endpoint'), fields);
   assert.deepEqual(file.all('field').filter(node => node.qualifiedName.includes('Endpoint')).map(node => node.name), fields);
-  assert.deepEqual(file.names('function'), ROUTINES);
+  assert.deepEqual(file.names('function'),
+    ['LogMessage', 'ValidateConfig', 'ConnectServer', 'DisconnectServer', 'IsConnected']);
   assert.deepEqual(file.names('const'), ['MAX_RETRIES', 'DEFAULT_PORT']);
   assert.deepEqual(file.calls(), ['ValidateConfig', 'ConnectServer', 'DisconnectServer', ...Array(7).fill('LogMessage')]);
 });
@@ -56,18 +55,9 @@ test('calls_keep_their_enclosing_routine_and_coordinates', async () => {
     [['app.qb', 'Outer', 0, 0], ['Outer', 'Inner', 3, 4]]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'CONST TINY = 1\n');
-  const file = await extract('region.qb', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.qb', 'region.qb', 'public', `0:0-${lines}:0`, null],
-      ['const', 'region.qb::TINY', 'TINY', 'public', `${lines}:0-${lines + 1}:0`, 'CONST TINY = 1'],
-    ],
-    edges: [['contains', 'region.qb', 'region.qb::TINY', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.qb', 'CONST TINY = 1\n', line =>
+    ['const', 'region.qb::TINY', 'TINY', 'public', `${line}:0-${line + 1}:0`, 'CONST TINY = 1']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit.qb', `' A kit.

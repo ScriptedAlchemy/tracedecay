@@ -1,9 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded, read } = require('../support.cjs');
-
-/** Names of what `owner` contains, in order. */
-const members = (file, owner) => file.pairs('contains').filter(([from]) => from === owner).map(([, name]) => name);
+const { extract, fixture, read, readsInPlace } = require('../support.cjs');
 
 test('test_objc_extract_imports', async () => {
   const file = await extract('sample.m', `#import <Foundation/Foundation.h>
@@ -32,7 +29,7 @@ test('test_objc_extract_ns_enum', async () => {
 `);
   assert.deepEqual(file.names('enum'), ['LogLevel']);
   assert.deepEqual(file.names('enum_variant'), LEVELS);
-  assert.deepEqual(members(file, 'LogLevel'), LEVELS);
+  assert.deepEqual(file.members('LogLevel'), LEVELS);
 });
 
 test('test_objc_extract_protocol', async () => {
@@ -149,9 +146,9 @@ test('test_fixture_objc', async () => {
   assert.deepEqual(file.names('impl'), ['Base', 'Connection']);
   assert.deepEqual(file.names('property'), ['name', 'port', 'connected']);
   // An interface and its implementation share a name, and each has the methods it states.
-  assert.deepEqual(members(file, 'Base'),
+  assert.deepEqual(file.members('Base'),
     ['name', 'initWithName', 'description', 'initWithName', 'description', 'validate']);
-  assert.deepEqual(members(file, 'Connection'), [
+  assert.deepEqual(file.members('Connection'), [
     'port', 'connected', 'initWithHost', 'connect', 'disconnect', 'connectionWithHost',
     'initWithHost', 'connect', 'disconnect', 'connectionWithHost', 'toJson', 'toJsonString',
   ]);
@@ -165,20 +162,10 @@ test('test_fixture_objc', async () => {
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'int tiny(void) { return 1; }\n');
-  const file = await extract('region.m', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.m', 'region.m', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.m::tiny', 'tiny', 'public', `${lines}:0-${lines}:28`, 'int tiny(void)'],
-    ],
-    edges: [['contains', 'region.m', 'region.m::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.m', 'int tiny(void) { return 1; }\n', line =>
+    ['function', 'region.m::tiny', 'tiny', 'public', `${line}:0-${line}:28`, 'int tiny(void)']));
 
-// Every row that a small file has.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.m', `#import <Foundation/Foundation.h>
 #import "Kit.h"

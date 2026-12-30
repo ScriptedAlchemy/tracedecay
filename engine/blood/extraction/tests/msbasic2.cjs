@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 test('test_fixture_msbasic2', async () => {
   const file = await fixture('sample.bas');
@@ -40,18 +40,9 @@ test('test_msbasic2_let_name_keeps_underscores', async () => {
   assert.deepEqual(file.names('const'), ['MAX_RETRIES', 'MR']);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', '10 LET TINY = 1\n');
-  const file = await extract('region.bas', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.bas', 'region.bas', 'public', `0:0-${lines}:0`, null],
-      ['const', 'region.bas::TINY', 'TINY', 'public', `${lines}:0-${lines + 1}:0`, '10 LET TINY = 1'],
-    ],
-    edges: [['contains', 'region.bas', 'region.bas::TINY', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.bas', '10 LET TINY = 1\n', line =>
+    ['const', 'region.bas::TINY', 'TINY', 'public', `${line}:0-${line + 1}:0`, '10 LET TINY = 1']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit.bas', `10 REM KIT

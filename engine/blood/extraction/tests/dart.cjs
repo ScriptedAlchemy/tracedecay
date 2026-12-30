@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 const dart = source => extract('test.dart', source);
 
@@ -24,8 +24,7 @@ test('test_fixture_dart', async () => {
     ['_email', '_isValid', '_logAction']);
   assert.deepEqual(file.nodes.filter(node => node.async).map(node => node.name), ['fetchProfile', 'processUsers']);
   assert.deepEqual(file.names('type_alias'), ['JsonMap', 'Callback']);
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'StringUtils'),
-    [['StringUtils', 'toSlug'], ['StringUtils', 'isBlank']]);
+  assert.deepEqual(file.members('StringUtils'), ['toSlug', 'isBlank']);
 });
 
 test('test_dart_library_declaration', async () => {
@@ -168,8 +167,7 @@ Future<void> main() async {
 }
 `);
   assert.equal(file.lost, null);
-  const outer = file.pairs('contains').filter(([owner]) => owner === 'test.dart').map(([, name]) => name);
-  assert.deepEqual(outer.map(name => [file.node(name).kind, name]), [
+  assert.deepEqual(file.members('test.dart').map(name => [file.node(name).kind, name]), [
     ['library', 'my_app'], ['use', 'dart:async'], ['use', 'package:flutter/material.dart'], ['class', 'MyApp'],
     ['interface', 'Repository'], ['mixin', 'Cacheable'], ['extension', 'DateTimeHelper'], ['enum', 'Status'],
     ['type_alias', 'Callback'], ['function', 'main'],
@@ -208,18 +206,9 @@ void run(List<String> items) {
   assert.deepEqual(file.calls(file.node('run')), ['each', 'handle', 'work', 'local']);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'void tiny() {}\n');
-  const file = await extract('region.dart', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.dart', 'region.dart', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.dart::tiny', 'tiny', 'public', `${lines}:0-${lines}:14`, 'void tiny()'],
-    ],
-    edges: [['contains', 'region.dart', 'region.dart::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.dart', 'void tiny() {}\n', line =>
+    ['function', 'region.dart::tiny', 'tiny', 'public', `${line}:0-${line}:14`, 'void tiny()']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit.dart', `library kit.box;

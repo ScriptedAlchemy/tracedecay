@@ -1,16 +1,6 @@
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
-const { readFileSync } = require('node:fs');
-const { join } = require('node:path');
 const { test } = require('node:test');
-const { FIXTURES, extract, padded, read } = require('../support.cjs');
-
-/** The ID of the file node of `path`, which is what a link to that file points at. */
-const fileId = path => `file:${createHash('sha256').update(`${path}:file:${path}:0`).digest('hex').slice(0, 32)}`;
-
-/** `[name of the owner, target ID]` of every link, in order. */
-const uses = file => file.edges.filter(edge => edge.kind === 'uses')
-  .map(edge => [file.owner(edge.source).name, edge.target]);
+const { extract, fileId, fixture, read, readsInPlace } = require('../support.cjs');
 
 test('test_markdown_header_hierarchy', async () => {
   const file = await extract('README.md', '# Top\n\n## Section1\n\n### Deep\n\n## Section2');
@@ -21,14 +11,14 @@ test('test_markdown_header_hierarchy', async () => {
 
 test('test_markdown_skips_external_links', async () => {
   const file = await extract('README.md', 'Check [Google](https://google.com) and [main](src/main.rs).');
-  assert.deepEqual(uses(file), [['README.md', fileId('src/main.rs')]],
+  assert.deepEqual(file.uses(), [['README.md', fileId('src/main.rs')]],
     'only the repository code link becomes a uses edge');
 });
 
 test('test_markdown_skips_non_code_links', async () => {
   // .png is not a code extension, so only the .rs link is an edge.
   const file = await extract('README.md', 'See [image](docs/image.png) and [lib](src/lib.rs).');
-  assert.deepEqual(uses(file), [['README.md', fileId('src/lib.rs')]]);
+  assert.deepEqual(file.uses(), [['README.md', fileId('src/lib.rs')]]);
 });
 
 test('test_markdown_handles_empty_file', async () => {
@@ -44,7 +34,7 @@ test('test_markdown_handles_no_headers', async () => {
 test('test_markdown_multiple_links_same_line', async () => {
   const file = await extract('README.md', 'See [main](src/main.rs) and [lib](src/lib.rs).');
   // Edges of one line are ordered by their target's ID.
-  assert.deepEqual(uses(file), [['README.md', fileId('src/lib.rs')], ['README.md', fileId('src/main.rs')]]);
+  assert.deepEqual(file.uses(), [['README.md', fileId('src/lib.rs')], ['README.md', fileId('src/main.rs')]]);
 });
 
 test('test_markdown_handles_header_with_punctuation', async () => {
@@ -54,14 +44,14 @@ test('test_markdown_handles_header_with_punctuation', async () => {
 
 test('test_markdown_link_inside_heading_emits_uses_edge', async () => {
   const file = await extract('README.md', '## See [main](src/main.rs)\n');
-  assert.deepEqual(uses(file), [['See [main](src/main.rs)', fileId('src/main.rs')]],
+  assert.deepEqual(file.uses(), [['See [main](src/main.rs)', fileId('src/main.rs')]],
     'the edge belongs to the heading, not to the file');
 });
 
 test('test_markdown_link_in_heading_does_not_double_count_body_links', async () => {
   // One edge for each link, both under the heading.
   const file = await extract('README.md', '# [foo](src/foo.rs)\n\nSee also [bar](src/bar.rs).\n');
-  assert.deepEqual(uses(file), [
+  assert.deepEqual(file.uses(), [
     ['[foo](src/foo.rs)', fileId('src/foo.rs')],
     ['[foo](src/foo.rs)', fileId('src/bar.rs')],
   ]);
@@ -69,9 +59,8 @@ test('test_markdown_link_in_heading_does_not_double_count_body_links', async () 
 
 // The front matter of this file is never closed, so the whole file is metadata. An earlier grammar never finished it.
 test('yaml_frontmatter_hang_reproducer', { timeout: 5_000 }, async () => {
-  const source = readFileSync(join(FIXTURES, 'markdown_yaml_frontmatter_hang.md'), 'utf8');
   const started = performance.now();
-  const file = await read('t.md', source);
+  const file = await fixture('markdown_yaml_frontmatter_hang.md', 't.md');
   const seconds = (performance.now() - started) / 1000;
   assert.ok(seconds < 1, `should parse fast, took ${seconds.toFixed(3)}s`);
   assert.deepEqual(file.nodes.map(node => [node.kind, node.name]), [['file', 't.md']]);
@@ -195,24 +184,14 @@ See [entry][main] and [src/lib.rs][] plus [src/main.rs].
 [src/main.rs]: src/main.rs
 `);
   // A full, a collapsed and a shortcut reference.
-  assert.deepEqual(uses(file).map(([, target]) => target).sort(),
+  assert.deepEqual(file.uses().map(([, target]) => target).sort(),
     [fileId('src/main.rs'), fileId('src/main.rs'), fileId('src/lib.rs')].sort());
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', '# Tiny\n');
-  const file = await extract('region.md', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.md', 'region.md', 'public', `0:0-${lines}:0`, null],
-      ['module', 'region.md > Tiny', 'Tiny', 'public', `${lines}:0-${lines}:6`, '# Tiny'],
-    ],
-    edges: [['contains', 'region.md', 'region.md > Tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.md', '# Tiny\n', line =>
+    ['module', 'region.md > Tiny', 'Tiny', 'public', `${line}:0-${line}:6`, '# Tiny']));
 
-// Every row that a small file has.
 test('a file of every heading and link has these rows and no others', async () => {
   const file = await extract('docs/kit.md', `+++
 source = "[kit](meta.rs)"

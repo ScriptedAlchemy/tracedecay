@@ -1,14 +1,12 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { extract, fixture, readsInPlace } = require('../support.cjs');
 
 const pascal = source => extract('test.pas', source);
 
 /** A unit whose interface section holds `text`. */
 const unit = (text, implementation = '') =>
   pascal(`unit Test;\n\ninterface\n\n${text}\n\nimplementation\n\n${implementation}end.`);
-
-const members = (file, owner) => file.pairs('contains').filter(([name]) => name === owner).map(([, member]) => member);
 
 test('test_fixture_pascal', async () => {
   const file = await fixture('sample.pas');
@@ -18,13 +16,13 @@ test('test_fixture_pascal', async () => {
   assert.deepEqual(file.names('pascal_record'), ['TPoint']);
   assert.deepEqual(file.names('interface'), ['ISerializable']);
   assert.deepEqual(file.names('class'), ['TEntity', 'TUser']);
-  assert.deepEqual(members(file, 'TEntity'),
+  assert.deepEqual(file.members('TEntity'),
     ['FId', 'FCreatedAt', 'GetId', 'Create', 'Destroy', 'Validate', 'Id', 'CreatedAt']);
   assert.deepEqual(file.names('function'),
     ['ToJSON', 'GetId', 'Validate', 'Validate', 'ToJSON', 'FetchProfile', 'PointDistance']);
   assert.deepEqual(file.names('procedure'), ['LogAction', 'LogMessage']);
   assert.deepEqual(file.names('property'), ['Id', 'CreatedAt', 'Name', 'Level']);
-  assert.deepEqual(members(file, 'TPoint'), ['X', 'Y']);
+  assert.deepEqual(file.members('TPoint'), ['X', 'Y']);
   assert.deepEqual(file.all('field').filter(node => node.visibility === 'private').map(node => node.name),
     ['FId', 'FCreatedAt', 'FName', 'FEmail', 'FLevel']);
 });
@@ -191,7 +189,7 @@ test('test_pascal_contains_edges', async () => {
 test('test_pascal_record_contains_fields', async () => {
   const file = await unit('type\n  TPoint = record\n    X: Integer;\n    Y: Integer;\n  end;');
   assert.deepEqual(file.names('pascal_record'), ['TPoint']);
-  assert.deepEqual(members(file, 'TPoint'), ['X', 'Y']);
+  assert.deepEqual(file.members('TPoint'), ['X', 'Y']);
 });
 
 test('test_pascal_implementation_method', async () => {
@@ -276,18 +274,9 @@ end.`);
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded(' ', 'program Tiny; begin end.\n');
-  const file = await extract('region.pas', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.pas', 'region.pas', 'public', `0:0-${lines}:0`, null],
-      ['pascal_program', 'region.pas::Tiny', 'Tiny', 'public', `${lines}:0-${lines}:24`, 'program Tiny'],
-    ],
-    edges: [['contains', 'region.pas', 'region.pas::Tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.pas', 'program Tiny; begin end.\n', line =>
+    ['pascal_program', 'region.pas::Tiny', 'Tiny', 'public', `${line}:0-${line}:24`, 'program Tiny']));
 
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit.pas', `unit Kit;

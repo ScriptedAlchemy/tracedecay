@@ -17,7 +17,7 @@ test('test_fixture_cobol', async () => {
   assert.deepEqual(file.calls(), [
     'VALIDATE-CONFIG', 'CONNECT-SERVER', 'DISCONNECT-SERVER', 'LOG-MESSAGE', 'LOG-MESSAGE', 'LOG-MESSAGE', 'LOG-MESSAGE',
   ]);
-  assert.deepEqual(file.pairs('contains').filter(([owner]) => owner === 'NETWORKING').map(([, member]) => member), [
+  assert.deepEqual(file.members('NETWORKING'), [
     'WS-MAX-RETRIES', 'WS-DEFAULT-PORT', 'WS-HOST', 'WS-PORT', 'WS-CONNECTED', 'WS-LOG-LEVEL', 'WS-LOG-MESSAGE',
     'WS-RETRY-COUNT', ...PARAGRAPHS,
   ]);

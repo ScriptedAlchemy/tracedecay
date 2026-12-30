@@ -40,7 +40,7 @@ test('metal_dispatches_on_its_extension', async () => {
 
 test('metal_extracts_cpp_structure_through_the_medium_bundle_grammar', async () => {
   const file = await extract('shader.metal', SHADER);
-  const names = {
+  file.assertNames({
     file: ['shader.metal'],
     struct: ['VertexIn', 'VertexOut'],
     field: ['position', 'uv', 'position', 'uv', 'roughness'],
@@ -48,8 +48,7 @@ test('metal_extracts_cpp_structure_through_the_medium_bundle_grammar', async () 
     function: ['lambert'],
     class: ['Material'],
     method: ['shade'],
-  };
-  for (const [kind, expected] of Object.entries(names)) assert.deepEqual(file.names(kind), expected, kind);
+  });
   const shade = file.node('shade', 'method');
   assert.equal(shade.qualifiedName, 'shader.metal::Material::shade');
   assert.deepEqual(file.calls(shade), ['lighting::lambert']);
@@ -67,7 +66,6 @@ test('a file has the rows that C++ gives the same source', async () => {
   assert.deepEqual(await rows('shader.metal'), await rows('shader.cpp'));
 });
 
-// Every row that a small file has.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.metal', `#include <metal_stdlib>
 using namespace metal;

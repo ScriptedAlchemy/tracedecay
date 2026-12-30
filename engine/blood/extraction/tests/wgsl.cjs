@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, padded } = require('../support.cjs');
+const { extract, readsInPlace } = require('../support.cjs');
 
 test('wgsl_keeps_attribute_arguments_in_signatures', async () => {
   const file = await extract('work.wgsl', `type Scalar = f32;
@@ -25,20 +25,10 @@ fn prepare(gain: Scalar) { workgroupBarrier(); }
   ]);
 });
 
-test('parsed_walks_preserve_canonical_rows_and_borrow_source', async () => {
-  const { source, lines } = padded('//', 'fn tiny() -> i32 { return 1; }\n');
-  const file = await extract('region.wgsl', source);
-  assert.deepEqual(file.everything(), {
-    nodes: [
-      ['file', 'region.wgsl', 'region.wgsl', 'public', `0:0-${lines}:0`, null],
-      ['function', 'region.wgsl::tiny', 'tiny', 'public', `${lines}:0-${lines}:30`, 'fn tiny() -> i32'],
-    ],
-    edges: [['contains', 'region.wgsl', 'region.wgsl::tiny', lines]],
-  });
-  file.assertBorrowed();
-});
+test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
+  readsInPlace('region.wgsl', 'fn tiny() -> i32 { return 1; }\n', line =>
+    ['function', 'region.wgsl::tiny', 'tiny', 'public', `${line}:0-${line}:30`, 'fn tiny() -> i32'], '//'));
 
-// Every row that a small file has.
 test('a file of every declaration has these rows and no others', async () => {
   const file = await extract('kit/kit.wgsl', `type Scalar = f32;
 struct Params { gain: Scalar, @size(16) bias: f32 }
