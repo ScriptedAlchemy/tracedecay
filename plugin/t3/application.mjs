@@ -5,7 +5,10 @@ import { parseArgs } from 'node:util';
 import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
+import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
+import * as SchemaAST from 'effect/SchemaAST';
+import * as SchemaGetter from 'effect/SchemaGetter';
 import * as Scope from 'effect/Scope';
 import * as Semaphore from 'effect/Semaphore';
 
@@ -247,7 +250,9 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
       projectCode: checkedCode(false),
       // For callers that show the whole answer, including its coverage limitations.
       partialProjectCode: checkedCode(true),
-      worldGraph: ({ head, paths }) => query({ worldGraph: { paths, head, ...worldAddress } }),
+      worldGraph: ({ head, paths, reviewUnused }) => query({
+        worldGraph: { paths, head, ...worldAddress, ...(reviewUnused === true && { reviewUnused }) },
+      }),
       worldPlaces: input => query({ worldPlaces: { ...input, ...worldAddress } }),
       survey: surveyReader(workspaceRoot, query),
     };
@@ -408,16 +413,32 @@ const impact = (input, reads) => {
 export const standalone = asPromise(({ root, history, path, symbol, note, signal }) =>
   impact({ root, history, path, symbol, note, signal }));
 
+// SDK callers can pass an optional variable directly. Treat undefined as a missing
+// key only where the encoded schema permits omission, before defaults are applied.
+function sdkInput(schema) {
+  if (SchemaAST.isOptional(Schema.toEncoded(schema).ast)) {
+    return Schema.optionalKey(Schema.Unknown).pipe(Schema.decodeTo(schema, {
+      decode: SchemaGetter.transformOptional(value => Option.filter(value, item => item !== undefined)),
+      encode: SchemaGetter.passthrough(),
+    }));
+  }
+  // The decoded shapes are unchanged, including nested symbol selectors and each operation's own keys.
+  if (schema.mapFields) return schema.mapFields(fields => Object.fromEntries(
+    Object.entries(fields).map(([key, field]) => [key, sdkInput(field)])), { unsafePreserveChecks: true });
+  if (schema.mapMembers) return schema.mapMembers(members => members.map(sdkInput), { unsafePreserveChecks: true });
+  return schema;
+}
+
 const openClient = Effect.fn('TraceDecay.openClient')(function* (options, session) {
-  const { root, history, deadlineMs = standaloneReads.deadlineMs } = yield* Schema.decodeUnknownEffect(ClientOptions, strict)(options)
-    .pipe(Effect.mapError(invalidInput));
+  const decoder = schema => Schema.decodeUnknownEffect(session ? schema : sdkInput(schema), strict);
+  const { root, history, deadlineMs = standaloneReads.deadlineMs } = yield* decoder(ClientOptions)(options).pipe(Effect.mapError(invalidInput));
   const reads = makeReads({ ...standaloneReads, deadlineMs });
   const checkout = yield* reads.within('checkout', checkoutIdentity(root));
   if (history === ':memory:' || history?.includes('\0')) return yield* invalidInput();
   const store = history === undefined ? undefined : resolve(history);
+  const inputs = Object.fromEntries(Object.entries(clientMethods).map(([method, { input }]) => [method, decoder(input)]));
   const invoke = asPromise(({ method, input, signal }) => Effect.gen(function* () {
-    const request = yield* Schema.decodeUnknownEffect(clientMethods[method].input, strict)(input)
-      .pipe(Effect.mapError(invalidInput));
+    const request = yield* inputs[method](input).pipe(Effect.mapError(invalidInput));
     if (method === 'remember' && history === undefined) return yield* invalidInput();
     const useQueries = session ?? (yield* openStandaloneQuerySession({ root: checkout.root, open: openStandaloneQueries, reads }));
     if (method === 'fileImpact' || method === 'remember') {

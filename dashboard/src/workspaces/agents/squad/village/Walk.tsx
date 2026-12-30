@@ -142,6 +142,7 @@ export function GuidedWalk({
   const region = village.region;
   const driver = region?.course ? region : follow;
   const course = driver?.course;
+  const waiting = region?.waiting;
   const rememberGate = useRef(village.rememberGate);
   useLayoutEffect(() => { rememberGate.current = village.rememberGate; });
   const tracking = useRef(driver);
@@ -611,7 +612,7 @@ export function GuidedWalk({
     };
     // This animation never needs focus. While the user types in T3 only
     // the automatic route can advance. Manual keys remain local to play.
-    if (course) {
+    if (course && !waiting) {
       pressed.clear();
       pause(false);
       if (motion.current?.course !== course) {
@@ -688,7 +689,7 @@ export function GuidedWalk({
       target.removeEventListener('pointercancel', release);
       target.removeEventListener('lostpointercapture', release);
     };
-  }, [start, graphics, bookmark, course, journey, overview, unavailable, opening,
+  }, [start, graphics, bookmark, course, waiting, journey, overview, unavailable, opening,
     directoryAddress, directoryReader, directoryVerified]);
   useLayoutEffect(() => {
     if (overview) return;
@@ -907,7 +908,9 @@ export function GuidedWalk({
             <button type="button" onClick={follow.resume}>Follow {follow.name}</button>
           </>}
         </div>}
+        {region?.failure && <small>Route unavailable. {routeFailures[region.failure]}</small>}
         {region?.course && <div className="td-coast-pages">
+          {waiting && <small>Checking the route…</small>}
           <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop walking</button>
         </div>}
         {village.landing}

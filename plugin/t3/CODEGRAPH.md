@@ -211,7 +211,9 @@ the next one goes on from there. The reader notes the size, times and inode of e
 just before T3 reads it. While they are the same, T3 is not asked about the file again,
 so a few questions complete an index of any size. T3 proves the checkout around every
 batch, which made it as slow to confirm a file as to send it. Each file of an answer is
-still read and checked through T3. `tla/heldWords.tla.ts` checks this rule. On a file
+still read and checked through T3. If an editor buffer replaces a file's words,
+the index forgets that file's hosted version so T3 sends the text again after
+the buffer closes. `tla/heldWords.tla.ts` checks this rule. On a file
 system without lasting times nothing is kept. After three questions without progress there,
 the answer is a limit instead of a timeout, because a retry would not help.
 
@@ -500,23 +502,38 @@ folder. The optional `limit` is 1–200 and defaults to 50. The response may
 return fewer hints to fit its size limit. Read the hints in `nodes` and check
 `coverage.resultLimitReached` for truncation.
 
-The reader checks up to 200 ASCII identifier names in source order from
-private functions and explicitly private Java methods. It excludes known
-tests, entry points, and declarations with incoming uses or unresolved
-matching names. It skips annotated Java methods, native methods, and
-implicit serialization hooks. A recognized callback reference counts as a use.
-Only invocations count as callers.
+The reader checks up to 200 eligible declarations in source order. The
+parser must recognize a private function or an explicitly private Java
+method. A language can support indexing without reporting private functions.
+Names must start with an ASCII letter or underscore and contain at most 128
+ASCII letters, digits or underscores. Longer names fall outside the review
+even when `coverage.resultLimitReached` is false.
+
+The review skips tests, `main`, `init`, names starting with `test_` and names
+wrapped in double underscores. It also skips decorated Python functions,
+C and C++ constructor and destructor attributes, and Java methods with
+annotations, native implementations or serialization hooks. Incoming uses
+and matching unresolved references exclude a declaration. A recognized
+callback reference counts as a use. Only invocations count as callers.
 
 An explicit request runs one time-limited literal search over Git-visible
 text, including untracked files outside the graph sample. Only names with a
-single whole-word match survive. Comments and strings can suppress results.
-Reflection, implicit framework entry points, and edits outside the sample
-can still cause mistakes. If a scan fails, the query is unavailable. If the
-requested file only parsed in part, coverage explains that all hints were
-withheld. Other files remain queryable. When computing which tests can
+single whole-word match survive. Comments, strings and other declarations
+with the same name can hide candidates. A recursive function or a cycle of
+functions can have incoming calls even when nothing else calls them.
+Escaped JavaScript identifiers are checked only in sampled code. Reflection,
+implicit framework entry points and edits outside the sample can still cause
+mistakes. If a scan fails, the query is unavailable. A partly parsed file
+cannot supply hints. If the parser cannot read a sampled file at all,
+coverage explains why hints were withheld for the sample. When computing which tests can
 reach each function exceeds the work budget, the reader still excludes
 every possible test root identified by file path or annotation. The
 separate test reachability query remains unavailable in that case. Inspect coverage and source digests before acting.
+
+On the map, **Code warnings** applies the same 200-declaration budget
+across the sampled files. Read `coverage.limitations` for the review scope
+and `unused.limited` for omissions. An empty candidate list cannot establish
+that every function is reachable.
 
 After an edit, rerun `dead-code` for the file. Before removing a candidate,
 check the source for callbacks, overrides, macro dispatch, and top-level calls

@@ -599,6 +599,33 @@ type WorktreeMethod = 'directory' | 'routes' | 'file' | 'places' | 'land';
 
 const denied = { status: 403, body: { state: 'denied' } }, stale = { status: 409, body: { state: 'stale' } };
 
+concurrentCase('the standalone dashboard checks unused functions only on request in an authorized checkout', async t => {
+  const { roots, git, launch } = await world(t, ['app', 'library']);
+  const path = 'm.ts';
+  const file = join(roots.library!, path);
+  const text = 'export function entry() {}\nfunction spareHelper() {}\n';
+  await writeFile(file, text);
+  const { rows, ask, request, grant } = await launch('app', ['library']);
+  const head = git('library', 'rev-parse', 'HEAD').trim();
+  const query = { ...rows.library, head, paths: [path] };
+  const ordinary = await ask('routes', query);
+  assert.ok(!('unused' in ordinary));
+  const review = { ...query, generation: ordinary.generation, reviewUnused: true };
+  assert.partialDeepStrictEqual(await ask('routes', review), {
+    ...rows.library, head, generation: ordinary.generation,
+    unused: { limited: false, candidates: [{ path, name: 'spareHelper', startLine: 2 }] },
+  });
+  const invalid = { status: 400, body: { state: 'invalid-input' } };
+  assert.deepEqual(await request('routes', { ...review, reviewUnused: 'yes' }), invalid);
+  assert.deepEqual(await request('routes', { ...review, paths: ['../m.ts'] }), invalid);
+  const route = { head, paths: [path], generation: ordinary.generation, edgeId: '0'.repeat(64), reviewUnused: true };
+  assert.deepEqual(await request('file', { ...rows.library, head, path, startLine: 1, endLine: 1, route }), invalid);
+  await writeFile(file, text + 'spareHelper();\n');
+  assert.deepEqual(await request('routes', review), stale);
+  await grant({ library: 'archived' });
+  assert.deepEqual(await request('routes', review), denied);
+});
+
 describe.skipIf(!posix)('two worktrees of one repository', () => {
   concurrentCase('a branch search does not confirm the folder name of a worktree', async t => {
     const { ask, rows } = await worktrees(t); // The folder `right` has the branch `topic`.

@@ -17,6 +17,7 @@ const pathDepth = positive.check(Schema.isLessThanOrEqualTo(8));
 const name = Schema.String.check(Schema.isBetweenLength(1, 512));
 const text = Schema.String.check(Schema.isBetweenLength(1, 2048));
 const range = Schema.Struct({ start: positive, end: positive })
+  .annotate({ description: 'Inclusive lines. The start line must be less than or equal to the end line.' })
   .check(Schema.makeFilter(({ start, end }) => start <= end || 'The start line must be less than or equal to the end line.'));
 const rows = <S extends Schema.Constraint>(item: S, max = 200) =>
   Schema.Array(item).check(Schema.isMaxLength(max));

@@ -9,9 +9,9 @@ import { worldMap } from './worldmap.ts';
 import { awaitedRows, discoveryBudget, guessCost, landNeeded, pageBudget, pageRows, reach, retention, rowDistance, rowsNear, streetIndex,
   type PageAddress } from './neighborhood.ts';
 import { estateOf, siteKey, terraceLane, type Estate, type Place } from './worldPlan.ts';
-import type { Course } from './threadTravel.ts';
+import { surveyAuthority, type Course } from './threadTravel.ts';
 import { closedReason, memberPlace, ownerOf } from './members.ts';
-import { routeFailures } from './useThreadTravel.ts';
+import type { RouteFailure } from './useThreadTravel.ts';
 
 type Street = {
   project: TravelPlace;
@@ -27,14 +27,12 @@ type Street = {
   structure: 'unread' | 'settled' | 'unavailable';
 };
 
-/**
- * The active checkout streams from the reader that serves its focused street.
- * An indexed reader serves one directory at a time, so its owner omits the page.
- */
+/** Every focused page supplies doors. Only a census can stream the surrounding streets. */
 export type HomeStreets = {
   reader: { read: NonNullable<ProjectWork['readMap']> };
   readGraph?: ProjectWork['readGraph'];
   page: RepositorySurvey | undefined;
+  streamed: boolean;
   /** The focused survey is already reading this page. */
   pending?: PageAddress | undefined;
 };
@@ -102,7 +100,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     scopeKey: string; registry: string; readGraph: typeof readGraph; regionPlaces: typeof regionPlaces; streets: Street[];
     canRead: boolean; waiting: boolean;
   }>({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: holding, streets: [] });
-  const [course, walk] = useState<Course>();
+  const [course, walk] = useState<Course & { focus?: { scope: string; activeId: string; revision: string } }>();
+  const [failure, fail] = useState<RouteFailure>();
   const [notice, tell] = useState('');
   const streets = world.streets;
   // Reads overlap renders. Admission always checks the streets already admitted.
@@ -119,6 +118,16 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   // Travel changes which project's doors open, not what stands in the world. The new owner's own list
   // says which projects it can read. Hosts name generations per visit, so every kept street is read again.
   const travelled = world.waiting && !!current && canRead && world.canRead;
+  const page = home?.page;
+  const focused = (to: string) => page?.entries.some(entry => fileAddress(page.checkoutId, entry.path) === to);
+  // A replacement reader starts at the root. Keep only the intended address and revision
+  // until it proves the same door again. Its predecessor's streets are withdrawn below.
+  const revision = page && surveyAuthority(page);
+  const lost: RouteFailure | undefined = !course?.focus ? undefined
+    : scope !== course.focus.scope || activeId !== course.focus.activeId ? 'changed'
+    : land.failed || land.unplaced ? 'road' : !home ? 'unverified' : home.pending ? undefined
+    : revision !== course.focus.revision ? 'changed' : !focused(course.to) ? 'unverified' : undefined;
+  const waiting = !!course?.focus && !lost && (!!home?.pending || !land.settled);
   if (holding) {
     if (!world.waiting) setWorld({ ...world, waiting: true });
   } else if (world.waiting || !sameAuthority || registry !== world.registry) {
@@ -139,12 +148,16 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     // The walk samples geometry per course. Replan if its destination still stands. The square's own
     // landmarks always do, and a project's gate does while the project is listed. The focused page
     // is already read when a walk to one of its doors starts, but its street is only admitted afterwards.
-    const page = home?.page;
     const stands = (to: string) => civic.has(to) || [...projects.keys()].some(id => gateAddress(id) === to) ||
       retained.some(street => street.sites.some(site => site.key === to)) ||
-      !!page?.entries.some(entry => fileAddress(page.checkoutId, entry.path) === to);
-    walk(course && stands(course.to) ? { ...course } : undefined);
+      focused(to) || waiting;
+    const next = course && !lost && stands(course.to) ? { ...course } : undefined;
+    walk(next);
+    if (course && !next) fail(lost ?? 'road');
     tell('');
+  } else if (lost) {
+    walk(undefined);
+    fail(lost);
   }
   useLayoutEffect(() => () => {
     for (const request of pending.current.values()) request.abort();
@@ -191,7 +204,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   }
   // The focused page can be between reads. The streets it already admitted keep the checkout readable.
   const readable = () => [...(readRegion ? [...projects.values()].filter(place => !place.closed) : []),
-    ...(home && (home.page || held.current.some(street => street.project.id === activeId && street.rows)) ? [activeProject] : [])];
+    ...(home && (home.streamed || held.current.some(street => street.project.id === activeId && street.rows)) ? [activeProject] : [])];
   /** `eager` also counts terraces that no page has explained yet, while this stretch of road may still read more. */
   function spansNear(centre: Place, distance: number, eager: boolean) {
     const estates = new Map<string, Estate>();
@@ -428,11 +441,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     active.current?.abort();
     active.current = undefined;
     walk(undefined);
+    fail(undefined);
     tell('');
   }
   function go(to: string, arrival?: Course['arrival']) {
     cancel();
-    walk({ to, ...(arrival && { arrival }) });
+    walk({ to, ...(arrival && { arrival }), ...(revision && focused(to) && { focus: { scope, activeId, revision } }) });
   }
   function retireGraph(street: Street) {
     pending.current.get(street)?.abort();
@@ -576,10 +590,10 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const directories = useMemo(() => new Map([true, false].flatMap(glimpse => open.filter(street => street.project.id !== activeId)
     .flatMap(street => street.sites.filter(site => !!site.gateway?.glimpse === glimpse)
       .map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const)))), [open, activeId]);
-  return { approach, adopt, homeStreets, sites, hills, awaited, gate, enter, find, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
+  return { approach, adopt, homeStreets, sites, hills, awaited, gate, enter, find, notice, course, waiting, failure, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
     finish(success: boolean) {
       walk(undefined);
-      if (!success) tell('Route unavailable. ' + routeFailures.road);
+      if (!success) fail('road');
     },
   };
 }

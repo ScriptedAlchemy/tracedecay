@@ -43,7 +43,7 @@ async function world(checkouts: ReadonlyMap<string, ReturnType<typeof checkout>>
     [id, await read({ directory: '', offset: 0, branches: false })] as const)));
   const readers = new Map([...checkouts].map(([id, { read }]) => [id, { read }]));
   const view = renderHook(({ active }) => {
-    const home: HomeStreets = { reader: readers.get(active)!, page: roots.get(active) };
+    const home: HomeStreets = { reader: readers.get(active)!, page: roots.get(active), streamed: true };
     return useRegionWalk('panel-' + active, { title: active, picker: null, places, currentId: active, readRegion }, home,
       landNeeded({ directory: '', offset: 0 }, roots.get(active)!, 0));
   }, { initialProps: { active: currentId } });

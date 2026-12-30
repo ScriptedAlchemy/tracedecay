@@ -15,7 +15,7 @@
       "tracedecay_context"
     ],
     "acceptable": [
-      "tracedecay_dead_code",
+      "tracedecay_project_code",
       "tracedecay_complexity"
     ]
   },
@@ -24,14 +24,20 @@
     "answer": {
       "required": [
         {
-          "id": "states redundan",
-          "pattern": "\\bredundan\\b"
+          "id": "identifies redundancy",
+          "pattern": "\\bredundan(?:cy|t)\\b"
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "denies redundancy",
+          "pattern": "\\b(?:no|not|without)\\s+(?:any\\s+)?redundan(?:cy|t)\\b"
         }
       ]
     }
   },
   "max_tool_calls": 5,
-  "notes": "health scorecard; the compute_total/compute_grand_total duplication should surface in the redundancy dimension.",
+  "notes": "The redundancy finding is the duplication between compute_total and compute_grand_total. The standalone dead-code operation takes a filePath and can supply supporting evidence about unused private declarations. It cannot score the repository or detect duplicate bodies.",
   "expected_skill": "code-health",
   "max_tracedecay_calls": 5
 }

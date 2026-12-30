@@ -3026,37 +3026,55 @@ it('keeps the connecting road out of the manual route picker and arrow cycle', a
   expect((within(walk).getByRole('combobox') as HTMLSelectElement).selectedIndex).toBe(paths.length - 1);
 });
 
-it('distinguishes standalone build reachability from incoming references on the owning gate', async () => {
+it('shows the scope of a partial unused candidate review at the owning gate and opens its source', async () => {
   const readMap = vi.fn(async () => projectMap([entry('docs', true), entry('tests', true)]));
   const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head, reviewUnused }) => ({
     checkoutId, head, generation: 'checked', observedAt: 2, state: 'partial', nodes: [], edges: [],
-    coverage: { filesIndexed: 2, filesListed: 127, truncated: true, unresolved: 0, limitations: ['Only the selected build roots were checked.'] },
-    ...(reviewUnused && { unused: { limited: false,
+    coverage: { filesIndexed: 2, filesListed: 127, truncated: true, unresolved: 0,
+      limitations: ['Each candidate has no observed use and one whole-word match in Git-visible text.'] },
+    ...(reviewUnused && { unused: { limited: true,
       candidates: [{ id: 'fn', path: 'docs/helper.rs', name: 'draft', startLine: 3 }],
-      unmounted: [{ path: 'docs/manual.rs', manifest: 'Cargo.toml', ecosystem: 'cargo', package: 'manual' }],
     } }),
   }));
   const inspectPath = vi.fn();
   render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath }));
   const walk = await openWalk();
   fireEvent.click(await within(walk).findByRole('button', { name: 'Code warnings' }));
-  const sign = '⚠ docs · 1 unused candidate · 1 unmounted file';
+  const sign = '⚠ docs · 1 unused candidate';
   await within(walk).findByRole('option', { name: sign });
   expect(within(walk).getByRole('option', { name: 'tests' })).toBeTruthy();
   fireEvent.click(within(walk).getByRole('button', { name: 'Find warning' }));
   expect(walk.dataset.zone).toBe('Gate');
   const gate = within(walk).getByRole('region', { name: 'Neighbourhood entrance' });
-  fireEvent.click(within(gate).getByText(/1 unused candidate · 1 unmounted file/));
-  expect(gate.textContent).toContain('No indexed incoming references. External or dynamic callers may be missing.');
-  expect(gate.textContent).toContain('No static path from a declared build root · cargo · manual · Cargo.toml');
-  expect(gate.textContent).toContain('Only the selected build roots were checked.');
-  expect(gate.textContent).not.toContain('Git-visible');
-  fireEvent.click(within(gate).getByRole('button', { name: 'Inspect docs/manual.rs' }));
+  fireEvent.click(within(gate).getByText('⚠ 1 unused candidate', { selector: 'summary' }));
+  expect(gate.textContent).toContain('head · checked');
+  expect(gate.textContent).toContain('Partial sample · 2 of 127 listed files indexed');
+  expect(gate.textContent).toContain('no observed use and one whole-word match in Git-visible text');
+  expect(gate.textContent).toContain('Some review results were withheld.');
   fireEvent.click(within(gate).getByRole('button', { name: 'Inspect draft · docs/helper.rs:3' }));
-  expect(inspectPath.mock.calls).toEqual([['docs/manual.rs'], ['docs/helper.rs']]);
+  expect(inspectPath.mock.calls).toEqual([['docs/helper.rs']]);
   walkTo(walk, 'ArrowDown');
   fireEvent.click(within(walk).getByRole('button', { name: 'Code warnings' }));
   expect(within(walk).queryByRole('option', { name: sign })).toBeNull();
+});
+
+it('shows the scope of an empty unused candidate review without a marked gate', async () => {
+  const readMap = vi.fn(async () => projectMap([entry('src', true)]));
+  const limit = 'Only ASCII identifiers up to 128 characters were checked.';
+  const readGraph: NonNullable<ProjectWork['readGraph']> = async ({ checkoutId, head, reviewUnused }) => ({
+    checkoutId, head, generation: 'checked', observedAt: 2, state: 'partial', nodes: [], edges: [],
+    coverage: { filesIndexed: 1, filesListed: 3, truncated: true, unresolved: 0, limitations: reviewUnused ? [limit] : [] },
+    ...(reviewUnused && { unused: { limited: false, candidates: [] } }),
+  });
+  render(squad({ readIssues: vi.fn(), readMap, readGraph }));
+  const ui = within(await openWalk());
+  const toggle = await ui.findByRole('button', { name: 'Code warnings' });
+  fireEvent.click(toggle);
+  fireEvent.click(await ui.findByText('Review scope', { selector: 'summary' }));
+  expect(ui.getByText('No warnings shown in this partial view')).toBeTruthy();
+  expect(ui.getByText(limit)).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(ui.queryByText(limit)).toBeNull();
 });
 
 async function openFileSearch(walk: HTMLElement) {
@@ -3453,6 +3471,115 @@ it('walks between neighboring file gates by arrow or touch and offers other surv
   expect(inspectPath).not.toHaveBeenCalled();
   expect(readMap).toHaveBeenCalledOnce();
   expect(walk.isConnected).toBe(true);
+});
+
+it.each(['focused', 'streamed'])('finishes a walk to a %s door across project updates', async kind => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const page = projectMap([{ ...entry('main.ts'), ...(kind === 'streamed' && { parcel: 0 }) }]);
+  const readMap = async () => page;
+  const home = { id: 'here', label: 'Here', group: 'Walk' };
+  const away = { id: 'away', label: 'Away', group: 'Walk' };
+  const view = (places: typeof home[], refreshed = false) =>
+    <SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ startOnFoot: true, readMap }}
+      projectTravel={{ title: 'Here', currentId: home.id, places, visit: vi.fn(), picker: null, readRegion: readMap,
+        ...(refreshed && { regionPlaces: () => async () => ({ state: 'unavailable' as const }) }) }} />;
+  const { rerender } = render(view([home]));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'main.ts');
+  const door = chooseFootpath(walk, 'main.ts');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Walk to gate' }));
+  rerender(view([home, away]));
+  runFrames(20);
+  const pose = position.mock.lastCall![0];
+  expect(pose.distance).toBeGreaterThan(0);
+  rerender(view([home, away], true));
+  expect(position.mock.lastCall![0]).toEqual(pose);
+  expect(walk.dataset.follow).toBe('walking');
+  runFrames(240);
+  expect(walk.dataset.road).toBe(door);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(walk.dataset.follow).toBeUndefined();
+});
+
+it.each(['verified', 'verified without lots', 'stopped', 'changed', 'missing', 'denied'])('rechecks a guided walk when a new map reader takes over (%s)', async outcome => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const page = projectMap([{ ...entry('main.ts'), ...(outcome !== 'verified without lots' && { parcel: 0 }) }]);
+  const home = { id: 'here', label: 'Here', group: 'Readers' };
+  const view = (readMap: NonNullable<ProjectWork['readMap']>) => <SquadView model={live} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ startOnFoot: true, readMap }}
+    projectTravel={{ title: 'Here', currentId: home.id, places: [home], picker: null, visit: vi.fn() }} />;
+  const { rerender } = render(view(async () => page));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'main.ts');
+  const door = chooseFootpath(walk, 'main.ts');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Walk to gate' }));
+  runFrames(20);
+  const { distance } = position.mock.lastCall![0];
+  expect(distance).toBeGreaterThan(0);
+
+  let answer!: (page: RepositorySurvey) => void;
+  const reply = new Promise<RepositorySurvey>(resolve => { answer = resolve; });
+  const readMap = vi.fn(async () => {
+    const next = await reply;
+    if (outcome === 'denied') throw new FileAccessError('No access');
+    return next;
+  });
+  rerender(view(readMap));
+  runFrames(240);
+  expect(mounted.sites.some(site => site.key === door)).toBe(false);
+  expect(position.mock.lastCall![0]).toMatchObject({ path: 'departure', distance });
+  if (outcome === 'stopped') fireEvent.click(within(walk).getByRole('button', { name: 'Stop walking' }));
+  await waitFor(() => expect(readMap).toHaveBeenCalled());
+  await act(async () => answer(outcome === 'missing' ? projectMap([]) : { ...page, head: outcome === 'changed' ? 'another' : page.head }));
+  runFrames(240);
+  expect(walk.dataset.follow).toBeUndefined();
+  if (outcome === 'verified' || outcome === 'verified without lots') {
+    expect(walk.dataset.road).toBe(door);
+    expect(walk.dataset.zone).toBe('Gate');
+  } else {
+    expect(position.mock.lastCall![0].distance).toBe(distance);
+    if (outcome === 'stopped') expect(walk.textContent).not.toContain('Route unavailable');
+    else expect(walk.textContent).toContain('Route unavailable');
+    if (outcome === 'denied') expect(walk.textContent).toContain('Access to this checkout was withdrawn.');
+  }
+});
+
+it.each(['settles', 'fails', 'has only a gate', 'is invalid'])('waits on the approach until the project’s land claim %s', async outcome => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const readMap = async () => projectMap([entry('main.ts')]);
+  const home = { id: 'here', label: 'Here', group: 'Walk land ' + outcome };
+  let settle!: (claim: LandClaim) => void;
+  const claim = new Promise<LandClaim>(resolve => { settle = resolve; });
+  const readLand = async () => {
+    const result = await claim;
+    if (outcome === 'fails') throw new Error('Unavailable');
+    return result;
+  };
+  const view = (shared: boolean) => <SquadView model={live} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ startOnFoot: true, readMap }}
+    projectTravel={{ title: 'Here', currentId: home.id, places: [home], picker: null, visit: vi.fn(), ...(shared && { readLand }) }} />;
+  const { rerender } = render(view(false));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'main.ts');
+  const door = chooseFootpath(walk, 'main.ts');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Walk to gate' }));
+  runFrames(20);
+  const { distance } = position.mock.lastCall![0];
+  rerender(view(true));
+  runFrames(240);
+  expect(position.mock.lastCall![0]).toMatchObject({ path: 'departure', distance });
+  expect(walk.textContent).toContain('Checking the route');
+  await act(async () => settle({ gate: outcome === 'is invalid' ? -1 : 0,
+    land: outcome === 'has only a gate' ? [] : [{ band: 1, bands: 2, width: 1 }], settled: 1 }));
+  runFrames(240);
+  expect(walk.dataset.follow).toBeUndefined();
+  if (outcome === 'settles') {
+    expect(walk.dataset.road).toBe(door);
+    expect(walk.dataset.zone).toBe('Gate');
+  } else {
+    expect(walk.textContent).toContain('Route unavailable');
+    expect(position.mock.lastCall![0].distance).toBe(distance);
+  }
 });
 
 it('drops an interrupted neighbor route when the checkout changes and hides the picker for one door', async () => {

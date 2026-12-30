@@ -100,10 +100,14 @@ before(async () => {
   const install = (prefix, ...args) => run(npm,
     ['install', '--prefix', join(scratch, prefix), '--ignore-scripts', '--no-audit', '--no-fund', ...args],
     { cwd: scratch, env, timeout: 180_000 });
-  await Promise.all([
+  // Both installs write under scratch. Teardown must wait even when one fails.
+  const installs = await Promise.allSettled([
     install('client', '--offline', resolve(tarball)),
     install('host', '@earendil-works/pi-coding-agent@1.11.0'),
   ]);
+  for (const result of installs) {
+    if (result.status === 'rejected') throw result.reason;
+  }
   clientBin = join(scratch, 'client/node_modules/.bin');
   hostBin = join(scratch, 'host/node_modules/.bin');
   server = createServer(serveModel).listen(0, '127.0.0.1');

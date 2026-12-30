@@ -16,12 +16,12 @@ import { surveyCursor } from './surveyCursor.mjs';
 
 const address = { projectId: sha256Hex, checkoutId: sha256Hex };
 const addressed = schema => schema.mapFields(fields => ({ ...fields, ...address }), { unsafePreserveChecks: true });
-const route = graphInput.mapFields(({ checkoutId, reviewUnused, ...fields }) => ({
+const route = graphInput.mapFields(({ checkoutId, ...fields }) => ({
   ...fields, generation: Schema.optionalKey(sha256Hex),
 }));
 const source = SourceRangeQuery.mapFields(fields => ({
   ...fields, head: gitHead, digest: Schema.optionalKey(sha256Hex),
-  route: Schema.optionalKey(route.mapFields(fields => ({ ...fields, generation: sha256Hex, edgeId: sha256Hex }))),
+  route: Schema.optionalKey(route.mapFields(({ paths, head }) => ({ paths, head, generation: sha256Hex, edgeId: sha256Hex }))),
 }), { unsafePreserveChecks: true });
 
 const landInput = Schema.Struct({ ...address, more: Schema.optionalKey(Schema.Boolean) });
@@ -37,9 +37,9 @@ const headOf = root => git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).p
   Effect.mapError(error => error.code === 'ETIMEDOUT' ? timeout() : unavailable()),
 );
 
-function candidateGraph(reader, query) {
-  return reader.worldGraph({ paths: query.paths, head: query.head }).pipe(Effect.flatMap(graph => {
-    if (graph.state === 'stale' || (query.generation !== undefined && graph.generation !== query.generation))
+function candidateGraph(reader, { paths, head, generation, reviewUnused }) {
+  return reader.worldGraph({ paths, head, ...(reviewUnused && { reviewUnused }) }).pipe(Effect.flatMap(graph => {
+    if (graph.state === 'stale' || (generation !== undefined && graph.generation !== generation))
       return Effect.fail(stale());
     return graph.state === 'partial' ? Effect.succeed(graph) : Effect.fail(unavailable());
   }));
@@ -133,7 +133,7 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
         coverage: { files: page.count, entries: page.total, partial: page.partial },
       };
     }), true),
-    routes: read(addressed(route), (reader, query) => candidateGraph(reader, query)),
+    routes: read(addressed(route), candidateGraph),
     places: read(placesInputFor({ projectId: sha256Hex }), (reader, query, root) => Effect.gen(function* () {
       if (query.path) {
         // The policy classifies a link by its target. The reader names a listed link without

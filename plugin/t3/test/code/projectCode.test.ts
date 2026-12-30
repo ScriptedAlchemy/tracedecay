@@ -1830,6 +1830,24 @@ test('a line that holds a credential supplies its declaration and leaves later c
   assert.deepEqual(names(refs).filter(name => name !== 'deployment.ts'), ['lookup', 'invoke']);
 });
 
+test('world review bypasses a cached map without replacing the agent index', async t => {
+  const { root, reader, run } = await fixture(t);
+  await writeFile(join(root, 'src/private.ts'), 'function candidate() {}\n');
+  const environmentId = 'cached-map';
+  const request = { paths: ['src'], environmentId, head: null,
+    checkoutId: createHash('sha256').update(JSON.stringify([environmentId, root])).digest('hex') };
+  const read = async (reviewUnused = false) => Schema.decodeUnknownSync(RepositoryGraph)(
+    await reader.query(null, { worldGraph: { ...request, reviewUnused } }));
+
+  const outline = await run({ operation: 'symbols', filePath: 'lib.rs' });
+  assert.equal((await read()).unused, undefined);
+  assert.deepEqual((await read(true)).unused?.candidates.map(row => row.name), ['candidate']);
+  await writeFile(join(root, 'notes.txt'), 'candidate');
+  assert.deepEqual((await read(true)).unused?.candidates, []);
+  assert.equal((await read()).unused, undefined);
+  assert.equal((await run({ operation: 'freshness' })).index.generation, outline.index.generation);
+});
+
 test('world review checks private declarations across files before display limits and rechecks Git-visible text', async t => {
   const { root, reader } = await fixture(t);
   const environmentId = 'world-review';

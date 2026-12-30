@@ -271,6 +271,37 @@ test('an outline lists the declarations of a graph with the same identities', as
   assert.deepEqual(outline.files.map(file => file.path).sort(), facts.files.map(file => file.path).sort());
 });
 
+test('closing an editor restores hosted words without resending neighboring files', async t => {
+  const root = await folder(t, {});
+  const paths = ['a.ts', 'b.ts'];
+  const sent: string[] = [];
+  const read = ({ files }: { files: { path: string; version?: string }[] }) => Effect.sync(() =>
+    files.map(({ path, version: known }) => {
+      const bytes = Buffer.from(path === 'a.ts' ? 'function river() {}' : 'function shore() {}');
+      const version = (path === 'a.ts' ? 'a' : 'b').repeat(64), size = bytes.length;
+      if (known === version) return { state: 'unchanged', size, version };
+      sent.push(path);
+      return { state: 'read', size, version, bytes };
+    }));
+  const ask = (text?: string) => Effect.runPromise(openWords(api, root, paths,
+    text === undefined ? undefined : new Map([['a.ts', { text }]]), undefined)
+    .pipe(Effect.provideService(HostSources, { root, read })));
+  const check = async (text?: string) => {
+    const view = await ask(text);
+    assert.equal(view.pending, 0);
+    assert.deepEqual(view.leftOut, []);
+    const found = (name: string) => [...view.holders([name])[0]?.keys() ?? []];
+    assert.deepEqual(found('river'), text === undefined ? ['a.ts'] : []);
+    assert.deepEqual(found('editor'), text === undefined ? [] : ['a.ts']);
+    assert.deepEqual(found('shore'), ['b.ts']);
+  };
+  await check();
+  await check('function editor() {}');
+  await check();
+  await check();
+  assert.deepEqual(sent, ['a.ts', 'b.ts', 'a.ts']);
+});
+
 test('words that T3 sent are kept when its limit ends a question, and the next question finishes', async () => {
   const MiB = 1024 * 1024, size = 128 * 1024, paths = Array.from({ length: 100 }, (_, i) => `f${i}.ts`), root = '/hosted-words';
   type Query = { files: { path: string; version?: string }[]; maxBytes: number };

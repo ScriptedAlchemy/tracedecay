@@ -222,7 +222,7 @@ it.each([['main.ts', true], ['gone.ts', false]] as const)(
   'a project that arrives before the focused page has its street settles a walk to %s', (path, kept) => {
     const active = { id: 'home', label: 'Home', group: 'Projects', generation: 'home-1' };
     const page = survey(['main.ts']);
-    const home = { reader: { read: async () => page, adopt() {} }, readGraph: undefined, page, pending: undefined };
+    const home = { reader: { read: async () => page, adopt() {} }, readGraph: undefined, page, streamed: false, pending: undefined };
     const { result, rerender } = renderHook(({ places }) => useRegionWalk('scope', {
       title: 'Projects', picker: null, currentId: active.id, places, readRegion: async () => page,
     }, home), { initialProps: { places: [active] } });

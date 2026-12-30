@@ -329,7 +329,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const census = useMemo(() => value ? pageRows(value, offset) : undefined, [value, offset]);
   const streamed = !!value && value.source !== 'indexed' && !!census && !!value.entries.length;
   const folderRead = useRef<AbortController>(undefined);
-  const streets = useRegionWalk(scope, projectTravel, admitted && { reader: admitted, readGraph, page: streamed ? value : undefined,
+  const streets = useRegionWalk(scope, projectTravel, admitted && { reader: admitted, readGraph, page: value, streamed,
     pending: value ? undefined : { directory, offset } }, homeRows, holding, town);
   // Any newer destination, and stopping, gives up a folder's gate that is still being looked up.
   const elsewhere = <A extends unknown[], R>(choose: (...args: A) => R) => (...args: A) => {
@@ -392,19 +392,29 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const [missedFolder, setMissedFolder] = useScopedState(scope, () => false);
   const crossing = useScopedRef<{ bookmark: WalkBookmark; revision: string } | undefined>(scope, () => undefined);
   const arriving = projectWork?.arriving;
-  const authority = useRef({ reader, scope, arriving });
+  const focusedCheckout = value && { id: value.checkoutId, branch: value.branch };
+  const authority = useRef({ reader, scope, arriving, waiting: region.waiting, checkout: focusedCheckout });
+  const pose = location.bookmark.pose;
   useLayoutEffect(() => {
     const before = authority.current;
-    authority.current = { reader, scope, arriving };
+    authority.current = { reader, scope, arriving, waiting: region.waiting,
+      checkout: region.waiting ? before.checkout : focusedCheckout };
+    // A different checkout opens at its own root, with no stance inherited from the old checkout.
+    if (before.waiting && !region.waiting && value && !matchesCheckout(value, before.checkout))
+      return setLocation({ directory: '', offset: 0, bookmark: {} });
     // Another project has already reset every street, and a first roster only names the reader's checkout.
-    if (before.reader === reader || before.scope !== scope || before.arriving) return;
-    trail.current = [];
-    folderRead.current?.abort();
-    crossing.current = undefined;
-    setMissedFolder(false);
-    setRequest(null);
-    setLocation({ directory: '', offset: 0, bookmark: {} });
-  }, [reader, scope, arriving]);
+    const reset = before.reader !== reader && before.scope === scope && !before.arriving;
+    if (reset) {
+      trail.current = [];
+      folderRead.current?.abort();
+      crossing.current = undefined;
+      setMissedFolder(false);
+      setRequest(null);
+    }
+    if (!reset && (!region.waiting || before.waiting)) return;
+    const start = pose && region.waiting && roadPosition(pose, underfoot.current.find(site => site.key === pose.path));
+    setLocation({ directory: reset ? '' : directory, offset: reset ? 0 : offset, ...(start ? onward(start) : { bookmark: {} }) });
+  }, [reader, scope, arriving, region.waiting, value?.checkoutId, value?.branch]);
   useLayoutEffect(() => {
     if (overview || !pendingGate.current) return;
     if (!returnGate) {
@@ -525,8 +535,9 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
     const { pose, route } = bookmark;
     if (!lane || pose?.path !== lane.key || crossing.current || region.course || follow?.course) return;
     const door = sites.find(site => site.lane === lane.lane && site.x === lane.x && site.side === lane.side && site.y === lane.y);
-    if (door) setLocation({ directory, offset, bookmark: { ...bookmark, pose: { ...pose, path: door.key },
-      ...(route && { route: { ...route, path: door.key } }) } });
+    // A checkout reset in this commit has already left the anonymous lane.
+    if (door) setLocation(current => current !== location ? current : { directory, offset,
+      bookmark: { ...bookmark, pose: { ...pose, path: door.key }, ...(route && { route: { ...route, path: door.key } }) } });
   }, [location, sites, region.course, follow?.course]);
   /** Focus another page. The walker keeps the stretch of road underfoot, even when its door is not on that page. */
   function relocate(page: RepositorySurvey, next: DistrictLocation) {
@@ -851,7 +862,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
     <button type="button" onClick={() => setFollowed(undefined)}>Dismiss</button>
   </div>;
   // Only the walk that Return started completes the return. Stopping or going elsewhere leaves the notice.
-  const walked = { ...region, finish(success: boolean) {
+  const walked = { ...region, failure: region.failure && survey?.denied ? 'denied' as const : region.failure, finish(success: boolean) {
     if (success && followed && region.course?.arrival === followed.arrival) setFollowed(undefined);
     region.finish(success);
   } };

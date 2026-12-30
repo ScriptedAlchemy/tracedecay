@@ -83,12 +83,11 @@ it('shows code warnings for the entry at the footpath and gate, then clears them
   const { props, rerender } = mount();
   const path = entries[0]!.path;
   const review = { ...props.review, enabled: true, plots: warningsByPlot(entries, {
-    candidates: [{ id: 'fn', path, name: 'helper', startLine: 3 }],
-    unmounted: [{ path, manifest: 'package.json', ecosystem: 'npm', package: 'app' }],
+    candidates: [{ id: 'fn', path, name: 'helper', startLine: 3 }, { id: 'fn2', path, name: 'draft', startLine: 7 }],
     limited: false,
   }) };
   rerender(<GuidedWalk {...props} review={review} />);
-  const label = '⚠ ' + path + ' · 1 unused candidate · 1 unmounted file';
+  const label = '⚠ ' + path + ' · 2 unused candidates';
   expect(screen.getByRole('option', { name: label })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
   expect(screen.getByRole('status').textContent).toContain(label);
