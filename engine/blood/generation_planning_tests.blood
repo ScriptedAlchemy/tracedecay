@@ -22,25 +22,58 @@ test "a minted identity is canonical and admits exactly one successor" {
     let digest = std.bytes.of_str("sha256:ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100")
     let expected = std.bytes.of_str("generation.v1.0a1b2c3d.00000420.ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100")
     let identity = [0u8; 96]
-    assert generation_identity(repository, 420, digest, mut identity) == 1
+    mint_identity(repository, 420, digest, mut identity)
     for i in 0..96 { assert identity[i] == expected[i] }
 
-    let sequence = [0u64]
-    assert generation_sequence(identity, repository, mut sequence) == 1
-    assert sequence[0] == 421
-    sequence[0] = 0
-    assert generation_sequence(identity, other, mut sequence) == 2
+    let sequence = 0u64
+    assert next_sequence([], repository, mut sequence) == PLAN_MINTED && sequence == 1
+    assert next_sequence(identity, repository, mut sequence) == PLAN_MINTED && sequence == 421
+    sequence = 0
+    assert next_sequence(identity, other, mut sequence) == PLAN_FOREIGN_PARENT
+    assert next_sequence(identity[0..95], repository, mut sequence) == PLAN_FOREIGN_PARENT
     for at in [0u64, 22, 23, 31, 95] {
         let held = identity[at]
         identity[at] = 71u8
-        assert generation_sequence(identity, repository, mut sequence) == 2
+        assert next_sequence(identity, repository, mut sequence) == PLAN_FOREIGN_PARENT
         identity[at] = held
     }
-    assert sequence[0] == 0
+    assert sequence == 0
 
-    assert generation_identity(repository, 99999999, digest, mut identity) == 1
-    assert generation_sequence(identity, repository, mut sequence) == 3
-    assert generation_identity(repository, 100000000, digest, mut identity) == 0
-    assert generation_identity(repository, 0, digest, mut identity) == 0
-    assert generation_identity(repository, 1, digest[7..71], mut identity) == 0
+    mint_identity(repository, LAST_SEQUENCE, digest, mut identity)
+    assert next_sequence(identity, repository, mut sequence) == PLAN_EXHAUSTED && sequence == 0
+}
+
+priv fn plan_word(text: std.ffi.CStr, length: u64) -> ReportText { ReportText { address: text.as_ptr(), length } }
+
+// The expected identities come from another canonical JSON writer.
+test "an identity commits to its scope, revisions and parent" {
+    provide { std.Unsafe } {
+        let project = c"project.fixture"
+        let repository = c"repository.fixture"
+        let snapshot = c"sha256:snapshot"
+        let registry = c"registry.v1.0011"
+        let chunker = c"chunker.v1"
+        let first = c"generation.v1.4e39cb1f.00000001.7b3b857dff922619c125d7a0f8b67e56a238afb0e651e1e523f31b219dbc838b"
+        let second = "generation.v1.4e39cb1f.00000002.e4eeb4848f4919beedb7b58d6a313c54955826f6fc02f9df2bcd5f26cb6aafbf"
+        let names = [c"go", c"rust"]
+        let grammars = [c"grammar.go.v1", c"grammar.rust.v2"]
+        let extractors = [c"extractor.go.v3", c"extractor.rust.v4"]
+        let languages = [
+            PlanLanguage { language: plan_word(names[0], 2), grammar: plan_word(grammars[0], 13), extractor: plan_word(extractors[0], 15) },
+            PlanLanguage { language: plan_word(names[1], 4), grammar: plan_word(grammars[1], 15), extractor: plan_word(extractors[1], 17) },
+        ]
+        let scope = PlanScope {
+            project: plan_word(project, 15), repository: plan_word(repository, 18), parent: absent_text(),
+            snapshot: plan_word(snapshot, 15), registry: plan_word(registry, 16), chunker: plan_word(chunker, 10),
+        }
+        let identity = [0u8; 96]
+        assert td_plan_generation(scope, languages, mut identity) == PLAN_MINTED
+        assert std.bytes.eq(identity, copy_report_span(plan_word(first, 96)))
+        scope.parent = plan_word(first, 96)
+        assert td_plan_generation(scope, languages, mut identity) == PLAN_MINTED
+        assert std.bytes.eq(identity, second)
+        scope.repository = plan_word(project, 15)
+        assert td_plan_generation(scope, languages, mut identity) == PLAN_FOREIGN_PARENT
+        assert td_plan_generation(scope, languages, mut identity[0..95]) == 0
+    }
 }

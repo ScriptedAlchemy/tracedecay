@@ -6,7 +6,6 @@ priv const MD_DIALECT: u32 = 49
 priv struct MdSink {
     context: u64
     inline_parse: u64
-    lower: u64
 }
 
 priv struct MdHeading {
@@ -38,7 +37,6 @@ priv struct MdDocument {
 
 priv service MarkdownOutput {
     priv fn parse(callback: u64, context: u64, site: [TSNode]) -> u64;
-    priv fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64;
 }
 
 // The host frees the previous inline tree at each parse, so the scratch cursor
@@ -56,10 +54,6 @@ priv layer MarkdownOutput.Inline(scratch: u64): MarkdownOutput needs { ItemHost 
             2 => 1,
             _ => 0,
         }
-    }
-
-    fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64 {
-        ItemHost.lower(callback, context, label, mut out)
     }
 }
 
@@ -114,11 +108,11 @@ needs { ItemHost, SyntaxWalkTree } {
 
 @export("td_markdown")
 pub fn markdown(document: u64, scratch: u64, source: [u8], path: [u8], context: u64,
-                parse: u64, emit: u64, lower: u64, canonical_edges: bool) -> u32 {
+                parse: u64, emit: u64, canonical_edges: bool) -> u32 {
     if document == 0 || scratch == 0 || document == scratch || context == 0 ||
-       parse == 0 || emit == 0 || lower == 0 { return 0 }
+       parse == 0 || emit == 0 { return 0 }
     let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
-    let s = MdSink { context, inline_parse: parse, lower }
+    let s = MdSink { context, inline_parse: parse }
     let doc = MdDocument { headings: Vec.new<MdHeading>(), stack: Vec.new<u64>(),
                            events: Vec.new<MdEvent>(), definitions: Map.new<str, str>(),
                            pending_refs: Vec.new<MdLink>() }

@@ -11,8 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::{ptr, slice};
 
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, CodeGenerationId, CodeSnapshotV1, FileOccurrenceId,
-    SnapshotFileDispositionV1,
+    CodeGenerationId, CodeSnapshotV1, FileOccurrenceId, SnapshotFileDispositionV1,
 };
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
@@ -98,9 +97,8 @@ struct Provider {
     commit: usize,
     destroy: usize,
     settle: usize,
-    resolve: usize,
-    relate: usize,
     index: usize,
+    relate: usize,
     assemble: usize,
     weigh: usize,
     finish: usize,
@@ -137,7 +135,6 @@ enum Failure {
 /// charge covers every record until that record is gone.
 struct Builder<'a> {
     generation: Option<CodeIndexPublishedGenerationV1>,
-    resolved: Vec<CanonicalRelationEdgeV1>,
     relations: Option<RelationTables>,
     symbols: Option<GenerationSymbolIndexV1>,
     input: Materialization<'a>,
@@ -230,11 +227,11 @@ impl Builder<'_> {
         Ok(Cost::default())
     }
 
-    fn resolve(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
+    fn relate(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
         let files = ledger.files();
         let (memory, control) = (&mut self.memory, self.input.control);
         let mut completed = 0;
-        self.resolved = resolve_cross_file_references_charged(
+        let resolved = resolve_cross_file_references_charged(
             files,
             control,
             &mut |bytes| memory.resize(ledger.retained.saturating_add(bytes)),
@@ -249,11 +246,8 @@ impl Builder<'_> {
                 Ok(())
             },
         )?;
-        Ok(Cost::default())
-    }
-
-    fn relate(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
-        let tables = edge_evidence(ledger.files(), std::mem::take(&mut self.resolved))?;
+        checkpoint(control)?;
+        let tables = edge_evidence(files, resolved)?;
         let retained = resident_bytes::record_bytes(&tables.edges, resident_bytes::edge_heap_bytes)
             .saturating_add(resident_bytes::record_bytes(
                 &tables.abstentions,
@@ -462,7 +456,6 @@ impl Materialization<'_> {
         };
         let mut builder = Builder {
             generation: None,
-            resolved: Vec::new(),
             relations: None,
             symbols: None,
             extractor: TreeSitterExtractor::new(),
@@ -483,9 +476,8 @@ impl Materialization<'_> {
             commit: commit as *const () as usize,
             destroy: destroy::<FileHandle> as *const () as usize,
             settle: stage!(settle),
-            resolve: stage!(resolve),
-            relate: stage!(relate),
             index: stage!(index),
+            relate: stage!(relate),
             assemble: stage!(assemble),
             weigh: stage!(weigh),
             finish: stage!(finish),

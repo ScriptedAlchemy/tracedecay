@@ -6,7 +6,7 @@ needs { SyntaxWalkTree, MarkdownOutput } {
     if label.id == 0 { return true }
     let destination = item_child(node, "link_destination")
     if destination.id == 0 { return true }
-    let .Some(key) = md_title_label(s, cpp_text(source, label), true) else { return false }
+    let key = md_title_label(cpp_text(source, label), true)
     if !key.is_empty() {
         doc.definitions.insert(move key, md_destination(cpp_text(source, destination)))
     }
@@ -34,7 +34,7 @@ needs { SyntaxWalkTree, MarkdownOutput } {
         label = item_child(node, "link_text")
     }
     if label.id == 0 { return true }
-    let .Some(key) = md_title_label(s, cpp_text(source, label), bracketed) else { return false }
+    let key = md_title_label(cpp_text(source, label), bracketed)
     if !key.is_empty() {
         doc.pending_refs.push(MdLink { owner, line, text: move key })
     }
