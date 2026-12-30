@@ -37,16 +37,16 @@ test "only a declared compile mapping rewrites missing relative imports" {
     modules.sources.insert("src/foo.ts", 1)
     modules.sources.insert("src/index.ts", 2)
     modules.sources.insert("src/ant.ts", 3)
-    assert ts_resolve_path(modules, "main.ts", "./webpack") == TS_UNRESOLVED
+    assert ts_resolve_path(modules, "main.ts", "./webpack") == .None
     ts_add_mapping(mut modules, "", "src", "./dist")
-    assert ts_resolve_path(modules, "main.ts", "./dist/foo") == 1
-    assert ts_resolve_path(modules, "main.ts", "./dist") == 2
-    assert ts_resolve_path(modules, "main.ts", "./foo") == TS_UNRESOLVED
-    assert ts_resolve_path(modules, "main.ts", "./distant") == TS_UNRESOLVED
+    assert ts_resolve_path(modules, "main.ts", "./dist/foo") == .Some(1)
+    assert ts_resolve_path(modules, "main.ts", "./dist") == .Some(2)
+    assert ts_resolve_path(modules, "main.ts", "./foo") == .None
+    assert ts_resolve_path(modules, "main.ts", "./distant") == .None
     ts_add_mapping(mut modules, "", "src", ".")
-    assert ts_resolve_path(modules, "manual/webpack/run.ts", "../../webpack") == 0
+    assert ts_resolve_path(modules, "manual/webpack/run.ts", "../../webpack") == .Some(0)
     modules.sources.insert("webpack.js", 4)
-    assert ts_resolve_path(modules, "main.ts", "./webpack") == 4
+    assert ts_resolve_path(modules, "main.ts", "./webpack") == .Some(4)
 }
 
 test "a nested package owns its output even when an ancestor or sibling emits to the same tree" {
@@ -60,10 +60,10 @@ test "a nested package owns its output even when an ancestor or sibling emits to
     declare_manifest(mut modules, "pkg", true, [])
     ts_add_mapping(mut modules, "", "src", ".")
     ts_add_mapping(mut modules, "pkg", "src", "..")
-    assert ts_resolve_path(modules, "main.ts", "./p/lib") == TS_UNRESOLVED
-    assert ts_resolve_path(modules, "main.ts", "./peer/lib") == 1
+    assert ts_resolve_path(modules, "main.ts", "./p/lib") == .None
+    assert ts_resolve_path(modules, "main.ts", "./peer/lib") == .Some(1)
     ts_add_mapping(mut modules, "p/compiler", "../src", "..")
-    assert ts_resolve_path(modules, "main.ts", "./p/lib") == 3
+    assert ts_resolve_path(modules, "main.ts", "./p/lib") == .Some(3)
 }
 
 test "published package entries prefer indexed outputs and only known output directories fall back to src" {

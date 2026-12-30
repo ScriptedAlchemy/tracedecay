@@ -159,20 +159,23 @@ The host validates ordinals and binds the canonical identities.
 enclosing globs and qualified paths. It handles cfg variants and shares
 [method identity rules](rust_methods.blood) with same-file resolution.
 [Module resolution](module_resolution.blood) uses project paths and package
-evidence for Python, Java, Go and Ruby.
+evidence for Python, Java, Go and Ruby. It reads the stored files directly
+and keeps only ordinals and package tables beside them. A
+[binding table](binding_table.blood) holds one answer for each import or
+reference. A name from outside the project still makes a Python star import
+ambiguous, while a missing one does not.
 
 [TypeScript module resolution](ts_modules.blood) builds one source and
 package index per batch of distinct importer and specifier pairs. Blood
 checks relative paths, inherited compiler aliases, workspace packages
 and base URLs. Declared TypeScript and Babel output directories map back
-to source in longest-prefix order. An external dependency stays distinct
-from a missing project target. [Manifest pairs](manifest_pairs.blood)
+to source in longest-prefix order. [Manifest pairs](manifest_pairs.blood)
 decodes the few `package.json`, compiler configuration and `Cargo.toml` pairs
 that resolution reads, from the source text that their symbols keep. A
 malformed or shortened pair contributes nothing.
 
-[TypeScript binding](ts_bindings.blood) assigns dense scopes to the
-TypeScript sources while preserving their original file ordinals. The
+[TypeScript binding](ts_bindings.blood) keeps one scope of ordinals per
+source and leaves only a qualified name open to another lookup. The
 [export walk](ts_exports.blood) visits each module and name once per
 lookup. Named exports shadow declarations and wildcard exports. Multiple
 paths to one occurrence bind, while distinct occurrences remain ambiguous.

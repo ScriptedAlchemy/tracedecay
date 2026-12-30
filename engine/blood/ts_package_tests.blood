@@ -17,14 +17,14 @@ test "TypeScript selects the longest unique package prefix and keeps duplicate n
     modules.sources.insert("inner/button.ts", 2)
     let name = [r#""name": "pkg/ui""#]
     declare_manifest(mut modules, "inner", true, name)
-    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == 2
-    assert ts_resolve_path(modules, "app.ts", "pkg/ui/missing") == TS_UNRESOLVED
-    assert ts_resolve_path(modules, "app.ts", "pkg-extra") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == .Some(2)
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/missing") == .None
+    assert ts_resolve_path(modules, "app.ts", "pkg-extra") == .None
     declare_manifest(mut modules, "another", true, name)
-    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == 0
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == .Some(0)
     declare_manifest(mut modules, "second", true, [r#""name": "pkg""#])
     declare_manifest(mut modules, "third", true, [r#""name": "pkg""#])
-    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == TS_EXTERNAL
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == .None
 }
 
 test "TypeScript tries each package entry and its source before later entries and directory indexes" {
@@ -35,15 +35,15 @@ test "TypeScript tries each package entry and its source before later entries an
         r#""main": "./main.js""#,
     ])
     modules.sources.insert("lib/src/index.ts", 0)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib") == 0
+    assert ts_resolve_path(modules, "app.ts", "@local/lib") == .Some(0)
     modules.sources.insert("lib/index.ts", 1)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib/") == 1
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/") == .Some(1)
     modules.sources.insert("lib/main.ts", 2)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib") == 2
+    assert ts_resolve_path(modules, "app.ts", "@local/lib") == .Some(2)
     modules.sources.insert("lib/src/entry.ts", 3)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib") == 3
+    assert ts_resolve_path(modules, "app.ts", "@local/lib") == .Some(3)
     modules.sources.insert("lib/dist/entry.js", 4)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib") == 4
+    assert ts_resolve_path(modules, "app.ts", "@local/lib") == .Some(4)
 }
 
 test "TypeScript package exports expand exact and wildcard targets before direct and src subpaths" {
@@ -55,16 +55,16 @@ test "TypeScript package exports expand exact and wildcard targets before direct
     ])
     modules.sources.insert("lib/api.ts", 0)
     modules.sources.insert("lib/alternate.ts", 2)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib/api") == 2
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/api") == .Some(2)
     modules.sources.insert("lib/public.ts", 1)
     modules.sources.insert("lib/src/café/render-café.ts", 3)
     modules.sources.insert("lib/src/util.ts", 4)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib//api") == 1
-    assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/café.js") == 3
-    assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/café") == TS_UNRESOLVED
-    assert ts_resolve_path(modules, "app.ts", "@local/lib/util") == 4
+    assert ts_resolve_path(modules, "app.ts", "@local/lib//api") == .Some(1)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/café.js") == .Some(3)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/café") == .None
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/util") == .Some(4)
     modules.sources.insert("lib/util.ts", 5)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib/util") == 5
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/util") == .Some(5)
 }
 
 test "TypeScript honors Babel output from unnamed packages and their nested package boundaries" {
@@ -72,10 +72,10 @@ test "TypeScript honors Babel output from unnamed packages and their nested pack
     declare_manifest(mut modules, "app", true, [r#""scripts": { "build": "babel src -d ." }"#])
     modules.sources.insert("app/src/util.ts", 0)
     modules.sources.insert("app/src/nested/util.ts", 1)
-    assert ts_resolve_path(modules, "app/main.ts", "./util.js") == 0
-    assert ts_resolve_path(modules, "app/main.ts", "./nested/util.js") == 1
+    assert ts_resolve_path(modules, "app/main.ts", "./util.js") == .Some(0)
+    assert ts_resolve_path(modules, "app/main.ts", "./nested/util.js") == .Some(1)
     declare_manifest(mut modules, "app/nested", true, [])
-    assert ts_resolve_path(modules, "app/main.ts", "./nested/util.js") == TS_UNRESOLVED
+    assert ts_resolve_path(modules, "app/main.ts", "./nested/util.js") == .None
 }
 
 // Shows the entries, subpath rules and compile mappings of one package.

@@ -1,66 +1,117 @@
 namespace engine
 
-priv const TS_RECEIVER_TYPE_OF: u64 = 2
+// Type rows ascend by symbol. In one symbol the mark of an instance method
+// comes first, then its return type, then its receiver calls by span.
+priv fn ts_type_order(row: StoredType, symbol: u32, kind: u32, start: u64, end: u64) -> Ordering {
+    let class = std.num.min(row.kind, IT_TS_NAMED)
+    if row.symbol != symbol { return row.symbol.cmp(symbol) }
+    if class != kind || kind != IT_TS_NAMED { return class.cmp(kind) }
+    if row.start != start { return row.start.cmp(start) }
+    row.end.cmp(end)
+}
 
-priv fn ts_receiver_candidate(scope: TsScope, file: u64, parent: str, name: str,
-                              accepts: TsSymbol -> bool) -> TsOutcome {
-    let .Some(candidates) = scope.names.get_view_str(name) else { return .Missing }
+// Two rows for the same subject are ambiguous. IT_TS_NAMED stands for every
+// kind of receiver, and only a receiver has a span.
+priv fn ts_only_type(file: StoredFile, symbol: u32, kind: u32, start: u64, end: u64) -> Option<u64> {
+    let rows = file.types
+    let at = std.slice.partition_point(rows, { row => ts_type_order(row, symbol, kind, start, end) is .Less })
+    if at == rows.len() || !(ts_type_order(rows[at], symbol, kind, start, end) is .Equal) { return .None }
+    if at + 1 < rows.len() && ts_type_order(rows[at + 1], symbol, kind, start, end) is .Equal { return .None }
+    .Some(at)
+}
+
+// The only declaration `name` directly in `parent` that a relation of `kind`
+// can reach, or the only instance method when there is no kind.
+priv fn ts_member(world: TsWorld, file: u64, parent: str, name: str, kind: Option<u64>) -> Option<FileRow> {
     let qualified = "${parent}::$name"
-    let result: TsOutcome = .Missing
-    for ordinal in candidates {
-        if scope.symbols[ordinal].qualified != qualified || !accepts(scope.symbols[ordinal]) { continue }
-        if result is .Bound(_, _) { return .Missing }
-        result = .Bound(file, ordinal)
-    }
-    result
+    Shared.with(world.files[file], { source =>
+        let found: Option<FileRow> = .None
+        for row in symbols_named(source, world.scopes[file].names, name, { symbol => symbol.name }) {
+            let symbol = source.symbols[row.to_u64()]
+            let accepted = if kind is .Some(relation) { ts_accepts(source, symbol, relation) }
+                           else { ts_only_type(source, row, IT_TS_INSTANCE, 0, 0).is_some() }
+            if !accepted || !stored_is(source, .Some(symbol.qualified), qualified) { continue }
+            if found.is_some() { return .None }
+            found = .Some(FileRow { file: file.to_u32(), row })
+        }
+        found
+    })
 }
 
-priv fn ts_receiver_shadowed(scope: TsScope, name: str) -> bool {
-    for binding in scope.imports {
-        if !binding.forwarded && binding.local is .Some(local) && local == name { return true }
-    }
-    false
+priv fn ts_shadowed(world: TsWorld, file: u64, name: str) -> bool {
+    Shared.with(world.files[file], { source =>
+        for row in source.imports { if !row.public && stored_is(source, row.local, name) { return true } }
+        false
+    })
 }
 
-priv fn ts_receiver_declaration(world: [TsScope], file: u64, name: str, kind: u64,
-                                admit: u64 -> bool) -> TsOutcome {
+// Whether a symbol is declared directly in its file.
+priv fn ts_top_level(file: StoredFile, row: u32) -> bool {
+    let symbol = file.symbols[row.to_u64()]
+    let path = stored_word(file, file.path)
+    let name = stored_word(file, symbol.name)
+    stored_is(file, .Some(symbol.qualified), "${path}::$name")
+}
+
+priv fn ts_receiver_declaration(world: TsWorld, file: u64, name: str, kind: u64,
+                                admit: u64 -> bool) -> Option<FileRow> fails { BindingStop } {
     let dot = std.bytes.find(name, 0, name.len(), ".")
-    if ts_local(world[file], name[0..dot], kind) is .Some(slot) {
-        let members: Option<str> = .None
-        if dot < name.len() { members = .Some(name[dot + 1..name.len()].clone()) }
-        let result = ts_resolve_import(world, world[file].imports[slot], members, kind, admit)
-        let .Bound(home, ordinal) = result else { return result }
-        let symbol = world[home].symbols[ordinal]
-        if symbol.qualified != "${world[home].path}::${symbol.name}" { return .Missing }
-        return result
+    let head = name[0..dot].clone()
+    if Shared.with(world.files[file], { source => ts_local(source, head, kind) }) is .Some(slot) {
+        let .Some(bound) = ts_resolve_import(world, file, slot, name[dot..name.len()], kind, admit)? else { return .None }
+        let top = Shared.with(world.files[bound.file.to_u64()], { source => ts_top_level(source, bound.row) })
+        return if top { .Some(bound) } else { .None }
     }
-    if dot != name.len() || ts_receiver_shadowed(world[file], name) { return .Missing }
-    ts_receiver_candidate(world[file], file, world[file].path, name, { symbol => ts_accept(symbol, kind) })
+    if dot != name.len() || ts_shadowed(world, file, name) { return .None }
+    let path = Shared.with(world.files[file], { source => stored_word(source, source.path) })
+    ts_member(world, file, path, name, .Some(kind))
 }
 
-priv fn ts_resolve_receiver(world: [TsScope], file: u64, receiver: TsReceiver, reference: str,
-                            admit: u64 -> bool) -> TsOutcome {
-    if receiver.kind == 6 { return ts_resolve_export(world, receiver.target, receiver.name, REFERENCE_CALL, admit) }
-    let kind = if receiver.kind == 4 { TS_RECEIVER_TYPE_OF } else { REFERENCE_CALL }
-    let owner = ts_receiver_declaration(world, file, receiver.name, kind, admit)
-    if receiver.kind == 5 {
-        let .Bound(home, index) = owner else { return owner }
-        let factory = world[home].symbols[index]
-        if factory.kind != "function" && factory.kind != "arrow_function" { return .Missing }
-        let .Some(row) = world[home].returns.get_view_str(factory.occurrence) else { return .Missing }
-        let .Some(declared) = row else { return .Missing }
-        if (factory.asynchronous && !declared.promise) ||
-           (declared.promise && ts_receiver_shadowed(world[home], "Promise")) { return .Missing }
-        owner = ts_receiver_declaration(world, home, declared.name, TS_RECEIVER_TYPE_OF, admit)
+// The declared result of a function and whether it is a promise.
+priv fn ts_factory(file: StoredFile, row: u32) -> Option<(str, bool)> {
+    let factory = file.symbols[row.to_u64()]
+    if !stored_is(file, .Some(factory.kind), "function") && !stored_is(file, .Some(factory.kind), "arrow_function") {
+        return .None
     }
-    if owner is .Interrupted { return .Interrupted }
+    let .Some(at) = ts_only_type(file, row, IT_TS_RETURN, 0, 0) else { return .None }
+    let result = file.types[at]
+    if factory.async_fn && !result.flag { return .None }
+    .Some((stored_word(file, result.name), result.flag))
+}
+
+priv fn ts_class(file: StoredFile, row: u32) -> Option<str> {
+    let owner = file.symbols[row.to_u64()]
+    if !stored_is(file, .Some(owner.kind), "class") && !stored_is(file, .Some(owner.kind), "interface") { return .None }
+    .Some(stored_word(file, owner.qualified))
+}
+
+// The method that a call through the type row `row` reaches.
+priv fn ts_resolve_receiver(world: TsWorld, file: u64, row: u64, reference: str,
+                            admit: u64 -> bool) -> Option<FileRow> fails { BindingStop } {
+    let receiver = Shared.with(world.files[file], { source => source.types[row] })
+    let name = Shared.with(world.files[file], { source =>
+        stored_word(source, if ts_requires(receiver) { receiver.imported } else { receiver.name })
+    })
+    if ts_requires(receiver) {
+        let target = world.scopes[file].required.lookup(row.to_u32()) ?? .None
+        return ts_export_value(world, target, name, RELATION_CALLS, admit)?
+    }
+    // A constructor or a factory is called. Any other name is a type.
+    let named = receiver.kind == IT_TS_NAMED && !receiver.flag
+    let kind = if named { RELATION_TYPE_OF } else { RELATION_CALLS }
+    let .Some(owner) = ts_receiver_declaration(world, file, name, kind, admit)? else { return .None }
+    if receiver.kind == IT_TS_FACTORY {
+        let home = owner.file.to_u64()
+        let .Some(result) = Shared.with(world.files[home], { source => ts_factory(source, owner.row) }) else { return .None }
+        if result.1 && ts_shadowed(world, home, "Promise") { return .None }
+        let .Some(returned) = ts_receiver_declaration(world, home, result.0, RELATION_TYPE_OF, admit)? else { return .None }
+        owner = returned
+    }
     let start = reference.len()
     while start > 0 && reference.byte(start - 1) != '.' { start -= 1 }
-    if start == 0 { return .Missing }
-    let .Bound(home, ordinal) = owner else { return owner }
-    let declaration = world[home].symbols[ordinal]
-    if declaration.kind != "class" && declaration.kind != "interface" { return .Missing }
-    ts_receiver_candidate(world[home], home, declaration.qualified, reference[start..reference.len()], {
-        symbol => world[home].methods.contains(symbol.occurrence)
-    })
+    if start == 0 { return .None }
+    let home = owner.file.to_u64()
+    let .Some(class) = Shared.with(world.files[home], { source => ts_class(source, owner.row) }) else { return .None }
+    let method = reference[start..reference.len()].clone()
+    ts_member(world, home, class, method, .None)
 }

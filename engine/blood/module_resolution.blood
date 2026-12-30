@@ -27,66 +27,70 @@ priv fn module_join(base: str, relative: str) -> str {
 }
 
 // Each header starts a file. Four exclusive UTF-8 ends precede each
-// variant's numeric fields. Import and reference rows own answer slots.
+// variant's numeric fields.
 @repr(C) @derive(Copy)
 pub struct BindingFact { tag: u64, a: u64, b: u64, c: u64, d: u64, x: u64, y: u64, z: u64 }
-
-@repr(C) @derive(Copy)
-pub struct BindingAnswer { status: u64, target: u64, file: u64, symbol: u64 }
 
 priv fn binding_bytes(count: u64, width: u64) -> u64 {
     if count != 0 && width > std.u64.MAX / count { return std.u64.MAX }
     count * width
 }
 
-priv struct ModuleFile {
-    original: u64
-    language: u64
+// What resolution derives from one file. Its rows stay in the file. `language`
+// is zero for a file that does not take part.
+priv struct ModuleScope {
+    language: u32
     path: str
     dir: str
-    symbols: Vec<ModuleSymbol>
-    imports: Vec<ModuleImport>
-    names: Map<str, Vec<u64>>
-    package: Option<u64>
+    // Callables and types by qualified name, imports that bring in every name,
+    // and the last package clause.
+    names: Vec<u32>
+    globs: Vec<u32>
+    package: Option<u32>
 }
 
-priv struct ModuleSymbol {
-    occurrence: str
-    name: str
-    qualified: str
-    kind: str
-    callable: bool
-    arity: u64
-    variadic: bool
+priv const MODULE_PYTHON: u32 = 1
+priv const MODULE_GO: u32 = 2
+priv const MODULE_JAVA: u32 = 3
+priv const MODULE_RUBY: u32 = 4
+
+@derive(Copy)
+priv struct ModuleWorld { files: [Shared<StoredFile>], scopes: [ModuleScope] }
+
+// What a name leads to. A Python star import that brings in a name from outside
+// the project still makes that name ambiguous, while a missing one does not.
+priv enum ModuleTarget { Symbol(FileRow), File(u64), Dir(str), External, Missing }
+
+priv fn module_text(world: ModuleWorld, file: u64, key: FactText) -> str {
+    Shared.with(world.files[file], { source => stored_word(source, key) })
 }
 
-priv struct ModuleImport {
-    local: Option<str>
-    imported: Option<str>
-    specifier: str
-    forwarded: bool
-    glob: bool
-    space: u64
-    relative: bool
+priv fn module_symbol(world: ModuleWorld, at: FileRow) -> StoredSymbol {
+    Shared.with(world.files[at.file.to_u64()], { source => source.symbols[at.row.to_u64()] })
 }
 
-priv enum ModuleTarget { Symbol(u64, u64), File(u64), Dir(str), Opaque, External, Unresolved, Interrupted }
-priv struct ModuleDependency { direct: u64, target: ModuleTarget }
-
-priv fn module_push(mut map: Map<str, Vec<u64>>, key: str, value: u64) {
-    let existing = map.remove(key)
-    let ids = match move existing { .Some(previous) => previous, .None => Vec.new<u64>() }
-    ids.push(value)
-    map.insert(key.clone(), move ids)
+priv fn module_kind(world: ModuleWorld, at: FileRow) -> str {
+    module_text(world, at.file.to_u64(), module_symbol(world, at).kind)
 }
 
-priv fn module_named(file: ModuleFile, name: str) -> Vec<u64> {
-    let rows = Vec.new<u64>()
-    for i in 0..file.imports.len() {
-        let row = file.imports[i]
-        if !row.forwarded && !row.glob && row.local is .Some(local) && local == name { rows.push(i) }
-    }
-    rows
+priv fn module_qualified(world: ModuleWorld, at: FileRow) -> str {
+    module_text(world, at.file.to_u64(), module_symbol(world, at).qualified)
+}
+
+priv fn module_import(world: ModuleWorld, file: u64, row: u64) -> StoredImport {
+    Shared.with(world.files[file], { source => source.imports[row] })
+}
+
+// The import rows that bind `name` in the file.
+priv fn module_named(world: ModuleWorld, file: u64, name: str) -> Vec<u64> {
+    Shared.with(world.files[file], { source =>
+        let rows = Vec.new<u64>()
+        for i in 0..source.imports.len() {
+            let row = source.imports[i]
+            if !row.public && !row.glob && stored_is(source, row.local, name) { rows.push(i) }
+        }
+        rows
+    })
 }
 
 priv fn accepts_arguments(arity: u64, variadic: bool, arguments: u64) -> bool {
@@ -94,21 +98,34 @@ priv fn accepts_arguments(arity: u64, variadic: bool, arguments: u64) -> bool {
         (if variadic { arguments + 1 >= arity } else { arguments == arity })
 }
 
+priv fn stored_accepts(file: StoredFile, symbol: u32, arguments: Option<u32>) -> bool {
+    let .Some(count) = arguments else { return true }
+    let at = std.slice.partition_point(file.arities, { row => row.symbol < symbol })
+    if at == file.arities.len() || file.arities[at].symbol != symbol { return true }
+    accepts_arguments(file.arities[at].parameters.to_u64(), file.arities[at].variadic, count.to_u64())
+}
+
 // Absence permits another lookup. An overload set with zero or several
 // compatible declarations instead leaves a gap at this site.
-priv fn module_member(files: [ModuleFile], file: u64, container: str, name: str,
-                      arguments: u64) -> Option<ModuleTarget> {
+priv fn module_member(world: ModuleWorld, file: u64, container: str, name: str,
+                      arguments: Option<u32>) -> Option<ModuleTarget> {
     let key = "${container}::$name"
-    let .Some(rows) = files[file].names.get_view_str(key) else { return .None }
-    let chosen: Option<u64> = .None
-    for id in rows {
-        let symbol = files[file].symbols[id]
-        if !accepts_arguments(symbol.arity, symbol.variadic, arguments) { continue }
-        if chosen.is_some() { return .Some(.Unresolved) }
-        chosen = .Some(id)
-    }
-    if chosen is .Some(id) { return .Some(.Symbol(file, id)) }
-    .Some(.Unresolved)
+    Shared.with(world.files[file], { source =>
+        let rows = symbols_named(source, world.scopes[file].names, key, { symbol => symbol.qualified })
+        if rows.len() == 0 { return .None }
+        let chosen: Option<u32> = .None
+        for row in rows {
+            if !stored_accepts(source, row, arguments) { continue }
+            if chosen.is_some() { return .Some(.Missing) }
+            chosen = .Some(row)
+        }
+        if chosen is .Some(row) { return .Some(.Symbol(FileRow { file: file.to_u32(), row })) }
+        .Some(.Missing)
+    })
+}
+
+priv fn module_bound(target: Option<ModuleTarget>) -> Option<FileRow> {
+    if target is .Some(.Symbol(bound)) { .Some(bound) } else { .None }
 }
 
 priv struct ModuleIndex {
@@ -133,12 +150,15 @@ priv fn module_identifier(segment: str) -> bool {
     !first
 }
 
-priv fn module_query(index: ModuleIndex, files: [ModuleFile], file: u64, caller: str, name: str,
-                     row: BindingFact, mut loaded: Option<RubyLoaded>, admit: u64 -> bool) -> Option<ModuleTarget> {
-    if row.y == 0 { return .None }
-    let absolute = files[file].language == 4 && name.starts_with("::")
+// The callable that one call reaches.
+priv fn module_query(index: ModuleIndex, world: ModuleWorld, file: u64, row: StoredReference,
+                     mut loaded: Option<Vec<u64>>, admit: u64 -> bool) -> Option<FileRow> fails { BindingStop } {
+    if row.kind != RELATION_CALLS || row.ambiguous { return .None }
+    let name = module_text(world, file, row.name)
+    let language = world.scopes[file].language
+    let absolute = language == MODULE_RUBY && name.starts_with("::")
     let segments = Vec.new<str>()
-    if files[file].language == 4 {
+    if language == MODULE_RUBY {
         let start = if absolute { 2u64 } else { 0u64 }
         for part in name[start..name.len()].clone().split(".") {
             for word in part.split("::") { segments.push(word.clone()) }
@@ -147,178 +167,98 @@ priv fn module_query(index: ModuleIndex, files: [ModuleFile], file: u64, caller:
         for word in name.split(".") { segments.push(word.clone()) }
     }
     for segment in segments { if !module_identifier(segment) { return .None } }
-    match files[file].language {
-        1 => python_module_call(index.python, files, file, segments, admit),
-        2 => go_module_call(index.go, files, file, segments),
-        3 => java_module_call(index.java, files, file, segments, row.x),
-        _ => ruby_module_call(index.ruby, files, file, caller, absolute, segments, mut loaded, admit),
+    let target = match language {
+        MODULE_PYTHON => module_bound(.Some(python_module_call(index.python, world, file, segments, admit)?)),
+        MODULE_GO => module_bound(go_module_call(index.go, world, file, segments)),
+        MODULE_JAVA => java_module_call(index.java, world, file, segments, row.arguments),
+        _ => module_bound(ruby_module_call(index.ruby, world, file, row.from, absolute, segments, mut loaded, admit)?),
+    }
+    let .Some(bound) = target else { return .None }
+    if relation_mask(module_kind(world, bound)) & RELATION_CALLS != 0 { target } else { .None }
+}
+
+priv fn module_language(name: str, imports: bool) -> u32 {
+    match name {
+        "python" => MODULE_PYTHON,
+        "go" if !imports => MODULE_GO,
+        "java" if !imports => MODULE_JAVA,
+        "ruby" if !imports => MODULE_RUBY,
+        _ => 0,
     }
 }
 
-priv fn module_answer(files: [ModuleFile], target: Option<ModuleTarget>, direct: u64,
-                      dependency: bool) -> Option<BindingAnswer> {
-    let answer = BindingAnswer { status: 0, target: TS_UNRESOLVED, file: std.u64.MAX, symbol: std.u64.MAX }
-    if dependency {
-        answer.status = 3
-        if direct != std.u64.MAX { answer.target = files[direct].original }
-    }
-    let .Some(result) = target else { return .Some(answer) }
-    match result {
-        .Symbol(file, ordinal) => {
-            if dependency || files[file].symbols[ordinal].callable {
-                answer.status = 1
-                answer.file = files[file].original
-                answer.symbol = ordinal
-            }
-        },
-        .File(file) => {
-            if dependency && direct == std.u64.MAX { answer.target = files[file].original }
-        },
-        .Interrupted => return .None,
-        _ => {},
-    }
-    .Some(answer)
+priv fn module_scope(file: StoredFile, imports: bool) -> ModuleScope {
+    let language = module_language(stored_word(file, file.language), imports)
+    let scope = ModuleScope { language, path: "", dir: "", names: [], globs: [], package: .None }
+    if language == 0 { return scope }
+    scope.path = stored_word(file, file.path)
+    scope.dir = module_parent(scope.path)
+    scope.names = symbols_by(file, { symbol => symbol.qualified })
+    // A package clause can share a qualified name with a callable.
+    for i in 0..file.symbols.len() { if module_clause(file, file.symbols[i]) { scope.package = .Some(i.to_u32()) } }
+    if scope.package.is_some() { scope.names.retain { row => !module_clause(file, file.symbols[row.to_u64()]) } }
+    for i in 0..file.imports.len() { if file.imports[i].glob { scope.globs.push(i.to_u32()) } }
+    scope
 }
 
-priv fn module_shape(words: [u8], facts: [BindingFact], slots: u64, admit: u64 -> bool) -> Option<u64> {
-    let count = 0u64
-    let expected = 0u64
-    let at = 0u64
-    let scratch = 0u64
-    let bytes = binding_bytes(words.len(), 3)
-    for i in 0..facts.len() {
+priv fn module_clause(file: StoredFile, symbol: StoredSymbol) -> bool {
+    stored_is(file, .Some(symbol.kind), "package") || stored_is(file, .Some(symbol.kind), "go_package")
+}
+
+// What the scope of one file, its rows in the language indexes and the
+// traversal tables of its queries take.
+priv fn module_file_bytes(file: StoredFile, imports: bool) -> u64 {
+    let language = module_language(stored_word(file, file.language), imports)
+    if language == 0 { return 0 }
+    let path = file.path.len
+    let bytes = add_charge(512, binding_bytes(path, 4))
+    bytes = add_charge(bytes, binding_bytes(file.symbols.len(), 108))
+    bytes = add_charge(bytes, binding_bytes(file.imports.len(), 64))
+    if language != MODULE_PYTHON { return bytes }
+    let depth = 1u64
+    for byte in fact_bytes(file.text, file.path) { if byte == '/' { depth += 1 } }
+    // Each import root may name the file and its namespace ancestors.
+    add_charge(bytes, binding_bytes(binding_bytes(depth, depth + 1) / 2, 160 + path))
+}
+
+priv fn module_calls(index: ModuleIndex, world: ModuleWorld, mut answers: BindingTable,
+                     admit: u64 -> bool) fails { BindingStop } {
+    for file in 0..world.files.len() {
+        // The files that a Ruby file requires, once a call of it asks.
+        let loaded: Option<Vec<u64>> = .None
+        for at in answers.first[file]..answers.first[file + 1] {
+            if at % 64 == 0 && !admit(0) { fail .Interrupted }
+            let ordinal = at - answers.first[file]
+            let row = Shared.with(world.files[file], { source => source.references[ordinal] })
+            answers.rows[at].symbol = module_query(index, world, file, row, mut loaded, admit)?
+        }
+    }
+}
+
+priv fn module_bindings(files: [Shared<StoredFile>], imports: bool, admit: u64 -> bool) -> Option<BindingTable> {
+    let table = binding_table(files, imports, { language => module_language(language, imports) != 0 }, admit)
+    let .Some(answers) = table else { return .None }
+    if answers.rows.is_empty() { return .Some(move answers) }
+    let held = add_charge(binding_table_bytes(files.len(), answers.rows.len()),
+                          binding_bytes(files.len(), std.mem.size_of<ModuleScope>()))
+    let scopes = Vec.with_capacity<ModuleScope>(files.len())
+    for i in 0..files.len() {
         if i % 64 == 0 && !admit(0) { return .None }
-        let row = facts[i]
-        if row.a < at || row.b < row.a || row.c < row.b || row.d < row.c || row.d > words.len() { return .None }
-        if row.tag != 0 && count == 0 { return .None }
-        scratch = std.num.max(scratch, row.d - at)
-        match row.tag {
-            0 => {
-                if row.y == 0 || row.y > 4 || row.x >= TS_UNRESOLVED { return .None }
-                count += 1
-                // File, package, directory, and per-file require traversal tables.
-                bytes = add_charge(bytes, std.mem.size_of<ModuleFile>() + 512)
-                if row.y == 1 {
-                    let depth = 1u64
-                    for j in at..row.a { if words[j] == '/' { depth += 1 } }
-                    // Each import root may name the file and its namespace ancestors.
-                    let roots = binding_bytes(depth, depth + 1) / 2
-                    bytes = add_charge(bytes, binding_bytes(roots, 160 + (row.a - at)))
-                }
-            },
-            1 => bytes = add_charge(bytes, 4 * std.mem.size_of<ModuleSymbol>() + 224),
-            2 => {
-                if row.x > 63 || row.y > 2 { return .None }
-                bytes = add_charge(bytes, 4 * std.mem.size_of<ModuleImport>())
-                if row.x & 32 != 0 { expected += 1 }
-            },
-            3 => {
-                if row.y > 1 || row.b != row.d { return .None }
-                expected += 1
-            },
-            _ => return .None,
-        }
-        at = row.d
+        let bytes = Shared.with(files[i], { file => module_file_bytes(file, imports) })
+        held = add_charge(held, bytes)
+        if bytes > 0 && !admit(held) { return .None }
+        scopes.push(Shared.with(files[i], { file => module_scope(file, imports) }))
     }
-    if expected != slots || at != words.len() { return .None }
-    bytes = add_charge(bytes, binding_bytes(scratch, 2 * std.mem.size_of<str>()))
-    if bytes == std.u64.MAX || (bytes > 0 && !admit(bytes)) { return .None }
-    .Some(count)
-}
-
-priv fn module_files(words: [u8], facts: [BindingFact], count: u64, admit: u64 -> bool) -> Option<Vec<ModuleFile>> {
-    let files = Vec.with_capacity<ModuleFile>(count)
-    let at = 0u64
-    for i in 0..facts.len() {
-        if i % 64 == 0 && !admit(0) { return .None }
-        let row = facts[i]
-        if row.tag == 3 { at = row.d; continue }
-        let .Some(a) = file_word(words, mut at, row.a) else { return .None }
-        let .Some(b) = file_word(words, mut at, row.b) else { return .None }
-        let .Some(c) = file_word(words, mut at, row.c) else { return .None }
-        let .Some(d) = file_word(words, mut at, row.d) else { return .None }
-        if row.tag == 0 {
-            if !files.is_empty() && row.x <= files[files.len() - 1].original { return .None }
-            let dir = module_parent(a)
-            files.push(ModuleFile { original: row.x, language: row.y, path: move a, dir: move dir,
-                                    symbols: Vec.new(), imports: Vec.new(), names: Map.new(), package: .None })
-            continue
-        }
-        let file = files.len() - 1
-        if row.tag == 1 {
-            // Package clauses can share a qualified name with a callable.
-            let id = files[file].symbols.len()
-            if d == "package" || d == "go_package" { files[file].package = .Some(id) }
-            else { module_push(mut files[file].names, c, id) }
-            let callable = relation_mask(d) & RELATION_CALLS != 0
-            files[file].symbols.push(ModuleSymbol { occurrence: move a, name: move b,
-                qualified: move c, kind: move d, callable, arity: row.y, variadic: row.z != 0 })
-        } else {
-            files[file].imports.push(ModuleImport {
-                local: if row.x & 1 != 0 { .Some(move a) } else { .None },
-                imported: if row.x & 2 != 0 { .Some(move b) } else { .None },
-                specifier: move c, forwarded: row.x & 4 != 0, glob: row.x & 8 != 0,
-                relative: row.x & 16 != 0, space: row.y,
-            })
-        }
+    let world = ModuleWorld { files, scopes }
+    let .Some(python) = python_index(scopes, admit) else { return .None }
+    if imports {
+        python_dependencies(python, world, mut answers, admit) catch { BindingStop.Interrupted => return .None }
+        return .Some(move answers)
     }
-    .Some(move files)
-}
-
-priv fn module_batch(words: [u8], facts: [BindingFact], mut answers: [BindingAnswer],
-                     admit: u64 -> bool) -> u32 {
-    let .Some(count) = module_shape(words, facts, answers.len(), admit) else { return 0 }
-    let .Some(files) = module_files(words, facts, count, admit) else { return 0 }
-    let .Some(python) = python_index(files, admit) else { return 0 }
-    let .Some(go) = go_package_index(files, admit) else { return 0 }
-    let .Some(java) = java_index(files, admit) else { return 0 }
-    let .Some(ruby) = ruby_index(files, admit) else { return 0 }
+    let .Some(go) = go_package_index(files, admit) else { return .None }
+    let .Some(java) = java_index(world, admit) else { return .None }
+    let .Some(ruby) = ruby_index(world, admit) else { return .None }
     let index = ModuleIndex { python: move python, go: move go, java: move java, ruby: move ruby }
-    let next = 0u64
-    let ordinal = 0u64
-    let slot = 0u64
-    let at = 0u64
-    let loaded: Option<RubyLoaded> = .None
-    for i in 0..facts.len() {
-        if i % 64 == 0 && !admit(0) { return 0 }
-        let row = facts[i]
-        if row.tag == 0 { next += 1; ordinal = 0; loaded = .None }
-        let file = next - 1
-        if row.tag == 2 {
-            if row.x & 32 != 0 {
-                let binding = files[file].imports[ordinal]
-                let dependency = if files[file].language == 1 {
-                    python_dependency(index.python, files, file, binding, admit)
-                } else {
-                    ModuleDependency { direct: go_import_source(index.go, binding.specifier), target: .Opaque }
-                }
-                let .Some(answer) = module_answer(files, .Some(dependency.target.clone()), dependency.direct,
-                                                  true) else { return 0 }
-                answers[slot] = answer
-                slot += 1
-            }
-            ordinal += 1
-        }
-        if row.tag == 3 {
-            let .Some(caller) = file_word(words, mut at, row.a) else { return 0 }
-            let .Some(name) = file_word(words, mut at, row.b) else { return 0 }
-            let target = module_query(index, files, file, caller, name, row, mut loaded, admit)
-            let .Some(answer) = module_answer(files, target, std.u64.MAX, false) else { return 0 }
-            answers[slot] = answer
-            slot += 1
-        }
-        at = row.d
-    }
-    1
-}
-
-@export("td_module_bindings")
-pub fn td_module_bindings(words: [u8], facts: [BindingFact], mut answers: [BindingAnswer],
-                          context: u64, check: u64) -> u32 {
-    if context == 0 || check == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { Materializer } {
-            module_batch(words, facts, mut answers, { bytes => Materializer.charge(check, context, bytes) == 1 })
-        }
-    }
+    module_calls(index, world, mut answers, admit) catch { BindingStop.Interrupted => return .None }
+    .Some(move answers)
 }
