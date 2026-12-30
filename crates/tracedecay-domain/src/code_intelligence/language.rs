@@ -1,6 +1,6 @@
 //! Language descriptors and edge authority.
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::identity::{ExtractorRevision, GrammarRevision, LanguageId};
 
@@ -23,8 +23,7 @@ pub struct LanguageDescriptorV1 {
 /// (`syntax_exact | name_resolved | compiler_or_lsp_resolved |
 /// dynamic_observed | heuristic_candidate | unknown_unsupported`). Every
 /// graph path preserves its weakest edge authority.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EdgeAuthorityV1 {
     SyntaxExact,
     NameResolved,
