@@ -21,8 +21,12 @@ priv struct FileBindings {
     gaps: Vec<FileGap>
 }
 
+// Where a reference of one kind stands in its caller.
+@derive(Copy, Eq, Hash)
+priv struct ReferenceSite { caller: u32, kind: u64, start: u64, end: u64 }
+
 priv fn reference_site(caller: u32, kind: u64, span: ModuleSpan) -> ReferenceSite {
-    ReferenceSite { caller: caller.to_u64(), kind, start: span.start, end: span.end }
+    ReferenceSite { caller, kind, start: span.start, end: span.end }
 }
 
 // Bind references to the file's own symbols. A call at one of the `scoped`

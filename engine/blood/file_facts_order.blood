@@ -23,7 +23,7 @@ priv fn fact_import_order(text: [u8], a: ItemImportFact, b: ItemImportFact) -> O
     if a.end != b.end { return a.end.cmp(b.end) }
     let module = fact_compare(text, a.module, b.module)
     if module != .Equal { return module }
-    if (a.namespace_id == 2) != (b.namespace_id == 2) { return b.namespace_id.cmp(a.namespace_id) }
+    if (a.space == 2) != (b.space == 2) { return b.space.cmp(a.space) }
     let imported = fact_compare(text, a.imported, b.imported)
     if imported != .Equal { return imported }
     if a.glob != b.glob { return b.glob.cmp(a.glob) }
@@ -33,7 +33,7 @@ priv fn fact_import_order(text: [u8], a: ItemImportFact, b: ItemImportFact) -> O
     if a.restriction != b.restriction { return a.restriction.cmp(b.restriction) }
     let scope = fact_compare(text, a.scope, b.scope)
     if scope != .Equal { return scope }
-    if a.namespace_id != b.namespace_id { return b.namespace_id.cmp(a.namespace_id) }
+    if a.space != b.space { return b.space.cmp(a.space) }
     if a.line != b.line { return a.line.cmp(b.line) }
     a.column.cmp(b.column)
 }
@@ -139,10 +139,8 @@ priv fn order_facts(mut f: FileFacts) {
             !stripped.contains_bytes(fact_bytes(text, fact_owner(nodes, row.owner, row.external)))
         }
     }
-    f.order.sort_by { i, j =>
-        let order = fact_node_order(text, nodes[i.to_u64()], nodes[j.to_u64()])
-        if order == .Equal { i.cmp(j) } else { order }
-    }
+    // Sorting is stable, so equal rows keep the order of the walk.
+    f.order.sort_by { i, j => fact_node_order(text, nodes[i.to_u64()], nodes[j.to_u64()]) }
     f.edges.sort_by { a, b =>
         if a.line != b.line { return a.line.cmp(b.line) }
         let source = fact_compare(text, nodes[a.owner.to_u64()].id, nodes[b.owner.to_u64()].id)
@@ -158,8 +156,7 @@ priv fn order_facts(mut f: FileFacts) {
         if owner != .Equal { return owner }
         let name = fact_compare(text, a.name, b.name)
         if name != .Equal { return name }
-        if a.kind != b.kind { return fact_kind(a.kind).cmp(fact_kind(b.kind)) }
-        a.name.at.cmp(b.name.at)
+        fact_kind(a.kind).cmp(fact_kind(b.kind))
     }
     f.imports.sort_by { a, b => fact_import_order(text, a, b) }
     f.imports.dedup_by { a, b => fact_import_order(text, a, b) == .Equal }

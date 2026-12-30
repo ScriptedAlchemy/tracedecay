@@ -1,9 +1,0 @@
-namespace engine
-
-@derive(Copy, Eq, Hash)
-priv struct ReferenceSite {
-    caller: u64
-    kind: u64
-    start: u64
-    end: u64
-}

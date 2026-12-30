@@ -24,7 +24,7 @@ test "canonical order preserves ordinals and removes relations to empty names" {
     assert f.order.len() == 2 && f.order[0] == 2 && f.order[1] == 0
     assert f.edges.len() == 1 && f.edges[0].target == 0
     assert f.errors.len() == 1
-    assert std.bytes.cmp(fact_bytes(f.text, f.errors[0]), "stripped 1 node(s) with empty names") == .Equal
+    assert std.bytes.eq(fact_bytes(f.text, f.errors[0]), "stripped 1 node(s) with empty names")
 }
 
 test "an incomplete Rust call is reported once and only as the first error" {
@@ -38,8 +38,8 @@ test "an incomplete Rust call is reported once and only as the first error" {
     incomplete_rust_call(mut last)
     item_error(mut last, "a refused macro body")
     assert last.errors.len() == 2
-    assert std.bytes.cmp(fact_bytes(last.text, last.errors[0]), "incomplete Rust call target") == .Equal
-    assert std.bytes.cmp(fact_bytes(last.text, last.errors[1]), "a refused macro body") == .Equal
+    assert std.bytes.eq(fact_bytes(last.text, last.errors[0]), "incomplete Rust call target")
+    assert std.bytes.eq(fact_bytes(last.text, last.errors[1]), "a refused macro body")
 }
 
 test "a declaration without a name takes its references with it" {

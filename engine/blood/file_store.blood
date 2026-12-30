@@ -24,7 +24,7 @@ priv struct StoredSymbol {
 
 // A relation between two rows of the symbol table that comes with it. `kind`
 // is one RELATION_* bit and `authority` a code of `authority_word`.
-@repr(C) @derive(Copy)
+@derive(Copy)
 priv struct StoredEdge { from: u32, to: u32, kind: u64, authority: u32, start: u64, end: u64 }
 
 // An observed relation the graph cannot hold. Both ends are declaration IDs
@@ -132,8 +132,8 @@ priv fn empty_file() -> StoredFile {
 }
 
 // One row of one file's table.
-@repr(C) @derive(Copy)
-pub struct FileRow { file: u32, row: u32 }
+@derive(Copy)
+priv struct FileRow { file: u32, row: u32 }
 
 // One complete immutable generation. `files` are ordered by occurrence and
 // `symbols` too. Edges name their ends by ordinal in `symbols` and are ordered

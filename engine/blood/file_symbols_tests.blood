@@ -5,7 +5,7 @@ priv fn sample_symbol_row(name: view str, qualified: view str, kind: u32, start:
     FileSymbol {
         declaration: 0, node: start.to_u32(), name, qualified, kind, group: 0, repeat: 0, parent: .None,
         start, end, shown: ModuleSpan { start, end }, relations: relation_mask(fact_kind(kind)),
-        flags: symbol_flags(0, kind, qualified, ""), arity: .None, variadic: false,
+        role: target_role(0, kind, qualified, ""), arity: .None, variadic: false,
     }
 }
 
@@ -19,7 +19,7 @@ priv fn declare(mut f: FileFacts, source: [u8], id: str, qualified: str, kind: u
     f.declarations.push(DeclarationFact {
         id: fact_text(mut f.text, id), name: fact_text(mut f.text, name), qualified: fact_text(mut f.text, qualified),
         signature: FactText { at: 0, len: 0 }, kind, parent: ITEM_ABSENT, line: from.row, column: from.column,
-        end: to.row, end_column: to.column, visibility: IT_PRIVATE, async_fn: 0, signed: 0, attrs: from.row,
+        end: to.row, end_column: to.column, visibility: IT_PRIVATE, async_fn: false, signed: false, attrs: from.row,
     })
     f.order.push(ordinal)
     ordinal

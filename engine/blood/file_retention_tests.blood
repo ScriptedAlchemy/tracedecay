@@ -62,7 +62,7 @@ test "explicit imports rescue bare names but cannot turn a dotted use into a cal
     let imports = no_imports()
     let roots = Set.new<str>()
     assert retained("parse", "page.astro", .None, imports, roots).is_none()
-    imports.names.insert("parse", LOCAL_NAMED_IMPORT)
+    imports.names.insert("parse", false)
     assert retained("parse", "page.astro", .None, imports, roots).is_some()
     assert retained("parse", "module.py", .None, imports, roots).is_some()
     assert retained("parse", "page.swift", .None, imports, roots).is_none()

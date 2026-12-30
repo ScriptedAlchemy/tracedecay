@@ -19,9 +19,9 @@ priv struct FileSymbol {
     start: u64
     end: u64
     shown: ModuleSpan
-    // The RELATION_* bits that may end here, and its own TARGET_* facts.
+    // The RELATION_* bits that may end here.
     relations: u64
-    flags: u64
+    role: TargetRole
     arity: Option<u32>
     variadic: bool
 }
@@ -37,8 +37,7 @@ priv struct FileNodes {
 priv fn fact_word(words: str, key: FactText) -> view str { words[key.at..key.at + key.len] }
 
 priv fn file_nodes(words: str, declarations: [DeclarationFact]) -> FileNodes {
-    let by_id = Vec.with_capacity<u32>(declarations.len())
-    for i in 0..declarations.len() { by_id.push(i.to_u32()) }
+    let by_id = Vec.from_fn(declarations.len(), { i => i.to_u32() })
     by_id.sort_by { a, b => fact_compare(words, declarations[a.to_u64()].id, declarations[b.to_u64()].id) }
     let nodes = Vec.filled(declarations.len(), 0u32)
     let node = 0u32
@@ -108,7 +107,7 @@ priv fn declared_symbols(words: str, facts: FileFacts, nodes: FileNodes, languag
             declaration, node: nodes.nodes[declaration.to_u64()], name: fact_word(words, fact.name), qualified,
             kind: fact.kind, group: 0, repeat: 0, parent: .None, start, end, shown: ModuleSpan { start, end },
             relations: relation_mask(fact_kind(fact.kind)),
-            flags: symbol_flags(language, fact.kind, qualified, fact_word(words, fact.signature)),
+            role: target_role(language, fact.kind, qualified, fact_word(words, fact.signature)),
             arity: .None, variadic: false,
         })
     }

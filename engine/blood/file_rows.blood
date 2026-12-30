@@ -15,8 +15,7 @@ priv fn stored_is(file: StoredFile, key: Option<FactText>, name: [u8]) -> bool {
 // Symbol ordinals in the order of the text that `key` selects. Equal texts keep
 // the order of their symbols.
 priv fn symbols_by(file: StoredFile, key: StoredSymbol -> FactText) -> Vec<u32> {
-    let rows = Vec.with_capacity<u32>(file.symbols.len())
-    for row in 0..file.symbols.len() { rows.push(row.to_u32()) }
+    let rows = Vec.from_fn(file.symbols.len(), { row => row.to_u32() })
     rows.sort_by { a, b =>
         fact_compare(file.text, key(file.symbols[a.to_u64()]), key(file.symbols[b.to_u64()]))
     }

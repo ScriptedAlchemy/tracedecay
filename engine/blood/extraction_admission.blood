@@ -91,12 +91,12 @@ priv fn keep_call(mut budget: FactBudget, owner: [u8], text: u64) -> bool {
 }
 
 priv fn declaration_bytes(row: DeclarationFact, path: u64) -> u64 {
-    let signature = if row.signed != 0 { row.signature.len } else { 0 }
+    let signature = if row.signed { row.signature.len } else { 0 }
     path + row.name.len + row.qualified.len + signature
 }
 
 priv fn import_bytes(row: ItemImportFact, path: u64) -> u64 {
-    path + row.module.len + if row.namespace_id != 2 { row.imported.len } else { 0 }
+    path + row.module.len + if row.space != 2 { row.imported.len } else { 0 }
 }
 
 priv fn facts_text(f: FileFacts, path: u64) -> u64 {

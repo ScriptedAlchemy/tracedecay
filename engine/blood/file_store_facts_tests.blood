@@ -1,14 +1,18 @@
 namespace engine
 
 priv fn stored(facts: FileFacts, path: str, language: str, source: str) -> StoredFile fails { Stop, FileRefusal } {
-    store_facts(facts.clone(), sample_file_source(path, language, source), { => true })?
+    store_facts(complete_facts(facts, source), sample_file_source(path, language, source), { => true })?
 }
 
 priv fn sample_file_source(path: view str, language: view str, source: view str) -> FileSource {
     FileSource {
         repository: "repo.fixture", path, occurrence: "file.fixture", digest: "sha256:00", language, source,
-        truncated: false, outcome: FILE_COMPLETE, reason: "", stable_members: true,
+        stable_members: true,
     }
+}
+
+priv fn complete_facts(facts: FileFacts, source: str) -> AdmittedFacts {
+    AdmittedFacts { facts: facts.clone(), outcome: FILE_COMPLETE, reason: "", parsed: source.len() }
 }
 
 priv fn relate(mut f: FileFacts, owner: u32, target: u32, kind: u32) {
@@ -22,18 +26,18 @@ priv fn relate_id(mut f: FileFacts, owner: u32, id: str, kind: u32) {
 priv fn refer(mut f: FileFacts, owner: u32, name: str, kind: u32, line: u32, column: u32) {
     f.references.push(ReferenceFact {
         external: FactText { at: 0, len: 0 }, name: fact_text(mut f.text, name), owner, kind, line, column,
-        glob: 0, counted: 0, arguments: 0,
+        glob: 0, arguments: .None,
     })
 }
 
 priv fn type_fact(mut f: FileFacts, owner: u32, kind: u32, name: str, imported: str, start: u32, end: u32) {
     f.types.push(TypeFact {
-        name: fact_text(mut f.text, name), imported: fact_text(mut f.text, imported), owner, kind, flag: 0, start, end,
+        name: fact_text(mut f.text, name), imported: fact_text(mut f.text, imported), owner, kind, flag: false, start, end,
     })
 }
 
 priv fn symbol_called(file: StoredFile, ordinal: u32) -> str {
-    std.text.from_utf8_slice(fact_bytes(file.text, file.symbols[ordinal.to_u64()].qualified)) ?? ""
+    stored_word(file, file.symbols[ordinal.to_u64()].qualified)
 }
 
 // Every relation as "from kind to start..end", in byte order.
@@ -51,7 +55,7 @@ priv fn edge_rows(file: StoredFile) -> Vec<str> {
 priv fn open_rows(file: StoredFile) -> Vec<str> {
     let rows = Vec.new<str>()
     for row in file.references {
-        let name = std.text.from_utf8_slice(fact_bytes(file.text, row.name)) ?? ""
+        let name = stored_word(file, row.name)
         let mark = if row.ambiguous { " ambiguous" } else { "" }
         rows.push("${symbol_called(file, row.from)} ${kind_name(row.kind)} $name ${row.start}..${row.end}$mark")
     }
@@ -63,8 +67,8 @@ priv fn open_rows(file: StoredFile) -> Vec<str> {
 priv fn abstention_rows(file: StoredFile) -> Vec<str> {
     let rows = Vec.new<str>()
     for row in file.abstentions {
-        let source = std.text.from_utf8_slice(fact_bytes(file.text, row.source)) ?? ""
-        let target = std.text.from_utf8_slice(fact_bytes(file.text, row.target)) ?? ""
+        let source = stored_word(file, row.source)
+        let target = stored_word(file, row.target)
         rows.push("$source ${fact_kind(row.kind)}${if row.unsupported { "?" } else { "" }} $target")
     }
     rows.sort()
@@ -120,10 +124,10 @@ test "a shared ID abstains before kind checks and drops its rows" {
     let none = FactText { at: 0, len: 0 }
     for owner in [unique, first, missing, unique] {
         f.methods.push(FileMethod {
-            name: none, receiver: none, text: none, first: 0, limit: 0, owner, kind: IT_GO_NAMED, generic: 0, parameters: 0,
+            name: none, receiver: none, text: none, first: 0, limit: 0, owner, kind: IT_GO_NAMED, generic: false, parameters: 0,
         })
     }
-    f.arities.push(ArityFact { owner: first, parameters: 1, variadic: 0 })
+    f.arities.push(ArityFact { owner: first, parameters: 1, variadic: false })
     type_fact(mut f, first, IT_TS_INSTANCE, "", "", 0, 0)
     let file = stored(f, "main.go", "go", source)?
     assert file.edges.is_empty() && file.arities.is_empty() && file.types.is_empty()
@@ -141,17 +145,16 @@ test "the last arity selects the Java overload" {
     let caller = declare(mut f, source, "caller", "run", IT_FUNCTION, 0, source.len())
     let varargs = declare(mut f, source, "varargs", "work", IT_FUNCTION, 0, source.len())
     let fixed = declare(mut f, source, "fixed", "work", IT_METHOD, 0, source.len())
-    for row in [(varargs, 3u32, 0u32), (varargs, 2, 1), (fixed, 2, 0)] {
+    for row in [(varargs, 3u32, false), (varargs, 2, true), (fixed, 2, false)] {
         f.arities.push(ArityFact { owner: row.0, parameters: row.1, variadic: row.2 })
     }
     refer(mut f, caller, "work", IT_CALL, 0, 0)
-    f.references[0].counted = 1
-    f.references[0].arguments = 1
+    f.references[0].arguments = .Some(1)
     relate(mut f, fixed, caller, IT_USES)
     let file = stored(f, "Worker.java", "java", source)?
     assert file.arities.len() == 2
     for row in file.arities {
-        let kind = std.text.from_utf8_slice(fact_bytes(file.text, file.symbols[row.symbol.to_u64()].kind)) ?? ""
+        let kind = stored_word(file, file.symbols[row.symbol.to_u64()].kind)
         assert row.parameters == 2 && row.variadic == (kind == "function")
     }
     assert file.references.is_empty()
@@ -279,7 +282,7 @@ test "a computed callee keeps its member and the evidence of its call" {
     f.references.push(row)
     // No glob, one in a block and one in an inline module.
     for glob in [0u32, 1, 2] {
-        for at in 0..2 { f.references[at] = ReferenceFact { glob, counted: 1, arguments: 1, ..row } }
+        for at in 0..2 { f.references[at] = ReferenceFact { glob, arguments: .Some(1), ..row } }
         let file = stored(f, "a.ts", "typescript", source)?
         // The repeated fact is kept once.
         assert open_rows(file) == ["a.ts::run calls <computed>.go 25..27"]
@@ -293,12 +296,13 @@ test "a symbol keeps its words, lines and source" {
     let run = declare(mut f, source, "run", "src/lib.rs::run", IT_FUNCTION, 8, 30).to_u64()
     f.declarations[run].attrs = 0
     f.declarations[run].visibility = IT_PUB_CRATE
-    f.declarations[run].async_fn = 1
-    f.declarations[run].signed = 1
+    f.declarations[run].async_fn = true
+    f.declarations[run].signed = true
     f.declarations[run].signature = fact_text(mut f.text, "pub async fn run()")
-    let from = FileSource { truncated: true, outcome: FILE_PARTIAL, reason: "1 extraction error(s)",
-                            ..sample_file_source("src/lib.rs", "rust", source) }
-    let file = store_facts(move f, from, { => true })?
+    // The last blank line was not read.
+    let whole = "$source\n"
+    let admitted = AdmittedFacts { facts: move f, outcome: FILE_PARTIAL, reason: "1 extraction error(s)", parsed: source.len() }
+    let file = store_facts(move admitted, sample_file_source("src/lib.rs", "rust", whole), { => true })?
     let text = file.text.view_of()
     let symbol = file.symbols[0]
     let c = canonical()
@@ -337,13 +341,13 @@ test "a long file asks whether to stop as it goes" {
     let f = file_facts()
     for i in 0..3200 { declare_line(mut f, i.to_u32()) }
     let asked = 0u64
-    let file = store_facts(f.clone(), sample_file_source("src/long.rs", "rust", source), { => asked += 1; true })?
+    let file = store_facts(complete_facts(f, source), sample_file_source("src/long.rs", "rust", source), { => asked += 1; true })?
     assert file.symbols.len() == 3200
     // Planning reads 3,200 declarations and emits two pieces for each.
     assert asked >= 3200 / 64 + 6400 / 64
     for limit in [1u64, 11, 61, asked] {
         let left = limit
-        let stopped = store_facts(f.clone(), sample_file_source("src/long.rs", "rust", source),
+        let stopped = store_facts(complete_facts(f, source), sample_file_source("src/long.rs", "rust", source),
                                   { => left -= 1; left != 0 }) catch { Stop.Refused => empty_file(), _ => ? }
         assert left == 0 && stopped.symbols.is_empty()
     }
@@ -355,7 +359,7 @@ priv fn declare_line(mut f: FileFacts, line: u32) {
     f.declarations.push(DeclarationFact {
         id: fact_text(mut f.text, "function:$line"), name, qualified: fact_text(mut f.text, "src/long.rs::a"),
         signature: FactText { at: 0, len: 0 }, kind: IT_FUNCTION, parent: ITEM_ABSENT, line, column: 0, end: line,
-        end_column: 9, visibility: 0, async_fn: 0, signed: 0, attrs: line,
+        end_column: 9, visibility: 0, async_fn: false, signed: false, attrs: line,
     })
     f.order.push(ordinal)
 }
@@ -368,7 +372,7 @@ priv fn sound_facts() -> FileFacts {
     let name = fact_text(mut f.text, "Debug")
     let row = ItemImportFact {
         module: word, imported: name, local: name, scope: FactText { at: 0, len: 0 }, start: 4, end: 19, line: 0,
-        column: 4, namespace_id: 0, relative: 0, public: 0, restriction: 0, glob: 0,
+        column: 4, space: 0, relative: false, public: false, restriction: 0, glob: false,
     }
     f.imports.push(row)
     f.imports.push(ItemImportFact { start: 25, end: 39, ..row })
@@ -404,8 +408,8 @@ test "damaged parser rows are refused by the rule they break" {
         (ItemImportFact { module: none, ..sound.imports[0] }, "import_empty_path_or_specifier"),
         (ItemImportFact { end: 4, ..sound.imports[0] }, "import_empty_source_span"),
         (ItemImportFact { local: none, ..sound.imports[0] }, "import_empty_binding_name"),
-        (ItemImportFact { public: 1, restriction: 2, ..sound.imports[0] }, "import_authority_mismatch"),
-        (ItemImportFact { glob: 1, ..sound.imports[0] }, "import_namespace_mismatch"),
+        (ItemImportFact { public: true, restriction: 2, ..sound.imports[0] }, "import_authority_mismatch"),
+        (ItemImportFact { glob: true, ..sound.imports[0] }, "import_namespace_mismatch"),
         (ItemImportFact { end: std.u32.MAX, ..sound.imports[0] }, "import_exceeds_file_extent"),
     ]
     for row in cases {
@@ -431,36 +435,36 @@ test "damaged parser rows are refused by the rule they break" {
     assert refusal_of(malformed) == "file_graph_not_canonical"
 }
 
-// `namespace_id` is 0 for a value, 1 for a type and 2 for a bare side effect.
+// `space` is 0 for a value, 1 for a type and 2 for a bare side effect.
 // Every other column that decides how a name binds is stored as it was read.
 test "a stored import keeps its names, namespace, module kind and glob" {
     let source = "import type { Foo as Bar } from './m';\nimport * as all from 'pkg';\nimport 'side';\n"
     let f = file_facts()
     let row = ItemImportFact {
         module: fact_text(mut f.text, "./m"), imported: fact_text(mut f.text, "Foo"), local: fact_text(mut f.text, "Bar"),
-        scope: FactText { at: 0, len: 0 }, start: 14, end: 24, line: 0, column: 14, namespace_id: 1, relative: 1,
-        public: 0, restriction: 0, glob: 0,
+        scope: FactText { at: 0, len: 0 }, start: 14, end: 24, line: 0, column: 14, space: 1, relative: true,
+        public: false, restriction: 0, glob: false,
     }
     f.imports.push(row)
     f.imports.push(ItemImportFact {
         module: fact_text(mut f.text, "pkg"), imported: fact_text(mut f.text, "*"), local: fact_text(mut f.text, "all"),
-        start: 45, end: 53, line: 1, column: 7, namespace_id: 0, relative: 0, ..row
+        start: 45, end: 53, line: 1, column: 7, space: 0, relative: false, ..row
     })
     // A side effect names nothing, whatever the fact says.
     f.imports.push(ItemImportFact {
-        module: fact_text(mut f.text, "side"), start: 66, end: 80, line: 2, column: 0, namespace_id: 2, relative: 0, ..row
+        module: fact_text(mut f.text, "side"), start: 66, end: 80, line: 2, column: 0, space: 2, relative: false, ..row
     })
     let file = stored(f, "a.ts", "typescript", source)?
     assert import_rows(file) == ["./m Foo as Bar type relative", "pkg * as all value bare", "side - as - effect bare"]
 
     f.imports.truncate(2)
-    f.imports[1].glob = 1
+    f.imports[1].glob = true
     let wide = stored(f, "a.ts", "typescript", source)?
     assert import_rows(wide) == ["./m Foo as Bar type relative", "pkg * as - value bare glob"]
 }
 
 priv fn import_word(file: StoredFile, text: Option<FactText>) -> str {
-    if text is .Some(span) { std.text.from_utf8_lossy(fact_bytes(file.text, span)) } else { "-" }
+    if text is .Some(span) { stored_word(file, span) } else { "-" }
 }
 
 priv fn import_rows(file: StoredFile) -> Vec<str> {
