@@ -15,8 +15,6 @@ pub struct LanguageDescriptorV1 {
     pub extractor_revision: ExtractorRevision,
     /// Lowercase file extensions without the leading dot, in order.
     pub extensions: Vec<String>,
-    /// Whether the language's declarations identify stable member spans.
-    pub stable_member_spans: bool,
 }
 
 /// Edge-authority classes recorded on every extracted relationship

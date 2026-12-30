@@ -64,6 +64,20 @@ def _flags(extra = []):
 
 def native_libraries():
     """Called inside the source repository so includes stay package relative."""
+    cc_library(
+        # `lib.c` includes the whole library, as in the crate's own build.
+        name = "runtime",
+        srcs = ["runtime/src/lib.c"],
+        textual_hdrs = native.glob(["runtime/src/**/*.c", "runtime/src/**/*.h", "runtime/include/**/*.h"], exclude = ["runtime/src/lib.c"]),
+        includes = ["runtime/include", "runtime/src"],
+        # Every file's speed depends on this library, so test builds optimize it too.
+        copts = _flags() + select({
+            "@platforms//os:windows": ["/O2"],
+            "//conditions:default": ["-O3"],
+        }),
+        # Without NDEBUG a failed assertion would end the process.
+        local_defines = ["NDEBUG", "_POSIX_C_SOURCE=200112L", "_DEFAULT_SOURCE", "_BSD_SOURCE", "_DARWIN_C_SOURCE"],
+    )
     for key, (_, directory, scanner) in GRAMMARS.items():
         root = directory.split("/")[0]
         arborium = key in ["kotlin", "lean"]

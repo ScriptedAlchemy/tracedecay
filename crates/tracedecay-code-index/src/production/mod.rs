@@ -5,7 +5,6 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, OnceLock};
 
 use thiserror::Error;
-use tracedecay_code_extraction::incremental::ParseError;
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
     ContentDigest, FileOccurrenceId, ProjectId, RelationEdgeKindV1, RepositoryId,
@@ -19,26 +18,24 @@ use tracedecay_process_resources::resident_memory::{
 use super::{
     chunks::{
         ChunkingFailureV1, CodeIndexEdgeAbstentionV1, CodeIndexImportEvidenceV1,
-        CodeIndexUnresolvedReferenceV1, IndexedFileV1, index_file,
+        CodeIndexUnresolvedReferenceV1, IndexedFileV1,
     },
-    extract::{DeclarationNames, ExtractionFailureV1, ParseOutcomeV1, TreeSitterExtractor},
+    extract::{DeclarationNames, ParseOutcomeV1, declaration_names},
     generations::{GenerationPlanningErrorV1, plan_generation, registry_for_snapshot},
     intake::{AdmittedSnapshotV1, IntakeRejectionV1},
     languages::{LanguageRegistry, LanguageRegistryError, StaticLanguageRegistry},
     lineage::{GenerationSymbolIndexV1, LineageSymbolRecordV1, SymbolOrderErrorV1},
-    stored::StoredGeneration,
+    stored::{StoredFile, StoredGeneration},
 };
 
 mod helpers;
 mod materialization;
-mod parser_artifacts;
 mod records;
 pub(crate) mod resident_bytes;
 mod test_roots;
 
 use helpers::captured_files;
 use materialization::Materialization;
-pub(crate) use parser_artifacts::parse_for_indexing;
 pub(crate) use records::Records;
 pub use test_roots::PublishedTestRootsV1;
 
@@ -231,10 +228,9 @@ pub fn discover_declarations(
     files: &[(&str, &str)],
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<Vec<Option<DeclarationNames>>, CodeIndexProductionErrorV1> {
-    let extractor = TreeSitterExtractor::new();
     collect_bounded_ordered(files, |(path, source)| {
         checkpoint(control)?;
-        Ok(extractor.declaration_names(path, source))
+        Ok(declaration_names(path, source))
     })
 }
 
@@ -457,10 +453,8 @@ pub enum CodeIndexProductionErrorV1 {
     Generation(#[from] GenerationPlanningErrorV1),
     #[error("language registry construction failed: {0}")]
     LanguageRegistry(#[from] LanguageRegistryError),
-    #[error("language extraction failed: {0:?}")]
-    Extraction(ExtractionFailureV1),
     #[error("Tree-sitter parsing failed: {0}")]
-    Parse(#[from] ParseError),
+    Parse(String),
     #[error("file indexing failed: {0}")]
     Chunk(#[from] ChunkingFailureV1),
     #[error("symbol ordering failed: {0}")]
@@ -600,7 +594,6 @@ impl CodeIndexProductionOwnerV1 {
         let (registry, snapshot) = admit(request.snapshot, control)?;
         let snapshot = snapshot.snapshot();
         let captured_files = captured_files(snapshot, request.captured_files, control)?;
-        let extractor = TreeSitterExtractor::new();
         let present = snapshot
             .files
             .iter()
@@ -614,7 +607,6 @@ impl CodeIndexProductionOwnerV1 {
                 let file = extract_file(
                     &self.config,
                     &registry,
-                    &extractor,
                     file,
                     &captured_files,
                     &operation,
@@ -656,7 +648,6 @@ fn admit(
 fn extract_file(
     config: &CodeIndexProductionConfigV1,
     registry: &StaticLanguageRegistry,
-    extractor: &TreeSitterExtractor,
     file: &CodeSnapshotFileV1,
     captured_files: &BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>,
     operation: &ResidentMemoryOperationV1,
@@ -678,16 +669,15 @@ fn extract_file(
                     "admitted snapshot language has no descriptor".to_owned(),
                 )
             })?;
-        let extraction =
-            parse_for_indexing(extractor, file, source, descriptor, operation, control)?;
-        index_file(
+        StoredFile::index(
             &config.repository,
             file,
             source,
-            extraction,
             descriptor,
+            operation,
             control,
-        )
+        )?
+        .rows()
     })
 }
 

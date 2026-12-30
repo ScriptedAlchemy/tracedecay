@@ -1,111 +1,9 @@
 namespace engine
 
-// The bridge to the typed Rust records, for the callers that still read or
-// build them. Rows travel as words in the order of their columns, with a row
+// The bridge to the typed Rust records, for the callers that still read
+// them. Rows travel as words in the order of their columns, with a row
 // count before each table. A text is its position and length in the bytes
 // beside the words, and an absent one has std.u64.MAX for its position.
-
-priv fn next_word(words: [u64], mut at: u64) -> u64 {
-    let word = words[at]
-    at += 1
-    word
-}
-
-priv fn next_code(words: [u64], mut at: u64) -> u32 { next_word(words, mut at).to_u32() }
-
-priv fn next_text(words: [u64], mut at: u64) -> FactText {
-    let start = next_word(words, mut at)
-    FactText { at: start, len: next_word(words, mut at) }
-}
-
-// An absent text is empty in the facts, which say themselves what is absent.
-priv fn next_optional(words: [u64], mut at: u64) -> FactText {
-    let text = next_text(words, mut at)
-    if text.at == std.u64.MAX { FactText { at: 0, len: 0 } } else { text }
-}
-
-priv fn next_rows<T>(words: [u64], mut at: u64, read: (mut u64) -> T) -> Vec<T> {
-    let count = next_word(words, mut at)
-    let rows = Vec.with_capacity<T>(count)
-    for _ in 0..count { rows.push(read(mut at)) }
-    rows
-}
-
-// Rust spells a kind that the facts keep as a tag.
-priv fn next_kind(text: [u8], words: [u64], mut at: u64, mut tags: Map<str, u32>) -> u32 {
-    let word = std.text.from_utf8_slice(fact_bytes(text, next_text(words, mut at))) ?? ""
-    if tags.lookup_str(word) is .Some(tag) { return tag }
-    let tag = 1u32
-    while tag < IT_FILE_ROOT && fact_kind(tag) != word { tag += 1 }
-    tags.insert(move word, tag)
-    tag
-}
-
-priv fn next_import(words: [u64], mut at: u64) -> ItemImportFact {
-    ItemImportFact {
-        module: next_text(words, mut at), imported: next_optional(words, mut at),
-        local: next_optional(words, mut at), scope: next_text(words, mut at),
-        restriction: next_code(words, mut at), namespace_id: next_code(words, mut at),
-        public: next_code(words, mut at), glob: next_code(words, mut at), relative: next_code(words, mut at),
-        start: next_code(words, mut at), end: next_code(words, mut at), line: 0, column: 0,
-    }
-}
-
-priv fn next_method(words: [u64], mut at: u64) -> FileMethod {
-    FileMethod {
-        owner: next_code(words, mut at), kind: next_code(words, mut at), generic: next_code(words, mut at),
-        parameters: next_code(words, mut at), name: next_text(words, mut at), receiver: next_text(words, mut at),
-        text: next_text(words, mut at), first: next_word(words, mut at), limit: next_word(words, mut at),
-    }
-}
-
-priv fn next_type(words: [u64], mut at: u64) -> TypeFact {
-    TypeFact {
-        owner: next_code(words, mut at), kind: next_code(words, mut at), flag: next_code(words, mut at),
-        name: next_text(words, mut at), imported: next_text(words, mut at),
-        start: next_code(words, mut at), end: next_code(words, mut at),
-    }
-}
-
-// The declarations come last, because an ID that only another table names
-// follows those that the file keeps.
-priv fn next_facts(text: [u8], words: [u64], mut at: u64) -> FileFacts {
-    let tags = Map.new<str, u32>()
-    let none = FactText { at: 0, len: 0 }
-    let f = file_facts()
-    f.edges = next_rows<EdgeFact>(words, mut at, { mut at =>
-        EdgeFact { owner: next_code(words, mut at), target: next_code(words, mut at),
-                   kind: next_kind(text, words, mut at, mut tags), external: none, line: 0 }
-    })
-    f.references = next_rows<ReferenceFact>(words, mut at, { mut at =>
-        ReferenceFact { owner: next_code(words, mut at), name: next_text(words, mut at),
-                        kind: next_kind(text, words, mut at, mut tags), line: next_code(words, mut at),
-                        column: next_code(words, mut at), glob: next_code(words, mut at),
-                        counted: next_code(words, mut at), arguments: next_code(words, mut at), external: none }
-    })
-    f.imports = next_rows<ItemImportFact>(words, mut at, { mut at => next_import(words, mut at) })
-    f.arities = next_rows<ArityFact>(words, mut at, { mut at =>
-        ArityFact { owner: next_code(words, mut at), parameters: next_code(words, mut at),
-                    variadic: next_code(words, mut at) }
-    })
-    f.methods = next_rows<FileMethod>(words, mut at, { mut at => next_method(words, mut at) })
-    f.tokens = next_rows<u32>(words, mut at, { mut at => next_code(words, mut at) })
-    f.types = next_rows<TypeFact>(words, mut at, { mut at => next_type(words, mut at) })
-    let kept = next_code(words, mut at)
-    for ordinal in 0..kept { f.order.push(ordinal) }
-    f.declarations = next_rows<DeclarationFact>(words, mut at, { mut at =>
-        DeclarationFact {
-            id: next_text(words, mut at), name: next_text(words, mut at), qualified: next_text(words, mut at),
-            signature: next_optional(words, mut at), signed: next_code(words, mut at),
-            kind: next_kind(text, words, mut at, mut tags), line: next_code(words, mut at),
-            column: next_code(words, mut at), end: next_code(words, mut at), end_column: next_code(words, mut at),
-            visibility: next_code(words, mut at), async_fn: next_code(words, mut at), attrs: next_code(words, mut at),
-            parent: ITEM_ABSENT,
-        }
-    })
-    f.text = std.slice.to_vec(text)
-    f
-}
 
 // Zero when no handle is left.
 priv fn file_handle(move file: StoredFile) -> u64 {
@@ -118,35 +16,44 @@ priv fn file_handle(move file: StoredFile) -> u64 {
     }
 }
 
+extern service IndexHost {
+    @indirect priv fn admit(callback: u64, context: u64, bytes: u64) -> u32;
+}
+
 priv const INDEX_REFUSED: u32 = 0
 priv const INDEX_STORED: u32 = 1
 priv const INDEX_STOPPED: u32 = 2
 priv const INDEX_NOT_CANONICAL: u32 = 3
+priv const INDEX_UNPARSED: u32 = 4
 
-// Store one file. The words name its repository, path, occurrence, digest,
-// language, truncation, outcome, reason and stable members before its facts.
+// Index one file of a snapshot, from its source to the record that generations
+// share. `language` is its ordinal in the registry and `job` its control cell.
 // `answer` receives the handle and what the file retains, or the length of
-// the broken rule's name in `rule`.
+// `message`, which names the broken rule or the parser's refusal.
 @export("td_index_file")
-pub fn td_index_file(text: [u8], words: [u64], source: [u8], context: u64, check: u64, mut answer: [u64],
-                     mut rule: [u8]) -> u32 {
-    if answer.len() != 2 || context == 0 || check == 0 { return INDEX_REFUSED }
-    let at = 0u64
-    let from = FileSource {
-        repository: fact_bytes(text, next_text(words, mut at)), path: fact_bytes(text, next_text(words, mut at)),
-        occurrence: fact_bytes(text, next_text(words, mut at)), digest: fact_bytes(text, next_text(words, mut at)),
-        language: fact_bytes(text, next_text(words, mut at)), source, truncated: next_word(words, mut at) != 0,
-        outcome: next_code(words, mut at), reason: fact_bytes(text, next_text(words, mut at)),
-        stable_members: next_word(words, mut at) != 0,
-    }
-    let facts = next_facts(text, words, mut at)
-    if at != words.len() { return INDEX_REFUSED }
+pub fn td_index_file(repository: [u8], path: [u8], occurrence: [u8], digest: [u8], source: [u8], language: u32,
+                     job: u64, context: u64, admit: u64, mut answer: [u64], mut message: [u8]) -> u32 {
+    if answer.len() != 2 || context == 0 || admit == 0 { return INDEX_REFUSED }
+    let .Some(parser) = parser_language(language) else { return INDEX_REFUSED }
+    let name = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return INDEX_REFUSED }
     provide { std.Unsafe } {
-        provide { Graph } {
-            let file = store_facts(move facts, from, { => Graph.check(check, context) == 1 }) catch {
+        provide { HostTree, IndexHost } {
+            let admitted = read_admitted(parser, name, source, job, { bytes => IndexHost.admit(admit, context, bytes) == 1 }) catch {
+                refusal => {
+                    answer[0] = std.slice.copy_bytes(mut message, refusal_text(parser.id, refusal))
+                    return INDEX_UNPARSED
+                },
+            }
+            let .Some(read) = move admitted else { return INDEX_STOPPED }
+            let AdmittedFacts { facts, outcome, reason, parsed } = move read
+            let from = FileSource {
+                repository, path, occurrence, digest, language: std.bytes.of_str(parser.id), source: source[0..parsed],
+                truncated: parsed < source.len(), outcome, reason: std.bytes.of_str(reason), stable_members: parser.members,
+            }
+            let file = store_facts(move facts, from, { => IndexHost.admit(admit, context, 0) == 1 }) catch {
                 Stop.Refused => return INDEX_STOPPED,
                 refusal => {
-                    answer[0] = std.slice.copy_bytes(mut rule, refusal_word(refusal))
+                    answer[0] = std.slice.copy_bytes(mut message, refusal_word(refusal))
                     return INDEX_NOT_CANONICAL
                 },
             }

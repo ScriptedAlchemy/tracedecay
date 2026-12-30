@@ -63,8 +63,6 @@ lang-lean = ["large-grammars"]
 [dependencies]
 serde = { workspace = true, features = ["derive", "rc"] }
 tracedecay-domain = { path = "../tracedecay-domain" }
-tree-sitter.workspace = true
-tree-sitter-language = "0.1"
 thiserror.workspace = true
 
 [dev-dependencies]

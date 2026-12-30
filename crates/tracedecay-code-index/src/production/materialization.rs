@@ -25,7 +25,6 @@ use super::{
 };
 use crate::blood::Text;
 use crate::chunks::IndexedFileV1;
-use crate::extract::TreeSitterExtractor;
 use crate::languages::StaticLanguageRegistry;
 use crate::lineage::{GenerationSymbolIndexV1, GenerationSymbolV1};
 use crate::parallelism::CodeIndexParallelismErrorV1;
@@ -142,7 +141,6 @@ struct Builder<'a> {
     relations: Option<RelationTables>,
     symbols: Option<GenerationSymbolIndexV1>,
     input: Materialization<'a>,
-    extractor: TreeSitterExtractor,
     memory: ConstructionMemoryV1,
     // The plan coexists with the generation's independently resized ledger.
     plan_memory: ConstructionMemoryV1,
@@ -168,7 +166,6 @@ impl Builder<'_> {
             control,
             ..
         } = &self.input;
-        let extractor = &self.extractor;
         let files = jobs
             .iter()
             .map(|job| snapshot.files.get(job.source).ok_or_else(unplanned))
@@ -177,17 +174,7 @@ impl Builder<'_> {
         let extracted = collect_source_files_bounded_ordered(
             &files,
             |file| (&file.logical_path, &file.content_digest),
-            |file| {
-                extract_file(
-                    config,
-                    registry,
-                    extractor,
-                    file,
-                    captured_files,
-                    operation,
-                    *control,
-                )
-            },
+            |file| extract_file(config, registry, file, captured_files, operation, *control),
         )
         .map_err(|mut error| {
             // The worker index is local to the fresh batch. Preserve the
@@ -474,7 +461,6 @@ impl Materialization<'_> {
             stored: None,
             relations: None,
             symbols: None,
-            extractor: TreeSitterExtractor::new(),
             input: self,
             memory,
             plan_memory,

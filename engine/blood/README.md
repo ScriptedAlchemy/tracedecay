@@ -117,8 +117,10 @@ that contains it, then other edges, imports and calls. The first row that does
 not fit ends the budget, and rows without a kept declaration cost nothing. The
 selection holds only the kept IDs. It reserves that workspace before allocating
 it and checks for cancellation every 1,024 rows. Blood states the outcome and
-its reason from the errors, the cut and the extent of the parse. Rust still
-lends the rows of its artifact and applies the decisions.
+its reason from the errors, the cut and the extent of the parse. One call takes
+a file from its source to the record that generations share: it parses,
+extracts, admits and [stores](file_store_facts.blood). The job's control cell
+stops the parse, and the host answers for the reservation.
 
 The [language registry](language_registry.blood) derives a descriptor for each
 compiled parser and hashes the whole set into the revision that generations
@@ -464,10 +466,9 @@ bitmap then names potential tests, which select no route.
 - [Parsing](parse_document.blood) looks up compiled [C grammars](../grammars/README.md)
   through the [provider](grammar_provider.blood). Blood owns parser setup,
   [work limits](parse_policy.blood), [scanner fitting](grammar_fit.blood),
-  recovery and cleanup. The parser's callbacks read the job's
+  recovery, trees and cleanup. The parser's callbacks read the job's
   [control cell](jobs.blood) themselves, so a cancelled or expired job stops
-  the parse without a call into its host. Rust lends source bytes and takes
-  ownership of the accepted tree for extraction.
+  the parse without a call into its host. No tree leaves Blood.
 
 - [Components](grammar_component.blood) use the same rewrite to blank all of
   an Astro or Svelte file except its script, so TypeScript positions are those

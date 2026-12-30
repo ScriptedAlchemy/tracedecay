@@ -130,7 +130,12 @@ cc_library(
         "@platforms//os:windows": [],
         "//conditions:default": ["engine.h"],
     }),
-    deps = [":native", "//engine/grammars", "//engine/node/resources"],
+    deps = [
+        ":native",
+        "//engine/grammars",
+        "//engine/grammars:runtime",
+        "//engine/node/resources",
+    ],
     linkopts = select({
         "@platforms//os:windows": [
             "kernel32.lib",
