@@ -6,7 +6,6 @@
 
 pub mod canonical_text;
 pub mod code_intelligence;
-pub mod configuration;
 pub mod research;
 pub mod telemetry;
 pub mod test_fixtures;
@@ -22,9 +21,6 @@ pub use code_intelligence::{
     RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest,
     SymbolOccurrenceId, UnmodeledImportShapeV1, UnresolvedRef, Visibility, bounded_call_name,
     generate_node_id, generate_node_id_at, validate_code_logical_path,
-};
-pub use configuration::{
-    CodeIndexWorkerLimitingReasonV1, CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1,
 };
 pub use research::{
     CommitId, DomainError, ManifestDigest, ProjectId, RefId, RepositoryId, UtcMicros, WorktreeId,

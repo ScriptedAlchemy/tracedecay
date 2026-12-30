@@ -1,5 +1,6 @@
 load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 config_setting(
     name = "linux_arm",
@@ -26,7 +27,7 @@ filegroup(
     srcs = glob(["*_tests.blood"]),
 )
 
-_STAGE = """
+_HOME = """
     root=$$PWD
     if command -v clang-18 >/dev/null; then export BLOOD_CC=$$(command -v clang-18); fi
     set -- $(locations :toolchain)
@@ -35,6 +36,9 @@ _STAGE = """
     if command -v cygpath >/dev/null; then HOME=$$(cygpath -m "$$HOME"); fi
     export HOME TMPDIR="$$HOME"
     trap 'rm -rf "$$HOME"' EXIT
+"""
+
+_STAGE = _HOME + """
     mkdir -p "$$HOME/src/pkg/verify" "$$HOME/src/pkg/engine"
     cp $(locations :production) "$$HOME/src/pkg/engine/"
 """
@@ -144,4 +148,46 @@ cc_library(
         "//crates/tracedecay-domain:__pkg__",
         "//engine/node:__pkg__",
     ],
+)
+
+# A Blood test ends at its first trap, so this links the indexing lanes with an
+# export that traps. The addon must not contain one.
+genrule(
+    name = "containment_archive",
+    testonly = True,
+    tags = ["manual"],
+    srcs = [
+        "containment/containment.blood",
+        "index_tasks.blood",
+        "package.blood",
+        "shared_handle.blood",
+        "telemetry.blood",
+    ],
+    tools = [":toolchain"],
+    outs = ["containment/libcontainment.a"],
+    cmd = _HOME + """
+    mkdir -p "$$HOME/engine"
+    cp $(SRCS) "$$HOME/engine/"
+    cd "$$HOME/engine"
+    sed '/^[[:space:]]*test_deps:/d' package.blood > release.blood
+    mv -f release.blood package.blood
+    "$$compiler" build engine --release --emit staticlib -o "$$root/$@"
+    """,
+)
+
+cc_import(
+    name = "containment_native",
+    testonly = True,
+    static_library = "containment/libcontainment.a",
+    tags = ["manual"],
+)
+
+cc_test(
+    name = "containment_test",
+    srcs = ["containment/main.c"],
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [":containment_native"],
 )
