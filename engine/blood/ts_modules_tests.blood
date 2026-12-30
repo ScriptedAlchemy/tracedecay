@@ -8,7 +8,7 @@ priv fn ts_query_row(tag: u64, start: u64, end: u64) -> BindingFact {
     BindingFact { tag, a: start, b: start, c: end, d: end, x: 0, y: 0, z: 0 }
 }
 
-test "module rows preserve source ordinals and distinguish project misses from dependencies" {
+test "module rows preserve source ordinals and leave missing modules unresolved" {
     let words = "app.ts./lib.js?raw../missing#xreact./lib.jslib/b.ts./lib.jslib.ts"
     let facts = [
         ts_header_row(6), ts_query_row(2, 6, 18), ts_query_row(2, 18, 30), ts_query_row(6, 30, 35),
@@ -19,7 +19,7 @@ test "module rows preserve source ordinals and distinguish project misses from d
     assert ts_module_batch("", [], words, facts, mut answers, { _ => true }) == 1
     assert answers[0] == 41 && answers[3] == 41
     assert answers[1] == TS_UNRESOLVED
-    assert answers[2] == TS_EXTERNAL
+    assert answers[2] == TS_UNRESOLVED
     // The same specifier resolves again from another directory.
     assert answers[4] == TS_UNRESOLVED
 }

@@ -1,0 +1,227 @@
+namespace engine
+
+// Steps that several language visitors take in the same way. What counts as a
+// signature, a visibility or a call stays with each language.
+
+// Splicing keeps a recursive visitor at one frame for each level. Lookups by
+// index leave the scratch cursor free for the visit.
+@inline
+priv fn item_each_child(node: TSNode, visit: TSNode -> bool) -> bool needs { SyntaxWalkTree } {
+    for i in 0..cpp_count(node).to_u64() {
+        if !visit(cpp_child(node, i.to_u32())) { return false }
+    }
+    true
+}
+
+// Children in reverse, so that a stack pops the first child first.
+priv fn item_stacked(s: ItemSink, node: TSNode) -> Vec<TSNode> needs { SyntaxWalkTree } {
+    if cpp_count(node) == 0 { return [] }
+    let children = item_children(s, node)
+    children.reverse()
+    children
+}
+
+// Unlike `item_find_child`, this leaves the scratch cursor alone, so a walk can use it.
+priv fn item_named_child(node: TSNode, kinds: [str]) -> TSNode needs { SyntaxWalkTree } {
+    let index: u32 = 0
+    loop {
+        let child = cpp_named(node, index)
+        if child.id == 0 || kinds.any({ kind => recovery_kind(child, kind) }) { return child }
+        index += 1
+    }
+}
+
+priv fn item_name_node(s: ItemSink, node: TSNode, kinds: [str]) -> TSNode
+needs { SyntaxWalkTree } {
+    let name = cpp_field(node, "name")
+    if name.id == 0 { item_find_child(s, node, kinds) } else { name }
+}
+
+// Whether the cursor stands on its parent's `name` field.
+priv fn item_on_field(cursor: u64, name: str) -> bool needs { SyntaxWalkTree } {
+    let .Some(field) = SyntaxWalkTree.current_field_name(cursor) else { return false }
+    (field.to_str() ?? "") == name
+}
+
+priv fn item_text(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    item_trim(cpp_text(source, node))
+}
+
+// The node's text before the first `stop`, or all of it.
+priv fn item_before(source: [u8], node: TSNode, stop: u8) -> str needs { SyntaxWalkTree } {
+    let start = cpp_start(node)
+    item_trim_bytes(source[start..std.bytes.find_byte(source, start, cpp_end(node), stop)])
+}
+
+// Where the node's first line ends, before its line ending.
+priv fn item_line_end(source: [u8], node: TSNode) -> u64 needs { SyntaxWalkTree } {
+    let start = cpp_start(node)
+    let stop = cpp_end(node)
+    let end = std.bytes.find_byte(source, start, stop, '\n')
+    if end < stop && end > start && source[end - 1] == '\r' { end - 1 } else { end }
+}
+
+priv fn item_strip_semicolons(text: [u8]) -> str {
+    let end = text.len()
+    while end > 0 && text[end - 1] == ';' { end -= 1 }
+    item_trim_bytes(text[0..end])
+}
+
+// A declaration up to its body, or without its semicolon.
+priv fn item_header(text: [u8]) -> str {
+    let brace = std.bytes.find_byte(text, 0, text.len(), '{')
+    if brace < text.len() { item_trim_bytes(text[0..brace]) } else { item_strip_semicolons(text) }
+}
+
+// A declaration up to its body, where an expression body starts at `=`, or else its first line.
+priv fn item_expression_header(source: [u8], node: TSNode, expression: bool) -> str needs { SyntaxWalkTree } {
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    let stop = std.bytes.find_byte(source, start, end, '{')
+    if stop == end && expression { stop = std.bytes.find_byte(source, start, end, '=') }
+    if stop == end { item_first_line(source, node) } else { item_trim_bytes(source[start..stop]) }
+}
+
+priv fn item_after_keyword(text: str, keyword: str) -> str {
+    let start = if text.starts_with(keyword) { keyword.len() } else { 0u64 }
+    item_trim(text[start..text.len()])
+}
+
+priv fn item_before_paren(text: str, start: u64) -> str {
+    item_trim(text[start..std.bytes.find_byte(text, start, text.len(), '(')])
+}
+
+priv fn item_annotation_name(signature: str) -> str {
+    item_before_paren(signature, if signature.starts_with("@") { 1 } else { 0 })
+}
+
+// Whether `word` stands in `text` between Unicode white space.
+priv fn item_has_word(text: [u8], word: str) -> bool {
+    let start = token_trim_start(text, 0, text.len())
+    while start < text.len() {
+        let end = start
+        while end < text.len() && token_space_width(text, end, text.len()) == 0 { end += 1 }
+        if std.bytes.eq(text[start..end], word) { return true }
+        start = token_trim_start(text, end, text.len())
+    }
+    false
+}
+
+// An empty node has no signature, rather than an empty one.
+priv fn item_spelled(node: TSNode) -> u32 needs { SyntaxWalkTree } {
+    if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
+}
+
+// Declares `node` with its first line as the signature, unless that line is blank.
+priv fn item_emit_line(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str) -> bool
+needs { SyntaxWalkTree } {
+    let signature = item_first_line(source, node)
+    let signed = if signature.is_empty() { flags } else { flags | IT_SIGNATURE }
+    item_emit(s, node, kind, signed, name, signature, "")
+}
+
+// An import declares the path and uses it.
+priv fn item_import(s: ItemSink, node: TSNode, path: str, signature: str) -> bool
+needs { SyntaxWalkTree } {
+    item_emit(s, node, IT_USE, IT_PRIVATE | IT_SIGNATURE, path, signature, "") &&
+        item_emit(s, node, IT_USES, 0, path, "", "")
+}
+
+priv fn item_annotation_use(s: ItemSink, source: [u8], site: TSNode, name: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let signature = item_text(source, site)
+    let text = if name.id == 0 { item_annotation_name(signature) } else { cpp_text(source, name) }
+    item_emit(s, site, IT_ANNOTATION, IT_SIGNATURE, text, signature, "")
+}
+
+priv fn item_call_node(s: ItemSink, source: [u8], site: TSNode, callee: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    callee.id == 0 || item_call(s, site, cpp_text(source, callee))
+}
+
+// Reports each `call` node under `root`, named by the callee that the language finds in it.
+priv fn item_calls(s: ItemSink, source: [u8], root: TSNode, boundaries: [str], call: str,
+                   callee: TSNode -> TSNode) -> bool needs { SyntaxWalkTree } {
+    item_walk(s, root, boundaries, { site, kind =>
+        kind != call || item_call_node(s, source, site, callee(site))
+    })
+}
+
+// The callee field, or the first child that is not the argument list.
+priv fn item_callee(site: TSNode, field: str) -> TSNode needs { SyntaxWalkTree } {
+    let callee = cpp_field(site, field)
+    if callee.id != 0 { return callee }
+    let first = cpp_child(site, 0)
+    if first.id == 0 || recovery_kind(first, "argument_list") { site } else { first }
+}
+
+priv fn item_creation(s: ItemSink, source: [u8], site: TSNode, target: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let name = if target.id == 0 { "<unknown>" } else { cpp_text(source, target) }
+    item_call(s, site, "new $name")
+}
+
+// How a node inside a declaration takes part in a walk of that declaration.
+@derive(Copy, Eq)
+priv enum ItemRole {
+    // Visited and entered.
+    Plain,
+    // Visited, and entered as nested code, but only where local code can stand.
+    Function,
+    // Visited where local code can stand, and never entered.
+    Type,
+    // Visited and never entered.
+    Leaf,
+}
+
+@derive(Copy)
+priv struct ItemOwner {
+    local: bool
+    nested: bool
+}
+
+// Walks one declaration without the declarations that own their contents. `local`
+// says whether local code can stand directly in a node of that kind.
+priv fn item_walk_owner(s: ItemSink, root: TSNode, named_only: bool, local: str -> bool,
+                        role: (TSNode, str) -> ItemRole, visit: (TSNode, str, bool) -> bool) -> bool
+needs { SyntaxWalkTree } {
+    SyntaxWalkTree.reset(s.cursor, root)
+    if !SyntaxWalkTree.first_child(s.cursor) { return true }
+    let owners: Vec<ItemOwner> = []
+    let owner = ItemOwner { local: local(complexity_child_kind(root)), nested: false }
+    loop {
+        let site = SyntaxWalkTree.current_node(s.cursor)
+        if !named_only || SyntaxWalkTree.node_named(site) {
+            let kind = complexity_child_kind(site)
+            let part = role(site, kind)
+            if (part == .Plain || part == .Leaf || owner.local) && !visit(site, kind, owner.nested) { return false }
+            if (part == .Plain || (part == .Function && owner.local)) && SyntaxWalkTree.first_child(s.cursor) {
+                owners.push(owner)
+                owner = ItemOwner { local: local(kind), nested: owner.nested || part == .Function }
+                continue
+            }
+        }
+        while !SyntaxWalkTree.next_sibling(s.cursor) {
+            if !SyntaxWalkTree.parent(s.cursor) { return false }
+            let .Some(outer) = owners.try_pop() else { return true }
+            owner = outer
+        }
+    }
+}
+
+test "declaration headers preserve inner white space and stop at the first brace" {
+    assert item_header("  public\n  void f() ;;;") == "public\n  void f()"
+    assert item_header("@Ann({1, 2}) void f() {}") == "@Ann("
+    assert item_header(" interface Δ\u{2003}{ }") == "interface Δ"
+    assert item_strip_semicolons("const Point.named() ;;") == "const Point.named()"
+}
+
+test "an annotation name drops one at sign and stops before its arguments" {
+    assert item_annotation_name("@available(iOS 13, *)") == "available"
+    assert item_annotation_name("@@Tools.Tag (value)") == "@Tools.Tag"
+}
+
+test "words split at Unicode white space" {
+    assert item_has_word("@A\u{2003}abstract\tpublic", "abstract")
+    assert !item_has_word("@A(\"abstract\") nonabstract", "abstract")
+}

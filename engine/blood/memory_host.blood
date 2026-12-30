@@ -13,10 +13,11 @@ pub fn host_process_ledger() -> u64 {
     provide { std.sys.Host, MemoryHost } { process_ledger() }
 }
 
-// A ledger of its own for a caller that must not share the process's.
+// A ledger of its own for a caller that must not share the process's. Like the
+// process's, its limit never exceeds the cgroup ceiling.
 @export("td_memory_open")
 pub fn host_open_ledger(limit: u64) -> u64 {
-    open_ledger(resident_cell(ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: limit, fallback: 0 }))
+    provide { std.sys.Host } { open_ledger(host_pressure(0, limit)) }
 }
 
 @export("td_memory_close")

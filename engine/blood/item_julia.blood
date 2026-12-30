@@ -1,21 +1,8 @@
 namespace engine
 
-priv fn julia_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree } {
-    item_walk(s, node, ["function_definition", "macro_definition", "struct_definition"], { site, kind =>
-        if kind == "call_expression" {
-            let callee = cpp_field(site, "function")
-            callee.id == 0 || item_call(s, site, cpp_text(source, callee))
-        } else { true }
-    })
-}
-
 priv fn julia_children(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    for i in 0..cpp_count(node).to_u64() {
-        if !item_julia(s, source, cpp_child(node, i.to_u32())) { return false }
-    }
-    true
+    item_each_child(node) { child => item_julia(s, source, child) }
 }
 
 priv fn item_julia(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -24,9 +11,8 @@ needs { SyntaxWalkTree } {
     match kind {
         "import_statement" | "using_statement" => {
             let text = cpp_text(source, node)
-            let name = item_word(text, 1) ?? "?"
             return item_emit(s, node, IT_USE, IT_FILE | IT_PRIVATE | IT_SIGNATURE,
-                             name, item_trim(text), "")
+                             item_word(text, 1) ?? "?", item_trim(text), "")
         },
         "function_definition" | "macro_definition" | "struct_definition" |
         "abstract_definition" | "module_definition" => (),
@@ -35,24 +21,17 @@ needs { SyntaxWalkTree } {
     let ident = cpp_field(node, "name")
     if ident.id == 0 { return true }
     let name = cpp_text(source, ident)
-    if kind == "module_definition" {
-        if !item_emit(s, node, IT_MODULE, IT_SCOPE, name, "", "") { return false }
-        if !julia_children(s, source, cpp_field(node, "body")) { return false }
-        return item_close(s, node)
-    }
-
     let signature = item_first_line(source, node)
-    let flags = if cpp_end(node) > cpp_start(node) { IT_SIGNATURE } else { 0u32 }
-    if kind == "macro_definition" {
-        return item_emit(s, node, IT_FUNCTION, flags, "@$name", signature, "")
+    let flags = item_spelled(node)
+    match kind {
+        "module_definition" => item_emit(s, node, IT_MODULE, IT_SCOPE, name, "", "") &&
+            julia_children(s, source, cpp_field(node, "body")) && item_close(s, node),
+        "macro_definition" => item_emit(s, node, IT_FUNCTION, flags, "@$name", signature, ""),
+        "abstract_definition" => item_emit(s, node, IT_CLASS, flags, name, signature, ""),
+        "struct_definition" => item_emit(s, node, IT_CLASS, flags | IT_SELF_PARENT, name, signature, ""),
+        _ => item_emit(s, node, IT_FUNCTION, flags, name, signature, "") &&
+            item_calls(s, source, cpp_field(node, "body"),
+                       ["function_definition", "macro_definition", "struct_definition"],
+                       "call_expression", { site => cpp_field(site, "function") }),
     }
-    if kind == "abstract_definition" {
-        return item_emit(s, node, IT_CLASS, flags, name, signature, "")
-    }
-
-    if kind == "struct_definition" {
-        return item_emit(s, node, IT_CLASS, flags | IT_SELF_PARENT, name, signature, "")
-    }
-    if !item_emit(s, node, IT_FUNCTION, flags, name, signature, "") { return false }
-    julia_calls(s, source, cpp_field(node, "body"))
 }

@@ -14,8 +14,7 @@ priv struct KotlinString {
 priv fn kotlin_template(source: [u8], at: u64) -> bool {
     if source[at] != '$' { return false }
     let next = grammar_at(source, at + 1)
-    next == '{' || (next >= 'A' && next <= 'Z') ||
-        (next >= 'a' && next <= 'z') || next >= 128
+    next == '{' || std.text.is_ascii_alpha(next) || next >= 128
 }
 
 priv fn kotlin_comment_end(source: [u8], start: u64) -> u64 {
@@ -38,8 +37,7 @@ priv fn kotlin_comment_end(source: [u8], start: u64) -> u64 {
 
 priv fn kotlin_character(source: [u8], at: u64) -> bool {
     let next = grammar_at(source, at + 1)
-    next == '\\' || ((next == '"' || next == '{' || next == '}') &&
-        grammar_at(source, at + 2) == '\'')
+    next == '\\' || ((next is '"' | '{' | '}') && grammar_at(source, at + 2) == '\'')
 }
 
 priv fn fit_kotlin(source: [u8], mut output: [u8]) -> bool {

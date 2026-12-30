@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use tracedecay_domain::{ChunkerRevision, LanguageId, UtcMicros};
+use tracedecay_domain::{ChunkerRevision, LanguageId};
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use super::*;
@@ -35,12 +35,10 @@ pub(super) fn worker_request(file_occurrence: &str, source: &[u8]) -> CodeIndexB
         snapshot: CodeSnapshotV1 {
             repository: worker_id("repository.worker"),
             worktree: None,
-            reference: None,
             source_revision: None,
             content_identity: ContentDigest::of_bytes(source),
-            captured_at: UtcMicros(1_000_000),
+            captured_at: 1_000_000,
             files: vec![file.clone()],
-            omitted_sources: Vec::new(),
         },
         captured_files: vec![CodeIndexCapturedFileV1 {
             file_occurrence_id: file.file_occurrence_id,

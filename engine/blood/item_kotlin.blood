@@ -5,40 +5,27 @@ needs { SyntaxWalkTree } {
     let ident = item_find_child(s, node, ["identifier"])
     if recovery_kind(node, "package_header") {
         let name = if ident.id == 0 { "<unknown>" } else { cpp_text(source, ident) }
-        let start = cpp_start(node)
-        let end = std.bytes.find_byte(source, start, cpp_end(node), '\n')
-        if end < cpp_end(node) && end > start && source[end - 1] == '\r' { end -= 1 }
-        let signature = std.text.from_utf8_slice(source[start..end]) catch {
+        let signature = std.text.from_utf8_slice(source[cpp_start(node)..item_line_end(source, node)]) catch {
             std.Malformed { .. } => return false,
         }
         return item_emit(s, node, IT_KOTLIN_PACKAGE, IT_SIGNATURE, name, signature, "")
     }
-    let signature = item_trim(cpp_text(source, node))
-    let path = if ident.id != 0 { cpp_text(source, ident) }
-               else if signature.starts_with("import ") { item_trim(signature[7..signature.len()]) }
-               else { signature.clone() }
-    item_emit(s, node, IT_USE, IT_SIGNATURE | IT_PRIVATE, path, signature, "") &&
-        item_emit(s, node, IT_USES, 0, path, "", "")
+    let signature = item_text(source, node)
+    let path = if ident.id == 0 { item_after_keyword(signature, "import ") } else { cpp_text(source, ident) }
+    item_import(s, node, path, signature)
 }
 
 priv fn kotlin_keyword(s: ItemSink, node: TSNode, keyword: str) -> bool
 needs { SyntaxWalkTree } {
     let child = item_find_child(s, node, [keyword.clone()])
-    child.id != 0 && !SyntaxWalkTree.node_named(move child)
+    child.id != 0 && !SyntaxWalkTree.node_named(child)
 }
 
 priv fn kotlin_modifiers(s: ItemSink, children: Vec<TSNode>) -> Vec<TSNode>
 needs { SyntaxWalkTree } {
-    let parts = Vec.new<TSNode>()
-    for i in 0..children.len() {
-        let mods = children[i]
-        if !recovery_kind(mods, "modifiers") { continue }
-        SyntaxWalkTree.reset(s.cursor, move mods)
-        if !SyntaxWalkTree.first_child(s.cursor) { continue }
-        loop {
-            parts.push(SyntaxWalkTree.current_node(s.cursor))
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-        }
+    let parts: Vec<TSNode> = []
+    for child in children {
+        if recovery_kind(child, "modifiers") { parts.append_copy(item_children(s, child)) }
     }
     parts
 }
@@ -46,18 +33,16 @@ needs { SyntaxWalkTree } {
 priv fn kotlin_modifier(s: ItemSink, source: [u8], node: TSNode, parts: Vec<TSNode>, keyword: str) -> bool
 needs { SyntaxWalkTree } {
     if kotlin_keyword(s, node, keyword) { return true }
-    for i in 0..parts.len() {
-        let part = parts[i]
-        if item_trim(cpp_text(source, part)) == keyword || kotlin_keyword(s, part, keyword) { return true }
+    for part in parts {
+        if item_text(source, part) == keyword || kotlin_keyword(s, part, keyword) { return true }
     }
     false
 }
 
 priv fn kotlin_visibility(source: [u8], parts: Vec<TSNode>) -> u32 needs { SyntaxWalkTree } {
-    for i in 0..parts.len() {
-        let part = parts[i]
+    for part in parts {
         if !recovery_kind(part, "visibility_modifier") { continue }
-        match item_trim(cpp_text(source, part)) {
+        match item_text(source, part) {
             "private" => return IT_PRIVATE,
             "internal" => return IT_PUB_CRATE,
             "protected" => return IT_PUB_SUPER,
@@ -74,21 +59,12 @@ priv fn kotlin_extension(node: TSNode) -> bool needs { SyntaxWalkTree } {
         let child = cpp_child(node, i.to_u32())
         match complexity_child_kind(child) {
             "user_type" => receiver = true,
-            "." => if receiver && !SyntaxWalkTree.node_named(move child) { return true },
+            "." => if receiver && !SyntaxWalkTree.node_named(child) { return true },
             "simple_identifier" => break,
             _ => (),
         }
     }
     false
-}
-
-priv fn kotlin_signature(source: [u8], node: TSNode, expression: bool) -> str needs { SyntaxWalkTree } {
-    let start = cpp_start(node)
-    let end = cpp_end(node)
-    let stop = std.bytes.find_byte(source, start, end, '{')
-    if stop == end && expression { stop = std.bytes.find_byte(source, start, end, '=') }
-    if stop == end { return item_first_line(source, node) }
-    item_trim_bytes(source[start..stop])
 }
 
 priv fn kotlin_property_name(s: ItemSink, source: [u8], node: TSNode) -> str
@@ -115,33 +91,22 @@ priv fn kotlin_user_type(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalk
 
 priv fn kotlin_annotations(s: ItemSink, source: [u8], parts: Vec<TSNode>) -> bool
 needs { SyntaxWalkTree } {
-    for i in 0..parts.len() {
-        let annotation = parts[i]
+    for annotation in parts {
         if !recovery_kind(annotation, "annotation") { continue }
-        let signature = item_trim(cpp_text(source, annotation))
         let target = kotlin_user_type(s, annotation)
         let ident = item_find_child(s, target, ["type_identifier"])
-        let name = if ident.id != 0 { cpp_text(source, ident) }
-                   else if target.id != 0 { cpp_text(source, target) }
-                   else {
-                       let start: u64 = if signature.starts_with("@") { 1 } else { 0 }
-                       let end = std.bytes.find_byte(signature, start, signature.len(), '(')
-                       item_trim(signature[start..end])
-                   }
-        if !item_emit(s, annotation, IT_ANNOTATION, IT_SIGNATURE, name, signature, "") { return false }
+        if !item_annotation_use(s, source, annotation, if ident.id == 0 { target } else { ident }) { return false }
     }
     true
 }
 
 priv fn kotlin_delegations(s: ItemSink, source: [u8], children: Vec<TSNode>) -> bool
 needs { SyntaxWalkTree } {
-    for i in 0..children.len() {
-        let site = children[i]
+    for site in children {
         if !recovery_kind(site, "delegation_specifier") { continue }
         let target = kotlin_user_type(s, site)
         let text = cpp_text(source, if target.id == 0 { site } else { target })
-        let end = std.bytes.find_byte(text, 0, text.len(), '<')
-        let name = item_trim(text[0..end])
+        let name = item_trim(text[0..std.bytes.find_byte(text, 0, text.len(), '<')])
         if !name.is_empty() && !item_emit(s, site, IT_EXTENDS, 0, name, "", "") { return false }
     }
     true
@@ -158,20 +123,12 @@ priv fn kotlin_builtin(name: str) -> bool {
 
 priv fn kotlin_type_refs(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
 needs { SyntaxWalkTree } {
-    let pending = Vec.with_capacity<TSNode>(header.len())
-    for i in 0..header.len() {
-        pending.push(header[header.len() - 1 - i])
-    }
-    while !pending.is_empty() {
-        let child = pending.pop() catch { std.NotFound { .. } => return false, }
+    let pending = header.clone()
+    pending.reverse()
+    while pending.try_pop() is .Some(child) {
         let kind = complexity_child_kind(child)
         if kind == "function_value_parameters" {
-            let children = item_children(s, child)
-            let index = children.len()
-            while index > 0 {
-                index -= 1
-                pending.push(children[index])
-            }
+            pending.append_copy(item_stacked(s, child))
         } else if kind == "parameter" || kind == "user_type" || kind == "nullable_type" {
             let ok = item_walk(s, child, [], { site, tag =>
                 if tag == "type_identifier" {
@@ -185,20 +142,14 @@ needs { SyntaxWalkTree } {
     true
 }
 
-priv fn kotlin_collect_members(s: ItemSink, source: [u8], children: Vec<TSNode>,
-                               mut names: Set<str>, mut pending: Vec<TSNode>)
+priv fn kotlin_members(s: ItemSink, source: [u8], children: Vec<TSNode>, mut names: Set<str>)
 needs { SyntaxWalkTree } {
-    for i in 0..children.len() {
-        let child = children[i]
-        let named = child
-        if !SyntaxWalkTree.node_named(move named) { continue }
+    for child in children {
+        if !SyntaxWalkTree.node_named(child) { continue }
         match complexity_child_kind(child) {
             "primary_constructor" => {
-                let parameters = item_children(s, child)
-                for j in 0..parameters.len() {
-                    let parameter = parameters[j]
-                    let candidate = parameter
-                    if !SyntaxWalkTree.node_named(move candidate) { continue }
+                for parameter in item_children(s, child) {
+                    if !SyntaxWalkTree.node_named(parameter) { continue }
                     if item_find_child(s, parameter, ["binding_pattern_kind"]).id == 0 { continue }
                     let ident = item_find_child(s, parameter, ["simple_identifier"])
                     if ident.id != 0 { names.insert(cpp_text(source, ident)) }
@@ -207,63 +158,27 @@ needs { SyntaxWalkTree } {
             "property_declaration" => {
                 let _ = names.insert(kotlin_property_name(s, source, child))
             },
-            "companion_object" => {
-                let body = item_find_child(s, child, ["class_body"])
-                if body.id != 0 { pending.push(body) }
-            },
+            "companion_object" =>
+                kotlin_members(s, source, item_children(s, item_find_child(s, child, ["class_body"])), mut names),
             _ => (),
         }
     }
 }
 
-priv fn kotlin_members(s: ItemSink, source: [u8], children: Vec<TSNode>, mut names: Set<str>)
-needs { SyntaxWalkTree } {
-    let pending = Vec.new<TSNode>()
-    kotlin_collect_members(s, source, children, mut names, mut pending)
-    loop {
-        let scope = pending.pop() catch { std.NotFound { .. } => break, }
-        kotlin_collect_members(s, source, item_children(s, scope), mut names, mut pending)
-    }
-}
-
-@derive(Copy)
-priv struct KotlinOwner {
-    statements: bool
-    nested: bool
-}
-
 priv fn kotlin_walk_owner(s: ItemSink, root: TSNode, collecting: bool,
                            visit: (TSNode, str, bool) -> bool) -> bool
 needs { SyntaxWalkTree } {
-    let anchor = root
-    SyntaxWalkTree.reset(s.cursor, move anchor)
-    if !SyntaxWalkTree.first_child(s.cursor) { return true }
-    let parents = Vec.new<KotlinOwner>()
-    let owner = KotlinOwner { statements: false, nested: false }
-    loop {
-        let site = SyntaxWalkTree.current_node(s.cursor)
-        let named = site
-        if !collecting || SyntaxWalkTree.node_named(move named) {
-            let kind = complexity_child_kind(site)
-            let local_type = kind == "class_declaration" || kind == "object_declaration" ||
-                kind == "companion_object"
-            let function = kind == "function_declaration"
-            let visible = !(local_type || function) || owner.statements
-            if visible && !visit(site, kind, owner.nested) { return false }
-            let extension = function && !collecting &&
-                (cpp_field(site, "receiver").id != 0 || kotlin_extension(site))
-            if visible && !local_type && !extension && SyntaxWalkTree.first_child(s.cursor) {
-                parents.push(owner)
-                owner = KotlinOwner { statements: kind == "statements", nested: owner.nested || function }
-                continue
-            }
+    item_walk_owner(s, root, collecting, { kind => kind == "statements" }, { site, kind =>
+        match kind {
+            "class_declaration" | "object_declaration" | "companion_object" => .Type,
+            "function_declaration" => {
+                // A bare name in an extension may be a member of its receiver.
+                let extension = !collecting && (cpp_field(site, "receiver").id != 0 || kotlin_extension(site))
+                if extension { .Type } else { .Function }
+            },
+            _ => .Plain,
         }
-        while !SyntaxWalkTree.next_sibling(s.cursor) {
-            if !SyntaxWalkTree.parent(s.cursor) { return false }
-            if parents.is_empty() { return true }
-            owner = parents.pop() catch { std.NotFound { .. } => return false, }
-        }
-    }
+    }, visit)
 }
 
 priv fn kotlin_calls(s: ItemSink, source: [u8], node: TSNode, body: TSNode,
@@ -289,11 +204,7 @@ priv fn kotlin_calls(s: ItemSink, source: [u8], node: TSNode, body: TSNode,
     kotlin_walk_owner(s, body, false, { site, kind, nested =>
         if kind == "call_expression" {
             let callee = cpp_child(site, 0)
-            let name = if callee.id != 0 { cpp_text(source, callee) } else {
-                let start = cpp_start(site)
-                let stop = std.bytes.find_byte(source, start, cpp_end(site), '(')
-                item_trim_bytes(source[start..stop])
-            }
+            let name = if callee.id == 0 { item_before(source, site, '(') } else { cpp_text(source, callee) }
             item_hides(bindings, members, name, nested) || item_call(s, site, name)
         } else { true }
     })
@@ -305,7 +216,7 @@ needs { SyntaxWalkTree } {
     let flags = IT_SIGNATURE | IT_ANNOTATED
     if kind == IT_VARIANT {
         let ident = item_find_child(s, node, ["simple_identifier"])
-        let signature = item_trim(cpp_text(source, node))
+        let signature = item_text(source, node)
         let name = if ident.id != 0 { cpp_text(source, ident) } else { signature.clone() }
         return item_emit(s, node, kind, flags, name, signature, "")
     }
@@ -317,7 +228,7 @@ needs { SyntaxWalkTree } {
     flags |= kotlin_visibility(source, parts)
     if kind == IT_PROPERTY {
         let binding = item_find_child(s, node, ["binding_pattern_kind"])
-        let variable = item_trim(cpp_text(source, binding)) == "var"
+        let variable = item_text(source, binding) == "var"
         let signature = kotlin_property_signature(cpp_text(source, node), variable)
         return item_emit(s, node, kind, flags, kotlin_property_name(s, source, node), signature, "")
     }
@@ -328,13 +239,13 @@ needs { SyntaxWalkTree } {
     if kind == IT_FUNCTION || kind == IT_METHOD || kind == IT_ABSTRACT_METHOD {
         let name = item_name(source, item_find_child(s, node, ["simple_identifier"]))
         if kotlin_modifier(s, source, node, parts, "suspend") { flags |= IT_ASYNC }
-        let signature = kotlin_signature(source, node, body.id != 0 || kotlin_extension(node))
+        let signature = item_expression_header(source, node, body.id != 0 || kotlin_extension(node))
         return item_emit(s, node, kind, flags, name, signature, "") &&
             kotlin_annotations(s, source, parts) && kotlin_type_refs(s, source, children) &&
             kotlin_calls(s, source, node, body, members)
     }
     let name = item_name(source, item_find_child(s, node, ["type_identifier"]))
-    let signature = kotlin_signature(source, node, body.id != 0)
+    let signature = item_expression_header(source, node, body.id != 0)
     if !item_emit(s, node, kind, flags, name, signature, "") { return false }
     if kind != IT_KOTLIN_OBJECT && !kotlin_annotations(s, source, parts) { return false }
     if kind == IT_CLASS || kind == IT_INNER_CLASS || kind == IT_DATA_CLASS || kind == IT_KOTLIN_OBJECT {
@@ -364,18 +275,17 @@ needs { SyntaxWalkTree } {
     steps.push(.Visit(node))
     let inside_trait = false
     let depth: u64 = 0
-    while !steps.is_empty() {
-        let step = steps.pop() catch { std.NotFound { .. } => return false, }
+    while steps.try_pop() is .Some(step) {
         let site = match step {
             .Close(owner, previous_trait) => {
                 if !item_close(s, owner) { return false }
                 depth -= 1
                 inside_trait = previous_trait
-                let _ = members.pop() catch { std.NotFound { .. } => return false, }
+                members.truncate(members.len() - 1)
                 continue
             },
             .LeaveBody => {
-                let _ = members.pop() catch { std.NotFound { .. } => return false, }
+                members.truncate(members.len() - 1)
                 continue
             },
             .Variant(entry) => {
@@ -392,12 +302,8 @@ needs { SyntaxWalkTree } {
                 continue
             },
             "import_list" => {
-                let imports = item_children(s, site)
-                for i in 0..imports.len() {
-                    let child = imports[i]
-                    if recovery_kind(child, "import_header") && !kotlin_header(s, source, child) {
-                        return false
-                    }
+                for child in item_children(s, site) {
+                    if recovery_kind(child, "import_header") && !kotlin_header(s, source, child) { return false }
                 }
                 continue
             },
@@ -407,17 +313,14 @@ needs { SyntaxWalkTree } {
                 let kind = kotlin_type_kind(s, source, site, parts, depth != 0)
                 if !kotlin_declaration(s, source, site, kind, members, header, parts) { return false }
                 enum_body = kind == IT_ENUM
-                let body = if enum_body { item_find_child(s, site, ["enum_class_body"]) }
-                           else { item_find_child(s, site, ["class_body"]) }
+                let body = item_find_child(s, site, [if enum_body { "enum_class_body" } else { "class_body" }])
                 if body.id == 0 { continue }
                 if !item_open(s, site) { return false }
                 steps.push(.Close(site, inside_trait))
                 inside_trait = inside_trait || kind == IT_TRAIT
                 depth += 1
                 let names = Set.new<str>()
-                if tag == "class_declaration" {
-                    kotlin_members(s, source, header, mut names)
-                }
+                if tag == "class_declaration" { kotlin_members(s, source, header, mut names) }
                 let body_children = item_children(s, body)
                 let parent = if kind == IT_COMPANION_OBJECT { cpp_parent(site) } else { site }
                 if !recovery_kind(parent, "class_body") && !recovery_kind(parent, "enum_class_body") {
@@ -449,10 +352,8 @@ needs { SyntaxWalkTree } {
             },
             _ => item_children(s, site),
         }
-        let index = children.len()
-        while index > 0 {
-            index -= 1
-            let child = children[index]
+        children.reverse()
+        for child in children {
             if enum_body && recovery_kind(child, "enum_entry") { steps.push(.Variant(child)) }
             else { steps.push(.Visit(child)) }
         }

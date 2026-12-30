@@ -1,10 +1,5 @@
 namespace engine
 
-priv fn empty_index() -> SealedIndex {
-    SealedIndex { layout: 0, files: 0, symbols: 0, declarations: 0, declared: 0,
-        evidence: 0, edges: 0, references: 0, pending: 0, present: 0 }
-}
-
 test "sealed relations explain references, keep unpublished sites apart and count the rest" {
     provide { std.Unsafe } {
         provide { IndexMemory } {

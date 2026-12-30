@@ -1,22 +1,29 @@
 namespace engine
 
-// Only the containment test links this file. A zero row traps its unit while
-// it holds memory, which is how a defect in an extractor reaches the lanes.
+// Only the containment test links this file. A zero row traps its unit while it
+// holds memory inside an open span, which is how a defect in an extractor
+// reaches the lanes.
 
 shareable extern service ProbeUnits {
-    priv fn read(rows: [u64], ordinal: u64, operation: MemoryOperation, mut answer: u64) -> bool = "td_probe_unit";
+    priv fn read(rows: [u64], ordinal: u64, telemetry: u64, operation: MemoryOperation,
+                 mut answer: u64) -> bool = "td_probe_unit";
 }
 
 priv const PROBE_BYTES: u64 = 1000
 
 @export("td_probe_unit")
-pub fn probe_unit(rows: [u64], ordinal: u64, operation: MemoryOperation, mut answer: u64) -> bool {
+pub fn probe_unit(rows: [u64], ordinal: u64, telemetry: u64, operation: MemoryOperation, mut answer: u64) -> bool {
     let .Ok(reservation) = open_reservation(operation) else { return false }
     provide { MemoryHost, std.sys.Host } { assert resize_reservation(mut reservation, PROBE_BYTES).is_ok() }
-    let scratch = Vec.filled<u64>(4096, rows[ordinal])
-    assert scratch[ordinal] != 0
+    let filled = provide { std.sys.SystemStdio } {
+        timed<Vec<u64>>(telemetry, "code_index.probe", { =>
+            let scratch = Vec.filled<u64>(4096, rows[ordinal])
+            assert scratch[ordinal] != 0
+            scratch
+        })
+    }
     release_reservation(move reservation)
-    answer_unit<Vec<u64>>(move scratch, mut answer)
+    answer_unit<Vec<u64>>(move filled, mut answer)
 }
 
 @derive(Copy)
@@ -25,6 +32,7 @@ priv struct ProbeJob {
     count: u64
     workers: u64
     period: u64
+    telemetry: u64
 }
 
 @derive(Copy)
@@ -40,7 +48,7 @@ needs { ProbeUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio }
     let rows = Vec.with_capacity<u64>(job.count)
     for i in 0..job.count { rows.push((i + 1) % job.period) }
     let answers = index_units<Result<Vec<u64>, i32>>(job.workers, job.count, { ordinal =>
-        contain<Vec<u64>>({ mut answer => ProbeUnits.read(rows, ordinal, operation, mut answer) })
+        contain<Vec<u64>>({ mut answer => ProbeUnits.read(rows, ordinal, job.telemetry, operation, mut answer) })
     })
     let result = ProbeResult { finished: 0, ordinal: job.count, trap: 0 }
     for i in 0..answers.len() {
@@ -70,10 +78,10 @@ needs { ProbeUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio }
 // `ordinal` as their lowest trapped unit, finished every other one, and left
 // no charge behind.
 @export("td_probe_jobs")
-pub fn probe_jobs(count: u64, workers: u64, period: u64, ordinal: u64, finished: u64, trap: i32) -> bool {
+pub fn probe_jobs(count: u64, workers: u64, period: u64, telemetry: u64, ordinal: u64, finished: u64, trap: i32) -> bool {
     if count == 0 || workers == 0 || period == 0 { return false }
     let ledger = provide { MemoryHost, std.sys.Host } { process_ledger() }
-    let job = ProbeJob { ledger, count, workers, period }
+    let job = ProbeJob { ledger, count, workers, period, telemetry }
     let results = provide {
         ProbeUnits, TrapCode, std.tasks.PoolTasks, std.sys.Threads.Live, std.sys.SystemStdio
     } {

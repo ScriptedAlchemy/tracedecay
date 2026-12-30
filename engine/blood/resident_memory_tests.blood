@@ -1,13 +1,13 @@
 namespace engine
 
 priv fn resident_budget(limit: u64) -> ResidentPressure {
-    resident_cell(ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: limit, fallback: 7 })
+    resident_cell(ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: limit })
 }
 
 priv fn charged(charge: u64) -> MemoryReading { MemoryReading { charge, room: std.u64.MAX } }
 
 test "resident limits take the tighter of the host reserve and the service ceiling" {
-    let host = ResidentHost { physical: 1600, hard: 3000, reclaim: 0, configured: 0, fallback: 7 }
+    let host = ResidentHost { physical: 1600, hard: 3000, reclaim: 0, configured: 0 }
     let reserve = resident_cell(host)
     assert reserve.limit == 1200 && reserve.high == 1080 && reserve.low == 900
     host.physical = 12800
@@ -19,8 +19,8 @@ test "resident limits take the tighter of the host reserve and the service ceili
     host.hard = 0
     let lone = resident_cell(host)
     assert lone.limit == 2600 && lone.high == 2340
-    let unknown = ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: 0, fallback: 7 }
-    assert resident_cell(unknown).limit == 7
+    let unknown = ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: 0 }
+    assert resident_cell(unknown).limit == RESIDENT_FALLBACK_BYTES
 }
 
 test "resident watermarks stay exact at the 64-bit limit" {

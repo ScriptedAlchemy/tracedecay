@@ -65,7 +65,7 @@ priv fn operation_slot(ledger: ProcessLedger, id: u64) -> Option<u64> {
 priv fn open_operation(mut ledger: ProcessLedger) -> u64 {
     if ledger.next == std.u64.MAX { return 0 }
     let .Some(slot) = operation_slot(ledger, 0) else { return 0 }
-    ledger.next = std.u64.saturating_add(ledger.next, 1)
+    ledger.next = ledger.next.saturating_add(1)
     ledger.operations[slot] = OperationCharge { id: ledger.next, bytes: 0 }
     ledger.next
 }
@@ -74,7 +74,7 @@ priv fn open_operation(mut ledger: ProcessLedger) -> u64 {
 // what is left of them.
 priv fn close_operation(mut ledger: ProcessLedger, id: u64) {
     let .Some(slot) = operation_slot(ledger, id) else { return }
-    ledger.used = std.u64.saturating_sub(ledger.used, ledger.operations[slot].bytes)
+    ledger.used = ledger.used.saturating_sub(ledger.operations[slot].bytes)
     ledger.operations[slot] = OperationCharge { id: 0, bytes: 0 }
 }
 
@@ -90,17 +90,17 @@ priv fn admit_bytes(mut ledger: ProcessLedger, id: u64, bytes: u64,
         let .Some(at) = slot else { return .Err(.Closed) }
         live = ledger.operations[at].bytes
     }
-    let total = std.u64.saturating_add(live, bytes)
+    let total = live.saturating_add(bytes)
     // A total past 64 bits also exceeds the ceiling below.
     if bytes <= std.u64.MAX - live && resident_pressure_refuses(pressure, total, bytes) {
         return .Err(.Pressure {
             observed: pressure.observed, limit: pressure.limit, high: pressure.high, requested: total,
         })
     }
-    if bytes > std.u64.saturating_sub(pressure.limit, ledger.used) {
+    if bytes > pressure.limit.saturating_sub(ledger.used) {
         return .Err(.Ceiling { used: ledger.used, requested: bytes, limit: pressure.limit })
     }
-    ledger.used = std.u64.saturating_add(ledger.used, bytes)
+    ledger.used = ledger.used.saturating_add(bytes)
     if slot is .Some(at) { ledger.operations[at].bytes = total }
     .Ok(())
 }
@@ -110,9 +110,9 @@ priv fn return_bytes(mut ledger: ProcessLedger, id: u64, bytes: u64) {
     if id != 0 {
         let .Some(slot) = operation_slot(ledger, id) else { return }
         let live = ledger.operations[slot].bytes
-        ledger.operations[slot].bytes = std.u64.saturating_sub(live, bytes)
+        ledger.operations[slot].bytes = live.saturating_sub(bytes)
     }
-    ledger.used = std.u64.saturating_sub(ledger.used, bytes)
+    ledger.used = ledger.used.saturating_sub(bytes)
 }
 
 priv fn open_ledger(pressure: ResidentPressure) -> u64 {

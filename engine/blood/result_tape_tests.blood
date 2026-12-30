@@ -41,7 +41,7 @@ priv fn tape_sound(tape: Tape) -> bool {
 test "every shape fits one record and names its properties once" {
     for shape in 0..SHAPE_COUNT {
         let keys = shape_keys(shape)
-        assert keys.len() > 0 && keys.len() <= WIDEST_SHAPE
+        assert keys.len() > 0 && keys.len() <= 14
         let seen = Set.new<str>()
         for key in keys { assert seen.insert(key.clone()) }
     }
@@ -50,7 +50,7 @@ test "every shape fits one record and names its properties once" {
 
 test "every vacant answer is one whole value" {
     provide { std.Unsafe } {
-        for what in 1..5u32 {
+        for what in 1..6u32 {
             let tape = vacant_tape(what)
             assert tape_sound(tape)
             let record = tape.root[0] & 7 == CELL_RECORD

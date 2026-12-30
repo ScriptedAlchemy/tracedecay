@@ -10,12 +10,10 @@ priv struct GoImplementors {
     holders: Vec<Vec<u64>>
 }
 
-priv fn go_implementors(world: GoWorld, expansions: [GoExpansion]) -> GoImplementors {
+priv fn go_implementors(world: GoWorld, expansions: [Vec<u64>]) -> GoImplementors {
     let index = GoImplementors {
-        candidates: Vec.new<GoCandidate>(),
-        holders: Vec.with_capacity<Vec<u64>>(world.selectors.len()),
+        candidates: Vec.new<GoCandidate>(), holders: Vec.filled(world.selectors.len(), Vec.new<u64>()),
     }
-    while index.holders.len() < world.selectors.len() { index.holders.push(Vec.new<u64>()) }
     for owner in 0..world.owners.len() {
         if world.owners[owner].own.len() == 0 && world.owners[owner].promotes.is_empty() { continue }
         let slot = index.candidates.len()
@@ -33,22 +31,21 @@ priv fn go_covers(methods: Set<u64>, required: [u64]) -> bool {
     true
 }
 
-priv fn go_satisfy(world: GoWorld, expansions: [GoExpansion], sink: GoSink) -> bool
-needs { GoSeal } {
+priv fn go_satisfy(world: GoWorld, expansions: [Vec<u64>], emit: (u64, u64) -> bool) -> bool {
     if expansions.len() == 0 { return true }
     let index = go_implementors(world, expansions)
     for i in 0..expansions.len() {
-        if expansions[i].methods.is_empty() { continue }
+        if expansions[i].is_empty() { continue }
         let row = world.interfaces[i].row
-        let rarest = expansions[i].methods[0]
-        for method in expansions[i].methods {
+        let rarest = expansions[i][0]
+        for method in expansions[i] {
             if index.holders[method].len() < index.holders[rarest].len() { rarest = method }
         }
         for slot in index.holders[rarest] {
-            if !go_covers(index.candidates[slot].methods, expansions[i].methods) { continue }
+            if !go_covers(index.candidates[slot].methods, expansions[i]) { continue }
             let owner = index.candidates[slot].owner
             for site in world.owners[owner].sites {
-                if GoSeal.emit(sink.callback, sink.context, row, site) != 1 { return false }
+                if !emit(row, site) { return false }
             }
         }
     }

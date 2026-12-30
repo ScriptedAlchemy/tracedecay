@@ -7,6 +7,8 @@
 use tracedecay_code_extraction::incremental::parse_and_extract;
 use tracedecay_domain::*;
 
+include!("support/names.rs");
+
 const SHADER: &str = r#"#include <metal_stdlib>
 using namespace metal;
 
@@ -39,15 +41,6 @@ fn extract() -> ExtractionResult {
     let result = crate::extract("shader.metal", SHADER).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
     result
-}
-
-fn names(result: &ExtractionResult, kind: NodeKind) -> Vec<&str> {
-    result
-        .nodes
-        .iter()
-        .filter(|node| node.kind == kind)
-        .map(|node| node.name.as_str())
-        .collect()
 }
 
 #[test]

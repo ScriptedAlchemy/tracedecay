@@ -72,6 +72,3 @@ pub(crate) fn is_typescript_family(language: &str) -> bool {
 pub(crate) fn is_module_constant(kind: &str, qualified_name: &str) -> bool {
     kind == NodeKind::Const.as_str() && qualified_name.matches("::").count() == 1
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

@@ -52,6 +52,28 @@ test "nominal pressure admits exactly the measured headroom" {
     assert admit_bytes(mut ledger, id, 20 * unit, .None).is_ok()
 }
 
+// Figures of a build server whose service has a 192 GiB ceiling.
+test "a limit within the cgroup ceiling leaves free room to normal builds" {
+    let ceiling = 206158430208u64
+    let host = ResidentHost { physical: 236317773824, hard: ceiling, reclaim: 193273528320, configured: 0 }
+    let reading = MemoryReading { charge: 80000000, room: 177503027200 }
+    let ledger = empty_ledger(1)
+    ledger.pressure = resident_cell(host)
+    assert ledger.pressure.limit == 177238330368
+    assert admit_bytes(mut ledger, 0, 9659843, .Some(reading)).is_ok()
+
+    host.configured = std.u64.MAX
+    ledger.pressure = resident_cell(host)
+    assert ledger.pressure.limit == ceiling
+    assert admit_bytes(mut ledger, 0, 9659843, .Some(reading)).is_ok()
+
+    // Without the ceiling, the free room is under a tenth of the limit.
+    ledger.pressure = resident_budget(std.u64.MAX)
+    assert admit_bytes(mut ledger, 0, 9659843, .Some(reading)).err() == .Some(.Pressure {
+        observed: 18446743896206524415, limit: std.u64.MAX, high: 16602069666338596453, requested: 9659843,
+    })
+}
+
 test "a full 64-bit ledger refuses one more byte at the ceiling" {
     let ledger = empty_ledger(std.u64.MAX)
     let id = open_operation(mut ledger)

@@ -4,8 +4,7 @@ namespace engine
 // differs from Blood 0.0.25 Alphabetic. Derived by comparing every scalar.
 // This includes decimal digits, marks, join controls and connector punctuation,
 // and accounts for the two libraries using different Unicode versions.
-priv fn label_scalar(ch: u32) -> bool {
-    let .Some(c) = std.text.Char.check(ch) else { return false }
+priv fn label_scalar(ch: std.text.Char) -> bool {
     let boundaries = [
         48u32, 58, 95, 96, 768, 837, 838, 867, 1155, 1162, 1368, 1369,
         1419, 1421, 1425, 1456, 1480, 1482, 1624, 1625, 1632, 1642, 1759, 1761,
@@ -60,22 +59,16 @@ priv fn label_scalar(ch: u32) -> bool {
         130032, 130042, 177978, 177984, 178206, 178207, 183970, 183982, 205744, 210042, 249856, 261184,
         917760, 918000,
     ]
-    std.text.is_alphabetic(c) != in_ranges(ch, boundaries)
+    std.text.is_alphabetic(ch) != in_ranges(ch, boundaries)
 }
 
 priv fn in_ranges(ch: u32, boundaries: [u32]) -> bool {
-    let lo = 0u64
-    let hi = boundaries.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if boundaries[mid] <= ch { lo = mid + 1 } else { hi = mid }
-    }
-    lo % 2 == 1
+    boundaries.partition_point({ start => start <= ch }) % 2 == 1
 }
 
 test "word boundaries include digits and combining marks, excluding superscripts" {
-    assert label_scalar(0x301) && label_scalar(0x660) && label_scalar(0x200d)
-    assert !label_scalar(0xb2)
+    assert label_scalar(std.text.Char(0x301)) && label_scalar(std.text.Char(0x660)) && label_scalar(std.text.Char(0x200d))
+    assert !label_scalar(std.text.Char(0xb2))
 }
 
 // Context for Unicode SpecialCasing Final_Sigma. The first table is

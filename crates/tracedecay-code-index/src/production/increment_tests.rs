@@ -3,7 +3,7 @@ use super::*;
 use sha2::Digest as _;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use tracedecay_domain::{LanguageId, UtcMicros};
+use tracedecay_domain::LanguageId;
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 const RUST: &str = "rust";
@@ -56,12 +56,10 @@ pub(super) fn request(files: &[(&str, &str, &str)]) -> CodeIndexBuildRequestV1 {
         snapshot: CodeSnapshotV1 {
             repository: worker_id("repository.worker"),
             worktree: None,
-            reference: None,
             source_revision: None,
             content_identity: ContentDigest::of_bytes(&identity),
-            captured_at: UtcMicros(1_000_000),
+            captured_at: 1_000_000,
             files: rows,
-            omitted_sources: Vec::new(),
         },
         captured_files: files
             .iter()

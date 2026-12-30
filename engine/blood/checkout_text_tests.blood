@@ -1,0 +1,81 @@
+namespace engine
+
+priv fn decoded(bytes: [u8], text: str, data: bool) -> bool {
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(bytes)
+    let read = checkout_text(move input)
+    read.text == text && read.data == data
+}
+
+test "a byte order mark selects UTF-16 and pairs surrogates" {
+    assert decoded([0xffu8, 0xfe, 97, 0, 10, 0, 0xe9, 0], "a\né", false)
+    assert decoded([0xfeu8, 0xff, 0, 97, 0, 10, 0, 0xe9], "a\né", false)
+    // A pair, then each half alone, then a trailing odd byte.
+    assert decoded([0xffu8, 0xfe, 0x3d, 0xd8, 0, 0xde, 0x3d, 0xd8, 97, 0, 0, 0xde, 7], "😀\u{fffd}a\u{fffd}", false)
+    assert decoded([0xffu8, 0xfe], "", false) && decoded([0xfeu8, 0xff], "", false)
+    // A NUL character inside marked text stays, and so does a UTF-8 mark.
+    assert decoded([0xffu8, 0xfe, 0, 0, 97, 0], "\u{0}a", false)
+    assert decoded([0xefu8, 0xbb, 0xbf, 97], "\u{feff}a", false)
+}
+
+test "NUL bytes mark data and leave the words around them" {
+    assert decoded([97u8, 0, 98, 0], "ab", true)
+    assert decoded([0u8], "", true)
+    assert decoded([97u8, 0, 0xff, 98], "a\u{fffd}b", true)
+}
+
+test "an old encoding loses one character for each broken sequence" {
+    let none = Vec.new<u8>()
+    assert decoded(none, "", false) && decoded([97u8], "a", false)
+    assert decoded([97u8, 0xe9, 98], "a\u{fffd}b", false)
+    assert decoded([0xffu8, 97], "\u{fffd}a", false)
+    // A cut sequence is one character, and bytes that cannot start one are one each.
+    assert decoded([0xe2u8, 0x82, 97], "\u{fffd}a", false)
+    assert decoded([0xf0u8, 0x9f, 0x98, 0xc0, 0x80], "\u{fffd}\u{fffd}\u{fffd}", false)
+    assert decoded([0xedu8, 0xa0, 0x80], "\u{fffd}\u{fffd}\u{fffd}", false)
+}
+
+test "a checkout path keeps the separators and prefixes of its platform" {
+    assert checkout_path(.Posix, "/repo", "src/a b.ts") == "/repo/src/a b.ts"
+    assert checkout_path(.Posix, "/repo/", "a.ts") == "/repo/a.ts"
+    assert checkout_path(.Posix, "", "a.ts") == "a.ts"
+    assert checkout_path(.Posix, "/repo", "/etc/a") == "/etc/a"
+    assert checkout_path(.Posix, "/repo", "a\\b") == "/repo/a\\b"
+    assert checkout_path(.Windows, "C:\\repo", "src/a.ts") == "C:\\repo\\src\\a.ts"
+    assert checkout_path(.Windows, "C:/repo/", "a.ts") == "C:/repo/a.ts"
+    assert checkout_path(.Windows, "C:", "a.ts") == "C:a.ts"
+    assert checkout_path(.Windows, "\\\\?\\C:\\repo", "src/a.ts") == "\\\\?\\C:\\repo\\src\\a.ts"
+    assert checkout_path(.Windows, "C:\\repo", "/a.ts") == "C:\\a.ts"
+    assert checkout_path(.Windows, "C:\\repo", "D:/a.ts") == "D:\\a.ts"
+    assert windows_refuses("src/what?.ts") && windows_refuses("a\tb") && !windows_refuses("src/a b.ts")
+}
+
+priv fn holds(root: str, path: str, text: str) -> bool needs { std.sys.Fs } {
+    let .Some(bytes) = read_checkout_file(root, path) else { return false }
+    bytes.view_of() == std.bytes.of_str(text)
+}
+
+test "a listed file is read whole, a missing one is empty and anything else is withheld" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("checkout")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path()
+        let long = "line of text\n"
+        while long.len() < 300000 { long.push(long.clone()) }
+        std.sys.write_text(std.path.join(root, "a b.txt"), "plain")?
+        std.sys.write_text(std.path.join(root, "long"), long)?
+        std.sys.write_text(std.path.join(root, "empty"), "")?
+        std.sys.Fs.make_dir_all(std.path.join(root, "folder"))?
+        std.sys.Fs.symlink("a b.txt", std.path.join(root, "link"))?
+        std.sys.Fs.symlink("nowhere", std.path.join(root, "dangling"))?
+        assert holds(root, "a b.txt", "plain") && holds(root, "long", long) && holds(root, "empty", "")
+        assert holds(root, "gone", "") && holds(root, "gone/deeper", "")
+        for path in ["folder", "link", "dangling", "a b.txt/below", "a\u{0}b"] {
+            assert read_checkout_file(root, path).is_none()
+        }
+        let locked = std.path.OsPath.from_str(std.path.join(root, "locked"))
+        std.sys.Fs.close(std.sys.Fs.open_mode_os(locked, .CreateNew, 0)?)?
+        // Root may read any file.
+        assert read_checkout_file(root, "locked").is_none() == (std.os.current_euid() != .Some(0))
+    }
+}

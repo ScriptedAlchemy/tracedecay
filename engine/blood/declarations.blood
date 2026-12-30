@@ -100,23 +100,3 @@ priv fn seed_keys(seeds: [u32], check: () -> u32) -> Option<Vec<u64>> {
     }
     .Some(move keys)
 }
-
-// Reuse the declaration prefix as a stable list of admitted groups. Keep
-// module context last so it cannot consume the direct caller budget.
-priv fn render_groups(mut ids: [u32], visit: (u32, u32) -> u32) -> bool {
-    let kept = 0u64
-    for i in 0..ids.len() {
-        let id = ids[i]
-        match visit(1, id) {
-            1 => { ids[kept] = id; kept += 1 },
-            2 => continue,
-            _ => return false,
-        }
-    }
-    for phase in 2..4 {
-        for i in 0..kept {
-            if visit(phase.to_u32(), ids[i]) != 1 { return false }
-        }
-    }
-    true
-}

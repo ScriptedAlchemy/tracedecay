@@ -10,6 +10,9 @@ priv const RESIDENT_LOW_PERMILLE: u64 = 750
 // serving, retiring and releasing.
 priv const RESIDENT_FLOOR_BYTES: u64 = 8 * 1024 * 1024
 
+// The limit of a host that reports no figure at all.
+priv const RESIDENT_FALLBACK_BYTES: u64 = 6 * 1024 * 1024 * 1024
+
 // Zero marks a figure the host could not observe or that has no finite limit.
 @derive(Copy)
 priv struct ResidentHost {
@@ -17,7 +20,6 @@ priv struct ResidentHost {
     hard: u64
     reclaim: u64
     configured: u64
-    fallback: u64
 }
 
 @derive(Copy, Eq)
@@ -48,10 +50,8 @@ priv fn resident_share(bytes: u64, parts: u64, whole: u64) -> u64 {
 priv fn resident_cell(host: ResidentHost) -> ResidentPressure {
     let ceiling = if host.hard != 0 { host.hard } else { host.reclaim }
     let preferred = if host.configured != 0 { host.configured } else { host.physical - host.physical / 4 }
-    let limit = if preferred == 0 { ceiling }
-        else if ceiling == 0 { preferred }
-        else { std.num.min(preferred, ceiling) }
-    if limit == 0 { limit = host.fallback }
+    let limit = tighter_limit(preferred, ceiling)
+    if limit == 0 { limit = RESIDENT_FALLBACK_BYTES }
     let high = resident_share(limit, RESIDENT_HIGH_PERMILLE, 1000)
     let low = resident_share(limit, RESIDENT_LOW_PERMILLE, 1000)
     if host.reclaim != 0 && host.reclaim < limit {
@@ -63,7 +63,7 @@ priv fn resident_cell(host: ResidentHost) -> ResidentPressure {
 
 // Peers consume shared cgroup room without spending this process's own budget.
 priv fn resident_publish(mut pressure: ResidentPressure, reading: MemoryReading) {
-    let spent = std.u64.saturating_sub(pressure.limit, reading.room)
+    let spent = pressure.limit.saturating_sub(reading.room)
     pressure.observed = std.num.max(reading.charge, spent)
     if pressure.observed >= pressure.high {
         pressure.state = .OverBudget
@@ -78,5 +78,5 @@ priv fn resident_publish(mut pressure: ResidentPressure, reading: MemoryReading)
 priv fn resident_pressure_refuses(pressure: ResidentPressure, total: u64, additional: u64) -> bool {
     if pressure.state == .Unobserved || total <= RESIDENT_FLOOR_BYTES { return false }
     pressure.state == .OverBudget ||
-        additional > std.u64.saturating_sub(pressure.limit, pressure.observed)
+        additional > pressure.limit.saturating_sub(pressure.observed)
 }

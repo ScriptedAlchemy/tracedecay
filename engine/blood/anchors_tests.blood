@@ -50,12 +50,15 @@ test "a declaration ending just after a newline retains its exclusive end line" 
 }
 
 test "name limits count UTF-16 units at every encoded width" {
-    let accented = [0xc3u8, 0xa9, 0xc3, 0xa9, 0xc3, 0xa9]
-    assert utf16_fits(6, 3, { at => accented[at] }) && !utf16_fits(6, 2, { at => accented[at] })
-    let wide = [0xe8u8, 0xb3, 0x87, 0xe6, 0x96, 0x99]
-    assert utf16_fits(6, 2, { at => wide[at] }) && !utf16_fits(6, 1, { at => wide[at] })
-    let paired = [0xf0u8, 0x9f, 0x98, 0x80, 97]
-    assert utf16_fits(5, 3, { at => paired[at] }) && !utf16_fits(5, 2, { at => paired[at] })
+    provide { std.Unsafe } {
+        let accented = c"ééé"
+        let wide = c"資料"
+        let paired = c"😀a"
+        for (text, units) in [(accented, 3u64), (wide, 2), (paired, 3)] {
+            let name = ReportText { address: text.as_ptr(), length: text.len() }
+            assert name_fits(name, units) && !name_fits(name, units - 1)
+        }
+    }
 }
 
 // Every occurrence shares one hash, so only the comparison can tell them

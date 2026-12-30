@@ -3,21 +3,17 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use tracedecay_domain::RelationEdgeKindV1;
-
-use super::binding_facts::{
-    BindingFact, Charge, checkpoint_at, is_module_import_language, pack_import, push_fact,
-};
+use super::binding_facts::{Charge, checkpoint_at};
 use super::resolution_view::{ResolutionMemoryChangeV1, reserve_resolution_vec};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error, checkpoint};
-use crate::chunks::{IndexedFileV1, is_typescript_family};
+use crate::chunks::IndexedFileV1;
+use crate::stored::stored_handles;
 
 unsafe extern "C" {
     fn td_cross_bindings(
-        words: *const u8,
-        words_len: usize,
-        facts: *const BindingFact,
-        facts_len: usize,
+        files: *const u64,
+        files_len: usize,
+        imports: bool,
         context: usize,
         check: unsafe extern "C" fn(usize, u64) -> u32,
         emit: unsafe extern "C" fn(usize, usize, usize, usize, usize) -> u32,
@@ -27,7 +23,7 @@ unsafe extern "C" {
 
 struct Hit {
     key: (usize, usize),
-    target: Option<(usize, usize)>,
+    target: (usize, usize),
 }
 
 #[derive(Default)]
@@ -80,143 +76,12 @@ unsafe extern "C" fn emit(
     sink.guard(|s| {
         checkpoint_at(s.output.len(), s.control)?;
         reserve_resolution_vec(s.output, 1, s.charge)?;
-        let target = ((file, symbol) != (usize::MAX, usize::MAX)).then_some((file, symbol));
         s.output.push(Hit {
             key: (source, ordinal),
-            target,
+            target: (file, symbol),
         });
         Ok(())
     })
-}
-
-fn pack(
-    files: &[Arc<IndexedFileV1>],
-    imports: bool,
-    words: &mut Vec<u8>,
-    facts: &mut Vec<BindingFact>,
-    charge: &mut Charge<'_>,
-    control: &dyn CodeIndexExecutionControlV1,
-) -> Result<(), Error> {
-    let mut languages = Vec::new();
-    for (i, file) in files.iter().enumerate() {
-        checkpoint_at(i, control)?;
-        let language = file.language.as_str();
-        if is_module_import_language(language) || languages.contains(&language) {
-            continue;
-        }
-        let needed = if imports {
-            language == "rust" && !file.imports.is_empty()
-        } else {
-            let ts = is_typescript_family(language);
-            let mut found = false;
-            for (ordinal, row) in file.unresolved_references.iter().enumerate() {
-                checkpoint_at(ordinal, control)?;
-                if !row.ambiguous_local && (!ts || row.reference_name.contains("::")) {
-                    found = true;
-                    break;
-                }
-            }
-            found
-        };
-        if needed {
-            reserve_resolution_vec(&mut languages, 1, charge)?;
-            languages.push(language);
-        }
-    }
-    if languages.is_empty() {
-        return Ok(());
-    }
-    let mut push = |tag, fields: [&str; 4], numbers| {
-        push_fact(words, facts, tag, fields, numbers, charge, control)
-    };
-    for (index, file) in files.iter().enumerate() {
-        checkpoint_at(index, control)?;
-        let language = file.language.as_str();
-        let path = &file.logical_path;
-        let manifest = path.rsplit('/').next() == Some("Cargo.toml");
-        let rust = language == "rust";
-        if !(languages.contains(&language) || manifest && languages.contains(&"rust")) {
-            continue;
-        }
-        let package = if manifest {
-            file.symbols
-                .iter()
-                .find(|s| s.simple_name == "name" && s.qualified_name.ends_with("::package::name"))
-                .and_then(|s| s.signature.as_deref())
-        } else {
-            None
-        };
-        push(
-            0,
-            [path, language, package.unwrap_or(""), ""],
-            [index as u64, 0, 0],
-        )?;
-        for symbol in &file.symbols {
-            if manifest
-                && symbol.simple_name == "path"
-                && symbol.qualified_name.ends_with("::bin::path")
-                && let Some(pair) = symbol.signature.as_deref()
-            {
-                push(6, [pair, "", "", ""], [0; 3])?;
-            }
-            let tuple = rust
-                && symbol.kind == "struct"
-                && file
-                    .callable_arities
-                    .binary_search_by(|a| a.occurrence.cmp(&symbol.occurrence))
-                    .is_ok();
-            push(
-                1,
-                [
-                    if rust { symbol.occurrence.as_str() } else { "" },
-                    &symbol.simple_name,
-                    &symbol.qualified_name,
-                    &symbol.kind,
-                ],
-                [
-                    0,
-                    u64::from(symbol.visibility == "public"),
-                    u64::from(tuple),
-                ],
-            )?;
-        }
-        if rust {
-            for (i, edge) in file.edges.iter().enumerate() {
-                checkpoint_at(i, control)?;
-                if edge.kind == RelationEdgeKindV1::Contains {
-                    push(
-                        5,
-                        [
-                            edge.from_occurrence.as_str(),
-                            edge.to_occurrence.as_str(),
-                            "",
-                            "",
-                        ],
-                        [0; 3],
-                    )?;
-                }
-            }
-        }
-        for row in &file.imports {
-            pack_import(row, imports && rust, &mut push)?;
-        }
-        if !imports {
-            for (ordinal, row) in file.unresolved_references.iter().enumerate() {
-                checkpoint_at(ordinal, control)?;
-                if row.ambiguous_local
-                    || (is_typescript_family(language) && !row.reference_name.contains("::"))
-                {
-                    continue;
-                }
-                push(
-                    3,
-                    [&row.reference_name, "", "", ""],
-                    [row.kind as u64, ordinal as u64, 0],
-                )?;
-            }
-        }
-    }
-    Ok(())
 }
 
 impl CrossBindings {
@@ -228,58 +93,40 @@ impl CrossBindings {
     ) -> Result<Self, Error> {
         const { assert!(size_of::<usize>() == size_of::<u64>()) };
         let mut output = Self::default();
-        let mut temporary = 0;
-        let result = (|| {
-            let mut words = Vec::new();
-            let mut facts = Vec::new();
-            pack(
-                files,
+        let handles = stored_handles(files);
+        let mut sink = Sink {
+            output: &mut output.0,
+            charge,
+            control,
+            workspace: 0,
+            failure: None,
+        };
+        // SAFETY: the files outlive the call, with one exclusive sink that
+        // Blood only uses for synchronous callbacks.
+        let (status, trap) = unsafe {
+            let address = std::ptr::from_mut(&mut sink) as usize;
+            let status = td_cross_bindings(
+                handles.as_ptr(),
+                handles.len(),
                 imports,
-                &mut words,
-                &mut facts,
-                &mut |delta| delta.apply_with(&mut temporary, |_| charge(delta)),
-                control,
-            )?;
-            if facts.is_empty() {
-                return Ok(());
-            }
-            let mut sink = Sink {
-                output: &mut output.0,
-                charge,
-                control,
-                workspace: 0,
-                failure: None,
-            };
-            // SAFETY: the repr(C) tables are immutable for the call, with one
-            // exclusive sink that Blood only uses for synchronous callbacks.
-            let (status, trap) = unsafe {
-                let address = std::ptr::from_mut(&mut sink) as usize;
-                let status = td_cross_bindings(
-                    words.as_ptr(),
-                    words.len(),
-                    facts.as_ptr(),
-                    facts.len(),
-                    address,
-                    check,
-                    emit,
-                );
-                (status, blood_last_trap_code())
-            };
-            temporary = temporary
-                .checked_add(sink.workspace)
-                .ok_or_else(|| Error::Contract("cross-file workspace overflow".into()))?;
-            if let Some(error) = sink.failure {
-                return Err(error);
-            }
-            if status != 1 || trap != 0 {
-                return Err(Error::Contract(format!(
-                    "cross-file resolution failed (status {status}, trap {trap})"
-                )));
-            }
-            Ok(())
-        })();
-        let released = charge(ResolutionMemoryChangeV1::Release(temporary));
-        result?;
+                address,
+                check,
+                emit,
+            );
+            (status, blood_last_trap_code())
+        };
+        let Sink {
+            workspace, failure, ..
+        } = sink;
+        let released = charge(ResolutionMemoryChangeV1::Release(workspace));
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if status != 1 || trap != 0 {
+            return Err(Error::Contract(format!(
+                "cross-file resolution failed (status {status}, trap {trap})"
+            )));
+        }
         released?;
         let mut previous: Option<&Hit> = None;
         for (i, hit) in output.0.iter().enumerate() {
@@ -293,26 +140,16 @@ impl CrossBindings {
             } else {
                 file.unresolved_references.len()
             };
+            let (target, symbol) = hit.target;
+            let candidate = files.get(target).ok_or_else(invalid)?;
             if ordinal >= length
                 || previous.is_some_and(|p| {
-                    p.key > hit.key
-                        || p.key == hit.key
-                            && (imports
-                                || hit.target.is_none()
-                                || p.target.map(|t| t.0) != hit.target.map(|t| t.0))
+                    p.key > hit.key || p.key == hit.key && (imports || p.target.0 != target)
                 })
+                || candidate.language.as_str() != file.language.as_str()
+                || candidate.symbols.get(symbol).is_none()
+                || (!imports && target == source)
             {
-                return Err(invalid());
-            }
-            if let Some((target, symbol)) = hit.target {
-                let candidate = files.get(target).ok_or_else(invalid)?;
-                if candidate.language.as_str() != file.language.as_str()
-                    || candidate.symbols.get(symbol).is_none()
-                    || (!imports && target == source)
-                {
-                    return Err(invalid());
-                }
-            } else if imports {
                 return Err(invalid());
             }
             previous = Some(hit);
@@ -323,7 +160,7 @@ impl CrossBindings {
         &self,
         file: usize,
         ordinal: usize,
-    ) -> impl Iterator<Item = Option<(usize, usize)>> + '_ {
+    ) -> impl Iterator<Item = (usize, usize)> + '_ {
         let key = (file, ordinal);
         let start = self.0.partition_point(|row| row.key < key);
         self.0[start..]
