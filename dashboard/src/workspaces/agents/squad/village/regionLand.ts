@@ -162,11 +162,14 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
   }, [shared, scope, generations, activeId]);
 
   const asked = useRef(new Map<string, number>());
+  const settled = !shared || !listed || !!table.land.get(activeId)?.length;
   return {
     table,
     shared,
     /** The active project has its permanent place. Until then no door of it may be drawn. */
-    settled: !shared || !listed || !!table.land.get(activeId)?.length,
+    settled,
+    /** A reply may place only the gate. No street can be reached on that claim. */
+    unplaced: !settled && known.has(activeId),
     failed: shared && (JSON.parse(refused) as string[]).includes(activeId),
     /** Changes when a claim does, so placed streets can follow it. */
     stamp: useMemo(() => shared ? JSON.stringify([...table.land]) : '', [shared, table]),
