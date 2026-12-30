@@ -248,7 +248,10 @@ therefore calls one exported function through `contain`, which logs the trap
 and returns its code as that unit's failure. The other units still finish.
 A trapped call runs no cleanup. It loses the buffers of its own file but
 nothing that its caller owns. `//engine/blood:containment_test` links these
-lanes and the ledger with an export that traps.
+lanes and the ledger with an export that traps. On Linux,
+`//engine/blood:job_trap_test` runs whole jobs of the addon's engine and gives
+one wrong node end at each place in turn. After every trap the published
+generation still answers, and its files can be reused.
 
 [Resident memory](resident_memory.blood) sets the pressure thresholds.
 The process has one [ledger](memory_ledger.blood), whose handle the C host

@@ -221,3 +221,14 @@ cc_test(
         "//engine/node/resources",
     ],
 )
+
+# The same for whole jobs, with the engine that the addon links. Only GNU-style
+# linkers can put a fault between Blood and the parser.
+cc_test(
+    name = "job_trap_test",
+    srcs = ["containment/jobs.c"],
+    linkopts = ["-Wl,--wrap=ts_node_end_byte"],
+    linkstatic = True,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [":engine"],
+)
