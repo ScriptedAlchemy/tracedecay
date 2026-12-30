@@ -42,9 +42,9 @@ needs { SyntaxWalkTree } {
         if !param.starts_with("--from=") { continue }
         let name = param[7..param.len()]
         if stages.targets.lookup_str(name) is .Some(index) {
-            if item_send(s, IT_STAGE_USE, 0, 0,
+            if !item_send(s, IT_STAGE_USE, 0, 0,
                                [node, stages.declarations[index].site],
-                               stages.declarations[index].name, "", "", "", []) != 1 { return false }
+                               stages.declarations[index].name, "", "", "", []) { return false }
         } else if !item_emit(s, node, IT_EXTERNAL_USE, 0, name, item_text(source, node), "") { return false }
     }
     true

@@ -30,7 +30,6 @@ needs { SyntaxWalkTree } {
                    SyntaxWalkTree.first_child(s.cursor) { continue }
             },
         }
-        if current.id == node.id { return true }
-        if !item_advance(s.cursor, node) { return true }
+        if !recovery_step(s.cursor, false) { return true }
     }
 }

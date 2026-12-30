@@ -29,7 +29,7 @@ needs { SyntaxWalkTree } {
     let callee = nix_callee(site)
     if callee.id == 0 { return true }
     let name = cpp_text(source, callee)
-    if calls && !item_emit(s, site, IT_CALL, IT_RAW | IT_PARENT, name, "", "") { return false }
+    if calls && !item_emit(s, site, IT_CALL, IT_PARENT, name, "", "") { return false }
     if name != "import" { return true }
     let argument = cpp_field(site, "argument")
     if !recovery_kind(argument, "path_expression") { return true }

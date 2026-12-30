@@ -1,22 +1,13 @@
 namespace engine
 
 priv fn rs_first_line(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
-    let start = cpp_start(node)
-    let end = cpp_end(node)
-    let stop = std.bytes.find_byte(source, start, end, '\n')
-    if stop < end && stop > start && source[stop - 1] == '\r' { stop -= 1 }
-    std.text.from_utf8_slice(source[start..stop]) ?? "<invalid utf8>"
+    std.text.from_utf8_slice(source[cpp_start(node)..item_line_end(source, node)]) ?? "<invalid utf8>"
 }
 
 priv fn rs_header(source: [u8], node: TSNode, body: TSNode, function: bool) -> str needs { SyntaxWalkTree } {
-    let start = cpp_start(node)
-    if body.id != 0 { return item_trim_bytes(source[start..cpp_start(body)]) }
-    let end = cpp_end(node)
-    let brace = std.bytes.find_byte(source, start, end, '{')
-    if brace < end { return item_trim_bytes(source[start..brace]) }
-    if !function { return item_first_line(source, node) }
-    while end > start && source[end - 1] == ';' { end -= 1 }
-    item_trim_bytes(source[start..end])
+    if body.id != 0 { cpp_before(source, node, body) }
+    else if function { item_header(source[cpp_start(node)..cpp_end(node)]) }
+    else { item_expression_header(source, node, false) }
 }
 
 priv fn rs_function_arity(s: ItemSink, node: TSNode, parameters: TSNode, children: [TSNode]) -> bool
@@ -36,7 +27,7 @@ needs { SyntaxWalkTree } {
     let parameters = cpp_field(node, "parameters")
     let children = item_children(s, parameters)
     if !frame.method && !rs_function_arity(s, node, parameters, children) { return false }
-    if !rs_calls(s, source, node, ctx, frame, true) || !rs_annotations(s, source, node) { return false }
+    if !rs_calls(s, source, node, ctx, frame) || !rs_annotations(s, source, node) { return false }
     for child in children {
         if !rs_type_refs(s, source, cpp_field(child, "type"), IT_TYPE_OF) { return false }
     }
@@ -48,14 +39,9 @@ needs { SyntaxWalkTree } {
     if !recovery_kind(body, "ordered_field_declaration_list") || cpp_damaged(body) { return true }
     SyntaxWalkTree.reset(s.cursor, body)
     let count: u32 = 0
-    if SyntaxWalkTree.first_child(s.cursor) {
-        loop {
-            if SyntaxWalkTree.current_field_name(s.cursor) is .Some(field) {
-                let key = field.to_str() catch { std.Malformed { .. } => return false, }
-                if key == "type" { count += 1 }
-            }
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-        }
+    let _ = item_scan(s.cursor) { _ =>
+        if item_on_field(s.cursor, "type") { count += 1 }
+        true
     }
     item_arity(s, node, count, false)
 }
@@ -67,7 +53,8 @@ needs { SyntaxWalkTree } {
     for child in item_children(s, body) {
         if !recovery_kind(child, tag) { continue }
         let name = item_name(source, cpp_field(child, "name"))
-        let text = item_trim_bytes(source[cpp_start(child)..cpp_end(child)])
+        // A damaged member can run on over the commas behind it.
+        let text = item_text(source, child)
         let end = text.len()
         while end > 0 && text.byte(end - 1) == ',' { end -= 1 }
         if field {
@@ -97,7 +84,7 @@ needs { SyntaxWalkTree } {
             },
             _ => continue,
         }
-        if name.id != 0 && !rs_ref(s, bound, IT_EXTENDS, cpp_text(source, name), .None, 0) {
+        if name.id != 0 && !item_emit(s, bound, IT_EXTENDS, 0, cpp_text(source, name), "", "") {
             return false
         }
     }
@@ -146,7 +133,7 @@ needs { std.Unsafe, HostTree } {
     let trait_name = cpp_text(source, target)
     let signature = if target.id == 0 { "impl $name" } else { "impl $trait_name for $name" }
     if !rs_declare(s, node, IT_IMPL, IT_SIGNATURE | IT_PRIVATE, name, signature) { return false }
-    if target.id != 0 && !rs_ref(s, node, IT_IMPLEMENTS, trait_name, .None, 0) { return false }
+    if target.id != 0 && !item_emit(s, node, IT_IMPLEMENTS, 0, trait_name, "", "") { return false }
     if !rs_annotations(s, source, node) { return false }
     let owner = if target.id == 0 { name.clone() } else { "<$name as $trait_name>" }
     let child = RsFrame {
@@ -181,7 +168,7 @@ needs { std.Unsafe, HostTree } {
     let signature = if function || kind == IT_STRUCT { rs_header(source, node, body, function) }
         else if kind == IT_TRAIT { "trait $name" }
         else if kind == IT_MODULE { "mod $name" }
-        else if kind == IT_ALIAS { item_trim_bytes(source[cpp_start(node)..cpp_end(node)]) }
+        else if kind == IT_ALIAS { item_text(source, node) }
         else { rs_first_line(source, node) }
     let flags = IT_SIGNATURE | visibility
     if function {
@@ -193,7 +180,7 @@ needs { std.Unsafe, HostTree } {
     }
     if !rs_declare(s, node, kind, flags, name, signature) { return false }
     if function { return rs_function_refs(s, source, node, ctx, frame) }
-    if kind == IT_CONST || kind == IT_STATIC { return rs_calls(s, source, node, ctx, frame, false) }
+    if kind == IT_CONST || kind == IT_STATIC { return rs_plain_calls(s, source, node, frame.self_ty) }
     if kind == IT_ALIAS { return true }
     if kind == IT_STRUCT || kind == IT_ENUM {
         if kind == IT_STRUCT && !rs_tuple_arity(s, node, body) { return false }

@@ -86,13 +86,9 @@ priv fn go_push_tokens(s: ItemSink, source: [u8], node: TSNode, type_params: Vec
             "comment" | ";" => (),
             "type_identifier" => {
                 let name = cpp_text(source, site)
-                let predeclared = match name {
-                    "any" | "bool" | "byte" | "comparable" | "complex64" | "complex128" |
-                    "error" | "float32" | "float64" | "int" | "int8" | "int16" | "int32" |
-                    "int64" | "rune" | "string" | "uint" | "uint8" | "uint16" | "uint32" |
-                    "uint64" | "uintptr" => true,
-                    _ => false,
-                }
+                let predeclared = name is "any" | "bool" | "byte" | "comparable" | "complex64" | "complex128" |
+                    "error" | "float32" | "float64" | "int" | "int8" | "int16" | "int32" | "int64" | "rune" |
+                    "string" | "uint" | "uint8" | "uint16" | "uint32" | "uint64" | "uintptr"
                 if predeclared && !type_params.contains(name) { tokens.push(.Text(move name)) }
                 else { tokens.push(.Local(move name)) }
             },
@@ -118,11 +114,7 @@ priv fn go_push_tokens(s: ItemSink, source: [u8], node: TSNode, type_params: Vec
                     continue
                 }
                 let result = if function { cpp_field(site, "result").id } else { 0 }
-                let children = item_children(s, site)
-                let i = children.len()
-                while i > 0 {
-                    i -= 1
-                    let child = children[i]
+                for child in item_stacked(s, site) {
                     let wrap = child.id == result && !recovery_kind(child, "parameter_list")
                     if wrap { pending.push(.Close) }
                     pending.push(.Visit(child))

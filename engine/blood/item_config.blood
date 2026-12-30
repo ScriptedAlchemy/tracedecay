@@ -30,47 +30,28 @@ needs { SyntaxWalkTree } {
 
 priv fn item_json(s: ItemSink, source: [u8], node: TSNode, package: bool) -> bool
 needs { SyntaxWalkTree } {
-    if !recovery_kind(node, "object") || !SyntaxWalkTree.first_child(s.cursor) { return true }
-    loop {
-        let child = SyntaxWalkTree.current_node(s.cursor)
-        if recovery_kind(child, "pair") && !json_pair(s, source, child, package) { return false }
-        if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+    !recovery_kind(node, "object") || item_scan(s.cursor) { child =>
+        !recovery_kind(child, "pair") || json_pair(s, source, child, package)
     }
-    true
 }
 
-// Leave the cursor on the pair or table so the caller can stream its siblings.
-priv fn toml_key(cursor: u64) -> Option<TSNode> needs { SyntaxWalkTree } {
-    if !SyntaxWalkTree.first_child(cursor) { return .None }
-    let key: Option<TSNode> = loop {
-        let child = SyntaxWalkTree.current_node(cursor)
-        match complexity_child_kind(child) {
-            "bare_key" | "dotted_key" | "quoted_key" => break .Some(child),
-            _ => (),
-        }
-        if !SyntaxWalkTree.next_sibling(cursor) { break .None }
-    }
-    let _ = SyntaxWalkTree.parent(cursor)
-    key
+// Leaves the cursor alone, so that the pairs of a wide table can be streamed.
+priv fn toml_key(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    item_named_child(node, ["bare_key", "dotted_key", "quoted_key"])
 }
 
 priv fn toml_pair(s: ItemSink, source: [u8], pair: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let .Some(key) = toml_key(s.cursor) else { return true }
-    config_pair(s, source, pair, cpp_text(source, key), 0)
+    let key = toml_key(pair)
+    key.id == 0 || config_pair(s, source, pair, cpp_text(source, key), 0)
 }
 
 priv fn item_toml(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     if recovery_kind(node, "pair") { return toml_pair(s, source, node) }
     if !recovery_kind(node, "table") && !recovery_kind(node, "table_array_element") { return true }
-    let .Some(key) = toml_key(s.cursor) else { return true }
-    if !item_emit(s, node, IT_MODULE, IT_SCOPE, cpp_text(source, key), "", "") { return false }
-    if !SyntaxWalkTree.first_child(s.cursor) { return false }
-    loop {
-        let child = SyntaxWalkTree.current_node(s.cursor)
-        if recovery_kind(child, "pair") && !toml_pair(s, source, child) { return false }
-        if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-    }
-    item_close(s, node)
+    let key = toml_key(node)
+    key.id == 0 || (item_emit(s, node, IT_MODULE, IT_SCOPE, cpp_text(source, key), "", "") &&
+        item_scan(s.cursor) { child => !recovery_kind(child, "pair") || toml_pair(s, source, child) } &&
+        item_close(s, node))
 }

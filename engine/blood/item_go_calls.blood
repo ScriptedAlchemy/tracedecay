@@ -55,14 +55,12 @@ needs { SyntaxWalkTree } {
             kind == "method_declaration" || kind.ends_with("_case") || kind == "if_statement" ||
             kind == "for_statement" || kind == "select_statement" || kind.ends_with("_switch_statement")
         let end = if boundary { cpp_end(node) } else { scope.end }
-        if !SyntaxWalkTree.first_child(s.cursor) { continue }
         // Pushing siblings in source order visits declarations in descending end-byte order.
-        loop {
-            let child = SyntaxWalkTree.current_node(s.cursor)
+        let _ = item_scan(s.cursor) { child =>
             if SyntaxWalkTree.node_named(child) && cpp_count(child) != 0 {
                 pending.push(GoBindingScope { node: child, end, bare: binds_bare })
             }
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+            true
         }
     }
     if has_switch_alias { hidden.sort_by { a, b => b.start.cmp(a.start) } }
@@ -83,7 +81,7 @@ needs { SyntaxWalkTree } {
     if dot < name.len() {
         let at = cpp_start(site)
         while !hidden.is_empty() && hidden[hidden.len() - 1].start <= at {
-            let binding = hidden.pop() catch { std.NotFound { .. } => return false, }
+            let .Some(binding) = hidden.try_pop() else { return false }
             let previous = hidden_until.lookup_str(binding.name) ?? 0
             hidden_until.insert(binding.name.clone(), std.num.max(previous, binding.end))
         }

@@ -11,7 +11,7 @@ priv fn qbasic_name(source: [u8], ident: TSNode) -> str needs { SyntaxWalkTree }
 priv fn qbasic_call(s: ItemSink, source: [u8], site: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let ident = item_child(site, "identifier")
-    ident.id == 0 || item_emit(s, site, IT_CALL, IT_RAW | IT_PARENT, qbasic_name(source, ident), "", "")
+    ident.id == 0 || item_emit(s, site, IT_CALL, IT_PARENT, qbasic_name(source, ident), "", "")
 }
 
 priv fn qbasic_line(s: ItemSink, source: [u8], line: TSNode) -> bool needs { SyntaxWalkTree } {

@@ -30,11 +30,7 @@ needs { SyntaxWalkTree } {
             if !recovery_kind(child, "attribute") { continue }
             let ident = item_find_child(s, child, ["identifier"])
             let text = item_text(source, child)
-            let name = if ident.id != 0 { cpp_text(source, ident) } else {
-                let start = cpp_start(child)
-                let end = std.bytes.find_byte(source, start, cpp_end(child), '(')
-                item_trim_bytes(source[start..end])
-            }
+            let name = if ident.id != 0 { cpp_text(source, ident) } else { item_before(source, child, '(') }
             if !item_emit(s, child, IT_ANNOTATION, IT_SIGNATURE, name, "[[$text]]", "") { return false }
         }
     }
@@ -64,7 +60,6 @@ needs { SyntaxWalkTree } {
     let params = item_find_child(s, decl, ["parameter_list"])
     let start = if params.id == 0 { cpp_end(decl) } else { cpp_end(params) }
     let body = cpp_field(node, "body")
-    if body.id == 0 { body = item_find_child(s, node, ["compound_statement"]) }
     let end = if body.id == 0 { cpp_end(node) } else { cpp_start(body) }
     start <= end && (cpp_pure_tokens(s, source, decl, start, end) ||
                      cpp_pure_tokens(s, source, node, start, end))
@@ -83,7 +78,7 @@ needs { SyntaxWalkTree } {
         let kind = if member { IT_FIELD } else { IT_STATIC }
         let visibility = if member { access } else { c_declaration_flags(s, source, node) & IT_PRIVATE }
         return item_emit(s, node, kind, IT_SIGNATURE | visibility, cpp_text(source, ident),
-                         shader_signature(source, node, .Declaration), "")
+                         item_statement(source, node), "")
     }
     true
 }
@@ -118,7 +113,6 @@ needs { SyntaxWalkTree } {
     let signature = cpp_signature(s, source, node)
     if !item_emit(s, node, kind, flags, name, signature, "") { return false }
     if !special && !cpp_annotations(s, source, node) { return false }
-    if !definition { return true }
-    let body = item_find_child(s, node, ["compound_statement"])
-    body.id == 0 || item_call_sites(s, source, body, "call_expression", 0)
+    // Calls in a body that is one `try` block are not read.
+    !definition || item_call_sites(s, source, item_find_child(s, node, ["compound_statement"]), "call_expression")
 }

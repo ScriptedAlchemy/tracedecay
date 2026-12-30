@@ -114,12 +114,10 @@ priv const IT_MODULE_GLOB: u32 = 134217728
 priv const IT_PARENT_ID: u32 = 8388608
 priv const IT_END_LINE: u32 = 16777216
 priv const IT_VALUE: u32 = 2097152
-priv const IT_VARIADIC: u32 = 4194304
 
 priv const IT_PRIVATE: u32 = 1
 priv const IT_SCOPE: u32 = 2
 priv const IT_SIGNATURE: u32 = 4
-priv const IT_RAW: u32 = 16
 priv const IT_FILE: u32 = 32
 priv const IT_ZERO_COLUMNS: u32 = 64
 priv const IT_SELF_PARENT: u32 = 128
@@ -145,32 +143,37 @@ priv linear struct ItemSink {
     flake: bool
 }
 
-// Returns 1, or a TypeScript declaration's ordinal. Zero stops the walk.
-priv fn item_send(s: ItemSink, kind: u32, flags: u32, detail: u32, sites: [TSNode], name: [u8], signature: str,
-                  extra: str, suffix: str, tokens: [u32]) -> u32 needs { SyntaxWalkTree } {
-    s.graph.with_mutex<ItemGraph, u32> { mut g =>
-        if sites.len() == 0 {
-            if g.fault.is_empty() { g.fault = FAULT_SITE }
-            return 0
+// Hands one finding to the graph. The first fault is final and stops the walk.
+priv fn item_send(s: ItemSink, kind: u32, flags: u32, detail: u32, sites: [TSNode], name: str, signature: str,
+                  extra: str, suffix: str, tokens: [u32]) -> bool needs { SyntaxWalkTree } {
+    s.graph.with_mutex<ItemGraph, bool> { mut g =>
+        if g.fault.is_empty() {
+            let span = if sites.len() > 1 { sites[1] } else { sites[0] }
+            let event = ItemEvent { kind, flags, detail, count: sites.len(), site: sites[0], span }
+            g.fault = item_event(mut g, event, s.source, name, signature, extra, suffix, tokens)
         }
-        let span = if sites.len() > 1 { sites[1] } else { sites[0] }
-        let event = ItemEvent { kind, flags, detail, count: sites.len(), site: sites[0], span }
-        item_accept(mut g, event, s.source, name, signature, extra, suffix, tokens)
+        g.fault.is_empty()
     }
 }
 
-// Offers each root child to its visitor. Visitors reset the scratch cursor
-// freely, while the document cursor stays on the current child, including
-// across nested declarations.
+// Offers each child of the cursor's node in one pass, then returns the cursor
+// to that node. A visit must leave the cursor on its child.
+@inline
+priv fn item_scan(cursor: u64, visit: TSNode -> bool) -> bool needs { SyntaxWalkTree } {
+    if !SyntaxWalkTree.first_child(cursor) { return true }
+    loop {
+        if !visit(SyntaxWalkTree.current_node(cursor)) { return false }
+        if !SyntaxWalkTree.next_sibling(cursor) { return SyntaxWalkTree.parent(cursor) }
+    }
+}
+
+// Offers each root child to its visitor, with the scratch cursor on it.
+// Visitors move the scratch cursor freely, and the document cursor never.
 priv fn item_roots(s: ItemSink, document: u64, visit: (TSNode) -> bool) -> bool
 needs { SyntaxWalkTree } {
-    if !SyntaxWalkTree.first_child(document) { return true }
-    loop {
-        let node = SyntaxWalkTree.current_node(document)
-        // Each visitor starts at its declaration, regardless of where the last walk stopped.
+    item_scan(document) { node =>
         SyntaxWalkTree.reset(s.cursor, node)
-        if !visit(node) { return false }
-        if !SyntaxWalkTree.next_sibling(document) { return true }
+        visit(node)
     }
 }
 
@@ -215,11 +218,9 @@ needs { SyntaxWalkTree } {
     }
 }
 
-priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], path: str,
-                      mut visits: u64) -> bool
+priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], path: str) -> bool
 needs { std.Unsafe, HostTree } {
-    let slash = std.bytes.rfind_byte(path, '/')
-    let file: view str = if slash is .Some(at) { path[at + 1..path.len()] } else { path }
+    let file: view str = path[item_file_start(path)..path.len()]
     match s.dialect {
         29 => {
             let modules: u64 = 0
@@ -268,7 +269,7 @@ needs { std.Unsafe, HostTree } {
         },
         45 => {
             if path.ends_with(".mod") { return file != "go.mod" || go_manifest(s, source, root) }
-            let packages = go_packages(s, source, document, root)
+            let packages = go_packages(s, source, document)
             let structs = Map.new<str, TSNode>()
             item_roots(s, document, { node => item_go(s, source, node, packages, mut structs) })
         },
@@ -276,8 +277,8 @@ needs { std.Unsafe, HostTree } {
             let rust = RsContext { roots: Map.new<str, TSNode>(), crate_root: file == "lib.rs" || file == "main.rs",
                                    files: Map.new<u64, Set<str>>(), bodies: Map.new<u64, RsBody>() }
             let frame = RsFrame { path: "", self_ty: "", method: false, trait_visibility: .None }
-            rs_roots(s, source, root, mut rust, true) &&
-                item_roots(s, document, { node => rs_visit(s, source, node, mut rust, frame) })
+            rs_roots(s, source, root, mut rust, true)
+            item_roots(s, document, { node => rs_visit(s, source, node, mut rust, frame) })
         },
         47 | 48 => {
             let ts = ts_state(root, file.to_owned(), s.dialect == 47)
@@ -285,7 +286,7 @@ needs { std.Unsafe, HostTree } {
                 ts_visit(s, source, node, mut ts) &&
                     (!ts_unowned(s, source, node) || ts_module_calls(s, source, node, mut ts))
             })
-            visits = ts.receivers.visits
+            s.graph.with_mutex<ItemGraph, ()> { mut g => g.facts.visits = ts.receivers.visits }
             visited && ts_finish(s, source, ts)
         },
         _ => item_roots(s, document, { node => visit_item(s, source, node) }),
@@ -317,9 +318,8 @@ needs { std.Unsafe, HostTree } {
         source: text, graph: Shared.new_mutex<ItemGraph>(move g), cursor: scratch.cursor, dialect,
         flake: dialect == 19 && path.ends_with("flake.nix"),
     }
-    let visits: u64 = 0
     let complete = timed(telemetry, "code_extraction.query", { =>
-        item_document(s, document.cursor, TreeSitter.root(tree.address), text, path, mut visits)
+        item_document(s, document.cursor, TreeSitter.root(tree.address), text, path)
     })
     let ItemSink { graph, .. } = move s
     let facts = graph.with_mutex<ItemGraph, FileFacts> { mut done =>
@@ -327,7 +327,6 @@ needs { std.Unsafe, HostTree } {
         finish_items(mut done, complete)
     }
     Shared.release_mutex<ItemGraph>(move graph)
-    facts.visits = visits
     facts
 }
 
@@ -355,7 +354,7 @@ needs { std.Unsafe, HostTree } {
 priv fn item_end_line(s: ItemSink, node: TSNode, kind: u32, flags: u32, name: str,
                       signature: str, doc: str, line: u32) -> bool needs { SyntaxWalkTree } {
     item_send(s, kind, flags | IT_END_LINE, line, [node],
-                    name, signature, doc, "", []) == 1
+                    name, signature, doc, "", [])
 }
 
 priv fn item_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
@@ -368,12 +367,7 @@ priv fn item_children(s: ItemSink, node: TSNode) -> Vec<TSNode> needs { SyntaxWa
     let children = Vec.with_capacity<TSNode>(cpp_count(node).to_u64())
     if node.id == 0 { return children }
     SyntaxWalkTree.reset(s.cursor, node)
-    if SyntaxWalkTree.first_child(s.cursor) {
-        loop {
-            children.push(SyntaxWalkTree.current_node(s.cursor))
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-        }
-    }
+    let _ = item_scan(s.cursor) { child => children.push(child); true }
     children
 }
 
@@ -392,15 +386,6 @@ needs { SyntaxWalkTree } {
     TSNode { id: 0, ..node }
 }
 
-// Moves to the next node after the current subtree, within `root`. False once
-// none is left.
-priv fn item_advance(cursor: u64, root: TSNode) -> bool needs { SyntaxWalkTree } {
-    while !SyntaxWalkTree.next_sibling(cursor) {
-        if !SyntaxWalkTree.parent(cursor) || SyntaxWalkTree.current_node(cursor).id == root.id { return false }
-    }
-    true
-}
-
 priv fn item_child(node: TSNode, kind: str) -> TSNode needs { SyntaxWalkTree } {
     let index: u32 = 0
     loop {
@@ -414,43 +399,29 @@ priv fn item_descendant(cursor: u64, node: TSNode, kind: str) -> TSNode
 needs { SyntaxWalkTree } {
     if node.id == 0 { return node }
     SyntaxWalkTree.reset(cursor, node)
-    let found = SyntaxWalkTree.first_child(cursor)
-    while found {
+    while recovery_step(cursor, true) {
         let child = SyntaxWalkTree.current_node(cursor)
         if recovery_kind(child, kind) { return child }
-        found = SyntaxWalkTree.first_child(cursor) || item_advance(cursor, node)
     }
     TSNode { id: 0, ..node }
 }
 
-priv fn item_annotation_prefix(dialect: u32, node: TSNode) -> bool needs { SyntaxWalkTree } {
-    if SyntaxWalkTree.node_extra(node) { return true }
-    match dialect {
-        47 | 48 => recovery_kind(node, "decorator"),
-        26 => recovery_kind(node, "attribute_list") || recovery_kind(node, "preproc_if_in_attribute_list"),
-        27 => recovery_kind(node, "marker_annotation") || recovery_kind(node, "annotation"),
-        _ => recovery_kind(node, "annotation"),
+priv fn item_annotation_prefix(node: TSNode) -> bool needs { SyntaxWalkTree } {
+    match complexity_child_kind(node) {
+        "decorator" | "attribute_list" | "preproc_if_in_attribute_list" | "marker_annotation" | "annotation" => true,
+        _ => SyntaxWalkTree.node_extra(node),
     }
 }
 
 priv fn item_after_annotations(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
-    SyntaxWalkTree.reset(s.cursor, node)
-    if !SyntaxWalkTree.first_child(s.cursor) { return node }
-    loop {
-        let child = SyntaxWalkTree.current_node(s.cursor)
-        if !item_annotation_prefix(s.dialect, child) {
-            if !recovery_kind(child, "modifiers") { return child }
-            if SyntaxWalkTree.first_child(s.cursor) {
-                loop {
-                    let modifier = SyntaxWalkTree.current_node(s.cursor)
-                    if !item_annotation_prefix(s.dialect, modifier) { return modifier }
-                    if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-                }
-                if !SyntaxWalkTree.parent(s.cursor) { return node }
-            }
+    for child in item_children(s, node) {
+        if item_annotation_prefix(child) { continue }
+        if !recovery_kind(child, "modifiers") { return child }
+        for modifier in item_children(s, child) {
+            if !item_annotation_prefix(modifier) { return modifier }
         }
-        if !SyntaxWalkTree.next_sibling(s.cursor) { return node }
     }
+    node
 }
 
 priv fn item_qualified(s: ItemSink, node: TSNode, kind: u32, flags: u32,
@@ -459,41 +430,36 @@ needs { SyntaxWalkTree } {
     if node.id == 0 || node.tree == 0 { return false }
     if flags & IT_ANNOTATED != 0 {
         return item_send(s, kind, flags, 0, [node, item_after_annotations(s, node)],
-                               name, signature, doc, suffix, []) == 1
+                               name, signature, doc, suffix, [])
     }
-    item_send(s, kind, flags, 0, [node], name, signature, doc, suffix, []) == 1
+    item_send(s, kind, flags, 0, [node], name, signature, doc, suffix, [])
 }
 
 priv fn item_arity(s: ItemSink, node: TSNode, count: u32, variadic: bool) -> bool needs { SyntaxWalkTree } {
-    let flags = if variadic { IT_VARIADIC } else { 0u32 }
-    item_send(s, IT_ARITY, flags, count, [node], "", "", "", "", []) == 1
+    item_send(s, IT_ARITY, item_flag(variadic), count, [node], "", "", "", "", [])
 }
 
 priv fn item_counted_call(s: ItemSink, site: TSNode, name: str, count: u32) -> bool needs { SyntaxWalkTree } {
-    item_send(s, IT_COUNTED_CALL, IT_RAW, count, [site], name, "", "", "", []) == 1
+    item_send(s, IT_COUNTED_CALL, 0, count, [site], name, "", "", "", [])
 }
 
 priv fn item_loose_attribute(s: ItemSink, child: TSNode, name: str, signature: str,
                              target: TSNode, target_kind: u32, target_name: str) -> bool
 needs { SyntaxWalkTree } {
-    if target.id == 0 {
-        return item_send(s, IT_LOOSE_ATTRIBUTE, 0, 0, [child],
-                               name, signature, "", "", []) == 1
-    }
-    item_send(s, IT_LOOSE_ATTRIBUTE, 0, target_kind, [child, target],
-                    name, signature, "", target_name, []) == 1
+    let sites: Vec<TSNode> = if target.id == 0 { [child] } else { [child, target] }
+    item_send(s, IT_LOOSE_ATTRIBUTE, 0, target_kind, sites, name, signature, "", target_name, [])
 }
 
 priv fn item_reference_line(s: ItemSink, node: TSNode, kind: u32, name: str, offset: u32) -> bool
 needs { SyntaxWalkTree } {
     if node.id == 0 { return false }
-    item_send(s, kind, IT_ZERO_COLUMNS, offset, [node], name, "", "", "", []) == 1
+    item_send(s, kind, IT_ZERO_COLUMNS, offset, [node], name, "", "", "", [])
 }
 
 priv fn item_spanned(s: ItemSink, node: TSNode, span: TSNode, kind: u32, flags: u32,
                      name: str, signature: str, doc: str) -> bool needs { SyntaxWalkTree } {
     if node.id == 0 || span.id == 0 { return false }
-    item_send(s, kind, flags, 0, [node, span], name, signature, doc, "", []) == 1
+    item_send(s, kind, flags, 0, [node, span], name, signature, doc, "", [])
 }
 
 priv fn item_emit(s: ItemSink, node: TSNode, kind: u32, flags: u32,
@@ -511,20 +477,19 @@ priv fn item_close(s: ItemSink, node: TSNode) -> bool needs { SyntaxWalkTree } {
 }
 
 priv fn item_call(s: ItemSink, site: TSNode, name: str) -> bool needs { SyntaxWalkTree } {
-    item_emit(s, site, IT_CALL, IT_RAW, name, "", "")
+    item_emit(s, site, IT_CALL, 0, name, "", "")
 }
 
 priv fn item_walk(s: ItemSink, root: TSNode, boundaries: [str], visit: (TSNode, str) -> bool) -> bool
 needs { SyntaxWalkTree } {
     if root.id == 0 { return true }
     SyntaxWalkTree.reset(s.cursor, root)
-    let found = SyntaxWalkTree.first_child(s.cursor)
-    while found {
+    let nested = false
+    while recovery_step(s.cursor, !nested) {
         let node = SyntaxWalkTree.current_node(s.cursor)
         let kind = complexity_child_kind(node)
-        let nested = std.slice.any(boundaries, { boundary => boundary == kind })
+        nested = boundaries.any({ boundary => boundary == kind })
         if !nested && !visit(node, kind) { return false }
-        found = (!nested && SyntaxWalkTree.first_child(s.cursor)) || item_advance(s.cursor, root)
     }
     true
 }
@@ -548,18 +513,8 @@ needs { SyntaxWalkTree } {
     }
 }
 
-// A binding may repeat a field. Restore the cursor before the owner walk continues.
+// A binding may repeat a field. The cursor stays on its node for the owner's walk.
 priv fn item_record_field(cursor: u64, source: [u8], field: str, mut names: Set<str>) -> bool
 needs { SyntaxWalkTree } {
-    if !SyntaxWalkTree.first_child(cursor) { return true }
-    loop {
-        if SyntaxWalkTree.current_field_name(cursor) is .Some(key) {
-            let name = key.to_str() catch { std.Malformed { .. } => return false, }
-            if name == field && !item_binding_pattern(cursor, source, mut names) {
-                return false
-            }
-        }
-        if !SyntaxWalkTree.next_sibling(cursor) { break }
-    }
-    SyntaxWalkTree.parent(cursor)
+    item_scan(cursor) { _ => !item_on_field(cursor, field) || item_binding_pattern(cursor, source, mut names) }
 }

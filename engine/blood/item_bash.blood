@@ -11,7 +11,7 @@ priv fn item_bash(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     let function = kind == "function_definition"
-    let call_flags = if function { IT_RAW } else { IT_PARENT | IT_RAW }
+    let call_flags = if function { 0u32 } else { IT_PARENT }
     if function {
         if !item_emit_line(s, source, node, IT_FUNCTION, IT_FILE | IT_PARENT_ID,
                            item_name(source, cpp_field(node, "name"))) { return false }

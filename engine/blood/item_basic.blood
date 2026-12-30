@@ -61,7 +61,7 @@ needs { SyntaxWalkTree } {
                 if label.id == 0 { true } else {
                     let bytes = source[cpp_start(label)..cpp_end(label)]
                     let target = std.text.from_utf8_slice(bytes) ?? "<invalid utf8>"
-                    item_emit(s, site, IT_CALL, IT_RAW | IT_PARENT, target, "", "")
+                    item_emit(s, site, IT_CALL, IT_PARENT, target, "", "")
                 }
             },
             _ => true,

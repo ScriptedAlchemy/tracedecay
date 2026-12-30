@@ -1,9 +1,13 @@
 namespace engine
 
-// Host paths are canonical, with `/` between segments. A leading dot starts a
-// hidden name instead of an extension.
+// Where the last segment of a path starts. Host paths have `/` between segments.
+priv fn item_file_start(path: [u8]) -> u64 {
+    if std.bytes.rfind_byte(path, '/') is .Some(slash) { slash + 1 } else { 0 }
+}
+
+// A leading dot starts a hidden name instead of an extension.
 priv fn item_script_name(path: str) -> str {
-    let from: u64 = if std.bytes.rfind_byte(path, '/') is .Some(slash) { slash + 1 } else { 0 }
+    let from = item_file_start(path)
     let end = if std.bytes.rfind_byte(path, '.') is .Some(dot) && dot > from { dot } else { path.len() }
     if from == path.len() { path.clone() } else { path[from..end].clone() }
 }
@@ -13,7 +17,6 @@ needs { SyntaxWalkTree } {
     let flags = e.flags
     if flags & IT_SIGNATURE == 0 && !signature.is_empty() { return FAULT_DECLARATION_FLAGS }
     let script = e.kind == IT_SCRIPT
-    let depth = g.scopes.len()
     let name = if script { item_script_name(g.path) }
         else if flags & IT_OWNER_NAME != 0 {
             item_scope_name(g) catch { std.Malformed { .. } => return FAULT_TEXT, }
@@ -35,19 +38,19 @@ needs { SyntaxWalkTree } {
 
     let auxiliary = flags & IT_AUX != 0
     if auxiliary && g.latest == 0 { return FAULT_PARAMETER_OWNER }
-    let outer = flags & IT_OUTER_SCOPE != 0
-    let own = flags & IT_SELF_PARENT != 0
+    let depth = g.scopes.len()
     let parent = if auxiliary { g.latest }
-        else if outer { if depth < 2 { ITEM_ABSENT } else { g.scopes[depth - 2].owner } }
-        else { item_parent(g) }
+        else if flags & IT_OUTER_SCOPE == 0 { item_parent(g) }
+        else if depth < 2 { ITEM_ABSENT }
+        else { g.scopes[depth - 2].owner }
     let ordinal = item_add(mut g, node, name, qualified, signature)
-    if own { parent = ordinal }
+    if flags & IT_SELF_PARENT != 0 { parent = ordinal }
     if parent != ITEM_ABSENT {
         item_edge(mut g, IT_CONTAINS, parent, if script { 0 } else { node.line }, item_known(ordinal), "")
     }
     if auxiliary { return "" }
     g.latest = ordinal
-    if flags & IT_SCOPE != 0 && !outer && !own { item_enter(mut g, ordinal, name) }
+    if flags & IT_SCOPE != 0 { item_enter(mut g, ordinal, name) }
     ""
 }
 

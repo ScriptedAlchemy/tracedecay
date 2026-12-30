@@ -10,16 +10,13 @@ priv fn go_version(segment: str) -> bool {
 
 priv fn go_default_package_name(path: str) -> str {
     let end = path.len()
-    let start = end
-    while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+    let start = item_file_start(path)
     if start > 0 && go_version(path[start..end]) {
         end = start - 1
-        start = end
-        while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+        start = item_file_start(path[0..end])
     }
-    let suffix = end
-    while suffix > start && path.byte(suffix - 1) != '.' { suffix -= 1 }
-    if suffix > start && go_version(path[suffix..end]) { end = suffix - 1 }
+    let name = path[start..end]
+    if std.bytes.rfind_byte(name, '.') is .Some(dot) && go_version(name[dot + 1..name.len()]) { end = start + dot }
     path[start..end].clone()
 }
 
@@ -44,7 +41,7 @@ priv fn go_import_path(source: [u8], spec: TSNode) -> str needs { SyntaxWalkTree
     cpp_text(source, cpp_field(spec, "path")).trim_matches("\"`")
 }
 
-priv fn go_packages(s: ItemSink, source: [u8], document: u64, root: TSNode) -> Set<str>
+priv fn go_packages(s: ItemSink, source: [u8], document: u64) -> Set<str>
 needs { SyntaxWalkTree } {
     let packages = Set.new<str>()
     let _ = item_roots(s, document, { declaration =>
@@ -57,7 +54,6 @@ needs { SyntaxWalkTree } {
         }
         true
     })
-    SyntaxWalkTree.reset(document, root)
     packages
 }
 
@@ -95,10 +91,9 @@ needs { SyntaxWalkTree } {
         if token_starts(source, directive, stop, keyword) && token_space_width(source, after, stop) > 0 {
             let path = std.text.trim_matches(item_trim_bytes(source[after..stop]), "\"")
             if !path.is_empty() {
-                if line > std.u32.MAX.to_u64() || end - start > std.u32.MAX.to_u64() { return false }
                 let signature = item_trim_bytes(source[start..end])
                 return item_send(s, IT_GO_MANIFEST, line.to_u32(), (end - start).to_u32(),
-                                       [root], path, signature, "", "", []) == 1
+                                       [root], path, signature, "", "", [])
             }
         }
         line += 1

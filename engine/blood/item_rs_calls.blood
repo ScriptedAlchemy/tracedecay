@@ -30,13 +30,10 @@ priv struct RsUseScope {
 }
 
 priv fn rs_glob_exempt(head: str) -> bool {
-    match head {
-        "crate" | "self" | "super" | "Self" | "std" | "core" | "alloc" | "Some" | "None" |
+    head is "crate" | "self" | "super" | "Self" | "std" | "core" | "alloc" | "Some" | "None" |
         "Ok" | "Err" | "Box" | "Vec" | "String" | "Option" | "Result" | "Default" | "drop" |
         "bool" | "char" | "str" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" |
-        "i16" | "i32" | "i64" | "i128" | "isize" | "f32" | "f64" => true,
-        _ => false,
-    }
+        "i16" | "i32" | "i64" | "i128" | "isize" | "f32" | "f64"
 }
 
 priv fn rs_external_path(ctx: RsContext, tree: u64, path: str, depth: u64) -> Option<str> {
@@ -77,11 +74,7 @@ needs { SyntaxWalkTree } {
             if binding.glob {
                 let .Some(module) = rs_external_path(ctx, container.tree, binding.module, depth) else { continue }
                 let end = std.bytes.find(module, 0, module.len(), "::")
-                let project = match module[0..end] {
-                    "crate" | "self" | "super" => true,
-                    _ => false,
-                }
-                if project { globs.push(move module) }
+                if module[0..end] is "crate" | "self" | "super" { globs.push(move module) }
             } else {
                 let full = "${binding.module}::${binding.imported}"
                 let path = rs_external_path(ctx, container.tree, full, depth)
@@ -95,6 +88,14 @@ needs { SyntaxWalkTree } {
     }
 }
 
+// `glob` flags a call that only a glob import in its block or module could bind.
+priv fn rs_ref(s: ItemSink, reference: RsCallRef, name: str, glob: u32) -> bool needs { SyntaxWalkTree } {
+    if reference.count is .Some(n) {
+        return item_send(s, IT_COUNTED_CALL, glob, n, [reference.site], name, "", "", "", [])
+    }
+    item_emit(s, reference.site, reference.kind, glob, name, "", "")
+}
+
 priv fn rs_scoped_ref(s: ItemSink, ctx: RsContext, scan: RsCallScan, scopes: Vec<RsUseScope>,
                       depth: u64, reference: RsCallRef) -> bool needs { SyntaxWalkTree } {
     let at = cpp_start(reference.site)
@@ -106,16 +107,15 @@ priv fn rs_scoped_ref(s: ItemSink, ctx: RsContext, scan: RsCallScan, scopes: Vec
         }
     }
     if name.contains(".") || (scopes.is_empty() && !name.contains("::")) {
-        return rs_ref(s, reference.site, reference.kind, name, reference.count, 0)
+        return rs_ref(s, reference, name, 0)
     }
     let end = std.bytes.find(name, 0, name.len(), "::")
-    let head = name[0..end].clone()
-    let relative = call && end < name.len() &&
-        (head == "self" || head == "super" || head == "crate") &&
+    let head: view str = name[0..end]
+    let relative = call && end < name.len() && head is "self" | "super" | "crate" &&
         rs_external_path(ctx, reference.site.tree, name, depth).is_none()
     let candidate = call && !scan.macros.contains(at) && !rs_glob_exempt(head) &&
         !ctx.roots.contains_str(head)
-    let qualified: str = name.clone()
+    let qualified = name.clone()
     let glob: u32 = 0
     let i = scopes.len()
     while i > 0 {
@@ -135,7 +135,7 @@ priv fn rs_scoped_ref(s: ItemSink, ctx: RsContext, scan: RsCallScan, scopes: Vec
         let segments = qualified.split("::")
         if segments.len() > 1 { qualified = segments[segments.len() - 1].clone() }
     }
-    rs_ref(s, reference.site, reference.kind, qualified, reference.count, glob)
+    rs_ref(s, reference, qualified, glob)
 }
 
 priv fn rs_shadow(s: ItemSink, source: [u8], root: TSNode, node: TSNode, parent: TSNode,
@@ -291,7 +291,7 @@ priv fn rs_scan_calls(s: ItemSink, source: [u8], root: TSNode, self_ty: str, rec
     }
     let pending = Vec.new<RsCallStep>()
     pending.push(.Visit(root, root, false))
-    while (try pending.pop()).ok() is .Some(step) {
+    while pending.try_pop() is .Some(step) {
         match move step {
             .Token(call) => scan.refs.push(move call),
             .Visit(node, parent, nested) => {
@@ -345,24 +345,21 @@ priv fn rs_scan_calls(s: ItemSink, source: [u8], root: TSNode, self_ty: str, rec
     .Some(move scan)
 }
 
-priv fn rs_unscoped_refs(s: ItemSink, scan: RsCallScan) -> bool needs { SyntaxWalkTree } {
+// The calls of a constant or a macro body, which sees no imports or shadows.
+priv fn rs_plain_calls(s: ItemSink, source: [u8], root: TSNode, self_ty: str) -> bool
+needs { SyntaxWalkTree } {
+    let .Some(scan) = rs_scan_calls(s, source, root, self_ty, Map.new(), false) else { return false }
     for reference in scan.refs {
-        if !rs_ref(s, reference.site, reference.kind, reference.name, reference.count, 0) { return false }
+        if !rs_ref(s, reference, reference.name, 0) { return false }
     }
     true
 }
 
-priv fn rs_token_calls(s: ItemSink, source: [u8], body: TSNode) -> bool
+priv fn rs_calls(s: ItemSink, source: [u8], node: TSNode, ctx: RsContext, frame: RsFrame) -> bool
 needs { SyntaxWalkTree } {
-    let .Some(scan) = rs_scan_calls(s, source, body, "", Map.new(), false) else { return false }
-    rs_unscoped_refs(s, scan)
-}
-
-priv fn rs_calls(s: ItemSink, source: [u8], node: TSNode, ctx: RsContext, frame: RsFrame,
-                 function: bool) -> bool needs { SyntaxWalkTree } {
-    let receivers = if function { rs_receivers(s, source, node, frame.self_ty) } else { Map.new<str, Option<str>>() }
-    let .Some(scan) = rs_scan_calls(s, source, node, frame.self_ty, receivers, function) else { return false }
-    if !function || scan.refs.is_empty() { return rs_unscoped_refs(s, scan) }
+    let receivers = rs_receivers(s, source, node, frame.self_ty)
+    let .Some(scan) = rs_scan_calls(s, source, node, frame.self_ty, receivers, true) else { return false }
+    if scan.refs.is_empty() { return true }
     let ancestor = cpp_parent(node)
     let depth: u64 = 0
     let scopes = Vec.new<RsUseScope>()

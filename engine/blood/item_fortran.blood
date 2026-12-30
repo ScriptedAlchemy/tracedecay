@@ -78,8 +78,8 @@ needs { SyntaxWalkTree } {
     let scope = if procedure || kind == IT_INTERFACE { 0u32 } else { IT_SCOPE }
     if !item_emit_line(s, source, node, kind, scope, item_name(source, ident)) { return false }
     if kind == IT_INTERFACE { return true }
-    if procedure { return fortran_calls(s, source, node, IT_RAW) }
+    if procedure { return fortran_calls(s, source, node, 0) }
     if kind == IT_STRUCT { return fortran_members(s, source, node, statement) }
     fortran_children(s, source, node) &&
-        (tag != "program" || fortran_calls(s, source, node, IT_RAW | IT_PARENT)) && item_close(s, node)
+        (tag != "program" || fortran_calls(s, source, node, IT_PARENT)) && item_close(s, node)
 }

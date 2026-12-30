@@ -78,7 +78,7 @@ needs { SyntaxWalkTree } {
         parent = cpp_parent(parent)
     }
     let bounds = Map.new<str, RsBound>()
-    while (try owners.pop()).ok() is .Some(owner) {
+    while owners.try_pop() is .Some(owner) {
         for param in item_children(s, cpp_field(owner, "type_parameters")) {
             if !recovery_kind(param, "type_parameter") { continue }
             let name = cpp_field(param, "name")
@@ -144,7 +144,7 @@ priv fn rs_record_pattern(s: ItemSink, source: [u8], pattern: TSNode, move path:
     }
     let pending = Vec.new<TSNode>()
     pending.push(pattern)
-    while (try pending.pop()).ok() is .Some(node) {
+    while pending.try_pop() is .Some(node) {
         for child in item_children(s, node) {
             if recovery_kind(child, "identifier") || recovery_kind(child, "self") ||
                recovery_kind(child, "shorthand_field_identifier") {
@@ -162,7 +162,7 @@ needs { SyntaxWalkTree } {
     let bounds = rs_trait_bounds(s, source, root, self_ty)
     let pending = Vec.new<TSNode>()
     pending.push(root)
-    while (try pending.pop()).ok() is .Some(node) {
+    while pending.try_pop() is .Some(node) {
         let kind = complexity_child_kind(node)
         match kind {
             "function_item" if node.id != root.id => continue,
@@ -188,12 +188,9 @@ needs { SyntaxWalkTree } {
             _ => (),
         }
         SyntaxWalkTree.reset(s.cursor, node)
-        if SyntaxWalkTree.first_child(s.cursor) {
-            loop {
-                let child = SyntaxWalkTree.current_node(s.cursor)
-                if cpp_count(child) != 0 { pending.push(child) }
-                if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-            }
+        let _ = item_scan(s.cursor) { child =>
+            if cpp_count(child) != 0 { pending.push(child) }
+            true
         }
     }
     receivers

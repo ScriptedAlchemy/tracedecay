@@ -53,7 +53,7 @@ needs { SyntaxWalkTree } {
                            item_first_line(source, node), "", "type"),
         "spec" => {
             let .Some(name) = erlang_attribute(s, source, node) else { return true }
-            item_emit(s, node, IT_CALL, IT_RAW | IT_PARENT | IT_ZERO_COLUMNS, name, "", "")
+            item_emit(s, node, IT_CALL, IT_PARENT | IT_ZERO_COLUMNS, name, "", "")
         },
         _ => item_each_child(node) { child => item_erlang(s, source, child) },
     }

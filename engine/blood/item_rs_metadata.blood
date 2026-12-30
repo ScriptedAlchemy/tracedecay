@@ -31,7 +31,7 @@ needs { SyntaxWalkTree } {
     while rs_previous_metadata(current) is .Some(prev) {
         current = prev
         if !recovery_kind(prev, "attribute_item") { continue }
-        let signature = item_trim_bytes(source[cpp_start(prev)..cpp_end(prev)])
+        let signature = item_text(source, prev)
         if signature.contains("derive") { continue }
         let closed = signature.ends_with("]")
         let start: u64 = if closed && signature.starts_with("#[") { 2 } else { 0 }
@@ -58,7 +58,7 @@ needs { SyntaxWalkTree } {
         while start < end {
             let stop = std.bytes.find_byte(text, start, end, ',')
             let name = item_trim(text[start..stop])
-            if !name.is_empty() && !rs_ref(s, prev, IT_DERIVES, name, .None, 0) { return false }
+            if !name.is_empty() && !item_emit(s, prev, IT_DERIVES, 0, name, "", "") { return false }
             start = stop + 1
         }
     }
@@ -74,10 +74,8 @@ needs { SyntaxWalkTree } {
         let tag = complexity_child_kind(site)
         let scoped = tag == "scoped_type_identifier"
         if scoped || tag == "type_identifier" || tag == "primitive_type" {
-            let name = std.text.from_utf8_slice(source[cpp_start(site)..cpp_end(site)]) ?? "<invalid utf8>"
-            if !rs_ref(s, site, kind, name, .None, 0) { return false }
+            if !item_emit(s, site, kind, 0, cpp_text(source, site), "", "") { return false }
         }
-        if !scoped && SyntaxWalkTree.first_child(s.cursor) { continue }
-        if site.id == node.id || !item_advance(s.cursor, node) { return true }
+        if !recovery_step(s.cursor, !scoped) { return true }
     }
 }

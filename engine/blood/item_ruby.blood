@@ -25,8 +25,7 @@ needs { SyntaxWalkTree } {
                 if !item_emit(s, site, IT_IMPORT_SIDE_EFFECT, 0, path, "", "") { return false }
             } else if SyntaxWalkTree.first_child(s.cursor) { continue }
         }
-        if site.id == root.id { return true }
-        if !item_advance(s.cursor, root) { return true }
+        if !recovery_step(s.cursor, false) { return true }
     }
 }
 

@@ -44,7 +44,7 @@ priv fn item_on_field(cursor: u64, name: str) -> bool needs { SyntaxWalkTree } {
 }
 
 priv fn item_text(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
-    item_trim(cpp_text(source, node))
+    item_trim_bytes(source[cpp_start(node)..cpp_end(node)])
 }
 
 // The node's text before the first `stop`, or all of it.
@@ -61,10 +61,18 @@ priv fn item_line_end(source: [u8], node: TSNode) -> u64 needs { SyntaxWalkTree 
     if end < stop && end > start && source[end - 1] == '\r' { end - 1 } else { end }
 }
 
-priv fn item_strip_semicolons(text: [u8]) -> str {
-    let end = text.len()
-    while end > 0 && text[end - 1] == ';' { end -= 1 }
+// Trims white space, then every closing `mark`, then the white space before those.
+priv fn item_strip(text: [u8], mark: u8) -> str {
+    let end = token_trim_end(text, 0, text.len())
+    while end > 0 && text[end - 1] == mark { end -= 1 }
     item_trim_bytes(text[0..end])
+}
+
+priv fn item_strip_semicolons(text: [u8]) -> str { item_strip(text, ';') }
+
+// The node's text without its closing semicolons.
+priv fn item_statement(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    item_strip_semicolons(source[cpp_start(node)..cpp_end(node)])
 }
 
 // A declaration up to its body, or without its semicolon.
@@ -97,12 +105,10 @@ priv fn item_annotation_name(signature: str) -> str {
 
 // Whether `word` stands in `text` between Unicode white space.
 priv fn item_has_word(text: [u8], word: str) -> bool {
-    let start = token_trim_start(text, 0, text.len())
-    while start < text.len() {
-        let end = start
-        while end < text.len() && token_space_width(text, end, text.len()) == 0 { end += 1 }
-        if std.bytes.eq(text[start..end], word) { return true }
-        start = token_trim_start(text, end, text.len())
+    let next = item_next_word(text, 0)
+    while next.start < next.end {
+        if std.bytes.eq(text[next.start..next.end], word) { return true }
+        next = item_next_word(text, next.end)
     }
     false
 }

@@ -31,16 +31,7 @@ priv fn rs_join(prefix: str, name: str) -> str {
 priv fn rs_declare(s: ItemSink, node: TSNode, kind: u32, flags: u32, name: str, signature: str) -> bool
 needs { SyntaxWalkTree } {
     item_send(s, kind, flags | IT_RS_ATTRS, rs_attrs(node), [node],
-                    name, signature, "", "", []) == 1
-}
-
-// `glob` flags a call that only a glob import in its block or module could bind.
-priv fn rs_ref(s: ItemSink, site: TSNode, kind: u32, name: str, count: Option<u32>, glob: u32) -> bool
-needs { SyntaxWalkTree } {
-    if count is .Some(n) {
-        return item_send(s, IT_COUNTED_CALL, glob, n, [site], name, "", "", "", []) == 1
-    }
-    item_emit(s, site, kind, glob | IT_RAW, name, "", "")
+                    name, signature, "", "", [])
 }
 
 priv fn rs_item_list(s: ItemSink, root: TSNode) -> bool needs { SyntaxWalkTree } {
@@ -78,10 +69,8 @@ needs { std.Unsafe, HostTree } {
             return .None
         },
     }
-    let tree = match move parsed {
-        .Some(body) => give_tree(move body),
-        .None => return .None,
-    }
+    let .Some(body) = move parsed else { return .None }
+    let tree = give_tree(move body)
     s.graph.with_mutex<ItemGraph, ()> { mut g =>
         let _ = g.embedded.insert(tree)
     }
@@ -93,7 +82,6 @@ priv fn rs_body(s: ItemSink, body: TSNode) -> RsBody needs { std.Unsafe, HostTre
     if count < 2 { return .Tokens }
     let open = cpp_child(body, 0)
     let close = cpp_child(body, count - 1)
-    if open.id == 0 || close.id == 0 || open.id == close.id { return .Tokens }
     if cpp_end(open) >= cpp_start(close) { return .Empty }
     let .Some(root) = rs_parse(s, open, close) else { return .Tokens }
     if rs_item_list(s, root) { return .Items(root) }
@@ -106,7 +94,7 @@ priv fn rs_body(s: ItemSink, body: TSNode) -> RsBody needs { std.Unsafe, HostTre
 
 // Imports can precede a module declaration, including one inside an item macro.
 // Share the parse with the main visitor, even when the body contains only tokens.
-priv fn rs_roots(s: ItemSink, source: [u8], root: TSNode, mut ctx: RsContext, anchors: bool) -> bool
+priv fn rs_roots(s: ItemSink, source: [u8], root: TSNode, mut ctx: RsContext, anchors: bool)
 needs { std.Unsafe, HostTree } {
     let files = Set.new<str>()
     for node in item_children(s, root) {
@@ -120,42 +108,36 @@ needs { std.Unsafe, HostTree } {
             let body = item_find_child(s, node, ["token_tree"])
             if body.id == 0 { continue }
             let parsed = rs_body(s, body)
-            if parsed is .Items(inner) {
-                if !rs_roots(s, source, inner, mut ctx, true) { return false }
-            }
+            if parsed is .Items(inner) { rs_roots(s, source, inner, mut ctx, true) }
             ctx.bodies.insert(body.id, move parsed)
         }
     }
     ctx.files.insert(root.tree, move files)
-    true
 }
 
 priv fn rs_macro_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
     let target = cpp_field(node, "macro")
     if target.id != 0 { return cpp_text(source, target) }
-    let start = cpp_start(node)
-    item_trim_bytes(source[start..std.bytes.find_byte(source, start, cpp_end(node), '!')])
+    item_before(source, node, '!')
 }
 
 priv fn rs_macro(s: ItemSink, source: [u8], node: TSNode, mut ctx: RsContext, frame: RsFrame) -> bool
 needs { std.Unsafe, HostTree } {
     let name = rs_macro_name(source, node)
-    if !item_emit(s, node, IT_CALL, IT_RAW | IT_PARENT, name, "", "") { return false }
+    if !item_emit(s, node, IT_CALL, IT_PARENT, name, "", "") { return false }
     let body = item_find_child(s, node, ["token_tree"])
     if body.id == 0 { return true }
     let parsed = if ctx.bodies.lookup(body.id) is .Some(cached) { cached } else { rs_body(s, body) }
     match parsed {
         .Empty => true,
         .Items(inner) => {
-            if !ctx.files.contains(inner.tree) && !rs_roots(s, source, inner, mut ctx, false) {
-                return false
-            }
+            if !ctx.files.contains(inner.tree) { rs_roots(s, source, inner, mut ctx, false) }
             rs_children(s, source, inner, mut ctx, frame)
         },
         .Tokens => {
             let label = "$name!"
             rs_declare(s, node, IT_MACRO_INVOCATION, IT_SIGNATURE | IT_PRIVATE, label, label) &&
-                rs_token_calls(s, source, body)
+                rs_plain_calls(s, source, body, "")
         },
     }
 }
@@ -164,7 +146,7 @@ priv fn rs_visit(s: ItemSink, source: [u8], root: TSNode, mut ctx: RsContext, fr
 needs { std.Unsafe, HostTree } {
     let pending = Vec.new<TSNode>()
     pending.push(root)
-    while (try pending.pop()).ok() is .Some(node) {
+    while pending.try_pop() is .Some(node) {
         match complexity_child_kind(node) {
             "function_item" | "function_signature_item" | "struct_item" | "enum_item" |
             "trait_item" | "impl_item" | "const_item" | "static_item" | "type_item" | "mod_item" => {
@@ -173,10 +155,7 @@ needs { std.Unsafe, HostTree } {
             "use_declaration" => if !rs_use(s, source, node, ctx) { return false },
             "macro_invocation" => if !rs_macro(s, source, node, mut ctx, frame) { return false },
             _ => {
-                if cpp_count(node) == 0 { continue }
-                let children = item_children(s, node)
-                children.reverse()
-                for child in children {
+                for child in item_stacked(s, node) {
                     if cpp_count(child) != 0 { pending.push(child) }
                 }
             },
