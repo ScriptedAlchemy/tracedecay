@@ -2300,10 +2300,11 @@ test('a read cancelled at any moment settles as cancelled and any other answers 
     const span = performance.now() - started;
     let cancelled = 0;
     // The last steps wait beyond the end of the job, so some cancellations
-    // arrive when its entry has already stored an answer.
-    for (let step = 0; step < 48; step++) {
+    // arrive when its entry has already stored an answer. A busy machine can
+    // finish a short read before each of them, so go on until one is in time.
+    for (let step = 0; step < 48 || (!cancelled && step < 4800); step++) {
       const running = read();
-      const until = performance.now() + (span * step) / 32;
+      const until = performance.now() + (span * (step % 48)) / 32;
       while (performance.now() < until);
       if (engine.cancel()) {
         cancelled += 1;

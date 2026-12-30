@@ -28,6 +28,7 @@ on:
       - "MODULE.bazel*"
       - "rust-toolchain.toml"
       - "engine/node/tests/conformance.cjs"
+      - "engine/node/tests/support/graph.cjs"
       - "engine/blood/memory_platform.blood"
       - "engine/node/resources/**"
       - "plugin/t3/build.mjs"
