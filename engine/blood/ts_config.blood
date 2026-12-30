@@ -1,5 +1,7 @@
 namespace engine
 
+priv const TS_CONFIG_PAIRS: [str; 2] = ["extends", "compilerOptions"]
+
 // Every configuration of one directory adds to the same row.
 priv fn ts_add_config(mut modules: TsModules, dir: str) -> u64 {
     let id = modules.directories.lookup_str(dir) ?? modules.configs.len()

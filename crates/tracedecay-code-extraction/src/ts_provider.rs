@@ -110,6 +110,20 @@ pub fn parse_extractor_source(
     })
 }
 
+/// Parse TypeScript or JavaScript with the grammar that extraction picks for
+/// `path`, which may be a bare extension. Callers must also inspect syntax
+/// errors on the tree when complete coverage is required.
+pub fn parse_typescript(source: &str, path: &str) -> Result<Tree, String> {
+    let key = grammar_key("TypeScript", path).map_err(|error| error.to_string())?;
+    let label = match key.as_str() {
+        "tsx" => "TSX",
+        "typescript" => "TypeScript",
+        "javascript" => "JavaScript",
+        other => other,
+    };
+    parse_extractor_source_with_labeled_lookup(&key, label, source)
+}
+
 /// Names the grammar in a failed lookup too, for callers that chose the key.
 pub(crate) fn parse_extractor_source_with_labeled_lookup(
     language_key: &str,

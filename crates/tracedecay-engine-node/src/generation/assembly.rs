@@ -7,7 +7,9 @@ use crate::capture::Roster;
 use crate::selector::GenerationIndex;
 use crate::{Control, Result, Scope, blood, native_error, production_error};
 use std::sync::Arc;
-use tracedecay_code_index::production::{CodeIndexBuildPlanV1, CodeIndexPublishedGenerationV1};
+use tracedecay_code_index::production::{
+    CodeIndexBuildPlanV1, CodeIndexCapturedFileV1, CodeIndexPublishedGenerationV1,
+};
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
     ResidentMemoryReservationV1,
@@ -31,11 +33,9 @@ unsafe extern "C" {
     fn td_assemble(
         slots: *mut Sealed,
         compatible: bool,
-        flags: *mut u8,
-        len: usize,
+        roster: u64,
         index_size: usize,
         lease_size: usize,
-        roster_bytes: u64,
         context: usize,
         provider: usize,
         destroy: usize,
@@ -80,6 +80,23 @@ struct Provider<'a> {
     error: Option<crate::Error>,
 }
 
+/// Copies for the extractor, whose files outlive this borrow.
+pub(super) fn extraction_inputs(
+    prepared: &Roster,
+    flags: &[u8],
+) -> Result<Vec<CodeIndexCapturedFileV1>> {
+    let files = prepared.files()?;
+    Ok(files
+        .into_iter()
+        .zip(flags)
+        .filter(|(_, wanted)| **wanted == 1)
+        .map(|(row, _)| CodeIndexCapturedFileV1 {
+            file_occurrence_id: row.file.file_occurrence_id,
+            source_bytes: Arc::from(row.source),
+        })
+        .collect())
+}
+
 impl Provider<'_> {
     unsafe fn run(
         &mut self,
@@ -96,7 +113,7 @@ impl Provider<'_> {
                     .plan
                     .take()
                     .ok_or_else(|| native_error("generation plan already consumed"))?;
-                plan.captured_files = self.prepared.extraction_inputs(flags);
+                plan.captured_files = extraction_inputs(self.prepared, flags)?;
                 self.extracted = Some(plan.materialize().map_err(production_error)?);
                 Ok(1)
             }
@@ -167,13 +184,12 @@ unsafe extern "C" fn provide(
 
 pub(super) fn build(
     plan: CodeIndexBuildPlanV1<'_>,
-    prepared: &mut Roster,
+    prepared: &Roster,
     scope: &Scope,
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
 ) -> Result<Sealed> {
     let mut slots = Sealed::empty();
-    let flags = prepared.plan_storage();
     let reuse = plan.reuses_files();
     let mut provider = Provider {
         plan: Some(plan),
@@ -184,16 +200,14 @@ pub(super) fn build(
         extracted: None,
         error: None,
     };
-    // SAFETY: the flag suffix is initialized for len rows and callbacks never outlive provider.
+    // SAFETY: the roster outlives this call, and callbacks never outlive the provider.
     let status = unsafe {
         td_assemble(
             &mut slots,
             reuse,
-            flags,
-            prepared.len(),
+            prepared.handle(),
             size_of::<GenerationIndex>(),
             size_of::<ResidentMemoryReservationV1>(),
-            prepared.bytes(),
             ptr::from_mut(&mut provider) as usize,
             provide as *const () as usize,
             destroy_index as *const () as usize,

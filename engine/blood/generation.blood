@@ -34,11 +34,11 @@ priv struct GenerationReport {
 }
 
 // Generation is a borrowed header and must never duplicate its ownership
-// because it names the roster and sealed index reservations and the
+// because it names the roster, the sealed index reservations and the
 // self-contained report allocation. The report contains no pointers into Rust.
 @repr(C) @derive(Copy)
 priv struct Generation {
-    prepared: Roster
+    roster: u64
     sealed: IndexStorage
     report: u64
 }

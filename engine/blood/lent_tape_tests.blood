@@ -1,13 +1,13 @@
 namespace engine
 
-test "a lent tape keeps its lists and names an array even when it is empty" {
+test "a lent tape keeps its text, lists and root" {
     let text = b"path"
-    let row = [CELL_WORDS, text_span(0, 4)]
-    let handle = lend_tape(text, [LentList { count: 1, start: 1, end: 2 }], row, [], [CELL_LIST, CELL_WORDS])
+    let row = [flag_cell(true), text_span(0, 4)]
+    let handle = lend_tape(text, [LentList { count: 1, start: 1, end: 2 }], row, [CELL_LIST])
     assert handle != 0
     let kept = std.hot.try_with_box<Tape, bool>(handle, { tape =>
         tape.lists.len() == 1 && tape.lists[0].count == 1 && tape.lists[0].cells.len() == 1 &&
-            tape.words.len() == 1 && tape.words[0].len() == 0 &&
+            tape.root.len() == 1 && tape.root[0] == CELL_LIST &&
             tape.lists[0].cells[0] == text_span(0, 4) && std.bytes.eq(tape.text, text)
     }) ?? false
     assert kept

@@ -72,10 +72,12 @@ ensures { result => result == .Ready || (slots.index == 0 && slots.lease == 0) }
 }
 
 @export("td_assemble")
-pub fn build_index(mut slots: IndexStorage, compatible: bool, mut flags: [u8],
-                   index_size: u64, lease_size: u64, roster_bytes: u64,
+pub fn build_index(mut slots: IndexStorage, compatible: bool, roster: u64, index_size: u64, lease_size: u64,
                    context: u64, provider: u64, destroy: u64) -> u32 {
     if slots.index != 0 || slots.lease != 0 || index_size == 0 || lease_size == 0 { return 0 }
+    // The provider reads the roster while the build runs, so only its plan moves here.
+    let flags = std.hot.with_box_mut<SourceRoster, Vec<u8>>(roster, { mut held => std.mem.take(mut held.plan) })
+    let roster_bytes = std.hot.with_box<SourceRoster, u64>(roster, { held => held.bytes })
     provide { std.Unsafe } {
         provide { Bridge, IndexProvider } {
             let result = assemble(mut slots, compatible, mut flags, index_size, lease_size, roster_bytes,

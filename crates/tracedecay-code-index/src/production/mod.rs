@@ -33,7 +33,6 @@ mod cross_bindings;
 mod go_satisfaction;
 mod helpers;
 mod materialization;
-mod module_facts;
 mod module_resolution;
 mod records;
 pub(crate) mod resident_bytes;
@@ -381,9 +380,10 @@ impl CodeIndexPublishedGenerationV1 {
         CodeIndexProductionErrorV1,
     > {
         checkpoint(control)?;
-        let typescript = BindingIndex::imports(&self.files, Group::TypeScript, control)?;
+        let imports = |group| BindingIndex::resolve(&self.files, group, &mut |_| Ok(()), control);
+        let typescript = imports(Group::TypeScriptImports)?;
         let rust = CrossBindings::resolve(&self.files, true, &mut |_| Ok(()), control)?;
-        let python = BindingIndex::imports(&self.files, Group::Modules, control)?;
+        let python = imports(Group::PythonImports)?;
         Ok(ordered_imports(&self.files).map(move |(index, ordinal)| {
             checkpoint(control)?;
             let language = self.files[index].language.as_str();
@@ -398,15 +398,14 @@ impl CodeIndexPublishedGenerationV1 {
                 }));
             }
             let answer = match language {
-                "python" => python.import(index, ordinal)?,
-                language if is_typescript_family(language) => typescript.import(index, ordinal)?,
+                "python" => python.row(index, ordinal)?,
+                language if is_typescript_family(language) => typescript.row(index, ordinal)?,
                 _ => return Ok(None),
             };
-            let path = self
-                .files
-                .get(answer.target as usize)
+            let path = answer
+                .module(&self.files)
                 .map(|file| file.logical_path.as_str());
-            let symbol = answer.occurrence(&self.files)?;
+            let symbol = answer.occurrence(&self.files);
             Ok(Some(ResolvedImport { path, symbol }))
         }))
     }

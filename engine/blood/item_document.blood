@@ -1,0 +1,100 @@
+namespace engine
+
+// The TypeScript walk without calls, for a reader that only wants declarations.
+priv const DIALECT_TS_DECLARATIONS: u32 = 48
+
+// A file's facts, and the line that says what its parse lost.
+priv struct ReadDocument { facts: FileFacts, lost: Option<str> }
+
+// Parses and reads a whole file. `job` is the control cell that can stop the
+// parse, or zero.
+priv fn read_document(language: ParserLanguage, dialect: u32, path: str, source: [u8], job: u64) -> ReadDocument
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let parsed = parse_file(language.name, path, source, job)?
+    defer close_file(move parsed)
+    let text = if parsed.script.is_empty() { source } else { parsed.script.view_of() }
+    let facts = extract_facts(parsed.tree, dialect, path, text)
+    let lost = incomplete_reason(language.id, parsed, facts)
+    ReadDocument { facts, lost }
+}
+
+priv fn declaration_dialect(language: ParserLanguage) -> u32 {
+    if language.name == "TypeScript" { DIALECT_TS_DECLARATIONS } else { language.dialect }
+}
+
+// What a file declares, for choosing which files to read in full. The names
+// carry no positions and no relations.
+priv struct DeclaredNames { language: str, names: Vec<str>, partial: bool }
+
+// `.None` when no parser takes the path. A file that cannot be parsed has no
+// names and is partial.
+priv fn declared_names(path: str, source: [u8]) -> Option<DeclaredNames> needs { std.Unsafe, HostTree } {
+    let .Some(language) = language_for_path(path) else { return .None }
+    let id = language.id.clone()
+    let read = read_document(language, declaration_dialect(language), path, source, 0) catch {
+        ParseRefusal { .. } => return .Some(DeclaredNames { language: id, names: [], partial: true }),
+    }
+    .Some(DeclaredNames { language: id, names: fact_names(read.facts), partial: !read.facts.errors.is_empty() })
+}
+
+priv fn fact_names(f: FileFacts) -> Vec<str> {
+    let names = Vec.new<str>()
+    for ordinal in f.order {
+        let row = f.declarations[ordinal.to_u64()]
+        match row.kind {
+            IT_FILE_ROOT | IT_USE | IT_ANNOTATION | IT_INCLUDE_DECL | IT_DECORATOR | IT_EXPORT => {},
+            _ => names.push(std.text.from_utf8_lossy(fact_bytes(f.text, row.name))),
+        }
+    }
+    names.sort()
+    names.dedup()
+    names
+}
+
+extern service FactHost {
+    @indirect priv fn publish(callback: u64, context: u64, text: [u8], declarations: [DeclarationFact], order: [u32],
+                              edges: [EdgeFact], references: [ReferenceFact], imports: [ItemImportFact],
+                              arities: [ArityFact], methods: [FileMethod], tokens: [u32], types: [TypeFact],
+                              errors: [FactText], visits: u64, line: [u8]) -> u32;
+}
+
+// Lends every table to the host inside one callback. `line` is what the parse
+// lost, or why there are no facts.
+priv fn lend_facts(f: FileFacts, line: str, context: u64, emit: u64) -> u32 needs { FactHost } {
+    FactHost.publish(emit, context, f.text, f.declarations, f.order, f.edges, f.references, f.imports,
+                     f.arities, f.methods, f.tokens, f.types, f.errors, f.visits, line)
+}
+
+// `text` is what the host's `tree` was parsed from.
+@export("td_extract_document")
+pub fn td_extract_document(tree: u64, ordinal: u32, path: [u8], text: [u8], context: u64, emit: u64) -> u32 {
+    if tree == 0 || context == 0 || emit == 0 { return 0 }
+    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
+    let .Some(language) = parser_language(ordinal) else { return 0 }
+    provide { std.Unsafe } {
+        provide { HostTree, FactHost } {
+            let lent = SyntaxTree { address: tree }
+            let facts = extract_facts(lent, language.dialect, file, text)
+            let _ = give_tree(move lent)
+            lend_facts(facts, "", context, emit)
+        }
+    }
+}
+
+// Returns 1 for a file that was read and 2 for a refused parse.
+@export("td_read_document")
+pub fn td_read_document(ordinal: u32, declarations: bool, path: [u8], source: [u8], job: u64,
+                        context: u64, emit: u64) -> u32 {
+    if context == 0 || emit == 0 { return 0 }
+    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
+    let .Some(language) = parser_language(ordinal) else { return 0 }
+    let dialect = if declarations { declaration_dialect(language) } else { language.dialect }
+    provide { std.Unsafe } {
+        provide { HostTree, FactHost } {
+            let read = read_document(language, dialect, file, source, job) catch {
+                refusal => return 2 * lend_facts(file_facts(), refusal_text(language.id, refusal), context, emit),
+            }
+            lend_facts(read.facts, read.lost ?? "", context, emit)
+        }
+    }
+}

@@ -1,0 +1,126 @@
+namespace engine
+
+priv fn inputs() -> SourceInputs { SourceInputs { files: [], remaining: ROSTER_BYTES, row: 0 } }
+
+priv fn supply(mut held: SourceInputs, path: str, text: str) {
+    list_input(mut held, std.bytes.of_str(path)) catch { SourceRefusal.Unread => assert false, _ => assert false }
+    held.files[held.row].text = std.bytes.of_str(text)
+}
+
+priv fn listing_refusal(path: str) -> str {
+    let held = inputs()
+    match (try list_input(mut held, std.bytes.of_str(path))) {
+        .Ok(_) => "",
+        .Err(refusal) => source_refusal_text(refusal),
+    }
+}
+
+test "file counts cannot wrap past their limit" {
+    let accepted = [[512u64, 0], [200, 312], [0, 0]]
+    for row in accepted { assert (try open_inputs(row[0], row[1])).is_ok() }
+    let refused = [[513u64, 0], [200, 313], [1, std.u64.MAX], [std.u64.MAX, 1]]
+    for row in refused {
+        let .Err(refusal) = try open_inputs(row[0], row[1]) else { assert false; return }
+        assert source_refusal_text(refusal) == "source roster exceeds 512 files"
+    }
+}
+
+test "a path is refused with the text of the first rule it breaks" {
+    assert listing_refusal("src/a.rs") == "" && listing_refusal("1:a.rs") == "" && listing_refusal("é:/a.rs") == ""
+    assert listing_refusal("") == "snapshot logical path must not be empty"
+    for path in ["/a.rs", "a//b.rs", "a/../b.rs", "a\\b.rs", "C:\\a.rs", " a.rs", "a.rs\n"] {
+        assert listing_refusal(path) == "snapshot logical path is not canonical"
+    }
+    for path in ["C:/a.rs", "z:a.rs"] { assert listing_refusal(path) == "logical paths must be repository-relative" }
+}
+
+test "every path takes its place in byte order and a listed path has none" {
+    // UTF-16 would sort the surrogate pair before the fullwidth letter.
+    let paths = ["b", "a/z", "a", "🐌", "Ａ", "a0", "ab"]
+    let held = inputs()
+    for path in paths { supply(mut held, path, path) }
+    let ordered = ["a", "a/z", "a0", "ab", "b", "Ａ", "🐌"]
+    for i in 0..ordered.len() {
+        assert held.files[i].path == std.bytes.of_str(ordered[i]) && held.files[i].text == held.files[i].path
+    }
+    for path in paths {
+        let .Err(refusal) = try list_input(mut held, std.bytes.of_str(path)) else { assert false; return }
+        assert source_refusal_text(refusal) == "source roster contains a duplicate path"
+    }
+    assert held.files.len() == paths.len()
+}
+
+test "a length decides whether a source is read, listed or refused" {
+    let held = inputs()
+    for path in ["a", "b", "c", "d", "e", "f", "g"] {
+        supply(mut held, path, "")
+        assert (try charge_input(mut held, SOURCE_BYTES)) == .Ok(true)
+    }
+    supply(mut held, "h", "")
+    assert (try charge_input(mut held, SOURCE_BYTES + 1)) == .Ok(false)
+    assert held.files[held.row].kind == .Oversized && held.remaining == SOURCE_BYTES
+    supply(mut held, "i", "")
+    assert (try charge_input(mut held, SOURCE_BYTES - 1)) == .Ok(true) && held.remaining == 1
+    assert (try charge_input(mut held, 2)).is_err() && held.remaining == 1
+    assert (try charge_input(mut held, std.u64.MAX)) == .Ok(false) && held.remaining == 1
+    assert (try charge_input(mut held, 1)) == .Ok(true) && held.remaining == 0
+    assert (try charge_input(mut held, 0)) == .Ok(true)
+}
+
+test "a value is refused by its length before it is read" {
+    let calls = 0u64
+    let read = try read_input(3, 3, { mut text =>
+        calls += 1
+        for i in 0..text.len() { text[i] = 'x' }
+        text.len() == 4
+    })
+    let .Ok(text) = read else { assert false; return }
+    assert calls == 1 && text == std.bytes.of_str("xxx")
+    let long = try read_input(4, 3, { mut _text =>
+        calls += 1
+        true
+    })
+    let .Err(refusal) = long else { assert false; return }
+    assert calls == 1 && source_refusal_text(refusal) == "string exceeds its UTF-8 byte limit"
+    let failed = try read_input(0, 3, { mut _text => false })
+    let .Err(unread) = failed else { assert false; return }
+    assert source_refusal_text(unread) == ""
+}
+
+priv fn write_text(mut text: [u8], value: str) -> bool {
+    for i in 0..value.len() { text[i] = value.byte(i) }
+    text.len() == value.len() + 1
+}
+
+test "a row is read one value at a time and an oversized source not at all" {
+    let held = inputs()
+    let reads = 0u64
+    assert (try supply_path(mut held, 1, { mut text => write_text(mut text, "a") })).is_ok()
+    assert (try supply_source(mut held, 3, { mut text => write_text(mut text, "one") })).is_ok()
+    assert held.files[0].text == std.bytes.of_str("one") && held.remaining == ROSTER_BYTES - 3
+    let refused = try supply_path(mut held, SOURCE_PATH_BYTES + 1, { mut _text =>
+        reads += 1
+        true
+    })
+    assert refused == .Err(.LongText)
+    assert (try supply_path(mut held, 1, { mut text => write_text(mut text, "b") })).is_ok()
+    let large = try supply_source(mut held, SOURCE_BYTES + 1, { mut _text =>
+        reads += 1
+        true
+    })
+    assert large.is_ok() && reads == 0 && held.files[1].text.is_empty() && held.files[1].kind == .Oversized
+}
+
+test "a retained row keeps its digest in place of a text" {
+    let held = inputs()
+    supply(mut held, "a", "")
+    let texts = ["", "sha256:no"]
+    let reasons = ["ContentDigest must not be empty", "ContentDigest is not canonical"]
+    for i in 0..2 {
+        let .Err(refusal) = try retain_input(mut held, std.bytes.of_str(texts[i])) else { assert false; return }
+        assert source_refusal_text(refusal) == reasons[i]
+    }
+    let digest = std.slice.to_vec(content_digest(b"one"))
+    assert (try retain_input(mut held, digest.clone())).is_ok()
+    assert held.files[0].kind == .Retained && held.files[0].text == digest && held.remaining == ROSTER_BYTES
+}

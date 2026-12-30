@@ -309,8 +309,6 @@ pub fn td_parser_grammar(language: [u8], path: [u8], mut key: [u8]) -> u64 {
 }
 
 extern service LanguageSink {
-    @indirect priv fn register(callback: u64, context: u64, name: [u8], id: [u8],
-        ordinal: u32, dialect: u32, extension: u64) -> u32;
     @indirect priv fn catalog(callback: u64, context: u64, json: [u8]) -> u32;
 }
 
@@ -322,22 +320,19 @@ priv fn language_sites(name: str) -> bool {
     }
 }
 
-// Only literal C strings cross the lifetime of the registration callback.
-@export("td_register_parsers")
-pub fn td_register_parsers(enabled: [u32], context: u64, callback: u64) -> u32 {
-    if context == 0 || callback == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { LanguageSink } {
-            for ordinal in enabled {
-                let .Some(row) = parser_language(ordinal) else { return 0 }
-                for extension in row.extensions {
-                    if LanguageSink.register(callback, context, row.name, row.id, ordinal, row.dialect,
-                        extension.as_ptr()) != 1 { return 0 }
-                }
-            }
-            1
-        }
+// One line each for the name, the ID and every extension of a language. Returns
+// their length, or zero for an unknown ordinal or a `text` too short for them.
+@export("td_parser_language")
+pub fn td_parser_language(ordinal: u32, mut text: [u8]) -> u64 {
+    let .Some(row) = parser_language(ordinal) else { return 0 }
+    let lines = "${row.name}\n${row.id}"
+    for extension in row.extensions {
+        lines.push("\n")
+        lines.push(extension.to_str() ?? "")
     }
+    if lines.len() > text.len() { return 0 }
+    for i in 0..lines.len() { text[i] = lines.byte(i) }
+    lines.len()
 }
 
 @export("td_language_catalog")
