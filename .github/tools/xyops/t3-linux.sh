@@ -74,7 +74,9 @@ pin() { sed -n "s/^  $1: //p" .github/workflows/td-remote-t3-bazel.yml; }
 export T3_PIN_SHA; T3_PIN_SHA=$(pin T3_PIN_SHA)
 step checkout-t3 tree t3code "$T3_PIN_SHA" "$W/src/t3code"
 step checkout-plugins tree t3-plugins "$(pin T3_PLUGINS_PIN_SHA)" "$W/src/t3-plugins"
-export T3_ROOT=$W/src/t3code TRACEDECAY_ENGINE_ADDON=$W/src/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+# The engine without Rust keeps its Node addon in engine/node.
+engine_dir=engine/node; [[ ! -d crates/tracedecay-engine-node ]] || engine_dir=crates/tracedecay-engine-node
+export T3_ROOT=$W/src/t3code TRACEDECAY_ENGINE_ADDON=$W/src/bazel-bin/$engine_dir/tracedecay_engine_node.node
 field() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["engines"]["node"] if sys.argv[2]=="node" else d["packageManager"].split("@")[1].split("+")[0])' "$1" "$2"; }
 node=$(field t3code/package.json node); td_pnpm=$(field package.json pnpm); t3_pnpm=$(field t3code/package.json pnpm)
 step node fetch_node "$node"; export PATH=$TOOLS/node-$node/bin:$TOOLS/bin:$PATH
@@ -90,8 +92,8 @@ engine() { # Same command as build-engine. The key covers every input file.
     if [[ ! -s $f ]]; then
       # A failed or cancelled build leaves links to its own checkout, which is gone by now.
       [[ ! -d $C/bazel-out ]] || engine_bazel clean --expunge
-      engine_bazel build --config=ci --jobs=32 --symlink_prefix=/ --disk_cache="$C/bazel-disk" --experimental_disk_cache_gc_max_size=30G --repository_cache="$C/bazel-repo" //crates/tracedecay-engine-node:addon
-      cp -L "$(engine_bazel info --config=ci bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$f.new"; mv "$f.new" "$f"
+      engine_bazel build --config=ci --jobs=32 --symlink_prefix=/ --disk_cache="$C/bazel-disk" --experimental_disk_cache_gc_max_size=30G --repository_cache="$C/bazel-repo" "//$engine_dir:addon"
+      cp -L "$(engine_bazel info --config=ci bazel-bin)/$engine_dir/tracedecay_engine_node.node" "$f.new"; mv "$f.new" "$f"
       engine_bazel clean --expunge
     else echo "reused $key"; touch "$f"; fi
     cp "$f" "$TRACEDECAY_ENGINE_ADDON"
@@ -146,7 +148,7 @@ offline_companion() {
     < .github/tools/remote-canary/tests/installed-offline.txt
 }
 
-step native-engine-contract bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
+step native-engine-contract bash .github/tools/remote-canary/node-test.sh "$engine_dir"/tests/*.cjs
 step install-companion-offline offline_companion "${2:-}"
 if [[ ${1:-} == --qualify-only ]]; then
   exit 0

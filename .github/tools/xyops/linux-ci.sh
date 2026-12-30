@@ -233,14 +233,17 @@ linux_tests() {
 
 standalone() {
   local profile=$1 addon bin pack filename checksum
+  # The engine without Rust keeps its Node addon in engine/node.
+  local engine=engine/node
+  [[ ! -d crates/tracedecay-engine-node ]] || engine=crates/tracedecay-engine-node
   local output=$scratch/$profile
   local mode=()
   if [[ $profile == dist ]]; then
     mode+=(--config=dist)
   fi
-  build build "${mode[@]}" //crates/tracedecay-engine-node:addon
+  build build "${mode[@]}" "//$engine:addon"
   bin=$(build info "${mode[@]}" bazel-bin)
-  addon=$bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+  addon=$bin/$engine/tracedecay_engine_node.node
   checksum=$(sha256sum "$addon" | cut -d ' ' -f1)
   mkdir -p "$output"
   pack=$output/package
@@ -253,6 +256,16 @@ standalone() {
   TMPDIR=$package_tmp TD_STANDALONE_TARBALL=$output/tracedecay-standalone.tgz TD_NPM_PACKAGES=$output/npm \
     TD_STANDALONE_PLATFORM=x86_64-linux TEST_JOBS=1 node .github/tools/remote-canary/run-tests.mjs \
     plugin/t3/test/release/standalonePackage.test.ts plugin/t3/test/release/npmPackages.test.ts
+}
+
+index_benchmark() {
+  if [[ -d crates/tracedecay-code-index ]]; then
+    build test //crates/tracedecay-code-index:code_index_chunks //crates/tracedecay-code-index:index_build
+  else
+    build build //engine/node:addon
+    TRACEDECAY_ENGINE_ADDON=$(build info bazel-bin)/engine/node/tracedecay_engine_node.node \
+      node engine/node/tests/support/index-benchmark.cjs
+  fi
 }
 
 stock_hosts() {
@@ -305,8 +318,7 @@ step Dashboard dashboard
 if [[ ${draft:-false} != true ]]; then
   step "Test Linux" linux_tests
   if [[ ${benchmarks:-false} == true ]]; then
-    step "Validate engine benchmark inputs" build test \
-      //crates/tracedecay-code-index:code_index_chunks //crates/tracedecay-code-index:index_build
+    step "Validate engine benchmark inputs" index_benchmark
   fi
   step Clippy build build --config=clippy //...
   step "Build debug CLI" standalone fastbuild
