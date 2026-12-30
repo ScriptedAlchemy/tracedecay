@@ -16,6 +16,7 @@ import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { graphInput, RepositoryGraph } from '../../src/core/survey.ts';
 import { traceDecayRelease } from '../../src/release.ts';
 import { featurePlugin } from '../../src/server.ts';
+import { nativeAddon } from '../engineResources.mjs';
 
 const require = createRequire(import.meta.url);
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -70,10 +71,7 @@ function canonicalFacts(rows: Source[]): Facts {
   };
 }
 
-// Exercise real Git identity, bounded source capture, retained generations and
-// digest verification through the existing addon boundary. The supplied facts
-// qualify this adapter, not extraction by the unavailable native binary.
-async function fixture(t: TestContext, contents: Record<string, string> = files) {
+async function checkout(t: TestContext, contents: Record<string, string>) {
   const directory = await mkdtemp(join(tmpdir(), 'tracedecay-world-'));
   t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, 'main');
@@ -86,6 +84,13 @@ async function fixture(t: TestContext, contents: Record<string, string> = files)
   }
   git('-C', root, 'add', '.');
   git('-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+  const input = { paths: ['src'], checkoutId: checkoutId(root), head: git('-C', root, 'rev-parse', 'HEAD') };
+  return { root, directory, git, input };
+}
+
+// Supply specific facts to exercise the adapter independently of native extraction.
+async function fixture(t: TestContext, contents: Record<string, string> = files) {
+  const { root, directory, git, input } = await checkout(t, contents);
   const adapter = join(directory, 'addon.cjs');
   await writeFile(adapter, `
     exports.owners = [];
@@ -115,7 +120,6 @@ async function fixture(t: TestContext, contents: Record<string, string> = files)
   const reader = createReader({ workspaceRoot: root, projectId: 'fixture-project' }, adapter);
   t.onTestFinished(() => reader.close());
   await reader.ready;
-  const input = { paths: ['src'], checkoutId: checkoutId(root), head: git('-C', root, 'rev-parse', 'HEAD') };
   const query = (change: Partial<typeof graphInput.Type> = {}, path: string | null = null) => reader.query(path, { worldGraph: { ...input, ...change, environmentId } });
   return { root, directory, api, reader, git, input, query };
 }
@@ -345,6 +349,43 @@ test('project and checkout graph handlers route scoped requests and refuse malfo
     }
     if (type === 'project') assert.equal(decode(await call(value, 'thread')).state, 'unavailable');
   }
+});
+
+test('file and map reviews explain the identifier and batch limits even with no candidates', async t => {
+  const filePath = 'src/limits.ts';
+  const name = 'a'.repeat(128);
+  const { root, input } = await checkout(t, {
+    [filePath]: `function ${name}() {}\nfunction ${name}b() {}\n`,
+  });
+  const reader = createReader({ workspaceRoot: root, projectId: 'review-limits' }, nativeAddon);
+  t.onTestFinished(() => reader.close());
+  await reader.ready;
+  const map = async (reviewUnused: boolean) => decode(await reader.query(null, {
+    worldGraph: { ...input, environmentId, reviewUnused },
+  }));
+  assert.doesNotMatch((await map(false)).coverage.limitations.join(' '), /whole-word match/);
+  async function check(expected: string[], limited: boolean) {
+    const graph = await map(true);
+    const answer = Schema.decodeUnknownSync(ProjectCodeQueryResult)(
+      await reader.query(null, { projectCode: { operation: 'dead-code', filePath } }));
+    assert.deepEqual(graph.unused?.candidates.map(row => row.name), expected);
+    assert.deepEqual(answer.nodes.map(row => row.name), expected);
+    assert.equal(graph.unused?.limited, limited);
+    assert.equal(answer.coverage.resultLimitReached, limited);
+    for (const { coverage } of [graph, answer]) {
+      const notes = coverage.limitations.join(' ');
+      assert.match(notes, /200 private functions/);
+      assert.match(notes, /128 characters/);
+      assert.match(notes, /whole-word match/);
+    }
+  }
+  await check([name], false);
+  await writeFile(join(root, 'notes.txt'), name);
+  await check([], false);
+  // The first 200 names all have a second mention. The last one is outside the scan.
+  const repeated = Array.from({ length: 200 }, (_, i) => `function check${i}() {} // check${i}`);
+  await writeFile(join(root, filePath), [...repeated, 'function beyondBatch() {}'].join('\n'));
+  await check([], true);
 });
 
 test('review withholds unverifiable declarations and excludes incoming and pending uses before projection', async t => {

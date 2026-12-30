@@ -3030,7 +3030,8 @@ it('shows the scope of a partial unused candidate review at the owning gate and 
   const readMap = vi.fn(async () => projectMap([entry('docs', true), entry('tests', true)]));
   const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head, reviewUnused }) => ({
     checkoutId, head, generation: 'checked', observedAt: 2, state: 'partial', nodes: [], edges: [],
-    coverage: { filesIndexed: 2, filesListed: 127, truncated: true, unresolved: 0, limitations: [] },
+    coverage: { filesIndexed: 2, filesListed: 127, truncated: true, unresolved: 0,
+      limitations: ['Each candidate has no observed use and one whole-word match in Git-visible text.'] },
     ...(reviewUnused && { unused: { limited: true,
       candidates: [{ id: 'fn', path: 'docs/helper.rs', name: 'draft', startLine: 3 }],
     } }),
@@ -3055,6 +3056,25 @@ it('shows the scope of a partial unused candidate review at the owning gate and 
   walkTo(walk, 'ArrowDown');
   fireEvent.click(within(walk).getByRole('button', { name: 'Code warnings' }));
   expect(within(walk).queryByRole('option', { name: sign })).toBeNull();
+});
+
+it('shows the scope of an empty unused candidate review without a marked gate', async () => {
+  const readMap = vi.fn(async () => projectMap([entry('src', true)]));
+  const limit = 'Only ASCII identifiers up to 128 characters were checked.';
+  const readGraph: NonNullable<ProjectWork['readGraph']> = async ({ checkoutId, head, reviewUnused }) => ({
+    checkoutId, head, generation: 'checked', observedAt: 2, state: 'partial', nodes: [], edges: [],
+    coverage: { filesIndexed: 1, filesListed: 3, truncated: true, unresolved: 0, limitations: reviewUnused ? [limit] : [] },
+    ...(reviewUnused && { unused: { limited: false, candidates: [] } }),
+  });
+  render(squad({ readIssues: vi.fn(), readMap, readGraph }));
+  const ui = within(await openWalk());
+  const toggle = await ui.findByRole('button', { name: 'Code warnings' });
+  fireEvent.click(toggle);
+  fireEvent.click(await ui.findByText('Review scope', { selector: 'summary' }));
+  expect(ui.getByText('No warnings shown in this partial view')).toBeTruthy();
+  expect(ui.getByText(limit)).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(ui.queryByText(limit)).toBeNull();
 });
 
 async function openFileSearch(walk: HTMLElement) {

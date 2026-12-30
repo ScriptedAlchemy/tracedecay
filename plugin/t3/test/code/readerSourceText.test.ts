@@ -51,8 +51,10 @@ function standalone(t: TestContext, project: Awaited<ReturnType<typeof fixture>>
 }
 
 for (const hosted of [false, true]) {
-  test(`${hosted ? 'hosted' : 'standalone'} callers survive an edit beside a file the parser could not read`, async t => {
-    const { project, env, write } = await fixture(t, { 'nested.swift': '/*'.repeat(5000) });
+  test(`${hosted ? 'hosted' : 'standalone'} callers survive and unused hints wait for an unread file to recover`, async t => {
+    const { project, env, write } = await fixture(t, {
+      'nested.swift': '/*'.repeat(5000), 'private.ts': 'function orphan() {}\n',
+    });
     let query: (projectCode: Query) => Promise<ProjectCodeAnswer>;
     if (hosted) {
       const worker = createWorker(project, api);
@@ -83,6 +85,20 @@ for (const hosted of [false, true]) {
     assert.ok(after.coverage.limitations.some(line => line.startsWith('nested.swift was not read because ')));
     assert.equal((await query({ operation: 'status' })).operation, 'status');
     assert.equal((await query(search)).operation, 'search');
+
+    const review = { operation: 'dead-code', filePath: 'private.ts' } as const;
+    const withheld = await query(review);
+    assert.equal(withheld.operation, 'dead-code', JSON.stringify(withheld));
+    assert.deepEqual(withheld.nodes, []);
+    assert.equal(withheld.coverage.filesFailed, 1);
+    assert.match(withheld.coverage.limitations.join(' '), /nested.swift was not read/);
+    assert.match(withheld.coverage.limitations.join(' '), /No hints were evaluated/);
+
+    await write('nested.swift', 'func repaired() {}\n');
+    const repaired = await query(review);
+    assert.deepEqual(repaired.nodes.map(node => node.name), ['orphan']);
+    assert.equal(repaired.coverage.filesFailed, 0);
+    assert.doesNotMatch(repaired.coverage.limitations.join(' '), /No hints were evaluated/);
   });
 }
 

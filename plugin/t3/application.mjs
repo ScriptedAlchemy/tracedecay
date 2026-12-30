@@ -247,7 +247,9 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
       projectCode: checkedCode(false),
       // For callers that show the whole answer, including its coverage limitations.
       partialProjectCode: checkedCode(true),
-      worldGraph: ({ head, paths }) => query({ worldGraph: { paths, head, ...worldAddress } }),
+      worldGraph: ({ head, paths, reviewUnused }) => query({
+        worldGraph: { paths, head, ...worldAddress, ...(reviewUnused === true && { reviewUnused }) },
+      }),
       worldPlaces: input => query({ worldPlaces: { ...input, ...worldAddress } }),
       survey: surveyReader(workspaceRoot, query),
     };

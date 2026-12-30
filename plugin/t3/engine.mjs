@@ -1301,16 +1301,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor && (file.bytes || !unread.has(file.path)))
         .map(({ path, sha, size, stamp, bytes }) => [path, { path, sha, size, stamp, ...(bytes && { bytes, source: bytes.toString('utf8') }) }]));
     })));
-    if (graph) {
-      const facts = yield* native(engine => engine.facts(true));
-      const coverage = factsCoverage(current.indexed.coverage, facts);
-      // Review the full native sample once, before the renderer drops nodes or edges.
-      const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, { ...current.indexed, coverage })
-        .pipe(Effect.orElseSucceed(() => ({ withheld: true }))) : undefined;
-      const checked = yield* verifySnapshot;
-      return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, coverage, unused)) :
-        unavailableGraph(graph, checkoutChanged);
-    }
+    if (graph) return yield* readGraph(root, graph, snapshot, native, current.indexed, verifySnapshot);
     if (code) {
       if (code.operation === 'status') {
         // The native selector already owns the census. A first status read
@@ -1402,6 +1393,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
           pending: facts.unresolved.length }, current.indexedAt);
       const checked = yield* verifySnapshot;
       if (!checked) return checkoutChanged;
+      if (unused?.ids.size) yield* excludeImplicitUses(native, facts, checked, unused);
       Object.assign(current, census);
       const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, indexed });
       return projectQuery(code, report, facts, checked, unused, codeSymbol);
@@ -1555,6 +1547,19 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     return { slot, snapshot, rows, stopped, walk: walk.from && !rounds.length ? undefined : walk };
   });
 
+  // Both the retained and temporary indexes review the full native sample
+  // before the renderer drops nodes or edges.
+  const readGraph = Effect.fn('TraceDecay.readGraph')(function* (root, graph, snapshot, native, indexed, verify) {
+    const facts = yield* native(engine => engine.facts(true));
+    const coverage = factsCoverage(indexed.coverage, facts);
+    const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, { ...indexed, coverage })
+      .pipe(Effect.orElseSucceed(() => undefined)) : undefined;
+    const checked = yield* verify;
+    if (!checked) return unavailableGraph(graph, checkoutChanged);
+    if (unused?.ids.size) yield* excludeImplicitUses(native, facts, checked, unused);
+    return yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, coverage, unused));
+  });
+
   // Panning to a different sample must not replace the agent's retained index
   // or change the focus used by its next status or freshness query.
   const readMapSample = Effect.fn('TraceDecay.readMapSample')(function* (checkout, graph, snapshot, retained, confirmSample) {
@@ -1562,18 +1567,16 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       snapshot.failed, snapshot.omitted, snapshot.files.map(file => file.path)]));
     const verify = verified(checkout.root, snapshot, confirmSample);
     const stale = () => unavailableGraph(graph, checkoutChanged);
-    if (retained.mapSample?.key === key) {
+    // The review also depends on Git-visible text outside this sample.
+    if (!graph.reviewUnused && retained.mapSample?.key === key) {
       if (!(yield* verify)) return stale();
       return { ...structuredClone(retained.mapSample.result), observedAt: Date.now() };
     }
     return yield* engines.temporary(checkout.root, native => Effect.gen(function* () {
-      const { coverage } = yield* native(engine => engine.index(rankedSources(snapshot.files).map(
+      const indexed = yield* native(engine => engine.index(rankedSources(snapshot.files).map(
         ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head));
-      const facts = yield* native(engine => engine.facts(true));
-      const checked = yield* verify;
-      if (!checked) return stale();
-      const result = yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, factsCoverage(coverage, facts)));
-      if (result.state === 'partial') retained.mapSample = { key, result: structuredClone(result) };
+      const result = yield* readGraph(checkout.root, graph, snapshot, native, indexed, verify);
+      if (!graph.reviewUnused && result.state === 'partial') retained.mapSample = { key, result: structuredClone(result) };
       return result;
     }));
   });
@@ -2509,6 +2512,8 @@ async function repositoryGraph(query, facts, snapshot, coverage, unused) {
   }
   if (unused && !unused.withheld) {
     result.unused = { candidates: review, limited: unused.limited || review.length !== unused.ids.size };
+    // Budget the review notes with its rows, after fitting the ordinary map.
+    limitations.push(...unusedLimitations);
     // Cross-file relations come first. Keep every road in the ordinary view,
     // dropping same-file detail and isolated nodes before dropping warnings.
     let excess = Buffer.byteLength(JSON.stringify(result)) - resultBytes;
@@ -2531,7 +2536,10 @@ async function repositoryGraph(query, facts, snapshot, coverage, unused) {
         trim(review);
         result.unused.limited = true;
       }
-      if (excess > 0) delete result.unused;
+      if (excess > 0) {
+        delete result.unused;
+        limitations.splice(-unusedLimitations.length);
+      }
     }
   }
   return result;
@@ -2762,6 +2770,18 @@ function renderSelection(selection, report, snapshot, limit, depth, display) {
   return citeFiles(result, paths, indexed);
 }
 
+const unusedBatchSize = 200;
+const unusedNameLength = 128;
+const unusedLimitations = [
+  `Checks up to ${unusedBatchSize} private functions or explicitly private Java methods. ` +
+    `Names use ASCII letters, digits or _ and start with a letter or _ (${unusedNameLength} characters max). ` +
+    'Skips tests, main, init, test_* and __*__.',
+  'Excludes decorated Python functions, C/C++ startup and shutdown hooks, and annotated, native or serialization methods in Java. Escaped JavaScript identifiers are checked only in sampled code.',
+  'Each candidate has no observed use and one whole-word match in Git-visible text. ' +
+    'Comments, strings, namesakes, self-calls and cycles can hide unused code. ' +
+    'Dynamic entrypoints and concurrent edits can be missed. Empty results do not prove reachability.',
+];
+
 // Java serialization discovers these methods by convention. Native methods
 // have no Java body, and annotations can register entry points externally.
 const javaSerializationHooks = new Set(['readObject', 'readObjectNoData', 'readResolve', 'writeObject', 'writeReplace']);
@@ -2770,6 +2790,61 @@ function reviewableJavaMethod(row) {
   return row.kind === 'method' && !javaSerializationHooks.has(row.name) &&
     typeof row.signature === 'string' && /\bprivate\b/.test(row.signature) && !/@|\bnative\b/.test(row.signature);
 }
+
+// The C and C++ extractors keep GCC and Clang attributes in the declaration signature.
+function lifecycleAttribute(signature) {
+  const attributes = signature?.matchAll(/__attribute(?:__)?\s*\(\s*\(.*?\)\s*\)|\[\[\s*(?:gnu|clang)\s*::.*?\]\]/gs);
+  return attributes?.some(([list]) => /\b(?:__)?(?:constructor|destructor)(?:__)?\b/.test(list));
+}
+
+function identifierSpelling(token) {
+  return token.replace(/\\u(?:([\da-fA-F]{4})|\{([\da-fA-F]+)\})/g, (raw, fixed, braced) => {
+    const code = Number.parseInt(fixed ?? braced, 16);
+    // Only ASCII spellings can match a review candidate.
+    return code < 128 ? String.fromCharCode(code) : raw;
+  });
+}
+
+// The native graph drops decorators and may preserve a reference's escaped spelling.
+// Ask its parser only for files where the missing syntax could change the review.
+const excludeImplicitUses = Effect.fn('TraceDecay.excludeImplicitUses')(function* (native, facts, snapshot, review) {
+  const indexed = sourceEvidence(facts.files, snapshot);
+  const candidates = facts.symbols.filter(row => review.ids.has(row.id));
+  const byPath = Map.groupBy(candidates, row => row.path);
+  const scripts = new Map(candidates.filter(row => indexed.get(row.path)?.language === 'typescript')
+    .map(row => [row.name, row.id]));
+  for (const { path, source } of snapshot.files) {
+    const file = indexed.get(path);
+    if (!file) continue;
+    const rows = byPath.get(path);
+    if (file.language === 'c' || file.language === 'cpp') {
+      for (const row of rows ?? []) if (lifecycleAttribute(row.signature)) review.ids.delete(row.id);
+      continue;
+    }
+    const python = file.language === 'python' && rows && source.includes('@');
+    const escaped = file.language === 'typescript' && scripts.size && source.includes('\\u');
+    if (!python && !escaped) continue;
+    const syntax = yield* native(engine => engine.syntax(path));
+    if (syntax.state !== 'rows' || syntax.digest !== 'sha256:' + file.digest) {
+      review.ids.clear();
+      review.withheld = true;
+      return;
+    }
+    const { nodes, names } = syntax;
+    // Tree-sitter rows hold kind, field, start byte, end byte and next sibling.
+    for (let i = 0; i < nodes.length; i += 5) {
+      const kind = names[nodes[i] >>> 1];
+      if (python && kind === 'function_definition' && names[nodes[i + 1]] === 'definition') {
+        const { line } = file.position(nodes[i + 2]);
+        for (const row of rows) if (row.startLine === line) review.ids.delete(row.id);
+      }
+      if (escaped && kind.endsWith('identifier')) {
+        const token = source.toString('utf8', nodes[i + 2], nodes[i + 3]);
+        if (token.includes('\\u')) review.ids.delete(scripts.get(identifierSpelling(token)));
+      }
+    }
+  }
+});
 
 // Absence from a sampled graph alone is weak evidence. For this explicit
 // query only, veto candidates mentioned anywhere else in Git-visible text.
@@ -2784,7 +2859,7 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
     if (typeof row.potentialTest !== 'boolean') eligible.delete(row.path);
   }
   // Earlier engines only report a total. Never guess which path was damaged.
-  if (coverage.notRead?.length) return { withheld: true };
+  if (coverage.notRead?.length) eligible.clear();
   if (coverage.filesPartial) {
     if (partialPaths?.length !== coverage.filesPartial) eligible.clear();
     else for (const path of partialPaths) eligible.delete(path);
@@ -2797,9 +2872,9 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
   const candidates = facts.symbols.filter(row => eligible.has(row.path) &&
     (row.kind === 'function' || (java.has(row.path) && reviewableJavaMethod(row))) &&
     row.visibility === 'private' && !row.test && !row.potentialTest && !used.has(row.id) && !pending.has(row.name) &&
-    /^[a-zA-Z_]\w{0,127}$/.test(row.name) && !/^(main|init|__.*__|test_.*)$/.test(row.name))
+    row.name.length <= unusedNameLength && /^[a-zA-Z_]\w*$/.test(row.name) && !/^(main|init|__.*__|test_.*)$/.test(row.name))
     .sort((a, b) => a.startByte - b.startByte);
-  const batch = candidates.slice(0, 200);
+  const batch = candidates.slice(0, unusedBatchSize);
   const counts = new Map(batch.map(row => [row.name, 0]));
   if (counts.size) {
     const count = (options, paths = []) => git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
@@ -2825,7 +2900,7 @@ function projectQuery(query, report, facts, snapshot, unused, renderSymbol) {
   if (query.filePath && !indexed.has(query.filePath)) return missingFile;
   if (!indexed.size) return missingFile;
   if (unused?.withheld)
-    limitations.push('No hints were evaluated because complete extraction of the requested file could not be verified.');
+    limitations.push('No hints were evaluated because complete extraction of the sample could not be verified.');
   const symbols = new Map(facts.symbols.filter(row => indexed.has(row.path)).map(row => [row.id, row]));
   const declarations = [...symbols.values()].filter(row =>
     !['file', 'use', 'annotation_usage', 'include', 'decorator', 'export'].includes(row.kind))
@@ -2933,8 +3008,7 @@ function projectQuery(query, report, facts, snapshot, unused, renderSymbol) {
     return citeFiles(result, paths, indexed);
   }
 
-  if (operation === 'dead-code') limitations.push(
-    'Review hints only. Up to 200 private ASCII-named functions or Java methods with no observed use are checked for a single whole-word occurrence in Git-visible text. Comments can suppress hints. Dynamic entrypoints and concurrent edits outside the sample can be missed.');
+  if (operation === 'dead-code') limitations.push(unusedLimitations.join(' '));
   if (operation === 'dependencies') limitations.push('Dependencies include resolved imports and cross-file call or use candidates.');
   const search = operation === 'search' ? searchTerms(query.text) : undefined;
   if (search) {

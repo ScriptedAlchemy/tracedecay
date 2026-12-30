@@ -21,8 +21,43 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 const live = { scope: 's', actors: [], requests: [], operations: [],
-  coverage: { actors: 'unavailable', operations: 'unavailable', requests: 'unavailable', stale: false, reasons: [] } };
+  coverage: { actors: 'unavailable', operations: 'unavailable', requests: 'unavailable', stale: false, reasons: [] } } as const;
 const pause = (ms: number) => act(() => new Promise<void>(resolve => setTimeout(resolve, ms)));
+
+it('asks for unused functions only while Code warnings is on and marks the owning gate', async () => {
+  const address = { projectId: 'root', checkoutId: 'quiet' };
+  const path = 'draft.ts';
+  const routes = { ...address, head: null, paths: [path] };
+  const query = vi.fn().mockImplementation(async (method: string, input: { reviewUnused?: boolean }) => {
+    if (method === 'directory') return {
+      ...address, head: null, branch: 'main', baseline: null, shallow: false, partial: false, observedAt: 1,
+      tips: [], changes: [], largest: [], count: 1, total: 1, generation: 'directory', previous: null, current: null, next: null,
+      entries: [{ path, folder: false, files: 1, changed: 0, extension: '.ts' }],
+    };
+    return {
+      ...address, head: null, generation: 'graph', observedAt: 2, state: 'partial', nodes: [], edges: [],
+      coverage: { filesIndexed: 1, filesListed: 1, truncated: false, unresolved: 0, limitations: [] },
+      ...(input.reviewUnused && { unused: { limited: false, candidates: [{ id: 'fn', path, name: 'draft', startLine: 2 }] } }),
+    };
+  });
+  const { readMap, readGraph } = checkoutReaders(address, query, vi.fn());
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ startOnFoot: true, readMap, readGraph }} />);
+  const ui = within(await screen.findByRole('group', { name: 'Walk Bramblewick' }));
+  const toggle = await ui.findByRole('button', { name: 'Code warnings' });
+  const requests = () => query.mock.calls.filter(([method]) => method === 'routes').map(([, request]) => request);
+  await waitFor(() => expect(requests()).toEqual([routes]));
+  fireEvent.click(toggle);
+  await ui.findByRole('option', { name: '⚠ draft.ts · 1 unused candidate' });
+  expect(requests()).toEqual([routes, { ...routes, reviewUnused: true }]);
+  fireEvent.click(ui.getByRole('button', { name: 'Find warning' }));
+  fireEvent.click(ui.getByText('⚠ 1 unused candidate', { selector: 'summary' }));
+  expect(ui.getByText('draft · draft.ts:2')).toBeTruthy();
+  fireEvent.click(ui.getByRole('button', { name: 'Return to square' }));
+  fireEvent.click(ui.getByRole('button', { name: 'Code warnings' }));
+  await ui.findByRole('option', { name: path });
+  expect(ui.queryByRole('button', { name: 'Find warning' })).toBeNull();
+  expect(requests().at(-1)).toEqual(routes);
+});
 
 it('shows the second page again after a commit changes the generation its cursor was issued under', async () => {
   let generation = 'one';
@@ -40,7 +75,7 @@ it('shows the second page again after a commit changes the generation its cursor
       count: 15, total: 15, entries, generation, previous: null, current: offset ? cursor(offset) : null, next: offset + 12 < 15 ? cursor(offset + 12) : null };
   };
   const { readMap } = checkoutReaders(address, query as never, () => {});
-  render(<SquadView model={live as never} selectedId={null} onSelect={vi.fn()} projectWork={{ startOnFoot: true, readMap } as never} />);
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ startOnFoot: true, readMap }} />);
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
   fireEvent.click(await within(walk).findByRole('button', { name: 'Next street' }));
   await waitFor(() => expect(within(walk).queryByRole('option', { name: 'file-13.ts' })).not.toBeNull());

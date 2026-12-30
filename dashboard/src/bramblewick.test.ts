@@ -81,5 +81,8 @@ it('withdraws a mismatched reader and ignores results after cancellation', async
   expect(withdraw).toHaveBeenCalledOnce();
   await expect(reader.readGraph({ ...input, paths: ['main.ts'], projectId: 'foreign' }, signal))
     .rejects.toThrow('unavailable');
+  const review = { ...input, paths: ['main.ts'], reviewUnused: true };
+  await expect(reader.readGraph({ ...review, checkoutId: 'other' }, signal)).rejects.toThrow('unavailable');
+  await expect(reader.readGraph({ ...review, projectId: 'foreign' }, signal)).rejects.toThrow('unavailable');
   expect(query).toHaveBeenCalledTimes(2);
 });
