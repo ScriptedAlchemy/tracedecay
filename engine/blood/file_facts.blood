@@ -245,12 +245,17 @@ priv fn incomplete_rust_call(mut f: FileFacts) -> u32 {
 
 priv fn fact_import(mut f: FileFacts, dialect: u32, e: ItemEvent, module: str,
                     imported: str, local: str, scope: str) -> u32 needs { SyntaxWalkTree } {
+    // An unfinished import such as `import ''` or `import { a as } from 'm'` binds
+    // nothing. The seal refuses a row without names, and the whole index with it.
+    let name = if e.kind == IT_IMPORT_NAMED { imported } else { "*" }
+    let bound = e.kind == IT_IMPORT_NAMED || e.kind == IT_IMPORT_NAMESPACE
+    if module.is_empty() || name.is_empty() || (bound && local.is_empty()) { return 0 }
     // Rust's flags are the code of a re-export's scope. Elsewhere they are bits.
     let rust = dialect == 46
     let flags = e.flags
     let relative = relative_import(dialect, module)
     let pos = item_start(e.site)
-    let binding = fact_text(mut f.text, if e.kind == IT_IMPORT_NAMED { imported } else { "*" })
+    let binding = fact_text(mut f.text, name)
     f.imports.push(ItemImportFact {
         module: fact_text(mut f.text, module), imported: binding, local: fact_text(mut f.text, local),
         scope: fact_text(mut f.text, scope), start: cpp_start(e.site).to_u32(), end: cpp_end(e.site).to_u32(),

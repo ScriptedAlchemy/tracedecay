@@ -1986,6 +1986,24 @@ test('a file that ends inside a comment does not refuse the files beside it', as
   assert.equal((await engine.impact('whole.go', 'Whole')).selection, 'symbol');
 });
 
+test('an unfinished import does not refuse the files beside it', async t => {
+  const engine = new CodeEngine('fixture.unfinished-imports', 'checkout');
+  t.after(() => engine.close());
+  const files = [
+    ['side.ts', "import '';"],
+    ['default.ts', "import x from '';"],
+    ['forward.ts', "export * from '';"],
+    ['alias.ts', "import { a as } from './whole';"],
+    ['quoted.ts', "import { '' as b } from './whole';"],
+    ['require.js', "const q = require('');"],
+    ['pattern.js', "const { a: } = require('./whole');"],
+    ['path.go', 'package app\nimport "example.org/"'],
+  ].map(([path, source]) => ({ path, source: source + '\n' }));
+  const indexed = await engine.index([...files, { path: 'whole.ts', source: 'export function whole() {}\n' }]);
+  assert.equal(indexed.coverage.filesIndexed, files.length + 1);
+  assert.equal((await engine.impact('whole.ts', 'whole')).selection, 'symbol');
+});
+
 test('accounting clears declaration homes between files with identical default exports', async t => {
   const engine = new CodeEngine('fixture.homes', 'checkout');
   t.after(() => engine.close());
