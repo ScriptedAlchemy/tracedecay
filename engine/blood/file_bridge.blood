@@ -26,6 +26,21 @@ priv const INDEX_STOPPED: u32 = 2
 priv const INDEX_NOT_CANONICAL: u32 = 3
 priv const INDEX_UNPARSED: u32 = 4
 
+// Store the facts of one file and answer with its handle or the broken rule.
+priv fn answer_file(move facts: FileFacts, from: FileSource, check: () -> bool, mut answer: [u64],
+                    mut message: [u8]) -> u32 {
+    let file = store_facts(move facts, from, check) catch {
+        Stop.Refused => return INDEX_STOPPED,
+        refusal => {
+            answer[0] = std.slice.copy_bytes(mut message, refusal_word(refusal))
+            return INDEX_NOT_CANONICAL
+        },
+    }
+    answer[1] = stored_file_bytes(file)
+    answer[0] = file_handle(move file)
+    if answer[0] == 0 { INDEX_REFUSED } else { INDEX_STORED }
+}
+
 // Index one file of a snapshot, from its source to the record that generations
 // share. `language` is its ordinal in the registry and `job` its control cell.
 // `answer` receives the handle and what the file retains, or the length of
@@ -47,19 +62,10 @@ pub fn td_index_file(repository: [u8], path: [u8], occurrence: [u8], digest: [u8
             let .Some(read) = move admitted else { return INDEX_STOPPED }
             let AdmittedFacts { facts, outcome, reason, parsed } = move read
             let from = FileSource {
-                repository, path, occurrence, digest, language: std.bytes.of_str(parser.id), source: source[0..parsed],
-                truncated: parsed < source.len(), outcome, reason: std.bytes.of_str(reason), stable_members: parser.members,
+                repository, path, occurrence, digest, language: parser.id, source: source[0..parsed],
+                truncated: parsed < source.len(), outcome, reason, stable_members: parser.members,
             }
-            let file = store_facts(move facts, from, { => IndexHost.admit(admit, context, 0) == 1 }) catch {
-                Stop.Refused => return INDEX_STOPPED,
-                refusal => {
-                    answer[0] = std.slice.copy_bytes(mut message, refusal_word(refusal))
-                    return INDEX_NOT_CANONICAL
-                },
-            }
-            answer[1] = stored_file_bytes(file)
-            answer[0] = file_handle(move file)
-            if answer[0] == 0 { INDEX_REFUSED } else { INDEX_STORED }
+            answer_file(move facts, from, { => IndexHost.admit(admit, context, 0) == 1 }, mut answer, mut message)
         }
     }
 }
