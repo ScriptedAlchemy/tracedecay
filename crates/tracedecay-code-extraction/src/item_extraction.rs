@@ -87,7 +87,8 @@ pub(crate) fn extract_items(
         artifact: ExtractionArtifactV1::empty(),
         failure: None,
     };
-    let (status, trap) = crate::observe::measure_query(|| {
+    let (status, trap) = {
+        let _span = tracedecay_domain::telemetry::span("code_extraction.query");
         // SAFETY: Blood borrows the live tree, both texts and the sink for this
         // synchronous call. It owns every cursor and embedded tree it opens.
         unsafe {
@@ -103,7 +104,7 @@ pub(crate) fn extract_items(
             );
             (status, blood_last_trap_code())
         }
-    });
+    };
     let mut artifact = match (status, trap, sink.failure) {
         (1, 0, None) => sink.artifact,
         (_, 0, Some(error)) => ExtractionArtifactV1::unread(error.to_string()),

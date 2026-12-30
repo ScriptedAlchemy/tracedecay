@@ -4,6 +4,7 @@
 #include <sys/sysctl.h>
 #elif defined(_WIN32)
 #include <windows.h>
+#include <intrin.h>
 #include <psapi.h>
 #elif defined(__linux__)
 #include <unistd.h>
@@ -11,6 +12,16 @@
 #include <malloc.h>
 #endif
 #endif
+
+// The state byte of a job's control cell. Another thread may cancel the job at
+// any time, so this pairs with the release in every compare-exchange on it.
+uint32_t td_load_byte(uint64_t address) {
+#if defined(_WIN32)
+    return (uint8_t)_InterlockedCompareExchange8((volatile char *)address, 0, 0);
+#else
+    return __atomic_load_n((const uint8_t *)address, __ATOMIC_ACQUIRE);
+#endif
+}
 
 uint64_t td_physical_memory(void) {
 #if defined(__APPLE__)

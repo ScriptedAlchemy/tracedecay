@@ -29,9 +29,8 @@ impl LanguageExtractor for MarkdownExtractor {
     }
 
     fn extract_artifact(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        crate::observe::measure_extract_file(|| {
-            ExtractionArtifactV1::from_result(Self::extract_markdown(file_path, source))
-        })
+        let _span = tracedecay_domain::telemetry::span("code_extraction.traverse_file");
+        ExtractionArtifactV1::from_result(Self::extract_markdown(file_path, source))
     }
 
     fn extract_parsed_artifact_prepared(

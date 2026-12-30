@@ -36,8 +36,6 @@ pub fn import_statements(source: &str, extension: &str) -> Result<Vec<SourceSpan
         .collect())
 }
 
-pub use tracedecay_code_extraction::syntax::{SyntaxFailure, read_syntax};
-
 /// Parse outcome; bounded traversal or extraction caps propagate as partial.
 /// Extraction never invents successful structure.
 #[derive(Clone, Debug, PartialEq, Eq)]

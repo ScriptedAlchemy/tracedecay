@@ -100,7 +100,7 @@ fn metal_indexes_the_rows_of_its_own_extraction() {
         "metal",
         "shader.metal",
         SHADER,
-        &|| true,
+        0,
     )
     .expect("metal parses through the cpp grammar");
     let mut own = extract();

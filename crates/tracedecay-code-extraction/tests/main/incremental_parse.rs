@@ -1,8 +1,6 @@
 use std::borrow::Cow;
 
-use tracedecay_code_extraction::incremental::{
-    ParseError, ParsePartialReason, ParsePoint, ParsedFile, parse_and_extract,
-};
+use tracedecay_code_extraction::incremental::{ParseError, ParsedFile, parse_and_extract};
 use tracedecay_code_extraction::{
     ExtractionArtifactV1, ImportNamespaceV1, LanguageExtractor, TypeScriptExtractor,
     TypeScriptReceiverV1, TypeScriptTypeRowV1, ts_provider,
@@ -16,7 +14,7 @@ fn parse(source: &str) -> ParsedFile {
         "rust",
         "src/lib.rs",
         source,
-        &|| true,
+        0,
     )
     .expect("parse")
 }
@@ -57,36 +55,27 @@ impl LanguageExtractor for Scripted {
 
 #[test]
 fn every_refusal_keeps_its_type_and_reaches_no_extractor() {
-    let run = |key, mask, admitted: &dyn Fn() -> bool| {
-        parse_and_extract(
-            &Scripted { key, mask },
-            "scripted",
-            "a.x",
-            "fn a() {}",
-            admitted,
-        )
-        .err()
+    let run = |key, mask, job| {
+        parse_and_extract(&Scripted { key, mask }, "scripted", "a.x", "fn a() {}", job).err()
     };
     assert_eq!(
-        run("not-a-language", Ok("fn a() {}"), &|| true),
+        run("not-a-language", Ok("fn a() {}"), 0),
         Some(ParseError::UnsupportedLanguage {
             language_id: "scripted".to_owned()
         })
     );
     for mask in ["fn a()", "fn\na() {}"] {
         assert_eq!(
-            run("rust", Ok(mask), &|| true),
+            run("rust", Ok(mask), 0),
             Some(ParseError::PreparedSourceShapeMismatch)
         );
     }
-    assert_eq!(
-        run("rust", Ok("fn a() {}"), &|| panic!("admission failed")),
-        Some(ParseError::AdmissionFailed)
-    );
     let refused = ParseError::GrammarFitFailed { status: 0, trap: 7 };
-    assert_eq!(run("rust", Err(refused.clone()), &|| true), Some(refused));
+    assert_eq!(run("rust", Err(refused.clone()), 0), Some(refused));
+    // A job's control cell: the first word is its state, and 1 is cancelled.
+    let cancelled = [1u64, 0];
     assert_eq!(
-        run("rust", Ok("fn a() {}"), &|| false),
+        run("rust", Ok("fn a() {}"), cancelled.as_ptr() as usize),
         Some(ParseError::TimedOut)
     );
 }
@@ -180,7 +169,7 @@ fn the_file_root_spans_every_line_ending_shape() {
         "fn a() -> u32 { 1 } // é界\nfn b() {}",
     ] {
         let parsed = parse(source);
-        assert!(parsed.incomplete.is_empty(), "{source:?}");
+        assert_eq!(parsed.incomplete, None, "{source:?}");
         let root = parsed
             .artifact
             .result
@@ -199,31 +188,19 @@ fn the_file_root_spans_every_line_ending_shape() {
 #[test]
 fn inserted_terminator_inside_a_callable_keeps_parse_partial_and_coverage_whole() {
     let parsed = parse("fn main() {\n    let x = 1\n    let y = 2;\n}\n");
-    assert_eq!(parsed.incomplete, [ParsePartialReason::SyntaxErrors]);
     assert_eq!(
-        parsed.syntax.inserted_terminators,
-        [(25, ParsePoint { row: 1, column: 13 })]
-    );
-    assert_eq!(parsed.syntax.unrecovered_sites, 0);
-    assert_eq!(
-        parsed
-            .syntax
-            .first_unaccounted(&parsed.artifact.result.nodes)
-            .expect("check recovery inside the extracted function"),
-        None
+        parsed.incomplete.as_deref(),
+        Some("retained parse incomplete: [SyntaxErrors]")
     );
 }
 
 #[test]
 fn inserted_terminator_outside_any_callable_stays_unaccounted() {
     let parsed = parse("const X: u8 = 1\nfn after() {}\n");
-    let site = parsed
-        .syntax
-        .first_unaccounted(&parsed.artifact.result.nodes)
-        .expect("check recovery of the top-level constant")
-        .expect("top-level terminator has no callable owner");
-    assert_eq!(site.start, ParsePoint { row: 0, column: 15 });
-    assert_eq!((site.start_byte, site.end_byte), (15, 15));
+    assert_eq!(
+        parsed.incomplete.as_deref(),
+        Some("retained parse incomplete: [SyntaxErrors]; first Missing { token: \";\" } at 1:16")
+    );
 }
 
 #[cfg(feature = "lang-clojure")]
@@ -305,7 +282,7 @@ fn markdown_keeps_reference_order_and_resolves_definitions() {
             "markdown",
             "doc.md",
             text,
-            &|| true,
+            0,
         )
         .unwrap();
         assert!(parsed.artifact.result.errors.is_empty());
@@ -338,7 +315,7 @@ fn rust_safe_modifiers_preserve_foreign_signatures_and_byte_offsets() {
         "}\r\nfn call() { reset(); }\r\n",
     );
     let parsed = parse(source);
-    assert!(parsed.incomplete.is_empty(), "{:?}", parsed.incomplete);
+    assert_eq!(parsed.incomplete, None);
     assert!(parsed.artifact.result.errors.is_empty());
     let tree = ts_provider::parse_extractor_source("rust", "Rust", source).unwrap();
     let start = source.find("read_count").unwrap();
@@ -360,11 +337,7 @@ fn rust_safe_modifier_recovery_leaves_other_errors_visible() {
         "unsafe extern \"C\" { pub safe fn valid(); } fn unfinished(",
     ] {
         let parsed = parse(source);
-        assert!(
-            parsed
-                .incomplete
-                .contains(&ParsePartialReason::SyntaxErrors),
-            "{source}"
-        );
+        let reason = parsed.incomplete.expect(source);
+        assert!(reason.contains("[SyntaxErrors"), "{source}: {reason}");
     }
 }
