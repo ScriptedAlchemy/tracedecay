@@ -11,18 +11,23 @@ priv struct GoExpansionFrame {
 
 priv fn go_expansion_frame(world: GoWorld, index: u64) -> GoExpansionFrame {
     let methods = Set.new<u64>()
-    if !world.interfaces[index].generic {
-        for method in world.interfaces[index].methods { methods.insert(method) }
-    }
+    for method in world.interfaces[index].methods { methods.insert(method) }
     GoExpansionFrame { index, next: 0, methods: move methods }
 }
 
-// The method set of every interface. A generic or empty interface, or one that
-// embeds a type outside the project, has no methods to match, so it never
-// gains an implementor.
+// A name with several declarations does not say which interface it embeds.
+priv fn go_embedded_interface(world: GoWorld, embed: GoEmbed) -> Option<u64> {
+    let .Owner(owner) = embed else { return .None }
+    if world.owners[owner].interfaces.len() != 1 { return .None }
+    .Some(world.owners[owner].interfaces[0])
+}
+
+// All methods of each interface. An interface that is generic, empty or embeds
+// a type outside the project stays undecided. It gets no methods here, so it
+// never gains an implementor.
 priv fn go_expand(world: GoWorld) -> Vec<Vec<u64>> {
     let count = world.interfaces.len()
-    let expanded = Vec.filled(count, Vec.new<u64>())
+    let expanded = Vec.filled<Vec<u64>>(count, [])
     let state = Vec.filled<GoExpansionState>(count, .Unseen)
     let stack = Vec.new<GoExpansionFrame>()
     for root in 0..count {
@@ -33,10 +38,10 @@ priv fn go_expand(world: GoWorld) -> Vec<Vec<u64>> {
             let top = stack.len() - 1
             let index = stack[top].index
             let next = stack[top].next
-            if !world.interfaces[index].generic && next < world.interfaces[index].embeds.len() {
-                let owner = world.interfaces[index].embeds[next].owner
-                if owner != std.u64.MAX && world.owners[owner].interfaces.len() == 1 {
-                    let target = world.owners[owner].interfaces[0]
+            if !world.interfaces[index].generic {
+                if next == world.interfaces[index].embeds.len() {
+                    expanded[index] = stack[top].methods.items()
+                } else if go_embedded_interface(world, world.interfaces[index].embeds[next]) is .Some(target) {
                     if state[target] == .Unseen {
                         stack.push(go_expansion_frame(world, target))
                         state[target] = .Visiting
@@ -49,8 +54,6 @@ priv fn go_expand(world: GoWorld) -> Vec<Vec<u64>> {
                         continue
                     }
                 }
-            } else {
-                expanded[index] = stack[top].methods.items()
             }
             state[index] = .Done
             stack.truncate(top)

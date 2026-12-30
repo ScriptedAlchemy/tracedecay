@@ -6,6 +6,7 @@ use std::{ptr, slice, str};
 
 use napi::bindgen_prelude::Array;
 use napi::{Error, JsString, JsValue, Status, sys};
+use tracedecay_code_index::parallelism::indexing_workers;
 use tracedecay_domain::{
     CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest, FileOccurrenceId, LanguageId,
     RepositoryId, SnapshotFileDispositionV1, SourceSpan, WorktreeId, validate_code_logical_path,
@@ -14,9 +15,6 @@ use tracedecay_domain::{
 use crate::generation::NotRead;
 use crate::tape::Answer;
 use crate::{Control, Result, blood, invalid_input, native_error};
-
-mod discovery;
-pub(crate) use discovery::discover;
 
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
 
@@ -98,6 +96,7 @@ unsafe extern "C" {
     fn td_release_inputs(inputs: u64);
     fn td_input_count(inputs: u64) -> usize;
     fn td_input_rows(inputs: u64, address: usize, rows: *mut InputRow<'_>, len: usize);
+    fn td_answer_names(inputs: u64, workers: usize, job: usize, answer: &mut u64) -> bool;
     fn td_capture_sources(
         inputs: u64,
         previous: u64,
@@ -162,6 +161,24 @@ impl Inputs {
             td_input_rows(self.0, address, rows.as_mut_ptr(), rows.len());
             rows
         })
+    }
+
+    /// The declaration names of every file.
+    pub(crate) fn names(&self, control: &Control) -> Result<Answer> {
+        let mut answer = 0;
+        // SAFETY: the box and the job's cell outlive this call.
+        let read = blood::checked(unsafe {
+            td_answer_names(
+                self.0,
+                indexing_workers(),
+                control.cell.address(),
+                &mut answer,
+            )
+        })?;
+        if !read {
+            control.checkpoint()?;
+        }
+        Answer::adopt(answer)
     }
 
     /// The path and the text of every file that is not too large.

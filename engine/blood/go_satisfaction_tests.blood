@@ -1,0 +1,259 @@
+namespace engine
+
+// Go declarations without a parser. Every line is one fact, and types are
+// words: `@Rect` is a local name, `geom.Rect` an imported one, and any other
+// word is text. Facts follow the symbol that declares them.
+//   import geom example.com/sat/geom
+//   type Simple / promotes @Inner / field Add
+//   interface Adder / method Add|int|int||int / embeds io.Reader / empty / generic
+//   func Simple Add|int|int||int, and `func* ` when the signature is generic
+priv fn go_file(path: str, package: str, lines: [str]) -> StoredFile {
+    let file = empty_file()
+    file.path = fact_text(mut file.text, path)
+    go_declare(mut file, "go_package", package)
+    for line in lines {
+        let space = std.text.find(line, " ") ?? line.len()
+        let rest = if space == line.len() { "" } else { line[space + 1..line.len()].clone() }
+        match line[0..space] {
+            "import" => {
+                let parts = rest.split(" ")
+                let none = FactText { at: 0, len: 0 }
+                file.imports.push(StoredImport { specifier: fact_text(mut file.text, parts[1]), imported: .None,
+                    local: .Some(fact_text(mut file.text, parts[0])), scope: none, restriction: 0, space: 0,
+                    public: false, glob: false, relative: false, start: 0, end: 0 })
+            },
+            "type" => {
+                go_declare(mut file, "struct", rest)
+                go_fact(mut file, IT_GO_NAMED, "", "", false)
+            },
+            "interface" => go_declare(mut file, "interface_type", rest),
+            "promotes" => go_fact(mut file, IT_GO_PROMOTES, "", "|$rest", false),
+            "embeds" => go_fact(mut file, IT_GO_EMBEDS, "", "|$rest", false),
+            "field" => go_fact(mut file, IT_GO_FIELD, "", rest, false),
+            "method" => go_fact(mut file, IT_GO_METHOD, "", rest, false),
+            "generic" => go_fact(mut file, IT_GO_GENERIC, "", "", false),
+            "empty" => go_fact(mut file, IT_GO_EMPTY, "", "", false),
+            "func" | "func*" => {
+                let parts = rest.split(" ")
+                go_declare(mut file, "struct_method", parts[1].split("|")[0])
+                go_fact(mut file, IT_GO_RECEIVER, parts[0], rest[parts[0].len() + 1..rest.len()], line.starts_with("func* "))
+            },
+            _ => { assert false },
+        }
+    }
+    file
+}
+
+priv fn go_declare(mut file: StoredFile, kind: str, name: str) {
+    let none = FactText { at: 0, len: 0 }
+    file.symbols.push(StoredSymbol { occurrence: none, identity: none, qualified: none,
+        name: fact_text(mut file.text, name), kind: fact_text(mut file.text, kind), visibility: none, signature: .None,
+        line_span: 1, start_line: 0, async_fn: false, start: 0, end: 0 })
+}
+
+// `shape` is a name, its parameter types, and after an empty part its results.
+priv fn go_fact(mut file: StoredFile, kind: u32, receiver: str, shape: str, generic: bool) {
+    let types = Vec.new<Vec<GoToken>>()
+    let parameters = 0u32
+    let results = false
+    let parts = shape.split("|")
+    for i in 1..parts.len() {
+        if parts[i].is_empty() { results = true; continue }
+        if !results { parameters += 1 }
+        let tokens = Vec.new<GoToken>()
+        for word in parts[i].split(" ") {
+            let dot = std.text.find(word, ".") ?? word.len()
+            if word.starts_with("@") { tokens.push(.Local(word[1..word.len()].clone())) }
+            else if dot < word.len() { tokens.push(.Qualified(word[0..dot].clone(), word[dot + 1..word.len()].clone())) }
+            else { tokens.push(.Text(word.clone())) }
+        }
+        types.push(move tokens)
+    }
+    let signature = ""
+    let first = file.tokens.len()
+    assert go_token_rows(types, mut signature, mut file.tokens)
+    let symbol = file.symbols.len() - 1
+    file.methods.push(StoredMethod { symbol: symbol.to_u32(), start: symbol * 10, end: symbol * 10 + 5, kind, generic, parameters,
+        name: fact_text(mut file.text, parts[0]), receiver: fact_text(mut file.text, receiver),
+        signature: fact_text(mut file.text, signature), first, limit: file.tokens.len() })
+}
+
+priv fn go_fixture() -> Vec<StoredFile> {
+    [go_file("calc/adder.go", "calc", ["interface Adder", "method Add|int|int||int"]),
+     go_file("calc/simple.go", "calc", ["type Simple", "func Simple Add|int|int||int"]),
+     go_file("calc/wrong.go", "calc", ["type Wrong", "func Wrong Add|int64|int64||int"]),
+     go_file("gen/gen.go", "gen", ["interface Box", "method Get||@T", "generic", "type IntBox", "func IntBox Get||int"]),
+     go_file("geom/rect.go", "geom", ["type Rect"]),
+     go_file("io/counted.go", "io", ["type Counted", "func Counted Count||int", "func Counted Read|[] byte||int|error"]),
+     go_file("io/reader.go", "io", ["import io io", "interface Rows", "method Count||int", "embeds io.Reader"]),
+     go_file("other/other.go", "other", ["type Intruder", "func Intruder mark"]),
+     go_file("priv/priv.go", "priv", ["interface sealed", "method mark", "type Ok", "func Ok mark"]),
+     go_file("shapes/box.go", "shapes", ["import g example.com/sat/geom", "type Box", "func Box Bounds||g.Rect", "func Box Name||string"]),
+     go_file("shapes/shape.go", "shapes", ["import geom example.com/sat/geom", "interface Shape", "method Bounds||geom.Rect",
+                                           "method Name||string"])]
+}
+
+priv fn go_project_dir(path: str) -> Option<str> {
+    let root = "example.com/sat/"
+    if path.starts_with(root) { .Some(path[root.len()..path.len()].clone()) } else { .None }
+}
+
+priv fn go_edges(files: [Shared<StoredFile>], admit: u64 -> bool) -> Option<Vec<StoredEdge>> {
+    go_satisfaction(files, { file, row => file.to_u32() * 100 + row }, { path => go_project_dir(path) }, admit)
+}
+
+// Each `implementor interface` pair by simple name, sorted.
+priv fn implements(move sources: Vec<StoredFile>) -> str {
+    let names = Map.new<u32, str>()
+    let files = Vec.new_linear<Shared<StoredFile>>()
+    for file in move sources {
+        for row in 0..file.symbols.len() {
+            names.insert((files.len_linear() * 100 + row).to_u32(), std.text.from_utf8_lossy(fact_bytes(file.text, file.symbols[row].name)))
+        }
+        files.push_linear(Shared.new(move file))
+    }
+    let pairs = Vec.new<str>()
+    if go_edges(files.view_linear(), { _ => true }) is .Some(edges) {
+        for edge in edges { pairs.push("${names.get_cloned(edge.from) ?? "?"} ${names.get_cloned(edge.to) ?? "?"}") }
+    }
+    std.Vec.drain_with(move files, { move file => Shared.release(move file) })
+    pairs.sort()
+    std.text.join(pairs, ", ")
+}
+
+// The pairs of the fixture and one more file.
+priv fn implements_with(path: str, package: str, lines: [str]) -> str {
+    let files = go_fixture()
+    files.push(go_file(path, package, lines))
+    implements(move files)
+}
+
+test "a type implements an interface of the project by its qualified signatures" {
+    // Wrong takes int64. An unexported method counts only in its own package.
+    // Rows embeds a type outside the project, and Box is generic.
+    assert implements(go_fixture()) == "Box Shape, Ok sealed, Simple Adder"
+}
+
+test "embedded fields and aliases promote methods" {
+    assert implements_with("calc/wrapped.go", "calc", ["type Wrapped", "promotes @Simple", "field Simple",
+        "type Deep", "promotes @Wrapped", "field Wrapped", "type Same", "promotes @Simple",
+        "interface Failer", "method Error||string", "type Failure", "promotes error", "field error"]) ==
+        "Box Shape, Deep Adder, Failure Failer, Ok sealed, Same Adder, Simple Adder, Wrapped Adder"
+    assert implements_with("shapes/framed.go", "shapes", ["import calc example.com/sat/calc", "type Framed",
+        "promotes calc.Simple", "field Simple"]) == "Box Shape, Framed Adder, Ok sealed, Simple Adder"
+}
+
+test "an embedded predeclared type promotes nothing and hides nothing" {
+    assert implements_with("calc/number.go", "calc", ["type Number", "promotes int", "promotes @Simple"]) ==
+        "Box Shape, Number Adder, Ok sealed, Simple Adder"
+}
+
+test "a type outside the project promotes nothing and leaves deeper methods undecided" {
+    assert implements_with("buf/buf.go", "buf", ["import bytes bytes", "interface Writer", "method Write|[] byte||int|error",
+        "interface Tagged", "method Write|[] byte||int|error", "method tag",
+        "type Buf", "promotes bytes.Buffer", "field Buffer", "type Outer", "promotes @Buf", "field Buf", "func Outer tag"]) ==
+        "Box Shape, Ok sealed, Simple Adder"
+    // Buffer may carry Bounds or Name at the depth of Box. Declared methods sit above both.
+    assert implements_with("shapes/mixed.go", "shapes", ["import bytes bytes", "import geom example.com/sat/geom",
+        "type Mixed", "promotes bytes.Buffer", "promotes @Box", "type Owned", "promotes bytes.Buffer",
+        "func Owned Bounds||geom.Rect", "func Owned Name||string"]) ==
+        "Box Shape, Ok sealed, Owned Shape, Simple Adder"
+}
+
+test "the shallowest method wins and a tie at one depth selects none" {
+    assert implements_with("calc/depth.go", "calc", ["type Left", "promotes @Right", "promotes @Simple",
+        "type Right", "promotes @Left", "type Shadowed", "promotes @Simple", "func Shadowed Add|int64|int64||int",
+        "type Twin", "func Twin Add|int|int||int", "type Both", "promotes @Simple", "promotes @Twin",
+        "type Picked", "promotes @Both", "promotes @Simple", "type ViaA", "promotes @Simple", "type ViaB", "promotes @Simple",
+        "type Diamond", "promotes @ViaA", "promotes @ViaB"]) ==
+        "Box Shape, Left Adder, Ok sealed, Picked Adder, Right Adder, Simple Adder, Twin Adder, ViaA Adder, ViaB Adder"
+    assert implements_with("calc/paths.go", "calc", ["type LeftPath", "promotes @Adder", "type RightPath", "promotes @Adder",
+        "type Tied", "promotes @LeftPath", "promotes @RightPath", "type Direct", "promotes @Adder", "promotes @LeftPath"]) ==
+        "Box Shape, Direct Adder, LeftPath Adder, Ok sealed, RightPath Adder, Simple Adder"
+}
+
+test "a field hides and ties a promoted method of its name" {
+    assert implements_with("calc/fielded.go", "calc", ["type Fielded", "promotes @Simple", "field Simple", "field Add",
+        "type Inner", "field Add", "type FieldTie", "promotes @Inner", "promotes @Simple", "field Inner", "field Simple",
+        "type Add", "type ByEmbed", "promotes @Simple", "promotes @Add", "field Simple", "field Add",
+        "type Kept", "promotes @Simple", "field Simple", "field name"]) ==
+        "Box Shape, Kept Adder, Ok sealed, Simple Adder"
+}
+
+test "an empty interface and one of an external test package gain no implementor" {
+    assert implements_with("calc/any.go", "calc", ["interface Any", "empty"]) == "Box Shape, Ok sealed, Simple Adder"
+    assert implements_with("priv/priv_ext_test.go", "priv_test", ["type Fake", "func Fake mark"]) ==
+        "Box Shape, Ok sealed, Simple Adder"
+    assert implements_with("priv/priv_in_test.go", "priv", ["type Fake", "func Fake mark"]) ==
+        "Box Shape, Fake sealed, Ok sealed, Simple Adder"
+}
+
+test "a signature that names a type parameter of its receiver matches nothing" {
+    assert implements([go_file("gen/gen.go", "gen", ["type U", "interface Namer", "method Name||string",
+        "interface Getter", "method Get||@U", "interface Labeler", "method Label||string",
+        "type Box", "func Box Name||string", "type Cell", "func* Cell Get||@U", "func* Cell Label||string"])]) == "Box Namer"
+    // The embedding is recorded without its type argument, so the receiver decides.
+    assert implements([go_file("cells/cells.go", "cells", ["type T", "interface Getter", "method Get||@T",
+        "type Cell", "func* Cell Get||@T", "type Strings", "promotes @Cell"])]) == ""
+}
+
+test "embedded interfaces expand through cycles and stay undecided when one is" {
+    let lines = ["interface Read", "method Read||int", "interface Close", "method Close", "interface Both", "embeds @Read",
+        "embeds @Close", "interface First", "method One", "embeds @Second", "interface Second", "method Two", "embeds @First",
+        "interface Lost", "method Read||int", "embeds @Missing", "interface Outer", "embeds @Lost",
+        "type File", "func File Read||int", "func File Close", "type Pair", "func Pair One", "func Pair Two"]
+    // Second is expanded while First is open, so it keeps only its own method.
+    assert implements([go_file("a.go", "a", lines)]) == "File Both, File Close, File Read, Pair First, Pair Second"
+}
+
+test "a name with two declarations is every implementor and never an embedding" {
+    let files: Vec<StoredFile> = [go_file("a_unix.go", "a", ["type Conn", "func Conn Close"]), go_file("a_windows.go", "a", ["type Conn"]),
+        go_file("a.go", "a", ["interface Closer", "method Close", "type Wrap", "promotes @Conn"])]
+    assert implements(move files) == "Conn Closer, Conn Closer"
+}
+
+test "parameter and result boundaries are part of a signature" {
+    let lines = ["interface Two", "method F|int|int", "interface One", "method F|int||int", "interface Joined", "method F|int int",
+        "type A", "func A F|int|int", "type B", "func B F|int||int", "type C", "func C F|int int"]
+    assert implements([go_file("a.go", "a", lines)]) == "A Two, B One, C Joined"
+}
+
+test "an import path names the same type only when it means the same directory" {
+    let files: Vec<StoredFile> = [go_file("geom/rect.go", "geom", ["type Rect"]),
+        go_file("a/a.go", "a", ["import g example.com/sat/geom", "interface In", "method F|g.Rect", "interface Out", "method F|h.Rect"]),
+        go_file("a/b.go", "a", ["import g example.com/other/geom", "import h example.com/sat/geom",
+                                "type Near", "func Near F|h.Rect", "type Far", "func Far F|g.Rect"]),
+        go_file("a/c.go", "a", ["type Loose", "func Loose F|h.Rect"])]
+    // `h` has no import in a.go or c.go, so both spell the same unknown package.
+    assert implements(move files) == "Loose Out, Near In"
+}
+
+test "an edge carries the span of the named type" {
+    let files = Vec.new_linear<Shared<StoredFile>>()
+    files.push_linear(Shared.new(go_file("a.go", "a", ["interface Closer", "method Close", "type Conn", "func Conn Close"])))
+    let .Some(edges) = go_edges(files.view_linear(), { _ => true }) else { assert false; return }
+    std.Vec.drain_with(move files, { move file => Shared.release(move file) })
+    assert edges.len() == 1
+    let edge = edges[0]
+    assert edge.from == 2 && edge.to == 1 && edge.kind == RELATION_IMPLEMENTS && authority_word(edge.authority) == "name_resolved"
+    assert edge.start == 20 && edge.end == 25
+}
+
+test "refused memory and every checkpoint stop the work" {
+    let files = Vec.new_linear<Shared<StoredFile>>()
+    for file in move go_fixture() { files.push_linear(Shared.new(move file)) }
+    let asked = Vec.new<u64>()
+    let .Some(edges) = go_edges(files.view_linear(), { bytes => asked.push(bytes); true }) else { assert false; return }
+    // The tables come first, and the first rows are charged on top of them.
+    assert edges.len() == 3 && asked.len() == 4
+    assert asked[0] > 0 && asked[1] == 0 && asked[2] == 0 && asked[3] == asked[0] + 4 * std.mem.size_of<StoredEdge>()
+    for stop in 0..asked.len() {
+        let seen = 0u64
+        assert go_edges(files.view_linear(), { _ => seen += 1; seen <= stop }).is_none()
+        assert seen == stop + 1
+    }
+    let limit = asked[3]
+    assert go_edges(files.view_linear(), { bytes => bytes <= limit }).is_some()
+    assert go_edges(files.view_linear(), { bytes => bytes < limit }).is_none()
+    std.Vec.drain_with(move files, { move file => Shared.release(move file) })
+}

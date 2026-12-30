@@ -34,13 +34,14 @@ pub(crate) fn index_with(
 }
 
 fn index_rust(
+    path: &str,
     source: &str,
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
     let memory = Arc::new(ProcessResidentMemoryV1::new(
         detected_process_resident_memory_limit_v1(),
     ));
-    index_with(&memory, "src/lib.rs", "rust", source, control)
+    index_with(&memory, path, "rust", source, control)
 }
 
 fn span(start_byte: u64, end_byte: u64) -> SourceSpan {
@@ -376,6 +377,10 @@ fn every_column_is_read_where_blood_writes_it() {
     assert_eq!(read(&[WORDS, &[0]].concat()), None);
 }
 
+fn whole_file(path: &str, source: &str) -> IndexedFileV1 {
+    index_rust(path, source, &UninterruptibleCodeIndexControlV1).unwrap()
+}
+
 /// Cancels at the check after this many.
 pub(crate) struct StopAfter(pub(crate) AtomicUsize);
 
@@ -395,7 +400,7 @@ impl CodeIndexExecutionControlV1 for StopAfter {
 fn a_stopped_or_refused_file_reports_why() {
     let source = "use std::fmt::Debug;\nfn a() {}\n";
     for checks in [0, 1, 2] {
-        let stopped = index_rust(source, &StopAfter(AtomicUsize::new(checks)));
+        let stopped = index_rust("src/lib.rs", source, &StopAfter(AtomicUsize::new(checks)));
         assert!(matches!(
             stopped,
             Err(CodeIndexProductionErrorV1::Interrupted(
@@ -421,31 +426,35 @@ fn a_stopped_or_refused_file_reports_why() {
 
 #[test]
 fn a_generation_keeps_its_files_after_their_owner_releases_them() {
-    let source = "use std::fmt::Debug;\nuse std::io::Write;\nfn a() { b(); }\nfn b() {}\n";
-    let file = index_rust(source, &UninterruptibleCodeIndexControlV1).unwrap();
+    let source = "use crate::util::c;\nuse std::io::Write;\nfn a() { b(); c(); }\nfn b() {}\n";
+    let [file, util] = [("src/lib.rs", source), ("src/util.rs", "pub fn c() {}\n")]
+        .map(|(path, source)| whole_file(path, source));
     assert!(file.stored.bytes() > source.len());
     let row = |name: &str| {
         let mut names = file.symbols.iter().map(|symbol| &symbol.simple_name);
         names.position(|symbol| symbol == name).unwrap()
     };
     let (a, b) = (row("a"), row("b"));
-    let across = CrossEdge::new(
-        FileRow::new(0, b),
-        FileRow::new(0, a),
-        RelationEdgeKindV1::Uses,
-        EdgeAuthorityV1::NameResolved,
-        span(37, 38),
-    );
-    let files = [Arc::new(file)];
+    let files = [Arc::new(file), Arc::new(util)];
     let rows = |rows: &[FileRow]| {
         let rows = rows.iter().map(|at| (at.file(), at.row()));
         rows.collect::<Vec<_>>()
     };
-    let order = order_symbols(&files, 2).unwrap();
-    assert_eq!(rows(&order), [(0, 0), (0, 1)]);
+    let order = order_symbols(&files, 3).unwrap();
+    let mut sorted = rows(&order);
+    let place = |at| rows(&order).iter().position(|&row| row == at).unwrap();
+    let [a, b, c] = [(0, a), (0, b), (1, 0)].map(place);
+    sorted.sort_unstable();
+    assert_eq!(sorted, [(0, 0), (0, 1), (1, 0)]);
     // A table of another length is not the order of these files.
-    assert!(order_symbols(&files, 3).is_err());
-    let sealed = StoredGeneration::seal("generation.a", &files, &order, &[across]).unwrap();
+    assert!(order_symbols(&files, 2).is_err());
+    let mut decided = 0;
+    let sealed = StoredGeneration::seal("generation.a", &files, &order, &mut |step| {
+        decided += usize::from(matches!(step, SealStep::File));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(decided, files.len());
     drop(files);
     assert!(sealed.bytes() > 0 && sealed.handle() != 0);
     let (edges, imports) = sealed
@@ -461,13 +470,13 @@ fn a_generation_keeps_its_files_after_their_owner_releases_them() {
             [a, b],
             RelationEdgeKindV1::Calls,
             EdgeAuthorityV1::SyntaxExact,
-            span(50, 51),
+            span(49, 50),
         ),
         (
-            [b, a],
-            RelationEdgeKindV1::Uses,
+            [a, c],
+            RelationEdgeKindV1::Calls,
             EdgeAuthorityV1::NameResolved,
-            span(37, 38),
+            span(54, 55),
         ),
     ];
     expected.sort_by_key(|edge| edge.0);
@@ -479,4 +488,44 @@ fn a_generation_keeps_its_files_after_their_owner_releases_them() {
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"reader stopped"));
     // The handle still answers after a reader unwound.
     assert_eq!(sealed.read(|tables| tables.edges.len()).unwrap(), 2);
+}
+
+#[test]
+fn a_refusal_ends_sealing_and_is_the_error() {
+    let files = [Arc::new(whole_file(
+        "src/lib.rs",
+        "fn a() { b(); }\nfn b() {}\n",
+    ))];
+    let order = order_symbols(&files, 2).unwrap();
+    let seal = |limit: u64, asks: &mut Vec<u64>| {
+        StoredGeneration::seal("generation.a", &files, &order, &mut |step| {
+            let SealStep::Hold(bytes) = step else {
+                return Ok(());
+            };
+            asks.push(bytes);
+            if bytes <= limit {
+                return Ok(());
+            }
+            Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(
+                "stage budget".into(),
+            ))
+        })
+    };
+    let mut asks = Vec::new();
+    seal(u64::MAX, &mut asks).unwrap();
+    let peak = asks.iter().copied().max().unwrap();
+    assert!(seal(peak, &mut Vec::new()).is_ok());
+    let refused = asks.iter().position(|&bytes| bytes == peak).unwrap();
+    let mut asks = Vec::new();
+    assert!(matches!(
+        seal(peak - 1, &mut asks),
+        Err(CodeIndexProductionErrorV1::ResidentMemoryRefused(text)) if text == "stage budget"
+    ));
+    // Nothing is asked again after the refusal.
+    assert_eq!(asks.len(), refused + 1);
+    let panic = StoredGeneration::seal("generation.a", &files, &order, &mut |_| panic!("stop"));
+    assert!(matches!(
+        panic,
+        Err(CodeIndexProductionErrorV1::Contract(_))
+    ));
 }

@@ -21,11 +21,3 @@ pub enum ChunkingFailureV1 {
     #[error("file indexing contract failed: {0}")]
     Contract(String),
 }
-
-/// Languages whose files import through TypeScript/JavaScript module syntax.
-pub(crate) fn is_typescript_family(language: &str) -> bool {
-    matches!(
-        language,
-        "typescript" | "tsx" | "javascript" | "astro" | "svelte"
-    )
-}
